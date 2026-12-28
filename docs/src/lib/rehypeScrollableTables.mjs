@@ -22,10 +22,35 @@ function textOf(node) {
 }
 
 /**
+ * Localized prefixes for scrollable table region labels.
+ * @type {Record<string, { named: (cols: string) => string; generic: string }>}
+ */
+const TABLE_LABELS = {
+	en: { named: (cols) => `Table: ${cols}`, generic: 'Table' },
+	fr: { named: (cols) => `Tableau : ${cols}`, generic: 'Tableau' },
+	'zh-hant': { named: (cols) => `表格：${cols}`, generic: '表格' },
+	'zh-hans': { named: (cols) => `表格：${cols}`, generic: '表格' },
+	ja: { named: (cols) => `表: ${cols}`, generic: '表' },
+};
+
+/**
+ * Infers the Starlight locale key from a content file path.
+ * @param {string | undefined} filePath
+ * @returns {string}
+ */
+function localeFromFilePath(filePath) {
+	if (!filePath) return 'en';
+	const normalized = filePath.replaceAll('\\', '/');
+	const match = /\/content\/docs\/(fr|zh-hant|zh-hans|ja)\//i.exec(normalized);
+	return match ? match[1].toLowerCase() : 'en';
+}
+
+/**
  * The name of a table's scroll region, from its column headers.
  * @param {Element} table
+ * @param {string} [locale]
  */
-export function tableRegionLabel(table) {
+export function tableRegionLabel(table, locale = 'en') {
 	/** @type {string[]} */
 	const headers = [];
 	/** @param {Element} element */
@@ -38,7 +63,8 @@ export function tableRegionLabel(table) {
 	};
 	collect(table);
 	const named = headers.filter(Boolean);
-	return named.length ? `Table: ${named.join(', ')}` : 'Table';
+	const labels = TABLE_LABELS[locale.toLowerCase()] ?? TABLE_LABELS.en;
+	return named.length ? labels.named(named.join(', ')) : labels.generic;
 }
 
 /**
@@ -46,11 +72,12 @@ export function tableRegionLabel(table) {
  * any node with children, so it also reaches tables inside MDX components
  * such as `<details>` and `<Tabs>` (`mdxJsxFlowElement` nodes, not elements).
  * @param {{ children: RootContent[] }} parent
+ * @param {string} locale
  */
-function wrapTables(parent) {
+function wrapTables(parent, locale) {
 	parent.children = parent.children.map((child) => {
-		if (child.type === 'element' && child.tagName === 'table') return scrollRegion(child);
-		if ('children' in child) wrapTables(child);
+		if (child.type === 'element' && child.tagName === 'table') return scrollRegion(child, locale);
+		if ('children' in child) wrapTables(child, locale);
 		return child;
 	});
 }
@@ -58,9 +85,10 @@ function wrapTables(parent) {
 /**
  * A focusable region named after the table, which scrolls the table.
  * @param {Element} table
+ * @param {string} locale
  * @returns {Element}
  */
-function scrollRegion(table) {
+function scrollRegion(table, locale) {
 	return {
 		type: 'element',
 		tagName: 'div',
@@ -68,13 +96,13 @@ function scrollRegion(table) {
 			className: ['table-scroll'],
 			role: 'region',
 			tabIndex: 0,
-			ariaLabel: tableRegionLabel(table),
+			ariaLabel: tableRegionLabel(table, locale),
 		},
 		children: [table],
 	};
 }
 
 export function rehypeScrollableTables() {
-	/** @param {Root} tree */
-	return (tree) => wrapTables(tree);
+	/** @param {Root} tree @param {{ path?: string }} [file] */
+	return (tree, file) => wrapTables(tree, localeFromFilePath(file?.path));
 }

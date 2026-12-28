@@ -1,0 +1,242 @@
+---
+title: コーデックAPI
+description: ビルド時に組み込んでいないコントラクトのメンバーを動的に呼び出し、説明・列挙型・マークを含むコントラクトドキュメントをパースして任意フォーマットのメッセージを変換する方法
+sidebar:
+  order: 23
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+通常、ノードは `peppy.json5` で宣言したコントラクトを、コンパイル時に生成される `peppygen` バインディング経由で呼び出します。**コーデックAPI** を使用すると、ノードを再ビルドすることなく、JSON5ドキュメントだけから実行時に *任意の* コントラクトを動的にパースして呼び出せます（たとえば、新しくロードされたロボットスキルのコントラクトを呼び出すワークフローディレクターなど）。
+
+コーデックAPIは次の3つのコンポーネントで構成されます。
+
+- **コントラクトパーサー**：`contract/v1` ドキュメントを読み込み、[説明](/ja/reference/concepts/#descriptions)、メンバースキーマ、フィールドの [列挙型（enum）](/ja/reference/message_format/#enum-modifier)、[マーク](/ja/reference/message_format/#marks-modifier)、[失敗種別](/ja/advanced_guides/contract_implementation/#failure-kinds) を公開します。
+- **メッセージコーデック**：正規JSON値と、コード生成されたノードが使うCap'n Protoワイヤエンコーディングとの間を相互変換します。
+- **動的クライアント**：任意のプロデューサーインスタンスに対してサービスの呼び出し、アクションの駆動、トピックの購読を行います。
+
+Peppy組み込みの [MCPサーバー](/ja/advanced_guides/mcp/) や [`peppy node call`/`echo`](/ja/advanced_guides/calling_instances/) でも、この同じコーデックが使用されています。
+
+## コーデックAPIを有効にする [#ask-for-the-codec-api]
+
+`peppy.json5` で `execution.codec_api: true` を設定してオプトインします（デフォルトは `false`。ビルド時設定であり、ランチャーからは上書きできません）。
+
+```json5
+{
+  peppy_schema: "node/v1",
+  manifest: {
+    name: "workflow_director",
+    tag: "v1",
+    description: ["A director of workflows: it calls the members of the contracts that each workflow names, with no new build."],
+  },
+  execution: {
+    language: "rust",
+    run_cmd: ["./target/release/workflow_director"],
+    codec_api: true,
+  },
+}
+```
+
+`peppy node sync` と `peppy node add` は、この設定が有効な場合にのみAPIを配置します（無効にした場合は次回の同期時に削除します）。
+
+| 言語 | 提供されるAPI |
+| --- | --- |
+| Rust | `Cargo.toml` にパス依存関係 `peppy-codec` を追加し、`.peppy/libs` に `peppy-codec` と `peppy-mcp-catalog` を配置します。 |
+| Python | ノード内にベンダー化された `peppylib` の中で `peppylib.codec` を公開します。 |
+
+### Cap'n Protoコンパイラ [#the-capn-proto-compiler]
+
+メッセージレイアウトを実行時に動的にコンパイルするため、`codec_api: true` のノードにはCap'n Protoコンパイラ（`capnp`）が同梱されます。
+
+- Rustでは `peppy-codec` に埋め込まれ、Pythonでは `peppylib/capnp_compiler` として同梱されます（コンテナの場合はホストアーキテクチャに一致するLinuxバイナリ）。
+- 最初のスキーマレイアウト生成時に、コーデックはコンパイラを `$PEPPY_HOME/bin`（デフォルトは `~/.peppy/bin`）へコンテンツハッシュ付きのファイル名で展開するため、異なるPeppyバージョン間で競合しません。上書きするには `CAPNP_BINARY_PATH` を設定してください（Peppyが `PATH` 上の `capnp` にフォールバックすることはありません）。
+- **コーデックとクライアントはリクエストごとではなく起動時に一度だけ構築してください。** レイアウト生成のたびにコンパイラが1回呼び出されるためです。
+
+## コントラクトをパースする [#parse-a-contract]
+
+<Tabs>
+<TabItem label="Rust">
+
+```rust
+use peppy_codec::contract::{InterfaceKind, MessageSide, PeppyContractParser};
+
+let contract = PeppyContractParser::from_content(&document)?;
+
+// The format of the goal of `move_gripper`.
+let goal = contract.message_format(InterfaceKind::Action, "move_gripper", MessageSide::Goal);
+
+// The field `target.item` of that goal, with its enum, its marks and its description.
+let item = contract
+    .field(InterfaceKind::Action, "move_gripper", MessageSide::Goal, &["target", "item"])
+    .expect("the goal has the field");
+let holds_an_item_id = item.marks().contains("item_id");
+let values = item.enum_values().map(|values| values.values());
+let item_about = item.description().map(|description| description.as_str());
+
+// The marks of the member.
+let moves_robot = contract.marks.moves_robot(InterfaceKind::Action, "move_gripper");
+
+// The description of the contract and of the member.
+let summary = contract.description().summary().as_str();
+let paragraphs = contract.description().paragraphs();
+let about = contract.member_description(InterfaceKind::Action, "move_gripper");
+```
+
+`description()` はコントラクトの `DocumentDescription` を返します。`summary()` が最初の段落で、`paragraphs()` がすべての段落を返します。`member_description(kind, name)` は `Option<&Description>` を返し、コントラクトが宣言していないメンバーに対しては `None` を返します。`field_description(kind, name, side, path)` は `field(...)?.description()` と同様にパスでフィールドの説明を取得し、そのフィールドが存在しないか `$description` を持たない場合は `None` を返します。`peppy_codec::contract` は `MessageFormat`、`SchemaType`、`Marks`、`Description`、`DocumentDescription` といったフォーマット関連の型も提供します。ファイルから読み込むには `PeppyContractParser::from_path` を使用します。
+
+</TabItem>
+<TabItem label="Python">
+
+```python
+from peppylib import codec
+
+contract = codec.Contract.parse(document)
+
+goal = contract.message_format("action", "move_gripper", "goal")
+marks = contract.field_marks("action", "move_gripper", "goal", ["target", "item"])
+values = contract.field_enum("action", "move_gripper", "goal", ["target", "item"])
+member_marks = contract.member_marks("action", "move_gripper")
+
+paragraphs = contract.description
+about = contract.member_description("action", "move_gripper")
+item_about = contract.field_description("action", "move_gripper", "goal", ["target", "item"])
+```
+
+`description` はコントラクトの段落リストで、最初の要素が要約です。`member_description` は `str` を返し、コントラクトが宣言していないメンバーに対しては `KeyError` を送出します。`field_description` は `str`（`$description` がない場合は `None`）を返し、フォーマットに存在しないフィールドに対しては `KeyError` を送出します。ファイルから読み込むには `Contract.from_path` を使用します。コントラクトではないテキストを渡すと、パーサーが拒否したキー名を含む `codec.ContractError` が送出されます。
+
+</TabItem>
+</Tabs>
+
+メンバーは種別（kind）と名前で指定します。メッセージ側（message side）はメンバーの種別に応じて決まります。トピックでは `message`、サービスでは `request` と `response`、アクションでは `goal`、`goal_response`（ゴールを受け入れる応答）、`feedback`、`result` です。フィールドはフォーマット内のパスで指定します。フォーマットのルートからフィールドが含まれる各オブジェクトのキーを並べ、配列要素はそのまま通過します。したがって、`joints` の各要素に含まれる `angle` フィールドのパスは `["joints", "angle"]` になります。
+
+パーサーは `moves_robot` も独自マークも記述されたそのままの形で返します。どの独自マークを読み取ってチェックするかはノード側で定義します。
+
+## メッセージを変換する [#convert-a-message]
+
+コーデックは、[MCPサーバー](/ja/advanced_guides/mcp/#the-published-schemas) や [`peppy node call`](/ja/advanced_guides/calling_instances/#the-message) と同じフォーマットの正規JSON値を変換します。
+
+| 型 | 正規値 |
+| --- | --- |
+| `bool`、`string`、`f32`、`f64`、および32ビット以下の整数 | 対応するJSON値 |
+| `u64`、`i64` | 10進数文字列（例：`"18446744073709551615"`） |
+| `time` | ナノ秒精度のRFC 3339 UTC文字列（例：`"2026-10-25T10:00:00.000000000Z"`） |
+| `bytes`、`u8` の配列 | Base64文字列 |
+| 省略された `$optional` フィールド | オブジェクト内にキーを含めない（`null` は拒否されます） |
+
+コーデックは各オブジェクトに対して宣言済みのフィールドのみを受け入れます。すべてのオブジェクトフィールドおよびオブジェクト配列の各要素は、その中の全フィールドがオプションであってもJSONオブジェクトである必要があります。どの階層であっても未知のキーは拒否され、有効なフィールド一覧がエラーに含まれます。エラーにはキーの完全パス（例：`heading` の打ち間違いなら `poses[1].heding`）が示されます。
+
+<Tabs>
+<TabItem label="Rust">
+
+値には `serde_json::Value` を使用するため、ノードの依存関係に `serde_json` を追加してください。
+
+```rust
+use peppy_codec::MessageCodec;
+
+let codec = MessageCodec::new("move_gripper_goal", goal.expect("a goal format"))?;
+let bytes = codec.encode(&serde_json::json!({ "target": { "item": "cup_3" } }))?;
+let value = codec.decode(&bytes)?;
+```
+
+</TabItem>
+<TabItem label="Python">
+
+```python
+goal_codec = codec.MessageCodec("move_gripper_goal", goal)
+data = goal_codec.encode({"target": {"item": "cup_3"}})
+value = goal_codec.decode(data)
+```
+
+変換できない値を渡すと、問題のフィールド名を含む `codec.ConversionError` が送出されます。
+
+</TabItem>
+</Tabs>
+
+第1引数はフォーマットのスキーマ名です。スキーマIDのシードとして使われるだけで、メッセージ自体には含まれません。
+
+## メンバーを呼び出す [#call-a-member]
+
+各クライアントは、自身のノードのインスタンスとして、1つのプロデューサー（`(core node, instance id)` の組）上にあるコントラクトの1メンバーを呼び出します。プロデューサーは、コントラクトを実装するすべてのノードと同様に、コントラクトの名前とタグのもとでそのメンバーを提供しています。
+
+<Tabs>
+<TabItem label="Rust">
+
+```rust
+use peppy_codec::consumer::{ActionClient, ConsumerIdentity, MemberBinding, ServiceClient};
+use peppylib::messaging::{DEFAULT_FEEDBACK_BOUND, ProducerRef};
+use std::time::Duration;
+
+let processor = node_runner.processor();
+let caller = ConsumerIdentity {
+    core_node: processor.bound_core_node().to_owned(),
+    instance_id: processor.bound_instance_id().to_owned(),
+};
+let robot = ProducerRef::new("robot-7", "arm_backbone");
+
+// A service.
+let home = ServiceClient::of_contract(&contract, "move_to_home")?;
+let binding = MemberBinding::of_contract(&contract, "move_to_home")?;
+let response = home
+    .call(node_runner.messenger(), &caller, &binding, &robot, &request, Duration::from_secs(30))
+    .await?;
+
+// An action.
+let grip = ActionClient::of_contract(&contract, "move_gripper")?;
+let binding = MemberBinding::of_contract(&contract, "move_gripper")?;
+let mut goal = grip
+    .fire_goal(node_runner.messenger(), &caller, &binding, &robot, &goal_value,
+               DEFAULT_FEEDBACK_BOUND, Duration::from_secs(5))
+    .await?;
+while let Some(feedback) = goal.next_feedback().await? {
+    // ...
+}
+let outcome = goal.result(node_runner.messenger(), Duration::from_secs(5)).await?;
+```
+
+プロデューサーのトピックを購読するには、`peppy_codec::consumer::contract_topic_codec` が構築するコーデックを使って `TopicConsumer::of_producer` を使用します。
+
+</TabItem>
+<TabItem label="Python">
+
+```python
+from peppylib import ProducerRef
+
+messenger = node_runner.messenger()
+core_node = node_runner.bound_core_node()
+instance_id = node_runner.bound_instance_id()
+robot = ProducerRef("robot-7", "arm_backbone")
+
+# A service.
+home = codec.ServiceClient(contract, "move_to_home")
+response = await home.call(messenger, core_node, instance_id, robot, request, 30.0)
+
+# An action.
+grip = codec.ActionClient(contract, "move_gripper")
+goal = await grip.send_goal(messenger, core_node, instance_id, robot, goal_value)
+while (feedback := await goal.next_feedback()) is not None:
+    ...
+outcome = await goal.result(messenger, 5.0)
+
+# A topic.
+states = await codec.TopicConsumer.subscribe(
+    messenger, core_node, instance_id, contract, "limb_states", robot
+)
+producer, state = await states.next_message()
+```
+
+</TabItem>
+</Tabs>
+
+これらのクライアントは、コード生成されたクライアントと同じルールに従います。
+
+- リクエスト、ゴール、レスポンス、フィードバック、結果には正規JSON値を使用します。フォーマットを持たないメッセージはペイロードを運びません。クライアントはそのようなリクエストやゴールには `{}` のみを受け付け、そのようなレスポンス、フィードバックメッセージ、結果に対しては `{}` を返します。
+- サービスのエラー応答や、ゴールの拒否・失敗は、[失敗種別（failure kind）](/ja/advanced_guides/actions/#how-a-goal-ends) とメッセージを返します。Peppyの組み込み種別にも、そのメンバーが列挙するコントラクトの種別にも該当しない種別はプロバイダー側のエラーとなり、Rustクライアントは `ConsumerError::UndeclaredFailureKind` を返し、Pythonクライアントは `codec.UndeclaredFailureKindError` を送出します。
+- ゴールは `completed`、`cancelled`、`failed`、`abandoned`（プロデューサーがゴールを破棄した）、または `expired`（プロデューサーが結果をすでに保持していない）のいずれかで終了します。キャンセルはプロデューサーが認識した内容（ゴールがキャンセル信号を受け取った、すでに終了していた、またはプロデューサーがそのゴールを知らない）を返します。
+- ゴールハンドルは未読のフィードバックメッセージを上限数まで保持します。フィードバックを読み取っている呼び出し元が上限以上に遅れるとストリームを失い、ハンドルはゴールをキャンセルして次の読み取りで損失をエラーとして返します。フィードバックを一切読み取らない呼び出し元ではゴールは維持されます。
+- トピックサブスクリプションは最新の未読メッセージを保持します。プロデューサーより読み取りが遅いリーダーでは古い未読メッセージが破棄され、プロデューサーをブロックすることはありません。遅れて参加するサブスクライバー向けにメッセージを保持するトピック（`retention`）は、最初にそれらを配信します。
+
+## 呼び出し対象のインスタンスを見つける [#find-the-instances-to-call]
+
+コード生成されたクライアントは、ランチャーがノードのスロットにバインドしたインスタンスしか呼び出せません。一方、コーデックAPIのクライアントは任意のプロデューサーを指定できます。コーデックAPIを有効にし、スコープに `list` を含む `robot_leases` [デーモンターゲット](/ja/advanced_guides/core_node_functions/#daemon-targets) を持つノードは、ランチャーからのリンクなしでフリート一覧（`robot_leases.list`）を読み取り、一覧内の任意のインスタンスのメンバーを呼び出せます。スコープに `contract` を含めれば、一覧に含まれる各コントラクトのピン留めドキュメント（`robot_leases.contract`）を取得して、そこからコーデックが各メッセージレイアウトを構築できます。スコープに `changes` を含めれば、一覧の変化に追従して後から参加したロボットも呼び出せます。
+
+フリート一覧を参照できるだけではロボットを動かす権限は付与されません。`moves_robot` マークが付いたメンバーを呼び出す前には毎回 `robot_leases.check_move` に問い合わせ、デーモンが動作を拒否した場合は呼び出しを中止してください。1つのクライアントに1台のロボットを動かす権利を与えるのがリースです（[ロボットのリースと停止（halt）](/ja/advanced_guides/fleet/) を参照してください）。

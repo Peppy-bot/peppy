@@ -104,6 +104,28 @@ for (const scheme of ['light', 'dark'] as const) {
 			});
 		});
 
+		test('language picker open on desktop', async ({ page }) => {
+			await page.setViewportSize({ width: 1280, height: 800 });
+			await open(page, quickstart);
+			await page.locator('header [data-lang-trigger]').click();
+			await expect(page.locator('header [data-lang-panel]')).toBeVisible();
+			await expect(page).toHaveScreenshot(`language-picker-desktop-${scheme}.png`, {
+				clip: { x: 880, y: 0, width: 400, height: 340 },
+			});
+		});
+
+		test('language picker open in mobile drawer', async ({ page }) => {
+			await page.setViewportSize({ width: 390, height: 800 });
+			await open(page, quickstart);
+			await page.getByRole('button', { name: 'Menu' }).click();
+			const drawer = page.locator('#starlight__sidebar');
+			await drawer.locator('.mobile-preferences [data-lang-trigger]').click();
+			await expect(drawer.locator('.mobile-preferences [data-lang-panel]')).toBeVisible();
+			await expect(page).toHaveScreenshot(`language-picker-mobile-${scheme}.png`, {
+				clip: { x: 0, y: 420, width: 390, height: 380 },
+			});
+		});
+
 		test('page not found', async ({ page }) => {
 			await page.setViewportSize({ width: 1280, height: 800 });
 			await open(page, '/a-page-that-does-not-exist/');

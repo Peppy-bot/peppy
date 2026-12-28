@@ -1,0 +1,520 @@
+---
+title: 節點堆疊
+description: 學習如何在 Peppy 堆疊中新增、啟動、停止與管理節點
+sidebar:
+  order: 4
+---
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+**節點堆疊（node stack）**是 Peppy 中管理所有節點及其相依關係的核心登錄處。您可以將它想像成一張有向圖，其中：
+
+- **節點（Nodes）**是已註冊的組態，各自可擁有多個執行中的實例
+- **邊（Edges）**代表在節點清單中透過 `depends_on` 明確宣告的相依關係
+
+當您將節點加入堆疊時，Peppy 會驗證其必要相依節點是否已存在於堆疊中，且是否公開了該節點消費的每一個主題、服務與動作。允許零個繫結的插槽（`cardinality: "zero_or_one"` 或 `"zero_or_more"`）為例外情況：若不在堆疊中，Peppy 會從[儲存庫快取](/zh-hant/advanced_guides/repositories/#syncing-against-repositories)解析其介面以利程式碼產生（唯有兩處都缺少時才會失敗）。啟動時，`zero_or_one` 插槽需明確標示空缺繫結，而 `zero_or_more` 插槽可直接省略。預先驗證相依性可在任何實例啟動前即早攔截連線錯誤。
+
+堆疊根部永遠包含一個**核心節點（core node）**及其實例，負責協調所有其他節點的生命週期。您可以查詢堆疊以檢視節點間的相依關係並管理各節點實例。
+**節點堆疊**在您的系統上以常駐程式形式運行，而 `peppy` 執行檔透過與其通訊來執行各項使用者操作。
+
+:::note
+`peppy node` 的生命週期指令（`add`、`build`、`run`、`stop` 與 `remove`）會與同一常駐程式上的堆疊操作依序序列化執行。當 `stack launch`、`stack build`、`stack join`、`stack remove` 或 `stack reset` 正佔用堆疊時，這些指令會被拒絕；而若在 `stack reset` 啟動時已有節點指令正在執行，重置作業在給予清理時間窗口後會將其取消。
+:::
+
+## 將 `hello_world` 加入堆疊 [#adding-hello_world-to-the-stack]
+
+在您的節點目錄內，執行以下指令將其加入 Peppy 堆疊：
+
+```sh
+peppy node add .
+```
+
+這道指令會暫存原始碼目錄的快照，並將節點註冊至核心節點。成功加入後，節點會進入 `Added` 階段：常駐程式已得知其設定，但尚未產生可執行的建置產物（因為尚未執行 `build_cmd`）。下一節將使用 [`peppy node build`](#building-hello_world) 產生該產物。
+
+指令輸出會提供實用資訊：
+
+```
+Adding node from /private/tmp/hello_world...
+Log file: ~/.peppy/logs/add/hello_world_v1_20260121_224824_699Z.log
+Added node hello_world:v1 to the node stack
+```
+日誌檔會記錄常駐程式回報的每一個步驟與任何失敗細節。
+
+`peppy node add` 執行期間會進行以下處理：
+
+- **暫存（Staging）**：Peppy 會將原始碼目錄複製到 `~/.peppy/tmp/` 底下的暫存快照中並於該處產生繫結程式碼（絕不更動您的原始碼目錄）。若新增失敗或執行 `peppy node remove`，暫存副本會自動清除。之後 `peppy node build` 會將可執行的產物存放在 `~/.peppy/built_nodes/<name>_<tag>/` 下，並以快照的內容指紋命名。
+- **取代現有的 `name:tag`**：堆疊中每組 `name:tag` 只能存在一個項目。重新新增相同的 `name:tag` 會覆蓋舊項目，並遵循三條安全規則：
+  1. 若有其他節點相依於它且新版本變更了介面，會拒絕覆寫。
+  2. 若有任何實例正處於 `starting` 狀態，會直接拒絕覆寫而不停止任何項目。
+  3. 若有實例正在執行或等待重啟，對本機目錄或 `name:tag` 來源，`peppy node add` 會先詢問確認（Git 或網址來源則直接進行不詢問），接著停止並清除所有受追蹤實例（已結束的實例會直接清除），再取代該節點。
+
+## 建置 `hello_world` [#building-hello_world]
+
+剛加入的節點在建置之前沒有可執行的產物。建置會針對 `peppy node add` 暫存的快照執行節點的 `build_cmd`（例如 Python 的 `uv sync` 或 Rust 的 `cargo build --release`），除非快取中已有同一快照建置出的產物（見下方說明）：
+
+```sh
+peppy node build hello_world:v1
+```
+
+對於已存在於節點堆疊中的節點，格式為 `<node_name>:<tag>`。建置進行時節點處於 `Building` 階段；建置完成後轉為 `Ready`，即可啟動執行。
+
+<Tabs>
+  <TabItem label="Python">
+    :::caution
+    系統必須已安裝 [uv](https://docs.astral.sh/uv/getting-started/installation/)。若未安裝，建置將會失敗並回報 `No such file or directory` 錯誤。
+    :::
+
+    :::note
+    基於 peppy Python 基礎映像檔的容器建置會自動快取 uv 下載的套件與 Python 直譯器封存檔，因此重新建置時兩者皆無需再次下載；詳見[建置快取](/zh-hant/advanced_guides/containers/#build-caching)。
+    :::
+  </TabItem>
+  <TabItem label="Rust">
+    :::caution
+    系統必須已安裝 [cargo](https://doc.rust-lang.org/cargo/getting-started/installation.html)。若未安裝，建置將會失敗並回報 `No such file or directory` 錯誤。
+    :::
+
+    :::note
+    若要加速 Rust 建置，可安裝 [sccache](https://github.com/mozilla/sccache#installation)。當 Peppy 在系統 PATH 中偵測到 `sccache` 且您未自行設定 `RUSTC_WRAPPER` 時，它會自動為程序節點的建置設定 `RUSTC_WRAPPER=sccache`。基於 peppy 基礎映像檔的容器建置會自動快取 Cargo 登錄檔與 sccache 產物，無需額外安裝；詳見[建置快取](/zh-hant/advanced_guides/containers/#build-caching)。
+    :::
+  </TabItem>
+</Tabs>
+
+建置輸出如下：
+
+```
+Building node hello_world:v1...
+Log file: ~/.peppy/logs/build/hello_world_v1_20260121_224901_312Z.log
+Built node hello_world:v1. Artifact: ~/.peppy/built_nodes/hello_world_v1/3f9a1c2e5d7b8a4f.tar.zst
+```
+
+建置產物是一個 `.tar.zst` 封存檔。當您以 `peppy node run` 啟動實例時，常駐程式會將其解壓縮至各實例專屬目錄並在該處執行 `run_cmd`。
+
+檔名由暫存原始碼指紋結合 Peppy 版本、主機平台與產物類型計算而得。若在同一平台與相同 Peppy 版本下，以位元組完全相同的原始碼再次建置，就會直接重複使用快取產物而略過 `build_cmd`，建置日誌亦會明確記載：
+
+```
+Reusing cached build of hello_world:v1 (fingerprint 3f9a1c2e5d7b8a4f) at ~/.peppy/built_nodes/hello_world_v1/3f9a1c2e5d7b8a4f.tar.zst
+```
+
+若要強制從原始碼重新建置（例如主機上的工具鏈更新後），請執行 `peppy node build hello_world:v1 --rebuild`；新產物會覆蓋快取中的舊產物。指紋涵蓋的範圍詳見[建置快取](/zh-hant/advanced_guides/containers/#build-caching)。
+
+## 啟動節點 [#starting-your-node]
+
+啟動您的節點：
+
+```sh
+peppy node run hello_world:v1
+```
+這會執行 `peppy.json5` 程序設定中的 `run_cmd` 指令。
+對於已在節點堆疊中的節點，格式為 `<node_name>:<tag>`。
+
+`peppy node run` 同時決定該實例讀取哪個[時脈](/zh-hant/advanced_guides/system_clock/#clock-domains)。`--clock <DOMAIN>` 將其繫結至已執行中的時脈網域，名稱可以是 `wall`、簡稱，或在多台機器出現同名網域時使用完整名稱 `name@core_node`；`--publish-clock <DOMAIN>` 則宣告一個網域並以此實例作為其發布者。這兩個旗標互斥；若兩者皆未指定，實例將讀取系統時間（wall time）：
+
+```sh
+peppy node run sim_mujoco:v1 -i simulation_inst --publish-clock simulation cameras_enabled=false state_rate_hz=100
+peppy node run openarm_sim_arm:v1 -i arm_inst --clock simulation
+```
+
+`--restart POLICY` 可覆寫節點的 `framework.restart`，設定實例的[重啟原則](/zh-hant/guides/launch_files/#restart-policy)（`never`、`on_failure` 或 `always`）；`--max-restarts N` 限制連續重啟次數上限（含失敗的啟動），超過上限後再次退出或啟動失敗將使實例停留在 `failed` 狀態；此旗標必須搭配 `--restart on_failure` 或 `--restart always`。
+
+若節點清單宣告了 [`execution.endpoints`](/zh-hant/guides/first_node/#serving-a-page-or-an-mcp-endpoint)，`node run` 結束時會列出該實例提供的網址，承載機器上每個網路位址各一行，迴環位址列於最前：
+
+```
+Started node instance 'panel_inst' (pid: 12345)
+Web pages:
+  panel_inst (openarm_web_commander:v1) @cn-sweet-edison
+    panel  http://127.0.0.1:8765
+           http://100.123.58.116:8765
+```
+
+`node run` 指令會印出日誌檔路徑，供您檢視節點輸出。
+例如：
+```sh
+cat /home/ubuntu/.peppy/logs/run/elegant-solomon-5423_20260217_101523_412Z.log
+[2026-02-17T10:15:23.599+00:00] Executing run_cmd: uv run hello_world (working_dir: /home/ubuntu/.peppy/instances/elegant-solomon-5423)
+[2026-02-17T10:15:23.837+00:00] [stdout] hello world count 1
+[2026-02-17T10:15:26.848+00:00] [stdout] hello world count 2
+[2026-02-17T10:15:29.852+00:00] [stdout] hello world count 3
+```
+
+每一行開頭都帶有精確至毫秒的機器時間與 UTC 時差，方便將不同時區機器的日誌依時間順序排列。日誌檔名則標示建立檔案的 UTC 時間（`Z` 結尾），因此單一實例的所有日誌檔可自然依時間排序。
+
+### 實例啟動流程 [#how-an-instance-starts]
+
+`peppy node run`、`peppy stack launch` 與 `peppy stack join` 皆以三個階段啟動實例：
+
+1. **就緒（Ready，最長 600 秒）**：常駐程式以新程序群組領導者的身分啟動 `run_cmd`（或容器），並等待 `peppylib` 發出就緒訊號。`peppylib` 在連上訊息系統並開始監聽關閉請求後就會立即發出就緒訊號，時間點落在您的 `setup` 函式執行*之前*。
+2. **初始化（Setup，`setup_timeout_secs`，預設 15 秒）**：常駐程式等待您的 `setup` 函式返回。需要等待外部硬體、模擬器或遠端服務的節點，可在 `peppy.json5` 中透過 `execution.setup_timeout_secs`（1 至 540 秒）拉長此預算。建議盡量設定精準，以便卡死的 setup 能及早回報失敗。若逾時，錯誤訊息會說明逾時秒數以及該值來自清單設定或預設值。
+3. **端點宣告（Endpoints，最長 15 秒）**：若清單宣告了 [`execution.endpoints`](/zh-hant/guides/first_node/#serving-a-page-or-an-mcp-endpoint)，常駐程式會等待節點宣告所有已宣告的 socket。
+
+```json5 title="peppy.json5"
+{
+  // ...
+  execution: {
+    language: "rust",
+    run_cmd: ["./target/release/arm_driver"],
+    // The setup waits for the arm controller, which can take two minutes to boot.
+    setup_timeout_secs: 180,
+  },
+}
+```
+
+節點可在執行時期讀取生效的 setup 逾時值（Rust 為傳回 `Duration` 的 `node_runner.setup_timeout()`，Python 為傳回 `int` 的 `node_runner.setup_timeout_secs()`），以便在常駐程式判定逾時前自行回報更明確的錯誤。獨立模式節點與[測試框架](/zh-hant/advanced_guides/testing/)皆從清單讀取同一設定值。
+
+當實例發出就緒訊號時，常駐程式會輸出一行進度訊息以重置啟動的執行閒置計時器（請參閱[啟動逾時設定](/zh-hant/guides/launch_files/#launch-timeouts)）。由於最大 setup 預算（540 秒）短於預設的執行閒置逾時（600 秒），靜默卡死的 setup 一律會回報明確的 setup 逾時錯誤，而非籠統的閒置逾時。
+
+**若啟動中途被終止**（setup 逾時、端點宣告失敗、啟動逾時、`peppy stack reset` 或 CLI 按下 Ctrl+C）：
+
+- **就緒訊號之前**：節點尚無法接收關閉請求，因此常駐程式會立即強制終止其整個程序群組。
+- **就緒訊號之後**：常駐程式會執行正常的「先優雅後強制」停止流程（[`peppy node stop`](#stopping-your-node)），發送關閉請求、等待關閉寬限期與執行環境拆解，然後才強制終止程序群組。已註冊的[關閉勾點](/zh-hant/guides/first_node/#graceful-shutdown)都會執行，確保初始化到一半的鎖定或模擬狀態能妥善釋放。`peppy stack reset` 會等待此停止流程完成後才清空堆疊。
+
+在 Python 中，`async def setup` 會在下一個 `await` 點取消；而同步的 `setup` 會阻塞關閉處理，直到返回（或在期限到達時被強制終止）。詳見[關閉生命週期指南](/zh-hant/advanced_guides/shutdown/)。
+
+### 串接新增、建置與執行 [#chaining-add-build-and-run]
+
+熟悉這三個步驟後，`peppy node add` 提供了旗標為您自動串接它們：
+
+- `--build`（`-b`）會在新增成功後立即執行 `peppy node build`。
+- `--run`（`-r`）會在建置完成後接著啟動一個實例，並隱含 `--build`。
+- `--sync`（`-s`）會在新增**之前**先執行 `peppy node sync`，讓快照涵蓋您對 `peppy.json5` 所做的最新修改。此旗標僅適用於本機檔案系統來源；遠端 Git／HTTP 來源會在擷取時於伺服器端自動同步。
+
+```sh
+peppy node add -sb .    # sync, then add, then build
+peppy node add -sr .    # sync, then add, then build, then run an instance
+```
+
+:::tip
+開發過程中您會非常頻繁地使用 `-sb` 與 `-sr` 這兩個簡寫。典型的開發迴圈是：修改 `peppy.json5` 或原始碼、執行 `peppy node add -sr .`、檢視日誌、反覆調整。不加 `-s` 可能讓過期的 `.peppy/` 繫結目錄導致常駐程式看到舊版介面；不加 `-r` 則每次新增建置完還得多打一次 `peppy node run`。將它們合併後，整個「修改完立即執行」的循環只需一行指令。
+
+僅供執行階段使用的選項（尾隨 `key=value` 引數、`--instance-id`、`--link KEY@VALUE`、`--vacant-link SLOT=<why>`、`--clock DOMAIN`、`--publish-clock DOMAIN`、`--restart POLICY` 與 `--max-restarts N`）只有在搭配 `-r`/`--run` 時才會被接受；若與單純的 `peppy node add` 混用會在解析階段即遭拒絕，避免重要參數被悄悄忽略。請將 `key=value` 引數放在來源路徑**之後**（例如 `peppy node add -sr . frequency=30`），以免來源位置參數與尾隨引數混淆。`--link` 與 `peppy node run --link` 旗標相同並執行同一套驗證器；請參閱[繫結與路由](/zh-hant/advanced_guides/topics/#bindings-and-routing)。
+:::
+
+### 當節點指令提前結束時 [#when-a-node-command-ends-early]
+
+`peppy node add`、`build` 與 `run` 各自會向常駐程式提交一個目標並追蹤至完成。若常駐程式拒絕或該目標失敗，CLI 會印出[失敗類型](/zh-hant/guides/launch_files/#how-a-stack-command-ends)、原因以及（失敗時的）日誌路徑，然後以結束代碼 `3`（被拒絕）或 `4`（失敗）結束。請參閱[其他指令的結束狀態碼](/zh-hant/advanced_guides/calling_instances/#exit-statuses-of-the-other-commands)。
+
+```
+Error: Node add refused (busy): action already in progress (times out in 590s), use `--force` to force adding the node
+Error: Node build failed (attempt_failed): build_cmd `uv sync` failed with status exit status: 2. Log file: ~/.peppy/logs/build/hello_world_v1_20260121_224901_312Z.log
+```
+
+**忙碌拒絕（Busy refusals）**：當另一項衝突的操作正佔用堆疊時（堆疊變更、`peppy stack reset`、遠端啟動保留，或同一節點正在進行的新增／建置／執行），常駐程式會以 `busy` 類型拒絕 `add`、`build`、`run`、`stop` 與 `remove`。請等該作業完成後重試，或在 `peppy node add` / `peppy node build` 加上 `--force` 以取消並取代該節點進行中的新增或建置（被取代的指令將以結束代碼 `5` 結束）。
+
+**Ctrl+C 與中斷連線**：
+
+- **第 1 次 Ctrl+C**：向常駐程式發送取消請求。常駐程式會在當前步驟中止（被取消的 add 不會發布任何內容；被取消的 build 會終止 `build_cmd` 並使節點維持在 `Added`；被取消的 run 會停止啟動中的實例）。CLI 會僅受 `--max-timeout` 限制地等待清理完成，並依目標結果結束（`5` 代表已取消，`0` 代表原本已完成，`4` 代表原本已失敗）。對於串接指令（`peppy node add --run`、`--build` 或觸發建置的 `peppy node run`），即使目前步驟先完成，Ctrl+C 仍會以 `130` 結束並略過所有後續步驟。
+- **第 2 次 Ctrl+C**：一旦取消請求送達常駐程式即停止等待清理（清理會在背景繼續執行），並以 `130` 結束。
+- **第 3 次 Ctrl+C**：立即結束。
+- **程序／終端機關閉**：若 CLI 未送出取消就中斷消失，常駐程式會偵測到呼叫端離線，並在 1 分鐘後取消該目標（與[堆疊指令](/zh-hant/guides/launch_files/#how-a-stack-command-ends)一致）。
+
+```
+Cancelling the node build; press Ctrl-C again to stop waiting for its end
+Error: Node build was cancelled by its caller. Log file: ~/.peppy/logs/build/hello_world_v1_20260121_224901_312Z.log
+```
+
+**逾時與輸出落後**：
+
+- `--idle-timeout` 與 `--max-timeout` 限制 CLI 的等待時間。超過時限時 CLI 會以結束代碼 `1` 結束，進而觸發常駐程式取消該目標。
+- CLI 最多緩衝 65,536 行未讀取的輸出。若輸出落後超過此上限，CLI 會取消目標、回報落後狀況並以結束代碼 `1` 結束。
+
+## 檢查節點狀態 [#checking-node-status]
+
+檢視所有已新增與執行中的節點：
+
+```sh
+peppy stack list
+```
+
+您會看到類似如下的畫面：
+
+```
+$ peppy stack list
+┌─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ Core node: cn-funny-salamander (host: robot-host)                                                                               │
+├─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ Node stack                                                                                                                      │
+│                                                                                                                                 │
+│ ┌─────────────────────────────────────────┬───────┬───────────┬──────────────────────────────────────────────────────────────┐  │
+│ │ NODE                                    │ STAGE │ INSTANCES │ PATH                                                         │  │
+│ ├─────────────────────────────────────────┼───────┼───────────┼──────────────────────────────────────────────────────────────┤  │
+│ │ cn-funny-salamander:v0.10.0             │ Root  │ 1 running │ ~/.peppy/bin                                                 │  │
+│ │ hello_world:v1                          │ Ready │ 1 running │ ~/.peppy/built_nodes/hello_world_v1/3f9a1c2e5d7b8a4f.tar.zst │  │
+│ └─────────────────────────────────────────┴───────┴───────────┴──────────────────────────────────────────────────────────────┘  │
+│                                                                                                                                 │
+│ Instance bindings                                                                                                               │
+│                                                                                                                                 │
+│ ┌─────────────────────────────────────────┬─────────────────────────────────┬─────────┬─────────┬──────────┬───────┬──────────┐ │
+│ │ NODE                                    │ INSTANCE                        │ STATUS  │ HEALTH  │ RESTARTS │ CLOCK │ BINDINGS │ │
+│ ├─────────────────────────────────────────┼─────────────────────────────────┼─────────┼─────────┼──────────┼───────┼──────────┤ │
+│ │ cn-funny-salamander:v0.10.0             │ cn-funny-salamander             │ running │ healthy │ 0        │ wall  │ (none)   │ │
+│ ├─────────────────────────────────────────┼─────────────────────────────────┼─────────┼─────────┼──────────┼───────┼──────────┤ │
+│ │ hello_world:v1                          │ suspicious-swanson-5880         │ running │ healthy │ 0        │ wall  │ (none)   │ │
+│ └─────────────────────────────────────────┴─────────────────────────────────┴─────────┴─────────┴──────────┴───────┴──────────┘ │
+│                                                                                                                                 │
+│ Dependencies                                                                                                                    │
+│   (none)                                                                                                                        │
+└─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+預設情況下，`peppy stack list` 會探索同一訊息命名空間內所有存活的核心節點，並為每個核心節點印出一個面板（本機最優先，其餘依字母排序）：
+
+- **篩選單一機器**：`peppy stack list --core-node <name>`。
+- **檢查急停狀態或租約**：檢視協調節點或單機常駐程式的面板。面板會在各副本下方顯示作用中的租約，並另外列出已移除副本上的租約。若有急停狀態，會同時顯示於面板頂端與報告結尾。
+- **讀取 JSON**：使用 `peppy stack list --json`。`core_nodes` 中的每個項目都提供常駐程式識別資訊、`launch`、`reservation`、[`copies`、`copy_change`、`launch_copies`](/zh-hant/guides/launch_files/#copies)、[`halted`、`halted_by`、`leases`](/zh-hant/advanced_guides/fleet/#the-command-line)，以及其 `stack` 圖結構（`nodes`、`edges`）或 `error`。參與機器的急停與租約欄位會回報 `null`。若租約查詢失敗，這些欄位同樣為 `null`，並在圖資料旁附上 `lease_error` 且指令以非零狀態碼結束。
+- **有資料時額外顯示的面板**：`Instance endpoints`（網頁與 MCP 網址）、`Instance pairings`，以及啟動歸屬列（`Slice of launch ...`，或 `Reserved for launch ...` 連同可清除保留狀態的重置指令）。
+- **邊界情況**：若兩個存活的常駐程式名稱衝突，會合併顯示於同一個警告面板。若某個核心節點在查詢中途消失，其餘面板仍會正常印出，消失的節點則顯示錯誤且指令以非零狀態碼結束。表格會依終端機寬度自動換行，管線傳遞時則不換行。
+
+`STAGE` 欄顯示每個節點的建置生命週期：
+
+- **`Added`**：已完成註冊與暫存，但尚未建置。
+- **`Building`**：建置進行中。此時同時執行的 `peppy node build` 會被拒絕，除非傳入 `--force` 以取消並取代它。若命中快取產物且未傳入 `--rebuild`，會略過 `build_cmd`。
+- **`Ready`**：建置產物已就緒於磁碟，隨時可啟動執行（零或多個實例）。
+- **`Root`**：內建核心節點（永遠維持 1 個執行中實例）。
+
+`INSTANCES` 欄彙整各實例狀態（`starting`、`running`、`restarting`、`finished`、`failed`）。若要檢視個別實例 ID 與日誌路徑，請使用 [`peppy node info`](#inspecting-a-node-with-peppy-node-info)。
+
+**`Instance bindings`** 表格為每個實例列出一筆資料（針對至少有一個實例的節點），並顯示其已解析的 `depends_on` 繫結：
+
+- **生產者插槽**（`depends_on.nodes` / `depends_on.contracts`）：顯示為 `link_id → producer`（多基數插槽依規劃順序列出所有成員；空的 `zero_or_more` 或空缺的 `zero_or_one` 插槽顯示 `(empty set)`）。
+- **常駐程式目標**（[`depends_on.daemon`](/zh-hant/advanced_guides/core_node_functions/#daemon-targets)）：自動繫結至所屬常駐程式每次啟動的實例 ID。
+- **`(none)`**：該實例沒有生產者繫結（配對與觀察者插槽會顯示於獨立的 `Instance pairings` 表格）。
+
+關於插槽規則與 `--link`，請參閱[繫結與路由](/zh-hant/advanced_guides/topics/#bindings-and-routing)。
+
+### 實例健康與生命週期 [#instance-health-and-lifecycle]
+
+`Instance bindings` 表格為每個實例追蹤四個執行期欄位：
+
+- **`STATUS`**：
+  - `starting`：程序正在啟動並通過啟動健康閘門。
+  - `running`：已啟動並正常運作中。
+  - `restarting`：已結束並正在等待[重啟原則](/zh-hant/guides/launch_files/#restart-policy)的退避計時器。重啟失敗會回到 `restarting`，直到達到 `max_restarts`（或常駐程式拒絕重啟）為止，屆時實例停留在 `failed`。
+  - `finished` / `failed`：正常退出（`finished`）或當機／被終止（`failed`）後的終止狀態。
+- **`HEALTH`**：執行中實例為 `healthy`、`degraded` 或 `unhealthy`；無執行中程序時（`restarting`、`finished`、`failed`）為 `-`。`degraded` 表示實例正常回應健康檢查，但有主題的發布頻率低於宣告值（請參閱[主題頻率](#topic-rates)）。
+- **`RESTARTS`**：重啟程序成功進入 `running` 的次數。
+- **`CLOCK`**：`wall` 或模擬時脈網域（`name@core_node`）。請參閱[系統時脈](/zh-hant/advanced_guides/system_clock/)。
+
+#### 健康監控 [#health-monitoring]
+
+當實例處於 `running` 狀態時，常駐程式每 **5 秒**探測一次（每次檢查逾時為 3 秒）：
+
+- **連續漏答 1 至 2 次**：仍維持 `healthy`（短暫的主機或虛擬機卡頓僅以 debug 層級記錄）。
+- **連續漏答 3 次（約 20 秒）**：標記為 `unhealthy`。程序仍在執行，只是沒有回應（可能死結或與訊息系統斷線）。
+- **成功回應 1 次**：恢復為 `healthy`。
+- **60 秒內無任何成功回應（在 `on_failure` 或 `always` 原則下）**：常駐程式會終止無回應的程序（先送 `SIGTERM`，經過關閉寬限期加執行環境拆解時間（預設 12 秒）後對其程序群組送 `SIGKILL`），並依重啟原則將此次退出視為失敗。
+  - 實際終止發生在節點失聯後的 52 至 68 秒之間（自上次成功回應起算 60 秒再加上進行中探測的視窗），刻意長於受管 Honez 路由器看門狗重啟時間（最長 45.5 秒加進行中檢查），確保路由器恢復過程絕不會誤殺健康節點。
+  - **中斷保護（Outage guard）**：若常駐程式上同時有兩個以上非核心實例在執行，且*沒有任何一個*處於健康狀態，常駐程式會判定發生本機訊息系統中斷，並暫緩終止實例直到至少有一個實例恢復回應。若只有單一實例無回應則仍會終止。
+  - 在 `never` 原則下，絕不會終止 `unhealthy` 實例。
+
+#### 主題頻率 [#topic-rates]
+
+主題可以透過 `rate_hz` 宣告其應維持的發布頻率。實例處於 `running` 狀態期間，常駐程式會將該實例實際發布各主題的頻率與宣告值比較。若有任一主題低於宣告頻率，該實例會顯示為 `degraded`（黃色），表格下方的 `Flagged topics` 區段會列出每個被標記的主題及其實測頻率與宣告頻率。常駐程式僅在實例程序運行中且未進行停止作業時評斷主題頻率，因此無執行中程序的實例不會有被標記的主題：
+
+```
+Flagged topics
+
+  arm_inst
+    joint_state (contract arm:v1) at 31.2 Hz, declared 100 Hz
+```
+
+實例絕不會因 `degraded` 而被終止或重啟：主題頻率與健康檢查彼此獨立，若實例不回應健康檢查，無論主題頻率為何皆會顯示為 `unhealthy`。[`peppy node info`](#inspecting-a-node-with-peppy-node-info) 會顯示相同的健康狀態，並在該實例底下為每個低於頻率的主題列出一行 `below rate:`。`peppy stack list --json` 會在每個實例中提供 `health`（`healthy`、`degraded`、`unhealthy`，無程序時為 `null`）、僅代表健康檢查結果的 `healthy`，以及 `flagged_topics`（各含 `topic`、`declared_hz` 與 `measured_hz`）。
+
+[`peppy stack topics`](/zh-hant/advanced_guides/stack_topics/) 可顯示堆疊中所有主題的頻率、遺失數與傳遞延遲，而[堆疊主題](/zh-hant/advanced_guides/stack_topics/#a-topic-below-its-declared-rate)說明了標記主題的判定規則。
+
+#### 已結束程序與清理 [#exited-processes-and-cleanup]
+
+當程序自行退出時，常駐程式會直接偵測到退出事件（不需等待健康檢查），終止其程序群組中任何殘留的子程序（macOS Lima 容器最長等待 30 秒），並依重啟原則將實例轉為 `restarting`、`finished` 或 `failed`。
+
+當實例進入 `unhealthy`、`finished` 或 `failed` 狀態時，**絕不會自動從堆疊移除**，讓您得以查閱事發原因。若要清除它們，可使用 [`peppy node stop`](#stopping-your-node)（同時會取消 `restarting` 狀態的實例）、[`peppy node remove`](#removing-your-node) 或執行新的啟動。復原步驟請參閱[重新啟動失敗的實例](/zh-hant/guides/launch_files/#starting-a-failed-instance-again)。
+
+每一筆生命週期事件（健康狀態變化、主題跌破宣告頻率或恢復、程序退出、健康檢查終止、中斷暫緩與重啟）都會記錄在 `~/.peppy/stack_log.log`，並在啟用 [OpenTelemetry 日誌匯出](/zh-hant/advanced_guides/opentelemetry/)時同步匯出。
+
+### 常駐程式關閉與孤兒程序防護 [#daemon-shutdown-and-orphan-prevention]
+
+Peppy 確保不會有任何節點（或其衍生的子程序）在常駐程式結束後仍殘留執行：
+
+- **退出時清理程序群組**：每當節點退出（正常結束、當機或健康終止）或啟動失敗時，Peppy 會終止其整個程序群組。（明確分離至新程序群組或工作階段的子程序不在此群組內。）
+- **常駐程式正常關閉（`Ctrl+C`、`systemctl stop`、`SIGTERM`，或執行 `peppy service serve` 的終端機關閉時收到的 `SIGHUP`）**：常駐程式會向所有衍生節點發送協作關閉請求（觸發取消權杖與[關閉勾點](/zh-hant/advanced_guides/shutdown/)），等待 `shutdown_grace_secs`（預設 **5 秒**）加上短暫的執行環境拆解時間，接著強制終止所有殘留的程序群組。此流程**不會**等待 `daemon_grace_secs`。透過 `nohup` 啟動的常駐程式會繼續忽略 `SIGHUP`，可在終端機關閉後持續運作。
+- **常駐程式異常終止（當機、OOM、`SIGKILL`）**：
+  - **路由器行為**：在 Linux 上，常駐程式終止時作業系統核心會同步停止 `honezd`。在 macOS 上，從終端機啟動的常駐程式可能會留下 `honezd`（若下次啟動回報連接埠已被佔用，可用 `pkill -f honezd_config_<port>.json5` 停止）；若是以已安裝的 macOS `launchd` 服務執行，`launchd` 會清理常駐程式的程序群組並重啟它。在 Linux `systemd` 下，`systemd` 會終止該單元內的所有程序（含節點）並重啟常駐程式。
+  - **節點看門狗**：每個衍生節點都會追蹤啟動它的常駐程式之唯一開機 ID（boot ID），一旦符合以下任一條件即自行關閉：
+    1. 所屬常駐程式的心跳訊號靜默超過 `daemon_grace_secs`（預設 **180 秒**，最低 30 秒）。充裕的視窗可避免短暫卡頓或受管路由器重啟（仍維持同一個常駐程式開機 ID）觸發誤判關閉。
+    2. 舊常駐程式下線後，同一個核心節點上的*新*常駐程式發出心跳訊號。因為新常駐程式啟動時堆疊為空，孤兒節點會立刻自行關閉而不必等待 3 分鐘。（其他核心節點、其他連接埠或名稱衝突的常駐程式絕不會停止您的節點。）
+  - **節點輸出**：常駐程式會讀取每個節點的 stdout 與 stderr；若常駐程式已終止，便沒有程序讀取輸出，每次寫入都會失敗。節點會將該輸出重導至 `/dev/null`，確保日誌寫入不會阻礙關閉流程。在 Linux 上，一旦讀取端消失便會立即重導；在其他系統上，則在看門狗或 `SIGINT`/`SIGTERM` 開始關閉流程前處理。
+
+這兩個時間視窗皆可在 `~/.peppy/conf/peppy_config.json5` 中設定（請參閱[常駐程式設定](/zh-hant/advanced_guides/daemon_config/)）；修改後請重啟常駐程式使其生效：
+
+```json5
+// peppy_config.json5
+{
+  lifecycle: {
+    // Seconds a node waits without a daemon heartbeat before it self-terminates
+    // to avoid orphaning. Default: 180 (3 minutes). Minimum: 30.
+    daemon_grace_secs: 180,
+
+    // Seconds a clean shutdown and `peppy node stop` wait for a node to exit
+    // cooperatively before force-killing it. Raise it for nodes that need longer
+    // to park actuators or release hardware. Default: 5. Minimum: 1.
+    shutdown_grace_secs: 5,
+  },
+}
+```
+
+:::caution
+`daemon_grace_secs` 至少必須為 30 秒，以免短暫卡頓或路由器重啟誤觸節點看門狗。`shutdown_grace_secs` 至少必須為 1 秒。
+:::
+
+## 使用 `peppy node info` 檢視節點 [#inspecting-a-node-with-peppy-node-info]
+
+當您需要比 `stack list` 單行摘要更詳細的資訊時，`peppy node info` 會印出節點的[說明文字](/zh-hant/reference/concepts/#descriptions)、建置階段、目前受追蹤實例的個別狀態與最新健康狀況，以及新增日誌與各實例執行日誌的路徑。指令參數為**已加入堆疊的**節點參照 `<node_name>:<node_tag>`；它不會讀取檔案系統或任何 Git/HTTP 來源，因此若節點尚未加入堆疊，請先執行 `peppy node add`：
+
+```sh
+peppy node info hello_world:v1
+```
+
+```
+[INFO] Getting node info for hello_world:v1...
+
+Node Information
+==================================================
+
+Name:      hello_world
+Tag:       v1
+Language:  Python
+Build cmd:   uv sync
+Run cmd: uv run hello_world
+
+Description
+--------------------------------------------------
+A node that publishes a greeting with a count, every 3 seconds.
+
+Node Stack Status
+--------------------------------------------------
+Stage:     Ready
+Instances: 2 tracked
+           - suspicious-swanson-5880  [running]  healthy  restart on_failure (default), 0 restarts
+           - flamboyant-penrose-9622  [running]  healthy  restart on_failure (default), 0 restarts
+
+Logs
+--------------------------------------------------
+hello_world:v1
+  Add log: /home/ubuntu/.peppy/logs/add/hello_world_v1_20260416_101124_613Z.log
+  Run logs:
+    - suspicious-swanson-5880: /home/ubuntu/.peppy/logs/run/suspicious-swanson-5880_20260416_101131_207Z.log
+    - flamboyant-penrose-9622: /home/ubuntu/.peppy/logs/run/flamboyant-penrose-9622_20260416_101131_318Z.log
+
+Exposed Interfaces
+--------------------------------------------------
+Emitted Topics:
+  - message_stream (qos: SensorData)
+
+Integrity
+--------------------------------------------------
+Config SHA256: 67505086f8ac099d0861cb5dfa539b1c8c3c9354ad90ed7713a5147c7cb43342
+```
+
+這通常是確認「我的節點建置好了沒？」以及「這個實例的日誌在哪裡？」最快的方法。`Add log` 是 `peppy node add` 寫入的日誌路徑；執行日誌則對應實例的單次執行程序（`<instance_id>_<timestamp>.log`），因此每次重啟都會建立新檔，清單中會列出最新的一份。建置日誌位於 `~/.peppy/logs/build/`，執行 `peppy node build` 時會直接顯示。
+
+每個實例列尾端都會顯示其[重啟原則](/zh-hant/guides/launch_files/#restart-policy)、設定來源層級以及目前已重啟次數：
+
+- 設定層級可能是 `instance entry`（啟動檔中的實例項目或調整項目）、`--restart`（`peppy node run` 與 `peppy node add --run` 的旗標）、`peppy.json5`（節點自身的 `framework.restart`）、`launcher root` 或 `default`（各層級皆未指定，採用 `on_failure`）。若有設定上限，會在原則旁印出 `max_restarts N`。
+- 處於 `restarting` 的實例會附加等待中的嘗試次數與 `next start in N s`，或在等待時間已過但尚未開始重啟時顯示 ``next start due; it waits for the last exit's notices to other daemons, or for a stack launch, build, join or removal or a `peppy node remove` in progress on this daemon``。
+- 處於 `failed` 的實例若因達到上限而停止重啟，會附加 ``attempt N refused: max_restarts M reached, failed starts included``；若常駐程式拒絕再次啟動則附加 `attempt N refused`（原因記錄於堆疊日誌）。
+- 所有曾退出的實例都會附上最後退出原因（例如 `last exit: exit code 1`、`last exit: signal 9 (SIGKILL)` 或 `last exit: killed after 60 s without an answered health check`），或啟動失敗的原因。
+
+`Description` 區段位於基本資訊之後，依終端機寬度自動換行印出 `manifest.description` 的每一個段落。`Exposed Interfaces` 依據 `peppy.json5` 彙整節點發布的主題、服務與動作；消費介面會列於獨立的 `Consumed Interfaces` 區段，而 `Dependencies` 區段列出它們所經由的插槽（`link_id`）。若節點宣告了參數，也會顯示 `Parameters` 區段；若設定了標籤或容器區塊，則在 `Node Information` 下加上 `Labels:` 或 `Container:` 行；空白項目會自動省略，如同上方範例。在 `Emitted Topics` 下，原生主題（由節點於自家 `peppy.json5` 宣告格式的主題）會標示其 QoS（如上方的 `message_stream`）。若原生主題會為較晚加入的訂閱者保留最新訊息，亦會標示保留設定，例如 `  - robot_mode (qos: Reliable, retention: latest 3)`。[由合約支援](/zh-hant/advanced_guides/contract_implementation/)或[由配對支援](/zh-hant/advanced_guides/pairing/)的主題則會標示其插槽而非 QoS，例如 `  - video_stream (via implements slot: cam)`。其 QoS 來自合約或配對；合約支援的主題依合約決定保留設定，而配對支援的主題一律僅限即時傳遞。`Config SHA256` 是送入 peppygen 時設定檔的指紋，`peppy node add` 便是比對這個值來拒絕過期快照並提示您執行 `peppy node sync`。
+
+宣告了 [`execution.endpoints`](/zh-hant/guides/first_node/#serving-a-page-or-an-mcp-endpoint) 的節點實例，會在實例列底下以 `label (kind)  url` 的格式逐行列出每一個端點網址：
+
+```
+Instances: 1 tracked
+           - panel_inst  [running]  healthy  restart on_failure (default), 0 restarts
+               panel (page)  http://127.0.0.1:8765
+               panel (page)  http://100.123.58.116:8765
+```
+
+## 呼叫執行中的實例 [#calling-a-running-instance]
+
+`peppy node describe <instance>` 會顯示執行中實例的主題、服務與動作，包含說明文字與訊息格式。`peppy node call <instance> <member>` 可呼叫其服務或動作，`peppy node echo <instance> <topic>` 則可印出其主題訊息，無需撰寫任何程式碼：
+
+```sh
+peppy node call camera_inst camera.set_brightness --set value=12
+```
+
+```text
+{"outcome":"completed","response":{"applied":true}}
+```
+
+關於成員名稱、指定訊息內容的旗標、輸出格式與結束狀態碼，請參閱[呼叫執行中的實例](/zh-hant/advanced_guides/calling_instances/)。
+
+## 停止節點 [#stopping-your-node]
+
+使用完畢後，您可以停止節點：
+
+```sh
+peppy node stop <instance-id>
+```
+
+這只會停止 `hello_world:v1` 節點的**單一實例**，節點本身仍留在節點堆疊中。`peppy node stop` 也能清除處於 `finished`、`failed` 或 `restarting` 狀態的實例，並中止[重啟原則](/zh-hant/guides/launch_files/#restart-policy)正在重新啟動中的實例；進行中的首次啟動則會先被拒絕，直到啟動完成為止。
+
+停止是一個**先優雅後強制**的操作，指令會阻塞直到實例程序確實結束：
+
+1. 常駐程式要求實例協作關閉，並給予一段寬限期（`shutdown_grace_secs`，預設為 5 秒；請參閱[常駐程式關閉與孤兒程序防護](#daemon-shutdown-and-orphan-prevention)）執行清理。對機器人節點而言，這是將致動器歸位、釋放硬體並寫出緩衝狀態的時機。在節點內部，此請求會先觸發執行環境的取消權杖，再執行節點註冊的關閉勾點；快速上手請參閱[優雅關閉](/zh-hant/guides/first_node/#graceful-shutdown)，完整的節點端規範請參閱[關閉生命週期指南](/zh-hant/advanced_guides/shutdown/)。
+2. 若實例未能在期限內協作退出（寬限期加上之後執行環境拆解所需的短暫時間），常駐程式會**強制終止其整個程序群組**（節點及其衍生的所有子程序），確保不留任何殘留程序。
+
+如果實例被迫強制終止，`peppy node stop` 會印出警告，而不會回報正常停止：
+
+```
+WARN Node instance 'hello_world-...' did not shut down gracefully within the grace period and was force-killed
+```
+
+:::caution
+強制終止非常突兀，節點完全沒有機會執行自己的關閉邏輯。需要安全停止硬體的節點，務必正確處理協作關閉訊號並在寬限期內迅速退出。常駐程式本身關閉時也會對每個節點套用相同的先優雅後強制流程；詳見[常駐程式關閉與孤兒程序防護](#daemon-shutdown-and-orphan-prevention)。
+:::
+
+## 移除節點 [#removing-your-node]
+
+若要將節點從節點堆疊中移除，請執行：
+```sh
+peppy node remove hello_world:v1
+```
+
+如果節點仍有受追蹤實例，請加上 `--stop-instances`（否則指令會詢問確認）。停止實例時的處理流程如下：
+
+- 常駐程式向每個執行中實例發送協作關閉請求（對於關閉服務無法連線的容器則改送 `SIGTERM`），並等待至強制終止期限（`shutdown_grace_secs` 加執行環境拆解時間，預設為 12 秒）。
+- 期限到達時仍存活的任何實例，其整個程序群組都會被強制終止，並逐一印出警告。
+- 若關閉請求本身失敗，移除作業會中止且不會強制終止其餘實例；請以 [`peppy node stop`](#stopping-your-node) 手動停止發生問題的實例。
+- 若有任何實例正處於 `starting`（或在移除開始後轉入 `running`），移除作業會失敗並指出該實例；請待啟動完成後重新執行 `peppy node remove <name>:<tag> --stop-instances`。
+
+再次執行 `peppy stack list`，即可看到堆疊中只剩下核心節點：
+```
+$ peppy stack list
+┌─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ Core node: cn-funny-salamander (host: robot-host)                                                                               │
+├─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ Node stack                                                                                                                      │
+│                                                                                                                                 │
+│ ┌─────────────────────────────────────────┬───────┬───────────┬──────────────┐                                                  │
+│ │ NODE                                    │ STAGE │ INSTANCES │ PATH         │                                                  │
+│ ├─────────────────────────────────────────┼───────┼───────────┼──────────────┤                                                  │
+│ │ cn-funny-salamander:v0.10.0             │ Root  │ 1 running │ ~/.peppy/bin │                                                  │
+│ └─────────────────────────────────────────┴───────┴───────────┴──────────────┘                                                  │
+│                                                                                                                                 │
+│ Instance bindings                                                                                                               │
+│                                                                                                                                 │
+│ ┌─────────────────────────────────────────┬─────────────────────────────────┬─────────┬─────────┬──────────┬───────┬──────────┐ │
+│ │ NODE                                    │ INSTANCE                        │ STATUS  │ HEALTH  │ RESTARTS │ CLOCK │ BINDINGS │ │
+│ ├─────────────────────────────────────────┼─────────────────────────────────┼─────────┼─────────┼──────────┼───────┼──────────┤ │
+│ │ cn-funny-salamander:v0.10.0             │ cn-funny-salamander             │ running │ healthy │ 0        │ wall  │ (none)   │ │
+│ └─────────────────────────────────────────┴─────────────────────────────────┴─────────┴─────────┴──────────┴───────┴──────────┘ │
+│                                                                                                                                 │
+│ Dependencies                                                                                                                    │
+│   (none)                                                                                                                        │
+└─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+## 下一步 [#next-steps]
+
+熟悉在堆疊中管理節點後，您可以繼續：
+
+- 新增[介面](/zh-hant/reference/concepts/#interfaces)以與其他節點通訊
+- 為節點設定[參數](/zh-hant/reference/concepts/#manifest)
+- 使用[啟動檔](/zh-hant/guides/launch_files/)一次啟動多個節點

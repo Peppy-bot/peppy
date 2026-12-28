@@ -13,10 +13,12 @@ name: Parallel release
 # runner per architecture). They start only once prepare passes, so a release
 # that stops there (a docs pull request to merge first, a tag already taken,
 # `dev` moved on) never pays for their runners. The docs pull request closes
-# the gaps between the docs and the code, and corrects the concepts video
-# (docs/concepts_video) where the docs no longer agree with it; when the video
-# has to be rendered again, a comment on it gives the reviewer the steps (see
-# scripts/functions/release_docs_gate.py). The form collects every answer
+# the gaps between the English docs and the code, corrects the concepts video
+# (docs/concepts_video) where the docs no longer agree with it, and syncs any
+# translated docs pages whose English source changed (see
+# scripts/functions/release_docs_gate.py and
+# scripts/functions/docs_translations.py); when the video has to be rendered
+# again, a comment on it gives the reviewer the steps. The form collects every answer
 # the release would otherwise ask for, and the release notes Claude drafts are
 # published as they are, since nobody is there to review them; the prepare job
 # prints them. The notes also give the release its version, which follows the
@@ -113,7 +115,7 @@ on:
         type: boolean
         default: false
       extra_args:
-        description: Extra arguments for the prepare stage (examples --skip-docs-check, --skip-video-check)
+        description: Extra arguments for the prepare stage (examples --skip-docs-check, --skip-video-check, --skip-translations-check)
         required: false
         type: string
         default: ""
@@ -162,8 +164,9 @@ defaults:
 
 jobs:
   # Checks that `dev` can be released at the commit this run builds, reads the
-  # commit of honez that its lockfiles hold, runs the docs gate (the docs
-  # against the code, then the concepts video against the docs) and drafts
+  # commit of honez that its lockfiles hold, runs the docs gate (the English
+  # docs against the code, the concepts video against the docs, and the
+  # translated docs against English) and drafts
   # the notes and the version they give the release, all recorded in the
   # release plan. Its release token pushes the branches of the docs pull
   # requests, opens them and comments on them, so it writes contents and pull
@@ -172,7 +175,7 @@ jobs:
   prepare:
     runs-on: runs-on=${{ github.run_id }}/runner=ci-small/spot=false  # custom Peppy AMI
     environment: release
-    timeout-minutes: 40
+    timeout-minutes: 60
     outputs:
       tag: ${{ steps.version.outputs.tag }}
     steps:

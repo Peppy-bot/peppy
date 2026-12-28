@@ -1,0 +1,332 @@
+---
+title: Datastore
+description: Partagez de petites valeurs entre nœuds via le magasin clé/valeur en mémoire du nœud central
+sidebar:
+  order: 14
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+Les topics et les services font circuler des données entre des nœuds actifs en même temps. Parfois, vous souhaitez plutôt un endroit où *déposer* une valeur pour qu'un autre nœud la récupère plus tard, ou pour qu'un nœud relise ce qu'il avait écrit avant de redémarrer. Le **datastore** joue ce rôle : un petit magasin clé/valeur en mémoire qui réside dans le nœud central et est partagé par tous les nœuds de la stack.
+
+`peppylib::datastore` expose cinq fonctions utilitaires :
+
+- `store` : insérer ou mettre à jour une valeur sous une clé.
+- `store_exclusive` : stocker une valeur sous une clé et faire de l'instance appelante son unique rédacteur tant que son processus tourne.
+- `get` : relire la valeur, ou `None` lorsque la clé ne contient aucune valeur.
+- `list` : lister les métadonnées de chaque clé (encodage et dernier rédacteur), sans les octets de la valeur.
+- `remove` : supprimer une clé, en indiquant si elle existait.
+
+Chaque valeur est une paire composée d'*octets bruts* et d'une *étiquette d'encodage* (une courte chaîne telle que `"text/plain"`, `"application/json"` ou `"application/octet-stream"`). Cela reflète le modèle `(payload, encoding)` de Honez : le magasin conserve vos octets tels quels et vous restitue l'étiquette choisie, de sorte que tout type de valeur effectue un aller-retour fidèle. Le magasin n'inspecte jamais aucun des deux champs.
+
+Le magasin enregistre également, pour chaque clé, le `instance_id` du nœud qui l'a écrite en dernier. `get` (sur le `StoredValue` retourné) et `list` exposent cette information via `last_modified_by`. Pour une clé écrite avec `store_exclusive`, il s'agit du `instance_id` du propriétaire. `get` et `list` ne marquent pas une clé comme détenue ; une instance apprend qu'une clé a un propriétaire par le refus de son `store_exclusive`, `store` ou `remove`.
+
+`peppylib::datastore` fournit un utilitaire `Encoding` avec des constantes pour les étiquettes courantes : `Encoding::TEXT_PLAIN`, `Encoding::APPLICATION_JSON`, `Encoding::APPLICATION_OCTET_STREAM` en Rust, et les mêmes membres sur `Encoding` en Python (une `StrEnum`). Comme l'encodage de Honez lui-même, cet ensemble est **ouvert** : les constantes sont pratiques, mais n'importe quelle chaîne constitue une étiquette valide, vous n'êtes donc jamais limité aux valeurs listées.
+
+Ces éléments sont disponibles en Rust via `peppylib::datastore::{store, store_exclusive, get, list, remove, StoredValue, DatastoreEntry, ExclusiveStore, Encoding}`, et en Python via `from peppylib.datastore import store, store_exclusive, get, list, remove, StoredValue, DatastoreEntry, ExclusiveStore, Encoding`. Comme les autres fonctions du nœud central, ils ne sont pas réexportés par `peppygen` ; importez-les directement depuis `peppylib::datastore`.
+
+Chaque fonction prend un `NodeRunner`, le même descripteur que votre nœud reçoit de `NodeBuilder().run(...)` en Python ou `NodeBuilder::new().run(...)` en Rust (voir le [guide des services](/fr/advanced_guides/services/) pour un exemple typique), et communique avec le nœud central auquel le nœud est lié.
+
+## Quand l'utiliser [#when-to-use-this]
+
+- **Un tableau noir partagé.** Un nœud calcule une valeur (un résultat de calibration, une cible choisie, un indicateur de mode) et un autre la lit plus tard. Le lecteur consulte la clé dès qu'il en a besoin, y compris après l'arrêt du rédacteur. Un [topic avec rétention](/fr/advanced_guides/topics/#retaining-the-latest-value) fournit également sa dernière valeur aux abonnés tardifs, tant que son producteur est actif.
+- **Reprise de la dernière valeur connue.** Un nœud qui redémarre peut relire une valeur qu'il a stockée sous une clé qu'aucune instance ne détient, tant que le nœud central est resté actif.
+- **Petit état partagé ne justifiant pas un contrat de service.** Lorsque définir un service requête/réponse représente trop de formalisme par rapport aux données concernées, une clé convenue à l'avance suffit souvent.
+- **Un seul rédacteur à la fois.** Lorsque deux instances ne doivent jamais piloter simultanément un même élément, comme le bras gauche, l'instance qui le pilote s'approprie une clé via `store_exclusive` pour toute la durée de son processus. Toute autre instance qui tente de le faire est refusée et apprend quelle instance détient la clé. Une valeur qui doit survivre à son rédacteur, comme un résultat de calibration, relève plutôt d'une clé écrite avec `store`.
+
+Ce n'est **pas** une base de données. Le magasin est en mémoire et local au processus du nœud central (voir les remarques ci-dessous) : choisissez donc les topics pour les flux de données, les services lorsqu'un nœud doit *agir* sur une requête, et une véritable couche de persistance lorsque vous avez besoin de durabilité. La carte complète des mécanismes figure dans [Choisir un modèle de communication](/fr/advanced_guides/communication_patterns/).
+
+## `store` [#store]
+
+`store` écrit `value` (octets arbitraires) sous `key`, avec l'étiquette `encoding`, sur le nœud central lié au nœud. L'appel revient une fois que le nœud central a acquitté l'écriture. Stocker une clé déjà existante écrase la valeur et l'encodage précédents. Stocker une clé qu'une autre instance détient via [`store_exclusive`](#store_exclusive) échoue avec une réponse d'erreur de type `precondition_failed` dont le message nomme le propriétaire : `PeppyError::ServiceFailed` en Rust, `peppylib.FailureError` en Python.
+
+Le dernier argument est un délai d'expiration de réponse. Rust accepte tout ce qui se convertit en `Option<Duration>` ; Python accepte un `float` en secondes. Passez `None` (ou omettez-le en Python) pour utiliser la valeur par défaut de 10 secondes.
+
+<Tabs>
+  <TabItem label="Python">
+    ```python title="src/my_node/__main__.py"
+    from peppygen import NodeBuilder, NodeRunner
+    from peppygen.parameters import Parameters
+    from peppylib.datastore import store, Encoding
+
+
+    async def setup(_params: Parameters, node_runner: NodeRunner) -> None:
+        await store(
+            node_runner,
+            "calibration/wrist_offset",
+            b'{"x": 0.1, "y": -0.4}',
+            Encoding.APPLICATION_JSON,
+            3.0,
+        )
+        print("stored wrist offset")
+
+
+    def main():
+        NodeBuilder().run(setup)
+
+
+    if __name__ == "__main__":
+        main()
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust title="src/main.rs"
+    use std::time::Duration;
+
+    use peppygen::{NodeBuilder, Parameters, Result};
+    use peppylib::datastore::{store, Encoding};
+
+    fn main() -> Result<()> {
+        NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+            store(
+                &node_runner,
+                "calibration/wrist_offset",
+                br#"{"x": 0.1, "y": -0.4}"#.to_vec(),
+                Encoding::APPLICATION_JSON,
+                Duration::from_secs(3),
+            )
+            .await?;
+            println!("stored wrist offset");
+            Ok(())
+        })
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+## `store_exclusive` [#store_exclusive]
+
+`store_exclusive` prend les mêmes arguments que `store`, écrit la valeur et fait du processus appelant le **propriétaire exclusif** de la clé :
+
+- **Application de la propriété** : tout `store` ou `remove` d'une autre instance sur cette clé échoue avec `precondition_failed` en nommant le propriétaire (`PeppyError::ServiceFailed` en Rust, `peppylib.FailureError` en Python). Le propriétaire lui-même peut mettre à jour la valeur via `store` ou `store_exclusive` et la supprimer via `remove`.
+- **Nettoyage automatique à la fin du processus** : dès que le processus propriétaire se termine (sortie propre, arrêt, plantage, arrêt forcé ou redémarrage), le nœud central supprime automatiquement la clé afin qu'une autre instance puisse la réclamer lors de son prochain `store_exclusive`. Un redémarrage n'hérite *pas* de la propriété ; le processus redémarré doit appeler `store_exclusive` à nouveau. *(Remarque : les requêtes en vol ne transportent que `instance_id`, de sorte qu'un `store_exclusive` ou un `remove` obsolète arrivant juste au moment d'un redémarrage rapide peut s'appliquer au nouveau processus.)*
+- **Valeur de retour** : renvoie `ExclusiveStore::Stored` (`ExclusiveStore.Stored()` en Python) en cas de succès, ou `ExclusiveStore::Refused { current }` (`ExclusiveStore.Refused(current)`) lorsqu'une autre instance détient la clé (`current.last_modified_by` nomme alors le propriétaire).
+- **Nature fixe de la clé et propriétaires locaux uniquement** : appeler `store_exclusive` sur une clé existante sans propriétaire écrite par `store` échoue avec `precondition_failed` (supprimez la clé ou choisissez un autre nom). Seules les instances exécutées sur le nœud central local peuvent détenir des clés exclusives ; les `instance_id` inconnus et les instances fédérées distantes sont refusés avec `precondition_failed`.
+
+<Tabs>
+  <TabItem label="Python">
+    ```python title="src/my_node/__main__.py"
+    from peppygen import NodeBuilder, NodeRunner
+    from peppygen.parameters import Parameters
+    from peppylib.datastore import Encoding, ExclusiveStore, store_exclusive
+
+
+    async def setup(_params: Parameters, node_runner: NodeRunner) -> None:
+        answer = await store_exclusive(
+            node_runner,
+            "arm/left/driver",
+            b'{"mode": "teleop"}',
+            Encoding.APPLICATION_JSON,
+            3.0,
+        )
+        match answer:
+            case ExclusiveStore.Stored():
+                print("this instance drives the left arm")
+            case ExclusiveStore.Refused(current=current):
+                print(f"{current.last_modified_by} drives the left arm")
+
+
+    def main():
+        NodeBuilder().run(setup)
+
+
+    if __name__ == "__main__":
+        main()
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust title="src/main.rs"
+    use std::time::Duration;
+
+    use peppygen::{NodeBuilder, Parameters, Result};
+    use peppylib::datastore::{store_exclusive, Encoding, ExclusiveStore};
+
+    fn main() -> Result<()> {
+        NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+            let answer = store_exclusive(
+                &node_runner,
+                "arm/left/driver",
+                br#"{"mode": "teleop"}"#.to_vec(),
+                Encoding::APPLICATION_JSON,
+                Duration::from_secs(3),
+            )
+            .await?;
+            match answer {
+                ExclusiveStore::Stored => println!("this instance drives the left arm"),
+                ExclusiveStore::Refused { current } => {
+                    println!("{} drives the left arm", current.last_modified_by)
+                }
+            }
+            Ok(())
+        })
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+## `get` [#get]
+
+`get` lit la valeur stockée sous `key` depuis le nœud central lié au nœud. Une clé ne contenant aucune valeur (jamais stockée, supprimée ou détenue par un processus terminé) renvoie `None` : la fonction convertit l'indicateur réseau `found` en `Option::None` (Rust) ou `None` (Python).
+
+Lorsque la clé est présente, vous obtenez un `StoredValue` comportant trois champs :
+
+- `value` : les octets bruts, exactement tels qu'ils ont été stockés (`Vec<u8>` en Rust, `bytes` en Python).
+- `encoding` : l'étiquette d'encodage associée lors du stockage.
+- `last_modified_by` : le `instance_id` du nœud ayant écrit cette clé en dernier.
+
+Le second argument est le même délai d'expiration de réponse que ci-dessus.
+
+<Tabs>
+  <TabItem label="Python">
+    ```python title="src/my_node/__main__.py"
+    from peppygen import NodeBuilder, NodeRunner
+    from peppygen.parameters import Parameters
+    from peppylib.datastore import get
+
+
+    async def setup(_params: Parameters, node_runner: NodeRunner) -> None:
+        stored = await get(node_runner, "calibration/wrist_offset", 3.0)
+        if stored is None:
+            print("no wrist offset stored yet")
+        else:
+            print(f"wrist offset ({stored.encoding}): {stored.value!r}")
+
+
+    def main():
+        NodeBuilder().run(setup)
+
+
+    if __name__ == "__main__":
+        main()
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust title="src/main.rs"
+    use std::time::Duration;
+
+    use peppygen::{NodeBuilder, Parameters, Result};
+    use peppylib::datastore::get;
+
+    fn main() -> Result<()> {
+        NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+            let key = "calibration/wrist_offset";
+            match get(&node_runner, key, Duration::from_secs(3)).await? {
+                Some(stored) => println!("wrist offset ({}): {:?}", stored.encoding, stored.value),
+                None => println!("no wrist offset stored yet"),
+            }
+            Ok(())
+        })
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+## `list` [#list]
+
+`list` renvoie les métadonnées de **chaque** clé actuellement dans le magasin : une entrée par clé comportant `key`, son étiquette `encoding` et `last_modified_by` (le `instance_id` du nœud ayant écrit la clé en dernier). Les octets de la valeur sont volontairement **exclus**. Le listage reste ainsi léger quelle que soit la taille de vos valeurs ; récupérez les octets d'une clé précise avec `get`. Les entrées sont triées par ordre de clé, et le résultat est un instantané à un instant donné (un autre nœud peut stocker ou supprimer des clés juste après).
+
+L'unique argument est le même délai d'expiration de réponse que ci-dessus.
+
+<Tabs>
+  <TabItem label="Python">
+    ```python title="src/my_node/__main__.py"
+    from peppygen import NodeBuilder, NodeRunner
+    from peppygen.parameters import Parameters
+    from peppylib.datastore import list
+
+
+    async def setup(_params: Parameters, node_runner: NodeRunner) -> None:
+        entries = await list(node_runner, 3.0)
+        for entry in entries:
+            print(f"{entry.key} ({entry.encoding}) last written by {entry.last_modified_by}")
+
+
+    def main():
+        NodeBuilder().run(setup)
+
+
+    if __name__ == "__main__":
+        main()
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust title="src/main.rs"
+    use std::time::Duration;
+
+    use peppygen::{NodeBuilder, Parameters, Result};
+    use peppylib::datastore::list;
+
+    fn main() -> Result<()> {
+        NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+            for entry in list(&node_runner, Duration::from_secs(3)).await? {
+                println!(
+                    "{} ({}) last written by {}",
+                    entry.key, entry.encoding, entry.last_modified_by
+                );
+            }
+            Ok(())
+        })
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+## `remove` [#remove]
+
+`remove` supprime `key` du magasin. Elle renvoie un booléen : `true` si la clé existait et a été supprimée, `false` si elle était déjà absente ; supprimer une clé absente est donc une opération neutre et non une erreur. Supprimer une clé détenue par une autre instance via [`store_exclusive`](#store_exclusive) échoue avec une réponse d'erreur de type `precondition_failed` dont le message nomme le propriétaire : `PeppyError::ServiceFailed` en Rust, `peppylib.FailureError` en Python.
+
+Le second argument est le même délai d'expiration de réponse que ci-dessus.
+
+<Tabs>
+  <TabItem label="Python">
+    ```python title="src/my_node/__main__.py"
+    from peppygen import NodeBuilder, NodeRunner
+    from peppygen.parameters import Parameters
+    from peppylib.datastore import remove
+
+
+    async def setup(_params: Parameters, node_runner: NodeRunner) -> None:
+        removed = await remove(node_runner, "calibration/wrist_offset", 3.0)
+        print("removed" if removed else "key was already absent")
+
+
+    def main():
+        NodeBuilder().run(setup)
+
+
+    if __name__ == "__main__":
+        main()
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust title="src/main.rs"
+    use std::time::Duration;
+
+    use peppygen::{NodeBuilder, Parameters, Result};
+    use peppylib::datastore::remove;
+
+    fn main() -> Result<()> {
+        NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+            let key = "calibration/wrist_offset";
+            if remove(&node_runner, key, Duration::from_secs(3)).await? {
+                println!("removed {key}");
+            } else {
+                println!("{key} was already absent");
+            }
+            Ok(())
+        })
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+## Notes de comportement [#behavior-notes]
+
+- **En mémoire, jamais écrit sur disque.** Le magasin réside dans le processus du nœud central. Une clé sans propriétaire survit tant que le nœud central reste actif ; redémarrer le nœud central repart d'un magasin vide. Considérez-le comme un espace de travail partagé rapide, pas comme un stockage durable.
+- **Partagé sur toute la stack, sans espace de noms.** Chaque nœud lié au même nœud central lit et écrit dans un unique espace de clés plat. Coordonnez-vous sur le nommage des clés (une convention par préfixe comme `calibration/...` fonctionne bien) afin que deux nœuds ne s'écrasent pas accidentellement.
+- **Les clés sont des chaînes non vides arbitraires.** Une clé transite dans la charge utile de la requête et non comme une expression de clé Honez : tout caractère est donc autorisé (barres obliques, espaces, `*`, `{}`, etc.). `"robot/state**{1}"` est une clé parfaitement valide ; seule la chaîne vide est rejetée avant l'envoi de toute requête.
+- **`store` effectue une insertion ou mise à jour : le dernier rédacteur l'emporte.** Un `store` ultérieur sur une clé existante écrase la valeur, l'encodage et le rédacteur enregistré. Le magasin enregistre le `instance_id` du nœud écrivant à chaque écriture et l'expose via `last_modified_by` sur `get` et `list`. Il n'existe pas de lecture-modification-écriture atomique ; deux nœuds effectuant chacun un `get` suivi d'un `store` sur la même clé peuvent donc entrer en concurrence. Lorsqu'une clé ne doit avoir qu'un seul rédacteur, stockez-la avec `store_exclusive`.
+- **Une clé détenue n'a qu'un seul rédacteur pour la durée d'un processus.** Le nœud central refuse les `store` et `remove` de toute autre instance sur cette clé et la supprime lorsque le processus qui l'a stockée se termine, quelle qu'en soit la cause. Si deux instances appellent `store_exclusive` sur la même clé au même moment, une seule en devient propriétaire et l'autre est refusée en recevant le nom du propriétaire.
+- **`list` fournit un instantané des métadonnées.** Elle renvoie les champs `encoding` et `last_modified_by` de chaque clé mais jamais les octets de valeur (à récupérer avec `get`), triés par clé, reflétant l'état du magasin au moment de la réponse.
+- **L'interprétation de l'étiquette d'encodage vous appartient.** Le magasin la traite comme une étiquette opaque et la renvoie inchangée. Utilisez les constantes de `Encoding` pour les étiquettes courantes et passez n'importe quelle chaîne pour le reste (les étiquettes de type MIME à la façon de Honez sont un bon choix par défaut), puis aiguillez vos lecteurs dessus lorsque vous stockez plusieurs types de valeurs. Une étiquette lue depuis `StoredValue.encoding` est égale au membre correspondant de `Encoding` : `stored.encoding == Encoding.APPLICATION_JSON` (Python) et `stored.encoding == Encoding::APPLICATION_JSON` (Rust) fonctionnent directement.
+- **Le délai d'expiration par défaut est de 10 secondes.** Passez un délai explicite depuis un chemin sensible à la latence afin qu'un nœud central lent ou injoignable ne bloque pas votre nœud.

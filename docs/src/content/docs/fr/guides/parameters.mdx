@@ -1,0 +1,108 @@
+---
+title: Paramètres des nœuds
+description: Apprenez à transmettre des paramètres de démarrage aux nœuds
+sidebar:
+  order: 5
+---
+import { Code, Steps, Tabs, TabItem } from '@astrojs/starlight/components';
+
+import helloWorldParamRust from '../../guides/snippets/rust/hello_world_param/src/main.rs?raw';
+import helloWorldParamRustConfig from '../../guides/snippets/rust/hello_world_param/peppy.json5?raw';
+
+import helloWorldParamPython from '../../guides/snippets/python/hello_world_param/src/hello_world_param/__main__.py?raw';
+import helloWorldParamPythonConfig from '../../guides/snippets/python/hello_world_param/peppy.json5?raw';
+
+Il arrive souvent que vous souhaitiez exécuter plusieurs instances d'un même nœud avec des paramètres d'entrée différents. Par exemple, un nœud caméra peut pointer vers `/dev/video0` sur votre système tandis qu'un autre pointe vers `/dev/video1`.
+Les paramètres vous permettent de lancer plusieurs instances d'un même nœud avec des réglages différents.
+
+## Ajouter des paramètres [#adding-parameters]
+
+Dans un nouveau répertoire, initialisez un nouveau nœud :
+
+<Steps>
+1. Initialisez le nœud :
+   <Tabs>
+     <TabItem label="Python">
+       ```sh
+       peppy node init --toolchain uv hello_world_param "A node that publishes a greeting to the name that its parameter gives, with a count, every 3 seconds."
+       ```
+     </TabItem>
+     <TabItem label="Rust">
+       ```sh
+       peppy node init --toolchain cargo hello_world_param "A node that publishes a greeting to the name that its parameter gives, with a count, every 3 seconds."
+       ```
+     </TabItem>
+   </Tabs>
+
+2. Ouvrez le répertoire créé :
+   ```sh
+   cd hello_world_param
+   ```
+</Steps>
+
+Modifiez ensuite la configuration `peppy.json5` comme suit :
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={helloWorldParamPythonConfig} lang="json5" title="peppy.json5" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={helloWorldParamRustConfig} lang="json5" title="peppy.json5" />
+  </TabItem>
+</Tabs>
+
+Remarquez la nouvelle clé `parameters` dans la section `execution`, qui déclare le schéma des paramètres acceptés par le nœud à l'exécution.
+
+## Synchroniser les interfaces [#synchronizing-the-interfaces]
+
+Essayons maintenant de créer un nouvel instantané de notre nœud dans la pile de nœuds :
+```sh
+peppy node add .
+```
+
+Vous obtiendrez une erreur semblable à celle-ci :
+```text
+Error: Codegen fingerprint verification failed: Node config fingerprint mismatch: expected 9a58e1936c52c83d47d31621108e32bb78d2197c2d1989f0001e945a754e29a8, got ca1b1d51711a782db3152a723c6cdc255191c2a1721c7a19088e878fc9879c39. 
+The config may have been modified after code generation. Run `node sync` to update the peppygen lib on your node.
+```
+
+Cette erreur se produit parce que toute modification de `peppy.json5` doit d'abord être synchronisée avec les interfaces générées. Cette protection garantit que `peppy.json5` reste **toujours** en phase avec le comportement réel du nœud.
+Pour mettre à jour les interfaces, exécutez :
+```sh
+peppy node sync
+```
+
+Cela garantit que `peppy node add .` réussira au prochain essai. Vous pouvez aussi passer `--sync` (ou `-s`) directement à `peppy node add` pour effectuer la synchronisation lors de l'ajout : `peppy node add . --sync`. Avant cela, modifions d'abord le code source.
+
+## Utiliser le paramètre [#using-the-parameter]
+
+Maintenant que le projet est synchronisé, vous pouvez utiliser le nouveau paramètre dans le fichier principal en le modifiant comme ceci :
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={helloWorldParamPython} lang="python" title="src/hello_world_param/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={helloWorldParamRust} lang="rust" title="src/main.rs" />
+  </TabItem>
+</Tabs>
+
+Ajoutez ensuite le nœud à la pile :
+```sh
+peppy node add .
+```
+
+:::note
+Si un nœud de la pile partage le même nom et le même tag, relancer `peppy node add` le remplace ; le remplacement n'est refusé que si le nouvel ajout modifie les interfaces du nœud alors que d'autres nœuds en dépendent. Cela rend les itérations de développement très fluides.
+:::
+
+Pour vérifier que le nœud a bien été ajouté, inspectez la pile :
+```sh
+peppy stack list
+```
+
+:::note
+Si vous ouvrez le projet du nœud dans votre IDE, vous devriez bénéficier de l'autocomplétion pour les interfaces générées, car Peppy transforme la configuration `peppy.json5` en liaisons pour le langage de programmation ciblé.
+:::
+
+Pour la syntaxe complète des schémas de paramètres (déclarations détaillées, valeurs `$default`, complétion de groupes et tableaux), consultez la [Référence des paramètres](/fr/reference/parameters/).

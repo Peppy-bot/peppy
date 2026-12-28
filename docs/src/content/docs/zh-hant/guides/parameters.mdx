@@ -1,0 +1,108 @@
+---
+title: 節點參數
+description: 學習如何傳遞啟動參數給節點
+sidebar:
+  order: 5
+---
+import { Code, Steps, Tabs, TabItem } from '@astrojs/starlight/components';
+
+import helloWorldParamRust from '../../guides/snippets/rust/hello_world_param/src/main.rs?raw';
+import helloWorldParamRustConfig from '../../guides/snippets/rust/hello_world_param/peppy.json5?raw';
+
+import helloWorldParamPython from '../../guides/snippets/python/hello_world_param/src/hello_world_param/__main__.py?raw';
+import helloWorldParamPythonConfig from '../../guides/snippets/python/hello_world_param/peppy.json5?raw';
+
+有時您會希望以不同的輸入參數同時執行同一個節點的多個實例。例如，一個攝影機節點實例可能指向系統上的 `/dev/video0`，另一個實例則指向 `/dev/video1`。
+參數讓您可以針對同一個節點，以不同的輸入設定啟動多個實例。
+
+## 新增參數 [#adding-parameters]
+
+在新資料夾中初始化一個新節點：
+
+<Steps>
+1. 初始化節點：
+   <Tabs>
+     <TabItem label="Python">
+       ```sh
+       peppy node init --toolchain uv hello_world_param "A node that publishes a greeting to the name that its parameter gives, with a count, every 3 seconds."
+       ```
+     </TabItem>
+     <TabItem label="Rust">
+       ```sh
+       peppy node init --toolchain cargo hello_world_param "A node that publishes a greeting to the name that its parameter gives, with a count, every 3 seconds."
+       ```
+     </TabItem>
+   </Tabs>
+
+2. 進入該目錄：
+   ```sh
+   cd hello_world_param
+   ```
+</Steps>
+
+接著將 `peppy.json5` 設定修改如下：
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={helloWorldParamPythonConfig} lang="json5" title="peppy.json5" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={helloWorldParamRustConfig} lang="json5" title="peppy.json5" />
+  </TabItem>
+</Tabs>
+
+請留意 `execution` 區段中新增的 `parameters` 鍵，它宣告了該節點在執行時期所接受的參數結構描述。
+
+## 同步介面 [#synchronizing-the-interfaces]
+
+現在我們試著在節點堆疊中建立此節點的新快照：
+```sh
+peppy node add .
+```
+
+您會遇到類似下列的錯誤：
+```text
+Error: Codegen fingerprint verification failed: Node config fingerprint mismatch: expected 9a58e1936c52c83d47d31621108e32bb78d2197c2d1989f0001e945a754e29a8, got ca1b1d51711a782db3152a723c6cdc255191c2a1721c7a19088e878fc9879c39. 
+The config may have been modified after code generation. Run `node sync` to update the peppygen lib on your node.
+```
+
+發生此錯誤是因為對 `peppy.json5` 所做的任何變更，都必須先同步到產生的介面程式碼。這項保護機制確保 `peppy.json5` **永遠**與節點的實際行為保持一致。
+若要更新介面，請執行：
+```sh
+peppy node sync
+```
+
+這能確保下次執行 `peppy node add .` 時順利成功。您也可以直接在 `peppy node add` 加上 `--sync`（或 `-s`），在新增時一併完成同步：`peppy node add . --sync`。不過在那之前，讓我們先修改原始碼。
+
+## 使用參數 [#using-the-parameter]
+
+專案同步完成後，即可修改主檔案來使用這個新參數：
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={helloWorldParamPython} lang="python" title="src/hello_world_param/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={helloWorldParamRust} lang="rust" title="src/main.rs" />
+  </TabItem>
+</Tabs>
+
+接著將節點加入堆疊：
+```sh
+peppy node add .
+```
+
+:::note
+如果堆疊中已有相同名稱與標籤的節點，再次執行 `peppy node add` 會覆寫它；只有在重新新增會變更節點介面且有其他節點相依於該節點時，覆寫才會被拒絕。這讓開發過程中的反覆迭代非常順暢。
+:::
+
+若要確認節點已加入，請檢視堆疊狀態：
+```sh
+peppy stack list
+```
+
+:::note
+如果您在 IDE 中開啟此節點專案，應該會看到自動產生的介面具備程式碼自動完成提示。這是因為 Peppy 會將 `peppy.json5` 設定轉換為對應程式語言的繫結程式碼。
+:::
+
+如需完整的參數結構描述語法（完整宣告形式、`$default` 預設值、群組預設值填入語意及陣列），請參閱[參數參考](/zh-hant/reference/parameters/)。

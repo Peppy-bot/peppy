@@ -1,0 +1,520 @@
+---
+title: La pile de nœuds
+description: Apprenez à ajouter, démarrer, arrêter et gérer des nœuds dans la pile Peppy
+sidebar:
+  order: 4
+---
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+La **pile de nœuds** est le registre central qui gère l'ensemble de vos nœuds et leurs relations dans Peppy. Voyez-la comme un graphe orienté où :
+
+- Les **nœuds** sont des configurations enregistrées pouvant posséder plusieurs instances en cours d'exécution
+- Les **arêtes** représentent les dépendances explicites déclarées via `depends_on` dans le manifeste du nœud
+
+Lorsque vous ajoutez un nœud à la pile, Peppy vérifie que ses dépendances requises figurent déjà dans la pile et exposent chaque topic, service et action qu'il consomme. Les emplacements autorisant zéro liaison (`cardinality: "zero_or_one"` ou `"zero_or_more"`) font exception : s'ils sont absents de la pile, Peppy résout leurs interfaces depuis le [cache des dépôts](/fr/advanced_guides/repositories/#syncing-against-repositories) afin que la génération de code réussisse malgré tout (en échouant uniquement si le nœud manque dans les deux). Au lancement, les emplacements `zero_or_one` exigent une liaison vacante explicite, tandis que les emplacements `zero_or_more` peuvent être omis. Valider les dépendances en amont détecte les erreurs de câblage avant le démarrage de toute instance.
+
+La pile contient toujours un **nœud cœur** (core node) et une instance de celui-ci à sa racine, qui coordonne le cycle de vie de tous les autres nœuds. Vous pouvez interroger la pile pour voir quels nœuds dépendent les uns des autres et gérer les instances de nœuds.
+La **pile de nœuds** démarre sous forme de démon sur votre système et le binaire `peppy` communique avec lui pour exécuter vos actions.
+
+:::note
+Les commandes de cycle de vie `peppy node` (`add`, `build`, `run`, `stop` et `remove`) se sérialisent avec les opérations de pile sur le même démon. Chacune est refusée tant qu'un `stack launch`, `stack build`, `stack join`, `stack remove` ou `stack reset` détient la pile, et toute opération déjà en cours lorsqu'un `stack reset` démarre est annulée une fois que la réinitialisation lui a laissé sa fenêtre de nettoyage.
+:::
+
+## Ajouter `hello_world` à la pile [#adding-hello_world-to-the-stack]
+
+Dans le répertoire de votre nœud, ajoutez-le à la pile Peppy en exécutant :
+
+```sh
+peppy node add .
+```
+
+Cette commande enregistre le nœud auprès du nœud cœur en préparant un instantané du répertoire source. Après un ajout réussi, le nœud passe à l'étape `Added` : sa configuration est connue du démon, mais aucun artefact exécutable n'existe encore (car `build_cmd` n'a pas été exécutée). Vous produirez cet artefact dans la section suivante avec [`peppy node build`](#building-hello_world).
+
+La sortie de cette commande fournit quelques informations utiles :
+
+```
+Adding node from /private/tmp/hello_world...
+Log file: ~/.peppy/logs/add/hello_world_v1_20260121_224824_699Z.log
+Added node hello_world:v1 to the node stack
+```
+Le fichier journal consigne chaque étape signalée par le démon ainsi que tout détail en cas d'échec.
+
+Ce qui se passe lors de `peppy node add` :
+
+- **Mise en attente (staging)** : Peppy copie le répertoire source dans un instantané temporaire sous `~/.peppy/tmp/` et y génère les liaisons (sans jamais modifier votre arborescence source). La copie temporaire est nettoyée automatiquement si l'ajout échoue ou lorsque vous exécutez `peppy node remove`. Ensuite, `peppy node build` enregistre l'artefact exécutable sous `~/.peppy/built_nodes/<name>_<tag>/`, nommé d'après l'empreinte de contenu de l'instantané.
+- **Remplacement d'un `name:tag` existant** : une seule entrée par `name:tag` peut exister dans la pile. Ajouter de nouveau le même `name:tag` le remplace, selon trois règles de sécurité :
+  1. Si d'autres nœuds en dépendent et que la nouvelle version modifie ses interfaces, le remplacement est refusé.
+  2. Si une instance est actuellement en état `starting`, le remplacement est refusé sans rien arrêter.
+  3. Si des instances tournent ou attendent de redémarrer, `peppy node add` demande confirmation pour les répertoires locaux ou les sources `name:tag` (les ajouts par Git ou URL s'exécutent sans demande de confirmation), puis arrête et efface toutes les instances suivies (celles terminées sont effacées silencieusement) avant de remplacer le nœud.
+
+## Compiler `hello_world` [#building-hello_world]
+
+Un nœud ajouté ne dispose d'aucun artefact exécutable tant qu'il n'a pas été compilé. La compilation exécute la commande `build_cmd` du nœud (par exemple `uv sync` pour Python ou `cargo build --release` pour Rust) sur l'instantané préparé par `peppy node add`, sauf si un artefact compilé à partir de ce même instantané est déjà en cache (voir ci-dessous) :
+
+```sh
+peppy node build hello_world:v1
+```
+
+Le format est `<node_name>:<tag>` pour un nœud qui fait déjà partie de la pile de nœuds. Pendant la compilation, le nœud se trouve à l'étape `Building` ; une fois celle-ci terminée, il passe à `Ready` et peut être exécuté.
+
+<Tabs>
+  <TabItem label="Python">
+    :::caution
+    [uv](https://docs.astral.sh/uv/getting-started/installation/) doit être installé sur votre système. Sans lui, la compilation échouera avec une erreur `No such file or directory`.
+    :::
+
+    :::note
+    Les compilations de conteneurs basées sur l'image Python de base de peppy mettent automatiquement en cache les paquets et les archives d'interpréteurs Python téléchargés par uv, de sorte qu'une recompilation ne télécharge ni les uns ni les autres ; voir [Mise en cache des compilations](/fr/advanced_guides/containers/#build-caching).
+    :::
+  </TabItem>
+  <TabItem label="Rust">
+    :::caution
+    [cargo](https://doc.rust-lang.org/cargo/getting-started/installation.html) doit être installé sur votre système. Sans lui, la compilation échouera avec une erreur `No such file or directory`.
+    :::
+
+    :::note
+    Pour accélérer les compilations Rust, installez [sccache](https://github.com/mozilla/sccache#installation). Lorsque Peppy détecte `sccache` dans votre PATH système et que vous n'avez pas défini `RUSTC_WRAPPER` vous-même, il définit automatiquement `RUSTC_WRAPPER=sccache` pour les compilations de nœuds de processus. Les compilations de conteneurs sur les images de base peppy mettent automatiquement en cache le registre cargo et les artefacts sccache, sans aucune installation ; voir [Mise en cache des compilations](/fr/advanced_guides/containers/#build-caching).
+    :::
+  </TabItem>
+</Tabs>
+
+La sortie ressemble à ceci :
+
+```
+Building node hello_world:v1...
+Log file: ~/.peppy/logs/build/hello_world_v1_20260121_224901_312Z.log
+Built node hello_world:v1. Artifact: ~/.peppy/built_nodes/hello_world_v1/3f9a1c2e5d7b8a4f.tar.zst
+```
+
+L'artefact est une archive `.tar.zst`. Lorsque vous démarrez une instance avec `peppy node run`, le démon l'extrait dans un répertoire propre à l'instance et y exécute `run_cmd`.
+
+Le nom du fichier correspond à l'empreinte des sources mises en attente, combinée à la version de peppy, à la plateforme hôte et au type d'artefact. Recompiler le nœud depuis des sources identiques à l'octet près avec la même version de peppy sur la même plateforme réutilise l'artefact au lieu d'exécuter `build_cmd`, ce qu'indique le journal de compilation :
+
+```
+Reusing cached build of hello_world:v1 (fingerprint 3f9a1c2e5d7b8a4f) at ~/.peppy/built_nodes/hello_world_v1/3f9a1c2e5d7b8a4f.tar.zst
+```
+
+Passez `peppy node build hello_world:v1 --rebuild` pour forcer la compilation depuis les sources, par exemple après une mise à jour de la chaîne d'outils sur l'hôte ; le résultat remplace l'artefact en cache. Voir [Mise en cache des compilations](/fr/advanced_guides/containers/#build-caching) pour savoir ce que couvre l'empreinte.
+
+## Démarrer votre nœud [#starting-your-node]
+
+Démarrez votre nœud :
+
+```sh
+peppy node run hello_world:v1
+```
+Cela exécute la commande `run_cmd` de la configuration de processus dans `peppy.json5`.
+Le format est `<node_name>:<tag>` pour un nœud déjà présent dans la pile de nœuds.
+
+`peppy node run` choisit également l'[horloge](/fr/advanced_guides/system_clock/#clock-domains) que lit l'instance. `--clock <DOMAIN>` la lie à un domaine déjà actif, désigné par `wall`, par un nom court ou par un nom qualifié `name@core_node` lorsqu'un même nom existe sur plusieurs machines ; `--publish-clock <DOMAIN>` déclare un domaine et démarre cette instance comme son producteur. Les deux options sont mutuellement exclusives, et une instance qui n'en indique aucune lit l'horloge système (`wall`) :
+
+```sh
+peppy node run sim_mujoco:v1 -i simulation_inst --publish-clock simulation cameras_enabled=false state_rate_hz=100
+peppy node run openarm_sim_arm:v1 -i arm_inst --clock simulation
+```
+
+`--restart POLICY` définit la [politique de redémarrage](/fr/guides/launch_files/#restart-policy) de l'instance (`never`, `on_failure` ou `always`), en priorité sur `framework.restart` du nœud ; `--max-restarts N` plafonne les tentatives consécutives de redémarrage, démarrages échoués inclus, et la sortie ou l'échec de démarrage suivant laisse l'instance à l'état `failed` ; cette option nécessite `--restart on_failure` ou `--restart always`.
+
+Un nœud dont le manifeste déclare [`execution.endpoints`](/fr/guides/first_node/#serving-a-page-or-an-mcp-endpoint) termine `node run` en affichant les URL servies par son instance, une par adresse de la machine qui l'héberge, la boucle locale en premier :
+
+```
+Started node instance 'panel_inst' (pid: 12345)
+Web pages:
+  panel_inst (openarm_web_commander:v1) @cn-sweet-edison
+    panel  http://127.0.0.1:8765
+           http://100.123.58.116:8765
+```
+
+La commande `node run` affiche le chemin d'un fichier journal permettant d'inspecter la sortie du nœud.
+Par exemple :
+```sh
+cat /home/ubuntu/.peppy/logs/run/elegant-solomon-5423_20260217_101523_412Z.log
+[2026-02-17T10:15:23.599+00:00] Executing run_cmd: uv run hello_world (working_dir: /home/ubuntu/.peppy/instances/elegant-solomon-5423)
+[2026-02-17T10:15:23.837+00:00] [stdout] hello world count 1
+[2026-02-17T10:15:26.848+00:00] [stdout] hello world count 2
+[2026-02-17T10:15:29.852+00:00] [stdout] hello world count 3
+```
+
+Chaque ligne commence par l'heure de la machine à la milliseconde près avec son décalage UTC, afin de pouvoir ordonner les lignes de deux machines situées dans des fuseaux horaires différents. Le nom d'un fichier journal indique l'heure UTC de sa création (suffixe `Z`), de sorte que les noms des journaux d'une instance se trient par ordre chronologique.
+
+### Comment une instance démarre [#how-an-instance-starts]
+
+`peppy node run`, `peppy stack launch` et `peppy stack join` démarrent tous une instance en trois phases :
+
+1. **Ready (jusqu'à 600 s) :** le démon lance `run_cmd` (ou le conteneur) comme leader d'un nouveau groupe de processus et attend que `peppylib` signale qu'il est prêt. `peppylib` envoie ce signal dès sa connexion à la messagerie et le début de l'écoute des demandes d'arrêt, *avant* l'exécution de votre fonction `setup`.
+2. **Setup (`setup_timeout_secs`, 15 s par défaut) :** le démon attend le retour de votre fonction `setup`. Les nœuds qui attendent du matériel externe, des simulateurs ou des services distants peuvent augmenter ce délai dans `peppy.json5` via `execution.setup_timeout_secs` (de 1 à 540 secondes). Gardez une valeur serrée afin qu'une initialisation bloquée échoue rapidement. En cas d'expiration, l'erreur indique le délai et précise s'il vient du manifeste ou de la valeur par défaut.
+3. **Endpoints (jusqu'à 15 s) :** si le manifeste déclare [`execution.endpoints`](/fr/guides/first_node/#serving-a-page-or-an-mcp-endpoint), le démon attend que le nœud annonce chaque socket déclaré.
+
+```json5 title="peppy.json5"
+{
+  // ...
+  execution: {
+    language: "rust",
+    run_cmd: ["./target/release/arm_driver"],
+    // The setup waits for the arm controller, which can take two minutes to boot.
+    setup_timeout_secs: 180,
+  },
+}
+```
+
+Les nœuds peuvent lire leur délai d'initialisation effectif à l'exécution (`node_runner.setup_timeout()` en Rust sous forme de `Duration`, `node_runner.setup_timeout_secs()` en Python sous forme d'`int`) afin de signaler une erreur plus claire avant l'expiration imposée par le démon. Les nœuds autonomes et le [harnais de test](/fr/advanced_guides/testing/) lisent la même valeur dans le manifeste.
+
+Lorsque l'instance signale qu'elle est prête, le démon émet une ligne de progression qui réinitialise le délai d'inactivité de démarrage du lancement ([Délais d'expiration au lancement](/fr/guides/launch_files/#launch-timeouts)). Comme le budget maximal d'initialisation (540 s) est inférieur au délai d'inactivité de démarrage par défaut (600 s), une fonction `setup` bloquée silencieusement remonte toujours l'erreur plus explicite de dépassement de `setup_timeout_secs` plutôt qu'un simple délai d'inactivité générique.
+
+**Si le démarrage est interrompu** (dépassement de `setup_timeout_secs`, échec d'annonce d'un point de terminaison, dépassement du délai de lancement, `peppy stack reset` ou Ctrl+C dans la CLI) :
+
+- **Avant le signal ready** : le nœud ne peut pas encore recevoir de demandes d'arrêt, le démon tue donc immédiatement tout son groupe de processus.
+- **Après le signal ready** : le démon exécute la séquence normale d'arrêt propre puis forcé ([`peppy node stop`](#stopping-your-node)), en envoyant une demande d'arrêt, en attendant le délai de grâce et la fermeture du runtime, puis en tuant le groupe de processus. Les [hooks d'arrêt](/fr/guides/first_node/#graceful-shutdown) enregistrés s'exécutent afin de libérer proprement les verrous ou l'état de simulation partiellement initialisés. `peppy stack reset` attend la fin de cet arrêt avant de vider la pile.
+
+En Python, un `async def setup` s'annule à son prochain `await`, tandis qu'un `setup` synchrone bloque le traitement de l'arrêt jusqu'à son retour (ou jusqu'à l'arrêt forcé à l'échéance). Voir le [guide du cycle de vie d'arrêt](/fr/advanced_guides/shutdown/).
+
+### Enchaîner ajout, compilation et démarrage [#chaining-add-build-and-run]
+
+Maintenant que vous connaissez les trois étapes, `peppy node add` propose des options pour les enchaîner automatiquement :
+
+- `--build` (`-b`) exécute `peppy node build` immédiatement après le succès de l'ajout.
+- `--run` (`-r`) démarre également une instance une fois la compilation terminée, et implique `--build`.
+- `--sync` (`-s`) exécute `peppy node sync` **avant** l'ajout, afin que l'instantané intègre vos modifications dans `peppy.json5`. Valable uniquement pour les sources sur le système de fichiers local ; les sources distantes Git/HTTP sont synchronisées côté serveur lors de la récupération.
+
+```sh
+peppy node add -sb .    # sync, then add, then build
+peppy node add -sr .    # sync, then add, then build, then run an instance
+```
+
+:::tip
+`-sb` et `-sr` sont les raccourcis dont vous vous servirez en permanence pendant le développement. La boucle d'édition habituelle consiste à modifier `peppy.json5` ou le code source, lancer `peppy node add -sr .`, consulter les journaux et itérer. Sans `-s`, un répertoire de liaisons `.peppy/` obsolète peut présenter une interface périmée au démon ; sans `-r`, il faut faire suivre chaque ajout et compilation d'un `peppy node run` séparé. Les regrouper ramène tout le cycle « j'ai modifié quelque chose, je le lance » à une seule commande.
+
+Les options propres à l'exécution (arguments `key=value` en fin de ligne, `--instance-id`, `--link KEY@VALUE`, `--vacant-link SLOT=<why>`, `--clock DOMAIN`, `--publish-clock DOMAIN`, `--restart POLICY` et `--max-restarts N`) ne sont acceptées qu'avec `-r`/`--run` ; les combiner avec un simple `peppy node add` est refusé dès l'analyse des arguments afin qu'un paramètre important ne soit pas ignoré silencieusement. Placez les arguments `key=value` **après** le chemin source (par ex. `peppy node add -sr . frequency=30`) pour que l'argument positionnel source ne soit pas confondu avec eux. `--link` reflète l'option `peppy node run --link` et exécute le même validateur ; voir [Liaisons et routage](/fr/advanced_guides/topics/#bindings-and-routing).
+:::
+
+### Lorsqu'une commande de nœud se termine prématurément [#when-a-node-command-ends-early]
+
+`peppy node add`, `build` et `run` soumettent chacune un objectif au démon et en suivent l'achèvement. Si le démon refuse ou fait échouer l'objectif, la CLI affiche le [type d'échec](/fr/guides/launch_files/#how-a-stack-command-ends), la raison et (en cas d'échec) le chemin du journal, puis quitte avec le code `3` (refusé) ou `4` (échoué). Voir [Codes de sortie des autres commandes](/fr/advanced_guides/calling_instances/#exit-statuses-of-the-other-commands).
+
+```
+Error: Node add refused (busy): action already in progress (times out in 590s), use `--force` to force adding the node
+Error: Node build failed (attempt_failed): build_cmd `uv sync` failed with status exit status: 2. Log file: ~/.peppy/logs/build/hello_world_v1_20260121_224901_312Z.log
+```
+
+**Refus pour occupation (`busy`) :** le démon refuse `add`, `build`, `run`, `stop` et `remove` avec le type `busy` tant qu'une autre opération concurrente détient la pile (modification de pile, `peppy stack reset`, réservation d'un lancement distant ou ajout/compilation/démarrage simultané du même nœud). Réessayez une fois cette opération terminée, ou passez `--force` à `peppy node add` / `peppy node build` pour annuler et remplacer un ajout ou une compilation en cours de ce nœud (la commande remplacée quitte avec le code `5`).
+
+**Ctrl+C et déconnexion :**
+
+- **1er Ctrl+C** : envoie une demande d'annulation au démon. Le démon interrompt l'opération à l'étape courante (un ajout annulé ne publie rien ; une compilation annulée tue `build_cmd` et laisse le nœud à `Added` ; un démarrage annulé arrête l'instance en cours de lancement). La CLI attend le nettoyage dans la seule limite de `--max-timeout` et quitte avec l'issue de l'objectif (`5` annulé, `0` si déjà terminé, `4` si déjà échoué). Pour les commandes chaînées (`peppy node add --run`, `--build`, ou `peppy node run` déclenchant une compilation), Ctrl+C quitte avec `130` et ignore toutes les étapes suivantes même si l'étape active a fini la première.
+- **2e Ctrl+C** : cesse d'attendre le nettoyage une fois l'annulation reçue par le démon (le nettoyage continue en arrière-plan) et quitte avec `130`.
+- **3e Ctrl+C** : quitte immédiatement.
+- **Processus/terminal fermé** : si la CLI disparaît sans envoyer d'annulation, le démon détecte l'absence de l'appelant et annule l'objectif 1 minute plus tard (comme pour les [commandes de pile](/fr/guides/launch_files/#how-a-stack-command-ends)).
+
+```
+Cancelling the node build; press Ctrl-C again to stop waiting for its end
+Error: Node build was cancelled by its caller. Log file: ~/.peppy/logs/build/hello_world_v1_20260121_224901_312Z.log
+```
+
+**Délais d'expiration et retard de sortie :**
+
+- `--idle-timeout` et `--max-timeout` limitent le temps d'attente de la CLI. En cas de dépassement, la CLI quitte avec le code `1`, ce qui entraîne l'annulation de l'objectif côté démon.
+- La CLI met en tampon jusqu'à 65 536 lignes de sortie non lues. Si le retard dépasse cette limite, la CLI annule l'objectif, signale le retard et quitte avec le code `1`.
+
+## Vérifier l'état des nœuds [#checking-node-status]
+
+Affichez tous les nœuds ajoutés et en cours d'exécution :
+
+```sh
+peppy stack list
+```
+
+Vous devriez voir un affichage semblable à celui-ci :
+
+```
+$ peppy stack list
+┌─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ Core node: cn-funny-salamander (host: robot-host)                                                                               │
+├─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ Node stack                                                                                                                      │
+│                                                                                                                                 │
+│ ┌─────────────────────────────────────────┬───────┬───────────┬──────────────────────────────────────────────────────────────┐  │
+│ │ NODE                                    │ STAGE │ INSTANCES │ PATH                                                         │  │
+│ ├─────────────────────────────────────────┼───────┼───────────┼──────────────────────────────────────────────────────────────┤  │
+│ │ cn-funny-salamander:v0.10.0             │ Root  │ 1 running │ ~/.peppy/bin                                                 │  │
+│ │ hello_world:v1                          │ Ready │ 1 running │ ~/.peppy/built_nodes/hello_world_v1/3f9a1c2e5d7b8a4f.tar.zst │  │
+│ └─────────────────────────────────────────┴───────┴───────────┴──────────────────────────────────────────────────────────────┘  │
+│                                                                                                                                 │
+│ Instance bindings                                                                                                               │
+│                                                                                                                                 │
+│ ┌─────────────────────────────────────────┬─────────────────────────────────┬─────────┬─────────┬──────────┬───────┬──────────┐ │
+│ │ NODE                                    │ INSTANCE                        │ STATUS  │ HEALTH  │ RESTARTS │ CLOCK │ BINDINGS │ │
+│ ├─────────────────────────────────────────┼─────────────────────────────────┼─────────┼─────────┼──────────┼───────┼──────────┤ │
+│ │ cn-funny-salamander:v0.10.0             │ cn-funny-salamander             │ running │ healthy │ 0        │ wall  │ (none)   │ │
+│ ├─────────────────────────────────────────┼─────────────────────────────────┼─────────┼─────────┼──────────┼───────┼──────────┤ │
+│ │ hello_world:v1                          │ suspicious-swanson-5880         │ running │ healthy │ 0        │ wall  │ (none)   │ │
+│ └─────────────────────────────────────────┴─────────────────────────────────┴─────────┴─────────┴──────────┴───────┴──────────┘ │
+│                                                                                                                                 │
+│ Dependencies                                                                                                                    │
+│   (none)                                                                                                                        │
+└─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+Par défaut, `peppy stack list` découvre tous les nœuds cœur actifs dans le même espace de noms de messagerie et affiche un panneau par nœud cœur (le local d'abord, puis par ordre alphabétique) :
+
+- **Filtrer sur une machine** : `peppy stack list --core-node <name>`.
+- **Vérifier un arrêt ou un bail** via le panneau du coordinateur ou du démon autonome. Il affiche chaque bail actif sous sa copie et répertorie séparément les baux portant sur des copies supprimées. Un arrêt (`halt`) apparaît en haut du panneau et à la fin du rapport.
+- **Lire la sortie JSON** avec `peppy stack list --json`. Chaque entrée de `core_nodes` donne l'identité du démon, `launch`, `reservation`, [`copies`, `copy_change`, `launch_copies`](/fr/guides/launch_files/#copies), [`halted`, `halted_by`, `leases`](/fr/advanced_guides/fleet/#the-command-line), ainsi que soit son graphe `stack` (`nodes`, `edges`), soit `error`. Un participant renvoie `null` pour les champs d'arrêt et de bail. Une requête de baux échouée laisse aussi ces champs à `null`, signale `lease_error` à côté du graphe et fait sortir la commande avec un code non nul.
+- **Panneaux supplémentaires affichés s'ils existent** : `Instance endpoints` (pages web et URL MCP), `Instance pairings`, et les lignes de propriété de lancement (`Slice of launch ...`, ou `Reserved for launch ...` accompagnée de la commande reset permettant de lever la réservation).
+- **Cas particuliers** : si deux démons actifs entrent en collision sur le même nom, ils sont regroupés dans un panneau d'avertissement. Si un nœud cœur disparaît en cours de requête, les autres panneaux s'affichent quand même, celui manquant affiche une erreur et la commande quitte avec un code non nul. Les tableaux s'adaptent automatiquement à la largeur du terminal et ne sont jamais repliés lorsqu'ils sont redirigés dans un tube.
+
+La colonne `STAGE` indique l'étape du cycle de compilation de chaque nœud :
+
+- **`Added`** : enregistré et mis en attente, mais pas encore compilé.
+- **`Building`** : compilation en cours. Une commande `peppy node build` concurrente est refusée sauf si `--force` est passé pour l'annuler et la remplacer. Un artefact en cache correspondant évite d'exécuter `build_cmd`, sauf si `--rebuild` est spécifié.
+- **`Ready`** : l'artefact compilé est présent sur disque et prêt à tourner (zéro ou plusieurs instances).
+- **`Root`** : le nœud cœur intégré (toujours 1 instance en cours d'exécution).
+
+La colonne `INSTANCES` résume l'état des instances (`starting`, `running`, `restarting`, `finished`, `failed`). Utilisez [`peppy node info`](#inspecting-a-node-with-peppy-node-info) pour consulter les identifiants d'instances individuels et leurs journaux.
+
+Le tableau **`Instance bindings`** affiche une ligne par instance (pour les nœuds ayant au moins une instance) et indique ses liaisons `depends_on` résolues :
+
+- **Emplacements de producteurs** (`depends_on.nodes` / `depends_on.contracts`) : affichés sous la forme `link_id → producer` (les emplacements à cardinalité multiple listent tous les membres dans l'ordre du plan ; les emplacements `zero_or_more` vides ou `zero_or_one` vacants affichent `(empty set)`).
+- **Cibles démon** ([`depends_on.daemon`](/fr/advanced_guides/core_node_functions/#daemon-targets)) : liées automatiquement au démon hôte sous son identifiant d'instance propre au démarrage.
+- **`(none)`** : l'instance n'a aucune liaison producteur (les emplacements d'appairage et d'observateur apparaissent dans le tableau distinct `Instance pairings`).
+
+Voir [Liaisons et routage](/fr/advanced_guides/topics/#bindings-and-routing) pour les règles d'emplacements et `--link`.
+
+### Santé et cycle de vie des instances [#instance-health-and-lifecycle]
+
+Le tableau `Instance bindings` suit quatre colonnes d'exécution pour chaque instance :
+
+- **`STATUS`** :
+  - `starting` : le processus démarre et franchit sa barrière de santé initiale.
+  - `running` : démarrée et active.
+  - `restarting` : terminée et en attente du temporisateur de délai de sa [politique de redémarrage](/fr/guides/launch_files/#restart-policy). Un redémarrage échoué revient à `restarting` jusqu'à atteindre `max_restarts` (ou un refus du démon), laissant l'instance en état `failed`.
+  - `finished` / `failed` : états finaux après une sortie propre (`finished`) ou un crash/arrêt forcé (`failed`).
+- **`HEALTH`** : `healthy`, `degraded` ou `unhealthy` pour les instances `running` ; `-` lorsqu'aucun processus ne tourne (`restarting`, `finished`, `failed`). Une instance `degraded` répond à ses contrôles de santé mais publie un topic en dessous de sa fréquence déclarée (voir [Fréquences des topics](#topic-rates)).
+- **`RESTARTS`** : nombre de fois qu'un processus redémarré a atteint l'état `running`.
+- **`CLOCK`** : `wall`, ou un domaine simulé (`name@core_node`). Voir [Horloge système](/fr/advanced_guides/system_clock/).
+
+#### Surveillance de la santé [#health-monitoring]
+
+Tant qu'une instance est `running`, le démon la sonde toutes les **5 secondes** (délai d'attente de 3 secondes par vérification) :
+
+- **1 à 2 vérifications manquées** : reste `healthy` (les brefs ralentissements de l'hôte ou d'une VM sont uniquement journalisés au niveau debug).
+- **3 vérifications consécutives manquées (~20 s)** : marquée `unhealthy`. Le processus est toujours en vie, mais ne répond plus (interblocage ou déconnexion de la messagerie).
+- **1 vérification réussie** : repasse à `healthy`.
+- **60 secondes sans réponse (sous `on_failure` ou `always`)** : le démon tue le processus qui ne répond plus (`SIGTERM`, puis `SIGKILL` sur son groupe de processus après le délai de grâce d'arrêt et la fermeture du runtime, 12 s par défaut) et traite cette sortie comme un échec vis-à-vis de la politique de redémarrage.
+  - L'arrêt forcé survient entre 52 et 68 secondes après le début du silence du nœud (60 s depuis la dernière vérification répondue plus la fenêtre de la vérification en cours), volontairement plus long qu'un redémarrage du chien de garde d'un routeur Honez géré (jusqu'à 45,5 s plus les vérifications en cours), afin qu'une reprise du routeur ne tue jamais des nœuds sains.
+  - **Protection contre les pannes globales** : si au moins deux instances hors nœud cœur tournent sur le démon et qu'*aucune* n'est saine, le démon suppose une panne locale de la messagerie et suspend la terminaison des instances jusqu'à ce qu'au moins une réponde de nouveau. Une instance silencieuse isolée reste tuée.
+  - Sous `never`, une instance `unhealthy` n'est jamais tuée.
+
+#### Fréquences des topics [#topic-rates]
+
+Un topic peut déclarer la fréquence qu'il doit tenir via `rate_hz`. Tant qu'une instance est `running`, le démon compare sa fréquence réelle de publication de chacun de ces topics avec la fréquence déclarée. Une instance qui publie en dessous apparaît comme `degraded` (en jaune), et une section `Flagged topics` sous les tableaux répertorie chacun de ces topics avec sa fréquence mesurée et sa fréquence déclarée. Le démon n'évalue un topic que tant que le processus de l'instance tourne et qu'aucun arrêt n'est en cours ; une instance sans processus n'a donc aucun topic signalé :
+
+```
+Flagged topics
+
+  arm_inst
+    joint_state (contract arm:v1) at 31.2 Hz, declared 100 Hz
+```
+
+Une instance `degraded` n'est jamais tuée ni redémarrée pour cette raison : la fréquence d'un topic et les contrôles de santé sont indépendants, et une instance qui ne répond à aucun contrôle de santé apparaît `unhealthy` quoi que fassent ses topics. [`peppy node info`](#inspecting-a-node-with-peppy-node-info) affiche la même santé, avec une ligne `below rate:` sous l'instance pour chacun de ces topics. `peppy stack list --json` fournit pour chaque instance son champ `health` (`healthy`, `degraded` ou `unhealthy`, ou `null` sans processus), à côté de `healthy` (résultat des seuls contrôles de santé) et de `flagged_topics` (chacun avec `topic`, `declared_hz` et `measured_hz`).
+
+[`peppy stack topics`](/fr/advanced_guides/stack_topics/) affiche chaque topic de la pile avec ses fréquences, ses pertes et sa latence de livraison, et [Topics de la pile](/fr/advanced_guides/stack_topics/#a-topic-below-its-declared-rate) explique la règle qui signale un topic.
+
+#### Processus terminés et nettoyage [#exited-processes-and-cleanup]
+
+Lorsqu'un processus se termine de lui-même, le démon détecte directement sa sortie (sans attendre de contrôle de santé), tue tout processus fils restant dans son groupe de processus (jusqu'à 30 s pour les conteneurs Lima sur macOS), puis le fait passer à `restarting`, `finished` ou `failed` selon sa politique de redémarrage.
+
+Les instances ne sont **jamais retirées automatiquement** de la pile lorsqu'elles sont `unhealthy`, `finished` ou `failed`, afin que vous puissiez diagnostiquer ce qui s'est passé. Effacez-les avec [`peppy node stop`](#stopping-your-node) (qui annule aussi une instance en état `restarting`), [`peppy node remove`](#removing-your-node) ou un nouveau lancement. Voir [Redémarrer une instance en échec](/fr/guides/launch_files/#starting-a-failed-instance-again) pour les étapes de reprise.
+
+Chaque événement de cycle de vie (changements de santé, topics passant sous leur fréquence déclarée ou se rétablissant, sorties, arrêts sur défaut de santé, suspensions pour panne globale et redémarrages) est consigné dans `~/.peppy/stack_log.log` et exporté lorsque l'[export de journaux OpenTelemetry](/fr/advanced_guides/opentelemetry/) est activé.
+
+### Arrêt du démon et prévention des processus orphelins [#daemon-shutdown-and-orphan-prevention]
+
+Peppy garantit qu'aucun nœud (ni aucun sous-processus qu'il a lancé) ne survit au démon :
+
+- **Nettoyage du groupe de processus à la sortie** : chaque fois qu'un nœud se termine (proprement, sur crash ou sur arrêt pour défaut de santé) ou échoue au démarrage, Peppy tue l'intégralité de son groupe de processus. (Les sous-processus qui se détachent explicitement dans un nouveau groupe de processus ou une nouvelle session échappent à ce groupe.)
+- **Arrêt propre du démon (`Ctrl+C`, `systemctl stop`, `SIGTERM`, ou `SIGHUP` lorsque le terminal exécutant `peppy service serve` se ferme)** : le démon envoie une demande d'arrêt coopératif à chaque nœud lancé (déclenchant les jetons d'annulation et les [hooks d'arrêt](/fr/advanced_guides/shutdown/)), attend `shutdown_grace_secs` (**5 s** par défaut) plus la brève fermeture du runtime, puis tue de force tout groupe de processus encore actif. Il n'attend **pas** `daemon_grace_secs`. Un démon démarré via `nohup` continue d'ignorer `SIGHUP` et survit à son terminal.
+- **Arrêt brutal du démon (crash, OOM, `SIGKILL`)** :
+  - **Comportement du routeur** : sous Linux, le noyau arrête `honezd` lorsque le démon meurt. Sur macOS, un démon lancé depuis un terminal peut laisser `honezd` actif (arrêtez-le avec `pkill -f honezd_config_<port>.json5` si le démarrage suivant indique que le port est utilisé) ; sous le service `launchd` installé sur macOS, `launchd` nettoie le groupe de processus du démon et le redémarre. Sous Linux avec `systemd`, `systemd` tue tous les processus de l'unité (y compris les nœuds) et redémarre le démon.
+  - **Chien de garde des nœuds** : chaque nœud lancé suit l'identifiant de démarrage unique du démon qui l'a démarré et s'arrête de lui-même si l'une des deux conditions suivantes se produit :
+    1. Le battement de cœur de son démon reste muet pendant `daemon_grace_secs` (**180 s** par défaut, minimum 30 s). Cette fenêtre généreuse évite les faux arrêts lors de brefs ralentissements ou de redémarrages d'un routeur géré (qui conservent le même identifiant de démarrage du démon).
+    2. Un *nouveau* démon pour le même nœud cœur émet un battement de cœur après la disparition de l'ancien démon. Comme un nouveau démon démarre avec une pile vide, les nœuds orphelins s'arrêtent immédiatement au lieu d'attendre 3 minutes. (Les démons sur d'autres nœuds cœur, d'autres ports ou en collision de nom n'arrêtent jamais vos nœuds.)
+  - **Sortie du nœud** : le démon lit la sortie standard et la sortie d'erreur de chaque nœud ; lorsqu'un démon meurt, plus aucun processus ne lit ces flux et chaque écriture échoue. Le nœud redirige alors cette sortie vers `/dev/null` afin que ses lignes de journal ne puissent pas bloquer son arrêt. Sous Linux, il le fait dès la disparition du lecteur ; sur les autres systèmes, avant que le chien de garde ou un signal `SIGINT`/`SIGTERM` ne déclenche l'arrêt.
+
+Configurez ces deux délais dans `~/.peppy/conf/peppy_config.json5` ([Configuration du démon](/fr/advanced_guides/daemon_config/)) ; redémarrez le démon pour appliquer les changements :
+
+```json5
+// peppy_config.json5
+{
+  lifecycle: {
+    // Seconds a node waits without a daemon heartbeat before it self-terminates
+    // to avoid orphaning. Default: 180 (3 minutes). Minimum: 30.
+    daemon_grace_secs: 180,
+
+    // Seconds a clean shutdown and `peppy node stop` wait for a node to exit
+    // cooperatively before force-killing it. Raise it for nodes that need longer
+    // to park actuators or release hardware. Default: 5. Minimum: 1.
+    shutdown_grace_secs: 5,
+  },
+}
+```
+
+:::caution
+`daemon_grace_secs` doit valoir au moins 30 secondes afin que de brefs ralentissements ou des redémarrages de routeur ne déclenchent pas le chien de garde des nœuds. `shutdown_grace_secs` doit valoir au moins 1 seconde.
+:::
+
+## Inspecter un nœud avec `peppy node info` [#inspecting-a-node-with-peppy-node-info]
+
+Lorsque la vue condensée de `stack list` ne suffit plus, `peppy node info` affiche la [description](/fr/reference/concepts/#descriptions) du nœud, son étape, ses instances actuellement suivies avec leurs états individuels et leur dernière santé connue, ainsi que les chemins de son journal d'ajout et des journaux d'exécution de chaque instance. La commande attend une référence `<node_name>:<node_tag>` vers un nœud **déjà ajouté à la pile** ; elle ne lit ni le système de fichiers ni aucune source Git/HTTP, exécutez donc d'abord `peppy node add` si le nœud n'est pas encore dans la pile :
+
+```sh
+peppy node info hello_world:v1
+```
+
+```
+[INFO] Getting node info for hello_world:v1...
+
+Node Information
+==================================================
+
+Name:      hello_world
+Tag:       v1
+Language:  Python
+Build cmd:   uv sync
+Run cmd: uv run hello_world
+
+Description
+--------------------------------------------------
+A node that publishes a greeting with a count, every 3 seconds.
+
+Node Stack Status
+--------------------------------------------------
+Stage:     Ready
+Instances: 2 tracked
+           - suspicious-swanson-5880  [running]  healthy  restart on_failure (default), 0 restarts
+           - flamboyant-penrose-9622  [running]  healthy  restart on_failure (default), 0 restarts
+
+Logs
+--------------------------------------------------
+hello_world:v1
+  Add log: /home/ubuntu/.peppy/logs/add/hello_world_v1_20260416_101124_613Z.log
+  Run logs:
+    - suspicious-swanson-5880: /home/ubuntu/.peppy/logs/run/suspicious-swanson-5880_20260416_101131_207Z.log
+    - flamboyant-penrose-9622: /home/ubuntu/.peppy/logs/run/flamboyant-penrose-9622_20260416_101131_318Z.log
+
+Exposed Interfaces
+--------------------------------------------------
+Emitted Topics:
+  - message_stream (qos: SensorData)
+
+Integrity
+--------------------------------------------------
+Config SHA256: 67505086f8ac099d0861cb5dfa539b1c8c3c9354ad90ed7713a5147c7cb43342
+```
+
+C'est généralement le moyen le plus rapide de savoir « mon nœud est-il déjà compilé ? » et « où se trouve le journal de cette instance précise ? ». Le chemin `Add log` est celui où écrit `peppy node add` ; un journal d'exécution correspond à un processus d'une instance, `<instance_id>_<timestamp>.log`, de sorte qu'un redémarrage ouvre un nouveau fichier et la liste affiche le plus récent. Les journaux de compilation résident sous `~/.peppy/logs/build/` et sont affichés directement par `peppy node build` lors de son exécution.
+
+Chaque ligne d'instance se termine par sa [politique de redémarrage](/fr/guides/launch_files/#restart-policy) et le niveau qui l'a définie, suivis du nombre de redémarrages effectués :
+
+- Le niveau peut être `instance entry` (l'entrée du lanceur, ou un ajustement), `--restart` (l'option de `peppy node run` et `peppy node add --run`), `peppy.json5` (le propre `framework.restart` du nœud), `launcher root` ou `default` (aucun niveau n'en a défini, donc `on_failure`). Un plafond s'affiche à côté de la politique sous la forme `max_restarts N`.
+- Une instance `restarting` ajoute le numéro de tentative attendue et `next start in N s`, ou ``next start due; it waits for the last exit's notices to other daemons, or for a stack launch, build, join or removal or a `peppy node remove` in progress on this daemon`` une fois l'attente écoulée si le redémarrage n'a pas encore débuté.
+- Une instance `failed` ajoute ``attempt N refused: max_restarts M reached, failed starts included`` lorsque le plafond a mis fin aux redémarrages, ou `attempt N refused` lorsque le démon a refusé de la redémarrer (le journal de pile indique pourquoi).
+- Toute instance qui s'est terminée ajoute sa dernière sortie, telle que `last exit: exit code 1`, `last exit: signal 9 (SIGKILL)` ou `last exit: killed after 60 s without an answered health check`, ou la raison pour laquelle un démarrage a échoué.
+
+La section `Description` suit les informations de base du nœud et affiche chaque paragraphe de son `manifest.description`, replié à la largeur du terminal. `Exposed Interfaces` résume les topics, services et actions publiés par le nœud d'après son `peppy.json5` ; les interfaces consommées ont leur propre section `Consumed Interfaces`, et une section `Dependencies` répertorie les emplacements (`link_id`) par lesquels elles transitent. Un nœud doté de paramètres dispose aussi d'une section `Parameters`, et les étiquettes ou un bloc conteneur ajoutent une ligne `Labels:` ou `Container:` sous `Node Information` ; chaque élément vide est omis, comme ci-dessus. Sous `Emitted Topics`, un topic natif (dont le nœud déclare lui-même le format dans son `peppy.json5`) indique sa QoS, comme `message_stream` ci-dessus. Un topic natif qui conserve ses messages les plus récents pour les abonnés rejoignant plus tard indique également sa rétention, par exemple `  - robot_mode (qos: Reliable, retention: latest 3)`. Un topic adossé à un [contrat](/fr/advanced_guides/contract_implementation/) ou à un [appairage](/fr/advanced_guides/pairing/) indique son emplacement plutôt qu'une QoS, par exemple `  - video_stream (via implements slot: cam)`. Sa QoS provient du contrat ou de l'appairage ; un topic adossé à un contrat hérite de la rétention du contrat, tandis qu'un topic adossé à un appairage est toujours uniquement en direct. `Config SHA256` est l'empreinte de la configuration transmise à peppygen ; c'est la valeur que vérifie `peppy node add` pour refuser un instantané obsolète et vous inviter à lancer `peppy node sync`.
+
+Une instance d'un nœud qui déclare [`execution.endpoints`](/fr/guides/first_node/#serving-a-page-or-an-mcp-endpoint) liste chaque point de terminaison sous sa ligne d'instance au format `label (kind)  url`, à raison d'une ligne par URL :
+
+```
+Instances: 1 tracked
+           - panel_inst  [running]  healthy  restart on_failure (default), 0 restarts
+               panel (page)  http://127.0.0.1:8765
+               panel (page)  http://100.123.58.116:8765
+```
+
+## Appeler une instance en cours d'exécution [#calling-a-running-instance]
+
+`peppy node describe <instance>` affiche les topics, services et actions d'une instance en cours d'exécution avec leurs descriptions et leurs formats de messages. `peppy node call <instance> <member>` appelle l'un de ses services ou actions, et `peppy node echo <instance> <topic>` affiche les messages de l'un de ses topics, sans écrire de code :
+
+```sh
+peppy node call camera_inst camera.set_brightness --set value=12
+```
+
+```text
+{"outcome":"completed","response":{"applied":true}}
+```
+
+Consultez [Appeler une instance en cours d'exécution](/fr/advanced_guides/calling_instances/) pour le nommage des membres, les options permettant de fournir un message, le format de sortie et les codes de sortie.
+
+## Arrêter votre nœud [#stopping-your-node]
+
+Lorsque vous avez terminé, vous pouvez arrêter votre nœud :
+
+```sh
+peppy node stop <instance-id>
+```
+
+Cela arrête **une instance** du nœud `hello_world:v1`, mais le nœud lui-même reste dans la pile de nœuds. `peppy node stop` efface également une instance `finished`, `failed` ou `restarting`, et interrompt le redémarrage d'une instance relancée par sa [politique de redémarrage](/fr/guides/launch_files/#restart-policy) ; un tout premier démarrage en cours est refusé jusqu'à son achèvement.
+
+L'arrêt est une opération **propre puis forcée**, et la commande bloque jusqu'à ce que le processus de l'instance soit effectivement terminé :
+
+1. Le démon demande à l'instance de s'arrêter de manière coopérative et lui accorde un délai de grâce (`shutdown_grace_secs`, 5 secondes par défaut ; voir [Arrêt du démon et prévention des processus orphelins](#daemon-shutdown-and-orphan-prevention)) pour effectuer son nettoyage. Pour un nœud robotique, c'est le moment de mettre les actionneurs en sécurité, libérer le matériel et vider son état. Dans le nœud, cette demande déclenche le jeton d'annulation du runtime puis exécute les hooks d'arrêt enregistrés ; voir [Arrêt propre](/fr/guides/first_node/#graceful-shutdown) pour la prise en main rapide et le [guide du cycle de vie d'arrêt](/fr/advanced_guides/shutdown/) pour le contrat complet côté nœud.
+2. Si l'instance ne quitte pas de manière coopérative dans les temps (la fenêtre de grâce plus le bref démontage nécessaire à son runtime ensuite), le démon **tue de force tout son groupe de processus** (le nœud et tous les processus fils qu'il a lancés), afin que rien ne reste actif.
+
+Si l'instance a dû être tuée de force, `peppy node stop` affiche un avertissement au lieu de signaler un arrêt propre :
+
+```
+WARN Node instance 'hello_world-...' did not shut down gracefully within the grace period and was force-killed
+```
+
+:::caution
+Un arrêt forcé est brutal : le nœud n'a aucune occasion d'exécuter sa propre logique d'arrêt. Un nœud qui doit arrêter du matériel proprement doit gérer le signal d'arrêt coopératif et quitter rapidement dans le délai de grâce. La même séquence propre puis forcée s'applique à chaque nœud lors de l'arrêt du démon lui-même ; voir [Arrêt du démon et prévention des processus orphelins](#daemon-shutdown-and-orphan-prevention).
+:::
+
+## Supprimer votre nœud [#removing-your-node]
+
+Pour retirer le nœud de la pile de nœuds, exécutez :
+```sh
+peppy node remove hello_world:v1
+```
+
+Si le nœud possède encore des instances suivies, passez `--stop-instances` (sinon la commande demande confirmation). Lors de l'arrêt des instances :
+
+- Le démon envoie une demande d'arrêt coopératif à chaque instance active (ou `SIGTERM` pour les conteneurs dont le service d'arrêt est injoignable) et attend jusqu'à l'échéance d'arrêt forcé (`shutdown_grace_secs` plus le démontage du runtime, 12 secondes par défaut).
+- Toute instance encore en vie à l'échéance voit tout son groupe de processus tué de force, avec un avertissement affiché pour chacune.
+- Si une demande d'arrêt échoue elle-même, la suppression s'interrompt sans tuer de force les instances restantes ; arrêtez manuellement l'instance en cause avec [`peppy node stop`](#stopping-your-node).
+- Si une instance est actuellement en état `starting` (ou passe à `running` après le début de la suppression), la suppression échoue et nomme cette instance ; relancez `peppy node remove <name>:<tag> --stop-instances` une fois le démarrage terminé.
+
+Si vous relancez `peppy stack list`, vous verrez qu'il ne reste que le nœud cœur :
+```
+$ peppy stack list
+┌─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ Core node: cn-funny-salamander (host: robot-host)                                                                               │
+├─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ Node stack                                                                                                                      │
+│                                                                                                                                 │
+│ ┌─────────────────────────────────────────┬───────┬───────────┬──────────────┐                                                  │
+│ │ NODE                                    │ STAGE │ INSTANCES │ PATH         │                                                  │
+│ ├─────────────────────────────────────────┼───────┼───────────┼──────────────┤                                                  │
+│ │ cn-funny-salamander:v0.10.0             │ Root  │ 1 running │ ~/.peppy/bin │                                                  │
+│ └─────────────────────────────────────────┴───────┴───────────┴──────────────┘                                                  │
+│                                                                                                                                 │
+│ Instance bindings                                                                                                               │
+│                                                                                                                                 │
+│ ┌─────────────────────────────────────────┬─────────────────────────────────┬─────────┬─────────┬──────────┬───────┬──────────┐ │
+│ │ NODE                                    │ INSTANCE                        │ STATUS  │ HEALTH  │ RESTARTS │ CLOCK │ BINDINGS │ │
+│ ├─────────────────────────────────────────┼─────────────────────────────────┼─────────┼─────────┼──────────┼───────┼──────────┤ │
+│ │ cn-funny-salamander:v0.10.0             │ cn-funny-salamander             │ running │ healthy │ 0        │ wall  │ (none)   │ │
+│ └─────────────────────────────────────────┴─────────────────────────────────┴─────────┴─────────┴──────────┴───────┴──────────┘ │
+│                                                                                                                                 │
+│ Dependencies                                                                                                                    │
+│   (none)                                                                                                                        │
+└─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+## Étapes suivantes [#next-steps]
+
+Maintenant que vous savez gérer des nœuds dans la pile, vous pouvez :
+
+- Ajouter des [interfaces](/fr/reference/concepts/#interfaces) pour communiquer avec d'autres nœuds
+- Configurer des [paramètres](/fr/reference/concepts/#manifest) pour votre nœud
+- Démarrer plusieurs nœuds simultanément avec des [fichiers de lancement](/fr/guides/launch_files/)

@@ -1,0 +1,568 @@
+---
+title: ペアリング
+description: 明示的なペアリングを備えた名前付き 2 ロールコントラクトによる、ノードインスタンス間のファーストクラスな双方向通信
+sidebar:
+  order: 5
+---
+
+import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
+import armLinkPairing from '../../guides/snippets/pairings/arm_link/peppy.json5?raw';
+import robotArmPythonConfig from '../../guides/snippets/python/robot_arm/peppy.json5?raw';
+import robotArmRustConfig from '../../guides/snippets/rust/robot_arm/peppy.json5?raw';
+import armControllerPythonConfig from '../../guides/snippets/python/arm_controller/peppy.json5?raw';
+import armControllerRustConfig from '../../guides/snippets/rust/arm_controller/peppy.json5?raw';
+import robotArmPython from '../../guides/snippets/python/robot_arm/src/robot_arm/__main__.py?raw';
+import robotArmRust from '../../guides/snippets/rust/robot_arm/src/main.rs?raw';
+import armControllerPython from '../../guides/snippets/python/arm_controller/src/arm_controller/__main__.py?raw';
+import armControllerRust from '../../guides/snippets/rust/arm_controller/src/main.rs?raw';
+
+標準的な Peppy 構成では、ノードは宣言した依存関係から `link_id` を使ってトピックをサブスクライブします。
+これにより有向グラフが形成されます。たとえば `arm_controller` が `robot_arm` に依存していれば `robot_arm` からのトピックを受け取れますが、逆方向の依存を追加するとグラフが循環してしまうため、同じ方法では双方向通信できません。
+
+**ペアリング（Pairing）**は、2 つのノードが本質的に双方向でやり取りする場面のための Peppy のファーストクラス機構です。*ペアリング*は厳密に **2 つのロール**を持つ名前付き・バージョン付きコントラクトです。2 つのノード**インスタンス**（各ロール 1 つずつ）がこのコントラクト上で*ペアリング*され、双方のトピックはペアになった相手（ピア）にのみ流れます。
+
+- **明示的（Explicit）**：ペアは自動発見ではなく、運用者の操作（`peppy node run` の `--link`、またはランチャーの `links:`）によって確立されます。
+- **排他的（Exclusive）**：1 つのペアは 2 つのインスタンス間で結ばれます。スロットはデフォルトで 1 つのペアを保持します。いくつ保持できるかは宣言された[カーディナリティ](#pairing-with-several-peers-through-one-slot)で決まります。すでに埋まっているスカラースロットに対して 2 つ目のインスタンスがペアリングを試みると拒否されます。
+- **トラフィック前のペア確立（Pair-before-traffic）**：ペアはインスタンス起動時に確立されます。未ペアリングの間、スロットは沈黙します（パブリッシュはどこにも届かず、サブスクリプションは何も受信しません）。
+- **終了時の自動解除（Unpair on death）**：いずれかのインスタンスが終了すると、ペアは自動的に解消されます。残った側はスロットが未ペアリングの状態のまま稼働を続け、新しいピアインスタンスが自身に対して起動されるのを待ちます。
+
+ペアリング依存は意図的に**ノード依存グラフから不可視**になっています。互いにペアリングされた 2 つのノードが循環依存を作ることはなく、ビルド時に互いが存在している必要もありません。ペアリングで扱えるのは**トピックのみ**です（[なぜトピックのみなのか？](#why-topics-only)を参照）。他の通信機構との位置づけの違いについては、[通信パターンの選び方](/ja/advanced_guides/communication_patterns/)を参照してください。
+
+## 例：ロボットアームの制御ループ [#example-robot-arm-control-loop]
+
+2 つのノード間で双方向通信が必要なロボットアームを考えてみます。
+
+- **`arm_controller`**：軌道を計画し、関節コマンドを送信します。
+- **`robot_arm`**：物理的な関節を駆動し、その状態を報告します。
+
+```
+        arm_controller (role: controller)      robot_arm (role: arm)
+              │                                       │
+  slot "arm"  │─ emits joint_commands ───────────────▶│  slot "controller"
+              │                                       │
+              │◀─────────────────── emits joint_states│
+              │                                       │
+              └───────────────  ⇌  ───────────────────┘
+                     one pair over arm_link/v1
+```
+
+1 つのペアリングドキュメントで両方向をモデル化します。各トピックではどちらの**ロール**がそれを発行（emit）するかを宣言し、もう一方のロールがそれを消費します。
+
+## ペアリングを定義する [#define-the-pairing]
+
+ペアリングは、Peppy がスキャンするリポジトリ内に配置する独立した `pairing/v1` ドキュメントです（[リポジトリ](/ja/advanced_guides/repositories/)を参照）。コントラクトと同様に `message_format` はここに 1 回だけ定義して両側が参照で継承しますが、コントラクトとは異なり、ペアリングは*双方向*のトピックとそれらを担う 2 つのロールを定義します。
+
+<Code code={armLinkPairing} lang="json5" title="pairings/arm_link/peppy.json5" />
+
+ルールは次のとおりです。
+
+- `roles` には**厳密に 2 つ**の異なるロールを宣言します。
+- `topics` は 1 つのフラットなリストです。すべてのトピックの `emitted_by` は 2 つのロールのいずれかを指定しなければならず、トピック名はリスト全体で一意である必要があります。
+- ペアリングが宣言できるのは**トピックのみ**です。サービスやアクションは宣言できません。
+- ペアリングトピックは**ライブ配信のみ**であり、`retention` は指定できません。
+- トピックには維持すべき[レート](/ja/advanced_guides/stack_topics/#declaring-the-rate-of-a-topic)を `rate_hz` で宣言できます。ペアリング済みインスタンスがこのレートを下回ってパブリッシュすると、デーモンがフラグを立てます。
+- ペアリング自身の説明は `manifest.description` に、各トピックの説明は `name` の後の `description` に記述します。各フィールドにも `$description` を付けられます。[説明（Descriptions）](/ja/reference/concepts/#descriptions)を参照してください。
+
+`peppy repo refresh` を実行するとペアリングがキャッシュされ、`(name, tag)` で参照可能になります。`peppy repo show <name>:<tag>` はそのロールを担うインデックス済みノードとそれを監視するオブザーバーノードを一覧表示し、`peppy repo show <node>:<tag>` はノード側から同じ情報を宣言済みペアリングスロットごとに 1 セクションずつ表示します（[クエリに一致する項目の詳細表示](/ja/advanced_guides/repositories/#show-what-a-query-matches)を参照）。
+
+## ノードを設定する [#configure-the-nodes]
+
+各ノードは `depends_on.pairings` の下に**ペアリングスロット**を宣言し、対象のペアリングコントラクト、自身が担うロール、およびスロット名となる `link_id` を指定します。`link_id` はノード自身のコードおよびペアリングコマンドが*相手側*を指すための名前です。ペアリング中は、スロットが保持する各ペアの先に 1 つのピアインスタンスが存在します。`cardinality` で別途指定しない限りスロットは 1 つのペアを保持します（[1 つのスロットで複数ピアとペアリングする](#pairing-with-several-peers-through-one-slot)を参照）。このページの以降の記述は、断りのない限りこのデフォルト設定を前提としています。
+
+スロットはノードが*どの*会話に参加するかを示し、`interfaces.topics` はコントラクトの実装者や消費者と同じく、*そのスロットを通じて何を使うか*を示します。ペアリングに基づくエントリは `{ link_id, name }` に加え、任意の `refine` ブロック（[後述](#refining-the-pairings-generic-arrays)）と、`topics.emits` ではペアリングのレートを上書きする任意の `rate_hz` を持てます。説明、メッセージ形状、QoS の単一情報源は引き続きペアリングドキュメント側にあるため、これらのエントリにインラインで `description`、`message_format`、`qos_profile`、`retention` を書くと拒否されます。
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={robotArmPythonConfig} lang="json5" title="robot_arm/peppy.json5" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={robotArmRustConfig} lang="json5" title="robot_arm/peppy.json5" />
+  </TabItem>
+</Tabs>
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={armControllerPythonConfig} lang="json5" title="arm_controller/peppy.json5" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={armControllerRustConfig} lang="json5" title="arm_controller/peppy.json5" />
+  </TabItem>
+</Tabs>
+
+2 つのマニフェストは鏡像関係になっており、片側だけを見ても会話の構造が明確にわかります。
+
+| ノード | `arm_link` でのロール | スロット（`link_id`） | ピアへ発行（Emits） | ピアから消費（Consumes） |
+|---|---|---|---|---|
+| `robot_arm` | `arm` | `controller` | `joint_states` | `joint_commands` |
+| `arm_controller` | `controller` | `arm` | `joint_commands` | `joint_states` |
+
+### カバレッジ：発行側は完全一致、消費側は自由 [#coverage-emit-side-complete-consume-side-free]
+
+両方向にはコントラクトと同じ理由で異なる検査規則が適用されます。
+
+- **`emits` は完全一致が必須です。** あるスロットのエントリは、ドキュメント内で `emitted_by` がそのスロットのロールになっているトピックと過不足なく一致していなければなりません（欠落、未知の名前、重複は不可であり、*相手*ロールが発行するトピックも含められません）。ロールが自身のトピックの 1 つを黙って発行しなくなるとピアが壊れてしまうため、ペアリングドキュメントがそれを防ぐ約束として機能します。
+- **`consumes` は部分的でも構いません。** 相手ロールが発行するトピックの任意の部分集合を列挙できます。一部を省略するのはペアリングの一部を無視するための正当な手段であり、そのトピック用のモジュールは生成されないためサブスクリプションも作成できません。これはローカルな判断でありピアに影響しません。相手ロールがトピックを 1 つも発行しないスロットを含め、消費を 0 件にすることも可能です。
+
+自身のロールが発行するトピックを `consumes` に書いたり、ドキュメントに存在しないトピックを書いたりするとエラーになります。いずれもスロットごとに 1 つの集約差分として報告されるため、複数の誤りがあってもエラーが連鎖せず読みやすい 1 つのレポートにまとまります。
+
+すべての参加者スロットは必ずカバーされなければなりません。スロットをペアリングせず、空き（vacant）とも宣言せずにインスタンスを起動すると明確に失敗します。スロットを未ペアリングのままノードを実行するデプロイメントは `--vacant-link 'SLOT=<why>'` または `links: { <slot>: { vacant: "<why>" } }` でその旨を明示します。理由の記述が必須であるため、未ペアリングのスロットは単なる設定漏れではなく、デプロイメントが意図と根拠をもって明記した状態であることが保証されます。
+
+あるスロットを空きにして*よいか*を決めるのはノード自身の責務であり、マニフェストの `depends_on.pairings` エントリに `cardinality: "zero_or_one"` と一度だけ宣言します。これがデプロイメントに依存しない半面です。ノードを読む人はすべてのランチャーを探し回らなくてもどのスロットがピアなしで動作可能か判断でき、未ペアリング起動を許さないスロットをデプロイメント側が無断で緩和することもできません。マニフェストが「空でもよい」と宣言し、デプロイメントが「ここではこの理由で空にする」と明示します。どちらも記述がないスロットは未カバーとなります。必須スロットへの空き指定は、その制限を緩めるためのマニフェストキー名を示して拒否されます。
+
+カバレッジは起動時の問題であり、スロットを通じてノードが宣言するインターフェースには影響しません。空き状態で起動するスロットも、ペアリングされるスロットとまったく同じインターフェース検証を受けます。
+
+### ペアリングの汎用配列を絞り込む [#refining-the-pairings-generic-arrays]
+
+リーダーと任意の多関節デバイス間のペアリングでは、ドキュメント側で全デバイスの関節数を把握できないため、関節ベクトルを汎用（`positions: { $type: "array", $items: "f64" }`、関節ごとに 1 要素）のままにします。一方デバイスノードは自身の関節数を知っているため、スロットの両方向にあるペアリング由来エントリに `refine` ブロックを書いて長さを固定できます。
+
+```json5
+topics: {
+  emits: [
+    { link_id: "leader", name: "joint_states", refine: { message_format: { positions: { $length: 7 } } } },
+  ],
+  consumes: [
+    { link_id: "leader", name: "joint_setpoints", refine: { message_format: { positions: { $length: 7 } } } },
+  ],
+},
+```
+
+生成されるモジュールは固定された長さ（Rust では `[f64; 7]`、Python では長さ検証付きの `list[float]`）を持ちますが、ドキュメントどおりに生成するピア側は汎用のままです。ワイヤー上ではどちらも同じ配列としてエンコードされます。オブザーバーの `consumes` エントリでも、監視対象ロールのトピックを同様に絞り込めます。ブロックの構文や固定可能な範囲のルールはコントラクトエントリと共通であり、[コントラクト実装](/ja/advanced_guides/contract_implementation/#refining-the-contracts-generic-arrays)で解説しています。不正な固定指定はスロットのカバレッジ検査を通過した後にエントリ単位で報告され、解決元のペアリング名が示されます。
+
+## ペアを確立する [#establishing-pairs]
+
+ペアは**インスタンスの起動時に**確立されます。実行時に後からペアを結ぶコマンドはありません。これから起動するインスタンスがペア相手のピアを指定し、相手側には対応する未ペアリングのスロットを持つインスタンスがすでに実行中（または起動中）である必要があります。
+
+また、ピアは同じクロックを参照している必要があります。両端が異なる[クロックドメイン](/ja/advanced_guides/system_clock/#clock-domains)に解決されるペアは、ランチャー起動時でも `peppy node run` 時でも確立時に拒否されます。
+
+```sh
+peppy repo refresh
+peppy node add -s ./robot_arm        # sync interfaces, then add to the stack
+peppy node add -s ./arm_controller
+
+# The first instance has no peer yet. Its manifest declares the slot
+# `cardinality: "zero_or_one"`, so this deployment may declare it vacant; it
+# boots with the slot silent.
+peppy node run --instance-id arm_1 robot_arm:v1 \
+  --vacant-link 'controller=the commander starts after this arm'
+
+# The second instance pairs its `arm` slot with arm_1 at start.
+peppy node run --instance-id ctrl_1 arm_controller:v1 --link arm@arm_1
+```
+
+`--link` の値は `LINK_ID@PEER_INSTANCE[/PEER_LINK]` 形式で、自分のスロット、実行中のピアインスタンス、および（相手が同じペアリングの相補スロットを複数持つ場合にのみ）相手のどのスロットを取るかを指定します。`--vacant-link` の値は `SLOT=<why>` 形式で、最初の `=` で分割されるため、理由の中に `=` が含まれていてもエスケープ不要です。スロットに `--link` も `--vacant-link` も指定せずにノードを実行すると不足スロット名を示すハードエラーとなり、案内される対処法はマニフェストに従います。`zero_or_one` スロットのエラーでは両方の選択肢が示されます。
+
+```sh
+$ peppy node run arm_controller:v1
+Error: instance `brave-lovelace-4821` declares pairing slot `arm` (pairing `arm_link:v1`,
+role `controller`, cardinality `zero_or_one`) with no pair. Pair it (launcher
+`links: { arm: "<peer_instance>" }` / `--link arm@<peer_instance>`), or leave it empty on purpose
+(`links: { arm: { vacant: "<why>" } }` / `--vacant-link 'arm=<why>'`)
+```
+
+`one` スロットのエラーでは、ペアリング名と、空にするために必要な 2 段階（マニフェストキーの変更と空き宣言）が示されるため、ノードが禁止している逃げ道を誤って案内することはありません。
+
+```sh
+Error: instance `brave-lovelace-4821` declares pairing slot `arm` (pairing `arm_link:v1`,
+role `controller`, cardinality `one`) with no pair. Pair it (launcher
+`links: { arm: "<peer_instance>" }` / `--link arm@<peer_instance>`), or, if it is meant to run
+empty, declare `cardinality: "zero_or_one"` on its `depends_on.pairings` entry and then leave it
+empty on purpose (`links: { arm: { vacant: "<why>" } }` / `--vacant-link 'arm=<why>'`)
+```
+
+ランチャーでは、どちらかのインスタンスの `links:` にペアを 1 回宣言します。意図的に未ペアリングにするスロットには、同じマップ内で `{ vacant: "<why>" }` を指定します。
+
+```json5 title="peppy_launcher.json5"
+{
+  peppy_schema: "launcher/v1",
+  description: ["One arm and its controller, paired over arm_link:v1. It needs no device."],
+  deployments: [
+    {
+      source: { name: "robot_arm:v1" },
+      instances: [{ instance_id: "arm_1" }],
+    },
+    {
+      source: { name: "arm_controller:v1" },
+      instances: [{
+        instance_id: "ctrl_1",
+        // My `arm` slot pairs with the arm_1 instance. Declaring the same
+        // pair from arm_1's side instead (or as well) is equivalent.
+        links: { arm: "arm_1" },
+      }],
+    },
+  ],
+}
+```
+
+`peppy stack launch` はペアリング計画全体（カバレッジ、相補ロール、排他性、曖昧さ）を事前に検証し、2 つ目のエンドポイントが立ち上がった時点で各ペアを確立します。
+
+`peppy stack list` はペアリングの有無にかかわらずすべての参加者スロットを双方向矢印 `⇌` で表示し、スロットが保持するペアごとに 1 行出力します（[オブザーバースロット](#observers-watching-a-pairing-without-joining-it)はここには表示されません）。
+
+```
+Instance pairings
+
+NODE                INSTANCE   PAIRINGS
+robot_arm:v1        arm_1      controller ⇌ ctrl_1:arm@cn-adoring-zebra (arm_link:v1)
+arm_controller:v1   ctrl_1     arm ⇌ arm_1:controller@cn-adoring-zebra (arm_link:v1)
+```
+
+## 生成された API を使う [#using-the-generated-api]
+
+`peppy node sync` は、宣言されたスロットトピックごとに `peppygen.paired_topics.<link_id>.<topic>`（Python）/ `peppygen::paired_topics::<link_id>::<topic>`（Rust）のモジュールを生成します。スロットの両方向が同じ `link_id` 配下に配置されます。生成されるモジュールはドキュメントの全トピック一覧ではなくマニフェストのエントリに従うため、`consumes` から外した相手側トピックのモジュールは生成されません。ペアリングトピックは送受信どちらの方向でも `consumed_topics` や `emitted_topics` には現れません。発行と消費の API は通常のトピックとまったく同じで、さらに各モジュールにスロット状態用のメソッドが加わります。`paired()` は現在のピアの ID（未ペアリング中は `None`）を返し、`wait_paired()` はピアが結ばれるまで待機します。複数ペアを保持するスロットでは代わりに `peers()` が公開されます（[1 つのスロットで複数ピアとペアリングする](#pairing-with-several-peers-through-one-slot)を参照）。
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={robotArmPython} lang="python" title="src/robot_arm/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={robotArmRust} lang="rust" title="src/main.rs" />
+  </TabItem>
+</Tabs>
+
+反対側の `arm_controller` は、`arm` スロットを通じて `joint_commands` を発行し、`joint_states` を消費します。
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={armControllerPython} lang="python" title="src/arm_controller/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={armControllerRust} lang="rust" title="src/main.rs" />
+  </TabItem>
+</Tabs>
+
+アプリケーションコードを一切書かずにランタイムが保証する主な挙動は次のとおりです。
+
+- **未ペアリング中は沈黙する。** 未ペアリングのスロットへのパブリッシュは正常なノーオペレーション（no-op）となり、サブスクリプションはそのまま待機します。ノードの制御ループの周囲にペアリング状態の条件分岐を書く必要はありません。
+- **ペア相手のピアのみ。** サブスクリプションはペア相手のピアインスタンスからのメッセージだけを受け取り、同じノードの別インスタンスや実装を持つ第三者からのメッセージは受け取りません。パブリッシュもペア相手のピアだけに届き、送信は宛先ピアを指定して行われるため、同じペアリング上で別の相手と組んでいるピアに漏れることはありません。スロット*そのもの*が識別子であるため、`arm_id` フィールドのようなペイロードレベルの振り分け処理を書く必要がありません。
+- **ペアリングはメールボックスではなくライブストリーム。** ペア確立より前にパブリッシュされたメッセージは一切配送されません。
+- **再ピン留めはシームレス。** デーモンが残存スロットを新しいピアへ再ペアリングすると、保持中のサブスクリプションが内部で切り替わり、古いピアからの遅延メッセージが混入することはありません。
+
+## ライフサイクル：終了、フェイルオーバー、排他性 [#lifecycle-death-failover-exclusivity]
+
+ペアは両方のエンドポイントが稼働している間だけ存在します。
+
+- **クラッシュまたは停止**：いずれかのインスタンスが異常終了または停止すると、デーモンはペアを解消して残存側へ通知します。残存側のスロットは即座に沈黙しますが、インスタンス自体は稼働を続けます。
+- **再起動時の自動再ペアリング**：[再起動ポリシー](/ja/guides/launch_files/#restart-policy)によってクラッシュしたインスタンスをデーモンが再起動すると、そのインスタンスが保持していたすべてのペアを自動的に再要求します。
+  - ピア側も現在停止中（`restarting`、`finished`、または `failed`）の場合、ペアは記憶されたまま維持され、どちらかが再起動したときに再確立されます。
+  - その間に別のインスタンスがピアのスカラースロットを取得していた場合（またはリモートデーモンがすでにそのピアを追跡していない場合）、スロットを横取りせず古いペアは破棄されます。デーモン間をまたぐ場合は実行ログにその旨と復旧方法（コーディネーターでの `peppy stack launch`、またはコピーに対する `peppy stack remove` + `peppy stack join`）が記録されます。
+- **意図的な停止ではペアを忘れる**：インスタンスを明示的に停止すると（`peppy node stop`、`node remove`、`node add`、`stack remove`）、残存するピアにペアを忘れるよう通知されるため、後から同じ ID を再利用する別インスタンスが起動しても（新たに `--link` を付けない限り）自動再接続されません。停止時に残存側デーモンへ到達できなかった場合でも、停止された側のデーモンは再起動時の古い再ペアリング要求を拒否します。
+
+フェイルオーバーは起動時に改めて `--link` を指定するだけです。
+
+```sh
+# ctrl_1 died (or was stopped). arm_1 keeps running, slot unpaired.
+peppy node run --instance-id ctrl_2 arm_controller:v1 --link arm@arm_1
+```
+
+`ctrl_2` が残存する `arm_1` とペアリングされると、`arm_1` のサブスクリプションとパブリッシャーは稼働したまま新しいピアへ切り替わります。アーム側のコードは再起動せず、`paired()` が新しい ID を返すこと以外は何も意識する必要がありません。
+
+排他性は確立時に強制されます。`arm_1` のスロットがペアリング済みの間に 3 つ目のインスタンスを `--link arm@arm_1` で起動すると、既存ペアを示して拒否されます。アームを別のコントローラーへ引き渡すには、先に古いコントローラーを停止してください（または新しいコントローラーを別のアームに対して起動してください）。[マルチスロット](#pairing-with-several-peers-through-one-slot)はまだ保持していない任意のピアを受け入れ、同じペアの重複宣言のみを拒否します。
+
+:::note[ペアはデーモンの再起動をまたいで保持されません]
+ペアリング状態はノードスタック本体と同じくデーモンのメモリ上に保持されます。デーモンを再起動するとインスタンスと同様にペアも消去されるため、新たに起動し直して再確立してください。
+:::
+
+## 複数スロット：双腕コマンダー [#multiple-slots-the-two-arm-commander]
+
+ペアリングの単位はノードではなくスロットであるため、1 つのノードが*同じ*ペアリングのスロットを複数宣言し、スロットごとに 1 つずつ完全に分離されたストリームとしてピアを保持できます。
+
+各スロットは独立して宣言・カバーされるため、生成されるモジュールに至るまで 2 本のアームが完全に独立したまま保たれます。
+
+```json5
+// two_arm_commander/peppy.json5 (manifest excerpt)
+depends_on: {
+  pairings: [
+    { name: "arm_link", tag: "v1", role: "controller", link_id: "left_arm" },
+    { name: "arm_link", tag: "v1", role: "controller", link_id: "right_arm" },
+  ],
+},
+interfaces: {
+  topics: {
+    // Emit coverage is per slot, so the controller role's `joint_commands`
+    // is listed once for each arm.
+    emits: [
+      { link_id: "left_arm", name: "joint_commands" },
+      { link_id: "right_arm", name: "joint_commands" },
+    ],
+    consumes: [
+      { link_id: "left_arm", name: "joint_states" },
+      { link_id: "right_arm", name: "joint_states" },
+    ],
+  },
+},
+```
+
+```sh
+peppy node add -s ./two_arm_commander
+
+peppy node run --instance-id arm_l robot_arm:v1 \
+  --vacant-link 'controller=the commander starts after both arms'
+peppy node run --instance-id arm_r robot_arm:v1 \
+  --vacant-link 'controller=the commander starts after both arms'
+peppy node run --instance-id cmd_1 two_arm_commander:v1 \
+  --link left_arm@arm_l --link right_arm@arm_r
+```
+
+生成コードは各スロットのモジュール（Python では `paired_topics.left_arm.joint_commands` と `paired_topics.right_arm.joint_commands`、Rust では `paired_topics::left_arm::joint_commands` と `paired_topics::right_arm::joint_commands`）を通じてそれぞれのアームを操作し、各サブスクリプションには対応するアームの状態だけが届きます。ピア側インスタンスが相補スロットを複数持つ場合（たとえば 2 つのコマンダー同士のアームをペアリングする場合）は、`--link left_arm@cmd_2/right_arm` のように相手スロットを明示して曖昧さを解消します。
+
+## 1 つのスロットで複数ピアとペアリングする [#pairing-with-several-peers-through-one-slot]
+
+参加者スロットはプロデューサーバインディングスロットと同様に、ペア数を基準とした [`cardinality`](/ja/advanced_guides/topics/#dependency-cardinality) を持ちます。たとえば 1 つの `limbs` スロットで全バックボーンの `arm_link` ペアを保持するシミュレーションエンジンや、各ロボットのプランナーとペアリングするフリートコーディネーターなどで使います。各ペアは依然としてこちら側のスロットと相手側 1 インスタンスのスロットを結ぶ 1 対 1 の関係であり、各ペアの各方向が独立したストリームになります。
+
+```json5
+// sim_engine/peppy.json5 (manifest excerpt)
+depends_on: {
+  pairings: [
+    // One pair per backbone limb; a fleet with no robots yet holds none.
+    { name: "arm_link", tag: "v1", role: "arm", link_id: "limbs", cardinality: "zero_or_more" },
+  ],
+},
+```
+
+| `cardinality` | ランチャーの `links:` の値 | スロットを省略した場合 |
+|---|---|---|
+| `one`（デフォルト） | 単一のピア：`limbs: "ctrl_1"` | 拒否：厳密に 1 ペアを保持するためピア指定が必要 |
+| `zero_or_one` | 単一のピア、または `{ vacant: "<why>" }` | 拒否：リンクするか空きを宣言する必要あり |
+| `one_or_more` | 配列：`limbs: ["ctrl_1", "ctrl_2"]` | 拒否：空状態を持たないため 1 つ以上のピア指定が必要 |
+| `zero_or_more` | 配列（空配列も可） | 有効（ペアなしを意味する） |
+
+CLI では配列を繰り返し指定で表現します（`--link limbs@ctrl_1 --link limbs@ctrl_2`）。各ターゲットは独立したペアなので、ピア側のスロットがそれを受け入れられる状態である必要があります。ピア側がすでに別の相手と組んでいるスカラースロットであれば通常どおり拒否され、マルチスロットであれば既存のペアと並んで新しいペアが追加されます。同じスロットに同一ペアを二重宣言すると重複として拒否されます。
+
+マルチスロットの集合はスタックの変化に合わせて動的に増減します。`peppy stack join` は参加するコピーのインスタンスを実行中インスタンスのマルチスロットへペアリングするため、稼働中のフリートに追加されたロボットのバックボーンを、他のロボットをすでにシミュレーション中のエンジンへそのまま接続できます。`peppy stack remove` はそのコピーのペアだけを解消し、異常終了したインスタンスもスカラースロットと同様に自身のペアを解消します。各ペアにはピアが起動されたコピー名が紐づくため、ロボットごとに 4 本の四肢ペアを保持するノードでも命名規則に頼らずコピー単位でグループ化できます（コピー外で起動されたインスタンスはコピー名なしでペアリングされます）。`peppy stack list` はペアごとに 1 行表示します。
+
+各行にはピアが属するコピー名が表示されるため、複数ロボットをシミュレートするエンジンでも命名規則なしで区別できます（コピー外で動作するピアのペアには `[copy ...]` は付きません）。
+
+```
+Instance pairings
+
+NODE            INSTANCE    PAIRINGS
+sim_engine:v1   engine_1    limbs ⇌ alpha_backbone:engine@cn-adoring-zebra [copy alpha] (arm_link:v1)
+                            limbs ⇌ bravo_backbone:engine@cn-adoring-zebra [copy bravo] (arm_link:v1)
+```
+
+まだ 1 台もロボットが参加していない状態では、そのスロットは `(unpaired)` ではなく `(no pairs)` と表示されます。空の `zero_or_more` スロットは期待するピアが欠けている状態ではなく、それが定常状態だからです。
+
+```
+Instance pairings
+
+NODE            INSTANCE    PAIRINGS
+sim_engine:v1   engine_1    limbs ⇌ (no pairs) [role arm of arm_link:v1]
+```
+
+宣言したカーディナリティによって生成されるアクセサが決まります。スカラースロット（`one`、`zero_or_one`）は `paired()` と `wait_paired()` を公開します。マルチスロット（`one_or_more`、`zero_or_more`）は保持している全ペアをリストで返す `peers()` を公開します。`one_or_more` の下限は起動時の計画が保証するものなので、アクセサは他の場合と同様に現在の稼働集合を読み取り、すべてのピアが停止するとリストは空になります。各要素は `PeerMember` であり、`info` にスカラースロットの `paired()` と同じピア ID（`PeerInfo`）を、`copy` にそのピアが属するコピー名を保持します。集合はライブ更新され、確立順に読み取られます。
+
+パブリッシュ時には宛先ピアを指定します。マルチスロットの `declare_publisher` は `PeerPublisher` を返し、その `publish_to(peer, payload)` で 1 つのメンバーの `info` を宛先指定します。スロットが保持していないピアへの送信は拒否されるため、終了済みのペアにメッセージが送られることはありません。スカラースロットの `declare_publisher` は通常のトピックと同じ `TopicPublisher` を返し、`publish(payload)` は唯一のペア相手に届きます（未ペアリング中はノーオペレーション）。`subscribe` はどのカーディナリティでも同じ形を保ち、集合全体を集約して受信し、各メッセージに送信元の `PeerInfo` タグを付けて返します。
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.paired_topics.limbs import joint_commands, joint_states
+
+# `limbs` is zero_or_more: read every pair the slot holds, with the copy
+# each peer was launched in, and command each peer by name.
+commands = await joint_commands.declare_publisher(node_runner)
+for member in joint_commands.peers(node_runner):
+    print(member.info.producer.instance_id, member.copy)
+    await commands.publish_to(member.info, joint_commands.build_message([0.0, 0.5, 1.0], 0.25))
+
+# One subscription covers every pair; the peer tag says which limb spoke.
+subscription = await joint_states.subscribe(node_runner)
+async for peer, states in subscription:
+    print(peer.producer.instance_id, states.positions)
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::paired_topics::limbs::{joint_commands, joint_states};
+
+// `limbs` is zero_or_more: read every pair the slot holds, with the copy
+// each peer was launched in, and command each peer by name.
+let commands = joint_commands::declare_publisher(&node_runner).await?;
+for member in joint_commands::peers(&node_runner)? {
+    println!("{} {:?}", member.info.producer.instance_id, member.copy);
+    commands
+        .publish_to(&member.info, joint_commands::build_message([0.0, 0.5, 1.0], 0.25)?)
+        .await?;
+}
+
+// One subscription covers every pair; the peer tag says which limb spoke.
+let mut subscription = joint_states::subscribe(&node_runner).await?;
+while let Some((peer, states)) = subscription.next().await? {
+    println!("{} {:?}", peer.producer.instance_id, states.positions);
+}
+```
+  </TabItem>
+</Tabs>
+
+インスタンス自身のコピー名はどちらの言語でも `node_runner.copy()`（コピー外なら `None`）で取得できるため、複数コピーとペアリングされたノードでも自分自身とピアのコピーを判別できます。
+
+## オブザーバー：参加せずにペアリングを監視する [#observers-watching-a-pairing-without-joining-it]
+
+ペアは 2 インスタンス間で排他的ですが、第 3 のノードが片側のストリームをただ*監視したい*場合があります（たとえばアームが発行するすべての `joint_states` を記録するレコーダーや、コントローラーの目標値を追跡するダッシュボードなど）。ペア自体に参加するのは誤りであり（監視側は送り返すものを持たないため）、別のコントラクトを作るとトピック定義が重複してしまいます。**オブザーバースロット**はこれを解決します。選んだロールが発行するトピックを受動的にタップし、特定のペアではなくそのソースインスタンス自身のライフサイクルに追従します。
+
+オブザーバーもソースのクロックを参照するため、監視側とソースが異なる[クロックドメイン](/ja/advanced_guides/system_clock/#clock-domains)に解決される監視は、ペアやプロデューサーバインディングと同じ規則で拒否されます。
+
+オブザーバースロットは `depends_on.pairing_observers` に宣言します。ここで `role` はこのノード自身が担うロールではなく監視対象のロールを指定し、タップするトピックを `interfaces.topics.consumes` にその `link_id` で列挙します。オブザーバーはロールを担わず、エンドポイントを占有せず、何も発行しないため、発行側のカバレッジチェック対象にはなりません。
+
+```json5
+// recorder/peppy.json5 (manifest excerpt)
+depends_on: {
+  pairing_observers: [
+    // Watch whatever the `arm` role of arm_link/v1 publishes.
+    { name: "arm_link", tag: "v1", role: "arm", link_id: "watch" }
+  ]
+},
+interfaces: {
+  topics: {
+    // The `arm` role emits joint_states; tap it through the `watch` slot.
+    consumes: [{ link_id: "watch", name: "joint_states" }]
+  }
+}
+```
+
+オブザーバーを**ソースインスタンス**へリンクする方法はペアリングと同じ `--link`（またはランチャーの `links:` エントリ）です。ただしターゲットはペア相手ではなく監視対象のインスタンスになります。
+
+```sh
+peppy node add -s ./recorder
+
+# Observe arm_1, whichever controller it happens to be paired with (or none).
+peppy node run --instance-id rec_1 recorder:v1 --link watch@arm_1
+```
+
+ランタイムの保証はペアリングと対になっており、オブザーバー特有のライフサイクル特性を持ちます。
+
+- **ペアではなくソースに追従する。** オブザーバーは `arm_1` がどのコントローラーとペアリングされていても `arm_1` の発行を受信し、`arm_1` が別のコントローラーへ再ペアリングされても影響を受けません。ソースインスタンス自身に固定されます。`arm_1` が未ペアリングの間はそのスロットが沈黙しているため、オブザーバーも何も受信しません。
+- **1 つのソースに多数のオブザーバー。** 監視は排他的ではありません。同じアームを何台のレコーダーが同時に監視しても構わず、どれもペアに影響を与えません。
+- **インカーネーション分離（Incarnation-isolated）。** ソースインスタンスが再起動すると、オブザーバーは透過的に古いストリームを破棄して新しいインカーネーションへ切り替えます。破棄時に切り替え前のサブスクリプションバッファもすべて捨てられるため、前回のソース実行時の残留メッセージが新しいストリームへ混ざることはありません。切り替えはデーモンのライフサイクル通知が新しいインカーネーションを記録・配信したタイミングで行われるため、再起動から通知遅延分だけ後に発生します。分離はこの通知境界で保証され、再起動とのウォールクロック上の厳密同時性によるものではありません。
+- **読み取り専用。** オブザーバートピック用に生成されるモジュールは、消費トピックと同じサブスクリプション API と、スロットが監視しているペアリングを返すヘルパーを公開します。パブリッシャーや `paired()` は存在せず、オブザーバーが送り返すことはできません。
+- **`peppy stack list` には表示されない。** `Instance pairings` テーブルが表示するのは参加者スロットのみです。オブザーバーのリンクは生成されたソースヘルパーで確認してください。
+
+生成モジュールは参加者スロットと同じく `peppygen.paired_topics.<link_id>.<topic>`（Python）/ `peppygen::paired_topics::<link_id>::<topic>`（Rust）配下に配置されます。
+
+### 反対側の端点でペアを指定する [#naming-a-pair-by-its-other-end]
+
+たとえば 1 つの `zero_or_more` スロットで複数コントローラーに対して `arm` ロールを担うシミュレーションエンジンのように、複数ペアを保持するスロットはペアごとに 1 本ずつ `joint_states` をパブリッシュするため、`watch: "engine_1"` と書くと 1 つのソースタグのもとに全コピーが届いてしまいます。特定の 1 ペアだけを監視するには、その反対側の端点で指定します。すなわち、*もう一方の*ロールを担うインスタンスとスロットをターゲットに指定すると、その端点が保持する 1 つのペアに監視が固定されます。
+
+```json5
+// The recorder of copy `alpha` records its own controller's pair with the engine.
+links: { watch: "alpha_ctrl/arm" }
+```
+
+流れるストリームは依然として `arm` ロールが発行するものです。`source()` はエンジンをソースとして返し、コントローラー側の端点を `peer` として保持し、サブスクリプションにはそのペアの分だけが届きます。`controller` ロールを監視する `commanded` スロットでも同じ端点 `commanded: "alpha_ctrl/arm"` で同じペアを指定できるため、ランチャーでは 1 つのターゲット指定でペアの両方向を扱えます。指定する端点は計画または稼働中スタックで厳密に 1 つのペアを保持していなければならず、0 件または複数ペアを保持する端点は修正方法とともに拒否されます。
+
+### 1 つのスロットで複数のペアリングを監視する [#observing-several-pairings-through-one-slot]
+
+オブザーバースロットもプロデューサーバインディングスロットと同様に [`cardinality`](/ja/advanced_guides/topics/#dependency-cardinality) を持てるため、1 つのスロットでフリート全体を監視できます。
+
+| `cardinality` | ランチャーの `links:` の値 | スロットを省略した場合 |
+|---|---|---|
+| `one`（デフォルト） | 単一のターゲット：`watch: "arm_1"` | 拒否：厳密に 1 つのペアリングを監視するためソース指定が必要 |
+| `zero_or_one` | 単一のターゲット、または `{ vacant: "<why>" }` | 拒否：リンクするか空きを宣言する必要あり |
+| `one_or_more` | 配列：`watch: ["arm_1", "arm_2"]` | 拒否：空状態を持たないため 1 つ以上のソース指定が必要 |
+| `zero_or_more` | 配列（空配列も可） | 有効（空集合を意味する） |
+
+オブザーバースロットの中で空き（vacant）を使えるのは `zero_or_one` のみであり、参加者スロットと同じキーを使います。これを宣言することで、ノード自身が「何も監視しなくても正常に動作する」と表明します。`one` スロットは厳密に 1 ペアリングを監視し、`one_or_more` スロットには空状態がなく、`zero_or_more` スロットはすでに `[]` で空集合を表現できます。プロデューサーバインディングスロットでも同じキーが同じ意味で機能します（[依存カーディナリティ](/ja/advanced_guides/topics/#dependency-cardinality)を参照）。省略が許されるのは `zero_or_more` だけです。不在による障害モードが存在しないのはそれだけであり、他のすべてのスロットに明示的な記述を求めることで、書き忘れたスロットと意図的に空にしたスロットを区別できます。
+
+CLI では配列を繰り返し指定にします（`--link watch@arm_1 --link watch@arm_2`）。いずれの方法でも記述した順序がそのままノード側で読み取られる順序になるため、デプロイメントは N 番目に監視するペアリングを自身の N 番目のコマンドスロットと対応づけられます。
+
+稼働中オブザーバーの `one_or_more` または `zero_or_more` スロットは、[コピーが参加](/ja/guides/launch_files/#copies)して自身のインスタンスを追加すると拡大し、そのコピーが削除されると縮小します。デーモンが新しい集合全体を配信するため、次の読み取りから `sources()` が新しい集合を返し、保持中のサブスクリプションは再起動なしで新メンバーからの受信を開始して離脱メンバーからの受信を停止します。ジョインで追加されたメンバーも起動時に記述されたメンバーと同じように動作し、コピーが参加した順の位置を保ち、インカーネーション分離され、ソース停止中は非稼働として読み取られます。
+
+宣言したカーディナリティは生成されるアクセサの名前と戻り値型の両方を型付けします。そのためカーディナリティを変更するとすべての呼び出し箇所にコンパイル時・呼び出し時エラーとして表面化し、複数のうち 1 つだけを誤読したり、計画上あり得ない空集合を読み込んだりするバグを防ぎます。`one` スロットは監視対象ペアリングを直接返す `source()` を公開し、不在ケースの処理は不要です。`zero_or_one` スロットは同じ単数形の `source()` で Python では `Optional[ObservedSource]`、Rust では `Option<ObservedSource>` を返し、デプロイメントが空き指定した箇所で空になります。`one_or_more` スロットは決して空にならない集合を返す `sources()` を公開するため先頭要素の unwrap が不要です（Rust では `first()` が必ず成功する `NonEmptyObservedSources`、Python には非空リスト型がないため非空であることが文書化された `List` となり、名前変更によって変化が表面化します）。`zero_or_more` スロットは計画順で空になり得る通常のリストを返す `sources()` を公開し、空分岐がデプロイメントで実際に起こり得る箇所にだけ現れます。
+
+`subscribe` はどのカーディナリティでも同じ形を保ち、集合全体を集約して受信し、各メッセージに送信元の `ObservedSource` タグ（プロデューサーのワイヤーアドレス、プロデューサー側の link_id、さらに反対側の端点で指定した場合はその端点。[反対側の端点でペアを指定する](#naming-a-pair-by-its-other-end)を参照）を付与します。これはアクセサが列挙する ID と同一であるため、複数のメンバーが同じインスタンスを監視している場合でも明確に区別できます。
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.paired_topics.watch import joint_states
+
+# `watch` is one_or_more: read the whole observed set, in plan order. The
+# set is never empty at that cardinality, so `[0]` is always valid.
+sources = joint_states.sources(node_runner)
+print("lead arm:", sources[0].producer.instance_id)
+for source in sources:
+    print(source.producer.instance_id, source.source_link_id)
+
+# One subscription covers every member; the source tag says which pairing
+# sent what, even when members share one instance.
+subscription = await joint_states.subscribe(node_runner)
+async for source, states in subscription:
+    print(source.producer.instance_id, source.source_link_id, states.positions)
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::paired_topics::watch::joint_states;
+
+// `watch` is one_or_more: read the whole observed set, in plan order. The
+// set is never empty at that cardinality, so `first()` needs no unwrap.
+let sources = joint_states::sources(&node_runner)?;
+println!("lead arm: {}", sources.first().producer.instance_id);
+for source in &sources {
+    println!("{} {}", source.producer.instance_id, source.source_link_id);
+}
+
+// One subscription covers every member; the source tag says which pairing
+// sent what, even when members share one instance.
+let mut subscription = joint_states::subscribe(&node_runner).await?;
+while let Some((source, states)) = subscription.next().await? {
+    println!(
+        "{} {} {:?}",
+        source.producer.instance_id, source.source_link_id, states.positions
+    );
+}
+```
+  </TabItem>
+</Tabs>
+
+監視集合は**起動時に初期設定され、その後はライブ更新**されます。デーモンがプロセスに渡す起動設定には、デプロイメントが記述した各スロットの計画メンバー集合がその時点の各ソースのインカーネーションと稼働状態付きで入っているため、セットアップ中を含めノードの最初の命令から `sources()` でデプロイメント構成を取得できます（ノードはサービス提供を始める前にロボットの構成を把握できます）。以降はライブ状態となり、計画上の監視ペアリングが変化したりメンバーのソースが起動・停止・再起動したりするたびにデーモンが集合全体を差し替えるため、読み取りごとに `sources()` の結果が変化し得ます。ソースが停止中（または未起動）のメンバーも元の位置に残るため、フリートの健全性によってスロットの形状がちらつくことはありません。デプロイメントが省略した `zero_or_more` スロットには初期値はなく、コピーが参加してメンバーが追加されるまでは空集合を返します。
+
+プランナーは起動時および各ジョイン・削除時にスロットが保持する集合サイズを検証し、ノード側も初期設定とデーモンから配信されるすべての集合を同じ規則で再検証するため、すべての読み取りで各カーディナリティの下限が保たれます。空が返り得るのは `zero_or_one` と `zero_or_more` のみであり、そこで空が返った場合は計画上そのスロットで何も監視していないことを意味します。これによってアクセサの厳密な型付けが成立しています。
+
+## なぜトピックのみなのか？ [#why-topics-only]
+
+Peppy には 3 つの通信パターン（トピック、サービス、アクション）がありますが、ペアリングで宣言できるのは**トピックのみ**です。その理由は依存モデル全体を規定している区別、すなわちトピック依存は受動的である一方、サービスとアクションの依存は呼び出し元主導（caller-driven）である点にあります。
+
+| | トピック | サービス | アクション |
+|---|---|---|---|
+| パターン | パブリッシュ・サブスクライブ | リクエスト・レスポンス | ゴール・フィードバック・結果 |
+| 実行時のデータフロー | 一方向：プロデューサー → コンシューマー | 双方向：コンシューマーがプロバイダーを呼び、プロバイダーが応答 | 多段階：コンシューマーがプロバイダーのライフサイクルを制御 |
+| 消費することの意味 | 「これらのメッセージを受動的に受信する」 | 「このプロバイダーを能動的に呼び出す」 | 「このプロバイダーを能動的に制御する」 |
+| ペアリングでの利用 | 可 | 不可 | 不可 |
+
+ペアリングの両方向は 2 つの独立した一方向ストリームであり、双方がデータを得たときにパブリッシュするだけで、プロトコルレベルで相手を*ブロックして待つ*ことはありません。この性質があるからこそ、相互関係を静的依存グラフから安全に隠せます。一方、サービスとアクションは呼び出し元主導であるため、双方が互いを能動的に呼び出すと実行時に本物のリクエスト・レスポンス循環が形成され、非循環依存モデルが防止しようとしているデッドロックの危険そのものが生じます。同じ規則は[コントラクト実装](/ja/advanced_guides/contract_implementation/#caller-driven-cycles-are-rejected)にも適用され、どのような配線であっても相互のサービス・アクション関係は拒否されます。
+
+ペアリングされた 2 つのノード間で境界のあるリクエスト・レスポンスも必要な場合は、連続ストリームはペアリングに残しつつ、有界なジョブは一方向の[アクション](/ja/advanced_guides/actions/)としてモデル化してください（クライアントがサーバーに依存するだけで循環は起きません）。
+
+## ペアリングとコントラクトの比較 [#pairing-vs-contracts]
+
+ペアリングと[コントラクト実装](/ja/advanced_guides/contract_implementation/)はいずれも共有コントラクトによってノード同士を疎結合にしますが、解決する課題が異なります。
+
+| | ペアリング | コントラクト |
+|---|---|---|
+| 宣言モデル | ノードが `interfaces.topics` に使うものを列挙し、ドキュメントが形状と QoS を所有 | ノードが `interfaces` に使うものを列挙し、ドキュメントが形状・QoS・リテンションを所有 |
+| カバレッジ | 発行側（`emits`）はスロットごとに完全一致、消費側は自由 | 実装側（`implements`）はスロットごとに完全一致、消費側は自由 |
+| カーディナリティ | ペア単位でスロットごとに宣言：デフォルトは厳密に 1、`zero_or_one` は最大 1、`one_or_more` / `zero_or_more` はライブ集合。各ペアは 2 インスタンス間で排他的 | スロットごとに宣言：デフォルトは厳密に 1、`zero_or_one` は最大 1、`one_or_more` / `zero_or_more` はアプリ選択の集合 |
+| 方向性 | 1 つのコントラクトに双方向（2 ロール） | 1 コントラクトにつき一方向 |
+| 確立方法 | インスタンス起動時にどちらか一方の側で 1 回宣言（`--link arm@peer`）し、両端をカバー | インスタンス起動時に各コンシューマースロットをプロデューサーへバインド（`--link slot@producer`） |
+| ピア識別 | スロット*そのもの*が識別子。誰からのメッセージかをランタイムが保証し、各メッセージに相手の `PeerInfo` が付く | メッセージごとの `ProducerRef`。コンシューマー側でプロデューサーを識別 |
+| ライフサイクル | 終了時にペア解消。残存スロットは再ペアリングまで沈黙 | プロデューサーは自由に出入り可能 |
+| 適した用途 | 制御ループ、テレオペレーション、「この特定の 2 インスタンスが対になる」関係 | テレメトリ、監視、差し替え可能なデータ源（専用スロットまたはマルチカーディナリティスロット） |
+
+コントローラーと*その*アームのように、関係が排他的で双方向が 1 つの会話に属する場合は**ペアリング**を使います。フロア上の全アームが 1 つの監視ノードへ診断情報を送るような、緩く結合した複数プロデューサーからコンシューマーへ流す場面では**コントラクト**を使います（全アームにバインドする 1 つの `one_or_more` スロット、または役割ごとに 1 スロットずつ）。両者は併用できます。`robot_arm` はコントローラーとペアリングしつつ、ダッシュボードから監視できるよう一方向の `joint_state_source` コントラクトも実装できます。
+
+## ペアリングとアクションの比較 [#pairing-vs-actions]
+
+ペアリングと[アクション](/ja/advanced_guides/actions/)はどちらも「2 つのノードが相互にやり取りする」ように見えますが、モデル化する相互作用の形が異なります。決め手は**ライフサイクル**です。そのやり取りに明確な開始と終了があるか、それともノードが動いている間ずっと継続するかで判断します。
+
+|  | ペアリング | アクション |
+|---|---|---|
+| ライフサイクル | 継続的：ペアが生きている間ずっと稼働 | 有界：各ゴールに明確な開始（ゴール受理）と終了（結果返却・キャンセル・エラー）がある |
+| 開始者 | どちら側もデータがあれば随時パブリッシュ | クライアントがゴールを発行し、サーバーが応答 |
+| 並行性 | 両ストリームが無期限に並列稼働 | 並行ゴールを許可（受理ポリシーはサーバーのゴールハンドラーが決定） |
+| フィードバック | 暗黙的（双方が独自ストリームを発行） | ゴール実行中の明示的なフィードバックチャネル |
+| キャンセル | ペア解除（片端の停止）、またはパブリッシュ停止 | 実行中のファーストクラスなキャンセル要求 |
+| 適した用途 | 内側制御ループ、連続的な状態ミラーリング | 明確な「完了」条件を持つ離散ジョブ |
+
+わかりやすい判断基準があります。*「コントローラーがアームに X を実行させ、終わるまで待つ」*と表現したくなるならアクションです。*「コントローラーが 100 Hz で目標値を流し続け、アームが 1 kHz で状態を返し続ける」*と表現するならペアリングです。
+
+両方の形を同じノードペアに共存させることもできます。たとえば `robot_arm` が起動時に 1 回実行して明確に完了する `calibrate` アクションを公開しつつ、ペアリングされたコントローラーと `joint_commands` / `joint_states` を継続的にやり取りする構成が可能です。

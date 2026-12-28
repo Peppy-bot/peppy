@@ -1,0 +1,652 @@
+---
+title: 服務（Services）
+description: 如何在 Peppy 中使用服務
+sidebar:
+  order: 3
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+服務（Services）在節點之間實作**請求／回應（request-response）**通訊模式。
+節點透過*提供（expose）*服務來處理傳入的請求，其他節點則*呼叫（consume）*該服務以送出請求並接收回應。
+
+服務適用於需要取得結果的操作，例如查詢節點狀態、切換功能開關，或觸發單次運算。
+若長時間執行的工作需要進度回饋或取消機制，請改用[動作](/zh-hant/advanced_guides/actions/)；完整的通訊機制對照請參閱[選擇通訊模式](/zh-hant/advanced_guides/communication_patterns/)。
+
+## 提供服務 [#exposing-a-service]
+
+處理服務請求的節點會在 `peppy.json5` 的 `interfaces.services.exposes` 底下宣告服務。
+每個服務定義 `name`、[`description`](/zh-hant/reference/concepts/#descriptions)，以及選填的 `request_message_format` 與 `response_message_format`：
+
+<Tabs>
+  <TabItem label="Python">
+    ```json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "uvc_camera",
+        tag: "v1",
+        description: ["The driver of a UVC camera: it turns the camera on and off, and gives its settings. It needs a UVC camera on its machine."],
+      },
+      interfaces: {
+        services: {
+          exposes: [
+            {
+              name: "enable_camera",
+              description: "Turn the camera on or off, and give its state after the change.",
+              request_message_format: {
+                enable: "bool",
+              },
+              response_message_format: {
+                enabled: "bool",
+              },
+            },
+            {
+              // A service without a request body; the caller just needs the response.
+              name: "get_camera_info",
+              description: "The type of the camera card, the size of its frames and the interval between two frames.",
+              response_message_format: {
+                card_type: "string",
+                size: "string",
+                interval: "string"
+              },
+            },
+          ],
+        },
+      },
+      execution: {
+        language: "python",
+        build_cmd: ["uv", "sync"],
+        run_cmd: ["uv", "run", "uvc_camera"]
+      },
+    }
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "uvc_camera",
+        tag: "v1",
+        description: ["The driver of a UVC camera: it turns the camera on and off, and gives its settings. It needs a UVC camera on its machine."],
+      },
+      interfaces: {
+        services: {
+          exposes: [
+            {
+              name: "enable_camera",
+              description: "Turn the camera on or off, and give its state after the change.",
+              request_message_format: {
+                enable: "bool",
+              },
+              response_message_format: {
+                enabled: "bool",
+              },
+            },
+            {
+              // A service without a request body; the caller just needs the response.
+              name: "get_camera_info",
+              description: "The type of the camera card, the size of its frames and the interval between two frames.",
+              response_message_format: {
+                card_type: "string",
+                size: "string",
+                interval: "string"
+              },
+            },
+          ],
+        },
+      },
+      execution: {
+        language: "rust",
+        build_cmd: ["cargo", "build", "--release"],
+        run_cmd: ["./target/release/uvc_camera"]
+      },
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+`request_message_format` 與 `response_message_format` 皆為選填。
+沒有請求本體的服務如同單純的查詢介面，而沒有回應本體的服務則如同只通知執行的觸發操作。
+
+### 處理請求 [#handling-requests]
+
+執行 `peppy node sync` 後，程式碼產生器會於 `peppygen.exposed_services`（Python）／`peppygen::exposed_services`（Rust）底下為每個提供的服務建立模組。
+使用 `handle_requests` 來提供服務：它只建立一次監聽，並以您的處理函式回應每筆請求，讓服務在前後兩筆請求之間始終保持可連線狀態。
+請將其放在獨立任務中執行，以免阻塞主要的非同步區塊：
+
+<Tabs>
+  <TabItem label="Python">
+```python
+import asyncio
+
+from peppygen import NodeBuilder, NodeRunner
+from peppygen.parameters import Parameters
+from peppygen.exposed_services import enable_camera
+
+
+async def serve_requests(node_runner: NodeRunner):
+    def handler(request):
+        print(
+            f"enable_camera request from {request.instance_id}: "
+            f"enable = {request.data.enable}"
+        )
+        return enable_camera.Response(enabled=request.data.enable)
+
+    await enable_camera.handle_requests(node_runner, handler)
+
+
+async def setup(_params: Parameters, node_runner: NodeRunner) -> list[asyncio.Task]:
+    return [asyncio.create_task(serve_requests(node_runner))]
+
+
+def main():
+    NodeBuilder().run(setup)
+
+
+if __name__ == "__main__":
+    main()
+```
+
+    處理函式可以是普通函式或 `async def`；若是 `async def`，系統會等待其完成後再送出回應。
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::exposed_services::enable_camera;
+use peppygen::{NodeBuilder, Parameters, Result};
+
+fn main() -> Result<()> {
+    NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+        tokio::spawn(async move {
+            enable_camera::handle_requests(
+                &node_runner,
+                |request| -> std::result::Result<enable_camera::Response, enable_camera::Failure> {
+                    println!(
+                        "enable_camera request from {}: enable = {}",
+                        request.instance_id, request.data.enable
+                    );
+                    Ok(enable_camera::Response::new(request.data.enable))
+                },
+            )
+            .await
+        });
+
+        Ok(())
+    })
+}
+```
+  </TabItem>
+</Tabs>
+
+`request` 引數包含以下屬性：
+- `instance_id`：送出請求的消費者實例 ID，直接取自請求上下文。生產者不感知繫結關係，不知道這筆呼叫來自消費者的哪個插槽。
+- `core_node`：託管該消費者實例的核心節點名稱，取自請求上下文。
+- `data`：反序列化後的請求酬載（僅於定義了 `request_message_format` 時存在）。
+
+處理函式會回傳代表成功的回應，或回傳失敗。失敗會向呼叫端送出一筆**錯誤回覆（error reply）**，包含失敗類型與供人閱讀的訊息（請參閱[錯誤回覆](#error-replies)）。
+
+`handle_requests` 一次處理一筆請求：當處理函式仍在執行時抵達的新請求會依序等待前一筆處理完成。
+若某筆回覆無法送達呼叫端（例如呼叫端已離線），系統會記錄日誌並繼續服務下一筆請求。
+當服務的請求串流結束時 `handle_requests` 會正常回傳；若服務無法建立監聽，則會回傳錯誤（Rust）或拋出例外（Python）。
+
+對於沒有請求本體的服務，處理函式收到的 `Request` 僅包含請求上下文（`instance_id` 與 `core_node`）：
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.exposed_services import get_camera_info
+
+
+async def serve_info_requests(node_runner: NodeRunner):
+    def handler(request):
+        print(f"get_camera_info request from {request.instance_id}")
+        return get_camera_info.Response(
+            card_type="UVC Webcam",
+            size="1920x1080",
+            interval="30fps",
+        )
+
+    await get_camera_info.handle_requests(node_runner, handler)
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::exposed_services::get_camera_info;
+
+tokio::spawn(async move {
+    get_camera_info::handle_requests(
+        &node_runner,
+        |request| -> std::result::Result<get_camera_info::Response, get_camera_info::Failure> {
+            println!("get_camera_info request from {}", request.instance_id);
+            Ok(get_camera_info::Response::new(
+                "UVC Webcam".to_owned(),
+                "1920x1080".to_owned(),
+                "30fps".to_owned(),
+            ))
+        },
+    )
+    .await
+});
+```
+  </TabItem>
+</Tabs>
+
+生產者只需提供一次服務，即可回應所有呼叫它的消費者。先啟動生產者再啟動消費者，或反過來啟動，兩者皆完全合法。
+
+### 錯誤回覆 [#error-replies]
+
+服務對每筆請求皆會以正常的 `Response`（成功）或攜帶具型別**失敗類型（failure kind）**與易讀訊息的**錯誤回覆**作答。切勿在回應結構描述中塞入 `success: false` 之類的錯誤旗標；回應中請僅保留真正的資料欄位（例如某姿態是否可達）。
+
+允許的失敗類型構成一個封閉集合：Peppy 內建的五種類型（`attempt_failed`、`timeout`、`precondition_failed`、`resource_unavailable`、`rejected`；詳見[目標如何結束](/zh-hant/advanced_guides/actions/#how-a-goal-ends)），再加上此服務於其[合約](/zh-hant/advanced_guides/contract_implementation/#failure-kinds)中列出的任何自訂類型。原生服務僅使用 Peppy 內建的失敗類型。程式碼產生器會產生具型別的 `FailureKind` 列舉與 `Failure(kind, message)` 型別，使未宣告的失敗類型在編譯時期即失敗（Rust）或拋出 `ValueError`（Python）。
+
+<Tabs>
+  <TabItem label="Python">
+```python
+def handler(request):
+    if not camera_is_connected():
+        # Raise or return this service's Failure.
+        raise enable_camera.Failure(
+            enable_camera.FailureKind.RESOURCE_UNAVAILABLE, "the camera is unplugged"
+        )
+    return enable_camera.Response(enabled=request.data.enable)
+```
+
+    拋出或回傳其他 `peppylib.FailureError` 時，若其失敗類型已由本服務宣告則會保留，否則將降級為 `attempt_failed`（保留原訊息）。其他任何未處理的例外皆會轉為 `attempt_failed` 並附上例外文字。請務必傳入 `str(error)` 作為訊息，因為 `Failure` 在訊息非 `str` 時會拋出 `TypeError`。
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+|request| -> std::result::Result<enable_camera::Response, enable_camera::Failure> {
+    if !camera_is_connected() {
+        return Err(enable_camera::Failure::new(
+            enable_camera::FailureKind::ResourceUnavailable,
+            "the camera is unplugged",
+        ));
+    }
+    Ok(enable_camera::Response::new(request.data.enable))
+}
+```
+  </TabItem>
+</Tabs>
+
+解碼失敗的請求不會進入您的處理函式，系統會自動以 `rejected` 搭配解碼錯誤訊息回覆。序列化失敗的回應則會回覆 `attempt_failed`。
+
+## 使用服務 [#consuming-a-service]
+
+呼叫服務的節點會在 `interfaces.services.consumes` 底下宣告其使用的服務。
+相依項目宣告於 `manifest.depends_on`，並於介面中透過 `link_id` 參照：
+
+<Tabs>
+  <TabItem label="Python">
+    ```json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "robot_brain",
+        tag: "v1",
+        description: ["The brain of a robot: it turns its UVC camera on and off. It needs no device."],
+        depends_on: {
+          nodes: [
+            { name: "uvc_camera", tag: "v1", link_id: "uvc_camera" },
+          ]
+        },
+      },
+      interfaces: {
+        services: {
+          consumes: [
+            {
+              link_id: "uvc_camera",  // References depends_on.nodes[].link_id
+              name: "enable_camera",        // Service name on that node
+            },
+          ],
+        },
+      },
+      execution: {
+        language: "python",
+        build_cmd: ["uv", "sync"],
+        run_cmd: ["uv", "run", "robot_brain"]
+      },
+    }
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "robot_brain",
+        tag: "v1",
+        description: ["The brain of a robot: it turns its UVC camera on and off. It needs no device."],
+        depends_on: {
+          nodes: [
+            { name: "uvc_camera", tag: "v1", link_id: "uvc_camera" },
+          ]
+        },
+      },
+      interfaces: {
+        services: {
+          consumes: [
+            {
+              link_id: "uvc_camera",  // References depends_on.nodes[].link_id
+              name: "enable_camera",        // Service name on that node
+            },
+          ],
+        },
+      },
+      execution: {
+        language: "rust",
+        build_cmd: ["cargo", "build", "--release"],
+        run_cmd: ["./target/release/robot_brain"]
+      },
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+:::note
+預設情況下，`node add` 與 `node sync` 指令要求目標節點已存在於節點堆疊中，以便產生正確的介面程式碼。
+若缺少目標節點，系統會顯示類似如下的錯誤：
+```
+Error: `robot_brain:v1` depends on `uvc_camera:v1`, but it does not exist in the stack
+```
+加上 `peppy node sync --include-repositories`（`-r`）即可讓常駐程式針對尚未加入堆疊的相依項目，回退至[儲存庫快取](/zh-hant/advanced_guides/repositories/#syncing-against-repositories)解析。
+:::
+
+### 呼叫服務 [#calling-a-service]
+
+程式碼產生器會於 `peppygen.consumed_services`（Python）／`peppygen::consumed_services`（Rust）底下為每個使用的服務建立模組。
+使用 `poll` 送出請求並等待回應。呼叫端須明確傳入一個 `target` 以指定處理該呼叫的已繫結生產者，此目標取自該插槽依[基數](/zh-hant/advanced_guides/topics/#dependency-cardinality)定型的存取函式：在 `one` 插槽上，`bound_producer()` 直接回傳唯一的生產者；在 `zero_or_one` 插槽上，它回傳需先分支判斷的 `Option`（空缺插槽沒有目標，無須呼叫 `poll`）；在 `one_or_more` 插槽上，`bound_producers()` 回傳非空集合，其 `first()` 不必解包；在 `zero_or_more` 插槽上，它回傳可能為空的清單，呼叫端須處理空集合情境。不論基數為何，明確的 `target` 參數形式完全一致。候選對象皆來自呼叫當下插槽的已繫結集合，而集合內每個成員皆已由繫結它的啟動計畫驗證完畢，因此在執行 `poll` 時路由集合早已經過驗證。
+
+<Tabs>
+  <TabItem label="Python">
+```python
+import asyncio
+
+from peppygen import NodeBuilder, NodeRunner
+from peppygen.parameters import Parameters
+from peppygen.consumed_services.uvc_camera import enable_camera
+
+
+async def call_service(node_runner: NodeRunner):
+    # `one`: launch resolved the slot to exactly one producer, so the
+    # accessor is singular and infallible; no emptiness handling exists.
+    # The target is still passed explicitly, same discipline as the
+    # multi cardinalities.
+    camera = enable_camera.bound_producer(node_runner)
+    request = enable_camera.Request(enable=True)
+    response = await enable_camera.poll(
+        node_runner,
+        camera,  # the slot's sole producer
+        request,
+        5.0,  # timeout (seconds)
+    )
+
+    print(
+        f"enable_camera result: instance={response.instance_id} "
+        f"enabled={response.data.enabled}"
+    )
+
+
+async def setup(_params: Parameters, node_runner: NodeRunner) -> list[asyncio.Task]:
+    return [asyncio.create_task(call_service(node_runner))]
+
+
+def main():
+    NodeBuilder().run(setup)
+
+
+if __name__ == "__main__":
+    main()
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::consumed_services::uvc_camera::enable_camera;
+use peppygen::{NodeBuilder, Parameters, Result};
+use std::time::Duration;
+
+fn main() -> Result<()> {
+    NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+        // `one`: launch resolved the slot to exactly one producer, so the
+        // accessor is singular and infallible; no emptiness handling exists.
+        // The target is still passed explicitly, same discipline as the
+        // multi cardinalities.
+        let camera = enable_camera::bound_producer(&node_runner);
+        let request = enable_camera::Request::new(true);
+        let response = enable_camera::poll(
+            &node_runner,
+            camera,                 // the slot's sole producer
+            Duration::from_secs(5), // timeout
+            request,
+        )
+        .await?;
+
+        println!(
+            "enable_camera result: instance={} enabled={}",
+            response.instance_id, response.data.enabled,
+        );
+
+        Ok(())
+    })
+}
+```
+  </TabItem>
+</Tabs>
+
+`target` 必須是該插槽自身已繫結集合中的成員（即由其已繫結生產者存取函式回傳者）；任何不在集合中的目標（即使它繫結在同一消費者的另一個插槽上）都會在送出網路封包之前直接失敗並回傳 `TargetNotBound`（Python 為 `ValueError`）。由同一插槽主題訂閱所產出的 `ProducerRef` 在結構上必然屬於該集合，因此「收到影格後接著呼叫那台攝影機」的自然流程不需要任何防禦性程式碼。
+
+回應物件包含以下屬性：
+- `instance_id`：處理該請求的生產者實例 ID，取自回應上下文。
+- `core_node`：託管該生產者實例的核心節點名稱，取自回應上下文。
+- `data`：反序列化後的回應酬載。
+
+對於沒有請求本體的服務，呼叫 `poll` 時直接省略請求參數即可：
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.consumed_services.uvc_camera import get_camera_info
+
+camera = get_camera_info.bound_producer(node_runner)
+response = await get_camera_info.poll(node_runner, camera, 5.0)
+
+print(f"Camera: {response.data.card_type} {response.data.size}")
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::consumed_services::uvc_camera::get_camera_info;
+
+let camera = get_camera_info::bound_producer(&node_runner);
+let response = get_camera_info::poll(
+    &node_runner,
+    camera,
+    Duration::from_secs(5),
+).await?;
+
+println!("Camera: {} {}", response.data.card_type, response.data.size);
+```
+  </TabItem>
+</Tabs>
+
+### 呼叫每個已繫結的生產者 [#calling-every-bound-producer]
+
+產生的程式碼僅提供單一目標操作；要呼叫多基數插槽中的每個成員，只需在呼叫端撰寫普通迴圈（`one` 插槽沒有集合可走訪，其單數的 `bound_producer()` 即為唯一目標）。要循序或並行執行、如何收集部分結果，以及單一失敗是否要取消其餘呼叫，皆屬應用程式層的決策；系統不提供原子廣播。以下範例假設 `camera` 插槽宣告了 `cardinality: "one_or_more"`：
+
+<Tabs>
+  <TabItem label="Python">
+```python
+# Runs once per bound producer, in plan order.
+# `one_or_more`: the list is never empty, so the body runs at least once.
+# `zero_or_more`: an empty list makes the loop a no-op; no request is sent.
+for camera in enable_camera.bound_producers(node_runner):
+    request = enable_camera.Request(enable=True)
+    response = await enable_camera.poll(node_runner, camera, request, 5.0)
+    print(f"{response.instance_id}@{response.core_node}: enabled={response.data.enabled}")
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+// Runs once per bound producer, in plan order.
+// `one_or_more`: the set is never empty, so the body runs at least once.
+// `zero_or_more`: an empty list makes the loop a no-op; no request is sent.
+let cameras = enable_camera::bound_producers(&node_runner);
+for camera in cameras {
+    let request = enable_camera::Request::new(true);
+    let response = enable_camera::poll(
+        &node_runner,
+        &camera,
+        Duration::from_secs(5),
+        request,
+    )
+    .await?;
+    println!(
+        "{}@{}: enabled={}",
+        response.instance_id, response.core_node, response.data.enabled,
+    );
+}
+```
+  </TabItem>
+</Tabs>
+
+若只要呼叫多基數插槽中的單一成員而非全部，請直接從同一個集合中挑選；在 `one_or_more` 插槽上集合永不為空，因此取得第一個成員時不需要解包：
+
+<Tabs>
+  <TabItem label="Python">
+```python
+camera = enable_camera.bound_producers(node_runner)[0]
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+let cameras = enable_camera::bound_producers(&node_runner);
+let camera = cameras.first();
+```
+  </TabItem>
+</Tabs>
+
+## 繫結與路由 [#bindings-and-routing]
+
+服務的路由與主題採用相同的消費者端主導模型。繫結 `KEY: VALUE` 會從生產者實例 `VALUE` 建立一條私有通道連往消費者的指定插槽；生產者本身不感知也不關心任何繫結。
+
+服務插槽透過其繫結解析目標：產生的 `poll` 會核對呼叫端選定的目標是否位於插槽的已繫結集合內，接著攜帶該生產者完整的 `(core_node, instance_id)` 網路位址直接送出請求，全程不涉及任何探索機制。插槽可繫結的生產者數量由其宣告的[基數](/zh-hant/advanced_guides/topics/#dependency-cardinality)決定（省略時預設為 `one`）；多基數插槽接受實例 ID 陣列，而未繫結的 `one` 或 `one_or_more` 插槽會在啟動驗證階段、任何程序啟動之前即遭拒絕。由於一次請求／回應呼叫需要恰好一個回應者，每次呼叫都必須明確選出已繫結集合中的單一成員。
+
+在啟動器／堆疊設定檔中：
+
+```json5
+{
+  source: { name: "consumer:v1" },
+  instances: [{
+    instance_id: "my_consumer",
+    links: { uvc_camera: "my-camera-instance" },
+  }],
+}
+```
+
+或在開發期間單獨啟動節點時：
+
+```sh
+peppy node run --link uvc_camera@my-camera-instance consumer:v1
+```
+
+### 實務範例：`openarm01_backbone` [#worked-example-openarm01_backbone]
+
+以下消費者將兩台深度攝影機連接至兩個專用插槽：
+
+```json5
+// openarm01_backbone/peppy.json5
+{
+  manifest: {
+    name: "openarm01_backbone",
+    tag: "v1",
+    description: ["The backbone of an OpenArm with a depth camera on each wrist."],
+    depends_on: {
+      contracts: [
+        { name: "depth_camera", tag: "v1", link_id: "wrist_left_camera" },
+        { name: "depth_camera", tag: "v1", link_id: "wrist_right_camera" },
+      ],
+    },
+  },
+  // ...
+}
+```
+
+```json5
+// peppy_launcher.json5
+{
+  description: ["An OpenArm backbone with a depth camera on each wrist. It needs the arm and the two cameras."],
+  deployments: [
+    { source: { name: "depth_camera:v1" }, instances: [
+      { instance_id: "left_cam" },
+      { instance_id: "right_cam" },
+    ]},
+    { source: { name: "openarm01_backbone:v1" }, instances: [
+      { instance_id: "backbone_inst_1", links: {
+        wrist_left_camera: "left_cam",
+        wrist_right_camera: "right_cam",
+      }},
+    ]},
+  ],
+}
+```
+
+此資訊清單確立了三項合約保證：
+
+1. 在巢狀模組 `wrist_left_camera.<service>`（Python）／`wrist_left_camera::<service>`（Rust）上呼叫 `poll` 會送達 `left_cam`。
+2. 在巢狀模組 `wrist_right_camera.<service>`（Python）／`wrist_right_camera::<service>`（Rust）上呼叫 `poll` 會送達 `right_cam`。
+3. 若移除 `wrist_right_camera` 那一行繫結，驗證器會拒絕啟動（每個已宣告插槽皆須繫結，或在基數為 `zero_or_one` 時明確宣告空缺）：服務呼叫沒有萬用字元備援。
+
+### 為何必須明確指定單一目標？ [#why-an-explicit-single-target]
+
+底層的 Honez 傳輸會將未指定目標的服務查詢廣播至每個符合條件的生產者（`QueryTarget::All`），即使消費者只會採用第一筆回覆，每個生產者的處理函式仍會全部執行。對於冪等的讀取操作，這會造成算力浪費；對於會變更狀態的服務，則可能對消費者根本無意觸及的生產者造成實際副作用。要求每次呼叫皆指明插槽已驗證繫結集合中的單一成員，能從結構上根除這項風險：所選目標攜帶生產者完整的 `(core_node, instance_id)` 網路位址，呼叫可直達唯一生產者，無須探測往返也沒有探索競態，請求與回應雙方都固定在該生產者上，且任何集合外的目標（計畫時期繫結驗證無法檢查之處）在封包發出前即會遭到拒絕。
+
+若所選的生產者終止，呼叫會回報 `ServiceUnreachable`（Python 中為 `ConnectionError`），呼叫端可於生產者恢復後重試：生產者終止絕不會改變已繫結集合。在 `one_or_more` 或 `zero_or_more` 插槽上，[副本加入或移除](/zh-hant/guides/launch_files/#copies)則會更新該集合，因此請在實際使用時即時讀取 `bound_producers()`。
+
+### 驗證器規則 [#validator-rules]
+
+啟動器驗證器會在堆疊啟動前執行以下檢查：
+
+1. **每個 `KEY` 皆須對應已宣告的插槽，且每個已宣告插槽皆須完成解析。** `KEY` 不符合任何 `depends_on` `link_id` 的繫結會遭到拒絕；不允許任意自訂鍵名。已宣告的 `one`、`zero_or_one` 或 `one_or_more` 插槽若缺少 `links` 項目，會在任何程序啟動前即令啟動失敗；未設定項目的 `zero_or_more` 插槽與部署宣告為空缺的 `zero_or_one` 插槽，則解析為空集合。
+2. **數值形態必須符合插槽基數。** 純量插槽（`one` 或 `zero_or_one`）接受純量，多基數插槽接受陣列，空陣列僅能滿足 `zero_or_more`，且單一插槽內不可有重複目標。重複的 `--link KEY@…` 旗標在多基數插槽上會累積，在純量插槽上則是明確錯誤。
+3. **每個目標皆須符合插槽需求，並逐一針對已繫結實例檢查。** 若目標 `instance_id` 部署的是與插槽預期不符的節點（或未實作所要求合約的節點），將遭到拒絕。
+4. **整個堆疊範圍內的 `instance_id` 唯一性。** 每個 `instance_id` 在整個堆疊中都必須唯一，而非僅在單一 `(node_name, node_tag)` 群組內唯一。`--link` 語法以 `instance_id` 指定生產者，重複使用會造成繫結歧義。
+5. **繫結會標記生產者所屬的 `core_node`。** 底層傳輸以完整的 `(core_node, instance_id)` 配對定址；驗證器會將每個目標生產者實例解析後的 `core_node` 寫入繫結（僅在單機情境下等於啟動常駐程式本身）並保留計畫順序，確保產生的呼叫精準送達選定生產者，絕不單憑 `instance_id` 比對。計畫順序先依啟動器的陣列順序，接著依各副本加入的先後順序納入新成員（請參閱[驗證器規則 5](/zh-hant/advanced_guides/topics/#validator-rules)）。
+
+## 錯誤處理 [#error-handling]
+
+服務呼叫可能因以下四種錯誤類型而失敗：
+- **TargetNotBound**（Python 中為 `ValueError`）：所選目標不屬於該插槽的已繫結集合；在送出網路封包前即拋出。
+- **ServiceUnreachable**（Python 中為 `ConnectionError`）：目前沒有任何實例在監聽該服務。
+- **ServiceTimeout**（Python 中為 `TimeoutError`）：在逾時時間內未收到任何回應。
+- **ServiceFailed**（Python 中為該服務的 `Failure`）：提供端回傳了[錯誤回覆](#error-replies)，附帶失敗類型與訊息。
+
+處理函式的錯誤回覆會與正常回應一樣立即送達呼叫端，不會拖延成逾時，且服務會繼續接受後續的新請求。
+
+產生的 `poll` 會將錯誤回覆解析為該服務的 `Failure`。在 Rust 中可透過 `Failure::of(&error)` 從呼叫回傳的 `Error::ServiceFailed` 中讀取；在 Python 中，`poll` 會直接拋出該服務的 `Failure`（繼承自 `peppylib.FailureError`）：
+
+<Tabs>
+  <TabItem label="Python">
+```python
+try:
+    response = await enable_camera.poll(node_runner, camera, request, 5.0)
+except enable_camera.Failure as failure:
+    if failure.kind is enable_camera.FailureKind.RESOURCE_UNAVAILABLE:
+        print(f"the camera is gone: {failure.message}")
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+match enable_camera::poll(&node_runner, camera, Duration::from_secs(5), request).await {
+    Ok(response) => println!("enabled={}", response.data.enabled),
+    Err(error) => match enable_camera::Failure::of(&error) {
+        Some(failure) if failure.kind == enable_camera::FailureKind::ResourceUnavailable => {
+            println!("the camera is gone: {}", failure.message)
+        }
+        _ => return Err(error),
+    },
+}
+```
+  </TabItem>
+</Tabs>
+
+若錯誤回覆帶有該服務未宣告的失敗類型，便違反了服務合約：產生的 `poll` 會回報反序列化錯誤（Python 中為 `ValueError`），而非未知類型的失敗。該錯誤文字仍會保留提供端傳回的訊息。

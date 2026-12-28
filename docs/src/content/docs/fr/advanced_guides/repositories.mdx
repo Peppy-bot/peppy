@@ -1,0 +1,633 @@
+---
+title: Dépôts
+description: Gérer les emplacements où Peppy découvre les nœuds, lanceurs, contrats, appairages et expositions MCP
+sidebar:
+  order: 10
+---
+
+Les dépôts indiquent à Peppy où trouver les nœuds, lanceurs, contrats, appairages et expositions MCP. Chaque dépôt déclare ce qu'il publie au moyen d'un fichier [`peppy_repository.json5`](#the-repository-index) versionné à sa racine ; `peppy repo refresh` lit cet index dans chaque dépôt configuré et met le résultat en cache. L'index lui-même est généré par [`peppy repo index`](#index-a-repository), qui parcourt l'arborescence et recense :
+
+- **Les nœuds**, identifiés par leur contenu : tout fichier `.json5` dont le corps déclare `peppy_schema: "node/v1"` est traité comme une configuration de nœud, quel que soit son nom de fichier, et indexé sous le couple `name:tag` déclaré dans son manifeste.
+- **Les lanceurs**, identifiés par leur contenu : tout fichier `.json5` dont le corps déclare `peppy_schema: "launcher/v1"` est traité comme un lanceur, quel que soit son nom de fichier. Le lanceur est indexé par le nom de base du fichier (par exemple `openarm01_sim_teleop.json5` devient le lanceur nommé `openarm01_sim_teleop`).
+- **Les contrats**, identifiés par leur contenu : tout fichier `.json5` dont le corps déclare `peppy_schema: "contract/v1"` est traité comme un contrat, quel que soit son nom de fichier. Un contrat est une déclaration réutilisable de topics, services et actions, indexée sous le `name:tag` déclaré dans son manifeste ; les nœuds revendiquent des contrats par `name:tag` dans `manifest.implements`.
+- **Les appairages**, identifiés par leur contenu : tout fichier `.json5` dont le corps déclare `peppy_schema: "pairing/v1"` est traité comme un appairage, quel que soit son nom de fichier. Un appairage est un contrat à deux rôles limité aux topics sur lequel deux instances de nœuds s'appairent en 1:1, indexé sous le `name:tag` déclaré dans son manifeste ; voir [Appairage](/fr/advanced_guides/pairing/).
+- **Les expositions MCP**, identifiées par leur contenu : tout fichier `.json5` dont le corps déclare `peppy_schema: "mcp_exposure/v1"` est traité comme une exposition MCP, quel que soit son nom de fichier, indexée sous le `name:tag` déclaré dans son manifeste. Une exposition sélectionne des membres de contrats et leur attribue des noms publics stables, une prose destinée à MCP et des politiques d'exploitation ; un lanceur énumère des expositions par `name:tag` et le serveur intégré dans `peppy` les sert, tandis que [`peppy repo index --check --validate-mcp-exposures`](#check-the-exposures-a-repository-publishes) valide chacune d'elles par rapport aux contrats et aux interfaces du démon qu'elle référence. Voir [Exposition MCP](/fr/advanced_guides/mcp/).
+
+Par défaut, cinq dépôts sont configurés :
+
+- **`nodes-hub`** (`https://github.com/Peppy-bot/nodes-hub.git`, `ref: "@{peppy-release}"`, id `1000`) : une collection sélectionnée de nœuds prêts à l'emploi.
+- **`launchers-hub`** (`https://github.com/Peppy-bot/launchers-hub.git`, `ref: "@{peppy-release}"`, id `1001`) : des fichiers de lancement communautaires qui assemblent des nœuds issus des hubs.
+- **`contracts-hub`** (`https://github.com/Peppy-bot/contracts-hub.git`, `ref: "@{peppy-release}"`, id `1002`) : des définitions de contrats partagées que les nœuds revendiquent par `name:tag` dans `manifest.implements`.
+- **`mcp-hub`** (`https://github.com/Peppy-bot/mcp-hub.git`, `ref: "@{peppy-release}"`, id `1003`) : des documents d'[exposition MCP](/fr/advanced_guides/mcp/) qu'un lanceur liste par `name:tag` et que le serveur intégré dans `peppy` sert.
+- **`pairings-hub`** (`https://github.com/Peppy-bot/pairings-hub.git`, `ref: "@{peppy-release}"`, id `1004`) : des définitions d'appairage partagées dans lesquelles les nœuds jouent des rôles par `name:tag` dans `depends_on.pairings` ; voir [Appairage](/fr/advanced_guides/pairing/).
+
+Un build de release de Peppy lit, dans chaque hub par défaut, le tag `peppy-release/<its version>` : Peppy `v0.32.0` lit `peppy-release/v0.32.0`. La publication de Peppy teste ces commits des hubs conjointement avec cette version avant de créer les tags, et personne ne peut déplacer ni supprimer ces tags. Ainsi, le contenu des hubs par défaut ne change que lorsque vous installez une autre version de Peppy. Un build de Peppy sans version de release lit la branche `main` des hubs.
+
+Peppy écrit ces entrées lorsqu'il crée `repositories.json5`. Ni le démarrage du démon ni `peppy repo init` ne modifient une entrée déjà présente dans le fichier, de sorte qu'une entrée d'un hub par défaut pointant vers une autre `ref` continue de lire cette référence. Pour lire le contenu des hubs publié avec votre version de Peppy, définissez sa `ref` sur `"@{peppy-release}"`, ou supprimez `~/.peppy/conf/repositories.json5`, exécutez [`peppy repo init`](#initialize-the-defaults) pour réécrire les entrées par défaut, puis exécutez `peppy repo refresh`.
+
+L'`id` sert de clé de priorité lorsque plusieurs dépôts fournissent le même `name:tag` ; les dépôts par défaut sont donc résolus dans cet ordre.
+
+Ajoutez votre propre répertoire local avec `peppy repo add /path/to/my/nodes`, puis exécutez `peppy repo index /path/to/my/nodes` et `peppy repo refresh`, afin que Peppy puisse découvrir les nœuds que vous créez localement. Un dépôt publiant son contenu via son index versionné, ces trois étapes sont nécessaires avant qu'un nœud local puisse être résolu.
+
+## Fichiers de configuration [#configuration-files]
+
+La configuration des dépôts réside dans `~/.peppy/conf/`, et les index construits par `peppy repo refresh` sont écrits dans `~/.peppy/cache/` :
+
+| Fichier | Rôle |
+|------|---------|
+| `conf/repositories.json5` | Dépôts à analyser |
+| `conf/excluded_repositories.json5` | Dépôts (ou sous-répertoires) à ignorer |
+| `cache/nodes.json5` | Index des nœuds découverts dans les dépôts, avec les liens de contrat et d'appairage déclarés par le manifeste de chaque nœud et sa description |
+| `cache/launchers.json5` | Index des fichiers de lancement découverts dans les dépôts, avec la description de chaque lanceur |
+| `cache/contracts.json5` | Index des définitions de contrats découvertes dans les dépôts, avec les descriptions de chaque contrat, de ses membres et de leurs champs |
+| `cache/pairings.json5` | Index des définitions d'appairage découvertes dans les dépôts, avec les descriptions de chaque appairage, de ses topics et de leurs champs |
+| `cache/mcp_exposures.json5` | Index des documents d'exposition MCP découverts dans les dépôts |
+| `cache/repo_status.json5` | État de lecture par dépôt : date de la dernière lecture réussie et motif de l'échec de la lecture la plus récente |
+
+Les deux fichiers dans `conf/` sont des tableaux JSON5. Chaque entrée possède un `id` (attribué automatiquement s'il manque), un `type` et des champs propres à la source :
+
+```json5
+// repositories.json5
+[
+  { id: 1, type: "fs",  path: "/home/user" },
+  { id: 2, type: "git", url: "https://github.com/Peppy-bot/nodes-hub.git", ref: "@{peppy-release}" },
+  { id: 3, type: "git", url: "https://github.com/org/robot-nodes.git", ref: "feature/gripper" },
+  { id: 4, type: "oci", url: "oci://ghcr.io/acme/peppy-nodes" },
+]
+```
+
+### Types de sources [#source-types]
+
+| Type | Champs | Description |
+|------|--------|-------------|
+| `fs` | `path` | Un répertoire local, lu via son fichier [`peppy_repository.json5`](#the-repository-index) versionné. |
+| `git` | `url`, `ref` (facultatif) | Un dépôt git. Peppy récupère uniquement le commit désigné par `ref`, sans son historique, et lit le même index versionné. Utilisez `ref` pour épingler une branche, un tag ou un commit, ou écrivez `@{peppy-release}` pour lire le contenu des hubs publié avec votre version de Peppy (voir ci-dessous). L'`url` est une URL HTTPS ou SSH (voir [Dépôts git privés via SSH](#private-git-repositories-over-ssh)). |
+| `oci` | `url` | Un dépôt OCI dans un registre de conteneurs, `oci://<registry host>/<repository path>`, qui héberge les images `.sif` précompilées de nœuds conteneurs. Peppy télécharge l'image d'un nœud au lieu de le compiler. Il ne contient que des nœuds, sans `ref` ni index (voir [Dépôts OCI](#oci-repositories)). |
+
+Ce sont les trois seuls types de sources. Une entrée portant tout autre `type` échoue sa lecture avec le statut `unreachable` et le détail « unrecognized repository entry ».
+
+`ref: "@{peppy-release}"` se résout toujours en un tag, jamais en une branche. Dans un build de release de Peppy, il lit le tag `peppy-release/<version>` de ce build ; dans un build sans version de release, il lit `main`. Seuls les hubs de Peppy-bot portent des tags `peppy-release/` ; pour le dépôt d'une autre organisation, `ref` désigne donc une branche, un tag ou un commit. Git refusant tout nom de branche ou de tag contenant `@{`, aucune référence de dépôt ne peut entrer en conflit avec `@{peppy-release}` ; toute autre valeur de `ref` contenant `@{` (comme `main@{1}` ou `@{upstream}`) est refusée, et l'entrée échoue sa lecture comme `unreachable`. Parmi les autres valeurs de `ref`, 40 caractères hexadécimaux désignent un commit, et toute autre valeur est recherchée parmi les références du dépôt telle qu'écrite (par exemple `refs/tags/v1`), puis comme branche, puis comme tag, de sorte que `ref: "peppy-release/v0.31.2"` épingle les hubs sur cette version précise. Sans `ref`, Peppy lit le commit de `HEAD` du dépôt.
+
+Un dépôt `fs` est un chemin lisible uniquement par cette machine ; un déploiement résolu depuis un tel dépôt doit donc garder
+toutes ses instances sur ce démon lors d'un lancement fédéré ; servez les nœuds depuis un dépôt `git`
+pour les placer sur d'autres machines (voir [Limites de la fédération](/fr/advanced_guides/federation/#limits)).
+
+### Dépôts git privés via SSH [#private-git-repositories-over-ssh]
+
+L'`url` d'un dépôt `git` peut utiliser HTTPS ou SSH, permettant d'accéder à un dépôt privé sans intégrer
+d'identifiant dans `repositories.json5`. Fournissez soit la syntaxe scp `git@host:owner/repo.git`, soit une
+URL `ssh://`, et Peppy s'authentifie de la même manière que `ssh` lui-même pour cet hôte. Il lit ce que
+`~/.ssh/config` sélectionne pour l'hôte, l'utilisateur et le port de l'URL via `ssh -G`, de sorte que chaque bloc
+`Host` et `Match`, chaque fichier `Include` et chaque valeur par défaut du système s'applique exactement comme avec `ssh` :
+
+- Les clés de l'agent désigné par `IdentityAgent` pour cet hôte sont proposées en premier, sous l'utilisateur
+  de l'URL (`git` lorsque l'URL n'en mentionne aucun). Sans cette directive, l'agent utilisé est celui que
+  désigne `SSH_AUTH_SOCK` ; `IdentityAgent none` ne propose aucun agent.
+- La liste `IdentityFile` de l'hôte suit, dans l'ordre de `ssh`, chaque chemin étant proposé lorsqu'il existe
+  en tant que fichier. Cette liste correspond aux fichiers par défaut de `ssh` sous `~/.ssh` sauf si la configuration en nomme d'autres.
+- La clé d'hôte est vérifiée dans `~/.ssh/known_hosts` avant qu'aucune clé ne soit présentée : un hôte absent
+  de ce fichier, ou dont la clé a changé, est refusé.
+
+Un refus énumère tout ce qui a été proposé : le socket de l'agent, les fichiers d'identité existants et les
+chemins configurés qui n'existent pas, afin qu'une faute de frappe dans `~/.ssh/config` saute aux yeux dans le
+message. Sans `ssh` dans le PATH, Peppy propose l'agent désigné par `SSH_AUTH_SOCK` et les fichiers d'identité
+par défaut `id_ed25519`, `id_ecdsa` et `id_rsa` dans `~/.ssh`.
+
+Le démon s'attache à un seul agent pour toute sa durée de vie. Au démarrage, il fait pointer `SSH_AUTH_SOCK`
+vers l'agent que `~/.ssh/config` sélectionne pour un hôte sans configuration particulière (un bloc `Host *`,
+comme le configurent 1Password, Secretive et gpg-agent) et journalise lequel est retenu. C'est ce qui rend
+ces agents accessibles depuis un démon installé avec `peppy service install`, qui démarre avec un environnement
+vierge, ainsi que depuis un shell dont `SSH_AUTH_SOCK` pointe vers un autre agent. Un hôte dont le propre bloc
+sélectionne un agent différent est refusé en le nommant ; donnez à chaque hôte le même `IdentityAgent` et
+redémarrez le démon.
+
+Chargez une clé acceptée par le serveur distant dans l'agent utilisé par `ssh`, ou conservez un fichier d'identité
+non chiffré à l'un des chemins configurés : [`peppy repo add`](#add-a-repository) comme `peppy node add` pourront
+alors accéder au dépôt via SSH.
+
+### Dépôts OCI [#oci-repositories]
+
+Un dépôt `oci` stocke des nœuds conteneurs sous forme d'images Apptainer `.sif` précompilées poussées par [`peppy node publish`](/fr/advanced_guides/publishing/) (un artefact par nœud, version de Peppy et plateforme). En ajouter un permet aux machines de télécharger des images prêtes à l'emploi au lieu de compiler depuis les sources :
+
+```sh
+peppy repo add oci://ghcr.io/acme/peppy-nodes --top
+peppy repo refresh
+```
+
+**Règles d'URL et authentification :**
+
+- Format : `oci://<registry host>/<repository path>` (hôte en minuscules avec port facultatif ; lettres minuscules, chiffres, `.`, `_`, `__` ou `-` dans les composants du chemin ; aucun identifiant, chaîne de requête ou fragment ; `--ref` n'est pas autorisé).
+- Les identifiants proviennent du fichier d'authentification d'Apptainer (voir [Identifiants de registre](/fr/advanced_guides/publishing/#registry-credentials)) ; les dépôts publics n'en demandent aucun.
+- Les registres locaux (`localhost`, `127.0.0.0/8`, `::1`) utilisent HTTP en clair ; tous les autres utilisent HTTPS.
+- Seuls les builds de release de Peppy peuvent utiliser des dépôts `oci`. Les builds hors release rejettent `peppy repo add` sur les URL `oci://` et signalent les entrées `oci` existantes comme `unreachable` lors du rafraîchissement.
+
+**Fonctionnement du rafraîchissement :**
+
+`peppy repo refresh` liste les tags du dépôt et n'inspecte que ceux qui correspondent à cette version de release de Peppy (par exemple `.v0.32.0.linux-amd64` et `.v0.32.0.linux-arm64`). Il enregistre un nœud lorsqu'un artefact existe pour l'architecture Linux de cette machine (`linux/amd64` ou `linux/arm64`, correspondant également à l'architecture de l'hôte sous macOS).
+
+Un nœud est ignoré (avec une ligne d'explication) si :
+- Aucun artefact n'existe pour la plateforme de cette machine (ce qui permet à un dépôt source d'`id` supérieur de le fournir à la place).
+- L'un de ses tags ne contient pas d'artefact de nœud valide, ou son manifeste ne peut pas être récupéré.
+- Deux tags revendiquent la même plateforme.
+- Ses artefacts `amd64` et `arm64` ont été compilés à partir de condensats sources différents (évitant ainsi des stacks hétérogènes entre architectures).
+
+Si le registre est injoignable ou rejette les identifiants, tout le dépôt échoue le rafraîchissement avec le statut `unreachable`. Le `peppy.json5` de chaque nœud enregistré est mis en cache par condensat dans `~/.peppy/cache/oci_node_manifests/`, afin que `peppy repo search`, `peppy repo show`, `peppy stack resolve` et les rafraîchissements suivants le lisent localement sans interroger le registre.
+
+**Utiliser des nœuds issus d'un dépôt OCI :**
+
+`peppy node add <name>:<tag>` télécharge le fichier `.sif` pour la plateforme de cette machine par son condensat, vérifie ses octets au fil du téléchargement et marque le nœud prêt à l'exécution sans étape de préparation ni de compilation. Si le téléchargement échoue, l'ajout échoue immédiatement (en indiquant le dépôt, le tag, le condensat et la cause) au lieu de se rabattre sur une compilation depuis les sources. Dans un lancement fédéré, chaque machine télécharge l'artefact correspondant à sa propre plateforme.
+
+Comme un nœud issu d'un dépôt OCI ne dispose d'aucune arborescence source locale :
+- `peppy node build` et `peppy node rebuild` le refusent (pour compiler depuis les sources, attribuez un `id` inférieur à un dépôt `git` ou `fs`).
+- `peppy node publish` le refuse, et `peppy stack build --publish` le signale comme non publié.
+- La priorité standard des dépôts s'applique : donnez au dépôt `oci` un `id` inférieur (`--top`) pour récupérer des images précompilées, ou donnez un `id` inférieur à votre dépôt `git`/`fs` pour compiler depuis les sources.
+
+## Commandes [#commands]
+
+### Initialiser les dépôts par défaut [#initialize-the-defaults]
+
+```sh
+peppy repo init
+```
+
+Synchronise `repositories.json5` avec le modèle par défaut embarqué. Si le fichier n'existe pas encore, il est créé tel quel ; sinon, toute entrée par défaut manquante est ajoutée à la fin sans modifier vos entrées existantes. Utilisez cette commande après une mise à jour de Peppy pour récupérer de nouveaux dépôts par défaut sans avoir à redémarrer le démon. La commande agit directement sur le fichier de configuration local ; aucune connexion au démon n'est requise.
+
+### Lister les dépôts [#list-repositories]
+
+```sh
+peppy repo list
+```
+
+Affiche les nœuds indexés regroupés par dépôt fournisseur. Chaque groupe commence par le libellé d'affichage du dépôt (chemin pour `fs`, `url (ref: r)` pour `git`) suivi du nombre de nœuds et du type de source, puis énumère le nom, le tag et le chemin de chaque nœud. Un dépôt `git` configuré sur `@{peppy-release}` indique aussi la référence effectivement lue par ce Peppy, par exemple `https://github.com/Peppy-bot/nodes-hub.git (ref: @{peppy-release}, reads peppy-release/v0.32.0)`.
+
+La liste reflète l'index et non le système de fichiers : elle montre ce qui sera réellement résolu au lancement. Un nœud ajouté dans un dépôt local n'apparaît qu'après exécution de `peppy repo index <path>` puis `peppy repo refresh`, moment à partir duquel il devient également lançable.
+
+Une situation particulière est signalée : `(shadowed by <repository>)` indique qu'un autre dépôt possédant un `id` inférieur fournit le même `name:tag`. La résolution s'effectue de manière déterministe vers le dépôt nommé ; l'entrée masquée reste enregistrée et consultable mais n'est pas utilisée. Il s'agit d'un fonctionnement normal, pas d'un problème.
+
+Un dépôt dont le dernier rafraîchissement a échoué est marqué `[retained, last read <date>]`, avec le motif sur la ligne suivante. Ses entrées restent celles qu'il a publiées avec succès pour la dernière fois, afin que tout ce qui les référence continue de fonctionner ; la date indique leur ancienneté.
+
+### Rechercher dans les dépôts [#search-the-repositories]
+
+```sh
+peppy repo search [--text] <name-regex>[:<tag-regex>][@<sha256>]
+```
+
+Recherche tout élément indexé : nœuds, lanceurs, contrats, appairages et expositions MCP. Chaque partie de la requête est une expression régulière non ancrée, évaluée comme le fait `apt search` : `camera` trouve `rgb_camera`, `^rgb_camera$` uniquement le nom exact, `cam(era)?:v[12]` n'importe quelle combinaison des alternatives. La recherche est sensible à la casse ; préfixez une partie de `(?i)` pour ignorer la casse. L'absence de partie tag correspond à tous les tags. Les lanceurs ne portant pas de tag, un nom seul les trouve, tandis qu'un motif de tag ne les sélectionne que s'il accepte la chaîne vide (`demo:.*` les trouve, `demo:v1` non). Le caractère `:` découpant la requête, une classe POSIX comme `[[:digit:]]` ne peut pas être utilisée ; écrivez `[0-9]`. `@<sha256>` ne conserve que les copies portant exactement ces octets, quel que soit leur dépôt de publication, si bien que `.*@<sha256>` retrouve un document à partir de sa seule empreinte.
+
+Chaque identité correspondante est listée avec le résumé de sa description et son emplacement, les correspondances exactes sur le nom apparaissant d'abord, puis par ordre alphabétique :
+
+```text
+camera
+
+3 items match `camera`
+┌──────────────┬─────────────────────────┬────────────────────────────────────────────────────────────────────────────────┬─────────────────────────────────────────────────────────────────────────────────────────────────────┬──────────────────────────────────────┬──────────┐
+│ KIND         │ ITEM                    │ SUMMARY                                                                        │ REPOSITORY                                                                                          │ PATH                                 │ SHA256   │
+├──────────────┼─────────────────────────┼────────────────────────────────────────────────────────────────────────────────┼─────────────────────────────────────────────────────────────────────────────────────────────────────┼──────────────────────────────────────┼──────────┤
+│ mcp exposure │ camera_and_recording:v1 │                                                                                │ https://github.com/Peppy-bot/mcp-hub.git (ref: @{peppy-release}, reads peppy-release/v0.32.0)       │ recording/camera_and_recording.json5 │ 583f9ac9 │
+│ contract     │ rgb_camera:v1           │ A color camera: its frames, the settings of its stream and its brightness.     │ https://github.com/Peppy-bot/contracts-hub.git (ref: @{peppy-release}, reads peppy-release/v0.32.0) │ cameras/rgb_camera.json5             │ 4594da02 │
+│ node         │ sim_rgb_camera:v1       │ A color camera in the simulation. It needs a machine that runs the simulation. │ https://github.com/Peppy-bot/nodes-hub.git (ref: @{peppy-release}, reads peppy-release/v0.32.0)     │ sim_rgb_camera/peppy.json5           │ 9f2c1a77 │
+└──────────────┴─────────────────────────┴────────────────────────────────────────────────────────────────────────────────┴─────────────────────────────────────────────────────────────────────────────────────────────────────┴──────────────────────────────────────┴──────────┘
+```
+
+La colonne `SUMMARY` affiche le premier paragraphe de la [description](/fr/reference/concepts/#descriptions) de chaque document. Une exposition MCP n'ayant pas de description, sa cellule reste vide. La colonne `SHA256` affiche les huit premiers caractères de l'empreinte de chaque document, comme les cellules `PIN` de [`peppy repo show`](#show-what-a-query-matches). Une requête `@<sha256>` attend l'empreinte complète de 64 caractères ; `--json` inclut les empreintes complètes.
+
+Avec `--text`, la partie nom de la requête recherche également dans les descriptions, sans tenir compte de la casse : les paragraphes de chaque contrat, appairage, nœud et lanceur, ainsi que, pour un contrat ou un appairage, la description de chaque membre ou topic et de chaque champ. Les résultats par nom apparaissent en premier, suivis des résultats par description. La partie tag et `@<sha256>` continuent de filtrer les correspondances, et une exposition MCP n'est recherchée que par son nom :
+
+```sh
+peppy repo search --text gripper   # `gripper` in a name, then in a description
+peppy repo search --text GPU       # the nodes and launchers whose descriptions name a GPU
+```
+
+La recherche lit les caches de cette machine ; elle reflète donc le dernier `peppy repo refresh` et ne nécessite aucun démon (`--core-node` est sans effet). Une requête sans résultat est une réponse normale, pas une erreur : la commande l'indique et, lorsque des dépôts sont exclus, signale que l'un d'eux aurait pu fournir l'élément. `--json` imprime la même réponse sous la forme d'un document JSON unique contenant `query` (les parties analysées `raw`, `name`, `tag` et `sha256`, ainsi que `text` à `true` avec `--text`), `matches` (chacun avec `kind`, `name`, `tag`, `by_name`, `exact`, `summary` et le document `published`) et `excluded`. `by_name` vaut `false` pour une correspondance trouvée uniquement dans une description, et `summary` vaut `null` pour une exposition MCP.
+
+### Afficher ce qui correspond à une requête [#show-what-a-query-matches]
+
+```sh
+peppy repo show <name-regex>[:<tag-regex>][@<sha256>]
+```
+
+Accepte la même requête que [`peppy repo search`](#search-the-repositories) et affiche le rapport complet de chaque identité correspondante, dans l'ordre de la recherche, à la manière dont `apt show` affiche une fiche par paquet : `peppy repo show '^rgb_camera$:^v1$'` affiche cet unique contrat (les ancres écartent les noms tels que `sim_rgb_camera`, puisque chaque partie non ancrée correspond n'importe où dans le nom ou le tag), et `peppy repo show 'rgb_camera:v[12]'` montre en une passe qui utilise encore chaque version.
+
+Les premières lignes d'un rapport nomment chaque document de l'identité avec son type, son dépôt, son chemin et son sha256, suivis de la [description](/fr/reference/concepts/#descriptions) complète du document : chaque paragraphe indenté, puis `Members:` pour un contrat ou `Topics:` pour un appairage, avec une ligne par membre au format `<kind> <name>: <description>`. Les contrats et les appairages appartenant à des espaces de noms distincts, une identité publiée sous les deux formes est présentée deux fois dans un même rapport. Pour un contrat ou un appairage suivent une section par mode d'utilisation par les nœuds : implémentation (`manifest.implements`), consommation (`depends_on.contracts`), participation à un rôle (`depends_on.pairings`) ou observation d'un rôle (`depends_on.pairing_observers`). Les sections sont regroupées par dépôt comme dans `peppy repo list`, chaque groupe prenant la forme d'un tableau d'une ligne par emplacement : `NODE` et `TAG`, `ROLE` (sections d'appairage uniquement), `SLOT` (le `link_id` avec sa cardinalité), `PIN` et `PATH` (le chemin du manifeste). Un lanceur ou une exposition MCP ne comporte aucune section d'usage : la ligne de publication et la description suffisent pour un lanceur, et la seule ligne de publication pour une exposition MCP. Un tableau plus large que le terminal réduit d'abord ses colonnes les plus larges, sans jamais descendre sous la largeur d'un en-tête, et replie les cellules trop longues sur des lignes suivantes à l'intérieur du cadre ; une sortie redirigée vers un tube (pipe) n'est jamais repliée.
+
+```text
+^rgb_camera$:^v1$
+  contract rgb_camera:v1 published by https://github.com/Peppy-bot/contracts-hub.git (ref: @{peppy-release}, reads peppy-release/v0.32.0) at cameras/rgb_camera.json5 (sha256 a4e66999c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8)
+
+    A color camera: its frames, the settings of its stream and its brightness.
+
+    Members:
+      topic video_stream: Each picture of the camera, with its size and its encoding.
+      service video_stream_info: The size, the frame rate and the encoding of the stream.
+      service set_brightness: Set the brightness of the camera, and give the brightness that it applied.
+
+Implemented by 2 indexed nodes
+  https://github.com/Peppy-bot/nodes-hub.git (ref: @{peppy-release}, reads peppy-release/v0.32.0):
+    ┌──────────────────┬─────┬────────┬────────────────────────┬──────────────────────────────┐
+    │ NODE             │ TAG │ SLOT   │ PIN                    │ PATH                         │
+    ├──────────────────┼─────┼────────┼────────────────────────┼──────────────────────────────┤
+    │ uvc_camera_linux │ v1  │ camera │ pin a4e66999 (current) │ uvc_camera/linux/peppy.json5 │
+    │ realsense_d4xx   │ v1  │ camera │ unpinned               │ realsense_d4xx/peppy.json5   │
+    └──────────────────┴─────┴────────┴────────────────────────┴──────────────────────────────┘
+
+Consumed by 1 indexed node
+  https://github.com/Peppy-bot/nodes-hub.git (ref: @{peppy-release}, reads peppy-release/v0.32.0):
+    ┌──────────────────┬─────┬──────────────────────┬──────────┬────────────────────────────────────────────┐
+    │ NODE             │ TAG │ SLOT                 │ PIN      │ PATH                                       │
+    ├──────────────────┼─────┼──────────────────────┼──────────┼────────────────────────────────────────────┤
+    │ episode_recorder │ v1  │ camera (one_or_more) │ unpinned │ example_robot/episode_recorder/peppy.json5 │
+    └──────────────────┴─────┴──────────────────────┴──────────┴────────────────────────────────────────────┘
+```
+
+Pour un **nœud**, le rapport lit le même cache en sens inverse : une section par emplacement d'appairage déclaré par le nœud (`depends_on.pairings`), dans l'ordre du manifeste, listant les nœuds dont un emplacement joue l'autre rôle de l'appairage. Le titre indique l'emplacement, l'appairage qu'il résout, le rôle joué par ce nœud et sa cardinalité ; les lignes décrivent les emplacements des pairs avec les mêmes colonnes que le rapport d'un appairage, et le décompte porte sur les nœuds (un nœud offrant deux emplacements complémentaires occupe deux lignes et compte pour un). Figurer ici indique une correspondance d'appairage et de rôle, soit ce qu'exige l'appairage et ce que les caches enregistrent ; décider si une stack réunissant les deux a du sens relève du lanceur (voir [Fichiers de lancement](/fr/guides/launch_files/)).
+
+```text
+^sim_rgb_camera$:^v1$
+  node sim_rgb_camera:v1 published by https://github.com/Peppy-bot/nodes-hub.git (ref: @{peppy-release}, reads peppy-release/v0.32.0) at sim_rgb_camera/peppy.json5 (sha256 34d40c0140066c9055879c2d4bd022a7f665752ab834247a9ff69e4fd68a1899)
+
+    A color camera in the simulation. It needs a machine that runs the simulation.
+
+Slot engine (sim_rgb_camera_link:v1 as viewer, one) can pair with 2 indexed nodes
+  https://github.com/Peppy-bot/nodes-hub.git (ref: @{peppy-release}, reads peppy-release/v0.32.0):
+    ┌────────────┬─────┬────────┬────────────────────────────┬──────────┬────────────────────────┐
+    │ NODE       │ TAG │ ROLE   │ SLOT                       │ PIN      │ PATH                   │
+    ├────────────┼─────┼────────┼────────────────────────────┼──────────┼────────────────────────┤
+    │ sim_isaac  │ v1  │ camera │ rgb_cameras (zero_or_more) │ unpinned │ sim_isaac/peppy.json5  │
+    │ sim_mujoco │ v1  │ camera │ rgb_cameras (zero_or_more) │ unpinned │ sim_mujoco/peppy.json5 │
+    └────────────┴─────┴────────┴────────────────────────────┴──────────┴────────────────────────┘
+```
+
+Un emplacement auquel aucun nœud ne répond conserve sa ligne et le signale, ce qui, pour un emplacement dont le plancher de cardinalité est de un, signifie qu'aucun nœud indexé ne permet de compléter le lancement de celui-ci :
+
+```text
+Slot engine (sim_rgb_camera_link:v1 as viewer, one): no indexed node plays the other role
+```
+
+Les autres liens d'un nœud ne disposent pas de section équivalente : les candidats d'un emplacement de contrat sont les implémenteurs de ce contrat, accessibles via un `peppy repo show`, et un emplacement d'observateur regarde une paire formée par deux autres nœuds plutôt que de tenir un rôle lui-même. Un nœud qui ne déclare aucun emplacement d'appairage n'a aucune section : sa ligne de publication constitue toute la réponse.
+
+La colonne `PIN` indique ce que fait une synchronisation avec le champ `sha256` de la déclaration :
+
+| Valeur `PIN` | Signification |
+|------|---------|
+| `unpinned` | Aucun épinglage : la déclaration se résout vers le document publié. |
+| `pin <sha> (current)` | L'épinglage correspond à l'empreinte du document publié. |
+| `pin <sha> (cached copy in <repository>)` | La copie en cache d'un autre dépôt porte cette empreinte ; une synchronisation se résout à travers elle. |
+| `pin <sha> (not in cache)` | Aucune copie en cache ne porte cet épinglage ; une synchronisation échoue. |
+| `unusable pin (<reason>)` | L'épinglage n'est pas une empreinte valide ; une synchronisation refuse le manifeste. |
+
+`(shadowed by <repository>)` a le même sens que dans `peppy repo list` : un dépôt d'`id` inférieur fournit le même `name:tag`, de sorte qu'un lancement se résout vers ce nœud-là, qui peut ne pas faire cette déclaration du tout.
+
+La commande `show` lit les mêmes caches que `search` et ne nécessite aucun démon. Une requête ne correspondant à rien provoque une erreur, puisque la commande ne peut pas imprimer le rapport demandé, tout comme une identité publiée deux fois par un même dépôt : son rapport n'a pas de réponse qu'un lancement accepterait. `--json` imprime un document JSON unique contenant `query`, `matches` et `excluded` comme `search`, enrichi de `descriptions` sur chaque correspondance, ainsi que `reports`. `descriptions` vaut `null` pour une exposition MCP, sinon `{ description, members }` : `description` est la liste des paragraphes, et `members` énumère chaque membre d'un contrat ou topic d'un appairage sous la forme `{ kind, name, description, fields }`, où chaque élément de `fields` est `{ side, path, description }` pour tout champ doté d'un `$description`. Une liste vide est omise. `reports` contient un rapport d'usage par identité correspondante dans l'ordre des résultats, avec ses champs `implementers`, `consumers`, `participants`, `observers` et `pairing_slots` (une entrée par emplacement d'appairage déclaré par un nœud correspondant, avec `link_id`, `pairing`, `role`, `cardinality` et les `peers` susceptibles de le remplir).
+
+### Rafraîchir l'index [#refresh-the-index]
+
+```sh
+peppy repo refresh [--strict]
+```
+
+Réanalyse tous les dépôts configurés et reconstruit les index de nœuds, lanceurs, contrats, appairages et expositions MCP. `peppy repo update` est accepté comme alias. Lors du rafraîchissement, Peppy :
+
+- Lit `repositories.json5` (le crée avec les valeurs par défaut au premier lancement).
+- Résout `ref: "@{peppy-release}"` vers la référence lue par ce Peppy : le tag `peppy-release/<version>` dans un build de release, `main` dans tout autre build.
+- Ignore tout dépôt ou chemin figurant dans `excluded_repositories.json5`.
+- Lit les répertoires locaux sur place. Pour chaque dépôt git, il récupère uniquement le commit nommé par sa `ref`, à la profondeur 1 : aucun historique, aucune autre branche et aucun autre tag.
+- Pour chaque dépôt `oci`, liste les tags et lit les manifestes des artefacts correspondant à cette version de Peppy, puis enregistre les nœuds conteneurs disposant d'un artefact pour la plateforme de cette machine (voir [Dépôts OCI](#oci-repositories)).
+- Lit jusqu'à 8 dépôts simultanément, afin qu'un rafraîchissement dure à peu près le temps du dépôt le plus lent.
+- Enregistre ce que publie le fichier [`peppy_repository.json5`](#the-repository-index) versionné de chaque dépôt `fs` et `git` : nœuds et leurs tags, accompagnés des liens de contrat et d'appairage déclarés par le manifeste de chaque nœud, lanceurs (un par nom, sans tag), ainsi que contrats, appairages et expositions MCP (indexés par leur `name:tag` de manifeste). Un dépôt dépourvu de ce fichier échoue sa lecture en invitant à exécuter `peppy repo index`.
+- Conserve dans les caches les [descriptions](/fr/reference/concepts/#descriptions) de chaque nœud, lanceur, contrat et appairage, afin que `peppy repo search` et `peppy repo show` n'aient aucun document à relire.
+- Signale chaque dépôt exclu et la progression de chaque lecture en temps réel, puis chaque nœud, lanceur, contrat, appairage et exposition MCP découvert une fois tous les dépôts lus, par ordre de priorité.
+- Met les résultats en cache dans `~/.peppy/cache/nodes.json5`, `~/.peppy/cache/launchers.json5`, `~/.peppy/cache/contracts.json5`, `~/.peppy/cache/pairings.json5` et `~/.peppy/cache/mcp_exposures.json5`, et consigne l'état de lecture par dépôt dans `~/.peppy/cache/repo_status.json5`.
+
+À l'issue du traitement, un résumé est affiché, par exemple `Repository refresh complete. 12 node(s), 3 launcher(s), 5 contract(s), 2 pairing(s), 1 MCP exposure(s) found.`
+
+Une commande qui lit un cache impossible à analyser (par exemple un cache dont les entrées ne contiennent pas de descriptions) le refuse et vous invite à exécuter `peppy repo update`, qui réécrit les caches.
+
+Lorsque vous installez une autre version de Peppy, le démon relit automatiquement les dépôts en `@{peppy-release}` au démarrage suivant, sur les tags de la nouvelle version, avant de répondre à toute requête. Ce démarrage dure le temps de la récupération de ces dépôts. Si un dépôt ne peut pas être lu à ce moment-là, il conserve les entrées qu'il détenait et le démon réessaie au démarrage suivant.
+
+Lorsque **plusieurs dépôts** fournissent le même couple `name:tag`, le dépôt ayant le plus petit `id` l'emporte. L'entrée masquée reste enregistrée et affichée dans `repo list`, mais ne remplace pas la source principale.
+
+Lorsqu'**un même dépôt** fournit deux fois le même `name:tag`, aucun gagnant ne peut être choisi. Ce dépôt échoue son rafraîchissement ; voir [En cas d'échec d'un dépôt](#when-a-repository-fails) ci-dessous.
+
+### En cas d'échec d'un dépôt [#when-a-repository-fails]
+
+Un échec reste confiné au dépôt qui l'a provoqué. Les dépôts lus sans erreur sont indexés normalement, de sorte qu'un incident dans un hub n'empêche jamais de récupérer les mises à jour des autres.
+
+Un dépôt en échec **conserve les entrées qu'il a publiées lors de sa dernière lecture réussie**. Rien ne disparaît subitement sous un lanceur qui le référence, et la machine continue de pouvoir lancer tout ce qu'elle lançait auparavant. `peppy repo list` marque ces entrées comme conservées (`retained`), avec la date à laquelle elles ont été lues.
+
+L'exécution elle-même reste un succès. Un dépôt illisible est un état à signaler, pas une raison de s'interrompre : tout ce que la commande pouvait faire a été accompli. Elle nomme tous les dépôts en échec dans un seul message, afin que vous puissiez tout corriger après un seul passage plutôt que d'itérer, et termine en indiquant la commande de relance :
+
+```text
+Repository refresh complete. 26 node(s), 4 launcher(s), 8 contract(s), 2 pairing(s), 0 MCP exposure(s) found.
+2 of the configured repositories could not be updated. Every other repository was updated normally.
+  - repository 1000 (https://github.com/Peppy-bot/nodes-hub.git (ref: @{peppy-release}, reads peppy-release/v0.32.0)) contradicts itself [conflict]: duplicate key `v1`: already declared at uvc_camera_video_reconstruction/python/peppy.json5, declared again at uvc_camera_video_reconstruction/rust/peppy.json5. Kept 18 entries from its last successful read
+  - repository 1002 (https://github.com/Peppy-bot/contracts-hub.git (ref: @{peppy-release}, reads peppy-release/v0.32.0)) could not be read [unreachable]: failed to connect to github.com. Kept 8 entries from its last successful read
+Run `peppy repo refresh` again to pick those repositories up.
+```
+
+C'est également ce qui permet à l'[installeur](/fr/guides/installation/) d'aboutir sur une machine dont le réseau est instable. Sa dernière étape est un rafraîchissement, et un hub momentanément injoignable ne fait pas échouer une installation autrement réussie : l'installation se termine, indique quels dépôts n'ont pas pu être lus et vous propose la même commande de relance.
+
+Avec `--strict`, ce même rapport fait échouer la commande : `peppy repo refresh --strict` l'affiche puis quitte avec une erreur. Les dépôts lus proprement restent indexés et ceux en échec conservent leurs entrées ; seul le code de sortie diffère. Utilisez cette option là où un dépôt illisible doit bloquer la suite, comme en CI, où une étape ultérieure échouerait sinon avec une erreur ne nommant pas le dépôt.
+
+Seul un rafraîchissement qui n'a pas pu s'exécuter du tout échoue : un fichier `repositories.json5` impossible à analyser ou contenant deux fois le même `id`, ou des caches impossibles à écrire. Rien n'ayant été lu dans ce cas, il n'y a rien à confiner. La commande affiche alors le type d'échec et le motif, `Repository refresh failed (attempt_failed): …`, et quitte avec le code 4, code de sortie d'un objectif en échec.
+
+Un Ctrl+C envoie au démon une demande d'annulation du rafraîchissement. La lecture de chaque dépôt déjà engagée se termine d'abord, aucune autre lecture ne démarre, et le rafraîchissement ne publie rien, comme un rafraîchissement en échec : les caches conservent leur contenu précédent. La commande affiche `Repository refresh was cancelled by its caller.` et quitte avec le code 5, code de sortie d'un objectif annulé. Un deuxième Ctrl+C interrompt l'attente de fin une fois l'annulation reçue par le démon et quitte avec le code 130, et un troisième met fin immédiatement à la commande.
+
+Deux types d'échec de lecture sont distingués, et cette distinction est importante car elle oriente vers des remèdes différents :
+
+| Échec de lecture | Signification | Cause typique |
+| --- | --- | --- |
+| `unreachable` | Le dépôt n'a pas pu être lu du tout. | Coupure réseau, référence git invalide, tag `peppy-release/<version>` absent du hub, chemin local non monté, racine dépourvue de `peppy_repository.json5` versionné, entrée non reconnue dans `repositories.json5`, registre refusant les identifiants de cette machine, dépôt `oci` lu par un build de Peppy sans version de release. |
+| `conflict` | Le dépôt a bien été lu, mais son index versionné se contredit ou contredit l'arborescence. | Index impossible à analyser (clé dupliquée, champ inconnu, chemin illégal), ou chemin listé manquant, d'un autre type ou déclarant une autre identité. |
+
+Un dépôt `unreachable` relève d'une panne d'accès : le remède consiste généralement à attendre ou à rétablir la connectivité. Un `conflict` est un bug de contenu dans le dépôt, et le message nomme les fichiers exacts : le remède est une modification dans ce dépôt.
+
+Le rapport est trié par `id` de dépôt et n'hérite jamais de l'ordre des répertoires du système de fichiers, afin que deux machines rencontrant le même problème le rapportent de manière identique.
+
+:::caution
+Une machine qui n'a **jamais** lu un dépôt avec succès ne dispose d'aucun état de repli. Le confinement lui donne accès à tous les autres dépôts, mais un dépôt cassé ne lui fournit rien, et exclure un dépôt constitue le seul levier local : cela retire toutes les identités fournies par ce dépôt, pas seulement celle en cause. Le véritable remède à un dépôt partagé cassé consiste à empêcher sa publication dans un état invalide.
+:::
+
+### Ajouter un dépôt [#add-a-repository]
+
+```sh
+peppy repo add <source> [--ref <branch, tag, commit, or @{peppy-release}>] [--top | --id <id>]
+```
+
+Ajoute un nouveau dépôt à `repositories.json5`. Le format de la source est détecté automatiquement :
+
+```sh
+# Local directory
+peppy repo add /path/to/my/nodes
+
+# Git repository
+peppy repo add https://github.com/org/repo.git
+
+# Private git repository over SSH (see "Private git repositories over SSH" above)
+peppy repo add git@github.com:org/private-repo.git
+
+# Git repository pinned to a branch or tag
+peppy repo add https://github.com/org/repo.git --ref v2.0
+
+# OCI repository of prebuilt container nodes (see "OCI repositories" above)
+peppy repo add oci://ghcr.io/acme/peppy-nodes
+
+# Give the new repo top priority (lower `id` than every existing entry)
+peppy repo add /path/to/my/nodes --top
+
+# Pin the repo under an exact id from the reserved band (>= 2000)
+peppy repo add /path/to/my/nodes --id 2000
+```
+
+L'option `--ref` n'est valide que pour les sources git. Par défaut, le nouveau dépôt est ajouté à la fin avec `id = max(existing ids) + 1`, ce qui lui donne la plus faible priorité parmi les dépôts configurés ; passez `--top` pour lui attribuer un `id` juste inférieur au minimum actuel, lui conférant ainsi la plus haute priorité. L'`id` de priorité décide quel dépôt l'emporte lorsque plusieurs fournissent le même `name:tag` (voir [Rafraîchir l'index](#refresh-the-index)).
+
+Passez `--id <id>` pour fixer le nouveau dépôt sur cet identifiant exact plutôt que sur un identifiant calculé. Choisissez des identifiants dans la plage réservée `>= 2000` : les dépôts par défaut embarqués par Peppy restent en dessous de 2000, si bien qu'un identifiant fixé n'entre jamais en collision avec un dépôt par défaut. `--id` est incompatible avec `--top`, puisque tous deux déterminent l'identifiant attribué à l'entrée. Fixer un identifiant déjà utilisé par une autre entrée est refusé en nommant cet identifiant : `Failed to add repository (precondition_failed): repository id 2000 is already in use; …`. Chaque refus de `peppy repo add`, `peppy repo remove` et `peppy repo exclude` indique son [type d'échec](/fr/guides/launch_files/#how-a-stack-command-ends) : `rejected` pour une valeur invalide ou un identifiant absent de la liste, `precondition_failed` pour un dépôt déjà présent dans la liste, et `attempt_failed` lorsque le démon ne peut pas lire ou écrire la liste.
+
+### Supprimer un dépôt [#remove-a-repository]
+
+```sh
+peppy repo remove <id>
+```
+
+Supprime un dépôt par son identifiant numérique (affiché par `peppy repo list`). L'index des dépôts est automatiquement rafraîchi après la suppression.
+
+### Exclure un dépôt [#exclude-a-repository]
+
+```sh
+peppy repo exclude <source> [--ref <branch, tag, commit, or @{peppy-release}>]
+```
+
+Ajoute une source à `excluded_repositories.json5`. Les dépôts exclus sont ignorés lors de `peppy repo refresh`, et l'index des dépôts est automatiquement rafraîchi après l'exclusion. Vous pouvez exclure un dépôt entier ou un sous-répertoire précis d'un dépôt local :
+
+```sh
+# Exclude a whole git repository
+peppy repo exclude https://github.com/org/repo.git
+
+# Exclude a default hub
+peppy repo exclude https://github.com/Peppy-bot/mcp-hub.git --ref @{peppy-release}
+
+# Exclude a subdirectory of a local repository
+peppy repo exclude /home/user/projects/private-nodes
+```
+
+Une exclusion correspond à un dépôt git par son `url` et sa `ref` tels qu'écrits dans `repositories.json5` : un hub par défaut s'exclut donc avec `--ref @{peppy-release}`.
+
+## L'index du dépôt [#the-repository-index]
+
+Un index de dépôt est un fichier `peppy_repository.json5` placé à la racine de l'arborescence analysée par Peppy, déclarant ce que
+le dépôt publie et où chaque élément est défini. [`peppy repo index`](#index-a-repository)
+l'écrit et `--check` le vérifie par rapport à l'arborescence ; il est versionné aux côtés des éléments qu'il
+liste, de sorte qu'une identité contestée est détectée sur la branche qui l'a créée plutôt que sur chaque machine
+qui rafraîchit plus tard.
+
+L'imbrication constitue la règle d'unicité : le nom, puis le tag, puis le fichier qui déclare l'élément. Une seconde
+revendication sur une même identité n'a nulle part où aller sinon sur une clé déjà occupée, si bien qu'un dépôt ne peut pas
+fournir deux réponses à la même question.
+
+```json5
+// peppy_repository.json5, at the root of the tree Peppy scans
+{
+  peppy_schema: "repository/v1",
+
+  nodes: {
+    uvc_camera: {
+      v1: { path: "uvc_camera/rust/peppy.json5" },
+      v2: { path: "uvc_camera/python/peppy.json5" },
+    },
+  },
+  contracts: { rgb_camera: { v1: { path: "cameras/rgb_camera.json5" } } },
+  pairings: { joint_link: { v1: { path: "robot/joint_link.json5" } } },
+  mcp_exposures: { camera_surface: { v1: { path: "exposures/camera_surface.json5" } } },
+
+  // One level deep: a launcher is identified by its file stem and carries no tag.
+  launchers: { openarm_v1_teleop: { path: "openarm/openarm_v1_teleop.json5" } },
+}
+```
+
+Règles utiles avant d'éditer un index à la main :
+
+- **`path` nomme le fichier de déclaration, pas un répertoire.** Une seule règle pour les cinq types, puisque seuls
+  les nœuds prennent la forme d'un répertoire.
+- **Une clé répétée est une erreur**, pas un écrasement où la dernière l'emporte. Le message nomme l'identité et
+  les deux fichiers.
+- **Les chemins restent à l'intérieur du dépôt.** Les chemins absolus, `..`, `.`, les séparateurs répétés, les
+  barres obliques inverses et les séparateurs finaux sont tous refusés, tout comme un chemin qui atteint sa cible
+  via un lien symbolique sortant de l'arborescence.
+- **Seule la table de correspondance y figure.** Rien n'est recopié depuis le manifeste propre d'un élément, car une
+  copie finirait par diverger de l'original.
+- **Les champs inconnus et les versions inconnues sont refusés** plutôt qu'ignorés, afin qu'un index que Peppy ne
+  comprend pas entièrement soit rejeté d'emblée au lieu de perdre silencieusement une partie de son contenu.
+- **Un index vide est valide ; un index absent ne l'est pas.** Un dépôt qui ne publie rien possède un index sans
+  sections, et `--check` échoue sur un dépôt totalement dépourvu d'index. « Ne publie rien » et « n'a pas d'index »
+  sont deux situations distinctes qui reçoivent des réponses distinctes.
+- **Le fichier est généré.** Les commentaires survivent à `--check`, mais la prochaine exécution de `peppy repo index`
+  les supprime.
+
+Un fichier fragment de lanceur (`peppy_schema: "launcher_fragment/v1"`) ne déclare aucun élément autonome : il
+constitue un morceau d'un lanceur composé, référencé par l'option qui le sélectionne (voir
+[Fichiers de lancement](/fr/guides/launch_files/#fragments-splitting-a-launcher-across-files)) ; il ne reçoit donc aucune
+entrée ici, ne prend aucun nom de lanceur et n'apparaît jamais comme une stack lançable. L'indexeur
+reconnaît ce type, et `peppy repo index --check` valide chaque fragment référencé par un lanceur et
+aplatit toute sélection légale de ses axes de composants, afin qu'une combinaison cassée soit refusée sur
+la branche qui l'introduit plutôt qu'au premier lancement qui la choisit.
+
+### Indexer un dépôt [#index-a-repository]
+
+```sh
+peppy repo index [PATH]                                     # write PATH/peppy_repository.json5 (PATH defaults to .)
+peppy repo index [PATH] --check                             # verify the committed index instead of writing it
+peppy repo index [PATH] --check --validate-mcp-exposures    # also validate every listed exposure against its contracts
+```
+
+Aucune de ces formes ne nécessite de démon en cours d'exécution ; elles fonctionnent donc toutes en CI et sur une branche avant toute fusion.
+
+L'écriture parcourt le dépôt et consigne ce qu'elle trouve. Si une même identité est revendiquée deux fois, la génération
+échoue et nomme les deux fichiers :
+
+```
+2 node manifests claim `uvc_camera_video_reconstruction:v1`: uvc_camera_video_reconstruction/python/peppy.json5, uvc_camera_video_reconstruction/rust/peppy.json5
+```
+
+`--check` vérifie quatre points par rapport au dépôt et rapporte tout ce qu'elle constate en une seule fois :
+
+- chaque élément présent dans l'arborescence est bien listé (l'erreur la plus courante consiste à ajouter un élément
+  en oubliant l'index, ce qui le rendrait silencieusement invisible) ;
+- chaque chemin listé correspond à un fichier réel à l'intérieur du dépôt ;
+- chaque chemin listé déclare exactement le type et l'identité sous lesquels il est classé ;
+- chaque chemin listé est bien l'emplacement actuel où l'identité est déclarée : un élément dont le fichier a été
+  déplacé est signalé comme déplacé, et non comme manquant.
+
+Exécutez cette vérification sur chaque pull request d'un dépôt consommé par d'autres. Détecter une identité contestée sur
+la branche de la personne qui l'a provoquée est tout l'objectif : l'alternative serait de voir chaque machine de la flotte
+la signaler le lendemain matin, sans qu'aucune ne puisse la corriger.
+
+Le remède à tout échec est toujours le même : relancez `peppy repo index` et commitez le résultat.
+
+### Vérifier les expositions publiées par un dépôt [#check-the-exposures-a-repository-publishes]
+
+```sh
+peppy repo index [PATH] --check --validate-mcp-exposures
+```
+
+La vérification structurelle ci-dessus ne lit rien en dehors du dépôt. Un document d'exposition MCP
+(`peppy_schema: "mcp_exposure/v1"`) doit aussi être cohérent avec des contrats vivant ailleurs : chaque
+membre qu'il sélectionne doit exister dans son contrat avec le type attendu, chaque politique doit convenir au
+format de message du membre et un `sha256` d'auteur doit correspondre aux octets du contrat. Passer
+`--validate-mcp-exposures` ajoute cette vérification. Après le contrôle structurel, chaque exposition listée
+dans l'index est validée par rapport aux contrats qu'elle référence, résolus via les caches de dépôts de cette
+machine, et toutes les violations de toutes les expositions sont signalées en une seule passe. Une cible qui nomme
+une [interface du démon](/fr/advanced_guides/mcp/#daemon-targets) est validée par rapport à l'interface servie par
+le binaire `peppy` en cours d'exécution, et une cible qui nomme une interface ou un tag que ce `peppy` ne sert
+pas provoque une erreur indiquant le tag servi. Le rapport identifie chaque exposition par son identité et son
+chemin, afin qu'une seule exécution indique à l'auteur tout ce qu'il doit corriger.
+
+La vérification ne vaut que par ses caches : un contrat que les caches ne peuvent pas résoudre est donc une erreur
+nommant ce contrat, jamais un succès ; enregistrez et rafraîchissez d'abord le dépôt de contrats
+(`peppy repo add`, puis `peppy repo refresh`). La CI d'un hub procède exactement ainsi, en démarrant un démon
+éphémère pour le rafraîchissement puis en lançant la vérification sans démon. Un fichier qui déclare le schéma
+d'exposition mais ne s'analyse pas comme une exposition ne déclare aucun élément et n'apparaît dans aucun index ;
+la vérification le signale donc par son chemin plutôt que de le laisser passer inaperçu.
+
+[Exposition MCP](/fr/advanced_guides/mcp/) explique comment écrire et déployer une exposition, et
+`peppy mcp catalog <name:tag>` affiche le catalogue qu'un point de terminaison publiera pour cette exposition à
+partir des mêmes caches.
+
+## Utiliser un nœud indexé dans un dépôt [#using-a-repository-indexed-node]
+
+Une fois qu'un nœud apparaît dans `peppy repo list`, vous pouvez l'ajouter par son `name:tag` sans fournir de chemin ni d'URL ; Peppy résout la source via l'index en cache `~/.peppy/cache/nodes.json5` :
+
+```sh
+peppy node add uvc_camera:v1
+```
+
+C'est la forme la plus courte de `peppy node add`. Elle fonctionne pour tout nœud fourni par un dépôt listé dans `repositories.json5`, y compris le dépôt communautaire par défaut [nodes-hub](https://github.com/Peppy-bot/nodes-hub.git). Lorsque plusieurs dépôts fournissent le même `name:tag`, la [règle de résolution de `repo refresh`](#refresh-the-index) s'applique : le dépôt ayant le plus petit `id` l'emporte.
+
+La résolution d'un `name:tag` comporte trois issues, et non deux :
+
+- **Résolu.** Un seul dépôt l'emporte, soit parce qu'il est le seul à fournir cette identité, soit parce qu'il possède le plus petit `id`.
+- **Introuvable.** Aucun dépôt ne le fournit. L'erreur nomme le fichier de cache consulté et, si vous avez exclu des dépôts, le signale, car un dépôt exclu n'est jamais indexé et pourrait bien être celui qui le fournissait.
+- **Ambigu.** Le cache indique que le dépôt gagnant revendique cette identité plus d'une fois. Un index généré ne pouvant pas exprimer cela (chaque identité étant une clé unique), tomber sur ce cas signifie que le fichier de cache a été édité à la main. Il produit une erreur distincte nommant les deux fichiers, jamais un « introuvable », afin d'éviter de vous inciter à ajouter un nœud déjà présent deux fois :
+
+  ```text
+  2 node entries in repository 1000 claim `uvc_camera_video_reconstruction:v1`:
+  uvc_camera_video_reconstruction/python/peppy.json5,
+  uvc_camera_video_reconstruction/rust/peppy.json5;
+  fix the repository so one manifest claims it, then run `peppy repo refresh`
+  ```
+
+Une contrainte s'applique à cette forme de source :
+
+- `--ref` est refusé. La référence git (le cas échéant) est fixée une fois dans `repositories.json5` lors de l'enregistrement du dépôt, pas lors de chaque ajout.
+
+Si le nœud que vous souhaitez ajouter se trouve dans un dépôt qui ne figure **pas** dans `repositories.json5`, continuez d'utiliser l'URL git complète ou la forme archive HTTP présentée dans [Partager des nœuds](/fr/guides/sharing_nodes/). Cette URL git peut être HTTPS ou SSH ; une URL SSH (`git@host:owner/repo.git`) accède à un dépôt privé selon la même authentification que celle décrite dans [Dépôts git privés via SSH](#private-git-repositories-over-ssh).
+
+Un manifeste peut aussi épingler le contenu exact d'un contrat ou d'un document d'appairage qu'il référence à l'aide d'une empreinte `sha256`, indépendamment du dépôt qui le fournit ; voir [Épinglages de contenu](/fr/advanced_guides/lockfiles/).
+
+## Synchroniser avec les dépôts [#syncing-against-repositories]
+
+`peppy node sync` régénère le code d'interface d'un nœud (peppygen) à partir de son `peppy.json5`. Par défaut, chaque dépendance déclarée par le nœud doit déjà se trouver dans la [stack de nœuds](/fr/guides/node_stack/), faute de quoi la synchronisation échoue avec une erreur « X does not exist in the stack ».
+
+Passez `-r` (ou `--include-repositories`) pour autoriser Peppy à consulter le cache des dépôts lorsqu'une dépendance est absente de la stack :
+
+```sh
+peppy node sync -r
+```
+
+L'ordre de recherche est le suivant :
+
+1. **Stack de nœuds** : prioritaire dès que la dépendance figure déjà dans la stack. Les dépendances résolues depuis la stack apparaissent sous `Synchronized from node stack:` dans la sortie de la commande.
+2. **Cache des dépôts** (`~/.peppy/cache/nodes.json5`) : consulté uniquement lorsque la stack ne contient pas la dépendance. Les dépendances résolues depuis un dépôt apparaissent sous `Synchronized from repositories:`, chacune étiquetée avec son type de source (`fs` ou `git`).
+
+Les dépendances git résolues depuis un dépôt réutilisent le même cache persistant de clones que `peppy node add`, afin qu'un même dépôt ne soit jamais cloné plus d'une fois durant une synchronisation.
+
+Exemple de sortie lorsque les deux niveaux contribuent :
+
+```text
+Syncing node from /workspace/my_robot_brain via daemon 'cn-...'
+Synced node interfaces at /workspace/my_robot_brain
+Synchronized from node stack:
+  - already_added_dep:v1
+Synchronized from repositories:
+  - uvc_camera:v1 (git)
+  - lidar_sensor:v1 (fs)
+```
+
+Une dépendance absente **à la fois** de la stack de nœuds et de tous les dépôts configurés provoque un échec bloquant :
+
+```text
+dep `gps_module:v2` not found in node stack or repository cache; run `peppy repo refresh`
+```
+
+`peppy node add` applique automatiquement cette même recherche stack-puis-cache (sans option particulière) pour les dépendances directes facultatives (`cardinality: "zero_or_one"` ou `"zero_or_more"`) afin que la génération de code puisse lire leurs interfaces même lorsqu'elles ne sont pas dans la stack. Chaque consultation du cache est affichée dans la sortie de l'ajout, et une dépendance absente des deux sources fait toujours échouer l'ajout. Les dépendances obligatoires (`cardinality: "one"` ou `"one_or_more"`) doivent déjà se trouver dans la stack avant `peppy node add`.
+
+### Astuce : enregistrer votre espace de travail local comme dépôt [#tip-register-your-local-workspace-as-a-repository]
+
+Lorsqu'un nœud dépend d'un autre nœud que vous maintenez localement, enregistrer votre répertoire de travail comme dépôt `fs` vous évite d'avoir à exécuter `peppy node add` sur chaque dépendance simplement pour régénérer peppygen sur un nœud aval :
+
+```sh
+peppy repo add ~/code/my-nodes
+peppy repo index ~/code/my-nodes    # writes peppy_repository.json5, stating what the directory publishes
+peppy repo refresh
+peppy node sync -r       # picks up uvc_camera, lidar_sensor, ... from ~/code/my-nodes
+```
+
+Relancez `peppy repo index ~/code/my-nodes` et `peppy repo refresh` après avoir ajouté, déplacé ou renommé
+un nœud dans ce répertoire : le rafraîchissement lit l'index versionné, et `repo list` comme `node sync -r`
+lisent le cache plutôt que le système de fichiers.
+
+Cela s'avère particulièrement utile au début d'un projet multi-nœuds, lorsque le graphe de dépendances évolue rapidement et que vous ne souhaitez pas ré-ajouter les nœuds après chaque modification d'interface.
+
+## Élagage de répertoires [#directory-pruning]
+
+Lorsque `peppy repo index` parcourt un dépôt pour écrire son index, il ignore les fichiers et répertoires cachés
+(tout nom commençant par `.`) ainsi que les répertoires suivants :
+
+- `.git`
+- `.peppy`
+- `target`
+- `node_modules`
+- `.venv`
+- `__pycache__`
+
+Les fichiers `.gitignore` et `.ignore` propres au dépôt sont également respectés, tandis que le gitignore global d'un
+contributeur et le fichier `.git/info/exclude` du clone ne sont pas lus. `peppy repo refresh` ne parcourt pas du tout
+l'arborescence : il résout exactement les chemins désignés par l'index versionné.

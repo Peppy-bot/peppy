@@ -1,0 +1,105 @@
+---
+title: よくある質問
+description: Peppy に関するよくある質問
+---
+
+<details>
+<summary>Peppy はどのプログラミング言語に対応していますか？</summary>
+
+Peppy は Rust と Python に対応しています。デーモンと各種ツールは Rust で構築されており、どちらの言語のノードも、生成された `peppygen` コードと `peppylib` ランタイムを通じて同じ `peppy.json5` インターフェースを使用します。
+
+</details>
+
+<details>
+<summary>内部ではどのような技術を使用していますか？</summary>
+
+Peppy は [Rust](https://rust-lang.org/) で書かれています。ノード間の通信には [honez](https://github.com/Peppy-bot/honez)（[Zenoh](https://zenoh.io/) の Peppy フォーク）を使用し、メッセージのエンコードには [Cap'n Proto](https://capnproto.org/) を採用しています。また、コンテナノードは [Apptainer](https://apptainer.org/) 上で動作します（macOS では Lima が Linux VM を提供します）。
+
+</details>
+
+<details>
+<summary>別々のマシン上にある Peppy インスタンス同士で通信できますか？</summary>
+
+はい、できます。コアノードは[フェデレーション](/ja/advanced_guides/federation/)を通じて 1 つの統合ネットワークに接続されます。各コアノードが自身のマシンを管理し、1 回の起動操作で複数マシンにまたがってノードを配置できます。コーディネーターがすべてのデプロイメントを一度に解決し、他のマシンはその解決結果どおりに実行します。各マシンは [`peppy platform enroll`](/ja/advanced_guides/platform/) で同じプロジェクトに登録することで同じネットワークに参加します。
+</details>
+
+<details>
+<summary>Peppy は後方互換性を維持しますか？</summary>
+
+バージョン 1.0 までは維持しません。Peppy はまだアルファ／ベータ段階にあるため、後方互換性の維持は複雑さを増やし、コア開発から労力を奪ってしまうためです。
+
+</details>
+
+<details>
+<summary>Windows に対応する予定はありますか？</summary>
+
+ありません。公式サポートは Linux（x86_64 および ARM64）と macOS（Apple Silicon）に限定されています。
+</details>
+
+<details>
+<summary>Peppy は無料で使えますか？</summary>
+
+はい。Peppy は ROS 2 と同じ [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0) のオープンソースソフトウェアです。商用製品やサービスを含め、無料で使用・改変・配布できます。
+オープンなコードに加えて、[Peppy プラットフォーム](/ja/advanced_guides/platform/)を使うと、`peppy platform login` でサインインしてマシンをプロジェクトに登録し、`peppy platform peers`（プロジェクトのクラウドルーターに接続されたピア一覧）や `peppy platform status`（このマシンの登録情報とルーターリンクの状態）でマシンを確認できます。
+
+</details>
+
+<details>
+<summary>変更した箇所と無関係に見えるエラーで起動が失敗しました。どこから確認すればよいですか？</summary>
+
+まず、起動を実行したマシンで `peppy repo list` を実行してください。
+
+- **デフォルトリポジトリ**はインストールされている Peppy リリース（`peppy-release/<version>`）に固定されているため、Peppy をアップグレードまたはダウングレードしたときにのみ内容が変わります。
+- **ブランチ追跡リポジトリ**は `peppy repo refresh` を実行するたびに更新されるため、Peppy をアップグレードしていなくても上流のマージによって起動内容が変わることがあります。
+- **フェデレーション起動**では常に起動元マシンのキャッシュから解決され、固定されたバイト列が他のマシンへ送信されます。リモートマシンの古いキャッシュや異なるキャッシュが実行内容に影響することはありません。
+- 1 つのリポジトリ内の**重複識別子**は公開時に検出されます。`peppy repo index` は重複した `name:tag` エントリを拒否し、両方のマニフェストを示します。
+
+詳しくは[リポジトリでエラーが発生した場合](/ja/advanced_guides/repositories/#when-a-repository-fails)を参照してください。
+
+</details>
+
+<details>
+<summary><code>peppy repo refresh</code> が更新できなかったリポジトリを報告しています。作業を続けられますか？</summary>
+
+はい、ほとんどの場合はそのまま作業を続けられます。リフレッシュの失敗は失敗したリポジトリのみに隔離されます。
+
+- 他のすべてのリポジトリは通常どおりリフレッシュされます。
+- 失敗したリポジトリは**最後に有効だったエントリを保持**するため、既存の起動は引き続き動作します。
+- コマンド自体は成功として終了し、失敗したすべてのリポジトリをまとめて一覧表示したうえで `peppy repo refresh` の再試行を案内します。
+
+出力内の失敗理由を確認してください。
+
+- **`unreachable`**: Peppy がリポジトリを読み取れませんでした（ネットワーク障害、無効な ref、未マウントのパス、またはコミットされた `peppy_repository.json5` の欠落）。インデックスが欠落している場合は、そのリポジトリで `peppy repo index` を実行してファイルをコミットしてください。
+- **`conflict`**: Peppy はリポジトリを読み取りましたが、コミットされたインデックスが無効であるか、ツリー内のファイルと矛盾しています。エラーメッセージに修正対象のファイル名が示されます。
+
+`peppy repo list` は保持されたエントリに `[retained, last read <date>]` と表示します。数週間前の古い内容を気づかないまま実行しないよう、この日付に注意してください。
+
+そのマシンで一度も正常に読み取ったことがないリポジトリの場合、フォールバックできるキャッシュエントリはありません。リポジトリを除外すると、修正されるまでそのリポジトリが提供するすべてのアイテムが利用対象から外れます。
+
+</details>
+
+<details>
+<summary><code>peppy</code> コマンドがデーモンを待機している間に Ctrl+C を押すとどうなりますか？</summary>
+
+長時間実行される CLI コマンド（`peppy stack launch`、`build`、`join`、`remove`、`benchmark`、`peppy node add`、`build`、`run`、`peppy repo refresh`）は、それぞれデーモン上のゴールを追跡します。
+
+| 押下回数 | 動作 | 終了コード |
+| --- | --- | --- |
+| **1 回目の Ctrl+C** | デーモンへキャンセル要求を送信します。デーモンは現在のステップで停止してクリーンアップを行います（キャンセルされた launch はスタックをクリアし、キャンセルされた join はロールバックします）。CLI はクリーンアップの完了を待ち（最大タイムアウトのみが上限）、結果を報告します。 | `5`（キャンセル済み）、`0`（すでに完了）、または `4`（失敗）。`peppy node add --run` のような連鎖コマンドは常に `130` で終了し、残りのステップをスキップします。 |
+| **2 回目の Ctrl+C** | キャンセルがデーモンへ届いた後にクリーンアップの待機を打ち切ります（クリーンアップはバックグラウンドで継続します）。 | `130` |
+| **3 回目の Ctrl+C** | CLI を即座に終了します。 | `130` |
+
+ターミナルを閉じたり CLI プロセスを終了したりした場合も、デーモン側でキャンセルが発動します。
+
+**タイムアウト：** 各コマンドはクライアント側のウォッチドッグを実行します。ウォッチドッグの監視時間内にデーモンからの出力がない場合、CLI は終了コード `1` で終了し、それによってデーモンはゴールをキャンセルします。スタックコマンドはフェーズごとのアイドル予算（`--node-add-idle-timeout-secs` など）もデーモンに渡し、これを超過するとゴールは失敗種別 `timeout` で失敗します。
+
+詳しくは[Ctrl+C でスタックコマンドを停止する](/ja/guides/launch_files/#stopping-a-stack-command-with-ctrlc)、[ノードコマンドが途中で終了する場合](/ja/guides/node_stack/#when-a-node-command-ends-early)、および[その他のコマンドの終了ステータス](/ja/advanced_guides/calling_instances/#exit-statuses-of-the-other-commands)を参照してください。
+
+</details>
+
+<details>
+<summary>LLM 向けのドキュメントはありますか？</summary>
+
+はい。LLM 向けに最適化されたドキュメントが [`/llms.txt`](/llms.txt)（リンク付き目次）と [`/llms-full.txt`](/llms-full.txt)（全文）で提供されています。これらは常に最新版のドキュメントと同期されています。
+
+</details>

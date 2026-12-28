@@ -1,0 +1,335 @@
+---
+title: Platform 平台接入
+description: 使用 peppy platform login（OAuth 设备流）登录 Peppy 平台并将本机接入项目的云路由器，选择命令作用的工作区和项目，并通过 peppy platform status 检查连接状态
+sidebar:
+  order: 18
+---
+
+`peppy platform` 用于将本机连接到 Peppy 平台。**登录**会为 CLI 获取平台 API 会话；**接入**则将本机加入某个项目的云消息路由器：CLI 会生成私钥和证书签名请求（CSR），由平台签发证书，此后守护进程就会使用该证书连接项目路由器的所有端点。`peppy platform login` 会依次完成这两步：先登录，再将本机接入你选择的项目（除非你选择跳过）。`peppy platform enroll` 则用于为已持有会话的机器执行接入。
+
+会话属于个人，而接入属于机器。退出登录不会解除接入，只要证书仍然有效，守护进程就可以在没有会话的情况下持续保持连接。守护进程只需在一件事上用到会话：续期该证书。
+
+Peppy 是平台身份提供商（Zitadel）的公开 OAuth 客户端：CLI 通过浏览器获取 Bearer 令牌并发送给后端校验。CLI 永远不会接触你的 Google 或通行密钥凭据，它们始终留在浏览器中。
+
+## 命令列表 [#commands]
+
+| 命令 | 说明 |
+|---------|--------------|
+| `peppy platform login [--api-url <url>] [--no-browser] [--workspace <id\|name>] [--project <id\|name>] [--no-enroll] [--yes]` | 通过 OAuth 2.0 设备授权流程登录、缓存令牌，并将本机接入所选项目。 |
+| `peppy platform logout` | 在身份提供商处吊销会话令牌，并在本地删除令牌与当前选择。机器接入保持不变。 |
+| `peppy platform workspace show [--json]` | 显示当前选中的工作区。 |
+| `peppy platform workspace list [--json]` | 列出你所属的工作区，并标出当前选中项。 |
+| `peppy platform workspace use [<id\|name>]` | 选择后续命令作用的工作区。 |
+| `peppy platform workspace clear` | 清除已选中的工作区及其下属项目。 |
+| `peppy platform project show [--json]` | 显示当前选中的项目。 |
+| `peppy platform project list [--workspace <id\|name>] [--json]` | 列出工作区下的项目，并标出当前选中项。 |
+| `peppy platform project use [<id\|name>] [--workspace <id\|name>]` | 选择后续命令作用的项目。 |
+| `peppy platform project clear` | 清除已选中的项目，保留已选中的工作区。 |
+| `peppy platform whoami [--json]` | 显示当前登录身份、后端地址和令牌有效性。 |
+| `peppy platform enroll [--workspace <id\|name>] [--project <id\|name>] [--replace] [--yes]` | 将本机作为对端节点接入指定项目的云路由器，并以新身份重启守护进程。 |
+| `peppy platform unenroll [--local-only] [--yes]` | 从平台移除本机对端记录、删除本地接入文件，并以独立模式重启守护进程。 |
+| `peppy platform status [--json]` | 显示本机接入信息、守护进程是否已按该身份运行并验证链路，以及平台报告的路由器和本机对端状态。 |
+| `peppy platform peers [--workspace <id\|name>] [--project <id\|name>] [--json]` | 列出项目云路由器的所有对端节点，默认查看本机所属项目。 |
+| `peppy platform router restart [--workspace <id\|name>] [--project <id\|name>] [--yes]` | 重启项目的云路由器，使所有待生效变更生效。 |
+| `peppy platform router start [--workspace <id\|name>] [--project <id\|name>]` | 启动已停止的路由器。 |
+
+任意命令均可通过 `--api-url` 覆盖后端地址。`--yes`（`-y`）会跳过命令的确认提示，例如[接入机器](#enrolling)中提到的守护进程重启确认，或[项目路由器](#the-project-router)中提到的路由器重启确认。
+
+`login` 和 `enroll` 要求本机的 Peppy 守护进程处于运行状态：机器会以其核心节点名称执行接入，并由守护进程负责连入项目路由器。请运行 `peppy service serve` 启动守护进程，或通过 `peppy service install` 将其安装为后台服务。
+
+## 登录 [#signing-in]
+
+```sh
+peppy platform login
+```
+
+在终端中运行时，命令会打印验证 URL 和用户码，并自动在浏览器中打开该 URL（已预填用户码）。在浏览器中批准请求后，CLI 会保存令牌。后续命令会自动复用这些令牌：登录一次即可在刷新令牌过期前持续保持登录状态，过期的访问令牌会自动刷新。登录完成后，`login` 会接着接入本机，参见[登录时接入](#enrolling-at-sign-in)。
+
+通过 SSH 连接或在没有浏览器的环境中使用时，请加上 `--no-browser`：CLI 会打印 URL 和用户码，等待你在另一台设备上完成批准。
+
+```sh
+peppy platform login --no-browser
+```
+
+### 工作原理 [#how-it-works]
+
+1. CLI 请求公开接口 `GET {api_url}/cli/auth-config`，获取 `issuer`、`client_id` 以及需要请求的精确 `scopes`。
+2. 针对 `issuer` 执行 OIDC 发现（`{issuer}/.well-known/openid-configuration`），获取设备授权、令牌与吊销端点。
+3. 启动设备授权流、打开浏览器并轮询等待批准。
+4. 将令牌（以及 `issuer`/`client_id`，以便离线刷新）缓存在 `~/.peppy/conf/credentials.json5` 中。
+
+之后每次调用平台 API 都会把缓存的访问令牌作为 Bearer 发送。当访问令牌即将过期或后端返回 `401` 时，CLI 会使用刷新令牌换取新令牌并持久化轮换结果。
+
+### 登录时接入 [#enrolling-at-sign-in]
+
+登录完成后，`login` 会像 [`enroll`](#enrolling) 一样将本机接入某个项目：
+
+- `--workspace` 和 `--project` 可按 ID 或精确名称指定目标项目。
+- 若未传入标志，且你只有一个工作区、该工作区也只有一个项目，则会直接选中而不再询问。已归档项目不计入在内。仅有一个项目的账号会立即完成接入。
+- 若存在多个选项，终端会显示菜单依次询问工作区和项目。使用方向键（或 `k` 与 `j`）移动，按 Enter 确认。每个菜单的最后一项 **Do not enroll this machine (sign in only)** 用于跳过接入，按 Esc、`q` 或 Ctrl-C 效果相同。
+
+```
+Logged in as alice@example.com (dev)
+✔ Workspace to enroll this machine in: Robotics lab   (team)
+? Project of Robotics lab to enroll this machine in  ↑/↓ to move, enter to select, esc to cancel
+  Lab
+❯ Field
+  Do not enroll this machine (sign in only)
+```
+
+所选的工作区和项目会成为当前的[默认选择](#the-selected-workspace-and-project)，随后执行接入：
+
+```
+✔ Project of Robotics lab to enroll this machine in: Field
+Enrolling cn-faithful-hare in project Field (ef2288ee-81d8-402e-922b-dbe4a4edbf25) in workspace Robotics lab.
+The platform signed the peer certificate. It expires on 2027-01-01, and the daemon renews it from 2026-12-02, while this machine has a session.
+Router link verified (tls/rtr-a-ef2288ee-81d8-402e-922b-dbe4a4edbf25.us-east-1.robocloud.dev.peppy.bot:7447, tls/rtr-b-ef2288ee-81d8-402e-922b-dbe4a4edbf25.us-east-1.robocloud.dev.peppy.bot:7447).
+```
+
+传入 `--no-enroll` 表示仅登录不接入。如果机器已经接入过，则会保留现有接入状态，且 `login` 会打印当前接入的项目；如需迁移到其他项目，请使用 `peppy platform
+enroll --replace`。
+
+当机器成功接入或你主动跳过接入时，`login` 执行成功。其他任何导致接入未能完成的情况都会使命令返回失败，并明确提示会话已保留以及下一步应执行的命令：
+
+- 守护进程未运行。`login` 会在启动设备流之前直接中止，避免你白白完成浏览器授权。请先启动守护进程，或传入 `--no-enroll`。
+- 对已接入的机器传入 `--workspace` 或 `--project`。`login` 会在启动设备流前直接中止，不会迁移已接入的机器。
+- 存在多个候选项目但当前没有可交互终端展示菜单。`login` 会列出所有可选项，并给出带相应标志的 `peppy platform enroll` 命令。
+- 平台拒绝了本次接入。参见[接入机器](#enrolling)。
+
+登录时，如果本地保存的选择属于其他身份或后端，它会被自动清除，因为这些 ID 对新账号没有意义。
+
+## 已选择的工作区和项目 [#the-selected-workspace-and-project]
+
+“选择（selection）”是指你选定的工作区以及该工作区下的项目。它是各项平台命令的默认目标，因此你只需选一次，而不必在每条命令中重复指定项目。选择信息保存在 `~/.peppy/conf/platform_selection.json5` 中，归属于特定后端和当前登录身份。`login` 会自动将本机接入的项目设为当前选择。
+
+### 进行选择 [#selecting]
+
+```sh
+peppy platform workspace use                  # select from a menu
+peppy platform workspace use "Robotics lab"
+peppy platform project use                    # select from a menu
+peppy platform project use Field
+peppy platform project use Arm --workspace "Robotics lab"
+```
+
+每个 `use` 命令按以下规则选定唯一目标：
+
+- 传入参数时，按 ID 或精确名称匹配。
+- 不传参数且只有一个候选项时，直接选中不询问。已归档项目不计入在内。
+- 存在多个候选项且在终端中运行时，弹出交互菜单，默认定位在当前已选中的项，按 Esc 取消。
+- 存在多个候选项但无交互终端时，命令中止，列出所有候选项并提示应传入的参数。
+
+`project use` 会依次在 `--workspace` 指定的工作区、当前已选中的工作区或唯一工作区中查找项目；如果三者均不存在，则会先询问工作区。再次对当前项目所属的工作区执行 `workspace use` 会保留已选中的项目；切换到其他工作区则会清空已选项目，随后需要再执行 `project use`。
+
+### 查看与清除 [#showing-and-clearing]
+
+```sh
+peppy platform workspace list
+peppy platform project list
+peppy platform workspace show
+peppy platform project show
+peppy platform project clear
+peppy platform workspace clear
+```
+
+`workspace list` 列出你所属的工作区，`project list` 列出当前选中工作区（或 `--workspace` 指定工作区）下的项目，并以 `*` 标记当前选中项。`project clear` 仅清除已选中的项目并保留工作区；`workspace clear` 同时清除两者。
+
+### 各命令使用的项目优先级 [#which-project-a-command-uses]
+
+| 命令 | 优先级顺序 |
+|---------|-------|
+| `login` | 命令行标志，其次唯一可选项，其次交互菜单。 |
+| `enroll`、`project list` | 命令行标志，其次当前选择，其次唯一可选项。 |
+| `peers`、`router restart`、`router start` | 命令行标志，其次当前选中的项目，其次本机已接入的项目。 |
+| `status`、`unenroll` | 本机已接入的项目。 |
+
+### 选择与接入的区别 [#selection-and-enrollment]
+
+选择仅对 CLI 生效。切换选择不会把本机迁移到其他项目，也不会重启守护进程。当本机接入的项目与当前选中的项目不一致时，`project use`、`project
+show` 和 `status` 都会明确提示。若要迁移本机所属项目，请运行 `peppy platform enroll
+--replace`。
+
+### 过期的选择 [#a-selection-that-is-out-of-date]
+
+本地选择保存的是当时选定时的 ID 与名称。此后该项目可能被归档，或者你可能失去访问权限。此时平台会拒绝请求，命令也会补充提示当前所选项目可能已过期。运行 `peppy platform project use` 重新选择即可。
+
+## 接入机器 [#enrolling]
+
+```sh
+peppy platform enroll
+```
+
+接入操作会将本机加入某个项目的云路由器：默认使用[当前选中的项目](#the-selected-workspace-and-project)，或者使用 `--workspace` 与 `--project` 指定的项目（按 ID 或精确名称）。`login` 在登录完成后执行的也是同样的接入流程。
+
+守护进程必须正在运行。对端节点名称取自守护进程的核心节点名称，因此平台和项目中的其他机器都会以 `peppy stack list` 中显示的名称识别本机。你可以在 `~/.peppy/conf/peppy_config.json5` 中通过 [`core_node_name`](/zh-hans/advanced_guides/daemon_config/#core_node_name-the-daemons-core-node-name) 配置该名称，或在启动时使用 `peppy service serve
+--core-node-name <name>`；如果两者都未设置，守护进程会为该机器派生一个固定的默认名称。如果守护进程未运行，`enroll` 会在请求平台之前直接中止。
+
+接入流程如下：
+
+1. CLI 读取运行中守护进程的核心节点名称，并解析目标工作区与项目。
+2. 在本机生成 P-256 密钥对和证书签名请求（其主题仅为对端节点名称）。私钥绝不会离开本机。
+3. 将请求提交到项目的 `router/peers` 端点。平台签发后返回证书、项目 CA、项目路由器的[端点地址](#router-endpoints)、路由命名空间（即项目 ID）以及守护进程路由器需要使用的 Honez 身份。
+4. 将接入材料包写入 `~/.peppy/conf/peer/`：`enrollment.json5`（接入记录）、`peer.key`（私钥，仅所有者可读）、`peer.crt`（仅含已签发证书）、`ca.crt`（项目 CA）、`chain.crt`（证书之上的证书链，供 `openssl verify` 使用）以及 `honezd.platform.json5`（平台渲染的对端配置，保留供检查）。守护进程只会出示 `peer.crt` 而不附带上级链，从而保证证书过期时云路由器会立即断开连接。
+5. 在 `honez.managed` 模式下，CLI 通过控制套接字通知运行中的守护进程。由于守护进程的路由器身份和会话命名空间无法在运行中热切换，守护进程会以新身份重启其运行代次，CLI 会等待它重新就绪。随后发起第二次通知，对云路由器的每个端点执行真实双向 TLS 握手以验证链路。只要有一个端点验证通过即视为成功，同时命令会列出所有未通过的端点。如果所有端点都未通过，命令会报错并给出各端点失败原因，同时保留本地接入材料。
+
+此次重启会清空正在运行的节点栈。当守护进程运行着用户节点且在终端中执行命令时，命令会先请求确认；传入 `--yes` 可跳过确认，在无 TTY 的脚本环境中则不会弹出提示。
+
+在 `honez.external` 模式下，命令不会触碰守护进程，而是打印接入材料的存放路径，供运维人员配置到外部路由器中。
+
+当平台拒绝接入时，命令会打印平台返回的拒绝原因。以下两种拒绝会附带处理方案：
+
+- **路由器不再接纳更多对端节点**：已移除的对端节点在路由器重启前仍会占用槽位。若平台返回重启后可释放的槽位数且大于 0，命令会打印 `router restart` 命令；若为 0，则提示先移除其他对端节点。若平台未返回该数字，命令会列出路由器的对端列表：其中状态显示为 `pending_restart` 的条目就是重启后会释放的槽位。
+- **平台未能在时限内签发证书**：命令会打印平台建议的等待时间，稍后重试即可。
+
+### 路由器端点 [#router-endpoints]
+
+每个项目的云路由器以双实例运行，每个实例都有独立的端点（主机和端口）。`enrollment.json5` 会同时保存这两个端点，守护进程的路由器会与两者同时保持连接。当其中一个实例宕机时，机器仍可通过另一个实例保持联网，同时路由器会持续重连缺失的实例直至恢复。请在防火墙中放行到这两个端点的出站 TCP 连接；运行 `peppy platform status` 可查看它们的地址。
+
+证书续期不会改变端点列表。如果平台在续期响应中返回了不同的端点，守护进程会拒绝该响应且不写入任何内容，并在日志中提示运行 `peppy platform enroll --replace`。
+
+### 本地监听地址 [#the-local-listener]
+
+托管路由器仅在回环接口上以明文 TCP 监听（参见[`honez`：托管或外部路由器](/zh-hans/advanced_guides/daemon_config/#honez-managed-or-external-router)）。项目中的其他机器通过本机路由器主动拨号到云路由器的链路来访问本机。因此，局域网或外部网络中的其他机器无法直接连接到本机路由器，也无法借用本机对端证书访问项目网络。
+
+### 证书管理 [#the-certificate]
+
+对端证书有效期为 90 天，由守护进程自动续期。证书走过三分之二生命周期时（即 90 天中的第 60 天）进入续期窗口。生命周期以 `peer.crt` 证书自身记载的有效期为准，因此续期计划依据证书而非本机时钟。届时守护进程会使用同一私钥向平台申请新证书并覆盖写入 `peer.crt`。对端节点会保留原有的 ID、Honez 身份及路由器槽位，守护进程和云路由器均无需重启。
+
+正在运行中的连接会继续使用建连时的旧证书；待该证书到期后，云路由器会关闭旧连接，守护进程路由器随即使用续期后的新证书立即重连。
+
+平台仅允许已登录用户发起续期，因此守护进程会借助本机的会话完成续期：
+
+| 情况 | 结果 |
+|-----------|--------|
+| 本机持有有效会话且守护进程正在运行 | 到达续期时间后，守护进程自动续期证书。 |
+| 无会话（执行过 `logout` 或刷新令牌已过期） | 续期失败。守护进程每小时重试一次。请运行 `peppy platform login`。 |
+| 当前会话所属后端与接入记录的后端不一致 | 续期失败，守护进程日志会指明应登录的后端地址。 |
+| 守护进程未运行 | 不会续期。守护进程下次启动时会自动续期，即使证书此时已过期。 |
+| 平台要求稍后重试 | 守护进程在指定延迟后重试。 |
+| 平台无法续期该对端（例如该对端已被移除） | 守护进程停止续期，并在日志中给出修复方式：`peppy platform enroll --replace`。 |
+
+`peppy platform status` 会显示证书到期日期、守护进程开始自动续期的日期，以及续期所需但当前缺失的条件：
+
+```
+  cert      : expires on 2027-01-01 (in 80 days)
+  renewal   : automatic, from 2026-12-02
+              needs a session: run `peppy platform login`
+```
+
+如需手动签发新证书，请运行：
+
+```sh
+peppy platform enroll --replace
+```
+
+该命令会重新执行接入（生成新私钥、新对端和新 Honez 身份），使用新身份重启守护进程，并从平台移除旧的对端记录。旧对端在路由器重启前仍会占用槽位，参见[项目路由器](#the-project-router)。
+
+### 命名空间 [#namespace]
+
+已接入的守护进程会在项目的路由命名空间下打开自身会话以及所有它派生的节点会话。接入同一项目的两台机器共享同一个命名空间，可以通过云路由器互相寻址，这是跨多台机器运行同一个栈的基础，参见[联邦](/zh-hans/advanced_guides/federation/)。未接入的守护进程则运行在 `local` 命名空间下。命名空间仅是路由上下文，并非项目成员资格证明、租户隔离边界或授权策略：真正的隔离来源于每个项目拥有独立的云路由器和独立的证书颁发机构（CA）。
+
+### 检查连接状态 [#checking-the-link]
+
+```sh
+peppy platform status
+```
+
+报告包含四部分：磁盘上的接入信息（项目、对端、路由器端点、证书到期与续期时间、文件路径）、守护进程状态（是否运行、是否按接入身份运行，以及到每个云路由器端点的实时握手是否验证通过）、当前选择信息，以及在已登录情况下的平台视角信息（路由器阶段、正在提供服务的端点、等待重启生效的变更，以及本机对端的连接状态）。`peppy platform peers` 则会列出平台视角下项目的所有对端节点，并标出本机。
+
+对端状态会显示为 `connected`、`pending_restart` 或“not reported by the platform”。最后一种并非故障，只表示平台当时未能读取路由器会话，因此无法报告该对端状态。`status` 中的守护进程部分直接从本机检测：它会向路由器的每个端点发起一次 TLS 握手。只要有一个端点验证通过，链路即视为已验证，其余未通过的端点会逐行显示具体原因：
+
+```
+  link      : verified (tls/rtr-a-<project-id>.<router-domain>:7447)
+              no link through tls/rtr-b-<project-id>.<router-domain>:7447: <reason>
+```
+
+当路由器没有可用端点（例如处于停止状态）时，平台部分会在阶段旁显示 `does not serve`。
+
+## 解除接入 [#unenrolling]
+
+```sh
+peppy platform unenroll
+```
+
+该命令会在平台上移除本机对端、删除 `~/.peppy/conf/peer/`，并通知守护进程以 `local` 命名空间独立模式重启。移除平台端记录需要有效会话；如果机器无法登录，可传入 `--local-only` 仅删除本地接入信息，随后在 Web 应用中手动移除该对端。重启确认提示与 `--yes` 参数规则与 `enroll` 相同。
+
+当本机的接入文件无法读取或其格式不受当前发行版支持时，守护进程不会启动，`unenroll` 和 `enroll` 也会中止（因为两者都需要先读取接入信息）。此时错误消息会给出手动解除接入的步骤：在 Web 应用中进入对应项目的路由器页面移除本机对端，删除 `~/.peppy/conf/peer/`，再运行 `peppy platform enroll`。
+
+云路由器仅在启动时加载信任锚。它会在下一次重启后拒绝已移除的对端并释放其槽位。平台不会自行重启路由器：命令会打印所有待生效的变更，并给出应用变更所需的 `router
+restart` 命令。
+
+## 项目路由器 [#the-project-router]
+
+每个项目对应一台云路由器，因此指定项目即指定其路由器。
+
+```sh
+peppy platform router restart
+peppy platform router start
+```
+
+命令按以下规则确定要操作的路由器：
+
+| 命令行标志 | 已选中的项目 | 本机接入状态 | 目标路由器 |
+|-------|------------------|--------------|--------|
+| 传入 `--project`、`--workspace` | 任意 | 任意 | 标志所指定的项目（按 ID 或精确名称）。 |
+| 无 | 已设置 | 任意 | 当前选中的项目。 |
+| 无 | 未设置 | 已接入 | 本机接入的项目。 |
+| 无 | 未设置 | 未接入 | 无。命令中止并列出你的所有项目。 |
+
+执行操作前，命令会先打印找到的路由器、其当前阶段、对端列表以及待生效的变更。
+
+`restart` 会让所有待生效变更（如移除对端、调整规格）立即生效。重启期间各对端连接会短暂中断，随后自动重连。在终端运行时命令会请求确认，`--yes` 可跳过确认。
+
+`start` 用于启动已停止的路由器。路由器处于停止状态时，`peppy platform status` 会显示其阶段并提示运行该命令。
+
+对已停止的路由器应用变更需要分两步执行。平台不允许直接重启已停止的路由器，而单独执行启动也不会应用移除变更。因此，对已停止的路由器运行 `router restart` 会中止，并提示按顺序执行 `router start` 和 `router restart`。路由器已停止时执行 `unenroll` 也会打印同样的两条命令。
+
+这两条命令都需要管理项目基础设施的权限。它与接入机器所需的权限不同，因此能够接入机器的用户不一定拥有重启路由器的权限。
+
+## 在 Peppy 平台之外使用联邦 [#federation-outside-the-peppy-platform]
+
+跨多台机器运行节点并不依赖 Peppy 平台。你可以在 `~/.peppy/conf/peppy_config.json5` 中通过 [`honez.external`](/zh-hans/advanced_guides/daemon_config/#honezexternal-use-an-operator-run-router) 将所有机器指向你自行运行的 Honez 路由器：
+
+```json5
+honez: {
+  external: {
+    endpoint: "tcp/router.internal:7448",
+  },
+},
+```
+
+`endpoint` 是拨号地址，因此需先启动路由器（例如 `honezd -l tcp/0.0.0.0:7448`），并确保每台机器及其上的所有节点环境都能访问该主机和端口。Peppy 会直接拨号连接并采用该路由器，但绝不会启动、重启、重新配置或联邦化它，其生命周期完全由你自行管理。此模式无需登录、无需后端，也不涉及云路由器。
+
+在 `honez.external` 模式下，每个会话同样带有命名空间，规则与 `honez.managed` 一致：未接入的机器为 `local`，已接入的机器为项目命名空间。共享路由器会转发流量但不会跨命名空间匹配，因此即使已接入的机器与未接入的机器都连到同一台自建路由器，彼此也无法互相发现。请确保所有机器处于同一命名空间；不使用平台时即统一使用 `local`，为此请对已接入的机器解除接入（无会话时使用 `peppy platform unenroll --local-only`）并重启其守护进程。外部模式没有联邦控制套接字，因此 `enroll` 和 `unenroll` 不会自动重启守护进程：命名空间变更必须手动重启守护进程（先执行 `peppy service stop`，再重新启动）后才会对会话生效。
+
+## 后端配置 [#backend]
+
+默认情况下，CLI 连接生产后端 `https://api.peppy.bot`。该 URL 保存在 `~/.peppy/conf/peppy_config.json5` 的 `resource_servers` 配置块中（参见[守护进程配置](/zh-hans/advanced_guides/daemon_config/)），首次运行时自动生成并可直接编辑。若不想修改配置文件而临时指向其他后端，可使用 `--api-url` 或 `PEPPY_API_URL`。URL 解析优先级从高到低依次为：`--api-url`、`PEPPY_API_URL`、`resource_servers.api`。在发行版构建中，仅本地后端（回环地址 / `*.localhost`）允许明文 `http`，其余地址必须使用 `https`。调试版构建允许连接远程明文 `http`，但会打印警告。
+
+## 凭据存储 [#credential-storage]
+
+令牌存放在 `~/.peppy/conf/credentials.json5`，权限为仅所有者可读写（`0600`）。当前选择保存在同目录的 `platform_selection.json5` 中，只记录 ID 和名称，不包含任何机密信息。接入材料保存在 `~/.peppy/conf/peer/` 下，私钥与接入记录均为仅所有者可读。根目录遵循 `PEPPY_HOME` 环境变量。
+
+令牌绝不会被打印到终端，且在详细输出中 `Authorization` 请求头会被自动脱敏。
+
+## 退出登录 [#signing-out]
+
+```sh
+peppy platform logout
+```
+
+该命令会先在身份提供商处依次吊销刷新令牌和访问令牌，再删除本地会话。由于后端会向身份提供商校验每个 Bearer 令牌，被吊销的令牌会立即失效。该操作仅吊销本机持有的令牌，其他设备上的会话不受影响。
+
+退出登录会连同会话一起清除当前选择，但保留机器接入：守护进程会继续使用现有证书并保持与项目路由器的连接。此后调用平台 CLI 命令需要重新运行 `peppy platform login`，证书续期也同样如此：没有会话时守护进程无法续期证书，证书过期后链路将会断开。在已接入的机器上，`logout` 会打印该证书的到期日期。
+
+## 环境变量 [#environment-variables]
+
+| 变量 | 用途 |
+|----------|---------|
+| `PEPPY_API_URL` | 覆盖后端基础 URL。 |
+| `PEPPY_HOME` | 覆盖 `~/.peppy` 数据根目录（同时迁移凭据文件和接入目录）。 |
+| `NO_COLOR` | 禁用彩色输出。 |
+
+## 跨项目机器运行同一个栈 [#running-one-stack-across-your-projects-machines]
+
+两台机器接入同一项目后即共享同一个命名空间，并可通过项目的云路由器互相寻址，这是在两台机器上共同运行同一个 Peppy 栈的基础。参见[联邦](/zh-hans/advanced_guides/federation/)。

@@ -1,0 +1,112 @@
+---
+title: 在節點與共用函式庫之間做選擇
+description: 決定一段機器人程式碼應該作為獨立節點執行，還是作為共用函式庫編譯或匯入到呼叫它的節點中
+sidebar:
+  order: 0
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+在機器人多個部分之間共用的程式碼有兩種歸屬方式：
+
+- [**節點**](/zh-hant/reference/concepts/#node)是由 Peppy 守護程式管理的獨立作業系統程序。其他節點透過[主題](/zh-hant/advanced_guides/topics/)、[服務](/zh-hant/advanced_guides/services/)與[動作](/zh-hant/advanced_guides/actions/)與其通訊。
+- **共用函式庫**是一般的 Rust crate 或 Python 套件，直接編譯或匯入至每個呼叫它的節點之中。
+
+請使用本頁來決定哪一種方式更合適。一旦決定採用節點，請參閱[選擇通訊模式](/zh-hant/advanced_guides/communication_patterns/)。
+
+這個決策歸結為兩個問題：
+
+1. **這段程式碼是否需要獨立的生命週期？** 節點可以獨立啟動、停止、當機與重新啟動，且由 Peppy 監控。函式庫則與呼叫它的節點共用生命週期與程序。
+2. **每次呼叫能否承受訊息傳遞的開銷？** 呼叫節點需要透過傳輸層序列化訊息；呼叫函式庫則是程序內的直接函式呼叫。
+
+## 並排比較 [#side-by-side]
+
+| | 節點 | 共用函式庫 |
+|---|---|---|
+| 執行方式 | 每個執行個體使用獨立的作業系統程序 | 在每個呼叫端節點的程序內執行 |
+| 介面 | 宣告於 `peppy.json5`（主題、服務、動作） | 語言原生的函式與型別 |
+| 呼叫端 | 任何機器上的 Rust 或 Python 節點、`peppy node call` 與 [MCP](/zh-hant/advanced_guides/mcp/) | 同一程式語言的節點 |
+| 傳遞資料 | 已宣告的[訊息格式](/zh-hant/reference/message_format/)（透過連線複製） | 任何語言型別，採傳值或傳參考 |
+| 呼叫成本 | 序列化 + 訊息傳輸跳點 + 反序列化 | 函式呼叫 |
+| 錯誤隔離 | 相互隔離；由專屬的[重啟原則](/zh-hant/guides/launch_files/#restart-policy)管理 | 會連帶導致呼叫端節點當機 |
+| 可觀測性 | 狀態、健康度、重啟次數、執行日誌、OpenTelemetry 匯出 | 無獨立觀測項目（歸於呼叫端日誌的一部分） |
+| 狀態 | 跨多個消費者共用的單一狀態 | 每個呼叫端節點各自持有一份副本 |
+| 版本控管 | 每次啟動解析為單一版本 | 每個節點各自釘選獨立版本 |
+| 發佈方式 | Peppy [版本庫](/zh-hant/advanced_guides/repositories/) | 語言套件管理員（`cargo`、`uv` 等） |
+
+## 適合做成節點的情況 [#make-it-a-node]
+
+當符合以下任一條件時，選擇**節點**：
+
+- **獨立的機器人子系統**：相機驅動程式、機械手臂控制器與運動規劃器具有明確的輸入與輸出，並能獨立運作。在 `peppy.json5` 中宣告它們即可不寫任何額外程式碼就支援檢視（`peppy node describe`）與呼叫（`peppy node call`）。
+- **跨堆疊重複使用**：啟動器可透過[參數](/zh-hant/guides/parameters/)與繫結設定執行個體，團隊也能透過 `name:tag` 從[版本庫](/zh-hant/advanced_guides/repositories/)拉取它們（參閱[分享節點](/zh-hant/guides/sharing_nodes/)）。
+- **需要錄製、監控或效能基準測試**：錄製器與儀表板只能擷取經由 Peppy 介面傳輸的資料（[契約](/zh-hant/advanced_guides/contract_implementation/)、[觀察者](/zh-hant/advanced_guides/pairing/#observers-watching-a-pairing-without-joining-it)、[`peppy stack topics`](/zh-hant/advanced_guides/stack_topics/)、[`peppy stack benchmark`](/zh-hant/advanced_guides/stack_benchmark/)）。程序內函式庫的回傳值對其他節點不可見。
+- **跨語言呼叫端**：Rust 與 Python 節點透過自動產生的 `peppygen` 繫結無縫交換訊息，無需撰寫 FFI 橋接層。
+- **多機器人或可替換性**：單一通用節點可透過參數與[契約](/zh-hant/advanced_guides/contract_implementation/)服務多台機器人。
+- **需要錯誤隔離或自動重啟**：每個執行個體皆有專屬的[重啟原則](/zh-hant/guides/launch_files/#restart-policy)（1 秒至 60 秒指數退避）與健康度檢查（漏答 3 次標記為 `unhealthy`，無回應滿 60 秒在 `on_failure`/`always` 原則下強制終止並重啟；詳見[執行個體健康度與生命週期](/zh-hant/guides/node_stack/#instance-health-and-lifecycle)）。消費者會自動重新連線。
+- **需要元件層級的可觀測性**：會顯示於 [`peppy stack list`](/zh-hant/guides/node_stack/#checking-node-status)、擁有獨立的執行日誌，並在 [OpenTelemetry](/zh-hant/advanced_guides/opentelemetry/#filtering-by-node-and-by-machine) 日誌中以 `service.name`（節點）與 `service.namespace`（機器）標註。
+- **需要獨立的執行環境或主機**：可在具有隔離系統相依項目的[容器](/zh-hant/advanced_guides/containers/)中執行，或透過[聯邦架構](/zh-hant/advanced_guides/federation/)部署至 GPU 主機。
+- **獨佔特定資源**：硬體匯流排、共用地圖或常駐於 GPU 的模型適合由單一擁有者節點集中管理並服務多個消費者。
+
+## 適合做成共用函式庫的情況 [#make-it-a-shared-library]
+
+當符合以下任一條件時，選擇**共用函式庫**：
+
+- **位於緊密控制迴圈內**：高頻迴圈（例如 1 kHz 逆運動學計算）無法承受訊息傳遞延遲。請使用 [`peppy stack benchmark`](/zh-hant/advanced_guides/stack_benchmark/) 在你的硬體上實測實際的訊息傳遞開銷以確認。
+- **零傳輸故障容忍度**：關鍵檢查（例如馬達安全極限）必須在程序內同步執行，不得冒逾時或斷線的風險。
+- **無生命週期的純運算**：數學工具、解析器、傳輸協定與機器人運動學定義沒有獨立狀態或串流。
+- **豐富的記憶體內型別**：傳遞大型地圖參考、閉包或泛型的函式不適合透過序列化的[訊息格式](/zh-hant/reference/message_format/)傳遞。
+
+函式庫的權衡取捨包括：它會隨呼叫端一同當機、對 Peppy 監控不可見、僅限單一語言（除非自行維護 FFI 繫結），且每個節點都會連結各自的狀態與釘選版本。
+
+## 建構在函式庫之上的節點 [#a-node-built-on-a-library]
+
+你可以同時結合兩者：將純邏輯放在不依賴傳輸層的共用函式庫中，再以一層精簡的節點包裝它，負責處理 `peppy.json5` 介面與參數。
+
+- 高頻節點直接連結該函式庫，較慢的消費者則呼叫包裝節點。
+- 硬體驅動程式與模擬分身共用同一個函式庫，並實作相同的[契約](/zh-hant/advanced_guides/contract_implementation/)。
+- 單元測試直接使用 `cargo test` 或 `pytest` 測試函式庫，[測試框架](/zh-hant/advanced_guides/testing/)則用來測試節點包裝層。
+
+Peppy 的各個 Hub 正是採用此模式：[`public-peppy-libs`](https://github.com/Peppy-bot/public-peppy-libs) 存放不依賴傳輸層的運動學、碰撞幾何與運動規劃函式庫，而 [`nodes-hub`](https://github.com/Peppy-bot/nodes-hub) 則將其包裝成機械手臂節點與 `motion_planner`。
+
+## 節點如何引用共用函式庫 [#how-a-node-takes-a-shared-library]
+
+節點透過各自語言的原生套件管理員（`cargo` 或 `uv`）引入函式庫：
+
+- **位於節點目錄內部**：使用本機路徑相依項目（適用於僅供該節點使用的私有程式碼）。
+- **跨節點共用**：從 Git 版本庫或套件登錄庫拉取。由於 [`peppy node add`](/zh-hant/guides/node_stack/#adding-hello_world-to-the-stack) 只會對節點目錄建立快照且絕不跟隨符號連結，指向節點目錄外部的相對路徑（`../shared`）將導致建置失敗。
+
+請釘選確切的 Git commit（`rev`），而非分支名稱，以確保跨機器的建置結果可重現：
+
+<Tabs>
+  <TabItem label="Python">
+    ```toml title="pyproject.toml"
+    [project]
+    dependencies = ["arm_kinematics"]
+
+    [tool.uv.sources.arm_kinematics]
+    git = "https://github.com/acme/robot-libs"
+    subdirectory = "arm_kinematics"
+    rev = "<commit>"
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```toml title="Cargo.toml"
+    [dependencies]
+    arm_kinematics = { git = "https://github.com/acme/robot-libs", rev = "<commit>" }
+    ```
+  </TabItem>
+</Tabs>
+
+當兩個彼此通訊的節點必須對共用計算保持一致（例如單位換算）時，請將兩者釘選至同一個 commit。
+
+## 實戰範例：單一機械手臂 [#worked-example-one-arm]
+
+- **馬達協定（函式庫）**：在驅動程式內於每個控制週期呼叫；無共用狀態。
+- **手臂驅動程式（節點）**：獨佔馬達匯流排、獨立重啟，並向控制器、儀表板與錄製器發佈關節狀態。
+- **運動學（函式庫）**：在 1 kHz 控制迴圈與運動規劃器內部呼叫。
+- **運動規劃器（節點）**：每次請求耗時約 1 秒（訊息傳遞成本可忽略不計），可與任何實作其契約的機器人配合運作，並能執行於遠端運算主機。
+- **機器人描述（函式庫）**：將關節極限與網格模型釘選在同一個 commit，使驅動程式、模擬器與規劃器保持一致。
+- **錄製器（節點）**：在不修改任何節點的情況下擷取驅動程式與相機的輸出。
+
+**經驗法則**：擁有獨立生命週期或外部消費者的程式碼應該做成**節點**；僅為呼叫端執行運算的程式碼則應該做成**函式庫**。

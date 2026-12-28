@@ -1,0 +1,119 @@
+---
+title: Baux de robot et arrêt
+description: "La flotte d'une stack, les baux qui donnent à un client le droit de déplacer un robot, la vérification de mouvement, l'arrêt et les changements, servis par le démon via robot_leases:v1"
+sidebar:
+  order: 24
+---
+
+La **flotte** est l'ensemble des robots gérés par le démon coordinateur d'une stack. Chaque [copie](/fr/guides/launch_files/#copies) du lancement compte pour un robot (y compris les équipements pilotables comme un appareil connecté ou un banc de montage) ; les instances isolées hors copies ne font pas partie de la flotte.
+
+Le démon coordinateur assure la gestion de la flotte par l'interface démon intégrée `robot_leases:v1`, qui fournit :
+- **Liste de la flotte** (`list`, `contract`) : découvrir les robots en cours d'exécution, leurs instances et leurs contrats épinglés.
+- **Baux** (`lease`, `take`, `release`, `offer`, `open`, `close`) : accorder à un client l'autorisation exclusive de déplacer un robot.
+- **Vérification de mouvement** (`check_move`) : vérifier si un appelant est autorisé à exécuter une commande de mouvement.
+- **Arrêt** (`halt`, `clear_halt`) : révoquer immédiatement tous les baux et bloquer les appels de mouvement sur toute la stack.
+- **Flux de changements** (`changes`) : flux ordonné en temps réel des transitions d'état de la flotte.
+
+| Client | Utilisation de `robot_leases:v1` |
+| --- | --- |
+| Serveur MCP intégré | Appelle `check_move` avant d'invoquer tout outil `moves_robot` et observe `changes` pour annuler les objectifs actifs lors d'un arrêt ([Membres qui déplacent un robot](/fr/advanced_guides/mcp/#members-that-move-a-robot)). |
+| `peppy node call` | Même vérification et même suivi d'arrêt que MCP, agissant directement pour l'opérateur ([Appeler une instance en cours d'exécution](/fr/advanced_guides/calling_instances/)). |
+| Nœud détenteur de bail (`depends_on.daemon`) | Exécute `lease`, `take`/`release`/`offer`/`open`/`close` dans les limites de la portée accordée par son lanceur, ainsi que `changes` et `check_move` ([Cibles démon](/fr/advanced_guides/core_node_functions/#daemon-targets)). |
+| Nœud propre à un robot (`depends_on.daemon` sur un nœud au sein d'une copie, tel que son backbone) | Suit `changes` sans portée, sur la machine du robot, et lit chaque `halt_start` et `halt_end` ([`daemon_scopes`](/fr/guides/launch_files/#daemon_scopes-optional)). Peppy n'impose rien au robot : c'est le nœud qui décide du comportement de son robot pendant un arrêt. Sur une machine autre que le coordinateur, le nœud suit le démon coordinateur du démarrage qui l'a lancé : après un redémarrage de ce démon, le nœud reprend le suivi dès que `peppy stack launch LAUNCHER --join OPTION:NAME@CORE_NODE` (ou `--place NAME@CORE_NODE` pour une copie listée par le lanceur) remplace la stack de sa machine. |
+| CLI `peppy stack` | Liste les copies et les baux, déclenche l'arrêt de la stack et le lève ([La ligne de commande](#the-command-line)). |
+
+:::caution
+Les baux et l'arrêt sont des **outils de coordination coopérative** destinés à empêcher plusieurs clients logiciels de se disputer le même robot. Ce ne sont **pas** un système de sécurité ; les arrêts d'urgence physiques et les couches de sécurité certifiées demeurent responsables de la sécurité.
+:::
+
+Chaque appel au démon est signé cryptographiquement par son appelant ; le démon applique les portées et la propriété des baux à partir de cette identité d'émetteur vérifiée ([Les émetteurs des appels à un démon](/fr/advanced_guides/call_senders/)).
+
+## Membres qui déplacent un robot [#members-that-move-a-robot]
+
+Les contrats marquent tout membre susceptible de déplacer un robot ou de modifier l'état d'un dispositif physique avec `marks: ["moves_robot"]` ([Marques](/fr/advanced_guides/contract_implementation/#marks)). Chaque serveur MCP, `peppy node call` et détenteur de bail appelle `check_move` avant d'invoquer un membre ainsi marqué. Les nœuds de compétence ou de pilote en aval ne revérifient pas eux-mêmes les baux puisque leur appelant l'a déjà fait. Un nœud appartenant à un robot lit chaque arrêt depuis `changes`.
+
+`check_move` accepte soit `instance` (l'identifiant de l'instance cible) soit `robot` (le nom du robot, pour les clients diffusant directement), peut être appelé par tout émetteur sans portée comme tout membre qui lit la flotte, et renvoie la `revision` actuelle de la flotte accompagnée d'un `refusal` optionnel :
+
+| État de la flotte | Résultat de `check_move` |
+| --- | --- |
+| La stack est à l'arrêt (`halted`) | Refusé avec `halted` (même pour les instances hors copies). |
+| Instance hors de toute copie | Autorisé. |
+| Le bail du robot est `open` | Autorisé pour tout client. |
+| Robot sous bail de l'appelant | Autorisé. |
+| Robot sous bail d'un autre client | Refusé avec `leased` (nomme le détenteur et le nom du bail). |
+| Le robot n'a aucun bail | Autorisé pour les non-détenteurs de baux (MCP, CLI) ; refusé pour les détenteurs de baux actifs avec `not_leased` (doivent d'abord appeler `take`). |
+
+## Liste de la flotte [#the-fleet-listing]
+
+Utilisez le service `list` de `robot_leases:v1` ou l'outil MCP `fleet.list` pour obtenir la liste complète de la flotte. Tous deux renvoient les champs suivants.
+
+- **Métadonnées de la stack** : `version` (tag de version Peppy ou `unknown`), `core_node` (coordinateur), `launcher`, `halted`, `halted_by`.
+- **`robots`** (triés par nom) : `name`, `option`, `core_node`, `kind` (`simulated` si toutes les instances lisent une horloge de simulation, sinon `physical`), `clock`, `software` (`running` lorsque tous les processus d'instance sur toutes les machines tournent, sinon `stopped`), `robot_commander` (l'option de la copie sur l'axe du lanceur marqué `role: "robot_commander"`, qui pilote son robot hors baux ; le backbone du robot maintient le robot pendant un arrêt de la stack), `instances` (fragment `name`, identifiant d'exécution `instance`, `core_node`, `node`, `node_tag`) et `contracts` (`name`, `tag`, `sha256`, `instances`).
+- **`leases`** (triés par robot) : `robot`, `holder` + `holder_core_node`, `name`, `open`, optionnellement `giver` + `giver_core_node` (si transféré via `offer`) et `receiver` + `receiver_core_node` (offre en attente).
+- **`options`, `documents`, `nodes`** : options et fonctionnalités `robot_membership` joignables, documents de contrats épinglés, et ensemble des nœuds et commits du lancement sur toutes les machines.
+
+`contract(name, tag, sha256)` renvoie le document JSON5 brut du contrat épinglé (refusé avec `rejected` s'il est inconnu), ce qui permet aux clients d'analyser les schémas et descriptions via l'[API codec](/fr/advanced_guides/codec_api/#parse-a-contract).
+
+## Baux [#leases]
+
+Seuls les nœuds disposant de `lease` dans leur portée `robot_leases` peuvent détenir des baux (les serveurs MCP et la CLI ne détiennent jamais de baux) :
+
+- **`lease` (action longue durée)** : établir un objectif `lease` fait d'un processus un détenteur de bail actif (au plus un par processus ; un nouvel objectif d'un processus redémarré remplace l'ancien). Son flux de retour émet les événements `offer`, `offer_end`, `lease_end` et `lease_back` avec `robot`, `giver` et `cause`.
+- **`take(robot, name)`** : réclame un bail exclusif sur `robot` sous un nom d'affichage `name`. Refusé avec `leased` (sauf s'il vous a été offert), `precondition_failed` (aucun objectif `lease` actif, ou robot en cours de retrait), `rejected` (robot inconnu) ou `halted`.
+- **`release(robot)`** : libère votre bail. Si vous avez reçu le bail via `offer`, la propriété revient automatiquement au `giver` d'origine.
+- **`offer(robots, receiver)`** : propose des baux que vous avez pris vous-même à une autre instance du lancement (un bail transféré ne peut pas être réoffert). Le `receiver` prend atomiquement la propriété en appelant `take`. Une offre prend fin automatiquement lors d'un `take`, d'un `release`, d'une nouvelle offre vers un autre destinataire ou si l'une des deux parties se déconnecte.
+- **`open(robot)` / `close(robot)`** : autorise temporairement tout client à déplacer votre robot sous bail tout en conservant le bail (`close` rétablit l'exclusivité).
+
+**Durée de vie d'un bail :** les baux prennent fin sur `release`, `halt`, fin du processus, fin de l'objectif `lease`, nouveau lancement ou `peppy stack reset` (les baux transférés reviennent à leur `giver` si ce dernier est toujours actif). Un redémarrage ne transfère jamais les baux. Un bail *survit* en revanche au retrait de son robot de la stack jusqu'à ce qu'il soit libéré.
+
+**Effet sur `join` et `remove` :** ajouter une copie sous le nom d'un robot déjà sous bail ou retirer un robot sous bail d'un autre client est refusé avec `leased` (seul le détenteur, ou le `giver` d'origine d'un bail transféré, peut le retirer). Un détenteur de bail qui ajoute un robot via `robot_membership:v1` en acquiert automatiquement le bail (et ne peut pas ajouter de robot pendant un arrêt).
+
+## L'arrêt [#the-halt]
+
+`halt` (ou `peppy stack halt`) interrompt immédiatement les mouvements coordonnés sur toute la stack :
+
+1. Révoque chaque bail (sans restituer les baux transférés aux `giver`) et annule toutes les offres.
+2. Persiste le marqueur d'arrêt dans le répertoire de données du démon afin qu'il **survive aux redémarrages du démon** (si l'écriture échoue, par exemple sur un disque plein, l'arrêt en mémoire s'applique tout de même jusqu'au redémarrage et l'appel renvoie `attempt_failed`).
+3. Bloque tout nouveau bail et fait refuser par `check_move` tout appel `moves_robot` avec `halted`.
+4. Tous les serveurs MCP, `peppy node call` et détenteurs de baux annulent immédiatement les objectifs `moves_robot` actifs et cessent d'envoyer des commandes de mouvement (les flux de téléopération peuvent envoyer une brève rafale d'arrêt à la pose mesurée pour maintenir la position, le temps que la couche de sécurité du robot prenne le relais). Les objectifs sans mouvement ainsi que les flux `lease` et `changes` restent ouverts.
+
+Exécutez `clear_halt` (ou `peppy stack clear-halt`) pour lever l'arrêt. Les clients doivent ensuite réacquérir leurs baux.
+
+## Changements [#changes]
+
+`changes` est une action longue durée qui émet d'abord la liste complète de la flotte (`change: "listing"`), puis une mise à jour ordonnée par événement de flotte (`join`, `removal`, `software_stop`, `software_start`, `lease_start`, `lease_end`, `lease_open`, `lease_close`, `offer_start`, `offer_end`, `holder_change`, `halt_start`, `halt_end`) accompagnée d'une **`revision`** strictement croissante.
+
+Les clients comparent les numéros de `revision` entre `check_move` et `changes` afin que seul un arrêt d'une révision *plus récente* que la vérification de mouvement d'un objectif annule cet objectif.
+
+Tout émetteur peut suivre `changes`, avec ou sans portée. Un processus suit la flotte une seule fois : un nouvel objectif `changes` du même processus met fin au précédent (annulé), tout comme un nouvel objectif `lease` d'un processus remplace le précédent (voir [Baux](#leases)). Chaque objectif reste actif jusqu'à ce que son client l'annule ou disparaisse.
+
+## Portées et appels bruts [#scopes-and-raw-calls]
+
+Le démon applique le contrôle d'accès en fonction de l'émetteur vérifié de chaque appel :
+
+- **CLI** : accès sans restriction de portée à tous les membres de `robot_leases:v1` et à tous les services bruts du démon.
+- **Lectures ouvertes à tout émetteur** : `list`, `contract`, `check_move` et `changes` répondent à tout appelant, avec ou sans portée, y compris un nœud d'une copie, un serveur MCP et un nœud démarré par `peppy node run`. Ainsi, tout émetteur lit l'ensemble de la liste, y compris les `documents` de contrats épinglés des options et fonctionnalités qu'offre une portée du lancement, et, via `contract`, chaque document de contrat épinglé par un nœud de la stack du démon.
+- **Écritures soumises à portée** : une instance de lancement n'appelle `lease` (avec `take`, `release`, `offer`, `open` et `close`), `halt` et `clear_halt` que dans la mesure accordée par ses [`daemon_scopes`](/fr/advanced_guides/core_node_functions/#scoping-a-daemon-target) (les instances distantes uniquement lorsqu'elles y ont été placées par le lancement). Une telle portée est refusée sur une instance appartenant à une copie.
+- **Aucun appel brut de modification depuis les nœuds** : les instances ne peuvent pas appeler les actions et services bruts modifiant le démon (lancement, ajout, retrait, compilation, exécution, réinitialisation, arrêt, gestion des dépôts) ; ils sont refusés avec `rejected`. Les nœuds conservent l'accès aux services en lecture seule et d'exécution (horloge, datastore, santé, info, liste de stack, info de nœud, documents d'instance, liste de dépôts).
+
+## Fédération [#federation]
+
+Dans un lancement [fédéré](/fr/advanced_guides/federation/), le **coordinateur** sert `robot_leases:v1` et `robot_membership:v1` pour l'ensemble de la flotte :
+
+- Chaque démon participant signale au coordinateur les démarrages et arrêts d'instances et refuse les appels directs à `robot_leases:v1`/`robot_membership:v1` avec `precondition_failed` (en nommant le coordinateur).
+- Les cibles démon sur des instances s'exécutant sur n'importe quelle machine se lient automatiquement au coordinateur.
+- `peppy stack halt` et `peppy stack clear-halt` atteignent le coordinateur même lorsque vous ciblez un participant avec `--core-node`. Les vérifications de mouvement de `peppy node call` utilisent ce même coordinateur.
+
+## La ligne de commande [#the-command-line]
+
+| Commande | Action |
+| --- | --- |
+| `peppy stack list [--json]` | Affiche les nœuds, les copies, les baux actifs et l'état d'arrêt sur chaque nœud central. |
+| `peppy stack halt` | Met la stack à l'arrêt. |
+| `peppy stack clear-halt` | Lève l'arrêt. Rien ne redémarre automatiquement. |
+
+Exécutez `peppy stack list` depuis n'importe quelle machine pour inspecter tous les nœuds centraux actifs. Un coordinateur ou un démon autonome à l'arrêt affiche **HALTED** au-dessus de sa stack, avec un rappel à la fin du rapport. Chaque bail actif figure sous sa copie. Les baux portant sur des copies retirées apparaissent séparément.
+
+Dans `peppy stack list --json`, chaque entrée de `core_nodes` inclut `halted`, `halted_by` et `leases`. Le coordinateur fournit ces champs pour toute la stack. Un démon autonome les rapporte même lorsqu'aucun lancement n'est actif. Chaque bail possède les champs décrits dans [la liste de la flotte](#the-fleet-listing). Un participant rapporte `null` pour ces trois champs. Cibler un participant avec `--core-node` n'affiche que sa tranche. Si la requête des baux échoue, les trois champs valent `null` et `lease_error` donne la raison. Le graphe de la stack ou son propre `error` reste affiché. La commande quitte avec un code non nul si l'une des deux requêtes échoue.
+
+`peppy node call`, `peppy stack join` et `peppy stack remove` quittent avec le code `3` chaque fois qu'un bail ou un arrêt refuse l'opération.

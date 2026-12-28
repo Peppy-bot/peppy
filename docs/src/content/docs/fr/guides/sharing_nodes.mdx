@@ -1,0 +1,117 @@
+---
+title: Partager des nœuds
+description: Apprenez à partager votre nœud ou à utiliser ceux d'autres personnes
+sidebar:
+  order: 7
+---
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+L'une des fonctionnalités clés de Peppy est la possibilité de partager des nœuds avec d'autres personnes.
+À titre d'exemple, nous allons récupérer le nœud `uvc_camera` depuis [ce dépôt](https://github.com/Peppy-bot/nodes-hub.git) dans un autre shell.
+
+Comme `nodes-hub` fait partie des [dépôts](/fr/advanced_guides/repositories/) par défaut, `uvc_camera` figure déjà dans l'index : vous pouvez donc l'ajouter par `name:tag` sans même indiquer l'URL Git :
+
+```sh
+peppy node add uvc_camera:v1
+```
+
+Pour trouver un nœud d'après ce qu'il fait, recherchez dans les noms et les descriptions des documents indexés. Le tableau affiche le résumé de chaque résultat :
+
+```sh
+peppy repo search --text camera
+```
+
+Voir [Rechercher dans les dépôts](/fr/advanced_guides/repositories/#search-the-repositories).
+
+Un dépôt partage les sources d'un nœud, et chaque machine qui ajoute le nœud le compile. Pour partager un nœud conteneur déjà compilé, publiez son image dans un registre OCI avec `peppy node publish` : chaque machine qui lit ce registre comme dépôt récupère l'image au lieu de compiler le nœud. Voir [Publier des nœuds](/fr/advanced_guides/publishing/).
+
+## Ajouter un nœud depuis un dépôt non indexé [#adding-a-node-from-an-unindexed-repository]
+
+Si le nœud se trouve dans un dépôt qui n'est pas enregistré dans votre fichier `repositories.json5`, vous pouvez tout de même l'ajouter directement par URL :
+
+```sh
+peppy node add https://github.com/some-user/custom_nodes.git/uvc_camera
+```
+ou
+```sh
+peppy node add --ref main https://github.com/some-user/custom_nodes.git/uvc_camera
+```
+
+L'URL peut être une URL HTTPS ou SSH (`git@host:owner/repo.git`) ; une URL SSH accède à un dépôt privé selon l'authentification décrite dans [Dépôts Git privés via SSH](/fr/advanced_guides/repositories/#private-git-repositories-over-ssh).
+
+:::note
+Lorsque `--ref` est utilisé avec `peppy node add`, il correspond au tag, à la release ou au hash Git du dépôt. En revanche, le tag dans `peppy node run uvc_camera:v1` correspond au tag déclaré dans `peppy.json5`. `--ref` n'est accepté qu'avec une URL Git complète ; pour les sources `name:tag`, la référence est épinglée une fois pour toutes dans `repositories.json5` lors de l'enregistrement du dépôt.
+:::
+
+
+Une fois ce nœud ajouté, nous pouvons le démarrer :
+```sh
+peppy node run uvc_camera:v1 device_path=/dev/video0 video.camera_encoding="mjpeg" video.topic_encoding="rgb8" video.frame_rate=25 video.resolution.width=1280 video.resolution.height=720
+```
+
+et inspecter ses journaux :
+```
+$ tail /home/ubuntu/.peppy/logs/run/angry-ride-4256_20260125_163851_604Z.log
+[2026-01-25T16:38:51.860+00:00] [stdout] [uvc_camera] Video params: 1280x720 @ 25 fps, encoding: rgb8
+[2026-01-25T16:38:51.860+00:00] [stdout] [uvc_camera] Starting video loop...
+[2026-01-25T16:38:51.860+00:00] [stdout] [uvc_camera] Video file found: /home/ubuntu/.peppy/instances/angry-ride-4256/assets/robot.mp4
+[2026-01-25T16:38:51.860+00:00] [stdout] [uvc_camera] Opening video file for playback...
+[2026-01-25T16:38:54.892+00:00] [stdout] [uvc_camera] Emitted frame 65
+[2026-01-25T16:38:57.913+00:00] [stdout] [uvc_camera] Emitted frame 129
+[2026-01-25T16:39:00.926+00:00] [stdout] [uvc_camera] Emitted frame 194
+```
+
+On constate que ce nœud émet des images vidéo. Nous pouvons récupérer un autre nœud qui dépend de `uvc_camera` pour lire ces images et reconstruire une courte vidéo.
+Récupérez un autre nœud depuis le dépôt d'exemples :
+<Tabs>
+  <TabItem label="Python">
+```sh
+peppy node add https://github.com/Peppy-bot/example_nodes.git/python/fake_video_reconstruction
+```
+  </TabItem>
+  <TabItem label="Rust">
+```sh
+peppy node add https://github.com/Peppy-bot/example_nodes.git/rust/fake_video_reconstruction
+```
+  </TabItem>
+</Tabs>
+
+Démarrez le nœud :
+```sh
+peppy node run fake_video_reconstruction:v1 video_duration_seconds=5
+```
+
+En consultant les journaux du nœud `fake_video_reconstruction` démarré :
+```text
+[2026-01-26T15:35:25.170+00:00] [stdout] Recording 250 frames (5 seconds at 50 fps)...
+[2026-01-26T15:35:27.408+00:00] [stdout] Recorded 50/250 frames (1 seconds)
+[2026-01-26T15:35:29.526+00:00] [stdout] Recorded 100/250 frames (2 seconds)
+[2026-01-26T15:35:31.811+00:00] [stdout] Recorded 150/250 frames (3 seconds)
+[2026-01-26T15:35:34.106+00:00] [stdout] Recorded 200/250 frames (4 seconds)
+[2026-01-26T15:35:36.423+00:00] [stdout] Recorded 250/250 frames (5 seconds)
+[2026-01-26T15:35:36.423+00:00] [stdout] Recording complete. Encoding video...
+[2026-01-26T15:35:37.222+00:00] [stdout] Video saved to: /tmp/.tmpCJoXVL/reconstructed_video.mp4
+```
+
+La vidéo est enregistrée dans un dossier temporaire. Ouvrez-la pour voir la vidéo reconstruite du robot.
+
+Pour partager vos propres nœuds :
+
+- **Dépôts Git** : hébergez votre nœud dans un dépôt Git, rédigez un champ `manifest.description` clair (son premier paragraphe apparaît dans `peppy repo search`, indiquez donc ce que fait le nœud ainsi que le matériel ou l'environnement d'exécution requis ; voir [Descriptions](/fr/reference/concepts/#descriptions)), puis exécutez `peppy repo index .` et commitez `peppy_repository.json5`.
+- **Archives** : vous pouvez aussi ajouter des nœuds à partir d'archives tar compressées avec Zstandard (`.tar.zst`, `.tar.zstd`, `.tzst`). Les archives peuvent contenir des fichiers réguliers, des répertoires et des liens symboliques relatifs qui restent à l'intérieur de l'archive (ni `..`, ni liens physiques, ni périphériques, ni FIFO). Limites : 4 Gio au téléchargement, 16 Gio décompressés.
+- **Conteneurs précompilés** : publiez les nœuds conteneurs dans un registre OCI avec `peppy node publish` afin que les autres machines récupèrent des images prêtes à l'emploi au lieu de compiler depuis les sources ([Publier des nœuds](/fr/advanced_guides/publishing/)).
+
+```sh
+peppy repo index .
+peppy repo index . --check   # what CI runs on your pull request
+```
+
+`peppy repo index` vérifie que chaque `name:tag` reste unique dans un dépôt et rejette les doublons en nommant les deux fichiers. Voir [L'index du dépôt](/fr/advanced_guides/repositories/#the-repository-index).
+
+:::note
+Les téléchargements d'archives en HTTP tolèrent les réseaux instables : une erreur transitoire (erreur de connexion ou réponse `5xx`) est réessayée automatiquement jusqu'à trois tentatives avec un court délai. Une somme de contrôle invalide ou une erreur client (`4xx`) échoue immédiatement, sans nouvelle tentative.
+:::
+
+:::tip
+Lorsque vous travaillez sur un nœud qui dépend d'un nœud d'un hub et que vous ne voulez pas exécuter `peppy node add` sur ce nœud du hub uniquement pour régénérer peppygen, utilisez plutôt `peppy node sync -r` (abréviation de `--include-repositories`). Cette option permet au démon de résoudre les dépendances manquantes directement via le [cache des dépôts](/fr/advanced_guides/repositories/#syncing-against-repositories).
+:::

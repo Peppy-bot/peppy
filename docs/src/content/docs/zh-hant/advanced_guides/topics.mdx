@@ -1,0 +1,933 @@
+---
+title: 主題（Topics）
+description: 如何在 Peppy 中使用主題
+sidebar:
+  order: 2
+---
+
+import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
+
+import optionalReceiverRustConfig from '../../guides/snippets/rust/optional_receiver/peppy.json5?raw';
+import optionalReceiverRust from '../../guides/snippets/rust/optional_receiver/src/main.rs?raw';
+
+import optionalReceiverPythonConfig from '../../guides/snippets/python/optional_receiver/peppy.json5?raw';
+import optionalReceiverPython from '../../guides/snippets/python/optional_receiver/src/optional_receiver/__main__.py?raw';
+
+主題（Topics）在節點之間實作**發佈／訂閱（publish-subscribe）**通訊模式。
+節點透過*發佈（emit）*主題來送出訊息，其他節點則*訂閱（consume）*該主題以接收訊息。
+
+主題適用於持續且單向的資料串流，例如感測器讀值、攝影機影格、狀態更新，或任何隨時間持續流動的資訊。
+多個消費者可以同時監聽同一個主題。
+
+主題同時也是兩種高階建構機制的基礎：[合約實作](/zh-hant/advanced_guides/contract_implementation/)（由獨立的合約文件定義主題合約，供生產者實作）以及[配對](/zh-hant/advanced_guides/pairing/)（兩個節點實例透過雙角色合約進行一對一雙向主題交換）。如需所有機制的並列決策比較，請參閱[選擇通訊模式](/zh-hant/advanced_guides/communication_patterns/)。
+
+## 發佈主題 [#emitting-a-topic]
+
+發佈訊息的節點會在 `peppy.json5` 的 `interfaces.topics.emits` 底下宣告主題。
+每個主題定義 `name`、[`description`](/zh-hant/reference/concepts/#descriptions)、`qos_profile` 與 `message_format`，並可選擇性宣告 [`retention`](#retaining-the-latest-value) 與 [`rate_hz`](#declaring-a-rate)：
+
+<Tabs>
+  <TabItem label="Python">
+    ```json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "uvc_camera",
+        tag: "v1",
+        description: ["The driver of a UVC camera: it streams the frames of the camera. It needs a UVC camera on its machine."],
+      },
+      interfaces: {
+        topics: {
+          emits: [
+            {
+              name: "video_stream",
+              description: "Each picture of the camera, with its size and its encoding.",
+              qos_profile: "sensor_data",
+              message_format: {
+                header: {
+                  $type: "object",
+                  frame: "string",
+                  timestamp: "time",
+                  capture_index: "u32"
+                },
+                encoding: "string",
+                width: "u32",
+                height: "u32",
+                data: {
+                  $type: "array",
+                  $items: "u8"
+                }
+              }
+            }
+          ],
+        },
+      },
+      execution: {
+        language: "python",
+        build_cmd: ["uv", "sync"],
+        run_cmd: ["uv", "run", "uvc_camera"]
+      },
+    }
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "uvc_camera",
+        tag: "v1",
+        description: ["The driver of a UVC camera: it streams the frames of the camera. It needs a UVC camera on its machine."],
+      },
+      interfaces: {
+        topics: {
+          emits: [
+            {
+              name: "video_stream",
+              description: "Each picture of the camera, with its size and its encoding.",
+              qos_profile: "sensor_data",
+              message_format: {
+                header: {
+                  $type: "object",
+                  frame: "string",
+                  timestamp: "time",
+                  capture_index: "u32"
+                },
+                encoding: "string",
+                width: "u32",
+                height: "u32",
+                data: {
+                  $type: "array",
+                  $items: "u8"
+                }
+              }
+            }
+          ],
+        },
+      },
+      execution: {
+        language: "rust",
+        build_cmd: ["cargo", "build", "--release"],
+        run_cmd: ["./target/release/uvc_camera"]
+      },
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+`qos_profile` 設定此主題的**發佈者**傳遞行為；消費者一律以標準設定檔訂閱。可用的設定檔如下：
+- **`sensor_data`**：針對高頻資料最佳化，允許偶發性丟棄封包。
+- **`standard`**：適合多數使用情境的平衡預設值。省略 `qos_profile` 時即套用此值。
+- **`reliable`**：發生壅塞時改採阻塞而非丟棄，代價為延遲較高。
+- **`critical`**：具備與 `reliable` 相同的壅塞阻塞保證，並以最高排程優先權與即時批次處理分派，提供安全關鍵資料最低的延遲。
+
+### 宣告頻率 [#declaring-a-rate]
+
+若主題必須以已知頻率送達，可透過 `rate_hz` 宣告大於零的赫茲數（範圍為 `1e-9` 至 `1e9`），或在節點以參數決定頻率時寫成 `"${parameters:<path>}"`：
+
+```json5
+{
+  name: "video_stream",
+  description: "Each picture of the camera, with its size and its encoding.",
+  qos_profile: "sensor_data",
+  rate_hz: 30,
+  message_format: { /* ... */ },
+}
+```
+
+宣告頻率不會改變節點發佈訊息的方式：實際節奏仍由節點程式碼控制，而 `rate_hz` 是供常駐程式檢核的承諾。每個節點都會統計自身發佈與接收之各主題的訊息數，當某主題的實際發佈頻率低於宣告頻率的 75% 時，常駐程式會將其標示為異常，該實例在 `peppy stack list` 中將顯示為 `degraded`。[`peppy stack topics`](/zh-hant/advanced_guides/stack_topics/) 會顯示每個主題的頻率、遺失與傳遞延遲（無論是否宣告頻率）；[堆疊主題監控](/zh-hant/advanced_guides/stack_topics/#declaring-the-rate-of-a-topic)則說明其他可宣告頻率的位置：合約、配對與啟動器。
+
+### 保留最新值 [#retaining-the-latest-value]
+
+預設情況下，主題為**純即時（live only）**：訂閱者僅接收訂閱之後發佈的訊息。針對狀態型主題（例如機器人模式或電池電量），可在發佈的主題上設定 `retention`，讓較晚加入的訂閱者立即收到最新的快取值，隨後再銜接即時更新：
+
+```json5
+{
+  name: "robot_mode",
+  description: "The mode of the robot, each time it changes.",
+  qos_profile: "reliable",
+  retention: { latest: 1 },
+  message_format: {
+    mode: "string"
+  }
+}
+```
+
+| `retention` | 傳遞給新訂閱者的內容 |
+|---|---|
+| `{ latest: 1 }` | 最新的一則訊息。 |
+| `{ latest: 5 }` | 最多最新的 5 則訊息，由舊到新依序送出（上限為 `1024`；`{ latest: 0 }` 等同純即時）。 |
+
+合約亦可於其主題上以相同方式宣告 `retention`，確保所有實作該合約的生產者具備一致的保留行為：
+
+```json5
+interfaces: {
+  topics: [
+    {
+      name: "robot_mode",
+      description: "The mode of the robot, each time it changes.",
+      retention: { latest: 5 },
+      message_format: {
+        mode: "string"
+      }
+    }
+  ]
+}
+```
+
+消費者端無須修改資訊清單或程式碼：`peppy node sync` 會從生產者或合約讀取保留原則，並將其直接編譯至產生的 `subscribe` 中。（若生產者的保留原則有異動，請在消費者端重新執行 `peppy node sync`。）
+
+保留機制的保證與限制：
+
+- **依生產者獨立且存於記憶體中**：每個生產者實例只要程序仍在運作（即使已釋放發佈者控點），就會保留自身的最新訊息。首次發佈前不會保留任何內容，跨重啟亦不會保留；需要比生產者更長壽的數值請改用[資料存放區](/zh-hant/advanced_guides/datastore/)。
+- **順序與重新連線**：較晚訂閱的消費者會依發佈順序先收到保留訊息，接著收到即時更新（若傳輸中的即時訊息搶先抵達，較舊的保留訊息會被略過；跨機器排序仰賴各機時鐘誤差在 500 ms 以內）。短暫斷線重連後，仍在保留緩衝區內的漏接訊息會自動重播，且不會重複已讀取的訊息。生產者重新進入動態插槽時會再次重播其保留訊息。
+- **QoS 與記憶體**：保留訊息沿用主題的 `qos_profile`（`reliable`／`critical` 於壅塞時阻塞；`standard`／`sensor_data` 可能丟棄）。若酬載體積龐大，請保持較小的保留筆數，因為生產者與消費者雙方都會在記憶體中緩衝至少該數量的訊息，且新訂閱會擷取兩次保留歷史（分別在啟動時與發現生產者時）。若重視訊息時效性，請在酬載內附帶時間戳記。
+- **不適用保留機制的範圍**：[配對](/zh-hant/advanced_guides/pairing/)主題、配對觀察者、[動作](/zh-hant/advanced_guides/actions/)回饋與 [MCP 資源](/zh-hant/advanced_guides/mcp/)一律為純即時。
+
+:::caution
+請僅將保留機制用於**狀態**，切勿用於**事件或指令**。保留的指令會對每個較晚加入的訂閱者或重新連線的消費者重播，導致指令重複執行。
+:::
+
+### 發佈訊息 [#publishing-messages]
+
+執行 `peppy node sync` 後，程式碼產生器會於 `peppygen.emitted_topics`（Python）／`peppygen::emitted_topics`（Rust）底下為每個發佈主題建立專屬模組。
+每個模組提供 `declare_publisher(node_runner)`（回傳 `TopicPublisher`）與 `build_message(...)`（將訊息欄位序列化為酬載）。
+只需宣告一次發佈者，之後即可持續透過它發佈每則訊息：
+
+<Tabs>
+  <TabItem label="Python">
+```python
+import asyncio
+
+from peppygen import NodeBuilder, NodeRunner, clock
+from peppygen.parameters import Parameters
+from peppygen.emitted_topics import video_stream
+
+
+async def emit_frames(node_runner: NodeRunner, instance_clock: clock.PeppyClock):
+    # Declare the publisher once; every publish below then reuses it.
+    publisher = await video_stream.declare_publisher(node_runner)
+    # At once on a wall binding; at the first tick on a simulated domain.
+    await instance_clock.started()
+    # A camera's frames step on the machine's clock, 10 per second, and carry
+    # the time of the instance's clock.
+    steps = clock.PeppyClock.wall().steps(0.1)
+    capture_index = 0
+    while True:
+        payload = video_stream.build_message(
+            video_stream.MessageHeader(
+                frame="camera_link",
+                timestamp=instance_clock.now(),
+                capture_index=capture_index,
+            ),
+            "rgb8",
+            640,
+            480,
+            bytes([1, 2, 3]),
+        )
+        await publisher.publish(payload)
+        capture_index = (capture_index + 1) % (2**32)
+        await steps.next_step()
+
+
+async def setup(_params: Parameters, node_runner: NodeRunner) -> list[asyncio.Task]:
+    instance_clock = await clock.init(node_runner)
+    return [asyncio.create_task(emit_frames(node_runner, instance_clock))]
+
+
+def main():
+    NodeBuilder().run(setup)
+
+
+if __name__ == "__main__":
+    main()
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::clock::PeppyClock;
+use peppygen::emitted_topics::video_stream;
+use peppygen::{NodeBuilder, Parameters, Result};
+use std::time::Duration;
+
+fn main() -> Result<()> {
+    NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+        let clock = peppygen::clock::init(&node_runner).await?;
+        let node_runner_clone = node_runner.clone();
+        tokio::spawn(async move {
+            // Declare the publisher once; every publish below is then lock-free.
+            let publisher = video_stream::declare_publisher(&node_runner_clone)
+                .await
+                .expect("failed to declare video_stream publisher");
+            // At once on a wall binding; at the first tick on a simulated domain.
+            clock.started().await;
+            // A camera's frames step on the machine's clock, 10 per second, and
+            // carry the time of the instance's clock.
+            let mut steps = PeppyClock::wall()
+                .steps(Duration::from_millis(100))
+                .expect("a period longer than zero");
+            let mut capture_index = 0u32;
+            loop {
+                if let Ok(payload) = video_stream::build_message(
+                    video_stream::MessageHeader {
+                        frame: "camera_link".to_owned(),
+                        timestamp: clock.now().expect("the clock started"),
+                        capture_index,
+                    },
+                    "rgb8".to_owned(),
+                    640,
+                    480,
+                    vec![1, 2, 3],
+                ) {
+                    let _ = publisher.publish(payload).await;
+                }
+
+                capture_index = capture_index.wrapping_add(1);
+                steps.next_step().await;
+            }
+        });
+
+        Ok(())
+    })
+}
+```
+  </TabItem>
+</Tabs>
+
+`build_message` 依序接收 `message_format` 中的各個欄位（不需傳入 `node_runner`），並回傳供 `publisher.publish` 發送的酬載；在 Rust 中會回傳需解包的 `Result`，在 Python 中則直接回傳酬載並在輸入無效時拋出例外。
+巢狀物件會對應為符合該物件定義的產生型別：在 Rust 中是結構（`video_stream::MessageHeader`），在 Python 中則是 dataclass（`video_stream.MessageHeader`）。
+
+無論有多少消費者正在監聽，生產者都只發佈**單一串流**，且完全不知曉消費者用來指向它的繫結設定。
+先啟動生產者再啟動消費者，或反過來啟動，兩者皆完全合法；消費者會在出現時自動掛接。較晚掛接的消費者會從下一則發佈的訊息開始接收，若主題啟用了[保留機制](#retaining-the-latest-value)，則會先收到保留訊息。
+
+對於訊息格式較簡單的主題：
+
+```json5
+{
+  name: "message_stream",
+  description: "Each greeting, as text.",
+  qos_profile: "sensor_data",
+  message_format: {
+    message: "string"
+  }
+}
+```
+
+`build_message` 只需接收單一字串引數：
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.emitted_topics import message_stream
+
+publisher = await message_stream.declare_publisher(node_runner)
+payload = message_stream.build_message("hello world")
+await publisher.publish(payload)
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::emitted_topics::message_stream;
+
+let publisher = message_stream::declare_publisher(&node_runner).await?;
+let payload = message_stream::build_message("hello world".to_owned())?;
+publisher.publish(payload).await?;
+```
+  </TabItem>
+</Tabs>
+
+## 訂閱主題 [#consuming-a-topic]
+
+接收訊息的節點會在 `interfaces.topics.consumes` 底下宣告所要訂閱的主題。
+相依項目宣告於 `manifest.depends_on`，並於介面中透過 `link_id` 參照：
+
+<Tabs>
+  <TabItem label="Python">
+    ```json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "web_video_stream",
+        tag: "v1",
+        description: ["A web page that shows the video of one UVC camera. It needs no device."],
+        depends_on: {
+          nodes: [
+            { name: "uvc_camera", tag: "v1", link_id: "uvc_camera" },
+          ]
+        },
+      },
+      interfaces: {
+        topics: {
+          consumes: [
+            {
+              link_id: "uvc_camera",  // References depends_on.nodes[].link_id
+              name: "video_stream",         // Topic name on that node
+            },
+          ],
+        },
+      },
+      execution: {
+        language: "python",
+        build_cmd: ["uv", "sync"],
+        run_cmd: ["uv", "run", "web_video_stream"]
+      },
+    }
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "web_video_stream",
+        tag: "v1",
+        description: ["A web page that shows the video of one UVC camera. It needs no device."],
+        depends_on: {
+          nodes: [
+            { name: "uvc_camera", tag: "v1", link_id: "uvc_camera" },
+          ]
+        },
+      },
+      interfaces: {
+        topics: {
+          consumes: [
+            {
+              link_id: "uvc_camera",  // References depends_on.nodes[].link_id
+              name: "video_stream",         // Topic name on that node
+            },
+          ],
+        },
+      },
+      execution: {
+        language: "rust",
+        build_cmd: ["cargo", "build", "--release"],
+        run_cmd: ["./target/release/web_video_stream"]
+      },
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+:::note
+預設情況下，`node add` 與 `node sync` 指令要求目標節點已存在於節點堆疊中，以便產生正確的介面程式碼。唯一的例外是允許空繫結集合的插槽（`cardinality: "zero_or_one"` 或 `"zero_or_more"`）：若該相依節點不在堆疊中，`node add` 會自動透過儲存庫快取解析。
+若缺少目標節點，系統會顯示類似如下的錯誤：
+```
+Error: `web_video_stream:v1` depends on `uvc_camera:v1`, but it does not exist in the stack
+```
+加上 `peppy node sync --include-repositories`（`-r`）即可讓常駐程式針對尚未加入堆疊的相依項目，回退至[儲存庫快取](/zh-hant/advanced_guides/repositories/#syncing-against-repositories)解析。
+:::
+
+:::tip
+若想相依於合約而非特定生產者節點，讓啟動時可由任何實作該合約的節點填入插槽，請將相依項目宣告在 `depends_on.contracts` 而非 `depends_on.nodes`。詳情請參閱[合約實作](/zh-hant/advanced_guides/contract_implementation/)指南。
+:::
+
+### 接收訊息 [#receiving-messages]
+
+程式碼產生器會於 `peppygen.consumed_topics`（Python）／`peppygen::consumed_topics`（Rust）底下為每個訂閱的主題建立模組。
+每個以插槽為基礎的模組路徑皆為 `<category>/<link_id>/<member>`，以開發者指定的 `link_id` 作為分層鍵值。
+因此訂閱模組位於 `consumed_topics/<link_id>/<topic_name>`，匯入方式為 `from peppygen.consumed_topics.uvc_camera import video_stream`（Python）／`peppygen::consumed_topics::uvc_camera::video_stream`（Rust）；此處的 `link_id` 為 `uvc_camera`，主題名稱為 `video_stream`。
+只需呼叫一次 `subscribe` 取得持續保有的 `Subscription`，再重複 await `next` 取得每則訊息：
+
+<Tabs>
+  <TabItem label="Python">
+```python
+import asyncio
+
+from peppygen import NodeBuilder, NodeRunner
+from peppygen.parameters import Parameters
+from peppygen.consumed_topics.uvc_camera import video_stream
+
+
+async def receive_frames(node_runner: NodeRunner):
+    # Same subscribe() as every cardinality: it covers the slot's complete
+    # bound set, which for `one` is exactly one producer. The yielded
+    # ProducerRef is constant here, so the loop ignores it.
+    subscription = await video_stream.subscribe(node_runner)
+
+    async for _producer, frame in subscription:
+        print(f"frame: {frame.width}x{frame.height}")
+
+
+async def setup(_params: Parameters, node_runner: NodeRunner) -> list[asyncio.Task]:
+    return [asyncio.create_task(receive_frames(node_runner))]
+
+
+def main():
+    NodeBuilder().run(setup)
+
+
+if __name__ == "__main__":
+    main()
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::consumed_topics::uvc_camera::video_stream;
+use peppygen::{NodeBuilder, Parameters, Result};
+
+fn main() -> Result<()> {
+    NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+        // Same subscribe() as every cardinality: it covers the slot's complete
+        // bound set, which for `one` is exactly one producer. The yielded
+        // ProducerRef is constant here, so the loop ignores it.
+        let mut subscription = video_stream::subscribe(&node_runner).await?;
+
+        while let Some((_, frame)) = subscription.next().await? {
+            println!("frame: {}x{}", frame.width, frame.height);
+        }
+
+        Ok(())
+    })
+}
+```
+  </TabItem>
+</Tabs>
+
+`subscribe` 只接收 `node_runner`（節點執行器參照），並回傳涵蓋此插槽**完整已繫結生產者集合**的 `Subscription`：底層會為每個已繫結生產者建立一條鎖定該生產者的網路訂閱，再於用戶端合併為單一的 `subscribe()` API。所有[基數](#dependency-cardinality)的使用形態皆完全相同，差別只在已繫結集合的大小。await `subscription.next()` 會回傳下列三種結果之一：
+- 每則訊息對應一組 `(producer, message)`（在 Rust 中為 `Ok(Some((producer, message)))`），其中 `producer` 是攜帶發佈者完整 `(core_node, instance_id)` 網路身分的 `ProducerRef`，讓消費者得以區分不同已繫結生產者的訊息；`message` 則是反序列化後的訊息物件，其欄位與主題的 `message_format` 相符。
+- 當節點正在關閉且佇列中已無剩餘訊息，或執行階段已經卸載時，回傳 `None`（Rust 為 `Ok(None)`）。
+- 若收到的酬載反序列化失敗，則回傳錯誤（Rust 為 `Err(..)`，Python 拋出例外）。該錯誤會指出解碼失敗的訊息型別，既不會中斷訂閱，也不會縮減已繫結集合。
+
+每條底層訂閱皆維護有序緩衝區，因此兩次 `next` 呼叫之間發佈的訊息會被保留而不會遺失；只要在迴圈中持續呼叫 `next`，迭代空檔便不會漏接任何訊息。在啟用[保留機制](#retaining-the-latest-value)的主題上，`next` 會先產出該生產者保留的訊息，再產出後續新訊息；若訂閱啟動瞬間已有即時訊息在傳輸中並率先抵達，則較舊的保留訊息不會再重複送出。每位生產者的訊息順序皆各自獨立保證（不保證跨生產者的全域順序），就緒的生產者會以公平方式合併，避免單一高負載生產者無限期餓死其他生產者。`ProducerRef` 實作了 `Eq + Hash`，可直接作為個別生產者狀態的雜湊鍵；若只想追蹤單一生產者，只需依產出的 `producer` 篩選即可。
+
+呼叫端完全不提供指定生產者的參數。哪些生產者能流入某個插槽，完全取決於應用程式的繫結設定（見下方的[繫結與路由](#bindings-and-routing)）：插槽只會接收來自其已繫結生產者實例的訊息，且每筆解析後的繫結皆記錄生產者完整的 `(core_node, instance_id)` 網路位址，絕不會誤配位於其他核心節點但恰好同名的 `instance_id`。鍵值運算式的生產者區段絕不使用萬用字元：聯邦路由器僅轉發明確繫結生產者的流量，且每條訂閱在 honez 管理空間中皆完全固定且可稽核。每次 `next` 隨訊息回傳的正是這組完整身分，因此消費者可直接將它傳回任何指定生產者的呼叫中（由插槽自身訂閱產出的 `ProducerRef`，在結構上必然屬於該插槽的已繫結集合）。
+
+每個產生的訂閱主題、服務與動作模組皆同時提供對應插槽的已繫結生產者存取函式，依計畫順序回傳呼叫當下繫結至該插槽的生產者。存取函式的回傳型別精確編碼了[啟動驗證](#validator-rules)為該插槽[基數](#dependency-cardinality)所建立的保證：
+
+```rust
+// Generated for every consumed module of a `cardinality: "one"` slot,
+// replacing bound_producers() for that slot.
+pub fn bound_producer(node_runner: &crate::NodeRunner) -> &ProducerRef;
+
+// Generated for every consumed module of a `cardinality: "zero_or_one"` slot:
+// the same singular name returning an Option, `None` wherever the deployment
+// wrote the slot vacant.
+pub fn bound_producer(node_runner: &crate::NodeRunner) -> Option<&ProducerRef>;
+
+// Generated for every consumed module of a `cardinality: "one_or_more"` slot:
+// a never-empty ordered set whose first() is infallible.
+pub fn bound_producers(node_runner: &crate::NodeRunner) -> NonEmptyProducers;
+
+// Generated for every consumed module of a `cardinality: "zero_or_more"` slot:
+// a plain, possibly empty list, so the empty branch is forced by the type
+// and is never dead code.
+pub fn bound_producers(node_runner: &crate::NodeRunner) -> Vec<ProducerRef>;
+
+// Generated beside bound_producers() for every consumed module of a
+// `one_or_more` slot: the same set, each member with the copy its instance
+// belongs to.
+pub fn bound_members(node_runner: &crate::NodeRunner) -> NonEmptyMembers;
+
+// Generated beside bound_producers() for every consumed module of a
+// `zero_or_more` slot.
+pub fn bound_members(node_runner: &crate::NodeRunner) -> Vec<BoundMember>;
+```
+
+Python 以對應的函式名稱與型別標註呈現相同區分：`one` 插槽產生 `bound_producer(node_runner) -> peppylib.ProducerRef`，`zero_or_one` 插槽產生 `bound_producer(node_runner) -> Optional[peppylib.ProducerRef]`，多基數插槽則產生 `bound_producers(node_runner) -> List[peppylib.ProducerRef]`（`one_or_more` 保證永不為空）以及 `bound_members(node_runner) -> List[peppylib.BoundMember]`。
+
+`one_or_more` 或 `zero_or_more` 插槽中的每個成員皆為一個 `BoundMember`：其 `producer` 即插槽訂閱用來標記訊息的 `ProducerRef`，而 `copy` 則代表該生產者實例所屬的[副本（copy）](/zh-hant/guides/launch_files/#copies)；若實例是由啟動器部署於任何副本之外，則為 `None`。`copy` 帶有副本的 `name` 與副本片段中所寫的 `instance_id`（即該實例在副本內的名稱）。同時持有來自多個副本成員的節點，可依 `copy.name` 分組並以 `copy.instance_id` 識別副本內的個別實例；需要對特定成員發起呼叫時，則將其 `producer` 傳入插槽的服務或動作呼叫。`peppy stack list` 會在每個成員旁印出所屬副本（`alpha_arm_inst@cn-robot [copy alpha]`）。
+
+[觀察者插槽](/zh-hant/advanced_guides/pairing/#observing-several-pairings-through-one-slot)亦依照自身基數，以相同的四種型別規則為其 `source()`／`sources()` 存取函式定型。
+
+所有共用相同 `link_id` 的模組皆會以相同順序回傳相同集合。該集合完全由部署繫結決定：生產者斷線不會縮小集合、不會觸發探索，也不會自動重新繫結。在 `one_or_more` 或 `zero_or_more` 插槽上，當[副本加入或移除](/zh-hant/guides/launch_files/#copies)時，部署會在節點執行期間動態更新該集合，因此存取函式會回傳呼叫當下的最新集合，`subscribe` 也會同步跟進。由此，基數變更會在消費端節點的編譯時期直接顯現：存取函式的型別隨之改變，所有依賴舊保證的呼叫點都必須重新檢視。此設計乃刻意為之，因為改變基數本質上屬於對節點語意的修改。
+
+### 持續接收訊息 [#receiving-messages-continuously]
+
+若要持續接收訊息，請訂閱一次並在迴圈中重複呼叫 `next`。
+持續保有的訂閱會依抵達順序保存每則訊息，確保迴圈不會漏接兩次迭代間發佈的訊息。
+每則訊息皆於獨立任務中處理，避免阻塞接收迴圈：
+
+<Tabs>
+  <TabItem label="Python">
+```python
+import asyncio
+import sys
+
+from peppygen import NodeBuilder, NodeRunner
+from peppygen.parameters import Parameters
+from peppygen.consumed_topics.uvc_camera import video_stream
+
+
+async def process_frame(producer, frame):
+    print(
+        f"got {frame.width}x{frame.height} frame "
+        f"from {producer.core_node}/{producer.instance_id}"
+    )
+
+
+async def receive_frames(node_runner: NodeRunner):
+    try:
+        subscription = await video_stream.subscribe(node_runner)
+    except Exception as e:
+        print(f"Failed to subscribe: {e}", file=sys.stderr)
+        return
+
+    # The subscription is an async iterator; the loop ends when it closes.
+    # Hold a reference to each task until it finishes, otherwise the event
+    # loop may garbage-collect it mid-flight.
+    tasks: set[asyncio.Task] = set()
+    async for producer, frame in subscription:
+        task = asyncio.create_task(process_frame(producer, frame))
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+
+
+async def setup(_params: Parameters, node_runner: NodeRunner) -> list[asyncio.Task]:
+    return [asyncio.create_task(receive_frames(node_runner))]
+
+
+def main():
+    NodeBuilder().run(setup)
+
+
+if __name__ == "__main__":
+    main()
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use std::sync::Arc;
+use peppygen::consumed_topics::uvc_camera::video_stream;
+use peppygen::{NodeBuilder, NodeRunner, Parameters, Result};
+
+fn main() -> Result<()> {
+    NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+        tokio::spawn(receive_frames(node_runner));
+        Ok(())
+    })
+}
+
+async fn receive_frames(node_runner: Arc<NodeRunner>) {
+    let mut subscription = match video_stream::subscribe(&node_runner).await {
+        Ok(subscription) => subscription,
+        Err(e) => {
+            eprintln!("Failed to subscribe: {e}");
+            return;
+        }
+    };
+
+    loop {
+        match subscription.next().await {
+            Ok(Some((producer, frame))) => {
+                tokio::spawn(async move {
+                    println!(
+                        "got {}x{} frame from {}/{}",
+                        frame.width, frame.height, producer.core_node, producer.instance_id
+                    );
+                });
+            }
+            Ok(None) => break,
+            Err(e) => {
+                eprintln!("Error receiving frame: {e}");
+                break;
+            }
+        }
+    }
+}
+```
+  </TabItem>
+</Tabs>
+
+在 Python 中，`Subscription` 同時也是非同步迭代器：`async for producer, message in subscription` 等同於在迴圈中呼叫 `next`，並會在訂閱關閉時乾淨地結束。
+
+### 訂閱多基數已繫結集合 [#consuming-a-multi-cardinality-bound-set]
+
+即使插槽的[基數](#dependency-cardinality)允許多個生產者，呼叫端寫法也無須任何改動：同樣的單一 `subscribe()` 會涵蓋所有已繫結生產者，並透過產出的 `ProducerRef` 區分各條資料流。`ProducerRef` 支援 `Eq + Hash`，可直接作為個別生產者狀態的鍵值：
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.consumed_topics.camera import video_stream
+
+
+async def count_frames(node_runner):
+    # One subscription covering every producer bound to the `camera`
+    # slot; the yielded producer tells per-camera streams apart.
+    subscription = await video_stream.subscribe(node_runner)
+
+    frames_per_camera: dict = {}
+    async for producer, frame in subscription:
+        frames_per_camera[producer] = frames_per_camera.get(producer, 0) + 1
+        print(
+            f"frame from {producer.instance_id}@{producer.core_node}: "
+            f"{frame.width}x{frame.height} "
+            f"(total from this camera: {frames_per_camera[producer]})"
+        )
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::consumed_topics::camera::video_stream;
+use peppygen::{NodeBuilder, Parameters, ProducerRef, Result};
+use std::collections::HashMap;
+
+fn main() -> Result<()> {
+    NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+        // One subscription covering every producer bound to the `camera`
+        // slot. The shape is identical for every cardinality; only the
+        // size of the bound set changes.
+        // `one`: the subscription covers exactly one producer.
+        // `one_or_more`: the merged subscription covers at least one producer.
+        // `zero_or_one` written vacant, or `zero_or_more` bound to nothing:
+        // the slot is empty; the subscription then yields nothing until the
+        // node stops.
+        let mut subscription = video_stream::subscribe(&node_runner).await?;
+
+        let mut frames_per_camera: HashMap<ProducerRef, u64> = HashMap::new();
+        while let Some((producer, frame)) = subscription.next().await? {
+            *frames_per_camera.entry(producer.clone()).or_insert(0) += 1;
+            println!(
+                "frame from {}@{}: {}x{} (total from this camera: {})",
+                producer.instance_id,
+                producer.core_node,
+                frame.width,
+                frame.height,
+                frames_per_camera[&producer],
+            );
+        }
+        Ok(())
+    })
+}
+```
+  </TabItem>
+</Tabs>
+
+若只想追蹤單一攝影機，請直接對產出的 `producer` 進行篩選（`bound_producers()` 會依計畫順序列出所有成員）。
+
+## 繫結與路由 [#bindings-and-routing]
+
+路由完全由**消費者端主導**。生產者無條件發佈訊息，且完全不感知繫結關係；唯有消費者的 `depends_on` 插槽與填入該插槽的應用程式繫結，能決定哪個生產者實例會送達哪個插槽。（[配對](/zh-hant/advanced_guides/pairing/)主題是唯一例外：配對插槽是依據實例啟動時透過 `--link` 建立的配對本身來路由，而非一般繫結。）
+
+繫結的形式為 `KEY: VALUE`，其中 `KEY` 是消費者在 `depends_on` 中宣告的 `link_id`，`VALUE` 則指定此插槽的目標生產者實例。每個已繫結目標都會建立一條從該生產者實例通往消費者插槽的私有單向通道：多基數插槽會展開為 N 條共用同一個 `link_id`、由應用程式明確選定的獨立繫結邊。插槽接受的目標數量由其宣告的[基數](#dependency-cardinality)決定；系統沒有萬用字元備援，也不進行探索，只有明確繫結的生產者會生效。
+
+在啟動器／堆疊設定檔中：
+
+```json5
+{
+  source: { name: "consumer:v1" },
+  instances: [{
+    instance_id: "my_consumer",
+    links: { uvc_camera: "my-camera-instance" },
+  }],
+}
+```
+
+或在開發期間單獨啟動節點時：
+
+```sh
+peppy node run --link uvc_camera@my-camera-instance web_video_stream:v1
+```
+
+:::note
+`peppy node run` 與 `peppy node add --run` 會拒絕指向無作用中程序之目標實例的 `--link`，亦即狀態為 `restarting`、`finished` 或 `failed` 的目標。請等待 `restarting` 的目標回到 `running` 狀態後再進行連結；若目標處於 `finished` 或 `failed`，請先執行 `peppy node stop` 清除它，並依原本方式重新啟動後再建立連結。
+:::
+
+### 相依基數 [#dependency-cardinality]
+
+每個 `depends_on.contracts`、`depends_on.nodes`、`depends_on.pairing_observers` 與 `depends_on.pairings` 項目皆可宣告 `cardinality`，用以限制應用程式可繫結至該插槽的來源數量：前兩者對應生產者，第三者對應[受觀察的配對](/zh-hant/advanced_guides/pairing/#observing-several-pairings-through-one-slot)，第四者則對應[配對組](/zh-hant/advanced_guides/pairing/#pairing-with-several-peers-through-one-slot)。
+
+```json5
+depends_on: {
+  contracts: [
+    { name: "uvc_camera", tag: "v1", link_id: "camera", cardinality: "one_or_more" },
+  ],
+}
+```
+
+| 基數            | 合法的唯一目標數 | 適用的插槽種類                 | 省略繫結時                                       | 副本加入與移除時 |
+| --------------- | ---------------- | ------------------------------ | ------------------------------------------------ | ---------------- |
+| `one` / 省略    | 恰好 1 個        | 生產者、觀察者、參與者         | 錯誤                                             | 不變 |
+| `zero_or_one`   | 0 或 1 個        | 生產者、觀察者、參與者         | 錯誤：須連結目標，或明確寫為 `{ vacant: "<why>" }` | 不變（副本配對進入的參與者插槽除外） |
+| `one_or_more`   | 1 個以上         | 生產者、觀察者、參與者         | 錯誤                                             | 動態增減 |
+| `zero_or_more`  | 0 個以上         | 生產者、觀察者、參與者         | 空集合                                           | 動態增減 |
+
+`zero_or_one` 是唯一允許宣告[空缺（vacancy）](/zh-hant/guides/launch_files/#links-optional)的基數，適用於生產者插槽、觀察者插槽與參與者插槽：其空狀態必須明確寫出而非省略，如此未提及的插槽依然會觸發錯誤，系統也能明確區分「這組設備刻意沒有此元件」與「撰寫啟動器的人忘了填寫」。
+
+繫結值的格式必須符合插槽的基數。純量插槽（`one` 或 `zero_or_one`）僅接受單一字串，如上所示。`one_or_more` 或 `zero_or_more` 插槽則接受實例 ID 的**陣列**；對於 `zero_or_more`，空陣列 `[]` 為合法定義，效果等同完全省略該繫結：
+
+```json5
+links: {
+  camera: ["front_camera", "rear_camera"],
+}
+```
+
+任何其他組合皆會觸發錯誤：對純量插槽傳入陣列（包含單元素陣列）、對多基數插槽傳入純量，以及對 `one_or_more` 插槽傳入空陣列（未滿足基數下限）。CLI 透過重複旗標對應陣列形式：在多基數插槽上會自動累積，在純量插槽上則是明確錯誤。`zero_or_more` 的空集合不需要額外旗標，直接省略即可；`zero_or_one` 的空缺則須使用 `--vacant-link 'SLOT=<why>'` 明確宣告：
+
+```sh
+peppy node run --link camera@front_camera --link camera@rear_camera web_video_stream:v1
+```
+
+各類插槽在執行時期的基數行為如下：
+
+- **生產者插槽（`nodes`／`contracts`）**：基數約束的是*計畫中*的已繫結集合，而非執行時期的存活狀態。生產者當機絕不會縮小集合或觸發探索。在 `one_or_more`／`zero_or_more` 插槽上，集合僅會在[副本加入或移除](/zh-hant/guides/launch_files/#copies)時變動（移除操作會拒絕使 `one_or_more` 插槽變成空集合）。
+- **觀察者插槽**：同樣會隨副本加入／移除動態增減，並附帶常駐程式傳來的各成員即時存活狀態更新。
+- **配對參與者插槽**：以作用中的配對組數計算；隨加入而增加，並在任一端停止時減少（因此執行時期讀取到的配對數可能暫時低於啟動下限）。
+
+產生的存取函式將基數直接編碼於函式名稱與回傳型別中（因此變更基數會在每個呼叫點顯現為編譯／型別變動）：
+
+| 基數 | 生產者插槽存取函式 | 觀察者插槽存取函式 |
+|---|---|---|
+| `one` | `bound_producer()` -> `ProducerRef` | `source()` -> `ObservedSource` |
+| `zero_or_one` | `bound_producer()` -> `Option<ProducerRef>` | `source()` -> `Option<ObservedSource>` |
+| `one_or_more` | `bound_producers()` -> 非空集合（`first()` 不會失敗） | `sources()` -> 非空集合 |
+| `zero_or_more` | `bound_producers()` -> 清單（可能為空） | `sources()` -> 清單（可能為空） |
+
+對於空插槽（宣告為空缺的 `zero_or_one` 或未繫結的 `zero_or_more`），`subscribe()` 只會靜默等待至節點停止而不產出任何訊息。針對[服務](/zh-hant/advanced_guides/services/)與[動作](/zh-hant/advanced_guides/actions/)，呼叫端一律須從插槽的已繫結集合中選定單一目標。
+
+#### 實務範例：允許不繫結任何目標的插槽 [#worked-example-a-slot-that-may-bind-nothing]
+
+以下接收端將其 `greeter` 插槽宣告為 `zero_or_one`：配有 greeter 的設備會連結一個實例，沒有配備的設備則明確宣告空缺。資訊清單即為完整宣告：
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={optionalReceiverPythonConfig} lang="json5" title="peppy.json5" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={optionalReceiverRustConfig} lang="json5" title="peppy.json5" />
+  </TabItem>
+</Tabs>
+
+產生的存取函式為純量形式，並直接回傳此基數允許的兩種狀態，讓節點無須處理集合即可讀取自身接線狀態：
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={optionalReceiverPython} lang="python" title="src/optional_receiver/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={optionalReceiverRust} lang="rust" title="src/main.rs" />
+  </TabItem>
+</Tabs>
+
+兩種狀態皆對應同一個節點的部署。已繫結：
+
+```sh
+peppy node run --link greeter@hello_world_param_1 optional_receiver:v1
+```
+
+設為空缺，並將原因記錄於實例上：
+
+```sh
+peppy node run --vacant-link 'greeter=this rig ships without a greeter' optional_receiver:v1
+```
+
+在執行指令中完全漏掉 `greeter` 依然是錯誤，這正是能將第二條指令與「啟動器忘記設定此插槽」清楚區分開來的關鍵。
+
+### 逐訊息路由規則 [#per-message-routing]
+
+針對生產者發佈的每一則訊息，每個消費者實例會對自身的插槽套用單一規則：訊息只會傳遞給已繫結集合中包含該生產者的插槽，不會送往其他插槽。未被任何繫結指定的生產者會被消費者完全忽略，沒有萬用字元備援。系統刻意不提供「先萬用字元訂閱再於程序內過濾」的模式：萬用字元會表達對同一命名空間內該合約所有生產者的興趣，導致聯邦路由器在網格間轉發未繫結生產者的流量，並使已繫結集合在 honez 管理空間中失去可稽核性。
+
+### 實務範例：`openarm01_backbone` [#worked-example-openarm01_backbone]
+
+以下消費者將兩台深度攝影機分別連接至兩個專用腕部插槽：
+
+```json5
+// openarm01_backbone/peppy.json5
+{
+  manifest: {
+    name: "openarm01_backbone",
+    tag: "v1",
+    description: ["The backbone of an OpenArm with a depth camera on each wrist."],
+    depends_on: {
+      contracts: [
+        { name: "depth_camera", tag: "v1", link_id: "wrist_left_camera" },
+        { name: "depth_camera", tag: "v1", link_id: "wrist_right_camera" },
+      ],
+    },
+  },
+  // ...
+}
+```
+
+以及負責繫結的啟動器：
+
+```json5
+// peppy_launcher.json5
+{
+  description: ["An OpenArm backbone with a depth camera on each wrist. It needs the arm and the two cameras."],
+  deployments: [
+    { source: { name: "depth_camera:v1" }, instances: [
+      { instance_id: "left_cam" },
+      { instance_id: "right_cam" },
+    ]},
+    { source: { name: "openarm01_backbone:v1" }, instances: [
+      { instance_id: "backbone_inst_1", links: {
+        wrist_left_camera: "left_cam",
+        wrist_right_camera: "right_cam",
+      }},
+    ]},
+  ],
+}
+```
+
+此資訊清單確立了三項合約保證：
+
+1. 來自 `left_cam` 的影格只會抵達 `wrist_left_camera` 插槽。
+2. 來自 `right_cam` 的影格只會抵達 `wrist_right_camera` 插槽。
+3. 若移除 `wrist_right_camera` 那一行繫結，啟動將遭到拒絕：除 `zero_or_more` 外，每個宣告的插槽都必須繫結。未被任何繫結指定的生產者僅會被忽略，但未繫結的 `one` 或 `one_or_more` 插槽會立即回報錯誤，絕不默默留白。
+
+使用多個專用插槽（如此例中每台攝影機各有獨立的 `link_id`）與使用單一多基數插槽（`cameras: ["left_cam", "right_cam"]`）皆屬合法設計。專用插槽可在程式碼中為每個生產者賦予明確角色；多基數插槽則將同類生產者統一視為同質集合，以單一 API 處理。
+
+### 驗證器規則 [#validator-rules]
+
+啟動器驗證器會在堆疊啟動前執行以下檢查：
+
+1. **每個 `KEY` 皆須對應已宣告的插槽，且每個已宣告插槽皆須完成解析。** 若 `--link KEY@VALUE`（或啟動器中的 `links:` 項目）的 `KEY` 不符合任何 `depends_on.{nodes,contracts}` 中的 `link_id`，系統將直接拒絕；不允許任意自訂鍵名。反向而言，若有已宣告的 `one` 或 `one_or_more` 插槽在繫結中被漏掉，啟動會針對每個未滿足的插槽回報錯誤而失敗；未設定繫結的 `zero_or_more` 插槽則解析為空集合。
+2. **數值形態必須符合插槽基數。** `one` 插槽僅接受純量（拒絕任何陣列，包含單元素與空陣列），多基數插槽僅接受陣列（拒絕純量），空陣列僅能滿足 `zero_or_more`（用於 `one_or_more` 時會回報未滿足基數的錯誤）。重複出現的 `--link KEY@…` 旗標本身不具陣列形態，改以出現次數檢核：`one` 插槽出現超過一次即遭拒絕。單一插槽內的重複目標會直接被拒絕，而非自動去重。
+3. **每個目標皆須符合插槽需求，並逐一針對已繫結實例檢查。** 對於節點插槽，每個目標生產者的 `(node_name, node_tag)` 必須等於插槽宣告的組合（否則回報 `BindingTargetMismatch`）。對於合約插槽，每個目標的 `manifest.implements` 必須包含該插槽的 `(name, tag)`（否則回報 `BindingContractNotImplemented`）；實作規則詳見[合約實作](/zh-hant/advanced_guides/contract_implementation/)。
+4. **整個堆疊範圍內的 `instance_id` 唯一性。** 每個 `instance_id` 在整個堆疊中都必須唯一，而非僅在單一 `(node_name, node_tag)` 群組內唯一。`--link` 語法以 `instance_id` 指定生產者，若在不同節點類型間重複使用相同名稱，將導致繫結產生歧義。
+5. **繫結會標記生產者所屬的 `core_node`。** `--link KEY@instance_id` 語法雖僅以 `instance_id` 指定生產者，但底層傳輸是以完整的 `(core_node, instance_id)` 配對定址，因為 `instance_id` 僅在單一堆疊內唯一。驗證器會將每個目標生產者實例解析後的 `core_node`（即啟動器配置該實例的機器；僅在單機情境下等於啟動常駐程式本身）寫入繫結中，確保執行階段絕不會只比對 `instance_id`：插槽訂閱時會同時鎖定兩個網路欄位。位於其他核心節點但恰好同名的生產者絕不會流入已繫結插槽。已繫結集合的成員順序即為計畫順序：先依啟動器的陣列順序（或 CLI 旗標順序），接著依各副本加入的先後順序納入副本新增的成員，並原樣保留於執行時期設定與常駐程式發佈的每個集合中。
+
+## 訊息格式型別 [#message-format-types]
+
+`message_format` 支援下列欄位型別（完整型別系統、別名與巢狀規則請參閱[訊息格式參考文件](/zh-hant/reference/message_format/)）：
+
+| 型別       | Rust 型別              | Python 型別                      |
+|------------|------------------------|----------------------------------|
+| `"bool"`   | `bool`                 | `bool`                           |
+| `"u8"`     | `u8`                   | `int`                            |
+| `"u16"`    | `u16`                  | `int`                            |
+| `"u32"`    | `u32`                  | `int`                            |
+| `"u64"`    | `u64`                  | `int`                            |
+| `"i8"`     | `i8`                   | `int`                            |
+| `"i16"`    | `i16`                  | `int`                            |
+| `"i32"`    | `i32`                  | `int`                            |
+| `"i64"`    | `i64`                  | `int`                            |
+| `"f32"`    | `f32`                  | `float`                          |
+| `"f64"`    | `f64`                  | `float`                          |
+| `"string"` | `String`               | `str`                            |
+| `"bytes"`  | `Vec<u8>`              | `bytes`                          |
+| `"time"`   | `std::time::SystemTime`| `float`（Unix 紀元秒數）         |
+
+欄位亦可使用複合型別：
+
+- **物件（Object）**：在 Rust 中對應為巢狀結構，在 Python 中對應為產生的 dataclass：
+  ```json5
+  header: {
+    $type: "object",
+    frame: "string",
+    timestamp: "time",
+    capture_index: "u32"
+  }
+  ```
+- **陣列（Array）**：可變長度清單（Rust 中為 `Vec<T>`，Python 中為 `list[T]`；`u8` 陣列對應為 `Vec<u8>`／`bytes`）：
+  ```json5
+  data: {
+    $type: "array",
+    $items: "u8"
+  }
+  ```
+- **固定長度陣列（Fixed-length array）**：已知大小的陣列（Rust 中為 `[T; N]`，Python 中為必須恰好包含 `N` 個元素的 `list[T]`；例外是 `u8` 元素型別，在 Python 中無論是否指定 `$length` 一律為 `bytes`）：
+  ```json5
+  position: {
+    $type: "array",
+    $items: "f32",
+    $length: 3
+  }
+  ```
+- **選填（Optional）**：允許缺席的欄位（Rust 中為 `Option<T>`，Python 中為 `Optional[T]`）：
+  ```json5
+  label: {
+    $type: "string",
+    $optional: true
+  }
+  ```

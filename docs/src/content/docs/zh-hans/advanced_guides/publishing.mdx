@@ -1,0 +1,140 @@
+---
+title: 发布节点
+description: 将容器节点的预构建镜像推送到 OCI 注册表，并在其他机器上直接拉取，无需重新构建
+sidebar:
+  order: 26
+---
+
+容器节点会构建为单个 Apptainer `.sif` 镜像。Peppy 可以将该镜像推送到 OCI 注册表（GitHub Container Registry、Docker Hub 或私有注册表），让配置了该 [`oci` 仓库](/zh-hans/advanced_guides/repositories/#oci-repositories) 的其他机器直接下载镜像，而不必从源码重新构建。这能为每次构建节省数分钟时间，在 Raspberry Pi 等性能受限的设备上尤为明显。
+
+只有[容器节点](/zh-hans/advanced_guides/containers/)支持发布。进程节点（`build_cmd` / `run_cmd`）始终在本地构建。
+
+## 配置仓库 [#set-up-a-repository]
+
+1. 选择一个用于存放已发布节点的 OCI 仓库，例如 `oci://ghcr.io/acme/peppy-nodes`。单个仓库可以容纳所有 Peppy 版本的节点，因为每个制品都有独立的标签（参见[注册表布局](#registry-layout)）。
+2. 在执行发布的机器上，于 `~/.peppy/conf/peppy_config.json5` 中设置 [`publish_repository`](/zh-hans/advanced_guides/daemon_config/#publish_repository-where-nodes-are-published)，然后重启守护进程：
+
+   ```json5
+   publish_repository: "oci://ghcr.io/acme/peppy-nodes",
+   ```
+
+3. 在每台发布机器以及所有需要从私有仓库拉取镜像的机器上登录注册表（参见[注册表凭据](#registry-credentials)）。
+4. 在需要拉取预构建镜像的机器上，以比源码仓库更低的 `id`（`--top`）添加该 OCI 仓库并刷新索引：
+
+   ```sh
+   peppy repo add oci://ghcr.io/acme/peppy-nodes --top
+   peppy repo refresh
+   ```
+
+由于制品与特定的 Peppy 发行版本绑定，只有 Peppy 发行版构建才能发布或拉取 OCI 节点制品。非发行版构建会拒绝这两项操作并给出原因说明。
+
+## 注册表凭据 [#registry-credentials]
+
+Peppy 按 Apptainer 的认证文件链读取注册表凭据：若设置了 `$APPTAINER_AUTH_FILE` 则优先使用，否则若 `~/.apptainer/docker-config.json`（由 `apptainer registry login` 生成）存在则读取该文件，否则读取 `~/.docker/config.json`（由 `docker login` 生成）。你可以使用任一工具登录：
+
+```sh
+docker login ghcr.io
+apptainer registry login --username <user> docker://ghcr.io
+```
+
+对于指定注册表，Peppy 按以下顺序解析凭据：
+
+1. `credHelpers` 中为该注册表指定的凭据助手。
+2. `credsStore` 中指定的默认凭据助手。
+3. `auths` 下该注册表的条目（用户名/密码、令牌或 `identitytoken`）。
+
+凭据助手以守护进程 `PATH` 中的 `docker-credential-<name>` 运行。若没有凭据，Peppy 会发送匿名请求（适用于拉取公开仓库）。每次拉取和推送前都会重新读取认证文件，因此新的登录无需重启守护进程即可生效。
+
+推送需要写权限（对于 GitHub Container Registry，需要包含 `write:packages` 作用域的个人访问令牌）。
+
+## 发布节点 [#publish-a-node]
+
+```sh
+peppy node publish <name>:<tag> [--platforms <platform>,...] [--idle-timeout <secs>] [--max-timeout <secs>] [--force]
+```
+
+节点必须已添加到节点栈中（`peppy node add <name>:<tag>`）。守护进程会先为宿主机平台构建该节点（与 `peppy node build` 相同），再将 `.sif` 推送到 `publish_repository`，标签格式为 `<name>.<tag>.<peppy version>.linux-<arch>`（例如 `camera.v1.v0.32.0.linux-amd64`）。
+
+| 标志 | 作用 |
+|------|--------|
+| `--platforms` | 除宿主机平台外，额外构建并推送的逗号分隔平台列表（`linux/amd64`、`linux/arm64`）。参见[为其他架构构建](#build-for-another-architecture)。 |
+| `--idle-timeout` | 每个平台的构建空闲超时时间（秒），与 `peppy node build` 相同。 |
+| `--max-timeout` | 每个平台的最大构建时长（秒）。各平台按顺序构建，因此总耗时最高为此值乘以平台数量。 |
+| `--force` | 取消该节点正在进行的构建，并开始发布。 |
+
+### 前置检查 [#the-checks]
+
+在开始任何构建之前，`peppy node publish` 会按顺序执行以下前置检查。只要有一项失败，命令会立即中止并给出修复提示：
+
+1. 守护进程已配置 `publish_repository`。
+2. 当前 Peppy 为发行版构建。
+3. 目标节点是容器节点（进程节点会被拒绝，并附带[容器节点指南](/zh-hans/advanced_guides/containers/)链接）。
+4. 目标节点不是来自 `oci` 仓库（没有可用于构建的本地源码）。
+5. 每个 `--platforms` 条目均为 `linux/amd64` 或 `linux/arm64`（由 CLI 在本地校验）。
+6. 注册表接受当前机器凭据的推送操作。
+7. 对于 `--platforms` 中的任意非宿主机平台，已具备跨架构构建前提条件：宿主机安装了 QEMU 系统模拟器和 UEFI 固件，Peppy 包含目标架构所需的 Lima 和 Apptainer，`apptainer.def` 中的基础镜像支持该平台，且（针对 Python 节点）Peppy 包含该平台的 `peppylib` 原生扩展。发行版构建已内置所有受支持 Linux 平台的 Lima、Apptainer 和 `peppylib`。
+8. 目标平台在注册表中若已存在对应标签，则其**源码摘要**必须与当前节点一致。标签不可变，绝不会被覆盖。
+
+**源码摘要**是节点暂存目录树的 SHA-256 哈希（对于 Python 节点会排除内置的 `peppylib`），因此相同的源码在任意机器和平台上都会生成相同的摘要。命令会打印该摘要（例如 `` Source digest of `camera:v1`: sha256:9c1e... ``）。
+
+- **相同摘要已发布**：跳过该平台，并报告 `already published`。
+- **同一标签对应不同摘要**：发布失败并同时打印两个摘要。请提升节点标签（例如 `v2`），或在新版 Peppy 下发布（每个 Peppy 发行版使用不同标签）。
+
+### 命令输出 [#what-the-command-prints]
+
+命令会实时流式输出构建日志以及哈希/推送进度（传输期间每前进 1% 且至少每 10 秒输出一次），最后按平台各打印一行摘要：
+
+```text
+linux/amd64: pushed camera.v1.v0.32.0.linux-amd64 (sha256:4b7f...)
+linux/arm64: already published as camera.v1.v0.32.0.linux-arm64
+Published node camera:v1
+```
+
+如果任一请求的平台发布失败，命令会报错退出并报告失败的平台数量。
+
+### 为其他架构构建 [#build-for-another-architecture]
+
+传入 `--platforms` 可在构建宿主机架构的同时为另一种 Linux 架构构建镜像（在 amd64 上使用 `--platforms linux/arm64`，在 arm64 上使用 `--platforms linux/amd64`）。即使同时列出宿主机自身平台，也不会重复构建。
+
+在 Linux 和 macOS 上，跨架构构建都会在常驻的 [Lima](https://lima-vm.io/) 虚拟机中通过 QEMU 模拟执行（`linux/arm64` 使用 `peppy-aarch64`，`linux/amd64` 使用 `peppy-x86_64`）。Peppy 已内置两种架构的 Lima 和 Apptainer，但你必须在宿主机上安装 QEMU 和 UEFI 固件：
+
+| 操作系统 | 在 amd64 机器上构建 `linux/arm64` | 在 arm64 机器上构建 `linux/amd64` |
+|------------------|---------------------------------------|---------------------------------------|
+| macOS | `brew install qemu` | `brew install qemu` |
+| Debian、Ubuntu | `sudo apt install qemu-system-arm qemu-efi-aarch64` | `sudo apt install qemu-system-x86 ovmf` |
+| Fedora | `sudo dnf install qemu-system-aarch64-core edk2-aarch64` | `sudo dnf install qemu-system-x86-core edk2-ovmf` |
+| Arch Linux | `sudo pacman -S qemu-system-aarch64 edk2-aarch64` | `sudo pacman -S qemu-system-x86 edk2-ovmf` |
+
+模拟构建的速度明显慢于原生构建。每个平台都会使用各自独立的暂存目录副本，并配合按架构隔离的[构建缓存](/zh-hans/advanced_guides/containers/#build-caches-inside-container-builds)。你的定义文件所用的基础镜像必须支持目标平台（`ghcr.io/peppy-bot/rust-cargo-base` 和 `ghcr.io/peppy-bot/python-uv-base` 均同时支持两种平台）。
+
+## 发布栈中的所有节点 [#publish-the-nodes-of-a-stack]
+
+```sh
+peppy stack build <launcher> --publish [--platforms <platform>,...]
+```
+
+栈中的每台机器都会构建分配给它的容器节点，并使用各自的注册表凭据将 `.sif` 镜像推送到**发起命令的守护进程**所配置的 `publish_repository`。传入 `--platforms`（必须与 `--publish` 同用）会让每台机器同时构建并推送这些额外平台。
+
+在任何构建开始前，发起命令的守护进程会在本地运行[前置检查](#the-checks)的第 1、2、6 项，其他每台参与机器则在预留阶段验证注册表推送权限。此阶段若有任何失败，整个命令会立即中止并指明出错的机器。而针对单个节点或单个平台的检查失败不会中止栈中其余节点的构建，被跳过的项会记录在最终报告中，其他节点继续执行：
+
+```text
+Publish report:
+  camera:v1@cn-atlas linux/amd64: pushed camera.v1.v0.32.0.linux-amd64 (sha256:4b7f...)
+  camera:v1@cn-atlas linux/arm64: not published: the base image docker.io/acme/camera-base:1.2 of apptainer.def has no linux/arm64
+  planner:v2@cn-atlas: not published: process node
+  arm_driver:v1@cn-pi: not published: comes from the oci repository oci://ghcr.io/acme/peppy-nodes
+```
+
+如果有任何容器节点的某个平台发布失败，命令会在打印完整报告后以退出码 `4`（目标失败）退出。进程节点以及来自 `oci` 仓库的节点会出现在报告中，但不会导致命令报错。
+
+## 注册表布局 [#registry-layout]
+
+所有已发布节点都存放在同一个 OCI 仓库中。每个制品对应一个 `(节点, Peppy 版本, 平台)` 三元组：
+
+- **标签（Tag）**：`<node name>.<node tag>.<peppy version>.linux-<arch>`（`amd64` 或 `arm64`）。注册表将标签长度限制为 128 个字符，因此标签超过 128 个字符的节点无法发布。
+- **清单（Manifest）**：OCI 镜像清单，制品类型为 `application/vnd.peppy.node.v1`，配置为空配置 `application/vnd.oci.empty.v1+json`。
+- **第 1 层（`.sif` 镜像）**：媒体类型为 `application/vnd.sylabs.sif.layer.v1.sif`。
+- **第 2 层（`peppy.json5` 清单）**：媒体类型为 `application/vnd.peppy.node.manifest.v1+json5`。`peppy repo refresh` 只读取这一层，不会下载 `.sif`。
+- **注解（Annotations）**：`bot.peppy.node.name`、`bot.peppy.node.tag`、`bot.peppy.version`、`bot.peppy.platform` 以及 `bot.peppy.source-digest`。来自 `git` 仓库的节点还会包含 `bot.peppy.source.url`、`bot.peppy.source.commit` 和 `bot.peppy.source.path`。
+
+Peppy 绝不会删除或覆盖已有标签。如需清理过时的 Peppy 版本，请使用注册表自身提供的工具。

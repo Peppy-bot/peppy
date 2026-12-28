@@ -66,6 +66,7 @@ _EXCLUDE_PREFIXES: tuple[str, ...] = (
     ".github/",
     "scripts/docs/",
     "scripts/functions/docs.py",
+    "scripts/functions/docs_translations.py",
 )
 
 # Lock files, excluded from both diffs wherever they sit. They only record
@@ -88,8 +89,11 @@ _TEMPLATES_DIR_NAME = "templates"
 
 # The user documentation: the pages the docs site renders, including the
 # snippets they embed. Release notes under `docs/src/content/releases/` and the
-# site's own configuration are not part of it.
+# site's own configuration are not part of it. Translated locale trees under
+# `docs/src/content/docs/<locale>/` are synced from the English pages separately
+# (`scripts/functions/docs_translations.py`).
 USER_DOCS_PREFIX = "docs/src/content/docs/"
+TRANSLATION_LOCALE_KEYS: tuple[str, ...] = ("fr", "zh-hant", "zh-hans", "ja")
 
 # The most diff one Claude run reads, in characters. The docs check judges a
 # larger code diff in parts of at most this size (`split_diff`); the release
@@ -306,8 +310,20 @@ def _is_code_path(path: str) -> bool:
     return not any(path.startswith(p) for p in _EXCLUDE_PREFIXES)
 
 
+def is_translated_docs_path(path: str) -> bool:
+    """True for a translated page under ``docs/src/content/docs/<locale>/``."""
+    if not path.startswith(USER_DOCS_PREFIX):
+        return False
+    rel = path.removeprefix(USER_DOCS_PREFIX)
+    return rel.split("/", 1)[0] in TRANSLATION_LOCALE_KEYS
+
+
 def _is_user_docs_path(path: str) -> bool:
-    return path.startswith(USER_DOCS_PREFIX) and not _is_lock_file(path)
+    return (
+        path.startswith(USER_DOCS_PREFIX)
+        and not is_translated_docs_path(path)
+        and not _is_lock_file(path)
+    )
 
 
 def _diff_matching(
@@ -462,9 +478,11 @@ set of code changes. The project is "peppy": an Astro Starlight documentation
 site paired with Rust crates under `crates/`.
 {scope}
 Your task:
-1. Use Read/Grep/Glob to explore `docs/src/content/docs/` and compare it
-   against the diff below. Judge only what this diff changes; this is not a
-   general documentation audit.
+1. Use Read/Grep/Glob to explore the English documentation pages under
+   `docs/src/content/docs/` (ignore the translated subdirectories `fr/`,
+   `zh-hant/`, `zh-hans/`, and `ja/`, which are synced separately) and compare
+   them against the diff below. Judge only what this diff changes; this is not
+   a general documentation audit.
 2. Report every documentation gap the diff creates as an entry in
    `required_changes` (the doc file path, a one-sentence description of the
    edit needed, and a severity). The description is quoted in a pull request
@@ -512,9 +530,11 @@ Your task:
    the code disagree, document what the code does.
 2. If on inspection the docs already cover a listed gap, skip it and edit
    nothing for it.
-3. Only touch files under `docs/src/content/docs/`. Do not reword,
-   restructure, or "improve" prose that is still accurate, and do not modify
-   `.astro` config, `package.json`, or anything outside `docs/`.
+3. Only touch English pages under `docs/src/content/docs/` (never edit the
+   translated subdirectories `fr/`, `zh-hant/`, `zh-hans/`, or `ja/`, which are
+   synced separately after English edits settle). Do not reword, restructure,
+   or "improve" prose that is still accurate, and do not modify `.astro`
+   config, `package.json`, or anything outside `docs/`.
 4. Never write an em-dash (U+2014): this documentation does not use one.
    Reword with a comma, a colon, parentheses, or a separate sentence, and
    never replace it with another dash (a hyphen, a double hyphen, or an
@@ -546,7 +566,9 @@ The slice the reviewer read changed these files:
 {paths}
 
 Your task:
-1. Read the doc file and check it says, or lacks, what the claim says it does.
+1. Read the English doc file under `docs/src/content/docs/` (ignore the
+   translated subdirectories `fr/`, `zh-hant/`, `zh-hans/`, and `ja/`) and
+   check it says, or lacks, what the claim says it does.
 2. Find the code that decides the behaviour the claim is about, starting from
    the files above and following the calls down to the code that enforces it.
    A comment, a docstring, a test name or a log string is not evidence of
@@ -733,7 +755,12 @@ def _render_em_dash_lines(lines: tuple[EmDashLine, ...]) -> str:
     return "\n".join(f"- `{line.file}` line {line.line}: {line.text}" for line in lines)
 
 
-def reword_added_em_dashes(before: tuple[EmDashLine, ...], repo_root: Path) -> None:
+def reword_added_em_dashes(
+    before: tuple[EmDashLine, ...],
+    repo_root: Path,
+    *,
+    timeout: float | None = None,
+) -> None:
     """Remove the em-dashes an edit added under ``docs/``, or stop.
 
     The update prompt already forbids them; this is what guarantees none
@@ -755,6 +782,7 @@ def reword_added_em_dashes(before: tuple[EmDashLine, ...], repo_root: Path) -> N
         json_schema=_REWORD_SCHEMA,
         activity="rewording the em-dash lines",
         tools="Read Edit",
+        timeout=timeout,
     )
     remaining = _added_em_dash_lines(before, repo_root)
     if remaining:

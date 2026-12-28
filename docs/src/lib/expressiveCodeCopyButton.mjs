@@ -48,7 +48,7 @@ export function pluginCopyButton() {
 		name: 'Peppy copy button',
 		jsModules: [clientScript],
 		hooks: {
-			postprocessRenderedBlock: ({ codeBlock, renderData }) => {
+			postprocessRenderedBlock: ({ codeBlock, renderData, locale }) => {
 				const frame = renderData.blockAst;
 				const classNames = frame.properties?.className;
 				const isTerminal = Array.isArray(classNames) && classNames.includes('is-terminal');
@@ -61,7 +61,7 @@ export function pluginCopyButton() {
 							{
 								type: 'button',
 								className: 'peppy-copy__button',
-								'aria-label': copyButtonLabel(codeBlock.props.title, text),
+								'aria-label': copyButtonLabel(codeBlock.props.title, text, locale),
 								'data-code': text.replaceAll('\n', encodedNewline),
 							},
 							icons

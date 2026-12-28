@@ -1,0 +1,1143 @@
+---
+title: ランチファイル
+description: 1 つのランチファイルで複数のノードをまとめて起動する方法を学びます
+sidebar:
+  order: 9
+---
+import { Steps, Tabs, TabItem } from '@astrojs/starlight/components';
+import { Code } from '@astrojs/starlight/components';
+import viewerLauncher from '../../guides/snippets/launchers/viewer.json5?raw';
+import zedCameraFragment from '../../guides/snippets/launchers/viewer_zed_camera.json5?raw';
+import frameworkControlsLauncher from '../../guides/snippets/launchers/mcp_framework_controls.json5?raw';
+import hostedBrainLauncher from '../../guides/snippets/launchers/hosted_brain_arm.json5?raw';
+import wristCameraNode from '../../guides/snippets/nodes/wrist_camera/peppy.json5?raw';
+import camerasLauncher from '../../guides/snippets/launchers/cameras.json5?raw';
+
+ランチファイルを使うと、互いに依存関係を持つノードも含めて複数のノードを同時に起動できます。
+ランチファイルが 1 つあれば、自分やチームメンバーがたった 1 つのコマンドでノード環境全体を再現できます。
+
+## サンプルの実行 [#running-the-example]
+
+まず、[こちらのリポジトリ](https://github.com/Peppy-bot/launchers-hub)をクローンします。
+
+<Steps>
+1. リポジトリをクローンします。
+   ```sh
+   git clone https://github.com/Peppy-bot/launchers-hub
+   ```
+
+2. ディレクトリに移動します。
+   ```sh
+   cd launchers-hub
+   ```
+</Steps>
+
+`examples/` ディレクトリには、各言語向けのランチャーファイルが含まれています。中身を開くと次のような構成になっています。
+
+<Tabs>
+  <TabItem label="Python">
+[`examples/python_robot.json5`](https://github.com/Peppy-bot/launchers-hub/blob/main/examples/python_robot.json5)
+  </TabItem>
+  <TabItem label="Rust">
+[`examples/rust_robot.json5`](https://github.com/Peppy-bot/launchers-hub/blob/main/examples/rust_robot.json5)
+  </TabItem>
+</Tabs>
+
+ 1. ファイルのルートにある `peppy_schema: "launcher/v1"` でランチャーファイルであることを識別します。Peppy はこれを使って、ランチャーファイルとノードの `peppy.json5` ファイル（`"node/v1"` を使用）を区別します。
+ 2. ルートの `description` には、このランチャーが何を起動し、GPU やハードウェア、シミュレーションなど実行に何が必要かを段落のリストとして記述します。これは必須であり、最初の段落が `peppy repo search` で表示される要約になります。ランチャーには manifest ブロックがないため、説明はルートに配置します（[説明](/ja/reference/concepts/#descriptions)を参照）。[フラグメント](#fragments-splitting-a-launcher-across-files)には description はありません。
+ 3. すべてのデプロイメントは `deployments` 配列に定義します。
+ 4. 各デプロイメントには `source`（起動するノード、または提供する MCP エクスポージャー）と `instances` 配列（起動するコピー数と各コピーの設定）が必要です。各エントリーには `instance_id` が必須で、`arguments`、`env_vars`、`env_from_launch`、`framework`、`core_node`、`links` は任意です。各属性の役割は[インスタンス属性](#instance-attributes)を参照してください。
+
+`source` 属性は、設定済みリポジトリ内のノードを `name` と `tag` で参照します。別々のフィールドとして指定するか、結合した省略形 `name: "<name>:<tag>"` を使用できます。ノードは `~/.peppy/cache/nodes.json5` のローカルノードキャッシュに対して解決されます。あるいは[後述](#serving-mcp-exposures)のように、提供する [MCP エクスポージャー](/ja/advanced_guides/mcp/)をリスト指定することもできます。
+
+デプロイしたいノードが設定済みリポジトリの外にある場合は、先にその場所を登録してください。ローカルディレクトリなら `peppy repo add /path/to/my/nodes`、Git リポジトリなら `peppy repo add https://github.com/org/repo.git` を実行します。リポジトリが公開する内容はコミットされた `peppy_repository.json5` で宣言されるため、`peppy repo index /path/to/my/nodes` を実行して生成し、ノードを追加・移動・リネームした後も再実行してください（リフレッシュ時はファイルシステムではなくこのインデックスを読み取るためです）。その後 `peppy repo refresh` を実行するとノードが解決可能になります（[リポジトリ](/ja/advanced_guides/repositories/)を参照）。
+
+:::note
+ソースは起動要求を受け取ったマシンのローカルキャッシュインデックスからノードを解決します。キャッシュを最新の状態にするため、起動前にそのマシンで `peppy repo refresh` を実行してください。フェデレーション起動では、キャッシュが参照されるのはこのマシンだけです。すべてのデプロイメントとその依存関係を 1 度だけ解決し、固定されたコンテンツとして他のマシンへ配布するため、他マシンのキャッシュを更新する必要はなく、他マシンのキャッシュによって起動内容が変わることもありません。
+
+ノードやタグがキャッシュに存在しない場合、起動は "not found" エラーで失敗します。一方、キャッシュ内に**同一リポジトリ由来の同じ `name:tag` が 2 つ含まれている**場合、ノード自体は存在しているため "not found" ではなく、両方のマニフェスト名を挙げた明確な曖昧性エラーで失敗します。この拒否はソース解決の段階で、追加・ビルド・起動が一切始まる前に行われ、推移的な依存関係も対象です（2 階層下の曖昧性もトップレベルと同様に致命的エラーになります）。詳細は[リポジトリインデックス済みノードの利用](/ja/advanced_guides/repositories/#using-a-repository-indexed-node)を参照してください。
+:::
+
+```json5
+// Repository source (long form)
+{
+  source: {
+    name: "openarm01_controller",
+    tag: "v1",
+  },
+  instances: [
+    { instance_id: "the_nervous_system" }
+  ]
+}
+```
+
+```json5
+// Repository source (combined shorthand, equivalent to the example above)
+{
+  source: {
+    name: "openarm01_controller:v1",
+  },
+  instances: [
+    { instance_id: "the_nervous_system" }
+  ]
+}
+```
+
+#### MCP エクスポージャーの提供 [#serving-mcp-exposures]
+
+`source` に `exposures` を列挙したデプロイメントは、ノードの代わりに `peppy` 組み込みの MCP サーバーを起動してそれらを提供します。各エントリーは `"<name>:<tag>"` 形式の [MCP エクスポージャー](/ja/advanced_guides/mcp/)であり、`~/.peppy/cache/mcp_exposures.json5` から解決され、エクスポージャーが参照するコントラクトはコントラクトキャッシュから解決されます。デーモンはこれらのドキュメントからサーバー用ノードを導出するため、通常のデプロイメントと同様に扱えます。インスタンスは `arguments`（サーバー固有の `port`）、エクスポージャーのコントラクトターゲットが変換されたコントラクトスロット向けの `links`、配置先を指定する `core_node` を受け取ります。[デーモンターゲット](/ja/advanced_guides/mcp/#daemon-targets)にはリンクは指定せず、代わりに [`daemon_scopes`](#daemon_scopes-optional) でスコープを指定します。リストは空や重複を含んではならず、2 つのデプロイメントが同じ組み合わせを列挙することもできません。
+
+```json5
+// Exposure source: the built-in MCP server serving two exposures on one port
+{
+  source: {
+    exposures: ["camera_and_recording:v1", "arm_status:v1"],
+  },
+  instances: [
+    {
+      instance_id: "mcp_server",
+      arguments: { port: 8900 },
+      links: { front_camera: "front_cam_inst", recorder: "recorder_inst", arm: "arm_inst" },
+    }
+  ]
+}
+```
+
+:::caution
+`repositories.json5` で固定する Git ref と、`peppy.json5` で宣言するノードの `tag` は独立した値であり、書式も異なります。Git ref にはドットを含められます（例：`v0.1.0`）が、ノードのタグは ASCII 英字で始める必要がありドットは禁止されています（例：`v1`、`donut`）。そのため、リポジトリを Git ref `v0.1.0` に固定しつつ `peppy.json5` では `tag: "v1"` とするケースも起こり得ます。指定した Git ref のチェックアウト内容とランチャーが期待するタグが整合するよう管理してください。
+:::
+
+クローンしたリポジトリ内で、ランチャーを実行します。
+<Tabs>
+  <TabItem label="Python">
+```sh
+peppy stack launch ./examples/python_robot.json5
+```
+  </TabItem>
+  <TabItem label="Rust">
+```sh
+peppy stack launch ./examples/rust_robot.json5
+```
+  </TabItem>
+</Tabs>
+
+Peppy は各ノードの `name` と `tag` を自動的に調べ、すべての依存関係が満たされていることを検証した上で、正しい順序でノードスタックを構築します。
+
+### リポジトリからの起動 [#launching-from-a-repository]
+
+`peppy repo refresh` で検出されたランチャー（[リポジトリ](/ja/advanced_guides/repositories/)を参照）は、パスなしで名前だけを指定して起動できます。
+
+```sh
+peppy stack launch openarm01_sim_teleop
+```
+
+パス区切り文字を含む引数、または `.json5` で終わる引数はファイルシステムパスとして解決されます（`./my_launcher.json5`、`/abs/my_launcher.json5`、`my_launcher.json5`）。区切り文字も拡張子もない裸の名前はリポジトリランチャーとして扱われ、カレントディレクトリに何があってもディスク上は検索されません。つまり、手元に `my_launcher.json5` が置いてあっても `peppy stack launch my_launcher` は `~/.peppy/cache/launchers.json5` のリポジトリキャッシュから解決されます。起動を投入するマシンで事前に `peppy repo refresh` を実行してください。ランチャードキュメントもすべてのリポジトリソースと同様、そのマシン上でのみ解決されます。
+
+指定した名前がファイルにもキャッシュ済みランチャーにも該当しない場合、起動は明確な "not found" エラーで失敗します。1 つのリポジトリに同じ名前のランチャーファイルが 2 つ存在する場合は、両方のパスを示した曖昧性エラーで失敗します。ランチャーはファイル名をキーに管理されるため、同じリポジトリ内の別ディレクトリであっても同名の `.json5` ファイルがあると衝突します。
+
+:::caution
+`peppy stack launch` または `peppy stack build` コマンドを実行すると、既存のノードスタックはクリアされ、稼働中のインスタンスはすべて停止します。
+:::
+
+起動の最後には、追加・ビルド・起動したすべてのノードのログファイルに続いて、起動されたインスタンスが提供する URL、そして完了メッセージが表示されます。URL は [`execution.endpoints`](/ja/guides/first_node/#serving-a-page-or-an-mcp-endpoint) を宣言するノードから得られ、各インスタンスをホストするデーモンが通知されたソケットをそのマシンの全アドレス分の URL に展開します（ループバックが先頭になり、`@` の後のコアノード名がホストマシンを示します）。オペレーターがブラウザーで開くページと MCP クライアントが接続するエンドポイントは別々の見出し（`Web pages:` の次に `MCP endpoints:`）に分けて表示され、該当項目がない見出しは省略されます。`peppy stack join` でも、そのコピーが起動したインスタンスについて同じブロックが表示されます。
+
+```
+Node log files:
+  ...
+Web pages:
+  alpha_commander_inst (openarm_web_commander:v1) @cn-sweet-edison
+    panel   http://127.0.0.1:8765
+            http://100.123.58.116:8765
+  simulation_inst (sim_mujoco:v1) @cn-sweet-edison
+    viewer  http://127.0.0.1:23818
+            http://100.123.58.116:23818
+MCP endpoints:
+  framework_controls_inst (mcp_framework_controls_v1:builtin) @cn-sweet-edison
+    framework_controls_v1  http://127.0.0.1:8903/framework_controls/v1/mcp
+  robot_control_inst (mcp_robot_control_v1:builtin) @cn-sweet-edison
+    robot_control_v1       http://127.0.0.1:8900/robot_control/v1/mcp
+Launch completed successfully
+```
+
+ノードスタックが正しく構成されたことを確認します。
+```
+$ peppy stack list
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ Core node: cn-adoring-zebra (host: robot-host)                                                                                                                                                │
+├───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ Slice of launch launch-brave-otter (coordinator: cn-adoring-zebra)                                                                                                                            │
+│                                                                                                                                                                                               │
+│ Node stack                                                                                                                                                                                    │
+│                                                                                                                                                                                               │
+│ ┌──────────────────────────────────────┬───────┬───────────┬────────────────────────────────────────────────────────────────────────────┐                                                     │
+│ │ NODE                                 │ STAGE │ INSTANCES │ PATH                                                                       │                                                     │
+│ ├──────────────────────────────────────┼───────┼───────────┼────────────────────────────────────────────────────────────────────────────┤                                                     │
+│ │ cn-adoring-zebra:v0.10.0             │ Root  │ 1 running │ ~/workspace/peppy                                                          │                                                     │
+│ │ fake_openarm01_controller:v1         │ Ready │ 1 running │ ~/.peppy/built_nodes/fake_openarm01_controller_v1/b81d0e4c72a5f936.tar.zst │                                                     │
+│ │ fake_robot_brain:v1                  │ Ready │ 1 running │ ~/.peppy/built_nodes/fake_robot_brain_v1/6c2e9f0a1d47b385.tar.zst          │                                                     │
+│ │ fake_uvc_camera:v1                   │ Ready │ 2 running │ ~/.peppy/built_nodes/fake_uvc_camera_v1/e57a3b91c0d64f28.tar.zst           │                                                     │
+│ │ fake_video_reconstruction:v1         │ Ready │ 1 running │ ~/.peppy/built_nodes/fake_video_reconstruction_v1/19d4c7e2a8b03f65.tar.zst │                                                     │
+│ └──────────────────────────────────────┴───────┴───────────┴────────────────────────────────────────────────────────────────────────────┘                                                     │
+│                                                                                                                                                                                               │
+│ Instance bindings                                                                                                                                                                             │
+│                                                                                                                                                                                               │
+│ ┌──────────────────────────────────────┬──────────────────────────────┬─────────┬─────────┬──────────┬───────┬──────────────────────────────────────────────────────────────────────────────┐ │
+│ │ NODE                                 │ INSTANCE                     │ STATUS  │ HEALTH  │ RESTARTS │ CLOCK │ BINDINGS                                                                     │ │
+│ ├──────────────────────────────────────┼──────────────────────────────┼─────────┼─────────┼──────────┼───────┼──────────────────────────────────────────────────────────────────────────────┤ │
+│ │ cn-adoring-zebra:v0.10.0             │ cn-adoring-zebra             │ running │ healthy │ 0        │ wall  │ (none)                                                                       │ │
+│ ├──────────────────────────────────────┼──────────────────────────────┼─────────┼─────────┼──────────┼───────┼──────────────────────────────────────────────────────────────────────────────┤ │
+│ │ fake_openarm01_controller:v1         │ vibrant-keller-2310          │ running │ healthy │ 0        │ wall  │ (none)                                                                       │ │
+│ ├──────────────────────────────────────┼──────────────────────────────┼─────────┼─────────┼──────────┼───────┼──────────────────────────────────────────────────────────────────────────────┤ │
+│ │ fake_robot_brain:v1                  │ zealous-bohr-5512            │ running │ healthy │ 0        │ wall  │ fake_openarm01_controller → vibrant-keller-2310@cn-adoring-zebra             │ │
+│ │                                      │                              │         │         │          │       │ fake_uvc_camera → mystic-galois-7701@cn-adoring-zebra                        │ │
+│ ├──────────────────────────────────────┼──────────────────────────────┼─────────┼─────────┼──────────┼───────┼──────────────────────────────────────────────────────────────────────────────┤ │
+│ │ fake_uvc_camera:v1                   │ mystic-galois-7701           │ running │ healthy │ 0        │ wall  │ (none)                                                                       │ │
+│ │                                      │ brave-noether-3098           │ running │ healthy │ 0        │ wall  │ (none)                                                                       │ │
+│ ├──────────────────────────────────────┼──────────────────────────────┼─────────┼─────────┼──────────┼───────┼──────────────────────────────────────────────────────────────────────────────┤ │
+│ │ fake_video_reconstruction:v1         │ gallant-curie-4417           │ running │ healthy │ 0        │ wall  │ fake_uvc_camera → brave-noether-3098@cn-adoring-zebra                        │ │
+│ └──────────────────────────────────────┴──────────────────────────────┴─────────┴─────────┴──────────┴───────┴──────────────────────────────────────────────────────────────────────────────┘ │
+│                                                                                                                                                                                               │
+│ Dependencies                                                                                                                                                                                  │
+│   fake_robot_brain:v1 ➔ fake_openarm01_controller:v1                                                                                                                                          │
+│   fake_robot_brain:v1 ➔ fake_uvc_camera:v1                                                                                                                                                    │
+│   fake_video_reconstruction:v1 ➔ fake_uvc_camera:v1                                                                                                                                           │
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+この出力から、すべてのノードが依存関係とともにスタックへ追加されたことが分かります。エンドポイントを提供するインスタンスがある場合は、バインディング表の後に `Instance endpoints` テーブルが表示され、URL ごとに `KIND` と `LABEL` が 1 行ずつ並びます。`Instance bindings` テーブルではインスタンスごとの詳細を確認でき、コンシューマー（`fake_robot_brain`、`fake_video_reconstruction`）には解決済みの `depends_on` スロットが、スロットを宣言しないプロデューサー（`fake_openarm01_controller`、`fake_uvc_camera`）とコアノードには `(none)` が表示されます。解決済みバインディングは選択されたプロデューサーをリンク ID 順に `instance_id@core_node` として表示します。複数カーディナリティのスロットはプラン順に全メンバーを列挙し、空スロット（何もバインドしていない `zero_or_more` スロット、または空宣言された `zero_or_one` スロット）は `(empty set)` と表示されます。宣言されたすべてのプロデューサースロット（`depends_on.nodes` / `depends_on.contracts`）はバインドされているか、マニフェストで `cardinality: "zero_or_one"` が宣言されている場合は [`vacant`](#links-optional) を明示する必要があります。完全に省略できるのは `zero_or_more` スロットだけであり、それ以外のスロットを省略したランチャーは検証時に拒否されます（[依存関係のカーディナリティ](/ja/advanced_guides/topics/#dependency-cardinality)を参照）。ペアリングスロットとオブザーバースロットも同様のルールに従い、参加者スロットはペアリング、オブザーバースロットはリンクを行うか、`cardinality: "zero_or_one"` の場合は vacant を宣言します（`zero_or_more` の場合は省略が空集合を意味します）。また、テーブルの上部にはこのスタックを生成した起動とそのコーディネーターを示す `Slice of launch ...` 行も表示されます。
+
+## インスタンス属性 [#instance-attributes]
+
+`instances` 配列の各エントリーは、デプロイメント対象ノードの 1 つの実行コピーを設定します。同じノードの 2 つのインスタンスは独立しており、それぞれ独自の引数、環境変数、バインディングを持ちます。
+
+```json5 title="peppy_launcher.json5"
+{
+  source: { name: "uvc_camera:v1" },
+  instances: [
+    {
+      instance_id: "camera_front",
+      arguments: { device: { path: "/dev/video0" }, frame_rate: 30 },
+      env_vars: { GST_DEBUG: "2" },
+      framework: { clock: "simulation" },
+    },
+    {
+      instance_id: "camera_rear",
+      arguments: { device: { path: "/dev/video1" }, frame_rate: 15 },
+    },
+  ],
+}
+```
+
+### `instance_id`（必須） [#instance_id-required]
+
+このコピーが動作する際に使用する名前です。`peppy stack list` やログファイル、このインスタンスを指す `links` の値などで識別子として使われます。
+
+使用できる文字は英字、数字、`_`、`-` です。ID は同じデプロイメント内だけでなくスタック全体で一意である必要があります。2 つのデプロイメントでどちらも `camera_front` を宣言することはできず、コアノード自身の ID と同じ名前も使えません。衝突は起動が始まる前に報告されます。
+
+### `arguments`（任意） [#arguments-optional]
+
+ノードが `execution.parameters` ブロックで宣言したパラメーターに渡す値であり、スキーマと同じネスト構造で記述します。完全な構文は[パラメーターリファレンス](/ja/reference/parameters/)を参照してください。
+
+`$default` が宣言されているパラメーターは省略でき、ノード起動前にデーモンが自動補完します。必須パラメーターに値がない場合、そのインスタンスの起動時に不足しているリーフ名を示して起動が失敗します（`Missing required parameters: device.serial`）。未知のキーや型の不一致はノード自身の起動時に検出されるため、そのインスタンスの起動失敗として報告されます。
+
+[コンテナーノード](/ja/advanced_guides/containers/)では `mount_paths` 内で `${parameters:<path>}` としてこれらの値を参照することもでき、1 つのノードの 2 つのインスタンスに異なるホストデバイスをマウントする用途に使えます。
+
+#### 引数の値を共有する [#sharing-an-argument-value]
+
+ランチャーやフラグメントで `deployments` と並べて `variables` に値を 1 回宣言し、引数の値全体として `{ $var: "name" }` を使用できます。`launchers-hub/openarm/fragments/openarm.json5` の実機 OpenArm フラグメントでは、バックボーン、左右のアーム、左右のグリッパーの間で単一の制御レートを共有しています。そのうち 2 インスタンス分の該当フィールドを抜き出すと次のようになります。
+
+```json5
+{
+  peppy_schema: "launcher_fragment/v1",
+  variables: { control_rate_hz: 100 },
+  deployments: [
+    {
+      source: { name: "openarm_arm", tag: "v1" },
+      instances: [
+        { instance_id: "left_arm_inst", arguments: { arm_id: 0, control_rate_hz: { $var: "control_rate_hz" } } },
+        { instance_id: "right_arm_inst", arguments: { arm_id: 1, control_rate_hz: { $var: "control_rate_hz" } } },
+      ],
+    },
+  ],
+}
+```
+
+`launchers-hub` のルートから、ロボットを起動せずに `alpha` というコピーをプレビューしてみましょう。
+
+```sh
+peppy stack resolve ./physical.json5 --join openarm:alpha --with alpha.openarm_v2
+```
+
+両方のアームは各自の ID を保持しつつ、同じ整数値を受け取ります。解決後のランチャーにおける対応フィールドは次のとおりです。
+
+```json5
+instances: [
+  { instance_id: "alpha_left_arm_inst", arguments: { arm_id: 0, control_rate_hz: 100 } },
+  { instance_id: "alpha_right_arm_inst", arguments: { arm_id: 1, control_rate_hz: 100 } },
+]
+```
+
+各変数名はそれを宣言したファイルに属します。インラインオプション、`set_arguments`、コピーの上書きでは、参照が書かれているファイル内で宣言された名前が使われます。別ファイルのフラグメントは、親ファイルと同じ変数名を使っていても独自の値を宣言します。上書きは対象のみに影響します。
+
+各名前は英字、数字、`_`、`-` を使って 1 回だけ宣言し、リテラル値を割り当てます。オブジェクトや配列を共有したい場合は、値全体を `variables` に宣言してください。オブジェクトのフィールド内や配列要素内に `$var` を書くことは拒否されます。Peppy は型をそのまま保持し、通常のノードパラメーター検証を適用します。たとえば `"100"` は文字列のまま扱われるため、整数パラメーターの検証に失敗します。文字列の内容を加工することはありません。起動元シェルから値を受け取る場合は [`env_from_launch`](#env_from_launch-optional) を使用してください。
+
+### `env_vars`（任意） [#env_vars-optional]
+
+このインスタンスのプロセスに渡す環境変数です。
+
+インスタンスは隔離された環境で起動され、次の 3 つだけを受け取ります。
+
+1. インスタンスを起動するデーモンの[ランタイム環境](#the-runtime-environment)。
+2. インスタンスが [`env_from_launch`](#env_from_launch-optional) で指定した起動変数。
+3. そのインスタンス自身の `env_vars`。
+
+それ以外の変数は一切ノードに渡されません（`peppy stack launch` や `peppy stack join` を実行したシェルの他の環境変数も、デーモンのその他の環境変数も渡されません）。インスタンスごとに異なり、ファイルに記述しても差し支えない値（デバイスパス、ボードのシリアル番号、ログレベルなど）に `env_vars` を使用してください。
+
+```json5
+{
+  source: { name: "esp32_board:v1" },
+  instances: [
+    { instance_id: "esp32_left",  env_vars: { ESP32_DEVICE: "/dev/ttyUSB0" } },
+    { instance_id: "esp32_right", env_vars: { ESP32_DEVICE: "/dev/ttyUSB1" } },
+  ],
+}
+```
+
+エントリーは稼働中のスタックに触れる前、ランチャーファイルの読み込み時に検証されます。
+
+- **名前**：シェルの識別子である必要があります（先頭は英字または `_`、以降は英字、数字、`_`）。`ESP32_DEVICE` は有効ですが、`esp32-device` は不可です。
+- **値**：英字、数字、および `` _ - . / : , = @ + % `` のみを含められます。空白、クォート、シェルメタ文字（`;`、`$`、`` ` ``、`|` など）は拒否されるため、`"--flag other"` のような値は別の方法（通常は [`arguments`](#arguments-optional)）で渡す必要があります。
+- **インジェクションの恐れがある名前**：動的リンカーやシェルのフック変数（`LD_PRELOAD`、`LD_LIBRARY_PATH`、`DYLD_INSERT_LIBRARIES`、`BASH_ENV`、`IFS` および同種の変数）は無条件で拒否されます。
+
+:::note
+この名前と値の制限があるのは、コンテナーノードが Apptainer 経由で環境変数を受け取るためです。Apptainer は各変数を `APPTAINERENV_` プレフィックス付きでコンテナー起動時にシェルが source するスクリプトへ転送し、そこでシェルが値を展開します。シェル識別子でない名前は代入文として解釈できず、`$` やバッククォート、クォートを含む値は記述したまま届かずコンテナー内で展開・実行されてしまいます。後からノードに `container` ブロックを追加しても既存ランチャーが壊れないよう、同じルールがプロセスノードにも適用されます。
+:::
+
+ホスト型モデルの API キーなど、ランチャーファイルに書いてはいけない値は代わりに [`env_from_launch`](#env_from_launch-optional) を使用してください。
+
+#### ランタイム環境 [#the-runtime-environment]
+
+ランタイム環境とは、プログラムがそのマシン上でツール、ユーザーファイル、ネットワークを利用するために必要な環境変数です。デーモンはノードを実行するマシン自身の環境（コーディネーター上のインスタンスならコーディネーターのデーモン、ピア上のインスタンスならピアのデーモン）からこれらを読み取ります。
+
+| 変数 | 役割 |
+|---|---|
+| `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR` | 実行可能プログラム、ユーザーファイル、一時領域 |
+| `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ` | ロケールとタイムゾーン |
+| `XDG_CACHE_HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR` | XDG ベースディレクトリ |
+| `SSL_CERT_FILE`, `SSL_CERT_DIR` | ネットワーク通信で使用する証明書 |
+| `CARGO_HOME`, `RUSTUP_HOME` | `PATH` が参照する Rust ツールチェイン |
+| `UV_CACHE_DIR`, `UV_PYTHON_INSTALL_DIR` | Python ノードをビルドする uv のキャッシュと Python インタープリター |
+| `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` およびそれらの小文字名 | プロキシ設定 |
+
+プロセスノードとすべての `build_cmd` は、この表のうちデーモンの環境に存在する変数を受け取ります。コンテナーノードはイメージ独自のファイルシステム上で動作するためプロキシ変数のみを受け取り、残りはイメージの `%environment` から供給されます。この表の変数はアプリケーションの入力ではありません。アプリケーション入力はランチャーから名前指定でノードに渡します。
+
+ランタイム環境の変数を変更するには、デーモンの環境（systemd ユニットなど）で設定してデーモンを再起動します。特定の 1 インスタンスだけに別値を与えたい場合は、そのインスタンスの `env_vars` に記述すると同名のランタイム変数を上書きできます。
+
+ノードの取得とビルドはインスタンスごとではなくノードに対して 1 回だけ実行されます。そのため、`peppy node add`、`peppy node build`、`peppy stack build`、および launch や join の add/build ステップは、ランタイム環境と Peppy が設定するビルド用変数のみで実行され、`env_vars`、起動変数、コマンドを実行したシェルの環境変数は一切渡されません。ビルドに必要なツールはデーモンの `PATH` 上に配置し、ビルドに必要な認証情報はデーモンユーザーのファイル（`~/.netrc` など）、またはコンテナービルドのレジストリ向けにはデーモン環境の `APPTAINER_DOCKER_USERNAME` と `APPTAINER_DOCKER_PASSWORD` に設定してください。
+
+`peppy node run` はランチャーなしで 1 つのインスタンスを起動します。このインスタンスは、ランタイム環境に加え、コマンドを実行したシェルの環境変数から `PWD`、`OLDPWD`、`TMPDIR`、`TEMP`、`TMP`、`PYTHONPATH`、`PYTHONHOME` および上記の名前・値ルールに反するエントリーを除いたものを受け取ります。
+
+### `env_from_launch`（任意） [#env_from_launch-optional]
+
+`peppy stack launch` を実行するシェルからこのインスタンスが引き継ぐ環境変数名を指定します。ホスト型モデルの API キーなど、ランチャーファイルに決してコミットすべきでない秘密情報やユーザー固有の値には `env_from_launch` を使ってください。デバイスパスやログレベルのような秘密でない値には `env_vars` を使います。
+
+```json5
+{ instance_id: "camera_inst",
+  env_from_launch: {
+    required: ["CAMERA_SERIAL"],
+    optional: ["UPLOAD_URL", "UPLOAD_TOKEN"],
+  } }
+```
+
+- **`required`**：これらの変数がないとインスタンスを実行できません。起動元のシェルに 1 つでも欠けている場合、何も変更する前に起動が拒否されます。
+- **`optional`**：起動元のシェルに存在する変数だけをインスタンスに渡します。存在しない変数は環境の未設定のままとなり、その扱いはノード側で判断します。
+
+どちらのリストも省略できます。このオブジェクト形式が `env_from_launch` の唯一の書式です。
+
+<Code code={hostedBrainLauncher} lang="json5" title="hosted_brain_arm.json5" />
+
+#### Peppy が検証することとノードが検証すること [#what-peppy-checks-and-what-the-node-checks]
+
+Peppy が検証するのは `required` に挙げられた変数名だけで、それ以上の判断は行いません。プロバイダーの種類、デフォルト値、2 つの入力間の関連ルールは Peppy は関知せず、ノード側が責任を持ちます。つまり、ノード自身がプロバイダーを選択し、対になる入力を検証し、不完全な設定を報告します。
+
+各モデル提供元の API または OpenAI 互換 API のどちらでもモデルを呼び出せるブレインノードは、両方式の入力をすべて `optional` として宣言します。
+
+```json5
+{ instance_id: "brain_inst",
+  env_from_launch: { optional: [
+    "GEMINI_API_KEY",
+    "OPENAI_COMPATIBLE_API_BASE",
+    "OPENAI_COMPATIBLE_API_KEY",
+  ] } }
+```
+
+| 起動元シェルに存在する変数 | 起動処理 | ブレインノードの挙動 |
+|---|---|---|
+| `GEMINI_API_KEY` | 開始する | キーを受け取り、プロバイダーを呼び出す |
+| `OPENAI_COMPATIBLE_API_BASE` と `OPENAI_COMPATIBLE_API_KEY` | 開始する | 両方を受け取り、API を呼び出す |
+| `OPENAI_COMPATIBLE_API_BASE` のみ | 開始する | アドレスのみを受け取り、キー不足をノード自身で報告する |
+| いずれもなし | 開始する | 何も受け取らず、プロバイダーなしで動作するか未設定を報告する |
+
+`optional` 入力を使うと、ノードの引数で選んだプロバイダー用のキー不足、ペアの片方欠け、ノードが受け付けない組み合わせなどの失敗判定は、起動前チェックからノード側へ移ります。起動を拒否するノードの場合、ビルドおよび既存スタック置き換え後にそのインスタンスの起動段階で失敗し、エラーは実行ログに出力されます。そのまま起動するノードの場合は、最初にプロバイダーが必要になった時点で問題を報告します。その変数なしではノードが一切動作できず、稼働中のスタックに触れる前に起動を拒否させたい場合は `required` に書いてください。
+
+#### 起動変数の仕組み [#how-launch-variables-work]
+
+- **スタックの生存期間を通じた単一スナップショット**：`peppy stack launch` は起動元シェルの環境を 1 回だけ送信します。デーモンはランチャーとそのフラグメントが宣言した各変数名の値だけをメモリ上に保持し、他のエントリーはすべて破棄します。スタックが起動するすべてのインスタンス（最初の起動、後の `peppy stack join`、MCP や外部クライアントからの `stack.join`）は、このスナップショットを参照します。
+- **使用できない値がある場合は変数名を報告**：値は空であってはならず、すべてのノードへそのまま渡せるよう英字、数字、および `_ - . / : , = @ + %` のみで構成されている必要があります。`required` 変数にこれ以外の値が入っている場合は起動が拒否されます。`optional` 変数の場合は未設定扱いとなり、その変数名を含む警告が出力されます。
+
+  ```text
+  launch variables: the shell that launches holds `UPLOAD_URL` empty or with characters that a node cannot receive, so the launch keeps no value of it and no instance gets it. A value must not be empty, and must hold letters, digits and `_ - . / : , = @ + %` only
+  ```
+- **join では何も追加されない**：join は環境変数を送信しません。別のキーや別のエンドポイントを持つシェル（あるいはキーを持たないシェル）から `peppy stack join` を実行しても、インスタンスが受け取る値は `robot_membership:v1` 経由の `stack.join` と完全に同じ、最初の launch 時の値です。値を変更するにはスタックを起動し直してください。
+- **新しい起動では初期化される**：`peppy stack reset`、スタックを置き換える新しい launch、またはデーモン停止によりスナップショットは破棄されます。新しい launch は自身のシェルの値のみを保持し、前のスタックの値は引き継ぎません。
+- **指定したインスタンスにのみ隔離**：起動変数はそれを宣言したインスタンスのプロセスにだけ渡されます。他のインスタンスや、コーディネーター上であっても add / build ステップには一切渡されません。
+- **コーディネーター限定**：起動変数は `peppy stack launch` を実行したマシンの外には出ないため、リモートピア上のインスタンスには届きません。`required` 変数を持つインスタンスをピアへ配置しようとすると拒否されます。すべての変数が `optional` のインスタンスは、ピアのデーモンが [`launch_variables_from_environment`](/ja/advanced_guides/daemon_config/#launch_variables_from_environment-launch-variables-this-daemon-holds) で保持している変数のみを受け取り、それ以外は未設定のままピア上で起動します。
+- **ログには一切残らない**：変数の値はログ、フィードバック行、エラーメッセージ、`peppy stack list`、フリート一覧、MCP レスポンス、データルート上のファイル、プロセスのコマンドラインのいずれにも出力されません（macOS では Lima 内の Apptainer へ標準入力経由でコンテナー環境変数を渡します）。メッセージに表示されるのは常に変数名のみで、値は含まれません。
+
+共有フラグメントで定義されたインスタンスの起動変数を変更するには、[`set_env_from_launch`](#adjustments) 調整を使用します。これは対象の宣言全体を置き換えます。
+
+```json5
+{ target: "brain_inst", when: { brain: "hosted_brain" },
+  set_arguments: { model: "gemini-robotics-er-2-preview" },
+  set_env_from_launch: { required: ["GEMINI_API_KEY"] } },
+```
+
+ノードが実行時に複数のホスト型モデルを切り替えられる場合は、すべてのモデルの API キーを `optional` として宣言してください。キーが与えられていないモデルへ切り替えた場合はノード内で失敗します。
+
+起動方法ごとの有効な環境変数：
+
+| インスタンスの起動方法 | 受け取る環境変数 |
+|---|---|
+| `peppy stack launch`（コーディネーター） | コーディネーターデーモンのランタイム環境 ＋ launch が保持する `env_from_launch` の値 ＋ `env_vars` ＋ launch 側で未指定かつコーディネーターデーモンが `launch_variables_from_environment` で保持している各 `optional` 起動変数。`required` 変数が欠けている場合は起動を拒否。 |
+| `peppy stack join`（コーディネーター） | 上と同じく、そのスタックの launch が保持していた値とコーディネーターデーモンが保持する値。join を実行したシェルからは何も渡さない。`required` 変数が欠けている場合は join を拒否。 |
+| `robot_membership:v1` 経由の join（MCP / API） | `peppy stack join` と同じ。 |
+| 任意のリモートピア | ピアデーモンのランタイム環境 ＋ `env_vars` ＋ ピアデーモンが `launch_variables_from_environment` で保持している各 `optional` 起動変数。launch の値は一切渡さない（`required` を持つインスタンスはピアで起動不可、`optional` はピアデーモンにない場合未設定）。 |
+| `peppy node run` | デーモンのランタイム環境 ＋ コマンド実行シェルのフィルタ済み環境変数。 |
+| add および build ステップ | デーモンのランタイム環境 ＋ Peppy が設定するビルド用変数。 |
+
+検証ルール：
+
+- **単一の書式**：`env_from_launch` と `set_env_from_launch` は、変数名のリストを持つ `required` および `optional` キーからなるオブジェクトです。裸のリストなど他の型や、他のキーが含まれている場合はファイル読み込み時に拒否されます。
+
+  ```text
+  instance `brain_inst`: invalid type: sequence, expected an object of two lists of variable names, `{ required: [...], optional: [...] }`, either of which can be left out
+  ```
+- **許可される名前**：`env_vars` の命名規則に従う必要があり、どの起動環境にも含まれない `PWD`、`OLDPWD`、`TMPDIR`、`TEMP`、`TMP`、`PYTHONPATH`、`PYTHONHOME` は指定できません。
+- **各変数は 1 回のみ**：同じリスト内で重複させたり、両方のリストに同じ変数を書いたりすることはできません。各リストは順序なしの集合です（名前を持たない空オブジェクトは省略と同等であり、`peppy stack resolve` は名前をソートします）。
+- **`env_vars` との重複禁止**：（調整適用後に）同一インスタンスで同じ変数名を `env_vars` と `env_from_launch` のどちらのリストにも宣言すると拒否されます。
+- **稼働中スタックに触れる前に検証**：`peppy stack launch` は、直接起動するインスタンスだけでなく、`robot_membership` スコープから join 可能などんなコピー（`--no-prebuild` 指定時も含め、すべての機能組み合わせ）の `required` 変数についても、存在し空でなく禁止文字を含まないことを事前検証します。1 つでも不足していれば何もビルドせず、既存のスタックは無傷のまま保たれます。
+
+```text
+the launch needs `GEMINI_API_KEY`, and the launch environment does not hold it, or holds it empty or with characters that a node cannot receive: `brain_inst` of option `demo_arm` requires it, and stack.join through `framework_controls_inst` can add a copy of `demo_arm`. Export `GEMINI_API_KEY` in the shell that launches. A value must not be empty, and must hold letters, digits and `_ - . / : , = @ + %` only
+```
+
+どの `robot_membership` スコープからも提供されず手動の CLI フラグ経由でのみ到達可能なインスタンスは、`peppy stack join` 実行時に起動が始まる前、同じスナップショットに対して検証されます。
+
+```text
+the join needs `TOOL_KEY`, and the launch of the stack did not hold it, or held it empty or with characters that a node cannot receive: `alpha_tool_inst` requires it, and the join starts it. A join takes each launch variable from the launch of its stack, and none from its own shell: launch the stack again from a shell that exports `TOOL_KEY`. A value must not be empty, and must hold letters, digits and `_ - . / : , = @ + %` only
+```
+
+`peppy stack build` はインスタンスを起動しないため、環境変数を送信せず、起動変数の検証や保存も行いません。実行前にどの変数が必須で、シェルにあればどの変数が取り込まれ、どのインスタンスがそれぞれを受け取るのかを確認するには、[`peppy stack resolve`](#auditing-a-composed-launch) を使用してください。
+
+### `framework`（任意） [#framework-optional]
+
+すべてのノードに統一的に適用されるフレームワークレベルの設定です。
+
+- `clock`：このインスタンスが参照するタイムライン（`wall`、または [`framework.clocks`](#clock-domains) で宣言されたドメイン）。デフォルトは `wall` です。すでにドメインのパブリッシャーとして宣言されているインスタンスでは省略してください。[システムクロック](/ja/advanced_guides/system_clock/#clock-domains)を参照。
+- `restart`：インスタンスが終了したときやヘルスチェックに応答しなくなったときのデーモンの挙動（`"never"`、`"on_failure"`、`"always"`、または `{ policy, max_restarts }`）。ノードの `framework.restart` およびランチャールートの設定を上書きします。[再起動ポリシー](#restart-policy)を参照。
+- `topic_rates`：このインスタンスがトピックをパブリッシュする際に維持すべきレート。トピックごとに `{ name, rate_hz }` エントリーを指定し、コントラクトやペアリング由来のトピックには `topics.emits` エントリーの `link_id` を含めます。各レートはノード・コントラクト・ペアリング側の宣言を上書きし、下回った場合はデーモンがフラグを立てます。ノードが配信しないトピックへのレート指定は起動時に拒否されます。[トピックの配信レートを宣言する](/ja/advanced_guides/stack_topics/#declaring-the-rate-of-a-topic)を参照。
+
+`framework` 内に未知のキーがあると検証が即座に失敗します。
+
+### `core_node`（任意） [#core_node-optional]
+
+`core_nodes` で宣言された論理マシンリンクのいずれかにインスタンスを配置します。省略するとコーディネーターデーモン上で実行されます。[1 つのランチャーを複数マシンで実行する](#running-one-launcher-across-several-machines)を参照してください。
+
+### `links`（任意） [#links-optional]
+
+ノードが宣言したすべての `depends_on` スロットを `link_id` をキーとして配線します。
+
+- **プロデューサースロット**（`depends_on.nodes` / `depends_on.contracts`）：接続先プロデューサーのインスタンス ID（`one` / `zero_or_one` ならスカラー、`one_or_more` / `zero_or_more` なら配列）。
+- **ペアリング参加者スロット**（`depends_on.pairings`）：ピアインスタンス ID を `"<peer>"` 形式で指定（ピア側に該当スロットが複数ある場合は `"<peer>/<peer_link_id>"`）。カーディナリティに応じてスカラーまたは配列にします。
+- **オブザーバースロット**（`depends_on.pairing_observers`）：観測元インスタンス ID を `"<source>"` または `"<source>/<source_link_id>"` で指定（カーディナリティに応じてスカラーまたは配列、順序は保持されます）。
+
+**意図的な空スロット（vacant）**：スロットを意図的に空のままにするには `{ vacant: "<reason>" }` と記述します。空スロットは双方の合意が必要です。
+
+1. ノードマニフェスト側でそのスロットに `cardinality: "zero_or_one"` が宣言されていること。
+2. ランチャー側で `{ vacant: "<non-empty reason>" }` を明示的に記述すること（ノード起動時にこの理由が報告されます）。
+
+`zero_or_one` スロットを `links` から省略すると引き続きエラーになるため、書き忘れが意図的な空スロットと誤認されることはありません（`zero_or_more` スロットでは空を表すのに `[]` または省略を使います。`one` と `one_or_more` スロットは空にできません）。
+
+```json5
+{
+  source: { name: "session_recorder:v1" },
+  instances: [
+    {
+      instance_id: "rec_1",
+      links: {
+        // Producer slots: `storage` is `one`, `cameras` is multi-cardinality.
+        storage: "disk_1",
+        cameras: ["cam_left", "cam_right"],
+        // Participant slot: `/<peer_link_id>` disambiguates when the peer has several slots.
+        arm: "arm_1/limb",
+        // Observer slot: scalar or array matching cardinality.
+        watch: "ctrl_1",
+        // Deliberately empty `zero_or_one` slot with reason.
+        gripper: { vacant: "bench rig: no gripper on this frame" },
+      },
+    },
+  ],
+}
+```
+
+指定するすべての接続先 `instance_id` は同じランチャー内で宣言されている必要があります。同じノードの異なるインスタンス間で、同じスロットを別々にバインドしたり空にしたりできます。
+
+```json5
+instances: [
+  {
+    instance_id: "backbone_governed",
+    links: { leader_left_arm: "commander_inst/left_arm" },
+  },
+  {
+    instance_id: "backbone_monitor",
+    links: { leader_left_arm: { vacant: "monitor rig: nothing commands this backbone" } },
+  },
+]
+```
+
+### `daemon_scopes`（任意） [#daemon_scopes-optional]
+
+インスタンス上の各デーモンターゲットに対してスコープ付き権限を付与します。キーにはターゲット名（ノードの [`depends_on.daemon`](/ja/advanced_guides/core_node_functions/#daemon-targets) の `link_id`、または [MCP エクスポージャーデプロイメント](#serving-mcp-exposures)のターゲット名）を使用します。デーモンターゲットには常に `daemon_scopes` を使い、`links` には記述しません。
+
+<Code code={frameworkControlsLauncher} lang="json5" title="mcp_framework_controls.json5" />
+
+デーモンターゲットを無効化するには `{ vacant: "<reason>" }` と記述します（MCP サーバーは該当ツールを公開せず、デーモンはスコープを必要とするノードからの各呼び出しを拒否します）。インスタンスが共有フラグメント内にある場合は、ランチャーのトップレベルで [`set_daemon_scopes`](#adjustments) 調整を使ってスコープを与えます。コピーエントリーやコピーの調整ではスコープを設定しません。
+
+バックボーンなど[コピー](#copies)内にあるロボットのノードは、スコープなしで `robot_leases:v1` デーモンターゲット経由でスタックのフリートを読み取れます。フリートを読み取るメンバーである `list`、`contract`、`check_move`、`changes` はすべての送信元に応答します。バックボーンは `changes` を購読してスタックの停止（halt）を検知します。ノードマニフェストでターゲットを宣言し、フリートを読み取るメンバーだけをコンシュームするようにすれば、ロボットのフラグメント側には何も記述する必要がありません。
+
+```json5 title="openarm_backbone/peppy.json5 (excerpt)"
+manifest: {
+  depends_on: {
+    daemon: [{ name: "robot_leases", tag: "v1", link_id: "fleet" }],
+  },
+},
+interfaces: {
+  actions: { consumes: [{ link_id: "fleet", name: "changes" }] },
+},
+```
+
+```json5 title="fragments/openarm.json5"
+{
+  peppy_schema: "launcher_fragment/v1",
+  deployments: [
+    { source: { name: "openarm_backbone", tag: "v1" }, instances: [{ instance_id: "backbone_inst" }] },
+  ],
+}
+```
+
+コピー内のインスタンスで `lease`、`halt`、`clear_halt` を含むスコープを指定すると拒否されます。ロボットをリースしたりスタックを停止したりするノードは、コピーの外側、すなわちコーディネーター上で動かします。
+
+**検証**は何かが起動する前に（`launch`、`join`、および [`peppy stack resolve`](#auditing-a-composed-launch) の実行時に）行われます。
+
+1. **インスタンスと形状のルール**（`launch`、`join`、`resolve` で検証）：
+   - すべてのデーモンターゲットはインターフェーススキーマに適合する有効なスコープを持つ必要があります（たとえば `robot_membership` には `model` を含む空でない `options`、`max_copies >= 1`、空の `features: []` がないこと、軸の重複がないことが必要であり、`robot_leases` には空でなく一意な `members` が必要です）。`list`、`contract`、`check_move`、`changes` のみを呼び出すノードの `robot_leases` ターゲットにはスコープは不要です。コピー内の `robot_leases` スコープにはこれらのメンバーしか指定できないため、ロボットのリースやスタック停止を行うインスタンスはコピーとして動作する軸のオプションの外側にデプロイしてください。
+   - 未知のキー、デーモンターゲットを持たないインスタンスへの `daemon_scopes`、または `links` へのデーモンターゲット記述は拒否されます。
+   - スタックを変更するデーモンターゲット（`robot_membership` ターゲット、または `lease`・`halt`・`clear_halt` を含む `robot_leases` スコープ）はコーディネーター上で動作させる必要があります（`core_node` を指定せず、コピーの中にも入れないこと）。コピーはスコープ内容にかかわらず `robot_membership` ターゲットを拒否するため、そのスコープ不足のエラーはインスタンスをコピーの外に出してから報告されます。フリートの読み取りのみを行う `robot_leases` ターゲット（vacant、あるいは `list`・`contract`・`check_move`・`changes` のみを含むスコープ、またはこれらのみを呼び出すノードでのスコープなし）は任意のマシンで動作します。
+   - 1 つのインスタンスが同じデーモンインターフェースに対して 2 つのターゲットを持つことはできません。
+2. **ランチャーと選択のルール**（ステップ 1 を通過した後に `launch` と `resolve` で検証。[スコープ](/ja/advanced_guides/mcp/#scopes)を参照）：
+   - `robot_membership` の各オプションはコピー軸（`zero_or_more` または `one_or_more`）に属している必要があります。
+   - 各フィーチャーは、そのロボットオプション上の有効な独自軸と空でないオプション名を指定している必要があります。
+   - 各オプションのフィーチャーのすべての組み合わせがベーススタックへの join として正しく合成でき、かつフィーチャーなしのコピーにそれらのフィーチャーがすでに含まれていないことが必要です。
+
+すべてのインスタンスにわたる違反はまとめて報告されます。なお、`peppy stack resolve` はノードキャッシュが空であってもエクスポージャーデプロイメントを検証し、デーモンターゲットを確認できなかった未キャッシュのノードマニフェストがあれば報告します。
+
+デーモンターゲットを持つインスタンスをランチャー外（`peppy node run` など）で起動した場合、スコープは一切付与されません。組み込み MCP サーバーは提供を拒否し、スコープが不足しているターゲット名をログ出力します。一方、通常ノードであればフリート読み取りメンバーはすべての送信元に応答するため自身のデーモンのフリートを読み取れます。ただし、別マシンが調整する起動のスライスを実行しているマシン上では、デーモンがすべてのデーモンインターフェース呼び出しを `precondition_failed` で拒否し、コーディネーター名を返します。
+
+## クロックドメイン [#clock-domains]
+
+ランチャーは、ルートレベルの `framework` ブロック（`deployments` の隣）でインスタンスが参照するタイムラインを宣言します。
+
+```json5 title="peppy_launcher.json5"
+{
+  peppy_schema: "launcher/v1",
+  description: ["An OpenArm in the MuJoCo simulation, on the clock of the simulation. It needs a machine that runs the simulation."],
+  framework: {
+    clocks: {
+      // One instance supplies this timeline, and naming it here is what
+      // makes `simulation_inst` the domain's publisher.
+      simulation: { publisher: "simulation_inst" },
+      // A name for the time every machine already keeps.
+      physical_robot: "wall",
+    },
+  },
+  deployments: [
+    {
+      source: { name: "sim_mujoco", tag: "v1" },
+      instances: [{ instance_id: "simulation_inst", arguments: { cameras_enabled: false, state_rate_hz: 100 } }],
+    },
+    {
+      source: { name: "openarm_sim_arm", tag: "v1" },
+      instances: [{ instance_id: "arm_inst", framework: { clock: "simulation" } }],
+    },
+  ],
+}
+```
+
+宣言には、特定のインスタンスがタイムラインを提供する `{ publisher: "<instance_id>" }`、または各マシンが持つ実時間に対応する別名 `"wall"` を指定します。`wall` 自体は組み込みのため宣言できません。他のすべてのインスタンスは [`framework.clock`](#framework-optional) で読み取るドメインを指定します。
+
+ランチャーの宣言と、選択によって取り込まれたすべての[フラグメント](#fragments-splitting-a-launcher-across-files)の宣言はマージされます。同一の宣言は合意とみなされ、同じ名前に異なる宣言がある場合は両方のドキュメント名を示して拒否されます。選択されなかったフラグメントは何も寄与しません。[コピー](#copies)はスタックが宣言するドメインをそのままの名前でバインドします。
+
+すべてのプロデューサーバインディング、ペアリング、オブザーベーションは同じクロックを読む 2 つのインスタンス同士を接続するため、異なるドメイン上のインスタンス同士を配線するランチャーは起動開始前に拒否されます。詳細は[システムクロック](/ja/advanced_guides/system_clock/#clock-domains)を参照してください。
+
+ランチャーの `framework` には `restart` も指定でき、インスタンスエントリーやノード側で指定がない全インスタンスのデフォルトポリシーになります。フラグメントはルートに再起動ポリシーを書けず、インスタンスエントリーまたは調整の `set_framework` で設定します。
+
+## 再起動ポリシー [#restart-policy]
+
+再起動ポリシーは、`running` 状態のインスタンスが自発的に終了したときやヘルスチェックに応答しなくなったときのデーモンの挙動を制御します。
+
+| ポリシー | 正常終了時（終了コード 0） | クラッシュ / 非ゼロ終了 / ヘルス監視による停止時 |
+|---|---|---|
+| `"never"` | `finished` に遷移 | `failed` に遷移（unhealthy なインスタンスも停止しない） |
+| `"on_failure"` *（デフォルト）* | `finished` に遷移 | 再起動する（60 秒間無応答のインスタンスも強制停止する。[インスタンスのヘルスとライフサイクル](/ja/guides/node_stack/#instance-health-and-lifecycle)を参照） |
+| `"always"` | 再起動する | 再起動する（60 秒間無応答のインスタンスも強制停止する） |
+
+連続再起動試行回数（再起動時の起動失敗も含む）に上限を設けるには、`{ policy: "on_failure", max_restarts: 5 }` のようにオブジェクトで指定します。`max_restarts` を超えるとインスタンスは `failed` になります（`"never"` と `max_restarts` の併用は無効です）。
+
+**優先順位（より具体的な指定が優先され、各レベルはマージせず値全体を置き換えます）：**
+
+1. **インスタンス**：ランチャーのインスタンスエントリー上の `framework.restart`、調整の `set_framework.restart`、または `peppy node run` / `peppy node add --run` の `--restart` / `--max-restarts`。
+2. **ノード**：`peppy.json5` の `framework.restart`。
+3. **ランチャールート**：ランチャーのルートにある `framework.restart`（フラグメントはルート再起動ポリシーを設定不可）。
+4. **デフォルト**：`"on_failure"`。
+
+ノードは `peppy.json5` 内で独自のポリシーを宣言できます。
+
+<Code code={wristCameraNode} lang="json5" title="peppy.json5" />
+
+下のランチャーでは、リアカメラがルートの `always` を継承し、フロントカメラが自身のインスタンスエントリーでそれを上書きし、手首カメラは自身のマニフェストにある `on_failure` を使用します。
+
+<Code code={camerasLauncher} lang="json5" title="cameras.json5" />
+
+CLI から単一ノードに指定する場合：
+
+```bash
+peppy node run wrist_camera:v1 -i wrist_cam_inst --restart on_failure --max-restarts 5
+```
+
+**再起動の挙動：**
+
+- **初回の `running` 到達後のみ有効**：初回の起動に失敗した場合は、通常どおり `peppy stack launch` や `peppy node run` が失敗します。
+- **同一のアイデンティティと配線**：各再起動では同じ `instance_id`、同じ引数・環境変数・クロック・コアノード・スロット・ペアリング・オブザーベーションで新しいプロセスを起動します。コンシューマーは自動的に再びデータを受信し始めます。クラッシュ時にはシャットダウンフックが実行されないため、ハードウェアを有効化する前に安全な状態へリセットするよう `setup` を実装してください。
+- **指数バックオフ**：待機時間は **1 秒**から始まり、連続する終了または起動失敗のたびに倍増して最大 **60 秒**になります。**2 分間以上**安定して稼働すると、バックオフは 1 秒に、試行回数は 1 にリセットされます（ヘルス監視による強制停止では、最後にヘルスチェックへ応答した時点までしか稼働時間として数えないため、ハングを繰り返すノードも確実に `max_restarts` に到達します）。
+- **ログと確認**：プロセスごとに専用の実行ログ（`<instance_id>_<timestamp>.log`）が作成され、再起動後のログには試行回数と前回のログパスが記録されます。`peppy stack list` には `restarting` と `RESTARTS` 回数が、`peppy node info` には試行回数・前回の終了理由・次回起動時刻が表示され、`peppy stack resolve` は各インスタンスの有効なポリシーと設定元を出力します。
+- **他コマンドとの相互作用**：明示的な停止・置換コマンド（`peppy node stop`、`node remove`、`node add`、`stack reset`、`stack remove`、`stack launch`、デーモン終了）は待機中の再起動をキャンセルします。再起動の起動処理が実際に進行している間（準備完了タイムアウト最大 10 分）、同じデーモン上のスタックコマンドは再起動中のインスタンス名と停止方法を示して `busy` を返します。`peppy node remove` はインスタンス停止中に待機中の再起動を一時停止します。もしインスタンスが起動処理の途中だった場合は、完了後に `peppy node remove <name>:<tag> --stop-instances` を再実行してください。`peppy stack join` は稼働中インスタンスの再起動ポリシー変更や、`restarting` 状態のインスタンスのスロットへのメンバー追加を拒否します。
+
+`~/.peppy/stack_log.log` におけるクラッシュと再起動の記録例：
+
+```text
+[2026-10-07T14:02:11.204+00:00] Instance 'wrist_cam_inst' of node 'wrist_camera:v1' failed: signal 11 (SIGSEGV), core dumped
+[2026-10-07T14:02:11.209+00:00] Instance 'wrist_cam_inst' of node 'wrist_camera:v1' restarting in 1 s (attempt 1)
+[2026-10-07T14:02:13.487+00:00] Instance 'wrist_cam_inst' of node 'wrist_camera:v1' restarted (attempt 1)
+```
+
+### 失敗したインスタンスをもう一度起動する [#starting-a-failed-instance-again]
+
+終端状態の `failed` または `finished` になったインスタンスは、クリアまたは再起動するまで一覧に残ります。再起動方法は最初の起動方法によって異なります。
+
+1. **`peppy node run` または `peppy node add --run` で起動した場合**：
+   `peppy node stop <instance-id>` で古いインスタンスをクリアし、元のフラグとリンクを指定して `peppy node run <name>:<tag>` を再実行します（稼働中の別ピアが自身の `--link` でこのインスタンスにペアリングしていた場合は、`grep -l '⇌ [^ ]*/<instance-id>:' ~/.peppy/logs/run/*.log` で `~/.peppy/logs/run/*.log` からペア相手を特定し、`--link LINK_ID@PEER_INSTANCE[/PEER_LINK]` で再接続してください）。
+   ```sh
+   peppy node stop arm_1
+   peppy node run --instance-id arm_1 robot_arm:v1 --link controller@ctrl_1
+   ```
+2. **後から join したコピーの一部として起動した場合**（`peppy stack list` の `Copy` 行に表示されており、`Launch copies` の下に同じ行がそのまま重複して*いない*もの）：
+   まずその `Copy` 行を控えておき、コーディネーター上（または `--core-node <coordinator>` を指定して）でコピーを削除して再 join します。
+   ```sh
+   peppy stack remove bravo
+   peppy stack join openarm:bravo@jetson-2 --with model=openarm_v1,robot_commander=ker_commander
+   ```
+   *（`one_or_more` 軸の最後のコピーであるなど削除が拒否される場合は、代わりにスタックを再起動してください。）*
+3. **`peppy stack launch` で起動した場合**（ベーススタックのインスタンス、または `Copy` 行全体が `Launch copies` のエントリーと一致するコピー）：
+   元のランチャー、`--place`、`--with`、`--join` 引数を指定してコーディネーター上で `peppy stack launch` を再実行します。`launch` はスタック全体を置き換えるため、後から追加したコピーがある場合は事前に控えておき、起動後に再 join してください。
+
+[クロックドメイン](/ja/advanced_guides/system_clock/#lifetime-replacement-and-removal)のパブリッシャーが終了したために再起動が拒否された場合、スタックログにその原因が記録されます。ランチャーや join 由来のインスタンスであればスタックを起動し直し、`peppy node run` の場合は先に `--publish-clock` でクロックパブリッシャーを再起動してから `--clock` でリーダーを再実行してください。
+
+## 複数の起動でビルド済みノードを再利用する [#reusing-built-nodes-across-launches]
+
+すべてのノードビルドは[ビルドアーティファクトキャッシュ](/ja/advanced_guides/containers/#build-caching)を通ります。ステージングされたソースが以前のビルドとバイト単位で一致する場合（Peppy バージョン、OS、アーキテクチャ、アーティファクト種別も同じ場合）、起動時はキャッシュ済みアーティファクトを数秒で再利用します。
+
+```
+Reusing cached build of sim_mujoco:v1 (fingerprint 3f9a1c2e5d7b8a4f) at ~/.peppy/built_nodes/sim_mujoco_v1/3f9a1c2e5d7b8a4f.linux-amd64.sif
+```
+
+（浮動タグの Docker ベースイメージが更新された後など）全マシンで強制的に新規ビルドしたい場合は、`peppy stack launch` または `peppy stack build` に `--rebuild` を渡してください。
+
+### 起動せずにビルドする [#building-without-starting]
+
+`peppy stack build` は `peppy stack launch` と同じフラグを受け取り、インスタンスを起動せずにビルドフェーズまでのすべて（スタックの置き換え、対象マシン上での全ノードの追加とビルド、およびコーディネーター上での[参加時に追加されるノード](#building-the-nodes-a-join-brings)のビルド）を実行します。
+
+これはマシンのディスクイメージをあらかじめ作成し、ロボットを起動直後から即座に立ち上げられるようにするのに最適です。
+
+```sh
+peppy stack build openarm_simulation --with mujoco
+# Save the disk image and boot each machine from it, then run:
+peppy stack launch openarm_simulation --with mujoco
+```
+
+:::caution
+Linux では、デフォルトのコアノード名は `/var/lib/dbus/machine-id`（または `/etc/machine-id`）から導出されます。同じディスクイメージからクローンしたマシン同士は、それぞれに一意な [`core_node_name`](/ja/advanced_guides/daemon_config/#core_node_name-the-daemons-core-node-name) を設定しない限り名前が衝突します。
+:::
+
+`peppy stack build` の実行後、ノードはインスタンス数 `0` の `Ready` 状態になります。アクティブなランチャーは存在しないため、`peppy stack join` を使うには先に `peppy stack launch` を実行する必要があります。ビルドしたコンテナーイメージを OCI レジストリへプッシュもしたい場合は `peppy stack build --publish` を渡してください（[スタックのノードを公開する](/ja/advanced_guides/publishing/#publish-the-nodes-of-a-stack)）。
+
+### 参加時に追加されるノードを事前ビルドする [#building-the-nodes-a-join-brings]
+
+ランチャーに [`robot_membership` デーモンターゲット](/ja/advanced_guides/mcp/#daemon-targets)を持つ MCP エンドポイントが含まれる場合、クライアントは起動後にロボットを動的に追加できます。こうした join を高速に保つため、`peppy stack launch` はすべての**参加可能ノード**をコーディネーター上で事前にビルドしておきます。
+
+- **事前ビルドの対象**：`robot_membership` スコープが許可するすべてのフィーチャー組み合わせに含まれるすべてのノード（組み込み MCP サーバーはビルド不要）。コーディネーター上にすでにデプロイされるノードは 1 回だけビルドされ、起動時に他マシンへ配置されるノードもローカル join ですぐ使えるようコーディネーター側でもビルドされます。
+- **join 時の利用**：その後コーディネーター上で実行される join（`stack.join` または `peppy stack join`）は、`peppy repo refresh` の実行後であっても固定済みのソースとキャッシュ済みアーティファクトを数秒で再利用します。リモートマシンへ配置される join やスコープ外の `--with` オプションを使う join はオンデマンドでビルドされます。
+- **失敗時の扱い**：解決できない参加可能ノードや不正な試行合成がある場合は稼働中スタックに触れる前に起動が拒否され、ビルドが失敗した場合は起動を失敗扱いにしてスタックをクリアします。
+- **オプトアウト**：現在起動するノードだけをビルドしたい場合は、`peppy stack launch` または `peppy stack build` に `--no-prebuild` を渡してください。その場合、join は現在のリポジトリから解決してオンデマンドでビルドします（スタック全体を再起動せずにロボットノードを反復開発するときに便利です）。`--rebuild` は参加可能ノードも強制的に再ビルドします。
+
+## 起動タイムアウト [#launch-timeouts]
+
+起動の各フェーズ（`add`、`build`、`run`）にはノード単位の**アイドルタイムアウト**があり、ノードが進捗を生むたびにリセットされます（ダウンロードバイト数、ビルド出力、ディスク書き込み、CPU 使用、起動ログ出力、準備完了シグナルなど）。
+
+| フラグ | フェーズ | デフォルト |
+| --- | --- | --- |
+| `--node-add-idle-timeout-secs` | ソースの取得とバインディング生成 | 600 秒 |
+| `--node-build-idle-timeout-secs` | `build_cmd` の実行またはコンテナーイメージのビルド（ディスク書き込みと CPU 使用も出力とみなす） | 180 秒 |
+| `--node-run-idle-timeout-secs` | インスタンス起動開始から setup が返って `running` になるまで | 600 秒 |
+
+その他のタイムアウト詳細：
+
+- **全体の上限時間**：launch または join の総所要時間に上限を設けるには `--max-timeout-secs` を指定します。
+- **クライアントウォッチドッグ**：CLI はデーモンからの出力が `max(アイドル上限) + 60 秒` 途絶えると終了コード `1` で終了し、デーモン側でキャンセルが発動します。MCP の `robot_membership` `join` ツールでは、デーモン側のタイムアウトが先に表面化するよう `progress_timeout_ms` を少なくとも `660000`（660 秒）に設定してください。
+- **Cargo の進捗表示**：遅いクレートのダウンロード中もアイドルタイマーがリセットされ続けるよう、ビルド時は（上書きされない限り）自動的に `CARGO_TERM_PROGRESS_WHEN=always` と `CARGO_TERM_PROGRESS_WIDTH=80` が設定されます。
+- **セットアップタイムアウト**：run フェーズ内では、各ノードの [`setup_timeout_secs`](/ja/guides/node_stack/#how-an-instance-starts)（最大 540 秒）も独立して適用されます。
+- **タイムアウト時のクリーンアップ**：中断された `add` はノードを公開しません（進行中のコード生成はワーカースレッド上で完了した後に一時ディレクトリを削除します）。中断された `build` はビルドプロセスを強制終了し、中断された `run` は起動途中のインスタンスを停止します（準備完了シグナル送信後ならグレースフルに、送信前なら強制終了）。タイムアウトした `launch` はスタックをクリアし、タイムアウトした `join` はそのコピーをロールバックして既存スタックを維持します。
+
+## スタックコマンドの終了挙動 [#how-a-stack-command-ends]
+
+`peppy stack launch`、`build`、`join`、`remove` はいずれもデーモン上のゴールとして実行されます。拒否（終了コード `3`）または失敗（終了コード `4`）した場合、CLI は**失敗種別**、理由、および（失敗時は）起動ログのパスを表示します。
+
+```text
+Error: Launch refused (busy): a stack launch, build, join, removal or reset, or a coordinator's change to this daemon's slice, is in progress on this daemon; run this again once it ends
+Error: Launch failed (attempt_failed): failed to build node arm:v1: build_cmd `cargo build --release` failed with status exit status: 101. Log file: /home/ubuntu/.peppy/logs/launch/launch_20261023_101500_123Z.log
+```
+
+| 種別 | 意味 |
+| --- | --- |
+| `rejected` | 不正なランチャー、CLI 引数、または存在しない項目への参照。 |
+| `busy` | 別のスタック操作、ノードコマンド、再起動、リセット、または起動予約が対象マシンを保持中。完了後に再試行してください。 |
+| `precondition_failed` | 現在のスタック状態がその操作を許可していない（名前衝突やアクティブなランチャーの不在など）。 |
+| `resource_unavailable` | 対象マシンがオフラインまたは到達不能。 |
+| `timeout` | アイドルタイムアウトまたは最大タイムアウトを超過。 |
+| `attempt_failed` | ビルド、起動、または実行ステップが失敗。 |
+
+すべての終了コードについては[その他コマンドの終了ステータス](/ja/advanced_guides/calling_instances/#exit-statuses-of-the-other-commands)を参照してください。未読出力行が 65,536 行を超えて CLI が追いつかなくなった場合、ゴールをキャンセルして終了コード `1` で終了します。
+
+### Ctrl+C でスタックコマンドを停止する [#stopping-a-stack-command-with-ctrlc]
+
+| イベント | 挙動 | 終了コード |
+| --- | --- | --- |
+| **1 回目の Ctrl+C** | デーモンへキャンセルを送信します（リモートピアへも転送されます）。デーモンは現在のステップで停止してクリーンアップします。キャンセルされた `launch`/`build` はスタックをクリアし、キャンセルされた `join` はそのコピーをロールバックし、キャンセルされた `remove` は残りの停止処理を打ち切って未停止インスタンスを維持します。CLI はクリーンアップの完了を待ちます（上限は `--max-timeout-secs` のみ）。 | `5`（キャンセル）、`0`（すでに完了）、または `4`（すでに失敗） |
+| **2 回目の Ctrl+C** | キャンセルがデーモンに届いた時点で待機を打ち切ります（クリーンアップはバックグラウンドで継続します）。 | `130` |
+| **3 回目の Ctrl+C** | 直ちに終了します。 | `130` |
+| **CLI の強制終了 / ターミナル閉鎖** | デーモンは呼び出し元の喪失を検知し、1 分後（ルーター再起動を乗り切れる長さ）にゴールをキャンセルします。起動ログは `cancelled: its sender is gone` で終わります。 | - |
+| **`peppy stack reset`** | 進行中の操作をキャンセルしてスタックをクリアします。 | `5` |
+
+## 1 つのランチャーを複数マシンで実行する [#running-one-launcher-across-several-machines]
+
+ランチャーは複数台のマシンにまたがることができます。`core_nodes` に名前付きプレースホルダーを宣言し、各インスタンスで `core_node` にその配置先を指定して、起動時に `peppy stack launch --place <core-node-link>@<core-node>` でプレースホルダーを実際のハードウェアへ結び付けます。プロデューサーリンク、ペアリング、オブザーベーションはすべてマシン境界を越えて動作し、コンシューマーは引き続きプロデューサーの後に起動されます。詳細は[フェデレーション](/ja/advanced_guides/federation/)を参照してください。
+
+`core_nodes` に単純な文字列で書いた名前は配置指定が必須です。別マシンへ明示的に配置しない限りコーディネーター上で動かしたい場合は、`core_nodes: [{ optional: "recorder" }]` のように宣言し、インスタンスに `core_node: "recorder"` を設定します。`--place recorder@cn-storage-box` を指定すれば `cn-storage-box` デーモン上で実行され、フラグを省略すればデフォルト先であるコーディネーターとリンク名が報告されます。
+
+1 つのランチャーやフラグメント内で両形式を混在させることもできます。たとえば `core_nodes: ["robot", { optional: "recorder" }]` では `robot` の配置指定は引き続き必須です。ランチャーと選択されたフラグメントが同じリンク名を宣言する場合、任意（optional）かどうかの指定が一致している必要があります。`peppy stack resolve` はこの選択をフラット化されたランチャーにも保持します。
+
+すべてのインスタンスをコーディネーター上で実行するには `peppy stack launch --local` を使用します。`--local` と `--place` は併用できず、`--local` 指定時はどの `--join` や `--with` の指定にもマシン名を含められません。[コピー](#copies)は指定されたマシン上で動作し、コピー内の各パーツは選択時に指定したマシン上で動作します。
+
+## 起動時に構成要素を切り替える [#swapping-parts-at-launch-time]
+
+ランチャーファイルでは、スロットを埋める実装だけが異なる一連のスタック群（実機ロボットとシミュレーター、ブラウザーパネルとヘッドセット、レコーダーの有無など）をまとめて記述できます。ランチャーで**コンポーネント軸**を宣言し、`deployments` でデフォルト起動するオプションを指定しておけば、起動コマンドから `--with` で任意の軸を切り替えられます。`components` を持たないランチャーは単純なフラットスタックであり、単発の用途では引き続き通常の書き方として利用できます。
+
+この機能はすべて 1 つのファイルに収まります。以下は 2 種類のカメラを切り替えられるビューアースタックの例です。
+
+<Code code={viewerLauncher} lang="json5" title="viewer.json5" />
+
+```sh
+peppy stack launch ./viewer.json5              # runs the camera the file deploys (uvc)
+peppy stack launch ./viewer.json5 --with=zed   # runs the ZED camera instead
+```
+
+`components` は「何を実行し得るか」を宣言し、`deployments` は「何を実行するか」を指定します。軸エントリーには 4 つのフィールドがあります。
+
+| フィールド | 意味 |
+|---|---|
+| `name` | ランチャー内で一意な軸の名前。`--with axis=option`、`deployments`、および調整のガード条件で使用します。 |
+| `options` | この軸を埋める選択肢（1 つ以上）。各オプションはフラグメントであり、ランチャー自身の `deployments` と同じ文法でインライン記述するか、別[ファイル](#fragments-splitting-a-launcher-across-files)へのパス文字列、または `{ fragments: ["fragments/relays.json5", "fragments/mujoco.json5"], ... }` オブジェクトで指定します。オブジェクト形式はオプションが複数ファイルを参照する場合や、そのオプションが選択されたときに適用する[調整](#adjustments)をランチャー側に持たせる場合に使います。 |
+| `cardinality` | スタック内でこの軸からいくつ選択できるか。`one`（デフォルト）：厳密に 1 つのオプションを実行。`zero_or_one`：最大 1 つ。`zero_or_more`：任意個数、それぞれを名前付きの[コピー](#copies)として実行。`one_or_more`：同じくコピーとして実行するが、起動時に最低 1 つ必要で、最後の 1 つに対する `stack remove` を拒否する。 |
+| `provides` | どのオプションでも共通して定義されるインスタンス ID。ここに宣言された ID に対するリンクは、どのオプションを選んでも有効になります。コピーとして動く軸では、コピー名のプレフィックスが付く前の記述そのままの ID で検証されます。 |
+
+`deployments` エントリーは、ノードをデプロイする `{ source, instances }`、またはコンポーネントのオプションをデプロイする `{ <component>: "<option>" }` のいずれかです。
+
+- `one` 軸では、ファイルに記述されたオプションがそのままの ID で起動し、`--with` を使うとその軸の別のオプションに差し替えられます。ファイル側でデプロイしていない `one` 軸は、`--with` での指定が必須になります。
+- `zero_or_one` 軸はコマンドラインからオフにする手段がないため、ファイル側ではデプロイしません。`--with` でオンにします。デフォルトでオンにしておいて切り替え可能にしたい機能は、空の `none` オプションを持つ `one` 軸として定義し、ファイルでデフォルトオプションをデプロイした上で `--with none` で無効化します。
+- コピーとして動く軸では、`instances` に各コピーの名前を列挙して起動するか、一覧を省略してそのオプションの各コピーの共通設定だけを定義します（[コピー](#copies)を参照）。コピーには名前が必要なため `--with` では指定できず、起動と同時に開始するには `--join OPTION:NAME` を使用します。
+
+各 `--with` エントリーは `option`（到達可能なすべての軸から検索）または `axis=option` の形式です。複数の軸に同じオプション名が存在する場合、裸の名前指定は該当軸名を列挙して拒否されるため、`axis=option` で明示してください。1 つの軸には 1 つのオプションしか選べませんが、同じ選択を重複指定（裸の名前と `axis=option` で重複など）しても 1 回として扱われます。`stack launch` と `stack build` では、`NAME.option` または `NAME.axis=option` を使って、ファイルでデプロイされているコピーの独自軸をファイル内の `with` より優先して選択できます。
+
+`components` を持つランチャーを起動すると、実行前に完全な解決結果が出力され、`deployments` エントリーによって埋められた軸には印が付きます。
+
+```
+components: simulation=mujoco (from file)  robot_control=(off)  stack_commander=(off)
+copy alpha: robot=openarm_sim  model=openarm_v2 (from file)  robot_commander=web_commander (from file)  recorder=(off)  camera_rig=none (from file)  motion_planner=(off)
+```
+
+`components` を宣言していないランチャーに `--with` を渡すと拒否されます。
+
+## 調整（Adjustments） [#adjustments]
+
+スタックファミリーでは、デプロイメントの差し替えだけでは足りないことがよくあります。たとえばレコーダーを選んだときに稼働中のコマンダーへ接続したり、KER リーダーを選んだときにバックボーンの関節ソケットを切り替えたりするケースです。**調整**（adjustment）は 1 つの対象インスタンスとそこへの変更内容を宣言し、各変更は操作種別を明示します。フラグメントには自身がデプロイするインスタンスだけを書くため、フラグメント間の接続はランチャー側で、そのフラグメントを参照するオプションの下に記述します。
+
+```json5
+components: [
+  { name: "simulation", cardinality: "zero_or_one", provides: ["simulation_inst"],
+    options: { mujoco: "simulation/fragments/mujoco.json5", isaac_sim: "simulation/fragments/isaac_sim.json5" } },
+  { name: "recorder", cardinality: "zero_or_one", provides: ["recorder_inst"],
+    options: {
+      lerobot_recorder: {
+        // An inline body, beside the launcher's writes for it.
+        deployments: [{ source: { name: "lerobot_recorder", tag: "v1" },
+                        instances: [{ instance_id: "recorder_inst" }] }],
+        adjustments: [
+          // Runs when this option is selected; the guard adds a condition
+          // of its own, see below.
+          { target: "recorder_inst", when: { simulation: "isaac_sim" },
+            set_arguments: { robot_type: "openarm_v2_isaac" } },
+        ],
+      },
+    } },
+  { name: "robot_commander", provides: ["commander_inst"],
+    options: {
+      ker_commander: {
+        fragments: ["openarm/fragments/ker_commander.json5"],
+        adjustments: [
+          {
+            target: "backbone_inst",              // an instance the launcher's deployments define
+            set_arguments: { upstream_mode: "joints" },
+            set_links: { collision_ctrl: { vacant: "the KER never produces governor_control" } },
+            unset_links: ["leader_left_arm"],
+          },
+        ],
+      },
+    } },
+],
+```
+
+ランチャー自身のトップレベル `adjustments` リストにも、ランチャーの軸を条件とする同じ形式のエントリーを書けます。これにより、各オプションの記述内容をランチャー単位でさらに調整できます。
+
+| 操作 | 効果 |
+|---|---|
+| `set_arguments` | 指定した各引数キーの値を置き換えます（未設定なら新規作成）。ネストされたオブジェクトは丸ごと置き換わります。 |
+| `set_framework` | 指定した各[フレームワーク設定](#framework-optional)（`clock`、`restart`、`topic_rates`）の値を置き換えます（省略した項目は既存値を維持）。たとえばシミュレーションロボットを選ぶオプションの下で、実機と共有するコマンダーやレコーダーをこの選択の[クロックドメイン](#clock-domains)に結び付ける用途に使います。 |
+| `set_links` | 指定した各スロットのエントリー全体を置き換えます（未設定なら新規作成）。値は空スロット（vacant）を含め通常の [links](#links-optional) 文法に従います。 |
+| `add_links` | 指定した各スロットの配列バインディングへ接続先を追記します（未設定なら新規作成）。スロットにスカラー値や空スロットが入っている場合は拒否されます（置き換えは `set_links` の役割です）。独立した複数オプションが 1 つの複数カーディナリティスロットへそれぞれ接続先を追加したり、後から参加する[コピー](#copies)が自身のインスタンスを稼働中インスタンスのセットへ加えたりするのに使います。 |
+| `unset_links` | 指定した各スロットのエントリーを完全に削除し、未設定状態へ戻します。 |
+| `set_daemon_scopes` | 指定した各デーモンターゲットの[スコープ](#daemon_scopes-optional)を置き換えます（未設定なら新規作成）。スコープを削除する操作はありません。コピーの合成内では拒否されるため、スタックインスタンスのスコープはトップレベル・非コピー軸のオプション配下・インスタンス自身の `daemon_scopes` のいずれかに、コピー内インスタンスのスコープはインスタンス自身の `daemon_scopes` に記述してください。 |
+| `set_env_from_launch` | 対象の [`env_from_launch`](#env_from_launch-optional) 全体を指定したオブジェクトで置き換えます。これにより、そのランチャーのインスタンスが使うモデルに必要なキーだけを厳密に指定できます。キーのない空オブジェクト `{}` も有効な操作であり、共有フラグメント内のインスタンスが外部サービスを呼ばないモデルを使う場合などに、起動変数を一切受け取らないようにできます。 |
+
+フラグメント内の調整が最初に実行され（ファイル順）、次にオプションの調整（`components` 軸の宣言順）、最後にランチャーのトップレベル調整が実行されます。同じフィールドへの書き込みは後から実行されたものが勝ちます。
+
+**[コピー](#copies)内のインスタンスを調整が参照するルール：**
+
+次のいずれかに該当する場合、調整の `target` は一致する各コピーの内部で解決されます。
+
+1. コピー軸（`zero_or_more` / `one_or_more`）のオプション配下に書かれている場合。
+2. トップレベルまたは単一選択オプション（`one` / `zero_or_one`）配下にあり、`when` ガードでコピー軸を指定している場合。
+3. その `target` がコピー軸上のオプション*のみ*によって定義されている場合（該当する軸の全コピーに適用されます）。
+
+ガードのない調整が、コピー軸と（自分自身のオプションではない）別の単一選択軸の*両方*で定義されるインスタンス ID を対象としている場合、曖昧であるため合成時に拒否されます。対象の単一選択オプション配下へ移すか、コピー軸でガードを付けてください。
+
+**ターゲットとガードのルール：**
+
+- `target` には単一のインスタンス ID、または一意なインスタンス ID の空でないリスト（順にそれぞれへ適用）を指定できます。
+  ```json5
+  { target: ["framework_controls_inst", "applier_inst"],
+    set_daemon_scopes: { stack: { max_copies: 4, options: [ /* ... */ ] } } }
+  ```
+- 現在の選択でターゲットがデプロイされない場合、その調整はエラーにならず**スキップ**されます。ただし、到達可能な*どの*オプションでも定義されていないインスタンス ID を指定すると、デッドリファレンスとして読み込み時に失敗します。
+- オプション配下の調整はそのオプションが選ばれたときに自動実行されます。別の軸にまたがる追加条件が必要な場合のみ `when` を付けてください。トップレベルのガードはランチャーの軸を、オプション内のガードは他のランチャー軸に加えて[オプション独自の軸](#an-options-own-axes)を参照できます。各軸には単一のオプション名または空でないリストを指定します（リスト内は OR、軸間は AND）。
+  ```json5
+  when: { simulation: ["mujoco", "isaac_sim"] }
+  ```
+  トップレベルや単一選択オプションからコピーへ作用する調整は、ガードに最大 1 つのコピー軸しか指定できず（コピー独自の軸は指定不可）、対象にできるのはそのコピー内またはスタックのインスタンスのみです。
+
+**使い分けの目安**：オペレーターが CLI から選べるようにすべきバリエーションは軸のオプションにしてください。ある選択に伴って自動的に決まる変更は、そのオプション配下の調整として記述します。
+
+## 制約（Constraints） [#constraints]
+
+調整が有効なスタックを微調整するのに対し、**制約**（constraints）は無効な組み合わせを禁止します（たとえば実機専用のステレオカメラをシミュレーターと組み合わせて起動するケースなど）。制約は何かが始まる前に不正な選択を拒否するだけで、オプションを自動選択することはありません。
+
+```json5
+constraints: [
+  // With the ZED camera selected, the robot must be the real one.
+  { when: { camera: "zed" }, requires: [{ robot: "real" }],
+    reason: "the ZED films the physical rig" },
+
+  // The whole combination is refused, no guard needed.
+  { forbids: [{ robot: "mujoco", camera: "zed" }],
+    reason: "the stereo camera pairs with the real rig only" },
+]
+```
+
+| フィールド | 意味 |
+|---|---|
+| `when` | 任意のガード条件（`axis: option` または `axis: [opt1, opt2]`。軸間は AND、リスト内は OR）。省略するとすべての選択に適用。 |
+| `requires` | 満たすべき条件の選択肢リスト（エントリー間は OR、各マップ内は AND）。少なくとも 1 つの選択肢に一致する必要がある。 |
+| `forbids` | 禁止する組み合わせのリスト（エントリー間は OR、各マップ内は AND）。いずれか 1 つでも一致すれば選択を拒否する。 |
+| `reason` | 必須。拒否時にそのまま引用表示される説明文。 |
+
+主なルール：
+
+- すべての制約には `requires` と `forbids` の少なくとも一方を含める必要があり、`when` で固定済みの軸を繰り返したりマップを重複させたりはできません。
+- 未選択の（`zero_or_one`）軸は `when` や `requires` のエントリーに決して一致しません。任意軸と別オプションの組み合わせを禁じるには `forbids` を使い、必須軸については将来追加されるオプションも安全側（fail closed）に倒せるよう `requires` を使うのが望ましいです。
+- 宣言順で最初に違反した制約が適用され、解決された選択全体・該当ルール・`reason` が表示されます。
+- ランチャーの制約はランチャーの軸を参照し、フラグメントの制約はフラグメント独自の軸とランチャーの軸を参照します。`peppy repo index --check` は到達不能な制約、到達不能なオプション、およびデフォルトやファイルデプロイで不正になるスタックを拒否します。
+
+## フラグメント：ランチャーを複数ファイルに分割する [#fragments-splitting-a-launcher-across-files]
+
+複数のランチャーで同じオプション本体を共有するようになったら、独立した**フラグメント**ファイル（`peppy_schema: "launcher_fragment/v1"`）に切り出してください。再利用が不要な場合はインラインオプションのまま完結させておけます。
+
+<Code code={zedCameraFragment} lang="json5" title="fragments/zed_camera.json5" />
+
+フラグメントは相対パスで参照するか、`fragments: [...]` で複数のフラグメントを順に組み合わせられます。
+
+```json5
+options: {
+  mujoco: { fragments: ["fragments/relays.json5", "fragments/mujoco.json5"] },
+  isaac_sim: { fragments: ["fragments/relays.json5", "fragments/isaac_sim.json5"],
+               adjustments: [
+                 { target: "viewer_inst", set_arguments: { renderer: "path_traced" } },
+               ] },
+}
+```
+
+フラグメントのルール：
+
+- **パス境界**：パスは宣言元ドキュメントからの相対パスとして解決され、リポジトリルート（最も近い親の `peppy_repository.json5` のあるディレクトリ、単独ファイルの場合はランチャー自身のディレクトリ）の内側に収まる必要があります。絶対パスやルート外へ脱出するシンボリックリンクは拒否されます。
+- **所有範囲**：フラグメント内の `adjustments` が変更できるのは、そのフラグメント自身がデプロイするインスタンスのみです。フラグメントをまたぐ配線はランチャーのオプション `adjustments` に書きます。フラグメントの `framework` ブロックでは `clocks` のみ宣言できます（ルートの `restart` は不可）。フラグメントは `core_nodes` を宣言でき、選択時にランチャーのプレースホルダーへマージされます。
+- **単独起動は不可**：フラグメントは `peppy repo index` によってランチャーとしてインデックスされず、ランチャー名と衝突しません。また、`peppy repo index --check` によりすべての有効な軸の組み合わせにわたって検証されます。
+
+## オプション独自の軸 [#an-options-own-axes]
+
+オプションフラグメントは、独自のネストされた `components` を宣言できます（カーディナリティは `one` または `zero_or_one` のみで、ネストは 2 階層までです）。たとえば OpenArm ロボットのフラグメントが、独自の `model`、`robot_commander`、`recorder`、`camera_rig` 軸を所有できます。
+
+<details>
+<summary>独自の軸を持つフラグメントの例（`fragments/openarm_sim.json5`）</summary>
+
+```json5
+// fragments/openarm_sim.json5
+{
+  peppy_schema: "launcher_fragment/v1",
+  deployments: [
+    { source: { name: "openarm_backbone", tag: "v1" }, instances: [{ instance_id: "backbone_inst" }] },
+    { model: "openarm_v2" },
+    { robot_commander: "web_commander" },
+    { camera_rig: "none" },
+  ],
+  components: [
+    { name: "model", provides: ["init_inst"],
+      options: {
+        openarm_v1: { deployments: [{ source: { name: "robot_initializer", tag: "v1" },
+                                      instances: [{ instance_id: "init_inst", framework: { clock: "simulation" },
+                                                    arguments: { model: "openarm_v1" }, links: { simulation: "simulation_inst" } }] }] },
+        openarm_v2: { deployments: [{ source: { name: "robot_initializer", tag: "v1" },
+                                      instances: [{ instance_id: "init_inst", framework: { clock: "simulation" },
+                                                    arguments: { model: "openarm_v2" }, links: { simulation: "simulation_inst" } }] }] },
+      } },
+    { name: "robot_commander", role: "robot_commander",
+      options: { web_commander: "web_commander.json5", none: "../../common/fragments/none.json5",
+                 ker_commander: "ker_commander.json5" } },
+    { name: "recorder", cardinality: "zero_or_one", provides: ["recorder_inst"],
+      options: { lerobot_recorder: "lerobot_recorder.json5" } },
+    { name: "camera_rig",
+      options: { none: "../../common/fragments/none.json5", cameras_sim: "cameras_sim.json5" } },
+  ],
+}
+```
+
+</details>
+
+- **`role: "robot_commander"`**（1 オプションにつき最大 1 つ、コピー軸には指定不可）：[リース](/ja/advanced_guides/fleet/)の枠外でロボットを操作するローカル手動コントローラー（リーダーアームやブラウザーパネルなど）を供給する独自軸を示します。[停止（halt）](/ja/advanced_guides/fleet/#the-halt)が発動するとバックボーン経由でロボットが停止し、スタックが停止状態にある間そのロボットを保持します。フリート一覧にも報告されます（`none` はコマンダーなしを意味します）。
+- **スコープ**：フラグメントの `adjustments` と `constraints` は、自身の独自軸とランチャーのトップレベル軸の両方を参照できます。単一ロボット（`one`）軸では、`--with ker_commander` や `--with robot_commander=ker_commander` でフラグメント内の軸へ直接アクセスできます。複数ロボットのコピー軸では、コピー名をプレフィックスに付けます（`--with alpha.ker_commander`）。
+
+## コピー（Copies） [#copies]
+
+`cardinality: "zero_or_more"` または `"one_or_more"` を持つ軸は**コピー**として動作します。コピーとは、同じシミュレーションやフリートスタックを共有する複数台のロボットのように、1 つのオプションを名前付きで複数デプロイする仕組みです。
+
+- コピーのフラグメント内で定義されたすべてのインスタンスには、自動的に `<copy_name>_` のプレフィックスが付与されます（たとえばコピー `alpha` 内の `backbone_inst` は `alpha_backbone_inst` になります）。コピー内のインスタンス同士のリンクにはこのプレフィックスが追従し、共有スタックインスタンス（`simulation_inst` など）へのリンクはプレフィックスなしの ID のまま保持されます。
+- プレフィックスなしのフラグメント ID は[ロボットごとの MCP サーフェス](/ja/advanced_guides/mcp/#per-robot-surfaces)上の公開メンバー名にもなるため、フラグメント内でリネームすると MCP クライアントが渡す名前も変わります。
+- **`zero_or_more`**：0 個以上のコピーで起動でき、起動時（`--join`）や稼働中（`peppy stack join`）にコピーを追加し、任意のコピーを削除（`peppy stack remove`）できます。
+- **`one_or_more`**：起動時に少なくとも 1 つのコピーが必要であり（`deployments` に列挙するか `--join` で指定）、最後の 1 つのコピーの削除は拒否されます。
+
+### ランチャーでコピーを宣言する [#declaring-copies-in-a-launcher]
+
+```json5
+components: [
+  { name: "simulation", provides: ["simulation_inst"],
+    options: { mujoco: "...", isaac_sim: "..." } },
+  { name: "robot", cardinality: "zero_or_more",
+    options: { openarm_sim: "...", so101_sim: "..." } },
+],
+deployments: [
+  { simulation: "mujoco" },
+  { robot: "openarm_sim", with: { robot_commander: "web_commander" }, instances: [
+      { instance_id: "alpha", arguments: { commander_inst: { http_port: 8765 } } },
+      { instance_id: "bravo", with: { model: "openarm_v1" }, arguments: { commander_inst: { http_port: 8766 } } },
+  ] },
+],
+```
+
+各コピーエントリーでは、`instance_id`（名前）、`with`（独自軸の選択）、`arguments`（プレフィックスなしのフラグメント ID をキーとし、その下にパラメーター名を指定）、`adjustments`（`set_daemon_scopes` を除くランチャー調整と同じ操作）を指定できます。親となるオプションエントリー側でも、すべてのコピー（ファイル列挙分および後から join される分）が継承する共通の `with`、`arguments`、`adjustments` を宣言でき、`instances` を省略して起動時にはコピーを 1 つも動かさず将来の join 用デフォルト設定だけを用意することも可能です。1 つのオプションは `deployments` 内で最大 1 エントリーにしか登場できません。
+
+コピー設定の優先順位（弱い順から強い順）：
+1. オプションフラグメントのデフォルト
+2. `deployments` 内のオプションエントリーの `with` / `arguments` / `adjustments`
+3. 各コピー固有の `with` / `arguments` / `adjustments`（または join 時の CLI `--with` / `--set-arguments`）
+
+### コピーの起動・参加・削除 [#launching-joining-and-removing-copies]
+
+```sh
+# Launch default copies from the file
+peppy stack launch openarm_simulation
+
+# Override a listed copy's own axis at launch
+peppy stack launch openarm_simulation --with mujoco,alpha.ker_commander
+
+# Add copies at launch time (comma-separated or repeated --join)
+peppy stack launch physical \
+  --join openarm:alpha@jetson-1 \
+  --join openarm:bravo@jetson-2 \
+  --with xr_commander,bravo.model=openarm_v1,bravo.robot_commander=none
+
+# Add and remove copies dynamically on a running stack
+peppy stack join openarm_sim:charlie --with web_commander \
+  --set-arguments backbone_inst.max_stream_ee_velocity_m_s=0.2 \
+  --set-arguments commander_inst.http_port=8766
+peppy stack remove charlie
+```
+
+- 起動時の `--join OPTION:NAME[@CORE_NODE]` は起動後の `peppy stack join` と同一の合成処理を行うため、起動時に渡せるコピーはすべて稼働中にも動的に join できます。
+- `--set-arguments INSTANCE.ARG=JSON5` は `peppy stack join` 実行時に引数を上書きします（文字列はクォートで囲み、数値は有限値である必要があります）。
+- `join` と `remove` はコーディネーター上で実行してください（または `--core-node <coordinator>` を指定します）。どちらも他のスタック操作と直列化され、影響を受けるマシンのみを予約します。
+
+### コピーとその構成要素を複数マシンへ配置する [#placing-a-copy-and-its-parts-across-machines]
+
+コピーはデフォルトでコーディネーター上で動作し、`@` の後にマシン名を付けるとそのマシンへ配置されます。
+
+- **コピー全体**：`OPTION:NAME@CORE_NODE`（`stack join` や `--join`）、または `--place NAME@CORE_NODE`（ランチャーファイルに列挙されたコピー）。
+- **個別のパーツ**（大容量ディスクを持つマシンにレコーダーだけを置くなど、コピーの独自軸単位での配置）：`--with` の語尾に `@CORE_NODE` を付けます（`stack join` では `--with lerobot_recorder@cn-storage-box`、`stack launch` では `--with delta.lerobot_recorder@cn-storage-box`）。コーディネーターを指すには `@self` を使用します。
+
+```sh
+# OpenArm on jetson-1, its recorder on a machine with a large disk
+peppy stack join openarm_sim:delta@jetson-1 --with lerobot_recorder@cn-storage-box
+```
+
+ランチャーファイルにはコピーのマシン名をハードコードしません（コピーエントリーやコピーフラグメント内では `core_node` と `core_nodes` は禁止されています）。無効な配置（空の `none` オプションへの配置、1 つの軸でのマシン指定衝突、`--place` ではなくスタックレベルの `--with` 軸への `@machine` 指定、`--local` 指定時のリモートマシン配置など）は起動前に拒否されます。
+
+### 稼働中のスタックインスタンスへコピーを接続する [#wiring-copies-into-running-stack-instances]
+
+フリートモニターやロボットごとの MCP サーバーといったスタックレベルのインスタンスは、`one_or_more` または `zero_or_more` のプロデューサースロットやオブザーバースロットを宣言し、コピーオプション側で `add_links` を使って自身のインスタンスを追記することで、新しいコピーを動的に受け入れられます。
+
+```json5
+// In the monitor's peppy.json5
+depends_on: {
+  nodes: [{ name: "openarm_backbone", tag: "v1", link_id: "robots", cardinality: "zero_or_more" }],
+}
+
+// In the launcher under the robot option
+options: {
+  openarm: {
+    fragments: ["openarm/fragments/openarm.json5"],
+    adjustments: [
+      { target: "monitor_inst", add_links: { robots: ["backbone_inst"] } },
+    ],
+  },
+}
+```
+
+```sh
+peppy stack launch monitored          # monitor_inst sees []
+peppy stack join openarm:alpha        # [alpha_backbone_inst]
+peppy stack join openarm:bravo        # [alpha_backbone_inst, bravo_backbone_inst]
+peppy stack remove alpha              # [bravo_backbone_inst]
+```
+
+ファイルに列挙されたコピーおよび join で追加されたコピーとスタックインスタンスとの相互作用ルール：
+
+- **join が稼働中のスタックインスタンスに対して変更できる内容**：（1）`one_or_more` / `zero_or_more` のプロデューサースロットまたはオブザーバースロットへ自身のインスタンスを追記すること、または（2）空（vacant）宣言された `zero_or_one` ペアリングスロットへペアリングすること（`unset_links` で空宣言を解除し、`stack remove` 時に空宣言を復元します）のみです。引数や再起動ポリシーの変更など、稼働中スタックインスタンスへのその他の変更は拒否されます。
+- **空宣言の解除**：コピーが `unset_links` でスタックの空スロットを解除できるのは、そのコピー自身のインスタンスの 1 つがそこへペアリングする場合（`<instance>/<slot>` または `<instance>` のみ）に限られ、以降に同じスロットを解除するコピーも同様です。何もペアリングせずに解除だけ行う設定はコピー起動前に拒否されます。
+- **コピー内のデーモンスコープ**：コピーエントリーとコピーの調整では `daemon_scopes` を宣言・変更できません。コピー内のインスタンスはそれをデプロイするフラグメント内で自身のスコープを宣言し、コピー内のノードはスコープなしでフリートを読み取ります（[`daemon_scopes`](#daemon_scopes-optional)）。
+- **スナップショットと固定ピン**：launch 時にランチャー・フラグメントファイルと解決済みノードのピンがスナップショットとして保存されます。以降の join はそのスナップショットに対して合成され、すでに稼働しているマシン上の既存ノードを再利用します（ランチャーファイルの編集を反映するには再 launch が必要です。コーディネーターが再起動した場合も、join を受け付ける前に再 launch が必要です）。
+
+### コピーに対する `stack remove` と `stack list` の動作 [#how-stack-remove-and-stack-list-work-with-copies]
+
+- **`peppy stack remove NAME`** は、対象コピーのインスタンスを関係する全マシン上で起動の逆順に 1 つずつ停止し（各停止行を表示）、動的セットからメンバーを取り除き、占有していた空ペアリングスロットを元の空状態に戻します。
+  - **拒否されるケース**：そのコピーを削除すると `one_or_more` スロットが空になる場合、`one_or_more` 軸の最後のコピーになる場合、または他のコピーからそのコピーへのリンクが壊れる場合。
+  - **オフラインまたはリセット済みのマシン**：すでにリセット済みのマシンでは停止処理は行われません。オフラインのマシンがある場合はスキップされ、復帰後に `peppy stack reset` でクリアするまで残るインスタンス名が警告表示されます。停止処理が失敗した場合、コピーは一覧に残るため `peppy stack remove` を再試行できます。
+  - **失敗した join**：起動したものをすべて停止し、追加したノードを削除して、スタックの残りは稼働したまま維持します。
+- **`peppy stack list`** は、アクティブな各コピーにつき 1 行のレシピ行（`:` の後ろをそのまま `peppy stack join` の `--with` に貼り付けられます）、そのインスタンス一覧、`Set members:` を表示します。また、`Launch copies`（最初の launch で起動された全コピー。その後の join/remove では変わりません）と、join または remove が進行中であれば `copy_change` も表示します。構造化された `copies`、`launch_copies`、`copy_change`、`set_members` を取得するには `--json` を指定してください。
+
+## 合成された起動内容を監査する [#auditing-a-composed-launch]
+
+`peppy stack resolve` はデーモンを起動せずに任意の合成ランチャーをフラット化し、結果となる素の `launcher/v1` ファイルを **stdout** に、診断レポートを **stderr** に出力します。
+
+```sh
+peppy stack resolve physical --join so101:alpha --with xr_commander,alpha.robot_commander=none,alpha.lerobot_recorder
+```
+
+```
+components: robot_control=(off)  stack_commander=xr_commander
+copy alpha: robot=so101  robot_commander=none  recorder=lerobot_recorder  camera_rig=(off)
+adjustments applied:
+  alpha_backbone_inst.arguments.upstream_mode: "joints" -> "pose"  (so101/fragments/so101.json5)
+  alpha_backbone_inst.links.leader_pose: {"vacant":"upstream_mode joints: arm commands arrive on the joint slot"} -> "headset_inst/right_arm"  (so101/fragments/so101.json5)
+  headset_inst.links.recorder: + alpha_recorder_inst  (physical.json5, option `robot.so101`, copy `alpha`)
+  alpha_recorder_inst.arguments.robot_type: (absent) -> "so101"  (physical.json5, option `robot.so101`)
+adjustments skipped:
+  alpha_backbone_inst: guard robot_commander=so101_leader is not met  (so101/fragments/so101.json5)
+  headset_inst: guard camera_rig=cameras robot_commander=none stack_commander=xr_commander is not met  (physical.json5, option `robot.so101`, copy `alpha`)
+headset_inst: clock `wall`, restart on_failure (default)
+alpha_backbone_inst: clock `wall`, restart on_failure (default)
+alpha_recorder_inst: clock `wall`, restart on_failure (default)
+link rules hold: slot keys, vacancies, pairing coverage, observation sources and clock agreement checked over 5 node manifest(s)
+```
+
+レポートで（`~/.peppy/cache/` を用いてオフラインで）確認される項目：
+
+1. **選択結果と調整**：選択されたすべての軸、コピー、適用された調整（旧値 -> 新値と定義元ファイル）、スキップされた調整（満たされなかったガード条件）。
+2. **クロックと再起動ポリシー**：インスタンスごとの有効なクロックドメインおよび再起動ポリシー（設定元を含む）。
+3. **デーモンスコープ**：エクスポージャーおよびキャッシュ済みノードの [`daemon_scopes`](#daemon_scopes-optional) を検証します（キャッシュになくスキップされたノードマニフェストも注記されます）。
+4. **起動変数**：すべての `required` [`env_from_launch`](#env_from_launch-optional) 変数（``launch variables: the launch needs `A` from the shell that launches: ...``）とすべての `optional` 変数（``launch variables: the launch takes `B` from the shell that launches when that shell holds it: ...``）を、`robot_membership` スコープから join 可能なインスタンスも含めて受け取るインスタンスとともに一覧表示します。また、コーディネーター以外に配置された起動変数付きインスタンス（必須変数により起動が拒否されるものと、任意変数なしで起動するもの）も警告します。このコマンドは環境変数を読み取らないため、値が未設定でも失敗しません。
+5. **リンクルール**：キャッシュ済みのノードマニフェストを読み込み、スロットキー、空スロット、ペアリング網羅性、オブザーベーション元、クロック一致を検証します（キャッシュにマニフェストがない場合は注記を出してスキップします。キャッシュを埋めるには `peppy repo refresh` を実行してください）。コントラクト実装の一致検証は起動時のみ行われます。
+
+stdout に出力されるのは有効なフラット `launcher/v1` ファイルであるため、ファイルへリダイレクトして手動編集し、そのまま起動できます（ただし `robot_membership` スコープを含むランチャーは動的なコピー軸が必要なため、そのインスタンスを削除しない限りフラット起動はできません）。`@machine` で配置されたコピーの各パーツは、フラットファイル内ではそのコピー用の `core_nodes` リンクへ展開されます。
+
+### 1 つのランチャーに対する複数選択の検証 [#many-selections-of-one-launcher]
+
+ランチャー・フラグメント・キャッシュを 1 回だけ読み込み、多数の組み合わせを 1 パスで高速に検証するには、`--selections` に JSONL ファイル（または標準入力を表す `-`）を渡します。
+
+```sh
+peppy stack resolve physical --selections selections.jsonl
+```
+
+```json
+{}
+{"with": ["xr_commander"]}
+{"with": ["xr_commander", "alpha.robot_commander=none"], "join": ["so101:alpha"]}
+```
+
+- 各入力行は任意の `with` と `join` の文字列配列を持つ JSON オブジェクトです（`{}` はデフォルト選択をテストします）。
+- stdout には入力順に選択ごとの JSON 行が 1 行ずつ出力されます。成功時は `{"launcher": ..., "report": [...]}`（非有限数値は `null`）、失敗時は `{"error": "..."}` です。
+- ランチャーと入力ファイル自体が有効であれば終了コードは `0` になり、個々の選択の失敗は stdout の `"error"` レコードとして出力されます。ログは stderr に出力されます。

@@ -27,6 +27,14 @@ from functions.docs import (
     UpdateOutcome,
     UpdateResult,
 )
+from functions.docs_translations import (
+    LOCALE_SPECS,
+    OrphanTranslation,
+    TranslationFailure,
+    TranslationPlan,
+    TranslationSyncResult,
+    TranslationTarget,
+)
 from functions.github import RepoSlug
 from functions.release_docs_gate import (
     DocsPull,
@@ -426,6 +434,7 @@ def _docs_gate(
     open_minor_docs_pr: bool = False,
     skip_docs_check: bool = False,
     skip_video_check: bool = False,
+    skip_translations_check: bool = False,
     shipped: str = "origin/main",
     base: str | None = None,
 ) -> None:
@@ -446,6 +455,7 @@ def _docs_gate(
             open_minor_docs_pr=open_minor_docs_pr,
             skip_docs_check=skip_docs_check,
             skip_video_check=skip_video_check,
+            skip_translations_check=skip_translations_check,
         )
 
 
@@ -500,13 +510,15 @@ class GateCollaborators:
     check_video: MagicMock
     update_video: MagicMock
     record_sections: MagicMock
+    plan_translations: MagicMock
+    sync_translations: MagicMock
 
 
 @pytest.fixture
 def gate() -> Iterator[GateCollaborators]:
     """Stand in for every collaborator of the gate: a clean docs tree, a docs
-    check that finds no gap, a concepts video that agrees with the docs and no
-    open docs pull request, unless a test sets otherwise."""
+    check that finds no gap, a concepts video that agrees with the docs, synced
+    translations, and no open docs pull request, unless a test sets otherwise."""
     tree = FakeTree()
 
     @contextmanager
@@ -540,6 +552,14 @@ def gate() -> Iterator[GateCollaborators]:
         ) as check_video,
         patch("functions.release_docs_gate.update_video") as update_video,
         patch("functions.release_docs_gate.record_sections") as record_sections,
+        patch(
+            "functions.release_docs_gate.plan_translation_sync",
+            return_value=TranslationPlan(),
+        ) as plan_translations,
+        patch(
+            "functions.release_docs_gate.sync_translations",
+            return_value=TranslationSyncResult(),
+        ) as sync_translations,
     ):
         yield GateCollaborators(
             tree=tree,
@@ -553,6 +573,8 @@ def gate() -> Iterator[GateCollaborators]:
             check_video=check_video,
             update_video=update_video,
             record_sections=record_sections,
+            plan_translations=plan_translations,
+            sync_translations=sync_translations,
         )
 
 
@@ -1262,3 +1284,186 @@ def test_find_open_docs_pr_returns_none_when_there_is_no_pr(
         )
         is None
     )
+
+
+# --- translations in the gate ---
+
+
+_STALE_TARGET = TranslationTarget(
+    page="quickstart.mdx",
+    locale=LOCALE_SPECS[0],
+    english_sha256="a" * 64,
+    is_new=False,
+)
+_ORPHAN_TRANSLATION = OrphanTranslation(page="removed.mdx", locale=LOCALE_SPECS[0])
+
+
+def test_docs_gate_opens_one_pr_when_only_translations_are_stale(
+    gate: GateCollaborators,
+) -> None:
+    plan = TranslationPlan(stale=(_STALE_TARGET,), orphans=(_ORPHAN_TRANSLATION,))
+    gate.plan_translations.return_value = plan
+    gate.sync_translations.side_effect = _editing(
+        gate.tree,
+        "docs/src/content/docs/fr/quickstart.mdx",
+        TranslationSyncResult(
+            updated=(_STALE_TARGET,), removed=(_ORPHAN_TRANSLATION,)
+        ),
+    )
+
+    with pytest.raises(SystemExit) as excinfo:
+        _docs_gate()
+
+    assert excinfo.value.code == 1
+    assert gate.sync_translations.call_count == 1
+    assert gate.sync_translations.call_args.args == (REPO_ROOT, plan)
+    assert gate.sync_translations.call_args.kwargs["time_budget_seconds"] > 0
+    gate.push_branch.assert_called_once_with(
+        SYNC_BRANCH, Path("/repo/docs"), "docs: sync translations with English"
+    )
+    title, body = gate.open_pr.call_args.args[3:5]
+    assert title == f"docs: sync translations with English ({DEV_COMMIT[:12]})"
+    assert "- Updated `quickstart.mdx` (fr)" in body
+    assert "- Removed `fr/removed.mdx`" in body
+    assert EM_DASH not in body
+
+
+def test_docs_gate_folds_english_gaps_and_translations_into_one_pr(
+    gate: GateCollaborators,
+) -> None:
+    gate.check.return_value = CheckResult(changes=(_BLOCKING_CHANGE,))
+    gate.update.side_effect = _editing(
+        gate.tree, DOCS_PAGE, _update_result("implemented", _BLOCKING_CHANGE)
+    )
+    plan = TranslationPlan(stale=(_STALE_TARGET,))
+    gate.plan_translations.return_value = plan
+    gate.sync_translations.side_effect = _editing(
+        gate.tree,
+        "docs/src/content/docs/fr/quickstart.mdx",
+        TranslationSyncResult(updated=(_STALE_TARGET,)),
+    )
+
+    with pytest.raises(SystemExit):
+        _docs_gate()
+
+    gate.push_branch.assert_called_once_with(
+        SYNC_BRANCH, Path("/repo/docs"), "docs: sync with the code being released"
+    )
+    gate.open_pr.assert_called_once()
+    body = gate.open_pr.call_args.args[4]
+    assert "- `docs/x.mdx`: document --verbose" in body
+    assert "- Updated `quickstart.mdx` (fr)" in body
+
+
+def test_docs_gate_stops_on_open_pr_before_syncing_translations(
+    gate: GateCollaborators,
+) -> None:
+    gate.plan_translations.return_value = TranslationPlan(stale=(_STALE_TARGET,))
+    gate.find_pr.return_value = "https://github.com/test-owner/test-repo/pull/7"
+
+    with pytest.raises(SystemExit) as excinfo:
+        _docs_gate()
+
+    assert excinfo.value.code == 1
+    gate.sync_translations.assert_not_called()
+
+
+def test_docs_gate_skips_translations_when_asked(gate: GateCollaborators) -> None:
+    _docs_gate(skip_translations_check=True)
+
+    gate.plan_translations.assert_not_called()
+    gate.sync_translations.assert_not_called()
+
+
+def test_docs_gate_uses_translations_branch_when_docs_and_video_skipped(
+    gate: GateCollaborators,
+) -> None:
+    plan = TranslationPlan(stale=(_STALE_TARGET,))
+    gate.plan_translations.return_value = plan
+    gate.sync_translations.side_effect = _editing(
+        gate.tree,
+        "docs/src/content/docs/fr/quickstart.mdx",
+        TranslationSyncResult(updated=(_STALE_TARGET,)),
+    )
+
+    with pytest.raises(SystemExit):
+        _docs_gate(skip_docs_check=True, skip_video_check=True)
+
+    branch = f"auto/translations-update-{DEV_COMMIT[:12]}"
+    assert gate.push_branch.call_args.args[0] == branch
+    assert gate.open_pr.call_args.args[2] == branch
+
+
+def test_docs_gate_raises_when_translation_sync_changed_nothing(
+    gate: GateCollaborators,
+) -> None:
+    gate.plan_translations.return_value = TranslationPlan(stale=(_STALE_TARGET,))
+    gate.sync_translations.return_value = TranslationSyncResult(
+        updated=(_STALE_TARGET,)
+    )
+
+    with pytest.raises(ReleaseError, match="nothing changed under 'docs/'"):
+        _docs_gate()
+
+
+def test_docs_gate_opens_pr_preserving_docs_fixes_when_some_translations_fail(
+    gate: GateCollaborators,
+) -> None:
+    gate.check.return_value = CheckResult(changes=(_BLOCKING_CHANGE,))
+    gate.update.side_effect = _editing(
+        gate.tree, DOCS_PAGE, _update_result("implemented", _BLOCKING_CHANGE)
+    )
+    plan = TranslationPlan(stale=(_STALE_TARGET,))
+    gate.plan_translations.return_value = plan
+    gate.sync_translations.return_value = TranslationSyncResult(
+        failed=(
+            TranslationFailure(
+                target=_STALE_TARGET,
+                reason="translation 'docs/src/content/docs/fr/quickstart.mdx' still fails parity checks:\n- code block #1 body differs",
+            ),
+        )
+    )
+
+    with pytest.raises(SystemExit) as excinfo:
+        _docs_gate()
+
+    assert excinfo.value.code == 1
+    body = gate.open_pr.call_args.args[4]
+    assert "- `docs/x.mdx`: document --verbose" in body
+    assert "Translations left for the next run" in body
+    assert (
+        "- `fr/quickstart.mdx`: translation 'docs/src/content/docs/fr/quickstart.mdx' still fails parity checks:\n"
+        "  - code block #1 body differs" in body
+    )
+
+
+def test_docs_gate_raises_when_all_translations_fail_and_nothing_else_changed(
+    gate: GateCollaborators,
+) -> None:
+    gate.plan_translations.return_value = TranslationPlan(stale=(_STALE_TARGET,))
+    gate.sync_translations.return_value = TranslationSyncResult(
+        failed=(TranslationFailure(target=_STALE_TARGET, reason="parity mismatch"),)
+    )
+
+    with pytest.raises(ReleaseError, match="translation sync failed for every target"):
+        _docs_gate()
+
+
+def test_docs_gate_subtracts_elapsed_gate_time_from_translation_budget(
+    gate: GateCollaborators,
+) -> None:
+    gate.plan_translations.return_value = TranslationPlan(stale=(_STALE_TARGET,))
+    gate.sync_translations.side_effect = _editing(
+        gate.tree,
+        "docs/src/content/docs/fr/quickstart.mdx",
+        TranslationSyncResult(updated=(_STALE_TARGET,)),
+    )
+    # 1200 seconds elapsed before translation sync starts leaves 1500s of the 2700s budget.
+    ticks = iter([100.0, 1300.0])
+    with (
+        patch("functions.release_docs_gate.time.monotonic", side_effect=lambda: next(ticks)),
+        pytest.raises(SystemExit),
+    ):
+        _docs_gate()
+
+    assert gate.sync_translations.call_args.kwargs["time_budget_seconds"] == pytest.approx(1500.0)

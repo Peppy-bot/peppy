@@ -1,0 +1,186 @@
+---
+title: インストール
+description: システムに Peppy をインストールする方法
+sidebar:
+  order: 2
+---
+
+import { Steps, Tabs, TabItem } from '@astrojs/starlight/components';
+
+`peppy` をインストールするには、ターミナルで次のコマンドを実行します。
+
+```sh
+curl -fsSL https://peppy.bot/install.sh | sh
+```
+
+対応プラットフォーム：
+
+- **Linux（64 ビット x86_64 または aarch64、glibc 2.38 以降）**：Ubuntu 24.04 以降（および `/etc/os-release` の `ID` または `ID_LIKE` で識別される派生ディストリビューション）、Debian 13 以降（`ID=debian` のみ。Devuan などの Debian 派生ディストリビューションは非対応）、および 64 ビット版 Raspberry Pi OS（[Raspberry Pi](#raspberry-pi) を参照）。Ubuntu 24.04 でテスト済みです。
+- **macOS**：Apple Silicon。
+
+インストーラーはパッケージアーキテクチャ（64 ビットカーネル上で 32 ビットユーザーランドが動作している場合があるため `dpkg --print-architecture` を使用）と glibc バージョン（Ubuntu 派生ディストリビューションは独自のリリース番号を持つため `getconf GNU_LIBC_VERSION` を使用）を確認します。非対応システム（32 ビット環境、Ubuntu 22.04 や Debian 12 のような glibc 2.38 未満の環境、Fedora、Arch Linux など）では、システムを変更せずに終了します。
+
+インストーラーがセットアップする内容：
+
+- **CLI バイナリ**：`peppy` を `PATH` に配置します。
+- **コンテナーの前提環境（Linux）**：`peppy container setup` を実行し、`uidmap`、`squashfs-tools`、`fuse2fs` をインストールします。また、ユーザー名前空間が制限されている環境では AppArmor プロファイルも設定します（[コンテナー](/ja/advanced_guides/containers/#setup-linux)）。これは素の Docker や Podman イメージ（`ubuntu:24.04`、`debian:trixie`）内でも動作します。コンテナー内ではホストサービスのセットアップ（D-Bus/linger）がスキップされ、非 root デーモンは展開済みイメージからコンテナーノードを実行します（[overlayfs 上のノードイメージ](/ja/advanced_guides/containers/#node-images-on-overlayfs)）。
+- **バックグラウンドサービスとリポジトリインデックス**：`peppy` ユーザーサービスをインストールし、デフォルトリポジトリをインデックスします。`PEPPY_NO_SERVICE_INSTALL=1` を設定すると両方をスキップします。その場合、`peppy repo init` と `peppy repo update` を実行するまで、名前指定での起動は `nodes.json5 not found or empty` で失敗します。
+
+:::note
+特定のバージョンをインストールするには、`PEPPY_VERSION` を設定します。
+
+```sh
+curl -fsSL https://peppy.bot/install.sh | PEPPY_VERSION="v0.20.0" sh
+```
+:::
+
+ダウンロードの代わりにローカルのリリースアーカイブからインストールするには、次のように実行します。
+
+```sh
+curl -fsSL https://peppy.bot/install.sh | sh -s -- ./peppy-x86_64-unknown-linux-gnu.tgz
+```
+
+デーモンがすでに稼働中の場合、インストーラーは置き換え前に確認プロンプトを表示します。非対話式でインストールする場合は `PEPPY_FORCE_REINSTALL=1` を設定してください。
+
+各 Peppy リリースは、そのバージョン向けに公開されたハブタグを参照します（[リポジトリ](/ja/advanced_guides/repositories/)を参照）。Peppy をアップグレードまたはダウングレードすると、次回のデーモン起動時にデフォルトのハブコンテンツが自動的に更新されます。
+
+### Raspberry Pi [#raspberry-pi]
+
+対応ボードは **BCM2712** SoC を搭載した **Raspberry Pi 5**、**Raspberry Pi 500**、**Compute Module 5** です。インストーラーは `/sys/firmware/devicetree/base` を確認します（`compatible` に `raspberrypi,` と `brcm,bcm2712` が含まれている必要があります）。旧世代ボード（Raspberry Pi 4、3 など）は OS に関係なく拒否されます。
+
+対応ボードでは、[Raspberry Pi Imager](https://www.raspberrypi.com/software/) を使用して Debian 13（`trixie`）以降をベースにした **Raspberry Pi OS（64 ビット）**、または上記の対応 Ubuntu/Debian ディストリビューションをインストールしてください。Raspberry Pi OS（`/etc/rpi-issue` で検出）では、次のいずれかに該当する場合、インストーラーは変更を加えずに停止します。
+
+- デバイスツリーに Raspberry Pi ボードの記述がない場合。
+- OS が 32 ビット版である場合（64 ビットカーネル上であっても `armhf` ユーザーランドの場合）。
+- OS が Debian 12（`bookworm`、Raspberry Pi Imager では Legacy として表示）ベースであり、glibc 2.36 を搭載している場合。
+
+### インストーラーの環境変数 [#installer-environment-variables]
+
+| 変数 | 効果 |
+| --- | --- |
+| `PEPPY_VERSION` | インストールするバージョン（デフォルト：最新版） |
+| `PEPPY_HOME` | インストール先プレフィックス（デフォルト：`~/.peppy`） |
+| `PEPPY_BIN_DIR` | バイナリのインストールディレクトリ（デフォルト：`$PEPPY_HOME/bin`） |
+| `PEPPY_REPOURL` | ダウンロード元のベース URL（デフォルト：`https://peppy.bot`） |
+| `PEPPY_DOWNLOAD_URL` | ダウンロード URL 全体を上書きする |
+| `PEPPY_NO_PATH_UPDATE` | シェルの `PATH` 設定の更新をスキップする |
+| `PEPPY_FORCE_REINSTALL` | デーモン稼働中の確認プロンプトをスキップする |
+| `PEPPY_NO_ROOT_INSTALL` | `sudo` の実行やパッケージのインストールを行わない。必須のコンテナーパッケージが不足している場合はインストールコマンドを表示して失敗する（`fuse2fs` は警告のみ）。AppArmor の設定は `peppy container setup` に委ねる。 |
+| `PEPPY_NO_SERVICE_INSTALL` | サービスのインストールとリポジトリの初期化・更新をスキップする |
+| `PEPPY_NO_CONTAINER_SETUP` | Apptainer コンテナー設定とパッケージのインストールをスキップする |
+
+## Peppy のアップデート [#updating-peppy]
+
+既存のインストールを最新リリースへアップデートするには、次を実行します。
+
+```sh
+peppy update
+```
+
+`peppy update` はアーカイブをダウンロードする前に最新リリースを確認します。すでに最新リリースであれば、バイナリの変更もデーモンの再起動も行わずに終了します。新しいリリースがあるとき、`peppy update` は次の手順を実行します。
+
+1. リリースアーカイブをダウンロードし、gzip チェックサムを検証します。
+2. 新しい `peppy --version` を実行し、このマシンで動作しない場合や対象リリースのバイナリでない場合は変更を加えずに停止します。
+3. アップデートと同じスコープ（ユーザーレベル、または sudo で実行した場合はシステム全体）でバックグラウンドサービスがインストールされていれば、それを停止してアンインストールします。
+4. インストールディレクトリ内の `peppy`、`honezd`、および同梱の Apptainer と Lima を置き換えます。置き換えに失敗した場合は、元のファイルを復元してサービスを再起動します。
+5. Linux では `peppy container setup` を実行します。
+6. デフォルトリポジトリを同期します（`peppy repo init`）。
+7. 手順 3 でバックグラウンドサービスを停止していた場合は、新しいバイナリでサービスを再インストールして起動し、リポジトリインデックスを更新します（`peppy repo update`）。
+
+手順 5 または 6 が失敗しても手順 7 は続行されます。手順 5 から 7 のいずれかが失敗した場合、`peppy update` は未完了のステップ名と、それを完了するためのコマンドを表示します。システム全体のサービスがインストールされている状態で sudo なしで `peppy update` を実行した場合、またはサービス自体が未インストールの場合は、`peppy update` はデーモンの再起動やリポジトリインデックスの更新を行いません。稼働中のデーモンがあれば手動で再起動した上で、`peppy repo update` を実行してください。
+
+`peppy update` は上記のテーブルにあるインストーラー環境変数を参照します。
+
+- `PEPPY_NO_ROOT_INSTALL`：`peppy container setup` の代わりに `peppy container status --packages` を実行し、sudo を使わずにチェックします。コンテナービルドに必要なパッケージが不足していると失敗します。
+- `PEPPY_NO_CONTAINER_SETUP`：手順 5 をスキップします。
+- `PEPPY_NO_SERVICE_INSTALL`：手順 3、6、7 をスキップします。
+
+バックグラウンドデーモンでユーザーノードが稼働している場合、`peppy update` はデーモン停止前に確認プロンプトを表示します。アイドル状態のデーモンはプロンプトなしで再起動します。
+
+アップデートが完了前に中断された場合（Ctrl-C など）、次回の `peppy update` がインストールディレクトリに残されたファイルを自動的に削除します。同一のインストールに対して 2 つの `peppy update` を同時に実行することはできません。
+
+利用可能なフラグ：
+
+| フラグ | 効果 |
+| --- | --- |
+| `--check` | ダウンロードやインストールを行わず最新リリースのみを確認する |
+| `--version <version>` | 特定のリリースバージョンをインストールする（例：`peppy update --version v0.39.0`） |
+| `--force` | すでに対象バージョンであっても再インストールする |
+| `-y`, `--yes` | アクティブなユーザーノードが稼働中の確認プロンプトをスキップする |
+
+## インストールの確認 [#verifying-the-installation]
+
+サービスはデフォルトでユーザーレベルにインストールされます。システム全体にインストールするには、sudo を付けて `peppy service install` を実行します。以下のスニペットはデフォルトのユーザーレベルインストールを前提としています。サービスが稼働していることは次のコマンドで確認できます。
+
+<Tabs>
+  <TabItem label="Linux">
+    ```sh
+    systemctl --user status peppy
+    ```
+  </TabItem>
+  <TabItem label="macOS">
+    ```sh
+    launchctl list bot.peppy
+    ```
+  </TabItem>
+</Tabs>
+
+<details>
+<summary>**サービスの管理（任意）**</summary>
+
+`peppy` にはプラットフォームに依存しない独自のサービス管理コマンドが用意されており、インストーラー自身もこれらを実行しています。
+
+```sh
+peppy service install     # install the background service
+peppy service stop        # stop it
+peppy service uninstall   # remove it
+```
+
+サービスをインストールする前に、`peppy service install` はデーモンが起動時に読み込むファイル（デーモン設定 `~/.peppy/conf/peppy_config.json5`、プラットフォーム登録情報、このマシンの証明書）を検証します。これらでデーモンを起動できない場合、コマンドはデーモン側のエラーを表示して停止し、何もインストールしません。たとえば、設定ファイルに存在しないトップレベルキーがある場合はキー名とファイル名を含むエラーを返し、登録情報が読み込めない場合はマシンの再登録手順を示すエラーを返します。
+
+代わりに各プラットフォーム標準のサービスマネージャーから直接操作することもできます。
+
+<Tabs>
+  <TabItem label="Linux">
+    サービスを開始する：
+    ```sh
+    systemctl --user start peppy
+    ```
+
+    サービスを停止する：
+    ```sh
+    systemctl --user stop peppy
+    ```
+
+    サービスを再起動する：
+    ```sh
+    systemctl --user restart peppy
+    ```
+  </TabItem>
+  <TabItem label="macOS">
+    サービスを開始する：
+    ```sh
+    launchctl load ~/Library/LaunchAgents/bot.peppy.plist
+    ```
+
+    サービスを停止する：
+    ```sh
+    launchctl unload ~/Library/LaunchAgents/bot.peppy.plist
+    ```
+
+    サービスを再起動する：
+    <Steps>
+    1. サービスをアンロードする：
+       ```sh
+       launchctl unload ~/Library/LaunchAgents/bot.peppy.plist
+       ```
+
+    2. サービスをリロードする：
+       ```sh
+       launchctl load ~/Library/LaunchAgents/bot.peppy.plist
+       ```
+    </Steps>
+  </TabItem>
+</Tabs>
+
+</details>

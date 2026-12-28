@@ -1,0 +1,242 @@
+---
+title: 节点栈话题
+description: 查看运行中节点栈每个话题的发布频率、消息丢失情况和投递延迟，并声明话题必须维持的频率
+sidebar:
+  order: 15
+---
+
+`peppy stack topics` 用于查看**运行中**节点栈各个话题的实际状态：生产者的发布频率、每个订阅者的接收频率、传输过程中丢失的消息数以及消息的投递耗时。如果某个话题声明了频率但实际发布频率低于该值，它会被标记出来，并且对应实例在 `peppy stack list` 中会显示为 `degraded`。
+
+你可以用它直接回答诸如“这条机械臂是否以承诺的 100 Hz 发布关节状态？”、“规划器是否收到了相机的每一帧图像？”以及“订阅者读到消息时，消息已经过了多久？”之类的问题。这些数据随时可得：每个节点从启动起就会持续测量自身话题，因此在话题变慢的当下就能直接发现，无需运行额外测试，也不会向节点栈注入额外消息。
+
+## 运行方式 [#running-it]
+
+守护进程必须正在运行且已加载节点栈（参见[节点栈](/zh-hans/guides/node_stack/)）。
+
+```sh
+# Each topic of the stack, with one row for each of its subscribers.
+peppy stack topics
+
+# The same picture as one line of JSON.
+peppy stack topics --json
+```
+
+该命令会向联邦中所有在线的核心节点查询并合并结果：在一台机器上发布、在另一台机器上订阅的话题，其发布者与订阅者会合并显示在同一行中。传入 `--core-node <name>` 则仅向指定的核心节点查询。
+
+## 解读输出表格 [#reading-the-table]
+
+```
+┌───────────────────────┬──────────┬───────────┬──────────┬────────────┬──────────┬──────┬─────────┬────────┬────────┬────────┬───────────┐
+│ TOPIC                 │ FROM     │ TO        │ DECLARED │ PUBLISHED  │ RECEIVED │ LOST │ DROPPED │ P50    │ P90    │ MEAN   │ CLOCK     │
+├───────────────────────┼──────────┼───────────┼──────────┼────────────┼──────────┼──────┼─────────┼────────┼────────┼────────┼───────────┤
+│ frames                │ camera_1 │ arm_1     │ -        │ 30 Hz      │ 29.5 Hz  │ 7    │ 3       │ 1.50ms │ 3.00ms │ 1.55ms │ corrected │
+│                       │ @core_b  │ @core_a   │          │            │          │      │         │        │        │        │ ±40µs     │
+│ joint_state           │ arm_1    │ planner_1 │ 100 Hz   │ 31.2 Hz    │ 31.2 Hz  │ 0    │ 0       │ 210µs  │ 420µs  │ 260µs  │ same-host │
+│ (contract arm:v1)     │ @core_a  │ @core_a   │          │ below rate │          │      │         │        │        │        │           │
+│ joint_state           │ arm_1    │ viewer_1  │ 100 Hz   │ 31.2 Hz    │ 31.1 Hz  │ 2    │ 0       │ -      │ -      │ -      │ flagged   │
+│ (contract arm:v1)     │ @core_a  │ @core_b   │          │ below rate │          │      │         │        │        │        │           │
+│ state                 │ arm_1    │ -         │ 250 Hz   │ -          │ -        │ -    │ -       │ -      │ -      │ -      │ -         │
+│ (pairing arm_link:v1) │ @core_a  │           │          │            │          │      │         │        │        │        │           │
+│ to leader_1@core_b    │          │           │          │            │          │      │         │        │        │        │           │
+└───────────────────────┴──────────┴───────────┴──────────┴────────────┴──────────┴──────┴─────────┴────────┴────────┴────────┴───────────┘
+
+flagged: joint_state (contract arm:v1) from arm_1@core_a to viewer_1@core_b: some delivery times are below zero or above 5 s after the correction: the clocks of the producer and of the subscriber are too far apart; synchronize them with PTP or NTP
+```
+
+每个话题会为接收它的每一个实例显示一行；如果没有任何实例订阅，则显示一行且 `TO` 列为 `-`。各行按话题名称排序。即使某个生产者已经停止，或随其所在机器离开了联邦，订阅者仍会保留针对该生产者的计数，但表格中不会再为其显示行：只有当生产者仍由其所属核心节点的守护进程运行时，才会出现在表格中。
+
+- **`TOPIC`**：话题名称。属于[契约](/zh-hans/advanced_guides/contract_implementation/)或[配对](/zh-hans/advanced_guides/pairing/)的话题会在第二行注明其所属文档，配对话题还会在第三行注明目标对端。当话题低于其声明频率时，名称会以黄色显示。
+- **`FROM`** / **`TO`**：发布该话题的实例与接收该话题的实例，均附带各自所在的核心节点名称。
+- **`DECLARED`**：话题必须维持的声明频率（参见[声明话题频率](#declaring-the-rate-of-a-topic)）；未声明时显示 `-`。
+- **`PUBLISHED`**：生产者的实际发布频率。低于声明频率时，下方会标注 `below rate`。
+- **`RECEIVED`**：该订阅者在最近 5 秒内的接收频率。对于每秒发布一条及以上消息的话题，若该值低于 `PUBLISHED`，说明两个实例之间发生了消息丢失。
+- **`LOST`**：自该订阅者启动以来，生产者已发布但订阅者未收到的消息数。参见[两种消息丢失](#the-two-losses)。
+- **`DROPPED`**：订阅者已收到，但在节点代码读取前被自身队列丢弃的消息数。该计数针对整个订阅对象，因此若同一订阅者通过同一个订阅读取多个生产者，这些行会显示相同的数值。
+- **`P50`** / **`P90`** / **`MEAN`**：最近 128 条消息的投递延迟，即从生产者发布消息的时刻到订阅者收到该消息的时刻之间的耗时。
+- **`CLOCK`**：投递延迟数据的可信程度。参见[投递延迟与时钟](#delivery-latency-and-clocks)。
+
+`PUBLISHED` 是在该话题统计窗口内计算出的消息速率：窗口长度为最近 5 秒，如果按声明频率发布 5 条消息所需时间更长，则取该更长的时间。`RECEIVED` 始终基于最近 5 秒计算，因此对于声明频率低于 1 Hz 的话题，该值会在零和高于发布频率的数值之间波动，此时应以 `LOST` 列判断是否丢消息。在守护进程完整跟踪该话题满一个统计窗口之前，频率列会显示 `-`。频率数值保留三位有效数字，例如 `31.2 Hz`、`0.051 Hz`。
+
+表格下方会逐行说明每条 `flagged` 延迟的具体原因、每个未提供测量数据的实例，以及每个无响应的核心节点及其原因。只要存在无响应的核心节点，命令会输出其他节点返回的结果并以非零状态码退出。
+
+## 声明话题频率 [#declaring-the-rate-of-a-topic]
+
+话题通过 `rate_hz` 声明必须维持的频率，其值为大于零的赫兹数，范围为 `1e-9` 到 `1e9`。未设置 `rate_hz` 时，话题仍会被测量，但永远不会被标记为频率不达标。
+
+节点可在 `interfaces.topics.emits` 中的话题条目上声明该字段：
+
+```json5
+interfaces: {
+  topics: {
+    emits: [
+      {
+        name: "joint_state",
+        description: "The position and the speed of each joint.",
+        qos_profile: "sensor_data",
+        rate_hz: 100,
+        message_format: { positions: { $type: "array", $items: "f64" } },
+      },
+    ],
+  },
+},
+```
+
+[契约](/zh-hans/advanced_guides/contract_implementation/#1-the-contract-document)和[配对](/zh-hans/advanced_guides/pairing/#define-the-pairing)也可以用同样的方式在其 `topics` 列表的话题条目上声明 `rate_hz`：届时所有发布该话题的节点都会继承这一频率要求。
+
+当频率取决于具体设备或部署环境时，共有三个位置可以逐级覆盖文档中的频率，优先级从低到高依次为：
+
+1. **契约或配对文档**：话题条目上的 `rate_hz`。
+2. **节点清单**：`topics.emits` 条目上的 `rate_hz`。在契约或配对条目中，它与 `link_id` 和 `name` 并列：`{ link_id: "arm", name: "joint_state", rate_hz: 250 }`。
+3. **启动器**：实例配置中的 [`framework.topic_rates`](/zh-hans/guides/launch_files/#framework-optional)。
+
+在 `topics.emits` 条目中，`rate_hz` 既可以是具体数字，也可以是对节点[参数](/zh-hans/reference/parameters/)的引用 `"${parameters:<path>}"`，方便通过参数决定发布频率的节点使用：
+
+```json5
+interfaces: {
+  topics: {
+    emits: [{ link_id: "cam", name: "video_stream", rate_hz: "${parameters:video.frame_rate}" }],
+  },
+},
+execution: {
+  parameters: { video: { frame_rate: "u16" } },
+},
+```
+
+所引用的参数必须是节点的数值类型参数，这一点会在 `peppy node add` 时校验。每个实例将使用各自参数值对应的频率。如果某个实例传入的值不构成有效频率（例如用 `0` 表示“尽可能快地发布”），则视作该节点条目未声明频率：话题将采用启动器为其指定的频率，否则回退到所属契约或配对中的频率；如果三者均未声明，则该话题无声明频率。
+
+启动器在单个实例的 `framework` 块中为各话题设置频率，每个话题一条记录，包含其 `name`、所属 `topics.emits` 条目的 `link_id`（若有）以及数值类型的 `rate_hz`：
+
+```json5
+instances: [
+  {
+    instance_id: "arm_inst",
+    framework: {
+      topic_rates: [
+        { name: "wrench", rate_hz: 500 },
+        { link_id: "arm", name: "joint_state", rate_hz: 250 },
+      ],
+    },
+  },
+],
+```
+
+如果为该实例所属节点并不发布的话题指定频率，或者为同一话题指定了两个频率，启动会被拒绝。
+
+## 话题低于声明频率 [#a-topic-below-its-declared-rate]
+
+守护进程每秒向各个实例查询一次计数，并将每个声明了频率的话题的实际发布频率与声明频率进行比较：
+
+- **低于声明频率的 75 %** 时，该话题被标记为异常。
+- **达到或超过 85 %** 时，已标记的话题恢复正常。两者之间的迟滞区间可以避免频率在阈值附近波动时反复切换状态。
+- **刚启动时**，在守护进程跟踪满一个统计窗口（5 秒，或按声明频率发布 5 条消息所需时间，取较大者）之前，不会对该话题做出判定。若满一个窗口后仍未发布任何消息，则频率为 0 Hz，并会被标记。
+- **配对话题**仅在其槽位绑定了对端时才参与判定，且针对每个对端独立判定。没有对端时，节点无发送对象。当已标记话题的对端离开后，不再对其进行判定，该话题也会从实例的已标记话题列表中移除。
+- **正在停止的实例**从停止流程一开始便不再参与判定：关闭中的节点不会继续发布。没有运行进程的实例不存在已标记话题。
+
+被标记的话题会体现在以下三个位置：
+
+- `peppy stack topics` 将话题名称标黄，并在发布频率下方显示 `below rate`。
+- `peppy stack list` 在 [`HEALTH`](/zh-hans/guides/node_stack/#instance-health-and-lifecycle) 列中将该实例显示为 `degraded`，并在 `Flagged topics` 下方列出该话题；`peppy node info` 显示同样的信息。如果实例未响应健康检查，则会显示为 `unhealthy`，且不列出已标记话题。
+- 节点栈日志会在话题低于频率时记录一行日志（[OpenTelemetry 日志导出](/zh-hans/advanced_guides/opentelemetry/)会将其作为告警发送），并在频率恢复或已标记配对话题的对端离开时各记录一行信息日志：
+
+  ```
+  Instance 'arm_1' of node 'arm_driver:v1' publishes topic `joint_state (contract arm:v1)` at 31.2 Hz, below 75 % of its declared rate of 100 Hz
+  Instance 'arm_1' of node 'arm_driver:v1' publishes topic `joint_state (contract arm:v1)` at 98.7 Hz, back at 85 % or more of its declared rate of 100 Hz
+  Instance 'arm_1' of node 'arm_driver:v1' publishes topic `state (pairing arm_link:v1) to leader_1@core_b` no more: its peer left while the topic was below its declared rate of 250 Hz
+  ```
+
+话题变慢不会产生其他副作用。实例的健康检查保持独立：`degraded` 状态的实例仍然存活并正常响应健康检查，守护进程绝不会因为话题频率不达标而终止或重启实例。
+
+## 两种消息丢失 [#the-two-losses]
+
+消息可能在两个环节丢失，表格将它们分开统计，因为二者的成因不同。
+
+- **`LOST`** 统计传输层未能送达的消息数。每个生产者会为话题上的每条发布消息依次编号，订阅者一旦发现编号出现间隔，就会将缺失数量计入 `LOST`。如果乱序晚到的消息恰好填补了最近 64 个编号内的空缺，该计数会相应减回：它只是迟到，并非丢失。使用 `sensor_data` 或 `standard` [QoS 配置](/zh-hans/advanced_guides/topics/#emitting-a-topic)的话题在网络或订阅者跟不上时会丢弃消息，因此 `LOST` 持续增长意味着两个实例之间的传输路径无法承载当前的发布频率和消息体积。
+- **`DROPPED`** 统计已经送达订阅者、但在节点代码来得及读取前就被订阅队列丢弃的消息数。对于只保留最新消息的订阅，这是正常行为。`DROPPED` 持续增长说明订阅者代码的消费速度慢于生产者的发布速度。
+
+订阅者从收到每个生产者的第一条消息开始计数：在其启动前发布的消息不计为丢失。当生产者重启时，消息编号重新开始，订阅者会随之切到新的编号序列，不会误计为丢失。
+
+## 投递延迟与时钟 [#delivery-latency-and-clocks]
+
+每条消息都携带发布时刻生产者的挂钟时间戳。订阅者在收到消息时读取自己的挂钟时钟，并为每个生产者保留最近 128 条消息的时间差。`CLOCK` 列说明两端时钟的对比情况：
+
+- **`same-host`**：两端读取的是同一时钟，因此延迟完全精确。生产者和订阅者运行在同一个核心节点上，且共享同一时钟（同为主机时钟，或同在守护进程运行容器的虚拟机中）。
+- **`corrected`**：两端使用不同时钟，订阅者所在的守护进程已根据两者的时钟偏差对每条投递耗时进行了校正。`±` 后面的数值表示校正的最大可能误差，等于测量时钟偏差的各次往返耗时的一半之和。
+- **`flagged`**：投递耗时不可信，该行不显示延迟数值。原因可能是校正所需的时钟偏差尚无测量值，或者校正后的耗时低于零且超出 `±` 误差范围，或超过 5 秒，说明两端时钟相差过大，需要使用 PTP 或 NTP 同步机器时钟。如果两端共用同一时钟却出现耗时小于零或大于 5 秒，则说明该时钟在消息传输期间发生了跳变。表格下方会给出具体原因。
+- **`-`**：订阅者尚无来自该生产者的投递耗时样本。
+
+订阅者的守护进程掌握其所属核心节点上的两种时钟：
+
+- **主机时钟**：作为主机进程运行的节点，以及与主机共享内核的容器（例如 Linux 上的容器）读取该时钟。
+- **虚拟机时钟**：macOS 上守护进程运行容器所用的虚拟机内的时钟。守护进程每次向节点查询计数同时也是一次时钟校准交互，因此每秒都会通过虚拟机内的各节点测量一次虚拟机时钟，并采用最近 30 秒内往返耗时最短的那次交互结果。
+
+当生产者位于另一个核心节点时，订阅者的守护进程会与生产者所在守护进程进行 5 次交互，取最快的一次计算出两个守护进程之间的时钟偏差，并将该结果缓存 30 秒。同时它会询问对方守护进程，生产者的时钟与该守护进程自身时钟的关系（主机时钟或对方测得的虚拟机时钟）。最终校正值由两段偏差相加得到。
+
+[保留型话题](/zh-hans/advanced_guides/topics/#retaining-the-latest-value)会向后启动的订阅者重放最新的几条消息。这类消息事先停留在生产者中，因此会计入接收数但不计入投递延迟。订阅者通过消息位置识别重放消息且不为其读取时钟：从某个生产者收到的首批消息（数量等同于该话题的保留深度）以及乱序晚到的消息均不计入投递延迟。
+
+## 测量的开销 [#what-the-measurement-costs]
+
+话题测量始终开启，并被设计为尽量不干扰正常消息传输：
+
+- 每条消息携带 26 字节的附加元数据：生产者流标识、消息序号和发布时间戳。如果某条消息的附加元数据采用其他格式（例如由不同版本的 Peppy 构建的节点写入），消息本身仍会正常投递，仅跳过测量。
+- 生产者为每个话题维护一个计数器，订阅者为每个发送消息的生产者保留固定大小的内存，用于存放计数器和最近 128 条投递耗时。每个订阅最多同时测量 64 个生产者；超出时保留最近活跃的 64 个，但所有生产者的消息都会照常投递。
+- 消息经过时仅递增计数器并写入一次投递耗时。百分位数和频率仅在命令或守护进程查询时才进行计算。
+
+若想测量各接口在无真实业务消息情况下的合成基准延迟，请参见 [`peppy stack benchmark`](/zh-hans/advanced_guides/stack_benchmark/)。
+
+## 机器可读输出 [#machine-readable-output]
+
+`peppy stack topics --json` 会在标准输出打印单行 JSON，不包含其他额外文本：
+
+```json
+{
+  "topics": [
+    {
+      "topic": "joint_state",
+      "owner": { "kind": "contract", "name": "arm", "tag": "v1" },
+      "key_expr": "*/core_a/*/arm_1/topic/contract/arm/v1/_/joint_state",
+      "from": { "core_node": "core_a", "instance_id": "arm_1" },
+      "publisher": {
+        "core_node": "core_a",
+        "instance_id": "arm_1",
+        "node": "arm_driver:v1",
+        "to_peer": null,
+        "published": 4200,
+        "rate_hz": 31.24,
+        "declared_hz": 100.0,
+        "state": "below-rate",
+        "flagged": true
+      },
+      "subscribers": [
+        {
+          "core_node": "core_a",
+          "instance_id": "planner_1",
+          "node": "planner:v1",
+          "received": 4200,
+          "rate_hz": 31.24,
+          "transport_lost": 0,
+          "queue_dropped": 0,
+          "delivery": {
+            "clock": "same-host",
+            "p50_ns": 210000,
+            "p90_ns": 420000,
+            "mean_ns": 260000,
+            "count": 128,
+            "uncertainty_ns": null,
+            "note": null
+          }
+        }
+      ]
+    }
+  ],
+  "unmeasured": [],
+  "unreachable": []
+}
+```
+
+- **`topics`**：每个话题发布键对应一条记录，包含 `publisher` 和 `subscribers` 列表。`owner.kind` 为 `node`、`contract` 或 `pairing`。当生产者所在核心节点无响应或未被本次命令查询（例如传入 `--core-node`）时，`publisher` 为 `null`。
+- **`publisher.state`**：未声明频率的话题为 `unchecked`，尚未满一个跟踪窗口的为 `pending`，之后为 `on-rate` 或 `below-rate`。处于 `below-rate` 时 `flagged` 为 `true`。`published` 和 `received` 为消息总数；表格显示 `-` 时 `rate_hz` 为 `null`。
+- **`delivery.clock`**：取值为 `no-sample`、`same-host`、`corrected` 或 `flagged`，与 `CLOCK` 列对应。延迟时间单位为纳秒，无延迟样本时为 `null`；`corrected` 时填充 `uncertainty_ns`，`flagged` 时填充 `note`。
+- **`unmeasured`**：未提供测量数据的实例列表，每项包含 `reason`。
+- **`unreachable`**：无响应的核心节点列表，每项包含 `core_node` 和 `reason`。
+
+`peppy stack list --json` 同样会输出每个实例的 `health` 和 `flagged_topics` 字段（参见[查看节点状态](/zh-hans/guides/node_stack/#checking-node-status)）。

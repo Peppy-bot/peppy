@@ -1,0 +1,933 @@
+---
+title: トピック
+description: Peppy でトピックを使用する方法
+sidebar:
+  order: 2
+---
+
+import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
+
+import optionalReceiverRustConfig from '../../guides/snippets/rust/optional_receiver/peppy.json5?raw';
+import optionalReceiverRust from '../../guides/snippets/rust/optional_receiver/src/main.rs?raw';
+
+import optionalReceiverPythonConfig from '../../guides/snippets/python/optional_receiver/peppy.json5?raw';
+import optionalReceiverPython from '../../guides/snippets/python/optional_receiver/src/optional_receiver/__main__.py?raw';
+
+トピックは、ノード間で**パブリッシュ／サブスクライブ**型の通信パターンを実現します。
+ノードはメッセージをパブリッシュするためにトピックを*送出（emit）*し、他のノードはそのメッセージを受信するためにトピックを*利用（consume）*します。
+
+センサー値、カメラフレーム、状態更新など、時間とともに流れ続ける一方向の継続的データストリームにトピックを使用します。
+複数のコンシューマーが同じトピックを同時に購読できます。
+
+トピックは 2 つの高レベルな仕組みの基盤にもなっています。1 つは[コントラクト実装](/ja/advanced_guides/contract_implementation/)で、トピックのコントラクトを独立したコントラクトドキュメントに定義し、プロデューサーがそれを実装します。もう 1 つは[ペアリング](/ja/advanced_guides/pairing/)で、2 つのノードインスタンスが 2 ロール型コントラクトを通じて 1 対 1 で双方向にトピックをやり取りします。すべての通信手段の比較ガイドは[通信パターンの選び方](/ja/advanced_guides/communication_patterns/)を参照してください。
+
+## トピックの送出 [#emitting-a-topic]
+
+メッセージをパブリッシュするノードは、`peppy.json5` の `interfaces.topics.emits` にトピックを宣言します。
+各トピックには `name`、[`description`](/ja/reference/concepts/#descriptions)、`qos_profile`、`message_format` を定義でき、必要に応じて [`retention`](#retaining-the-latest-value) や [`rate_hz`](#declaring-a-rate) も宣言できます。
+
+<Tabs>
+  <TabItem label="Python">
+    ```json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "uvc_camera",
+        tag: "v1",
+        description: ["The driver of a UVC camera: it streams the frames of the camera. It needs a UVC camera on its machine."],
+      },
+      interfaces: {
+        topics: {
+          emits: [
+            {
+              name: "video_stream",
+              description: "Each picture of the camera, with its size and its encoding.",
+              qos_profile: "sensor_data",
+              message_format: {
+                header: {
+                  $type: "object",
+                  frame: "string",
+                  timestamp: "time",
+                  capture_index: "u32"
+                },
+                encoding: "string",
+                width: "u32",
+                height: "u32",
+                data: {
+                  $type: "array",
+                  $items: "u8"
+                }
+              }
+            }
+          ],
+        },
+      },
+      execution: {
+        language: "python",
+        build_cmd: ["uv", "sync"],
+        run_cmd: ["uv", "run", "uvc_camera"]
+      },
+    }
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "uvc_camera",
+        tag: "v1",
+        description: ["The driver of a UVC camera: it streams the frames of the camera. It needs a UVC camera on its machine."],
+      },
+      interfaces: {
+        topics: {
+          emits: [
+            {
+              name: "video_stream",
+              description: "Each picture of the camera, with its size and its encoding.",
+              qos_profile: "sensor_data",
+              message_format: {
+                header: {
+                  $type: "object",
+                  frame: "string",
+                  timestamp: "time",
+                  capture_index: "u32"
+                },
+                encoding: "string",
+                width: "u32",
+                height: "u32",
+                data: {
+                  $type: "array",
+                  $items: "u8"
+                }
+              }
+            }
+          ],
+        },
+      },
+      execution: {
+        language: "rust",
+        build_cmd: ["cargo", "build", "--release"],
+        run_cmd: ["./target/release/uvc_camera"]
+      },
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+`qos_profile` はこのトピックにおける**パブリッシャー側**の配信挙動を設定します。コンシューマーは常に標準プロファイルでサブスクライブします。利用可能なプロファイルは次のとおりです。
+- **`sensor_data`**: まれなドロップが許容される高頻度データ向けに最適化されています。
+- **`standard`**: ほとんどの用途に適したバランスのよいデフォルト設定です。`qos_profile` を省略した場合のデフォルトになります。
+- **`reliable`**: 輻輳時にドロップせずブロックします（その分遅延は大きくなります）。
+- **`critical`**: `reliable` と同じ輻輳時ブロック保証を持ち、安全上重要なデータで最小の遅延を実現するため最高スケジューリング優先度と即時バッチ送信でディスパッチされます。
+
+### レートの宣言 [#declaring-a-rate]
+
+既知の周波数で到達する必要があるトピックでは、`rate_hz` に 0 より大きいヘルツ数（`1e-9`〜`1e9`）、またはパラメーターからレートを受け取るノード向けに `"${parameters:<path>}"` を宣言します。
+
+```json5
+{
+  name: "video_stream",
+  description: "Each picture of the camera, with its size and its encoding.",
+  qos_profile: "sensor_data",
+  rate_hz: 30,
+  message_format: { /* ... */ },
+}
+```
+
+レート宣言はノードのパブリッシュ動作自体を変えるものではなく、ペースを決めるのはノードのコードです。これはデーモンが監視するための約束事です。すべてのノードはパブリッシュ・受信する各トピックのメッセージ数を計測しており、宣言レートの 75% を下回るレートでパブリッシュされているトピックをデーモンが検出すると、そのインスタンスは `peppy stack list` 上で `degraded` と表示されます。[`peppy stack topics`](/ja/advanced_guides/stack_topics/) はレート宣言の有無にかかわらずすべてのトピックのレート、欠損、配信遅延を表示します。コントラクト、ペアリング、ランチャーなど他の宣言場所については[スタックのトピック](/ja/advanced_guides/stack_topics/#declaring-the-rate-of-a-topic)を参照してください。
+
+### 最新値の保持 [#retaining-the-latest-value]
+
+デフォルトではトピックは**ライブ配信のみ**であり、サブスクライバーはサブスクライブ後にパブリッシュされたメッセージだけを受け取ります。ロボットモードやバッテリー残量などの状態トピックでは、送出トピックに `retention` を設定することで、後から参加したサブスクライバーがライブ更新を追う前に直ちに最新のキャッシュ値を受け取れるようにできます。
+
+```json5
+{
+  name: "robot_mode",
+  description: "The mode of the robot, each time it changes.",
+  qos_profile: "reliable",
+  retention: { latest: 1 },
+  message_format: {
+    mode: "string"
+  }
+}
+```
+
+| `retention` | 新規サブスクライバーに配信される内容 |
+|---|---|
+| `{ latest: 1 }` | 最新の 1 件のメッセージ。 |
+| `{ latest: 5 }` | 最新最大 5 件のメッセージ（古い順。最大 `1024`、`{ latest: 0 }` はライブ配信のみ）。 |
+
+コントラクトでも同じようにトピックへ `retention` を宣言でき、実装するすべてのプロデューサーで一貫した保持動作を保証できます。
+
+```json5
+interfaces: {
+  topics: [
+    {
+      name: "robot_mode",
+      description: "The mode of the robot, each time it changes.",
+      retention: { latest: 5 },
+      message_format: {
+        mode: "string"
+      }
+    }
+  ]
+}
+```
+
+コンシューマー側ではマニフェストもコードも変更不要です。`peppy node sync` がプロデューサーまたはコントラクトから保持ポリシーを読み取り、生成する `subscribe` に組み込みます。（プロデューサー側の保持ポリシーを変更した場合は、コンシューマー側で `peppy node sync` を再実行してください。）
+
+保持に関する保証と制限事項：
+
+- **プロデューサー単位・メモリ内保持**：各プロデューサーインスタンスは、自身のプロセスが稼働している間（パブリッシャーハンドルを破棄した後も含め）最新のメッセージを保持します。初回パブリッシュ前や再起動をまたいだ保持は行われません。プロデューサーの寿命を超えて値を残す場合は[データストア](/ja/advanced_guides/datastore/)を使用してください。
+- **順序保証と再接続**：後から参加したサブスクライバーは、保持メッセージをパブリッシュ順に受け取ったあとライブ更新を受信します（転送中のライブメッセージが先に届いた場合、それより古い保持メッセージはスキップされます。マシン間の順序比較はクロック差が 500 ms 以内であることに依存します）。一時的な切断・再接続の後は、保持バッファーに残っている未達メッセージが既読分の重複なしに再生されます。動的スロットへ再参加したプロデューサーは保持メッセージを改めて再生します。
+- **QoS とメモリ**：保持メッセージにもトピックの `qos_profile` が適用されます（`reliable` / `critical` は輻輳時にブロック、`standard` / `sensor_data` はドロップする場合があります）。プロデューサーとコンシューマーの双方が少なくとも指定件数分のメッセージをメモリに保持し、新規サブスクリプションは開始時とプロデューサー検出時の 2 回保持履歴を取得するため、大きなペイロードでは保持件数を小さく保ってください。メッセージの鮮度が重要な場合はペイロードにタイムスタンプを含めてください。
+- **保持が適用されない箇所**：[ペアリング](/ja/advanced_guides/pairing/)トピック、ペアリングオブザーバー、[アクション](/ja/advanced_guides/actions/)フィードバック、および [MCP リソース](/ja/advanced_guides/mcp/)は常にライブ配信のみです。
+
+:::caution
+保持機能は**状態**にのみ使用し、**イベントやコマンド**には使わないでください。コマンドを保持すると、後から参加したサブスクライバーや再接続したコンシューマーのすべてに再送され、コマンドが再実行されてしまいます。
+:::
+
+### メッセージのパブリッシュ [#publishing-messages]
+
+`peppy node sync` を実行すると、コードジェネレーターが送出トピックごとに `peppygen.emitted_topics`（Python）/ `peppygen::emitted_topics`（Rust）配下にモジュールを生成します。
+各モジュールは `TopicPublisher` を返す `declare_publisher(node_runner)` と、メッセージフィールドをペイロードにシリアライズする `build_message(...)` を提供します。
+パブリッシャーを一度だけ宣言し、各メッセージをそのパブリッシャーから送信してください。
+
+<Tabs>
+  <TabItem label="Python">
+```python
+import asyncio
+
+from peppygen import NodeBuilder, NodeRunner, clock
+from peppygen.parameters import Parameters
+from peppygen.emitted_topics import video_stream
+
+
+async def emit_frames(node_runner: NodeRunner, instance_clock: clock.PeppyClock):
+    # Declare the publisher once; every publish below then reuses it.
+    publisher = await video_stream.declare_publisher(node_runner)
+    # At once on a wall binding; at the first tick on a simulated domain.
+    await instance_clock.started()
+    # A camera's frames step on the machine's clock, 10 per second, and carry
+    # the time of the instance's clock.
+    steps = clock.PeppyClock.wall().steps(0.1)
+    capture_index = 0
+    while True:
+        payload = video_stream.build_message(
+            video_stream.MessageHeader(
+                frame="camera_link",
+                timestamp=instance_clock.now(),
+                capture_index=capture_index,
+            ),
+            "rgb8",
+            640,
+            480,
+            bytes([1, 2, 3]),
+        )
+        await publisher.publish(payload)
+        capture_index = (capture_index + 1) % (2**32)
+        await steps.next_step()
+
+
+async def setup(_params: Parameters, node_runner: NodeRunner) -> list[asyncio.Task]:
+    instance_clock = await clock.init(node_runner)
+    return [asyncio.create_task(emit_frames(node_runner, instance_clock))]
+
+
+def main():
+    NodeBuilder().run(setup)
+
+
+if __name__ == "__main__":
+    main()
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::clock::PeppyClock;
+use peppygen::emitted_topics::video_stream;
+use peppygen::{NodeBuilder, Parameters, Result};
+use std::time::Duration;
+
+fn main() -> Result<()> {
+    NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+        let clock = peppygen::clock::init(&node_runner).await?;
+        let node_runner_clone = node_runner.clone();
+        tokio::spawn(async move {
+            // Declare the publisher once; every publish below is then lock-free.
+            let publisher = video_stream::declare_publisher(&node_runner_clone)
+                .await
+                .expect("failed to declare video_stream publisher");
+            // At once on a wall binding; at the first tick on a simulated domain.
+            clock.started().await;
+            // A camera's frames step on the machine's clock, 10 per second, and
+            // carry the time of the instance's clock.
+            let mut steps = PeppyClock::wall()
+                .steps(Duration::from_millis(100))
+                .expect("a period longer than zero");
+            let mut capture_index = 0u32;
+            loop {
+                if let Ok(payload) = video_stream::build_message(
+                    video_stream::MessageHeader {
+                        frame: "camera_link".to_owned(),
+                        timestamp: clock.now().expect("the clock started"),
+                        capture_index,
+                    },
+                    "rgb8".to_owned(),
+                    640,
+                    480,
+                    vec![1, 2, 3],
+                ) {
+                    let _ = publisher.publish(payload).await;
+                }
+
+                capture_index = capture_index.wrapping_add(1);
+                steps.next_step().await;
+            }
+        });
+
+        Ok(())
+    })
+}
+```
+  </TabItem>
+</Tabs>
+
+`build_message` は `message_format` の各フィールドを順番に受け取り（`node_runner` 引数は不要）、`publisher.publish` が送信するペイロードを返します。Rust では `Result` を返し、Python ではペイロードを直接返して不正な入力に対して例外を送出します。
+ネストされたオブジェクトは定義に対応するフィールドを持つ型として生成されます。Rust では構造体（`video_stream::MessageHeader`）、Python では dataclass（`video_stream.MessageHeader`）になります。
+
+プロデューサーは購読しているコンシューマーの数にかかわらず**単一のストリーム**をパブリッシュし、コンシューマー側が自身を参照するために設定しているバインディングを一切意識しません。
+プロデューサーをコンシューマーより先に起動しても後に起動しても同じように動作し、コンシューマーは起動したタイミングで接続されます。後から接続したコンシューマーは次のパブリッシュから、あるいは[保持設定](#retaining-the-latest-value)されたトピックであれば保持メッセージから受信を開始します。
+
+シンプルなメッセージ形式を持つトピックの例：
+
+```json5
+{
+  name: "message_stream",
+  description: "Each greeting, as text.",
+  qos_profile: "sensor_data",
+  message_format: {
+    message: "string"
+  }
+}
+```
+
+この場合、`build_message` は文字列引数を 1 つだけ受け取ります。
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.emitted_topics import message_stream
+
+publisher = await message_stream.declare_publisher(node_runner)
+payload = message_stream.build_message("hello world")
+await publisher.publish(payload)
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::emitted_topics::message_stream;
+
+let publisher = message_stream::declare_publisher(&node_runner).await?;
+let payload = message_stream::build_message("hello world".to_owned())?;
+publisher.publish(payload).await?;
+```
+  </TabItem>
+</Tabs>
+
+## トピックの利用 [#consuming-a-topic]
+
+メッセージを受信するノードは、`interfaces.topics.consumes` に利用するトピックを宣言します。
+依存関係は `manifest.depends_on` で宣言し、インターフェース側から `link_id` で参照します。
+
+<Tabs>
+  <TabItem label="Python">
+    ```json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "web_video_stream",
+        tag: "v1",
+        description: ["A web page that shows the video of one UVC camera. It needs no device."],
+        depends_on: {
+          nodes: [
+            { name: "uvc_camera", tag: "v1", link_id: "uvc_camera" },
+          ]
+        },
+      },
+      interfaces: {
+        topics: {
+          consumes: [
+            {
+              link_id: "uvc_camera",  // References depends_on.nodes[].link_id
+              name: "video_stream",         // Topic name on that node
+            },
+          ],
+        },
+      },
+      execution: {
+        language: "python",
+        build_cmd: ["uv", "sync"],
+        run_cmd: ["uv", "run", "web_video_stream"]
+      },
+    }
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "web_video_stream",
+        tag: "v1",
+        description: ["A web page that shows the video of one UVC camera. It needs no device."],
+        depends_on: {
+          nodes: [
+            { name: "uvc_camera", tag: "v1", link_id: "uvc_camera" },
+          ]
+        },
+      },
+      interfaces: {
+        topics: {
+          consumes: [
+            {
+              link_id: "uvc_camera",  // References depends_on.nodes[].link_id
+              name: "video_stream",         // Topic name on that node
+            },
+          ],
+        },
+      },
+      execution: {
+        language: "rust",
+        build_cmd: ["cargo", "build", "--release"],
+        run_cmd: ["./target/release/web_video_stream"]
+      },
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+:::note
+デフォルトでは、適切なインターフェースを生成するために、`node add` および `node sync` コマンドは対象ノードがすでにノードスタックに存在することを要求します。例外は、空のバインド集合を許容するスロットの依存関係（`cardinality: "zero_or_one"` または `"zero_or_more"`）で、スタックに存在しない場合は `node add` がリポジトリキャッシュから自動的に解決します。
+対象ノードが存在しない場合は、次のようなエラーが表示されます。
+```
+Error: `web_video_stream:v1` depends on `uvc_camera:v1`, but it does not exist in the stack
+```
+スタックに存在しない依存先について[リポジトリキャッシュ](/ja/advanced_guides/repositories/#syncing-against-repositories)へフォールバックするには、`peppy node sync --include-repositories`（`-r`）を指定してください。
+:::
+
+:::tip
+特定のプロデューサーノードではなくコントラクトに依存し、起動時に任意の実装ノードをスロットへ割り当てられるようにしたい場合は、`depends_on.nodes` ではなく `depends_on.contracts` に依存関係を宣言してください。詳しくは[コントラクト実装](/ja/advanced_guides/contract_implementation/)ガイドを参照してください。
+:::
+
+### メッセージの受信 [#receiving-messages]
+
+コードジェネレーターは、利用するトピックごとに `peppygen.consumed_topics`（Python）/ `peppygen::consumed_topics`（Rust）配下にモジュールを生成します。
+スロットに紐づくモジュールはすべて作成者が付けた `link_id` をキーとして `<category>/<link_id>/<member>` に配置されます。
+したがって利用側モジュールは `consumed_topics/<link_id>/<topic_name>` となり、Python では `from peppygen.consumed_topics.uvc_camera import video_stream`、Rust では `peppygen::consumed_topics::uvc_camera::video_stream` としてインポートします（この例では `link_id` が `uvc_camera`、トピック名が `video_stream` です）。
+`subscribe` を一度呼んで保持型の `Subscription` を取得し、メッセージごとに `next` を await します。
+
+<Tabs>
+  <TabItem label="Python">
+```python
+import asyncio
+
+from peppygen import NodeBuilder, NodeRunner
+from peppygen.parameters import Parameters
+from peppygen.consumed_topics.uvc_camera import video_stream
+
+
+async def receive_frames(node_runner: NodeRunner):
+    # Same subscribe() as every cardinality: it covers the slot's complete
+    # bound set, which for `one` is exactly one producer. The yielded
+    # ProducerRef is constant here, so the loop ignores it.
+    subscription = await video_stream.subscribe(node_runner)
+
+    async for _producer, frame in subscription:
+        print(f"frame: {frame.width}x{frame.height}")
+
+
+async def setup(_params: Parameters, node_runner: NodeRunner) -> list[asyncio.Task]:
+    return [asyncio.create_task(receive_frames(node_runner))]
+
+
+def main():
+    NodeBuilder().run(setup)
+
+
+if __name__ == "__main__":
+    main()
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::consumed_topics::uvc_camera::video_stream;
+use peppygen::{NodeBuilder, Parameters, Result};
+
+fn main() -> Result<()> {
+    NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+        // Same subscribe() as every cardinality: it covers the slot's complete
+        // bound set, which for `one` is exactly one producer. The yielded
+        // ProducerRef is constant here, so the loop ignores it.
+        let mut subscription = video_stream::subscribe(&node_runner).await?;
+
+        while let Some((_, frame)) = subscription.next().await? {
+            println!("frame: {}x{}", frame.width, frame.height);
+        }
+
+        Ok(())
+    })
+}
+```
+  </TabItem>
+</Tabs>
+
+`subscribe` は `node_runner`（ノードランナーへの参照）のみを受け取り、スロットの**バインド済みプロデューサー集合全体**を対象とする `Subscription` を返します。内部ではバインドされたプロデューサーごとにプロデューサー固定のワイヤサブスクリプションを作成し、単一の `subscribe()` API の背後でクライアント側マージを行います。この呼び出し形はどの[カーディナリティ](#dependency-cardinality)でも同一で、変わるのはバインド集合のサイズだけです。`subscription.next()` を await すると次のいずれかが返ります。
+- 各メッセージに対する `(producer, message)` のペア（Rust では `Ok(Some((producer, message)))`）。`producer` はパブリッシャーの完全な `(core_node, instance_id)` ワイヤ ID を保持する `ProducerRef` であり、コンシューマーは複数のバインド済みプロデューサーからのメッセージを識別できます。`message` はトピックの `message_format` に対応するフィールドを持つデシリアライズ済みメッセージです。
+- ノードのシャットダウン中でキューに残ったメッセージがない場合、またはランタイムが終了した場合は `None`（Rust では `Ok(None)`）。
+- 受信したペイロードのデシリアライズに失敗した場合はエラー（Rust では `Err(..)`、Python では例外送出）。エラーにはデコードに失敗したメッセージ型名が含まれ、サブスクリプションの破棄やバインド集合の縮小は起きません。
+
+内部の各サブスクリプションは順序を保つバッファーを持っているため、`next` の呼び出し間にパブリッシュされたメッセージは破棄されず保持されます。`next` をループしていれば反復の合間でメッセージを取りこぼすことはありません。[保持設定](#retaining-the-latest-value)されたトピックでは、`next` はプロデューサーが保持しているメッセージを新しいメッセージより先に返します（ただしサブスクリプション開始時点で転送中だったメッセージが先に到着した場合は、それより古い保持メッセージは配信されません）。メッセージ順序はプロデューサーごとに独立して保証され（プロデューサー間での全順序は保証されません）、受信準備のできたプロデューサー同士は公平にマージされるため、高頻度のプロデューサー 1 つが他のプロデューサーを無期限に飢餓状態にすることはありません。`ProducerRef` は `Eq + Hash` を実装しているため、プロデューサーごとの状態を直接キー管理できます。特定のプロデューサー 1 つだけを追いたい場合は、返された `producer` でフィルタリングしてください。
+
+呼び出し側にプロデューサー指定引数は一切ありません。どのプロデューサーがスロットへ届くかはすべてアプリケーションのバインディングによって決まります（下記の[バインディングとルーティング](#bindings-and-routing)を参照）。スロットは自身にバインドされたプロデューサーインスタンスからのみメッセージを受信し、解決済みの各バインディングはプロデューサーの完全な `(core_node, instance_id)` ワイヤアドレスを保持するため、別コアノード上で偶然同じ `instance_id` を持つプロデューサーと一致することはありません。キー式のプロデューサーセグメントにワイルドカードが使われることはなく、フェデレーションルーターは明示的にバインドされたプロデューサーのトラフィックだけを転送し、すべてのサブスクライバーは honez の管理空間上で完全にピン留めされた（監査可能な）状態を保ちます。`next` がすべてのメッセージとともに返すのもこの完全な識別子であるため、コンシューマーはそのままプロデューサー指定の呼び出しへ渡せます（スロット自身のサブスクリプションが返した `ProducerRef` は構造上そのスロットのバインド集合に属しています）。
+
+生成されるすべての利用側トピック・サービス・アクションモジュールは、スロットにバインドされているプロデューサーを、呼び出し時点のプラン順で返すバインド済みプロデューサーアクセサーも提供します。アクセサーの戻り値型は、[起動時検証](#validator-rules)がスロットの[カーディナリティ](#dependency-cardinality)について確立した保証をそのまま型で表現します。
+
+```rust
+// Generated for every consumed module of a `cardinality: "one"` slot,
+// replacing bound_producers() for that slot.
+pub fn bound_producer(node_runner: &crate::NodeRunner) -> &ProducerRef;
+
+// Generated for every consumed module of a `cardinality: "zero_or_one"` slot:
+// the same singular name returning an Option, `None` wherever the deployment
+// wrote the slot vacant.
+pub fn bound_producer(node_runner: &crate::NodeRunner) -> Option<&ProducerRef>;
+
+// Generated for every consumed module of a `cardinality: "one_or_more"` slot:
+// a never-empty ordered set whose first() is infallible.
+pub fn bound_producers(node_runner: &crate::NodeRunner) -> NonEmptyProducers;
+
+// Generated for every consumed module of a `cardinality: "zero_or_more"` slot:
+// a plain, possibly empty list, so the empty branch is forced by the type
+// and is never dead code.
+pub fn bound_producers(node_runner: &crate::NodeRunner) -> Vec<ProducerRef>;
+
+// Generated beside bound_producers() for every consumed module of a
+// `one_or_more` slot: the same set, each member with the copy its instance
+// belongs to.
+pub fn bound_members(node_runner: &crate::NodeRunner) -> NonEmptyMembers;
+
+// Generated beside bound_producers() for every consumed module of a
+// `zero_or_more` slot.
+pub fn bound_members(node_runner: &crate::NodeRunner) -> Vec<BoundMember>;
+```
+
+Python でも関数名と型注釈で同じ区別が反映されます。`one` スロットは `bound_producer(node_runner) -> peppylib.ProducerRef`、`zero_or_one` スロットは `bound_producer(node_runner) -> Optional[peppylib.ProducerRef]` を生成し、複数カーディナリティでは `bound_producers(node_runner) -> List[peppylib.ProducerRef]`（`one_or_more` では空にならないことが保証されます）と `bound_members(node_runner) -> List[peppylib.BoundMember]` を生成します。
+
+`one_or_more` または `zero_or_more` スロットの各メンバーは `BoundMember` であり、その `producer` はスロットのサブスクリプションがメッセージに付与する `ProducerRef`、その `copy` はプロデューサーインスタンスが属する[コピー](/ja/guides/launch_files/#copies)（ランチャーファイルでコピー外にデプロイされたインスタンスの場合は `None`）です。`copy` はコピーの `name` とコピーのフラグメントに記述された `instance_id`（コピー内でのインスタンス名）を保持します。複数コピーのメンバーを扱うノードは `copy.name` でグループ化し、各コピー内では `copy.instance_id` で識別できます。メンバーへ呼び出しを送る場合は、その `producer` をスロットのサービス呼び出しやアクション呼び出しに渡します。`peppy stack list` は各メンバーの横にコピー名を表示します（`alpha_arm_inst@cn-robot [copy alpha]`）。
+
+[オブザーバースロット](/ja/advanced_guides/pairing/#observing-several-pairings-through-one-slot)でも、自身の `source()` / `sources()` アクセサーが同様にカーディナリティに応じた 4 パターンで型付けされます。
+
+同じ `link_id` を共有するすべてのモジュールは、同じ順序で同じ集合を返します。この集合はデプロイメントがバインドした集合であり、プロデューサーが切断されても集合が縮んだり、探索が走ったり、自動的に再バインドされたりすることはありません。`one_or_more` または `zero_or_more` スロットでは、稼働中に[コピーが参加または削除された](/ja/guides/launch_files/#copies)ときにデプロイメントがこの集合を更新するため、アクセサーは呼び出し時点の集合を返し、`subscribe` もそれに追従します。したがってカーディナリティの変更は利用側ノードでコンパイル時（または型チェック時）に顕在化し、以前の保証に依存していた呼び出し箇所はすべて見直しが必要になります。これは意図された設計であり、カーディナリティの変更はノードにとって意味論的な変更です。
+
+### メッセージの継続的な受信 [#receiving-messages-continuously]
+
+メッセージを継続的に受信するには、一度だけ `subscribe` して `next` をループします。
+保持されたサブスクリプションはすべてのメッセージを到着順に保持するため、ループの反復間でパブリッシュされたメッセージを取りこぼすことはありません。
+受信ループをブロックしないよう、各メッセージは別タスクで処理します。
+
+<Tabs>
+  <TabItem label="Python">
+```python
+import asyncio
+import sys
+
+from peppygen import NodeBuilder, NodeRunner
+from peppygen.parameters import Parameters
+from peppygen.consumed_topics.uvc_camera import video_stream
+
+
+async def process_frame(producer, frame):
+    print(
+        f"got {frame.width}x{frame.height} frame "
+        f"from {producer.core_node}/{producer.instance_id}"
+    )
+
+
+async def receive_frames(node_runner: NodeRunner):
+    try:
+        subscription = await video_stream.subscribe(node_runner)
+    except Exception as e:
+        print(f"Failed to subscribe: {e}", file=sys.stderr)
+        return
+
+    # The subscription is an async iterator; the loop ends when it closes.
+    # Hold a reference to each task until it finishes, otherwise the event
+    # loop may garbage-collect it mid-flight.
+    tasks: set[asyncio.Task] = set()
+    async for producer, frame in subscription:
+        task = asyncio.create_task(process_frame(producer, frame))
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+
+
+async def setup(_params: Parameters, node_runner: NodeRunner) -> list[asyncio.Task]:
+    return [asyncio.create_task(receive_frames(node_runner))]
+
+
+def main():
+    NodeBuilder().run(setup)
+
+
+if __name__ == "__main__":
+    main()
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use std::sync::Arc;
+use peppygen::consumed_topics::uvc_camera::video_stream;
+use peppygen::{NodeBuilder, NodeRunner, Parameters, Result};
+
+fn main() -> Result<()> {
+    NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+        tokio::spawn(receive_frames(node_runner));
+        Ok(())
+    })
+}
+
+async fn receive_frames(node_runner: Arc<NodeRunner>) {
+    let mut subscription = match video_stream::subscribe(&node_runner).await {
+        Ok(subscription) => subscription,
+        Err(e) => {
+            eprintln!("Failed to subscribe: {e}");
+            return;
+        }
+    };
+
+    loop {
+        match subscription.next().await {
+            Ok(Some((producer, frame))) => {
+                tokio::spawn(async move {
+                    println!(
+                        "got {}x{} frame from {}/{}",
+                        frame.width, frame.height, producer.core_node, producer.instance_id
+                    );
+                });
+            }
+            Ok(None) => break,
+            Err(e) => {
+                eprintln!("Error receiving frame: {e}");
+                break;
+            }
+        }
+    }
+}
+```
+  </TabItem>
+</Tabs>
+
+Python では `Subscription` は非同期イテレーターでもあり、`async for producer, message in subscription` は `next` をループするのと同等で、サブスクリプションが閉じるときれいに終了します。
+
+### 複数カーディナリティのバインド集合の利用 [#consuming-a-multi-cardinality-bound-set]
+
+スロットの[カーディナリティ](#dependency-cardinality)が複数プロデューサーを許容しても、呼び出し側の書き方は何も変わりません。同じ単一の `subscribe()` がバインドされたすべてのプロデューサーをカバーし、返される `ProducerRef` で各ストリームを区別できます。`ProducerRef` は `Eq + Hash` なので、プロデューサーごとの状態を直接キーとして管理できます。
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.consumed_topics.camera import video_stream
+
+
+async def count_frames(node_runner):
+    # One subscription covering every producer bound to the `camera`
+    # slot; the yielded producer tells per-camera streams apart.
+    subscription = await video_stream.subscribe(node_runner)
+
+    frames_per_camera: dict = {}
+    async for producer, frame in subscription:
+        frames_per_camera[producer] = frames_per_camera.get(producer, 0) + 1
+        print(
+            f"frame from {producer.instance_id}@{producer.core_node}: "
+            f"{frame.width}x{frame.height} "
+            f"(total from this camera: {frames_per_camera[producer]})"
+        )
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::consumed_topics::camera::video_stream;
+use peppygen::{NodeBuilder, Parameters, ProducerRef, Result};
+use std::collections::HashMap;
+
+fn main() -> Result<()> {
+    NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+        // One subscription covering every producer bound to the `camera`
+        // slot. The shape is identical for every cardinality; only the
+        // size of the bound set changes.
+        // `one`: the subscription covers exactly one producer.
+        // `one_or_more`: the merged subscription covers at least one producer.
+        // `zero_or_one` written vacant, or `zero_or_more` bound to nothing:
+        // the slot is empty; the subscription then yields nothing until the
+        // node stops.
+        let mut subscription = video_stream::subscribe(&node_runner).await?;
+
+        let mut frames_per_camera: HashMap<ProducerRef, u64> = HashMap::new();
+        while let Some((producer, frame)) = subscription.next().await? {
+            *frames_per_camera.entry(producer.clone()).or_insert(0) += 1;
+            println!(
+                "frame from {}@{}: {}x{} (total from this camera: {})",
+                producer.instance_id,
+                producer.core_node,
+                frame.width,
+                frame.height,
+                frames_per_camera[&producer],
+            );
+        }
+        Ok(())
+    })
+}
+```
+  </TabItem>
+</Tabs>
+
+特定のカメラ 1 台だけを追いたい場合は、返される `producer` でフィルタリングします（`bound_producers()` がプラン順でメンバー一覧を返します）。
+
+## バインディングとルーティング [#bindings-and-routing]
+
+ルーティングは**完全にコンシューマー側**で行われます。プロデューサーは無条件にパブリッシュし、バインディングを一切意識しません。どのプロデューサーインスタンスがどのスロットに届くかを決めるのは、コンシューマーの `depends_on` スロットと、それを埋めるアプリケーションのバインディングだけです。（唯一の例外は[ペアリング](/ja/advanced_guides/pairing/)トピックであり、ペアリングスロットはバインディングではなくインスタンス起動時に `--link` で確立されるペア自体によってルーティングされます。）
+
+バインディングは `KEY: VALUE` の形式を取り、`KEY` はコンシューマーの `depends_on` で宣言された `link_id`、`VALUE` はスロットの対象プロデューサーインスタンスを指定します。バインドされた各ターゲットはそのプロデューサーインスタンスからコンシューマーのスロットへの専用の一方向チャネルを作成し、複数カーディナリティのスロットは同じ `link_id` を共有する N 本の独立したアプリケーション選択済みバインド辺へと展開されます。スロットが受け取るターゲット数は宣言された[カーディナリティ](#dependency-cardinality)で決まります。ワイルドカードのフォールバックも動的探索もなく、明示的にバインドされたプロデューサーのみが接続されます。
+
+ランチャー／スタック設定での記述例：
+
+```json5
+{
+  source: { name: "consumer:v1" },
+  instances: [{
+    instance_id: "my_consumer",
+    links: { uvc_camera: "my-camera-instance" },
+  }],
+}
+```
+
+または、開発中に単一ノードを起動する場合：
+
+```sh
+peppy node run --link uvc_camera@my-camera-instance web_video_stream:v1
+```
+
+:::note
+`peppy node run` と `peppy node add --run` は、プロセスが存在しないターゲットインスタンス（`restarting`、`finished`、`failed` の状態）への `--link` を拒否します。`restarting` 状態のターゲットは `running` になるのを待ってからリンクし、`finished` または `failed` のターゲットは `peppy node stop` でクリアしてから元の方法で再起動したうえでリンクしてください。
+:::
+
+### 依存関係のカーディナリティ [#dependency-cardinality]
+
+`depends_on.contracts`、`depends_on.nodes`、`depends_on.pairing_observers`、`depends_on.pairings` の各エントリには `cardinality` を宣言でき、アプリケーションがそのスロットにバインドできる接続元の数を制約できます。最初の 2 つはプロデューサー、3 つ目は[観測対象ペアリング](/ja/advanced_guides/pairing/#observing-several-pairings-through-one-slot)、4 つ目は[ペア](/ja/advanced_guides/pairing/#pairing-with-several-peers-through-one-slot)の数を制約します。
+
+```json5
+depends_on: {
+  contracts: [
+    { name: "uvc_camera", tag: "v1", link_id: "camera", cardinality: "one_or_more" },
+  ],
+}
+```
+
+| カーディナリティ | 有効な一意ターゲット数 | 指定可能なスロット種別 | バインディング省略時 | コピーの join / remove 時 |
+| --------------- | -------------------- | ------------------------------- | --------------- | ------------------ |
+| `one` / 省略 | 厳密に 1 | プロデューサー、オブザーバー、参加者 | エラー | 変化なし |
+| `zero_or_one` | 0 または 1 | プロデューサー、オブザーバー、参加者 | エラー：リンクするか `{ vacant: "<why>" }` と明記 | 変化なし（コピーがペア接続する参加者スロットを除く） |
+| `one_or_more` | 1 以上 | プロデューサー、オブザーバー、参加者 | エラー | 増減する |
+| `zero_or_more` | 0 以上 | プロデューサー、オブザーバー、参加者 | 空集合 | 増減する |
+
+[空き（vacancy）](/ja/guides/launch_files/#links-optional)の指定が許されるカーディナリティは `zero_or_one` のみです（プロデューサースロット、オブザーバースロット、参加者スロットのすべてで同様です）。空の状態を省略ではなく明示的に書くことで、記載漏れのスロットはエラーのまま保ちつつ、「この構成には意図的に存在しない」ことと「ランチャー作成者が書き忘れた」ことを明確に区別できます。
+
+バインディング値の形はスロットのカーディナリティに対応します。スカラースロット（`one` または `zero_or_one`）は上記のようにスカラー文字列のみを受け付けます。`one_or_more` または `zero_or_more` スロットはインスタンス ID の**配列**を受け取ります。`zero_or_more` では空配列 `[]` も有効な定義であり、バインディング自体を省略するのと同等です。
+
+```json5
+links: {
+  camera: ["front_camera", "rear_camera"],
+}
+```
+
+それ以外の組み合わせはすべてエラーになります（スカラースロットへの配列指定は 1 要素配列を含めてエラー、複数スロットへのスカラー指定はエラー、`one_or_more` スロットへの空配列はカーディナリティ未充足エラー）。CLI ではフラグの繰り返しによって配列形式を表現し、複数スロットでは蓄積されますがスカラースロットではハードエラーになります。`zero_or_more` スロットの空集合には専用フラグがなく省略で表現します。一方、`zero_or_one` スロットの空きは明示が必要なため `--vacant-link 'SLOT=<why>'` を使用します。
+
+```sh
+peppy node run --link camera@front_camera --link camera@rear_camera web_video_stream:v1
+```
+
+実行時のカーディナリティの振る舞いはスロット種別ごとに次のとおりです。
+
+- **プロデューサースロット（`nodes` / `contracts`）**：カーディナリティは実行時の生存数ではなく*計画された*バインド集合を制約します。プロデューサーがクラッシュしても集合が縮んだり探索が走ったりすることはありません。`one_or_more` / `zero_or_more` スロットでは、[コピーが参加または削除された](/ja/guides/launch_files/#copies)ときにのみ集合が変化します（`one_or_more` スロットを空にする削除は拒否されます）。
+- **オブザーバースロット**：コピーの参加／削除による動的な増減に加え、デーモンからのメンバーごとのリアルタイムな生存状態更新を受け取ります。
+- **ペアリング参加者スロット**：アクティブなペア数でカウントされます。参加時に増え、どちらかのエンドポイントが停止すると減ります（そのため実行時の読み取りでは、一時的に起動時の下限を下回るペア数になる場合があります）。
+
+生成されるアクセサーはカーディナリティを関数名と戻り値型に直接表現するため、カーディナリティを変更するとすべての呼び出し箇所でコンパイル／型チェックエラーとして検出されます。
+
+| カーディナリティ | プロデューサースロットのアクセサー | オブザーバースロットのアクセサー |
+|---|---|---|
+| `one` | `bound_producer()` -> `ProducerRef` | `source()` -> `ObservedSource` |
+| `zero_or_one` | `bound_producer()` -> `Option<ProducerRef>` | `source()` -> `Option<ObservedSource>` |
+| `one_or_more` | `bound_producers()` -> 非空集合（`first()` は失敗しない） | `sources()` -> 非空集合 |
+| `zero_or_more` | `bound_producers()` -> リスト（空の可能性あり） | `sources()` -> リスト（空の可能性あり） |
+
+空のスロット（空きの `zero_or_one` または未バインドの `zero_or_more`）では、`subscribe()` はノードが停止するまで何も返さずに待機します。[サービス](/ja/advanced_guides/services/)および[アクション](/ja/advanced_guides/actions/)では、呼び出し側は常にスロットのバインド集合から 1 つのターゲットを選択します。
+
+#### 具体例：何もバインドしない場合があるスロット [#worked-example-a-slot-that-may-bind-nothing]
+
+`greeter` スロットを `zero_or_one` として宣言するレシーバーの例です。greeter を備えた機器では 1 つリンクし、備えない機器ではその旨を明示します。マニフェストの宣言だけで完結します。
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={optionalReceiverPythonConfig} lang="json5" title="peppy.json5" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={optionalReceiverRustConfig} lang="json5" title="peppy.json5" />
+  </TabItem>
+</Tabs>
+
+生成されるアクセサーはスカラー型で、カーディナリティが許容する 2 パターン（あり／なし）を直接返すため、ノードは集合を解釈することなく自身の配線を読み取れます。
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={optionalReceiverPython} lang="python" title="src/optional_receiver/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={optionalReceiverRust} lang="rust" title="src/main.rs" />
+  </TabItem>
+</Tabs>
+
+どちらの状態も同じノードのデプロイメントです。バインドする場合：
+
+```sh
+peppy node run --link greeter@hello_world_param_1 optional_receiver:v1
+```
+
+空にする場合（理由がインスタンスに記録されます）：
+
+```sh
+peppy node run --vacant-link 'greeter=this rig ships without a greeter' optional_receiver:v1
+```
+
+実行時に `greeter` の指定自体を省略すると依然としてエラーになります。これにより、2 番目のコマンドとスロットを書き忘れたランチャーを確実に区別できます。
+
+### メッセージ単位のルーティング [#per-message-routing]
+
+プロデューサーがパブリッシュするすべてのメッセージに対して、各コンシューマーインスタンスは自身のスロットに単一のルールを適用します。すなわち、そのプロデューサーをバインド集合に含むすべてのスロットにのみメッセージが配信され、他のスロットには届きません。どのバインディングにも含まれないプロデューサーはコンシューマーから完全に無視され、ワイルドカードによるフォールバックはありません。ワイルドカードで購読してプロセス内でフィルタリングする方式は意図的に提供していません。ワイルドカードを使うと同一名前空間内の該当コントラクトの全プロデューサーに関心を示すことになり、フェデレーションルーターが未バインドのプロデューサーのトラフィックまでメッシュ全体へ転送してしまい、honez 管理空間からのバインド集合の監査性も失われてしまうためです。
+
+### 具体例：`openarm01_backbone` [#worked-example-openarm01_backbone]
+
+2 台の深度カメラをそれぞれ専用の手首スロットに配線するコンシューマーの例です。
+
+```json5
+// openarm01_backbone/peppy.json5
+{
+  manifest: {
+    name: "openarm01_backbone",
+    tag: "v1",
+    description: ["The backbone of an OpenArm with a depth camera on each wrist."],
+    depends_on: {
+      contracts: [
+        { name: "depth_camera", tag: "v1", link_id: "wrist_left_camera" },
+        { name: "depth_camera", tag: "v1", link_id: "wrist_right_camera" },
+      ],
+    },
+  },
+  // ...
+}
+```
+
+これをバインドするランチャーは次のとおりです。
+
+```json5
+// peppy_launcher.json5
+{
+  description: ["An OpenArm backbone with a depth camera on each wrist. It needs the arm and the two cameras."],
+  deployments: [
+    { source: { name: "depth_camera:v1" }, instances: [
+      { instance_id: "left_cam" },
+      { instance_id: "right_cam" },
+    ]},
+    { source: { name: "openarm01_backbone:v1" }, instances: [
+      { instance_id: "backbone_inst_1", links: {
+        wrist_left_camera: "left_cam",
+        wrist_right_camera: "right_cam",
+      }},
+    ]},
+  ],
+}
+```
+
+このマニフェストから次の 3 つの保証が成り立ちます。
+
+1. `left_cam` からのフレームは `wrist_left_camera` スロットにのみ届きます。
+2. `right_cam` からのフレームは `wrist_right_camera` スロットにのみ届きます。
+3. もし `wrist_right_camera` のバインディング行を削除すると、起動は拒否されます。`zero_or_more` 以外の宣言済みスロットは必ずバインド（または `zero_or_one` の場合は空き宣言）しなければなりません。どのバインディングにも含まれないプロデューサーは単純に無視されますが、バインドされていない `one` または `one_or_more` スロットは黙って欠落するのではなくエラーになります。
+
+専用スロット（この例のようにカメラごとに 1 つの `link_id`）と、1 つの複数カーディナリティスロット（`cameras: ["left_cam", "right_cam"]`）はどちらも有効な設計です。専用スロットはコード上で各プロデューサーに明確な役割を与え、複数スロットは同種のプロデューサー群を 1 つの API の背後の N 個の集合として扱います。
+
+### バリデータのルール [#validator-rules]
+
+ランチャーのバリデータはスタック起動前に次のチェックを実行します。
+
+1. **すべての `KEY` は宣言済みスロットを指し、すべての宣言済みスロットは解決されなければならない。** `depends_on.{nodes,contracts}` のどの `link_id` にも一致しない `KEY` を持つ `--link KEY@VALUE`（またはランチャーの `links:` エントリ）は拒否されます。自由形式のキーはありません。逆に、バインディングが省略された `one` または `one_or_more` スロットがある場合は、未充足スロットごとにエラーを出して起動を中止します。`zero_or_more` スロットにバインディングがない場合は空集合に解決されます。
+2. **値の形はスロットのカーディナリティと一致しなければならない。** `one` スロットはスカラーのみ（1 要素や空の配列も含め配列は拒否）、複数スロットは配列のみ（スカラーは拒否）を受け付け、空配列は `zero_or_more` のみを満たします（`one_or_more` ではカーディナリティ未充足エラー）。繰り返された `--link KEY@…` フラグは個数で検証され、`one` スロットへの 2 回以上の指定は拒否されます。1 つのスロット内の重複ターゲットは重複排除されず拒否されます。
+3. **すべてのターゲットがスロット要件を満たすことを、バインドされるインスタンスごとに検証する。** ノードスロットでは各ターゲットプロデューサーの `(node_name, node_tag)` がスロット宣言と一致しなければなりません（不一致時は `BindingTargetMismatch`）。コントラクトスロットでは各ターゲットの `manifest.implements` にスロットの `(name, tag)` が含まれている必要があります（未実装時は `BindingContractNotImplemented`）。実装ルールは[コントラクト実装](/ja/advanced_guides/contract_implementation/)を参照してください。
+4. **スタック全体での `instance_id` の一意性。** すべての `instance_id` は `(node_name, node_tag)` グループ内だけでなく、スタック全体で一意でなければなりません。`--link` 構文はプロデューサーを `instance_id` で指定するため、異なるノード種別間で重複するとバインディングが曖昧になります。
+5. **バインディングにはプロデューサーの `core_node` が刻印される。** `--link KEY@instance_id` 構文は `instance_id` のみでプロデューサーを指定しますが、`instance_id` が一意なのは 1 つのスタック内に限られるため、ワイヤ上では完全な `(core_node, instance_id)` のペアでプロデューサーを識別します。バリデータは各ターゲットプロデューサーインスタンスの解決済み `core_node`（ランチャーがそのインスタンスを配置するマシン。単一マシン構成の場合のみ起動元デーモンと一致）をバインディングに刻印するため、ランタイムが `instance_id` のみで照合することはなく、スロットは両方のワイヤフィールドを指定してサブスクライブします。別のコアノード上で偶然同じ `instance_id` を持つプロデューサーがバインド済みスロットへデータを送ることは決してありません。バインド集合のメンバー順序はプラン順（ランチャー配列の順序または CLI フラグの順序に続き、参加した各コピーが追加したメンバーをコピー参加順に並べたもの）となり、実行時設定およびデーモンが配信するすべての集合でそのまま保持されます。
+
+## メッセージ形式の型 [#message-format-types]
+
+`message_format` は次のフィールド型をサポートします（エイリアスやネスト規則を含む完全な型システムは[メッセージ形式リファレンス](/ja/reference/message_format/)を参照してください）。
+
+| 型 | Rust 型 | Python 型 |
+|------------|------------------------|----------------------------------|
+| `"bool"`   | `bool`                 | `bool`                           |
+| `"u8"`     | `u8`                   | `int`                            |
+| `"u16"`    | `u16`                  | `int`                            |
+| `"u32"`    | `u32`                  | `int`                            |
+| `"u64"`    | `u64`                  | `int`                            |
+| `"i8"`     | `i8`                   | `int`                            |
+| `"i16"`    | `i16`                  | `int`                            |
+| `"i32"`    | `i32`                  | `int`                            |
+| `"i64"`    | `i64`                  | `int`                            |
+| `"f32"`    | `f32`                  | `float`                          |
+| `"f64"`    | `f64`                  | `float`                          |
+| `"string"` | `String`               | `str`                            |
+| `"bytes"`  | `Vec<u8>`              | `bytes`                          |
+| `"time"`   | `std::time::SystemTime`| `float`（Unix エポック秒）       |
+
+フィールドには複合型も使用できます。
+
+- **オブジェクト**：Rust ではネストされた構造体、Python では生成された dataclass になります。
+  ```json5
+  header: {
+    $type: "object",
+    frame: "string",
+    timestamp: "time",
+    capture_index: "u32"
+  }
+  ```
+- **配列**：可変長リスト（Rust では `Vec<T>`、Python では `list[T]`。`u8` の配列は `Vec<u8>` / `bytes` にマッピングされます）。
+  ```json5
+  data: {
+    $type: "array",
+    $items: "u8"
+  }
+  ```
+- **固定長配列**：要素数が既知の配列（Rust では `[T; N]`、Python では厳密に `N` 個の要素を保持する必要がある `list[T]`。例外として要素型 `u8` は `$length` の有無にかかわらず Python では `bytes` として渡されます）。
+  ```json5
+  position: {
+    $type: "array",
+    $items: "f32",
+    $length: 3
+  }
+  ```
+- **省略可能（Optional）**：欠落を許容するフィールド（Rust では `Option<T>`、Python では `Optional[T]`）。
+  ```json5
+  label: {
+    $type: "string",
+    $optional: true
+  }
+  ```

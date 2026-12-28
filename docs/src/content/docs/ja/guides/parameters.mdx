@@ -1,0 +1,108 @@
+---
+title: ノードパラメーター
+description: ノードに起動時パラメーターを渡す方法を学びます
+sidebar:
+  order: 5
+---
+import { Code, Steps, Tabs, TabItem } from '@astrojs/starlight/components';
+
+import helloWorldParamRust from '../../guides/snippets/rust/hello_world_param/src/main.rs?raw';
+import helloWorldParamRustConfig from '../../guides/snippets/rust/hello_world_param/peppy.json5?raw';
+
+import helloWorldParamPython from '../../guides/snippets/python/hello_world_param/src/hello_world_param/__main__.py?raw';
+import helloWorldParamPythonConfig from '../../guides/snippets/python/hello_world_param/peppy.json5?raw';
+
+同じノードの複数インスタンスを、異なる入力パラメーターで動かしたい場合があります。たとえば、あるカメラノードはシステム上の `/dev/video0` を参照し、別のカメラノードは `/dev/video1` を参照するようなケースです。
+パラメーターを使うことで、同じノードから異なる入力設定を持つ複数インスタンスを実行できます。
+
+## パラメーターの追加 [#adding-parameters]
+
+新しいフォルダーで、新しいノードを初期化します。
+
+<Steps>
+1. ノードを初期化します。
+   <Tabs>
+     <TabItem label="Python">
+       ```sh
+       peppy node init --toolchain uv hello_world_param "A node that publishes a greeting to the name that its parameter gives, with a count, every 3 seconds."
+       ```
+     </TabItem>
+     <TabItem label="Rust">
+       ```sh
+       peppy node init --toolchain cargo hello_world_param "A node that publishes a greeting to the name that its parameter gives, with a count, every 3 seconds."
+       ```
+     </TabItem>
+   </Tabs>
+
+2. ディレクトリに移動します。
+   ```sh
+   cd hello_world_param
+   ```
+</Steps>
+
+次に、`peppy.json5` 設定ファイルを次のように編集します。
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={helloWorldParamPythonConfig} lang="json5" title="peppy.json5" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={helloWorldParamRustConfig} lang="json5" title="peppy.json5" />
+  </TabItem>
+</Tabs>
+
+`execution` セクション内に新しく `parameters` キーが追加されている点に注目してください。ここで、ノードが実行時に受け取るパラメーターのスキーマを宣言します。
+
+## インターフェースの同期 [#synchronizing-the-interfaces]
+
+それでは、このノードの新しいスナップショットをノードスタックに追加してみましょう。
+```sh
+peppy node add .
+```
+
+次のようなエラーが発生します。
+```text
+Error: Codegen fingerprint verification failed: Node config fingerprint mismatch: expected 9a58e1936c52c83d47d31621108e32bb78d2197c2d1989f0001e945a754e29a8, got ca1b1d51711a782db3152a723c6cdc255191c2a1721c7a19088e878fc9879c39. 
+The config may have been modified after code generation. Run `node sync` to update the peppygen lib on your node.
+```
+
+このエラーは、`peppy.json5` に加えた変更を、まず自動生成されたインターフェースと同期する必要があるため発生します。この安全機構により、`peppy.json5` とノードの実際の挙動が**常に**一致した状態に保たれます。
+インターフェースを更新するには、次を実行します。
+```sh
+peppy node sync
+```
+
+これで、次回の `peppy node add .` は成功するようになります。別の方法として、`peppy node add` に `--sync`（または `-s`）を直接渡すと、追加処理の一部として同期を実行できます（`peppy node add . --sync`）。ただし追加する前に、まずはソースコードを編集しましょう。
+
+## パラメーターの使用 [#using-the-parameter]
+
+プロジェクトの同期が完了したので、メインファイルを次のように編集して新しいパラメーターを使用できます。
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={helloWorldParamPython} lang="python" title="src/hello_world_param/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={helloWorldParamRust} lang="rust" title="src/main.rs" />
+  </TabItem>
+</Tabs>
+
+次に、ノードをスタックに追加します。
+```sh
+peppy node add .
+```
+
+:::note
+同じ名前とタグを持つノードがすでにスタックに存在する場合、`peppy node add` を再実行すると上書きされます。上書きが拒否されるのは、他のノードがそのノードに依存している状態でインターフェースを変更した場合のみです。これにより、開発中の反復作業をスムーズに進められます。
+:::
+
+ノードが追加されたことを確認するため、スタックの状態を表示します。
+```sh
+peppy stack list
+```
+
+:::note
+IDE でノードのプロジェクトを開くと、生成されたインターフェースのコード補完が機能します。これは、Peppy が `peppy.json5` 設定を対象プログラミング言語用のバインディングに変換しているためです。
+:::
+
+パラメータースキーマの完全な構文（ロング形式の宣言、`$default` 値、グループのデフォルト補完仕様、配列など）については、[パラメーターリファレンス](/ja/reference/parameters/)を参照してください。

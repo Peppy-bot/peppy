@@ -1,0 +1,62 @@
+---
+title: Les émetteurs des appels vers un démon
+description: Comment un démon connaît l'émetteur réel de chaque appel qu'il reçoit, ce que la signature d'un appel prouve et ne prouve pas, et comment les machines d'une fédération authentifient leurs appels entre elles
+sidebar:
+  order: 25
+---
+
+Chaque appel adressé à un démon Peppy (services bruts, actions brutes et interfaces démon telles que `robot_leases:v1` et `robot_membership:v1`) est signé cryptographiquement. Le démon applique les [portées démon](/fr/advanced_guides/fleet/#scopes-and-raw-calls), les restrictions sur les appels bruts et les privilèges CLI sur la base de la **signature vérifiée**, sans jamais faire confiance à un identifiant d'émetteur non vérifié. Un nœud ne peut usurper ni `peppy-cli` ni un autre détenteur de bail.
+
+## Clés [#keys]
+
+Chaque appelant signe ses requêtes au démon à l'aide d'une paire de clés Ed25519 :
+
+| Appelant | Cycle de vie de la clé |
+| --- | --- |
+| **Instance de nœud** | Nouvelle paire de clés éphémère à chaque démarrage, écrite dans un fichier de clé propre au démarrage nommé dans la configuration d'exécution de l'instance et supprimée à la fin du processus (les redémarrages obtiennent une nouvelle clé). |
+| **CLI (`peppy`)** | Paire de clés persistante dans `<data_root>/credentials/command_line.key`, créée lors du premier démarrage du démon. |
+| **Démon** | Nouvelle paire de clés en mémoire à chaque démarrage du démon. |
+
+`credentials/` et ses fichiers de clés ne sont accessibles qu'à leur propriétaire (`0700` / `0600`).
+
+La signature s'effectue automatiquement dans `peppylib` (Rust et Python), le code généré, l'API Codec, les serveurs MCP intégrés et la CLI `peppy`. Les topics, les appels de nœud à nœud et les appels du démon vers un nœud ne sont **pas** signés.
+
+Chaque signature voyage dans la pièce jointe de requête Honez et couvre : l'espace de noms de session, l'expression de clé (émetteur + destinataire), le type d'appel, la charge utile, l'horodatage et un nonce à usage unique.
+
+## Ce que le démon refuse [#what-the-daemon-refuses]
+
+Le démon vérifie la signature avant de traiter tout appel (à l'exception des sondes de vivacité de service) et renvoie `rejected` si :
+
+- L'appel n'est pas signé (par exemple, un nœud compilé avec une version antérieure de Peppy : recompilez-le).
+- La signature ne correspond pas à la clé de l'émetteur revendiqué (usurpation de `peppy-cli` ou d'une autre instance).
+- L'émetteur revendiqué n'a aucune clé active enregistrée auprès du démon (processus arrêté).
+- L'horodatage s'écarte de plus de **30 secondes** de l'horloge système du démon.
+- Le nonce a déjà été observé au cours des 30 dernières secondes (rejeu).
+- Un appel inter-machines ne présente pas de chaîne de certificat machine valide (voir [Machines d'une fédération](#machines-of-a-federation)).
+
+Pour les objectifs d'action sur le démon, seul l'**émetteur initial de l'objectif** peut annuler un objectif, ce qui empêche un autre processus observant un `goal_id` sur le réseau d'annuler l'objectif `lease` de quelqu'un d'autre.
+
+## Limites [#limits]
+
+- **Nœuds processus du même utilisateur** : les nœuds natifs (non conteneurisés) s'exécutent sous le même utilisateur Unix que le démon et la CLI ; les permissions du système d'exploitation ne suffisent donc pas à empêcher un nœud natif de lire d'autres fichiers de clés locaux. Les [nœuds conteneurisés](/fr/advanced_guides/containers/#what-a-container-node-sees-of-the-data-root) ne voient pas le répertoire racine de données Peppy et n'ont accès qu'à leur propre fichier de clé.
+- **Les réponses ne sont pas signées** : les réponses du démon ne sont pas signées ; un attaquant sur le réseau pourrait falsifier des réponses.
+- **Les baux restent coopératifs** : les nœuds pilotes de robot ne vérifient pas les baux eux-mêmes ; les signatures contrôlent qui peut parler au démon, pas qui peut parler directement à un nœud robot.
+
+## Machines d'une fédération [#machines-of-a-federation]
+
+Entre machines d'une [fédération](/fr/advanced_guides/federation/), chaque démon prouve son identité grâce à un **certificat machine** X.509 :
+
+- **Machines enrôlées sur la plateforme** : utilisent automatiquement `conf/peer/peer.crt` + `chain.crt` + `peer.key`, vérifiés par rapport à l'autorité de certification (CA) du projet (`ca.crt`).
+- **Fédérations autogérées** (routeur exploité par l'opérateur) : configurez [`machine_certificate`](/fr/advanced_guides/daemon_config/#machine_certificate-the-certificate-of-the-machine) avec un certificat dont le Common Name correspond au nom du Core Node.
+
+**Fonctionnement de la chaîne de confiance :**
+
+1. Au démarrage, chaque démon signe une **déclaration de démarrage** (espace de noms, Core Node, identifiant de démarrage, clé publique éphémère de démarrage) à l'aide de la clé de son certificat machine.
+2. À l'aide de cette clé de démarrage, le démon signe une **attestation** pour sa clé CLI et pour la clé de chaque instance qu'il démarre.
+3. Les appels inter-machines joignent la chaîne de certificats, la déclaration de démarrage et l'attestation. Le démon récepteur valide la chaîne auprès de sa CA et vérifie que l'espace de noms, le Core Node et l'identifiant d'instance correspondent à l'appel.
+
+Règles importantes :
+- Les démons dépourvus de certificat machine rejettent tous les appels inter-machines (et leurs appels sont rejetés par les pairs).
+- Un coordinateur de lancement n'accepte l'appel d'une instance distante sous cette identité que si le lancement l'a effectivement placée sur cette machine.
+- Les certificats de la plateforme identifient un pair de projet plutôt qu'un nom de Core Node spécifique, et les pairs retirés restent reconnus jusqu'à l'expiration de leur certificat.
+- Les machines fédérées doivent maintenir leurs horloges système synchronisées à **30 secondes** près.

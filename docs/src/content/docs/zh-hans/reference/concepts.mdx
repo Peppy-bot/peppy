@@ -1,0 +1,234 @@
+---
+title: 核心概念
+description: Peppy 中的核心概念介绍
+---
+
+## 节点（Node） [#node]
+
+**节点（Node）**是 Peppy 中的基本计算单元。它表示一个可运行的应用程序或服务，可以对外暴露接口（主题、服务、动作），也可以消费来自其他节点的接口。如果一段代码只需要被多个节点作为普通函数调用，那么它应该做成共享库而不是节点，详见[在节点与共享库之间做选择](/zh-hans/advanced_guides/node_or_library/)。
+
+每个节点由其**配置文件**（`peppy.json5`）定义，包含以下部分：
+
+- **`peppy_schema`**：模式标识符，固定为 `"node/v1"`
+- **清单（Manifest）**：节点的身份标识与描述信息
+- **执行配置（Execution）**：构建和运行节点的命令，以及节点接受的参数
+- **接口（Interfaces）**：节点暴露和消费的接口（可选；不含接口的节点可省略）
+- **框架配置（Framework）**：重启策略等由 peppy 对所有节点统一解析的运行选项（可选）
+
+### 清单 [#manifest]
+
+清单定义了节点的身份标识：
+
+| 字段 | 说明 |
+|-------|-------------|
+| `name` | 经过校验的标识符（仅允许 ASCII 字母、数字、`_`、`-`） |
+| `tag` | 简短的契约标识符（例如 `v1`、`donut`）。必须以 ASCII 字母开头，允许使用字母、数字、`_`、`-`，禁止使用点号（`.`）。 |
+| `description` | 用段落列表说明节点的功能及运行所需条件，第一段为摘要。必填，详见[描述](#descriptions) |
+| `labels` | 可选的元数据标签 |
+| `implements` | 可选列表，声明此节点实现的契约，使其能够填充对应的契约槽位，详见[契约实现](/zh-hans/advanced_guides/contract_implementation/) |
+| `depends_on` | 可选的依赖声明，分为五个列表：`nodes`、`contracts`、`daemon`、`pairings` 和 `pairing_observers`，详见[契约实现](/zh-hans/advanced_guides/contract_implementation/)、[守护进程目标](/zh-hans/advanced_guides/core_node_functions/#daemon-targets)和[配对](/zh-hans/advanced_guides/pairing/) |
+
+节点通过 `name:tag` 组合唯一标识。
+
+标签（tag）**不是**语义化版本号（semver）。变更标签始终意味着“与上一个标签不兼容”，不存在向后兼容的补丁版本或次版本概念。请选择能够标识契约的标签（如 `v1`、`v2`、`donut`），而不是版本号。
+
+### 执行配置 [#execution]
+
+执行配置定义了准备和启动节点的方式：
+
+| 字段 | 说明 |
+|-------|-------------|
+| `language` | 节点的编程语言（`rust` 或 `python`）。 |
+| `parameters` | 可选的运行时参数模式定义。 |
+| `build_cmd` | 节点构建阶段执行的命令。 |
+| `run_cmd` | 用于启动进程节点的命令。 |
+| `container` | 可选的容器配置。`run_cmd` 与 `container` 只能二选一，不可同时提供。容器节点通过其容器镜像进行构建，因此不使用 `build_cmd`。 |
+| `endpoints` | 可选的网络套接字映射表，记录节点在初始化阶段绑定的网络套接字，以标签为键（小写字母、数字和下划线组成，且以字母开头）。每个条目指定 `kind`（浏览器访问地址为 `page`，MCP 端点为 `mcp`）以及非空的 `description`。节点在初始化期间向守护进程通告每个已绑定的套接字，以便守护进程报告其 URL；如果未能通告已声明的标签，节点启动将失败。 |
+| `setup_timeout_secs` | 可选的超时时间（1 至 540 秒，默认 15 秒），即节点发出就绪信号后，守护进程等待 `setup` 返回的最长时间。详见[实例的启动流程](/zh-hans/guides/node_stack/#how-an-instance-starts)。 |
+
+### 框架配置 [#framework]
+
+`framework` 块保存由 Peppy 对所有节点统一处理的运行时设置。启动器同样使用 `framework` 键。
+
+| 字段 | 说明 |
+|-------|-------------|
+| `restart` | 可选的重启策略，用于进程退出或不再响应健康检查时：`"never"`、`"on_failure"`（默认）、`"always"` 或 `{ policy, max_restarts }`。`max_restarts` 限制连续重启尝试次数（包含启动失败），达到上限后实例将停留在 `failed` 状态。在 `on_failure` 或 `always` 策略下，无响应的实例会被强制终止并重启（详见[实例健康状态与生命周期](/zh-hans/guides/node_stack/#instance-health-and-lifecycle)）。优先级顺序为：实例条目 / CLI `--restart` > 节点 `peppy.json5` > 启动器顶层配置 > 默认值（`on_failure`）。详见[重启策略](/zh-hans/guides/launch_files/#restart-policy)。 |
+
+### 接口 [#interfaces]
+
+节点通过三种接口类型进行通信：
+
+| 类型 | 说明 |
+|------|-------------|
+| **主题（Topic）** | 面向持续数据流的发布/订阅消息机制 |
+| **服务（Service）** | 面向同步调用的请求/响应通信机制 |
+| **动作（Action）** | 支持进度反馈与取消操作的长时间运行任务 |
+
+节点既可以**暴露**接口（供其他节点使用），也可以**消费**其他节点提供的接口。
+
+在这三种基础接口之上，Peppy 构建了三种更高层次的通信模式：
+
+- [**契约实现**](/zh-hans/advanced_guides/contract_implementation/)：由独立契约定义接口，任何实现该契约的节点都可以填充消费者的槽位。
+- [**配对（Pairing）**](/zh-hans/advanced_guides/pairing/)：两个特定实例之间排他性的 1:1 双向主题连接。
+- [**观察者槽位（Observer slot）**](/zh-hans/advanced_guides/pairing/#observers-watching-a-pairing-without-joining-it)：对现有配对的其中一侧进行只读监听的旁路接口。
+
+有关各通信模式的横向对比，请参见[选择通信模式](/zh-hans/advanced_guides/communication_patterns/)。
+
+## 描述 [#descriptions]
+
+契约、配对、节点和启动器都会在各自的 JSON5 文件中直接保存面向人类和机器可读的**描述**。CLI 搜索工具、检查命令以及 AI 模型都会读取这些字段。
+
+| 文档或元素 | 键名 | 规则 |
+| --- | --- | --- |
+| 契约、配对或节点 | `manifest.description` | 必填。包含一个或多个非空段落的列表。 |
+| 启动器 | `description`（位于顶层，因为启动器没有 `manifest`） | 必填。同样为段落列表。 |
+| 契约中的主题、服务或动作，或配对中的主题 | `description`（位于 `name` 之后） | 必填。单个非空字符串。 |
+| 节点直接声明的原生接口成员（不含 `link_id` 的 `emits` 或 `exposes`） | `description`（位于 `name` 之后） | 必填。单个非空字符串。 |
+| 消息格式字段 | [`$description`](/zh-hans/reference/message_format/#description-modifier)（与 `$type` 并列） | 可选。单个非空字符串。 |
+
+文档的第一个段落即为其**摘要**，会由 `peppy repo search` 打印展示。对于节点或启动器，请在描述中说明其运行所需的硬件或运行环境（例如 GPU、USB 设备或仿真器）。对于动作，请说明其目标、反馈和结果。
+
+```json5
+// gripper/peppy.json5
+{
+  peppy_schema: "contract/v1",
+  manifest: {
+    name: "gripper",
+    tag: "v1",
+    description: [
+      "A gripper with two fingers: it moves its fingers to an opening and gives the measured opening.",
+      "Each opening is the distance between the two fingers, in meters.",
+    ],
+  },
+  interfaces: {
+    topics: [
+      {
+        name: "opening",
+        description: "The measured opening of the fingers, at the rate of the driver.",
+        qos_profile: "sensor_data",
+        message_format: {
+          opening: { $type: "f64", $description: "The distance between the fingers, in meters." },
+        },
+      },
+    ],
+    actions: [
+      {
+        name: "move_fingers",
+        description: "Move the fingers to an opening. The goal gives the target opening, each feedback gives the measured opening, and the result gives the opening at the end of the motion.",
+        goal_service: { request_message_format: { opening: "f64" } },
+        feedback_topic: { message_format: { opening: "f64" } },
+        result_service: { response_message_format: { opening: "f64" } },
+      },
+    ],
+  },
+}
+```
+
+校验规则：
+
+- 缺失必填描述或描述内容为空白时，配置解析将报错并指出精确字段路径（例如 `manifest.description[1]: the description is blank; write what it describes` 或 ``Native entry `beat` in `topics.emits` has no `description` ``）。
+- 带有 `link_id` 的条目（实现或消费某个契约、配对或生产者节点）**不得**设置 `description`，其描述由定义该接口的文档统一维护。
+- 启动器片段（launcher fragment）、MCP 暴露文档以及 `peppy_repository.json5` 文件没有文档级描述（MCP 暴露文档自带工具和资源描述）。
+- JSON5 注释仅供维护者阅读，Peppy 工具不会对外展示注释。
+- Peppy 不会从描述文本中解析任何行为规则。需要声明结构化约束时，请使用[枚举](/zh-hans/reference/message_format/#enum-modifier)、[标记](/zh-hans/advanced_guides/contract_implementation/#marks)和[失败类型](/zh-hans/advanced_guides/contract_implementation/#failure-kinds)。
+
+描述的展示位置：
+
+| 工具或 API | 展示内容 |
+| --- | --- |
+| [`peppy repo search`](/zh-hans/advanced_guides/repositories/#search-the-repositories) | 文档摘要。加上 `--text` 参数后也会在描述正文中搜索。 |
+| [`peppy repo show`](/zh-hans/advanced_guides/repositories/#show-what-a-query-matches) | 全部段落，以及契约成员或配对主题的每一条描述。 |
+| [`peppy node info`](/zh-hans/guides/node_stack/#inspecting-a-node-with-peppy-node-info) | 节点描述的全部段落。 |
+| [`peppy node describe`](/zh-hans/advanced_guides/calling_instances/#peppy-node-describe) | 节点、其契约与配对、所有接口成员及每个字段的描述。 |
+| [Codec API](/zh-hans/advanced_guides/codec_api/#parse-a-contract) | 契约、契约成员及字段的描述。 |
+| [MCP 服务器](/zh-hans/advanced_guides/mcp/#the-published-schemas) | 字段的 `$description` 值会导出为 JSON Schema 属性的 `description`。 |
+| [机群列表](/zh-hans/advanced_guides/fleet/#the-fleet-listing) | 每台机器人锁定的契约文档及其描述。 |
+
+## 节点实例 [#node-instance]
+
+**节点实例（Node Instance）**是某个节点的单个运行部署，拥有唯一的实例 ID。当实例重启时，Peppy 会在同一个实例 ID 下启动一个新的操作系统进程。
+
+每个实例会跟踪以下信息：
+
+- **实例 ID（Instance ID）**：在重启期间保持不变的唯一标识符。
+- **状态（State）**：生命周期状态：
+  - `starting`：进程正在启动、发出就绪信号，并在初始化超时时间内执行 `setup`。
+  - `running`：`setup` 执行成功，实例处于正常运行状态。
+  - `restarting`：进程已退出，守护进程正按照重启策略等待重启它。
+  - `finished` / `failed`：终态，分别对应正常退出（`finished`）或崩溃/耗尽重启次数（`failed`）。
+- **健康状态（Health）**：处于 `running` 状态的实例是否正常响应核心节点的健康检查（`healthy` 或 `unhealthy`）。连续三次未响应健康检查会被标记为 `unhealthy`。在 `restarting`、`finished` 或 `failed` 状态下不适用健康检查。
+
+你可以同时运行同一个节点的多个实例（例如，两个分别连接不同 USB 设备的相机节点实例）。
+
+## 节点栈 [#node-stack]
+
+**节点栈（Node Stack）**是一个有向无环图（DAG），用于追踪守护进程上所有已注册的节点及其依赖关系：
+
+- **顶点**代表已注册的节点。
+- **边**从依赖方节点指向其在 `depends_on.nodes` 中声明的直接依赖节点。（契约槽位、配对槽位和观察者槽位按实例进行绑定，不会在静态 DAG 中添加边。）
+
+### 核心职责 [#key-responsibilities]
+
+1. **依赖管理**：追踪节点间的直接依赖关系，校验所需依赖节点是否存在。
+2. **接口校验**：验证被依赖节点是否暴露了依赖方消费的全部主题、服务和动作。
+3. **实例生命周期管理**：启动实例、监控健康状态、依据重启策略重启崩溃或无响应的实例，以及优雅停止实例。实例会一直保留在列表中，直到被显式停止、移除或被新的启动替换。详见[实例健康状态与生命周期](/zh-hans/guides/node_stack/#instance-health-and-lifecycle)。
+4. **根节点**：始终包含核心节点作为不可移除的根节点。
+
+### 依赖机制 [#how-dependencies-work]
+
+当你添加一个节点时，节点栈会执行以下步骤：
+
+1. 验证所有声明的依赖是否均已存在。
+2. 检查每个依赖是否暴露了所需的消费接口。
+3. 若依赖尚不可用，记录待满足的依赖项。
+4. 在相应依赖被添加后，解析并满足待定依赖。
+
+### 查看节点栈 [#stack-inspection]
+
+`stack-list` API 以 JSON 格式返回节点与依赖边，供程序调用。`peppy stack list` 则将同一依赖图渲染为易读的表格，并为每个在线的核心节点单独展示一个面板。
+
+## 核心节点 [#the-core-node]
+
+**核心节点（Core Node）**即本地 Peppy 守护进程（`peppy service serve`），也是节点栈永久不变的根节点。每一条 `peppy` CLI 命令都会与它通信。其主要职责包括：
+
+- **依赖挂载**：根据 `depends_on.nodes` 建立依赖边并校验接口兼容性。
+- **栈管理**：构建、启动、健康检查、重启并停止节点实例，且不遗留孤儿进程。
+- **系统协调**：提供本地运行时服务（数据存储、系统时钟、栈状态检查和机群协调）。
+
+在正常关闭时，核心节点会先通知所有由其启动的实例协作退出，并对超过宽限窗口仍未退出的进程组执行强制终止。如果核心节点意外崩溃，每个节点内置的看门狗会在宽限期结束后自行关闭节点；或者在同名的替代守护进程启动时立即关闭。详见[守护进程关闭与孤儿进程防护](/zh-hans/guides/node_stack/#daemon-shutdown-and-orphan-prevention)。
+
+关键部署规则：
+
+- **每个数据根目录仅允许一个守护进程**：`peppy service serve` 会对其 Peppy 数据根目录持有排他锁；在第一个守护进程运行期间，第二个守护进程会拒绝启动。
+- **跨网络名称唯一**：共享同一个 Honez 路由器或处于同一联邦中的每个核心节点都必须拥有唯一名称。默认情况下，每个守护进程会生成稳定的机器专属名称（`cn-...`），你也可以通过 [`core_node_name`](/zh-hans/advanced_guides/daemon_config/#core_node_name-the-daemons-core-node-name) 手动配置。若名称已被在线节点占用，守护进程将拒绝启动。
+- **分布式节点栈**：在多机[联邦](/zh-hans/advanced_guides/federation/)中，每台机器各自运行一个核心节点并管理本地栈。接收 `peppy stack launch` 命令的守护进程担任协调器，统一解析所有部署计划，并指示各参与核心节点运行各自负责的实例。
+
+## 机群 [#the-fleet]
+
+**机群（Fleet）**是指运行在同一个栈中的机器人集合，由本次启动的核心节点统一协调。启动中的每一个[副本](/zh-hans/guides/launch_files/#copies)都计为一台机器人（包括智能家电或工装夹具等可控设备）。
+
+核心节点通过 `robot_leases:v1` 守护进程接口对外提供机群协调能力（详见[机器人租约与停机控制](/zh-hans/advanced_guides/fleet/)）：
+
+- **租约（Lease）**：授予单个客户端驱动某台特定机器人的排他权限。只有获得启动器分配 `robot_leases` 作用域的节点才能持有租约。
+- **标记（Mark）**：附加在契约成员上的元数据标签。带有 `moves_robot` 标记的成员在被任意 Peppy MCP 服务器、`peppy node call` 或租约持有者调用之前，都必须先向核心节点发起检查。
+- **停机（Halt）**：立即吊销所有租约，并阻止整个栈内的全部 `moves_robot` 调用，直到被显式解除。该状态在核心节点重启后依然保持生效。
+- **机器人操控端（Robot commander）**：机器人的本地手动控制器（例如主手遥操作臂或浏览器控制面板），由启动器中标注 `role: "robot_commander"` 的组件轴标识。机器人操控端可直接驱动其所属机器人，不受租约限制。当栈处于停机状态时，机器人的主干节点（backbone）会监听 `changes` 并在停机期间保持机器人静止。
+
+租约与停机机制用于防止多个软件客户端争抢同一台机器人的控制权。它们**不是**安全系统；物理安全仍须由硬件急停装置和经过认证的安全层来保障。
+
+## 总结 [#summary]
+
+```
+Node Stack
+├── Core Node (always present)
+│   └── Instance (always a single instance)
+│
+└── Other Nodes
+    ├── Node A
+    │   ├── Configuration
+    │   └── Instances (1 or more)
+    │
+    └── Node B
+        ├── Configuration
+        └── Instances (1 or more)
+```

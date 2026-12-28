@@ -1,0 +1,150 @@
+---
+title: 快速入門
+description: 只要三個步驟，即可安裝 peppy 並在瀏覽器中操控模擬雙臂 OpenArm
+---
+
+import { Steps } from '@astrojs/starlight/components';
+import OpenArmStackGraph from '../../../components/OpenArmStackGraph.astro';
+import YouTubeEmbed from '../../../components/YouTubeEmbed.astro';
+import conceptsVideo from '../../../../concepts_video/upload.json';
+
+只要三個步驟，就能從零開始在瀏覽器中操控雙臂 [OpenArm](https://openarm.dev/)。無需複製儲存庫，也無需連接機器人硬體：手臂、夾爪與物理運算全都在您本機的 MuJoCo 模擬環境中執行。
+
+本頁是功能展示而非教學課程，目的是讓您在深入學習如何組建堆疊之前，先親眼看到 Peppy 堆疊端對端運作的完整流程。若要學習堆疊的組建方式，請從[安裝](/zh-hant/guides/installation/)開始，並依序閱讀[指南](/zh-hant/guides/first_node/)，從空白目錄一步步建立出節點堆疊。
+
+Peppy 支援 Ubuntu 24.04 以上版本及其衍生 Linux 發行版、Debian 13 以上版本（x86_64/aarch64，已於 Ubuntu 24.04 測試）、Raspberry Pi OS（64 位元，基於 Debian 13 以上版本），以及 macOS（Apple Silicon）。在 Raspberry Pi 開發板方面，支援 Raspberry Pi 5、Pi 500 與 Compute Module 5。其他 Linux 發行版（包括 Fedora 與 Arch Linux），以及 Ubuntu 22.04、Debian 12、32 位元系統和較舊的 Raspberry Pi 開發板皆不支援；安裝程式會在進行任何變更前自動停止。
+
+## 步驟 1：安裝 peppy [#step-1-install-peppy]
+
+<Steps>
+1. 執行安裝程式：
+
+   ```sh
+   curl -fsSL https://peppy.bot/install.sh | sh
+   ```
+
+   安裝程式會將 `peppy` CLI 放入您的 `PATH`、註冊負責建置與管理節點的背景服務，並設定模擬節點所依賴的 [Apptainer](https://apptainer.org/) 容器執行環境。
+
+2. 確認 CLI 與背景服務都已就緒：
+
+   ```sh
+   peppy info
+   ```
+
+   指令會印出 CLI 版本與容器設定，接著顯示一個 `Daemon Info` 區塊。該區塊來自背景服務的回應，看到它就代表一切皆已啟動。
+
+   如果只想查看 CLI 版本而不連線至常駐程式，請執行 `peppy --version`（或 `-V`）；它會直接由執行檔本身印出版本號。
+
+   如果您的 shell 回報 `peppy: command not found`，請套用安裝程式印出的 `PATH` 更新指令（`source ~/.bashrc`，或它指定的其他檔案）後重新執行。之後新開啟的終端機視窗會自動載入設定。
+</Steps>
+
+[安裝](/zh-hant/guides/installation/)頁面涵蓋版本鎖定、略過背景服務安裝以及後續服務管理等進階設定。
+
+## 步驟 2：啟動模擬機器人 [#step-2-launch-the-simulated-robot]
+
+啟動檔是一份列出機器人堆疊中所有節點的單一檔案。可替換的元件（例如模擬器或控制介面）可在啟動時透過 `--with` 指定。
+
+安裝程式已預先為預設的 `launchers-hub` 儲存庫建立索引，因此您可以直接以名稱啟動 [`openarm_simulation`](https://github.com/Peppy-bot/launchers-hub/blob/main/openarm/openarm_simulation.json5)，並選擇 MuJoCo 作為模擬器。此啟動檔預設會部署一台名為 `alpha` 的模擬 OpenArm v2 並附帶瀏覽器控制面板：
+
+```sh
+peppy stack launch openarm_simulation --with mujoco
+```
+
+這一行指令會依相依順序新增、建置並啟動四個節點實例：
+
+- **MuJoCo 模擬（MuJoCo simulation）**：執行物理運算並算繪模擬世界。
+- **機器人初始化節點（Robot initializer）**：在模擬環境中生成 OpenArm v2 模型，並在所有肢段載入完成後發出就緒訊號。
+- **主幹節點（Backbone）**：協調雙臂運作，並將左右手臂與夾爪與模擬環境配對。
+- **瀏覽器控制面板（Browser control panel）**：提供用於操控機器人的網頁介面。
+
+`alpha` 是這台機器人副本的名稱，並會作為其各實例 ID 的前綴（例如 `alpha_backbone_inst`）。當堆疊準備就緒時，指令會印出 `Launch complete` 並返回。取代既有堆疊是 `launch` 的預設行為；後續可使用 `peppy stack join` 將更多[副本](/zh-hant/guides/launch_files/#copies)加入正在執行的堆疊。
+
+這些節點會在 Peppy 背景服務下持續執行，因此關閉此終端機視窗並不會停止它們。
+
+:::note[這就是您剛啟動的節點堆疊]
+每個圓圈代表一個正在執行的實例，每條箭頭代表兩個實例之間的連線。它們共同構成[節點堆疊](/zh-hant/reference/concepts/#node-stack)：由背景服務管理的一組節點。執行 `peppy stack list` 可以表格形式檢視同一張架構圖。
+
+<OpenArmStackGraph />
+:::
+
+:::note
+首次啟動會下載 MuJoCo 容器映像檔（約數百 MB）並將其轉換為本機 Apptainer 映像檔，因此需要數分鐘時間。之後的啟動將直接重複使用快取的映像檔。
+
+下載進度、磁碟寫入、CPU 使用量以及 Cargo 編譯進度都會重置建置閒置計時器，因此網路較慢或編譯時間較長都不會自行逾時。如果自訂建置確實會靜默數分鐘（無輸出、無磁碟寫入且無 CPU 使用量），可使用 `--node-build-idle-timeout-secs` 提高上限。
+:::
+
+## 步驟 3：操控機械手臂 [#step-3-drive-the-arms]
+
+啟動結束時會在 `Web pages:` 標題下列出此堆疊提供的網頁，本機的每個網路位址各列一個網址：
+
+```
+Web pages:
+  alpha_commander_inst (openarm_web_commander:v1) @cn-sweet-edison
+    panel   http://127.0.0.1:8765
+            http://100.123.58.116:8765
+  simulation_inst (sim_mujoco:v1) @cn-sweet-edison
+    viewer  http://127.0.0.1:23818
+            http://100.123.58.116:23818
+```
+
+請在瀏覽器分頁中分別開啟這兩個頁面：
+
+| 頁面 | 位址 | 說明 |
+|---|---|---|
+| `viewer` | **http://localhost:23818** | MuJoCo 檢視器，在模擬世界中顯示雙臂 |
+| `panel` | **http://localhost:8765** | `openarm_web_commander` 控制面板 |
+
+將兩個視窗並排顯示。控制面板預設開啟 **Streaming** 模式，每隻手臂各有一張卡片：點擊其中一張卡片上的 **Enable**，拖曳任一關節滑桿或夾爪滑桿，檢視器中對應那側的手臂就會即時跟隨您的輸入動作。手臂開始動作後，還可以在模式切換器中試試另外三種模式：**Actions** 用於執行單次受控移動至您設定的目標位置，**Gestures** 用於播放預先編排好的動作，**Motors** 則提供各顆馬達健康狀態的唯讀檢視。
+
+執行手勢不需要點擊 **Enable**：開啟 **Gestures** 分頁並點選 **Wave**。機器人會舉起右臂揮手，手勢清單也會即時顯示動作進度，直到恢復閒置狀態。
+
+![MuJoCo 檢視器與網頁控制面板並排顯示：在 Gestures 分頁中點選 Wave，模擬的 OpenArm v2 隨即舉起右臂揮手](../../../assets/openarm_wave.webp)
+
+若要關閉系統，可逐一停止實例：
+
+```sh
+peppy node stop alpha_commander_inst
+```
+
+或一次清除整個堆疊，這會停止所有實例並清空堆疊：
+
+```sh
+peppy stack reset
+```
+
+<details>
+<summary>**如果沒有正常啟動**</summary>
+
+**檢視器或控制面板無法載入。** 顯示 `Launch complete` 後，模擬環境仍需要片刻完成初始化。請稍候幾秒後執行 `peppy stack list`：所有實例在 `STATUS` 欄應顯示 `running`，在 `HEALTH` 欄應顯示 `healthy`。若要進一步檢查某個節點：
+
+```sh
+peppy node info sim_mujoco:v1
+```
+
+這會印出該實例的狀態、健康情況以及執行日誌路徑；當單看狀態無法找出原因時，查閱日誌檔是最直接的方法。
+
+**控制面板無法載入且 `alpha_commander_inst` 未執行。** 8765 連接埠已被佔用，通常是先前啟動的實例仍在執行所致。請用 `peppy stack list` 找出該實例，執行 `peppy node stop <instance_id>` 停止後再重新啟動。
+
+**檢視器不在 23818 連接埠上。** 其他程式佔用了該連接埠，因此模擬器改用作業系統分配的連接埠。`Web pages:` 底下的 `viewer` 行會列出實際位址，執行 `peppy node info sim_mujoco:v1` 也能再次查看。若要固定連接埠，請在模擬實例的 `arguments` 中設定 `viewer_port`（使用 `peppy stack resolve openarm_simulation --with mujoco` 將啟動檔展開為單一檔案、修改後再啟動該檔案）。
+
+**在 Linux 上建置失敗。** Apptainer 需要發行版相關套件與非特權使用者命名空間，正常情況下安裝程式會自動完成設定。請以 `peppy container status` 檢查狀態，並以 `peppy container setup` 修復（詳見[容器](/zh-hant/advanced_guides/containers/)）。
+
+**啟動失敗並顯示 `Dependencies missing from nodes cache` 或 `nodes.json5 not found or empty`。** 本機索引已過期或尚未建立。請執行 `peppy repo refresh` 後重新啟動。
+
+</details>
+
+## Peppy 核心概念 [#the-concepts-of-peppy]
+
+這段十分鐘的影片將解說您剛啟動的堆疊：什麼是節點以及如何用單一檔案宣告它、節點如何組成堆疊、合約與啟動檔的用途，以及同一套堆疊如何在單機或多機之間從模擬環境切換至實體機器人。[核心概念](/zh-hant/reference/concepts/)亦以文字定義了這些術語。
+
+<YouTubeEmbed id={conceptsVideo.youtube_id} title="Peppy 核心概念" />
+
+## 接下來去哪裡 [#where-to-go-next]
+
+您剛剛執行了別人組裝好的堆疊。接下來可以開始打造自己的堆疊：
+
+- [安裝](/zh-hant/guides/installation/)：完整的安裝參考，包含背景服務管理
+- [建立您的第一個節點](/zh-hant/guides/first_node/)：使用 Rust 或 Python 從零撰寫並執行一個節點
+- [啟動檔](/zh-hant/guides/launch_files/)：了解剛剛執行指令背後的啟動檔格式
+- [儲存庫](/zh-hant/advanced_guides/repositories/)：了解 Peppy 如何解析節點與啟動檔名稱，以及如何新增自己的儲存庫
+- [核心概念](/zh-hant/reference/concepts/)：節點、實例、合約與堆疊的完整定義

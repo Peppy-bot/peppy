@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, ClassVar
@@ -14,6 +15,7 @@ from functions.claude import (
     CLAUDE_EFFORT,
     CLAUDE_MODEL,
     HEARTBEAT_SECONDS,
+    ClaudeTimeoutError,
     _heartbeat,
     run_claude,
 )
@@ -305,3 +307,57 @@ def test_run_claude_stops_the_heartbeat_when_the_cli_fails(
 def test_claude_defaults_to_the_opus_alias_with_xhigh_effort() -> None:
     assert CLAUDE_MODEL == "opus"
     assert CLAUDE_EFFORT == "xhigh"
+
+
+def test_run_claude_forwards_timeout_and_wraps_expiry(
+    tmp_path: Path, recorded_threads: list[_RecordedThread]
+) -> None:
+    seen_kwargs: list[dict[str, Any]] = []
+
+    def _run(cmd: list[str], **kwargs: Any) -> MagicMock:
+        seen_kwargs.append(kwargs)
+        return claude_answer({"ok": True})
+
+    with patch("functions.claude.subprocess.run", side_effect=_run):
+        run_claude(
+            "p",
+            allowed_tools="Read",
+            permission_mode="default",
+            cwd=tmp_path,
+            json_schema=_SCHEMA,
+            activity="judging",
+        )
+        run_claude(
+            "p",
+            allowed_tools="Read",
+            permission_mode="default",
+            cwd=tmp_path,
+            json_schema=_SCHEMA,
+            activity="translating",
+            timeout=12.5,
+        )
+
+    assert "timeout" not in seen_kwargs[0]
+    assert seen_kwargs[1]["timeout"] == 12.5
+
+    with (
+        patch(
+            "functions.claude.subprocess.run",
+            side_effect=subprocess.TimeoutExpired(cmd=["claude"], timeout=5.0),
+        ),
+        pytest.raises(
+            ClaudeTimeoutError, match="claude CLI timed out after 5s while translating"
+        ),
+    ):
+        run_claude(
+            "p",
+            allowed_tools="Read",
+            permission_mode="default",
+            cwd=tmp_path,
+            json_schema=_SCHEMA,
+            activity="translating",
+            timeout=5.0,
+        )
+
+    assert recorded_threads[-1].args[1].is_set()
+    assert recorded_threads[-1].joined

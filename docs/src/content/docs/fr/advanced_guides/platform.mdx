@@ -1,0 +1,565 @@
+---
+title: Plateforme
+description: "Se connecter à la Peppy Platform avec peppy platform login (flux OAuth device), qui enrôle cette machine sur le routeur cloud d'un projet, sélectionner l'espace de travail et le projet ciblés par les commandes, et vérifier le lien avec peppy platform status"
+sidebar:
+  order: 18
+---
+
+`peppy platform` connecte cette machine à la Peppy Platform. La **connexion**
+fournit à la CLI une session pour l'API de la plateforme. L'**enrôlement** rattache
+cette machine au routeur de messagerie cloud d'un projet : la CLI génère une clé
+privée et une demande de signature de certificat (CSR), la plateforme la signe, et le
+démon contacte dès lors chaque point de terminaison du routeur du projet à l'aide de
+ce certificat. `peppy platform login` effectue ces deux étapes l'une après l'autre :
+elle vous connecte, puis enrôle cette machine dans le projet que vous choisissez, sauf
+si vous refusez. `peppy platform enroll` enrôle une machine qui dispose déjà d'une
+session.
+
+La session est la vôtre ; l'enrôlement appartient à la machine. Se déconnecter ne
+désenrôle pas la machine, et le démon reste connecté sans session tant que son
+certificat demeure valide. Le démon n'a besoin de la session que pour une chose :
+renouveler ce certificat.
+
+Peppy est un client OAuth public du fournisseur d'identité de la plateforme (Zitadel) :
+la CLI obtient un jeton bearer via le navigateur et l'envoie au backend, qui le valide.
+La CLI ne voit jamais vos identifiants Google ou passkey ; ceux-ci restent dans le
+navigateur.
+
+## Commandes [#commands]
+
+| Commande | Action |
+|---------|--------------|
+| `peppy platform login [--api-url <url>] [--no-browser] [--workspace <id\|name>] [--project <id\|name>] [--no-enroll] [--yes]` | Se connecte via le flux OAuth 2.0 Device Authorization Grant, met les jetons en cache, puis enrôle cette machine dans le projet choisi. |
+| `peppy platform logout` | Révoque les jetons de la session auprès du fournisseur d'identité et les supprime localement, ainsi que la sélection. L'enrôlement est conservé. |
+| `peppy platform workspace show [--json]` | Affiche l'espace de travail sélectionné. |
+| `peppy platform workspace list [--json]` | Liste les espaces de travail dont vous êtes membre, en marquant celui qui est sélectionné. |
+| `peppy platform workspace use [<id\|name>]` | Sélectionne l'espace de travail sur lequel agissent les commandes. |
+| `peppy platform workspace clear` | Efface l'espace de travail sélectionné ainsi que son projet. |
+| `peppy platform project show [--json]` | Affiche le projet sélectionné. |
+| `peppy platform project list [--workspace <id\|name>] [--json]` | Liste les projets d'un espace de travail, en marquant celui qui est sélectionné. |
+| `peppy platform project use [<id\|name>] [--workspace <id\|name>]` | Sélectionne le projet sur lequel agissent les commandes. |
+| `peppy platform project clear` | Efface le projet sélectionné ; son espace de travail reste sélectionné. |
+| `peppy platform whoami [--json]` | Affiche l'identité connectée, le backend et la validité du jeton. |
+| `peppy platform enroll [--workspace <id\|name>] [--project <id\|name>] [--replace] [--yes]` | Enrôle cette machine comme pair du routeur cloud d'un projet et redémarre le démon sous la nouvelle identité. |
+| `peppy platform unenroll [--local-only] [--yes]` | Supprime le pair de cette machine sur la plateforme, efface l'enrôlement local et redémarre le démon en mode autonome. |
+| `peppy platform status [--json]` | Affiche l'enrôlement, indique si le démon tourne sous cette identité avec un lien vérifié, ainsi que ce que la plateforme rapporte sur le routeur et ce pair. |
+| `peppy platform peers [--workspace <id\|name>] [--project <id\|name>] [--json]` | Liste les pairs du routeur cloud d'un projet (par défaut le projet de cette machine). |
+| `peppy platform router restart [--workspace <id\|name>] [--project <id\|name>] [--yes]` | Redémarre le routeur cloud d'un projet, appliquant ainsi tous les changements en attente. |
+| `peppy platform router start [--workspace <id\|name>] [--project <id\|name>]` | Démarre un routeur arrêté. |
+
+`--api-url` remplace le backend sur n'importe quelle commande. `--yes` (`-y`) ignore
+l'invite de confirmation de la commande : le redémarrage du démon décrit dans
+[Enrôlement](#enrolling), ou le redémarrage du routeur décrit dans
+[Le routeur du projet](#the-project-router).
+
+`login` et `enroll` exigent que le démon peppy soit actif sur cette machine : la
+machine s'enrôle sous le nom de son nœud principal, et c'est le démon qui rejoint le
+routeur du projet. Démarrez-le avec `peppy service serve`, ou installez-le comme
+service d'arrière-plan avec `peppy service install`.
+
+## Connexion [#signing-in]
+
+```sh
+peppy platform login
+```
+
+Dans un terminal, cette commande affiche une URL de vérification et un code utilisateur,
+puis ouvre votre navigateur à cette URL (avec le code pré-rempli). Approuvez la
+demande dans le navigateur pour que la CLI enregistre les jetons. Les commandes
+suivantes les réutilisent : vous vous connectez une fois et restez connecté jusqu'à
+l'expiration du jeton de rafraîchissement ; les jetons d'accès expirés sont
+renouvelés automatiquement. Ensuite, `login` enrôle cette machine ; voir
+[Enrôlement lors de la connexion](#enrolling-at-sign-in).
+
+Via SSH ou dans tout environnement sans navigateur, utilisez `--no-browser` : la CLI
+affiche l'URL et le code puis attend votre validation depuis un autre appareil.
+
+```sh
+peppy platform login --no-browser
+```
+
+### Fonctionnement [#how-it-works]
+
+1. La CLI interroge l'endpoint public `GET {api_url}/cli/auth-config`, qui renvoie
+   l'`issuer`, le `client_id` et les `scopes` exacts à demander.
+2. Elle exécute la découverte OIDC auprès de l'`issuer`
+   (`{issuer}/.well-known/openid-configuration`) afin de trouver les points de
+   terminaison device, token et revocation.
+3. Elle lance le flux device, ouvre le navigateur et interroge le serveur jusqu'à
+   votre approbation.
+4. Elle met les jetons en cache (ainsi que l'`issuer` et le `client_id`, afin que le
+   rafraîchissement fonctionne sans configuration supplémentaire) dans
+   `~/.peppy/conf/credentials.json5`.
+
+Chaque appel ultérieur à l'API de la plateforme transmet le jeton d'accès mis en cache
+comme jeton bearer. Lorsqu'il est sur le point d'expirer, ou si le backend répond
+`401`, la CLI échange le jeton de rafraîchissement contre un nouveau et enregistre
+la rotation.
+
+### Enrôlement lors de la connexion [#enrolling-at-sign-in]
+
+Après la connexion, `login` enrôle cette machine dans un projet, comme le fait
+[`enroll`](#enrolling) :
+
+- `--workspace` et `--project` désignent le projet, par identifiant ou par nom exact.
+- Sans option, l'unique espace de travail, puis l'unique projet de cet espace de
+  travail, sont sélectionnés sans poser de question. Les projets archivés ne comptent
+  pas. Un compte ne possédant qu'un seul projet y est enrôlé immédiatement.
+- S'il y en a plusieurs, un menu demande l'espace de travail, puis le projet.
+  Déplacez-vous avec les flèches (ou `k` et `j`) et validez avec Entrée. La dernière
+  entrée de chaque menu, **Do not enroll this machine (sign in only)**, décline
+  l'enrôlement, tout comme Échap, `q` et Ctrl-C.
+
+```
+Logged in as alice@example.com (dev)
+✔ Workspace to enroll this machine in: Robotics lab   (team)
+? Project of Robotics lab to enroll this machine in  ↑/↓ to move, enter to select, esc to cancel
+  Lab
+❯ Field
+  Do not enroll this machine (sign in only)
+```
+
+L'espace de travail et le projet choisis deviennent la [sélection](#the-selected-workspace-and-project),
+et l'enrôlement s'enchaîne :
+
+```
+✔ Project of Robotics lab to enroll this machine in: Field
+Enrolling cn-faithful-hare in project Field (ef2288ee-81d8-402e-922b-dbe4a4edbf25) in workspace Robotics lab.
+The platform signed the peer certificate. It expires on 2027-01-01, and the daemon renews it from 2026-12-02, while this machine has a session.
+Router link verified (tls/rtr-a-ef2288ee-81d8-402e-922b-dbe4a4edbf25.us-east-1.robocloud.dev.peppy.bot:7447, tls/rtr-b-ef2288ee-81d8-402e-922b-dbe4a4edbf25.us-east-1.robocloud.dev.peppy.bot:7447).
+```
+
+`--no-enroll` se limite à la connexion. Une machine déjà enrôlée conserve son
+enrôlement, et `login` affiche le projet dans lequel elle est enrôlée ; `peppy platform
+enroll --replace` permet de la déplacer.
+
+`login` réussit lorsque la machine est enrôlée, ou lorsque vous avez décliné
+l'enrôlement. Tout autre cas où l'enrôlement n'aboutit pas fait échouer la commande,
+avec un message indiquant que la session est conservée et la commande à exécuter
+ensuite :
+
+- Aucun démon n'est actif. `login` s'arrête avant de démarrer le flux device, afin que
+  vous ne validiez jamais un code pour rien. Démarrez le démon ou passez `--no-enroll`.
+- `--workspace` ou `--project` sur une machine déjà enrôlée. `login` s'arrête avant le
+  flux device : la commande ne déplace pas une machine déjà enrôlée.
+- Plusieurs choix possibles sans terminal pour afficher un menu. `login` liste les
+  choix et indique la commande `peppy platform enroll` accompagnée de l'option à passer.
+- La plateforme refuse l'enrôlement. Voir [Enrôlement](#enrolling).
+
+Une sélection enregistrée appartenant à une autre identité ou à un autre backend est
+supprimée lors de la connexion : ses identifiants n'ont aucun sens pour le nouveau
+compte.
+
+## Espace de travail et projet sélectionnés [#the-selected-workspace-and-project]
+
+La sélection correspond à l'espace de travail, et au projet de cet espace de travail,
+que vous avez choisis. Elle sert de cible par défaut aux commandes de la plateforme,
+ce qui vous évite de nommer un projet à chaque commande. Elle est stockée dans
+`~/.peppy/conf/platform_selection.json5` et appartient à un backend et à une identité
+connectée. `login` sélectionne automatiquement le projet dans lequel elle enrôle
+cette machine.
+
+### Sélection [#selecting]
+
+```sh
+peppy platform workspace use                  # select from a menu
+peppy platform workspace use "Robotics lab"
+peppy platform project use                    # select from a menu
+peppy platform project use Field
+peppy platform project use Arm --workspace "Robotics lab"
+```
+
+Chaque commande `use` choisit un candidat :
+
+- L'argument le désigne, par identifiant ou par nom exact.
+- Sans argument, l'unique candidat est sélectionné sans question. Les projets archivés
+  ne comptent pas.
+- S'il y en a plusieurs, un menu s'affiche dans un terminal. Il démarre sur le candidat
+  actuellement sélectionné, et Échap l'annule.
+- S'il y en a plusieurs et qu'aucun terminal n'est disponible, la commande s'arrête,
+  liste les choix et indique l'argument à fournir.
+
+`project use` recherche le projet dans l'espace de travail nommé par `--workspace`,
+sinon dans l'espace de travail sélectionné, sinon dans le seul existant ; à défaut,
+elle demande d'abord l'espace de travail. `workspace use` conserve le projet
+sélectionné lorsqu'elle sélectionne à nouveau l'espace de travail de ce projet. Un
+espace de travail différent démarre sans projet sélectionné : exécutez ensuite
+`project use`.
+
+### Affichage et effacement [#showing-and-clearing]
+
+```sh
+peppy platform workspace list
+peppy platform project list
+peppy platform workspace show
+peppy platform project show
+peppy platform project clear
+peppy platform workspace clear
+```
+
+`workspace list` liste vos espaces de travail et `project list` les projets de
+l'espace de travail sélectionné (ou de `--workspace`) ; un `*` marque les éléments
+sélectionnés. `project clear` efface le projet sélectionné et conserve son espace de
+travail ; `workspace clear` efface les deux.
+
+### Quel projet utilise chaque commande [#which-project-a-command-uses]
+
+| Commande | Ordre de résolution |
+|---------|-------|
+| `login` | Les options, puis l'unique choix, puis le menu. |
+| `enroll`, `project list` | Les options, puis la sélection, puis l'unique choix. |
+| `peers`, `router restart`, `router start` | Les options, puis le projet sélectionné, puis le projet dans lequel cette machine est enrôlée. |
+| `status`, `unenroll` | Le projet dans lequel cette machine est enrôlée. |
+
+### Sélection et enrôlement [#selection-and-enrollment]
+
+La sélection ne concerne que la CLI. Changer de sélection ne déplace pas cette machine
+vers un autre projet et ne redémarre pas le démon. Lorsque cette machine est enrôlée
+dans un projet différent de celui qui est sélectionné, `project use`, `project show` et
+`status` le signalent. Pour déplacer la machine, exécutez `peppy platform enroll
+--replace`.
+
+### Sélection obsolète [#a-selection-that-is-out-of-date]
+
+La sélection conserve les identifiants et les noms du moment où vous l'avez définie.
+Un projet peut être archivé par la suite, ou vous pouvez en perdre l'accès. La
+plateforme refuse alors l'appel et la commande précise que le projet sélectionné est
+peut-être obsolète. Exécutez `peppy platform project use` pour sélectionner un autre
+projet.
+
+## Enrôlement [#enrolling]
+
+```sh
+peppy platform enroll
+```
+
+L'enrôlement rattache cette machine au routeur cloud d'un projet : le
+[projet sélectionné](#the-selected-workspace-and-project), ou celui désigné par
+`--workspace` et `--project` (identifiant ou nom exact). `login` exécute ce même
+enrôlement juste après la connexion.
+
+Le démon doit être actif. Le pair prend le nom du nœud principal du démon, de sorte
+que la plateforme et les autres machines du projet connaissent cette machine sous le
+nom affiché par `peppy stack list`. Définissez ce nom avec
+[`core_node_name`](/fr/advanced_guides/daemon_config/#core_node_name-the-daemons-core-node-name)
+dans `~/.peppy/conf/peppy_config.json5`, ou avec `peppy service serve
+--core-node-name <name>` ; si aucun n'est défini, le démon dérive un nom stable pour
+la machine.
+Si aucun démon ne tourne, `enroll` s'arrête avant d'appeler la plateforme.
+
+Déroulement :
+
+1. La CLI lit le nom du nœud principal du démon en cours d'exécution et résout l'espace
+   de travail ainsi que le projet.
+2. Elle génère une paire de clés P-256 et une demande de signature de certificat dont
+   l'unique sujet est le nom du pair. La clé privée ne quitte jamais la machine.
+3. Elle envoie la demande au point de terminaison `router/peers` du projet. La
+   plateforme la signe et renvoie le certificat, l'autorité de certification (CA) du
+   projet, les [points de terminaison](#router-endpoints) du routeur du projet,
+   l'espace de noms de routage (l'identifiant du projet) et l'identité honez sous
+   laquelle le routeur du démon doit fonctionner.
+4. Elle écrit le lot d'enrôlement dans `~/.peppy/conf/peer/` :
+   `enrollment.json5` (l'enregistrement), `peer.key` (la clé privée, réservée au
+   propriétaire), `peer.crt` (le certificat signé seul), `ca.crt` (la CA du projet),
+   `chain.crt` (la chaîne au-dessus du certificat, pour `openssl verify`) et
+   `honezd.platform.json5` (la configuration de pair générée par la plateforme,
+   conservée pour inspection). Le démon présente uniquement `peer.crt` et rien
+   au-dessus, afin que le routeur cloud ferme le lien dès que ce certificat expire.
+5. En mode `honez.managed`, elle sollicite le démon actif sur son socket de contrôle.
+   Comme l'identité du routeur du démon et l'espace de noms de session ne peuvent pas
+   changer à chaud, le démon redémarre sa génération sous la nouvelle identité et la
+   CLI attend son retour. Une seconde sollicitation vérifie ensuite le lien TLS mutuel
+   par une véritable négociation (handshake) vers chaque point de terminaison du
+   routeur cloud. Un seul point de terminaison validé suffit, et la commande nomme
+   chacun de ceux qui échouent. Si aucun ne valide, la commande échoue en détaillant
+   les motifs, tout en conservant l'enrôlement.
+
+Le redémarrage efface la stack de nœuds en cours d'exécution. Lorsqu'un démon exécute
+des nœuds utilisateur dans un terminal, la commande demande d'abord confirmation ;
+`--yes` ignore la demande, et un script (sans TTY) n'est jamais sollicité.
+
+En mode `honez.external`, le démon n'est pas touché et la commande indique où se
+trouvent les fichiers pour le routeur de l'opérateur.
+
+Lorsque la plateforme refuse l'enrôlement, la commande affiche le motif renvoyé par la
+plateforme. Deux refus sont accompagnés d'un correctif :
+
+- **Le routeur n'accepte plus de nouveaux pairs.** Un pair supprimé conserve son
+  emplacement jusqu'au redémarrage du routeur. Lorsque la plateforme indique combien
+  d'emplacements un redémarrage libère, la commande affiche la commande
+  `router restart` si ce nombre est supérieur à zéro, et vous invite à supprimer
+  d'abord un pair s'il est nul. Lorsque la plateforme ne le précise pas, la commande
+  liste les pairs du routeur : chacun portant l'état `pending_restart` représente un
+  emplacement qu'un redémarrage libérera.
+- **La plateforme n'a pas pu signer le certificat à temps.** La commande affiche le
+  délai demandé par la plateforme. Relancez-la après ce délai.
+
+### Points de terminaison du routeur [#router-endpoints]
+
+Le routeur cloud d'un projet fonctionne en deux instances, chacune dotée de son propre
+point de terminaison (un hôte et un port). `enrollment.json5` enregistre les deux, et
+le routeur du démon maintient un lien vers chacune. Lorsqu'une instance est hors ligne,
+la machine reste sur le réseau grâce à l'autre, et le routeur continue de contacter
+l'instance manquante jusqu'à ce qu'elle réponde. Autorisez les connexions TCP
+sortantes vers les deux points de terminaison dans votre pare-feu ;
+`peppy platform status` les affiche.
+
+Un renouvellement de certificat conserve les mêmes points de terminaison. Si la
+plateforme répond à un renouvellement avec des points de terminaison différents, le
+démon refuse la réponse sans rien écrire, et son journal mentionne
+`peppy platform enroll --replace`.
+
+### L'écouteur local [#the-local-listener]
+
+Le routeur géré écoute en TCP en clair uniquement sur l'interface de boucle locale
+(voir [`honez` : routeur géré ou externe](/fr/advanced_guides/daemon_config/#honez-managed-or-external-router)).
+Les autres machines du projet joignent cette machine via le lien que le routeur établit
+vers le routeur cloud. Ainsi, aucune autre machine du réseau ne peut ouvrir de session
+vers ce routeur et accéder, par son intermédiaire, au projet sous le certificat de ce
+pair.
+
+### Le certificat [#the-certificate]
+
+Le certificat de pair est valable 90 jours et est renouvelé automatiquement par le
+démon. Le renouvellement devient exigible aux deux tiers de la durée de vie du
+certificat, soit au 60e jour sur 90. Cette durée est celle inscrite dans `peer.crt`,
+de sorte que l'échéance suit le certificat et non l'horloge locale de la machine. Le
+démon demande alors à la plateforme un nouveau certificat pour la même clé et le
+remplace dans `peer.crt`. Le pair conserve son identifiant, son identité honez et son
+emplacement sur le routeur. Ni le démon ni le routeur ne redémarrent.
+
+Le lien actif conserve le certificat avec lequel il a été ouvert. Le routeur cloud
+ferme ce lien à l'expiration de ce certificat, et le routeur du démon le rouvre
+immédiatement avec le certificat renouvelé.
+
+Comme la plateforme n'accepte un renouvellement que d'une personne connectée, le démon
+utilise la session de cette machine :
+
+| Condition | Résultat |
+|-----------|--------|
+| Une session est présente sur la machine et le démon tourne | Le démon renouvelle le certificat dès que l'échéance est atteinte. |
+| Aucune session (vous avez exécuté `logout`, ou le jeton de rafraîchissement a expiré) | Le renouvellement échoue. Le démon réessaie toutes les heures. Exécutez `peppy platform login`. |
+| La session appartient à un autre backend que l'enrôlement | Le renouvellement échoue, et le journal du démon indique le backend auquel se connecter. |
+| Le démon ne tourne pas | Aucun renouvellement. Le démon renouvelle au démarrage, même si le certificat a déjà expiré. |
+| La plateforme demande un délai d'attente | Le démon réessaie après ce délai. |
+| La plateforme ne peut pas renouveler le pair (le pair a été supprimé) | Le démon arrête les tentatives de renouvellement et son journal indique le correctif : `peppy platform enroll --replace`. |
+
+`peppy platform status` affiche la date d'expiration du certificat, la date à partir
+de laquelle le démon le renouvelle et ce qui manque éventuellement au démon pour le
+renouveler :
+
+```
+  cert      : expires on 2027-01-01 (in 80 days)
+  renewal   : automatic, from 2026-12-02
+              needs a session: run `peppy platform login`
+```
+
+Pour générer manuellement un nouveau certificat, exécutez :
+
+```sh
+peppy platform enroll --replace
+```
+
+Cette commande crée un nouvel enrôlement (une nouvelle clé, un nouveau pair et une
+nouvelle identité honez), redémarre le démon avec celui-ci et supprime l'ancien pair
+de la plateforme. L'ancien pair conserve son emplacement jusqu'au redémarrage du
+routeur ; voir [Le routeur du projet](#the-project-router).
+
+### Espace de noms [#namespace]
+
+Un démon enrôlé ouvre sa propre session, ainsi que celle de chaque nœud qu'il démarre,
+dans l'espace de noms de routage du projet. Deux machines enrôlées dans le même projet
+partagent un espace de noms et s'adressent mutuellement via le routeur cloud, ce qui
+constitue la base pour exécuter une même stack sur les deux ; voir
+[Fédération](/fr/advanced_guides/federation/). Un démon non enrôlé fonctionne dans
+l'espace de noms `local`. L'espace de noms n'est qu'un contexte de routage. Il ne
+constitue ni une preuve d'appartenance au projet, ni une frontière d'isolation entre
+locataires, ni une politique d'autorisation : l'isolation repose sur le fait que chaque
+projet dispose de son propre routeur et de sa propre autorité de certification.
+
+### Vérifier le lien [#checking-the-link]
+
+```sh
+peppy platform status
+```
+
+Le rapport comporte plusieurs parties : l'enrôlement sur disque (projet, pair, points
+de terminaison du routeur, expiration et renouvellement du certificat, fichiers), le
+démon (en cours d'exécution, sous l'identité enrôlée, et résultat d'une nouvelle
+négociation TLS vers chaque point de terminaison du routeur cloud), la sélection et,
+lorsque vous êtes connecté, la vue de la plateforme (phase du routeur, points de
+terminaison sur lesquels il répond, changements en attente de redémarrage et état de
+connexion de ce pair). `peppy platform peers` liste tous les pairs du projet tels que
+la plateforme les voit, en marquant cette machine.
+
+Un pair affiche `connected`, `pending_restart` ou « not reported by the platform ». Ce
+dernier état n'est pas une erreur : la plateforme n'a pas pu lire les sessions du
+routeur et n'a donc aucune information à rapporter sur le pair. La section démon de
+`status` répond depuis cette machine : elle effectue une négociation TLS avec chaque
+point de terminaison du routeur. Le lien est vérifié dès que l'un d'eux valide, et
+chaque point de terminaison en échec apparaît sur sa propre ligne avec le motif :
+
+```
+  link      : verified (tls/rtr-a-<project-id>.<router-domain>:7447)
+              no link through tls/rtr-b-<project-id>.<router-domain>:7447: <reason>
+```
+
+La section plateforme indique `does not serve` à côté de la phase tant que le routeur
+n'a aucun point de terminaison, par exemple lorsqu'il est arrêté.
+
+## Désenrôlement [#unenrolling]
+
+```sh
+peppy platform unenroll
+```
+
+Cette commande supprime le pair sur la plateforme, efface `~/.peppy/conf/peer/` et
+sollicite le démon, qui redémarre en mode autonome sous `local`. La suppression du
+pair nécessite une session ; une machine qui ne peut pas se connecter peut effacer
+uniquement son enrôlement local avec `--local-only`, puis faire supprimer le pair
+depuis l'application web. La même invite de confirmation de redémarrage et l'option
+`--yes` s'appliquent que pour `enroll`.
+
+Lorsque l'enrôlement de cette machine est illisible, ou que son fichier utilise un
+format non pris en charge par cette version, le démon ne démarre pas et `unenroll`
+comme `enroll` s'arrêtent, car tous deux lisent l'enrôlement au préalable. Le message
+d'erreur indique alors la marche à suivre manuelle : supprimer le pair de cette machine
+sur la page du routeur de son projet dans l'application web, supprimer
+`~/.peppy/conf/peer/`, puis exécuter `peppy platform enroll`.
+
+Le routeur cloud lit ses ancres de confiance au démarrage. Il refuse le pair supprimé
+et libère son emplacement dès son prochain redémarrage. La plateforme ne redémarre pas
+un routeur d'elle-même : la commande affiche chaque changement en attente ainsi que la
+commande `router
+restart` qui l'applique.
+
+## Le routeur du projet [#the-project-router]
+
+Un projet possède un unique routeur cloud ; désigner un projet désigne donc son routeur.
+
+```sh
+peppy platform router restart
+peppy platform router start
+```
+
+Quel routeur la commande cible :
+
+| Options | Projet sélectionné | Cette machine | Routeur |
+|-------|------------------|--------------|--------|
+| `--project`, `--workspace` | défini ou non | enrôlée ou non | Le projet désigné par les options, par identifiant ou nom exact. |
+| aucune | défini | enrôlée ou non | Le projet sélectionné. |
+| aucune | non défini | enrôlée | Le projet dans lequel cette machine est enrôlée. |
+| aucune | non défini | non enrôlée | Aucun. La commande s'arrête et liste vos projets. |
+
+La commande affiche le routeur trouvé, sa phase, ses pairs et les changements en
+attente avant d'agir.
+
+Un redémarrage applique tous les changements en attente : suppression de pair, nouvelle
+taille. Il coupe brièvement le lien de chaque pair, qui se reconnecte ensuite
+automatiquement. La commande demande confirmation dans un terminal ; `--yes` ignore
+l'invite.
+
+`start` démarre un routeur arrêté. `peppy platform status` indique la phase du routeur
+et mentionne cette commande lorsque le routeur est arrêté.
+
+Un routeur arrêté nécessite deux commandes pour appliquer ses changements. La
+plateforme refuse le redémarrage d'un routeur arrêté, et un simple démarrage n'applique
+pas une suppression. `router restart` sur un routeur arrêté s'arrête donc en indiquant
+les deux commandes à exécuter dans l'ordre : `router start`, puis `router restart`.
+`unenroll` affiche ces mêmes deux commandes lorsque le routeur est arrêté.
+
+Ces deux commandes exigent la permission de gérer l'infrastructure du projet. Il s'agit
+d'une permission différente de celle requise pour enrôler une machine : une personne
+habilitée à enrôler une machine ne peut pas toujours redémarrer le routeur.
+
+## Fédération hors de la Peppy Platform [#federation-outside-the-peppy-platform]
+
+Vous n'avez pas besoin de la Peppy Platform pour exécuter des nœuds sur plusieurs
+machines. Faites pointer chaque machine vers un routeur Honez que vous exploitez
+vous-même via [`honez.external`](/fr/advanced_guides/daemon_config/#honezexternal-use-an-operator-run-router)
+dans `~/.peppy/conf/peppy_config.json5` :
+
+```json5
+honez: {
+  external: {
+    endpoint: "tcp/router.internal:7448",
+  },
+},
+```
+
+`endpoint` est une adresse de connexion sortante : démarrez donc le routeur en premier
+(par exemple `honezd -l tcp/0.0.0.0:7448`) et vérifiez que chaque machine, ainsi que
+chaque environnement de nœud qui y tourne, peut joindre cet hôte et ce port. Peppy se
+connecte à ce routeur, l'adopte et ne le démarre, ne le redémarre, ne le reconfigure et
+ne le fédère jamais : son cycle de vie vous appartient entièrement. Aucune connexion,
+aucun backend et aucun routeur cloud n'interviennent.
+
+Chaque session porte un espace de noms sous `honez.external` exactement comme sous
+`honez.managed` : `local` lorsque la machine n'est pas enrôlée, l'espace de noms du
+projet lorsqu'elle l'est. Un routeur partagé achemine le trafic entre espaces de noms
+sans les faire correspondre, de sorte qu'une machine enrôlée et une machine non enrôlée
+ne se découvrent jamais, même connectées au même routeur. Gardez toutes les machines
+dans le même espace de noms ; hors plateforme, il s'agit de `local`, désenrôlez donc
+chaque machine (`peppy platform unenroll --local-only` en l'absence de session) et
+redémarrez son démon. Le mode externe ne disposant pas de socket de contrôle de
+fédération, `enroll` et `unenroll` ne redémarrent jamais le démon : un changement
+d'espace de noms ne prend effet sur les sessions qu'après un redémarrage manuel
+(`peppy service stop`, puis relancez-le).
+
+## Backend [#backend]
+
+Par défaut, la CLI communique avec le backend de production, `https://api.peppy.bot`.
+Cette URL est stockée dans le bloc `resource_servers` de
+`~/.peppy/conf/peppy_config.json5` (voir [Configuration du démon](/fr/advanced_guides/daemon_config/)),
+initialisée au premier lancement et modifiable sur place. Pour cibler un autre backend
+sans modifier ce fichier, utilisez `--api-url` ou `PEPPY_API_URL`.
+L'URL est résolue par ordre de priorité : `--api-url`, puis `PEPPY_API_URL`, puis
+`resource_servers.api`. Dans les builds de release, `http` en clair n'est autorisé que
+pour les backends locaux (boucle locale / `*.localhost`) ; toute autre adresse doit
+utiliser `https`. Les builds de débogage acceptent `http` en clair distant avec un
+avertissement.
+
+## Stockage des identifiants [#credential-storage]
+
+Les jetons résident dans `~/.peppy/conf/credentials.json5`, écrit avec des permissions
+réservées au propriétaire (`0600`). La sélection se trouve à côté dans
+`platform_selection.json5` ; elle ne contient que des identifiants et des noms, aucun
+secret. L'enrôlement réside dans `~/.peppy/conf/peer/`, avec la clé privée et
+l'enregistrement réservés au propriétaire. Le répertoire racine respecte `PEPPY_HOME`.
+
+Les jetons ne sont jamais affichés et les en-têtes `Authorization` sont masqués dans la
+sortie verbeuse.
+
+## Déconnexion [#signing-out]
+
+```sh
+peppy platform logout
+```
+
+Cette commande révoque le jeton de rafraîchissement puis le jeton d'accès auprès du
+fournisseur d'identité, puis supprime la session locale. Le backend vérifiant chaque
+jeton bearer auprès du fournisseur d'identité, un jeton révoqué cesse immédiatement de
+fonctionner. Seuls les jetons détenus par cette machine sont révoqués ; une session
+ouverte sur un autre appareil continue de fonctionner.
+
+La déconnexion efface la sélection en même temps que la session. Elle laisse
+l'enrôlement en place : le démon conserve son certificat et son lien vers le routeur
+du projet. Les appels de la CLI à la plateforme exigent un nouveau
+`peppy platform login`, tout comme le renouvellement du certificat : sans session, le
+démon ne peut pas le renouveler et le lien s'interrompt à l'expiration du certificat.
+Sur une machine enrôlée, `logout` affiche cette date d'expiration.
+
+## Variables d'environnement [#environment-variables]
+
+| Variable | Rôle |
+|----------|---------|
+| `PEPPY_API_URL` | Remplacer l'URL de base du backend. |
+| `PEPPY_HOME` | Remplacer la racine de données `~/.peppy` (déplace aussi le fichier d'identifiants et l'enrôlement). |
+| `NO_COLOR` | Désactiver la coloration de la sortie. |
+
+## Exécuter une stack unique sur les machines de votre projet [#running-one-stack-across-your-projects-machines]
+
+Une fois deux machines enrôlées dans le même projet, elles partagent un espace de noms
+et peuvent communiquer à travers le routeur cloud du projet, ce qui constitue le socle
+pour exécuter une seule stack Peppy sur les deux. Voir
+[Fédération](/fr/advanced_guides/federation/).

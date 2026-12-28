@@ -1,0 +1,242 @@
+---
+title: Codec API
+description: 呼叫節點建置時未包含的契約成員、解析含說明、列舉與標記的契約文件，以及轉換任意格式的訊息
+sidebar:
+  order: 23
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+一般而言，節點會透過編譯時期自動產生的 `peppygen` 繫結，呼叫宣告在自身 `peppy.json5` 中的契約。**codec API** 則能讓節點在執行時期僅憑 JSON5 文件就動態解析並呼叫*任何*契約，無須重新建置節點（例如由工作流程總管呼叫剛載入的機器人技能契約）。
+
+它包含三個元件：
+
+- **契約解析器**：讀取 `contract/v1` 文件，並揭露其中的[說明](/zh-hant/reference/concepts/#descriptions)、成員結構描述、欄位[列舉](/zh-hant/reference/message_format/#enum-modifier)、[標記](/zh-hant/reference/message_format/#marks-modifier)以及[失敗類型](/zh-hant/advanced_guides/contract_implementation/#failure-kinds)。
+- **訊息編解碼器**：在標準 JSON 值與自動產生節點所使用的 Cap'n Proto 線路編碼之間進行雙向轉換。
+- **動態用戶端**：針對任意生產者執行個體呼叫服務、驅動動作與訂閱主題。
+
+Peppy 內建的 [MCP 伺服器](/zh-hant/advanced_guides/mcp/)與 [`peppy node call`/`echo`](/zh-hant/advanced_guides/calling_instances/) 也都使用這套相同的編解碼器。
+
+## 啟用 codec API [#ask-for-the-codec-api]
+
+在 `peppy.json5` 中設定 `execution.codec_api: true` 即可啟用（預設為 `false`；屬於建置時期設定，無法由啟動器覆寫）：
+
+```json5
+{
+  peppy_schema: "node/v1",
+  manifest: {
+    name: "workflow_director",
+    tag: "v1",
+    description: ["A director of workflows: it calls the members of the contracts that each workflow names, with no new build."],
+  },
+  execution: {
+    language: "rust",
+    run_cmd: ["./target/release/workflow_director"],
+    codec_api: true,
+  },
+}
+```
+
+`peppy node sync` 與 `peppy node add` 只會在啟用時提供該 API（若停用，則會在下一次同步時移除）：
+
+| 語言 | 提供的 API |
+| --- | --- |
+| Rust | 在 `Cargo.toml` 加入路徑相依項目 `peppy-codec`，並將 `peppy-codec` 與 `peppy-mcp-catalog` 放置於 `.peppy/libs`。 |
+| Python | 在節點隨附的 `peppylib` 內提供 `peppylib.codec`。 |
+
+### Cap'n Proto 編譯器 [#the-capn-proto-compiler]
+
+由於訊息配置是在執行時期動態編譯，啟用 `codec_api: true` 的節點會隨附 Cap'n Proto 編譯器（`capnp`）：
+
+- Rust 將其內嵌於 `peppy-codec` 中；Python 則將其封裝為 `peppylib/capnp_compiler`（容器節點會搭配符合主機架構的 Linux 執行檔）。
+- 首次編譯結構描述配置時，編解碼器會將編譯器解壓縮至 `$PEPPY_HOME/bin`（預設為 `~/.peppy/bin`），並以內容雜湊命名檔案，因此不同版本的 Peppy 永遠不會互相衝突。可設定 `CAPNP_BINARY_PATH` 覆寫其路徑（Peppy 絕不會退回使用 `PATH` 中的 `capnp`）。
+- **請在啟動時一次性建立編解碼器與用戶端**，切勿於每次請求時重複建立，因為每次配置都會呼叫一次編譯器。
+
+## 解析契約 [#parse-a-contract]
+
+<Tabs>
+<TabItem label="Rust">
+
+```rust
+use peppy_codec::contract::{InterfaceKind, MessageSide, PeppyContractParser};
+
+let contract = PeppyContractParser::from_content(&document)?;
+
+// The format of the goal of `move_gripper`.
+let goal = contract.message_format(InterfaceKind::Action, "move_gripper", MessageSide::Goal);
+
+// The field `target.item` of that goal, with its enum, its marks and its description.
+let item = contract
+    .field(InterfaceKind::Action, "move_gripper", MessageSide::Goal, &["target", "item"])
+    .expect("the goal has the field");
+let holds_an_item_id = item.marks().contains("item_id");
+let values = item.enum_values().map(|values| values.values());
+let item_about = item.description().map(|description| description.as_str());
+
+// The marks of the member.
+let moves_robot = contract.marks.moves_robot(InterfaceKind::Action, "move_gripper");
+
+// The description of the contract and of the member.
+let summary = contract.description().summary().as_str();
+let paragraphs = contract.description().paragraphs();
+let about = contract.member_description(InterfaceKind::Action, "move_gripper");
+```
+
+`description()` 回傳契約的 `DocumentDescription`：`summary()` 為其第一段，而 `paragraphs()` 回傳所有段落。`member_description(kind, name)` 回傳 `Option<&Description>`，若該成員未在契約中宣告則為 `None`。`field_description(kind, name, side, path)` 依路徑回傳欄位說明，等同於 `field(...)?.description()`：若格式中無此欄位或未填寫 `$description`，則回傳 `None`。`peppy_codec::contract` 亦匯出 API 所提及的格式相關型別，例如 `MessageFormat`、`SchemaType`、`Marks`、`Description` 與 `DocumentDescription`。`PeppyContractParser::from_path` 則可從檔案讀取。
+
+</TabItem>
+<TabItem label="Python">
+
+```python
+from peppylib import codec
+
+contract = codec.Contract.parse(document)
+
+goal = contract.message_format("action", "move_gripper", "goal")
+marks = contract.field_marks("action", "move_gripper", "goal", ["target", "item"])
+values = contract.field_enum("action", "move_gripper", "goal", ["target", "item"])
+member_marks = contract.member_marks("action", "move_gripper")
+
+paragraphs = contract.description
+about = contract.member_description("action", "move_gripper")
+item_about = contract.field_description("action", "move_gripper", "goal", ["target", "item"])
+```
+
+`description` 是契約所有段落組成的清單，其中第一段為摘要。`member_description` 回傳 `str`，若契約未宣告該成員則拋出 `KeyError`。`field_description` 回傳 `str`，若欄位無 `$description` 則回傳 `None`，若格式中沒有該欄位則拋出 `KeyError`。`Contract.from_path` 可從檔案讀取。若文字不是合法契約，則拋出 `codec.ContractError` 並指出解析器拒絕的鍵名。
+
+</TabItem>
+</Tabs>
+
+成員以「種類」與「名稱」識別。訊息面向則視成員類型而定：主題為 `message`；服務為 `request` 與 `response`；動作為 `goal`、`goal_response`（接受目標的回覆）、`feedback` 與 `result`。欄位以其在格式中的路徑表示：從格式根部開始列出它所在的每一層物件鍵名，陣列元素則直接穿透。因此 `joints` 中每個元素的 `angle` 欄位路徑為 `["joints", "angle"]`。
+
+解析器會原封不動地回傳所有標記，無論是 `moves_robot` 還是自訂標記皆然。你的節點可自行定義要讀取哪些標記並加以檢查。
+
+## 轉換訊息 [#convert-a-message]
+
+編解碼器負責轉換格式的標準 JSON 值，與 [MCP 伺服器](/zh-hant/advanced_guides/mcp/#the-published-schemas)及 [`peppy node call`](/zh-hant/advanced_guides/calling_instances/#the-message) 所採用的格式完全一致：
+
+| 型別 | 標準表示值 |
+| --- | --- |
+| `bool`、`string`、`f32`、`f64` 以及 32 位元以內的整數 | 對應的 JSON 值 |
+| `u64`、`i64` | 十進位字串，例如 `"18446744073709551615"` |
+| `time` | 含奈秒精度的 RFC 3339 UTC 字串，例如 `"2026-10-25T10:00:00.000000000Z"` |
+| `bytes`、`u8` 陣列 | base64 字串 |
+| 省略的 `$optional` 欄位 | 物件中不出現該鍵；不接受 `null` |
+
+編解碼器只接受每個物件已宣告的欄位。所有物件欄位及物件陣列中的每個項目都必須是 JSON 物件，即使其內部所有欄位皆為選用亦同。編解碼器會拒絕任何深度上的未知鍵名，並列出合法欄位。錯誤訊息會標明鍵的完整路徑，例如將 `heading` 拼錯時會報出 `poses[1].heding`。
+
+<Tabs>
+<TabItem label="Rust">
+
+數值型別為 `serde_json::Value`：請在節點的相依項目中加入 `serde_json`。
+
+```rust
+use peppy_codec::MessageCodec;
+
+let codec = MessageCodec::new("move_gripper_goal", goal.expect("a goal format"))?;
+let bytes = codec.encode(&serde_json::json!({ "target": { "item": "cup_3" } }))?;
+let value = codec.decode(&bytes)?;
+```
+
+</TabItem>
+<TabItem label="Python">
+
+```python
+goal_codec = codec.MessageCodec("move_gripper_goal", goal)
+data = goal_codec.encode({"target": {"item": "cup_3"}})
+value = goal_codec.decode(data)
+```
+
+無法轉換的值會拋出 `codec.ConversionError`，並指出出錯的欄位。
+
+</TabItem>
+</Tabs>
+
+第一個參數為此格式的結構描述名稱，用於生成結構描述 ID 的種子，不會出現在實際傳輸的訊息中。
+
+## 呼叫成員 [#call-a-member]
+
+每個用戶端會以你的節點執行個體身分，呼叫單一生產者（一組 `(core node, instance id)` 配對）上某個契約的單一成員。該生產者會在契約的名稱與標籤下提供該成員，與所有實作該契約的節點一致。
+
+<Tabs>
+<TabItem label="Rust">
+
+```rust
+use peppy_codec::consumer::{ActionClient, ConsumerIdentity, MemberBinding, ServiceClient};
+use peppylib::messaging::{DEFAULT_FEEDBACK_BOUND, ProducerRef};
+use std::time::Duration;
+
+let processor = node_runner.processor();
+let caller = ConsumerIdentity {
+    core_node: processor.bound_core_node().to_owned(),
+    instance_id: processor.bound_instance_id().to_owned(),
+};
+let robot = ProducerRef::new("robot-7", "arm_backbone");
+
+// A service.
+let home = ServiceClient::of_contract(&contract, "move_to_home")?;
+let binding = MemberBinding::of_contract(&contract, "move_to_home")?;
+let response = home
+    .call(node_runner.messenger(), &caller, &binding, &robot, &request, Duration::from_secs(30))
+    .await?;
+
+// An action.
+let grip = ActionClient::of_contract(&contract, "move_gripper")?;
+let binding = MemberBinding::of_contract(&contract, "move_gripper")?;
+let mut goal = grip
+    .fire_goal(node_runner.messenger(), &caller, &binding, &robot, &goal_value,
+               DEFAULT_FEEDBACK_BOUND, Duration::from_secs(5))
+    .await?;
+while let Some(feedback) = goal.next_feedback().await? {
+    // ...
+}
+let outcome = goal.result(node_runner.messenger(), Duration::from_secs(5)).await?;
+```
+
+`TopicConsumer::of_producer` 搭配 `peppy_codec::consumer::contract_topic_codec` 所建立的編解碼器，即可訂閱生產者的主題。
+
+</TabItem>
+<TabItem label="Python">
+
+```python
+from peppylib import ProducerRef
+
+messenger = node_runner.messenger()
+core_node = node_runner.bound_core_node()
+instance_id = node_runner.bound_instance_id()
+robot = ProducerRef("robot-7", "arm_backbone")
+
+# A service.
+home = codec.ServiceClient(contract, "move_to_home")
+response = await home.call(messenger, core_node, instance_id, robot, request, 30.0)
+
+# An action.
+grip = codec.ActionClient(contract, "move_gripper")
+goal = await grip.send_goal(messenger, core_node, instance_id, robot, goal_value)
+while (feedback := await goal.next_feedback()) is not None:
+    ...
+outcome = await goal.result(messenger, 5.0)
+
+# A topic.
+states = await codec.TopicConsumer.subscribe(
+    messenger, core_node, instance_id, contract, "limb_states", robot
+)
+producer, state = await states.next_message()
+```
+
+</TabItem>
+</Tabs>
+
+動態用戶端遵循與自動產生用戶端相同的規則：
+
+- 請求、目標、回應、回饋與結果均採用標準 JSON 值。沒有定義格式的訊息不攜帶承載資料：用戶端針對此類請求或目標僅接受 `{}`，並對此類回應、回饋訊息或結果回傳 `{}`。
+- 服務的錯誤回覆，以及目標遭到拒絕或失敗時，都會提供一個[失敗類型](/zh-hant/advanced_guides/actions/#how-a-goal-ends)與訊息。若類型既不屬於 Peppy 內建類型，也不在該成員所列契約類型中，即視為提供者端錯誤：Rust 用戶端回傳 `ConsumerError::UndeclaredFailureKind`，Python 用戶端則拋出 `codec.UndeclaredFailureKindError`。
+- 目標的結束狀態包括 `completed`、`cancelled`、`failed`、`abandoned`（生產者捨棄該目標）或 `expired`（生產者已不再保存其結果）。取消動作會回傳生產者的確認結果：目標已收到取消訊號、目標早已結束，或生產者查無此目標。
+- 目標控制代碼會保存有限數量的未讀回饋訊息。如果正在讀取回饋的呼叫端落後超過上限，將遺失串流：控制代碼會取消該目標，並在下一次讀取時將遺失回報為錯誤。從不讀取回饋的呼叫端則會保留其目標。
+- 主題訂閱只保留最新的未讀訊息：讀取慢於生產者時會丟棄最舊的未讀訊息，絕不會拖慢生產者。針對晚到的訂閱者保留訊息（`retention`）的主題，會優先送出這些保留訊息。
+
+## 尋找可呼叫的執行個體 [#find-the-instances-to-call]
+
+自動產生的用戶端只能呼叫由啟動器繫結到節點插槽的執行個體；codec API 的用戶端則能接受任意生產者。只要節點啟用 codec API 並擁有包含 `list` 權限範圍的 `robot_leases` [守護程式目標](/zh-hant/advanced_guides/core_node_functions/#daemon-targets)，就能讀取機隊清單（`robot_leases.list`），並直接呼叫清單中任何執行個體的成員，不需要透過啟動器建立連結。若權限範圍包含 `contract`，它就能讀取清單中每份契約的已釘選文件（`robot_leases.contract`），讓編解碼器據此配置每種訊息。若包含 `changes`，它就能追蹤清單變動，並呼叫稍後新加入的機器人。
+
+取得機隊清單並不代表擁有移動機器人的權限。在每次呼叫帶有 `moves_robot` 標記的成員之前，節點必須先詢問 `robot_leases.check_move`，若守護程式拒絕移動則停止該次呼叫：租約才是賦予單一用戶端移動單一機器人權限的機制（參閱[機器人租約與停機機制](/zh-hant/advanced_guides/fleet/)）。

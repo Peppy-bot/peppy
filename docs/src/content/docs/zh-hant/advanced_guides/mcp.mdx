@@ -1,0 +1,835 @@
+---
+title: MCP 公開定義
+description: 透過 peppy 內建伺服器，將 Peppy 堆疊中的選定部分發佈為 MCP 資源、工具與任務，供 MCP 用戶端使用
+sidebar:
+  order: 21
+---
+
+import { Code } from '@astrojs/starlight/components';
+import cameraAndRecordingExposure from '../../guides/snippets/exposures/camera_and_recording.json5?raw';
+import mcpLauncher from '../../guides/snippets/launchers/mcp_camera_and_recording.json5?raw';
+import frameworkControlsExposure from '../../guides/snippets/exposures/framework_controls.json5?raw';
+import frameworkControlsLauncher from '../../guides/snippets/launchers/mcp_framework_controls.json5?raw';
+
+**MCP 公開定義（MCP exposure）**能將執行中 Peppy 堆疊的選定部分開放給 [Model Context Protocol](https://modelcontextprotocol.io) 用戶端使用。用戶端只需透過單一 HTTP 端點，就能讀取攝影機影像、透過攝影機觀察畫面、呼叫服務以及執行長時間動作。用戶端不需要 Peppy 工作階段、不需要存取訊息傳遞層，甚至無須知道背後使用的是 Peppy。
+
+公開定義採允許清單（allowlist）設計。你在單一文件中挑選要發佈的合約成員，並為每個成員賦予穩定的公開名稱、描述與維運政策。啟動器列出要提供的公開定義，常駐程式就會為它們執行內建於 `peppy` 二進位檔中的 MCP 伺服器：單一程序、單一 loopback 連接埠、每份公開定義對應一個端點。整個過程無須產生程式碼或額外建置。**凡未在文件中指名的項目，皆無法透過該端點存取。**即使用戶端猜出名稱或知道內部名稱也無法呼叫。即使底層堆疊包含更多功能，用戶端看到的也僅限你挑選出來的成員。
+
+你無須手寫對外公開的請求與回應結構描述。Peppy 會在檢查階段以及伺服器啟動時，自動從參照的合約與[常駐程式介面](#daemon-targets)推導結構描述，因此公開的結構描述絕不會與背後的定義脫節。
+
+## 公開定義會發佈什麼 [#what-an-exposure-publishes]
+
+公開定義的來源包括由節點執行個體實作的[合約](/zh-hant/advanced_guides/contract_implementation/)，以及由 Peppy 提供的[常駐程式介面](#daemon-targets)。每種 Peppy 通訊類型都對應一種 MCP 能力：
+
+| 合約成員 | 發佈為 | 用戶端能做什麼 |
+| --- | --- | --- |
+| [主題](/zh-hant/advanced_guides/topics/) | **資源（Resource）** | 讀取最新通過政策檢查的快照，並訂閱更新通知 |
+| 帶有 [`picture`](#picture-tools) 的[主題](/zh-hant/advanced_guides/topics/) | **影像工具（Picture tool）**（與資源並存） | 直接呼叫並取得最新圖片的影像內容，連同訊息其餘欄位 |
+| [服務](/zh-hant/advanced_guides/services/) | **工具（Tool）** | 呼叫並在同一次請求中取得回應；若設定 [`representation`](#service-policies)，回應圖片會以影像形式回傳 |
+| [動作](/zh-hant/advanced_guides/actions/) | **動作支撐工具（Action-backed tool）** | 在呼叫內直接執行目標，或以 MCP 任務（task）執行：取得任務控制代碼、追蹤進度、確認、取消與重新連線 |
+
+若公開定義宣告了 [`call_record`](#the-call-record)，還會額外發佈一個專屬工具，回傳所有非唯讀工具最近的呼叫記錄，包含發起呼叫的用戶端與最終結果。
+
+伺服器透過 Streamable HTTP 支援 MCP 修訂版 `2026-07-28`，並內含任務擴充規格（SEP-2663），由用戶端在每次請求自行選擇啟用；動作支撐工具會為宣告此擴充的用戶端建立任務執行，對未宣告的用戶端則直接在呼叫內執行。
+
+## 公開定義文件 [#the-exposure-document]
+
+公開定義是一份獨立的 JSON5 文件，標記為 `peppy_schema: "mcp_exposure/v1"`，檔名不限。由其資訊清單中的 `name:tag` 識別，[`peppy repo index`](/zh-hant/advanced_guides/repositories/#index-a-repository) 會依內容自動探索它，啟動器則以該 `name:tag` 引用它。資訊清單也可附帶 `labels`（自由格式字串清單），供瀏覽儲存庫的人員分類檢視。
+
+以下是包含兩個目標的完整範例。攝影機提供一個影像資源、檢視畫面的影像工具以及兩個工具；錄製器則提供需要確認並建立任務的 `record_episode` 工具。
+
+<Code code={cameraAndRecordingExposure} lang="json5" title="exposures/camera_and_recording.json5" />
+
+它從以下兩份合約中挑選成員：
+
+```json5
+// contracts/rgb_camera.json5
+{
+  peppy_schema: "contract/v1",
+  manifest: {
+    name: "rgb_camera",
+    tag: "v1",
+    description: ["A color camera: its pictures, the settings of its stream and its brightness."],
+  },
+  interfaces: {
+    topics: [
+      {
+        name: "video_stream",
+        description: "Each picture of the camera, with its size and its encoding.",
+        qos_profile: "sensor_data",
+        message_format: {
+          data: { $type: "array", $items: "u8", $description: "The pixels of the picture, in its encoding." },
+          encoding: "string",
+          width: "u32",
+          height: "u32",
+        },
+      },
+    ],
+    services: [
+      {
+        name: "video_stream_info",
+        description: "The size, the frame rate and the encoding of the stream.",
+        response_message_format: {
+          width: "u32",
+          height: "u32",
+          frames_per_second: "u8",
+          encoding: "string",
+        },
+      },
+      {
+        name: "set_brightness",
+        description: "Set the brightness of the camera, and give the brightness that it applied.",
+        request_message_format: { value: "i8" },
+        response_message_format: { applied: "i8" },
+      },
+    ],
+  },
+}
+```
+
+```json5
+// contracts/episode_recording.json5
+{
+  peppy_schema: "contract/v1",
+  manifest: {
+    name: "episode_recording",
+    tag: "v1",
+    description: ["A recorder of episodes: it records one episode for each goal, and counts the episodes of its session."],
+  },
+  interfaces: {
+    actions: [
+      {
+        name: "record_episode",
+        description: "Record an episode. The goal gives the name of the episode, each feedback gives the last frame that the recorder wrote, and the result gives the number of frames of the episode.",
+        goal_service: { request_message_format: { episode_name: "string" } },
+        feedback_topic: { message_format: { frame: "u32" } },
+        result_service: { response_message_format: { frames: "u32" } },
+      },
+    ],
+    services: [
+      {
+        name: "finish_session",
+        description: "End the session, and give the number of episodes that it recorded.",
+        response_message_format: { episodes_recorded: "u32" },
+      },
+    ],
+  },
+}
+```
+
+`finish_session` 雖在執行中的錄製器上處於啟用狀態，但並未列入公開定義，因此維持完全私有。
+
+### 目標是邏輯角色，而非執行個體 [#targets-are-logical-not-instances]
+
+`targets` 底下的每個鍵都代表一個**邏輯角色**，而非某個具體執行中的節點。每個目標必須指定恰好一種來源：`contract`（合約成員）或 `daemon`（[常駐程式介面](#daemon-targets)成員）。伺服器的推導資訊清單會為每個合約目標宣告一個 `depends_on.contracts` 插槽並以目標名稱作為其 `link_id`，由啟動器在[部署階段](#deploy-it)將該插槽連接到實際執行的執行個體。因此同一份公開定義無須修改就能套用於模擬攝影機或實體攝影機。因為目標名稱會成為插槽的 `link_id`，其命名必須符合節點名稱規則。
+
+每個目標至少須挑選一個成員，每份公開定義也至少須宣告一個目標。
+
+### 合約以身分參照，並可選擇性依內容釘選 [#contracts-are-referenced-by-identity-and-optionally-by-content]
+
+目標的 `contract` 以 `name:tag` 指定合約，並從該身分解析出的合約中挑選成員。同一個標籤底下的合約仍可能變動，例如訊息欄位或它宣告的[失敗類型](#refused-and-failed-calls)。`sha256` 為選填欄位，屬於[作者釘選](/zh-hant/advanced_guides/lockfiles/#author-pins-what-a-manifest-may-state)，語意與 Peppy 其他地方的釘選一致：
+
+- **有提供時**：為此公開定義解析到的合約，其位元組指紋必須完全吻合此值。若啟動或儲存庫檢查解析到不同位元組，系統會拒絕並同時列出釘選指紋與解析指紋。
+- **未提供時**：啟動時會鎖定當時解析到的合約位元組，並據此驗證公開定義。公開定義會隨合約儲存庫演進而跟進更新。
+
+此數值是合約文件確切位元組的 SHA-256 雜湊值：`sha256sum contracts/rgb_camera.json5`。當你希望對用戶端發佈的結構描述絕不在未刻意重新發佈公開定義的情況下暗中改變時，請加上此釘選。
+
+### 常駐程式目標 [#daemon-targets]
+
+**常駐程式目標（daemon target）**使用 `daemon: { name, tag }` 取代 `contract`，用來公開內建的 Peppy 常駐程式操作（例如在堆疊中新增或移除機器人）。常駐程式介面以合約格式直接編譯進 `peppy` 中，由協調常駐程式直接提供服務。
+
+<Code code={frameworkControlsExposure} lang="json5" title="exposures/framework_controls.json5" />
+
+常駐程式目標的主要規則：
+
+- **不使用 `sha256` 釘選**：每個 Peppy 發行版本針對每個常駐程式介面只提供單一標籤。
+- **語法與合約目標一致**：公開名稱、描述與政策設定的寫法皆與合約目標相同。
+- **僅限固定操作面**：不可出現在[逐機器人操作面](#per-robot-surfaces)上（該操作面所有工具皆依 `robot` 路由）。
+- **配置範圍（scope）而非連結（link）**：常駐程式在啟動時會自動繫結插槽，因此啟動器須提供 [`daemon_scopes`](/zh-hant/guides/launch_files/#daemon_scopes-optional) 而非 `links`。
+- **變更型目標須位於協調器**：凡會更動堆疊的目標（`robot_membership`，或涵蓋 `lease`、`halt`、`clear_halt` 的 `robot_leases` 範圍）必須執行於協調常駐程式（不得設定 `core_node`，也不得置於副本內）。若 `robot_leases` 的範圍僅包含 `list`、`contract`、`check_move` 與 `changes`，則可執行於任意機器。
+
+節點也能透過 `depends_on.daemon` 直接呼叫常駐程式介面（請參閱[常駐程式目標](/zh-hant/advanced_guides/core_node_functions/#daemon-targets)）。
+
+#### peppy 提供的內建介面 [#the-interfaces-peppy-serves]
+
+| 介面 | 成員 | 用途 |
+| --- | --- | --- |
+| `robot_membership:v1` | `list`（服務）、`join` / `remove`（動作） | 在允許的選項與功能範圍內，跨聯邦機器列出、加入與移除機器人[副本](/zh-hant/guides/launch_files/#copies)。 |
+| `robot_leases:v1` | `list`、`contract`、`take`、`release`、`offer`、`open`、`close`、`check_move`、`halt`、`clear_halt`（服務）；`changes`、`lease`（動作） | 檢視機群狀態、管理機器人租約、檢查移動權限，以及緊急停止堆疊（請參閱[機器人租約與停機](/zh-hant/advanced_guides/fleet/)）。 |
+
+每個 MCP 伺服器都會自動取得一個 `robot_leases:v1` 插槽（除非公開定義已自行宣告，否則命名為 `fleet`，因此 `fleet` 為該介面的保留名稱），用來強制執行 [`moves_robot`](#members-that-move-a-robot) 規則。所有常駐程式呼叫皆會針對經驗證的簽章發送者進行授權檢查（請參閱[常駐程式呼叫的發送者](/zh-hant/advanced_guides/call_senders/)）。
+
+**`robot_membership:v1` 成員說明：**
+
+- **`list`（服務，無請求參數）**：回傳 `options`（允許的 `{ option, model, description, features, kind, capabilities_json }`，其中 `capabilities_json` 為該選項宣告之 `capabilities` 的精簡 JSON 字串，僅在有宣告時出現）、`core_nodes`（所有存活的聯邦常駐程式）、`this_core_node`、作用中的 `copies`（`{ name, option, core_node, features, running }`）、`max_copies`、進行中的 `change`（在 join/remove 進行期間為 `{ action, name, option }`）、`launcher`，以及 `launch_copies`（初始啟動時帶起的副本）。
+- **`join`（動作）**：請求 `{ name, option, core_node, features: [{ feature, core_node }] }`。即時串流 `{ step, line }` 回饋（`launch`、`add`、`build`、`run`）並以空結果完成（失敗時則回傳失敗類型、原因與日誌路徑）。相當於執行 `peppy stack join OPTION:NAME@CORE_NODE --with ...`。
+- **`remove`（動作）**：請求 `{ name }`。隨執行個體停止即時串流 `{ step, line }` 回饋，並以空結果完成。相當於執行 `peppy stack remove NAME`。
+
+除了 Peppy 的五種內建失敗類型之外，`robot_membership:v1` 額外定義了 `busy`（另一項堆疊/節點操作正在執行中）、`halted`（堆疊處於停機狀態）以及 `leased`（另一個用戶端持有該機器人的租約；請參閱[租約](/zh-hant/advanced_guides/fleet/#leases)）。
+
+#### 範圍設定 [#scopes]
+
+啟動器在 [`daemon_scopes`](/zh-hant/guides/launch_files/#daemon_scopes-optional)（或 `set_daemon_scopes`）中設定每個常駐程式目標的權限。以 `robot_membership:v1` 為例：
+
+<Code code={frameworkControlsLauncher} lang="json5" title="launchers/mcp_framework_controls.json5" />
+
+- **`options`**：非空的唯一副本軸線選項清單，每項包含 `model`（型號 ID，例如 `openarm_v2`）、`description`（最多 200 字元）、選填的 `features`（1 至 6 項，拒絕 `features: []`，每個選項內的名稱與軸線須唯一，每項將 `feature` 對應至 `{ axis, option, description }`），以及選填的 `capabilities`（非空 JSON 物件，序列化上限 16 KB，巢狀層數上限 8 層）。
+- **`max_copies`**：介於 `1` 至 `65535` 的整數，限制這些選項同時存在的副本總數上限。
+
+在啟動以及執行 [`peppy stack resolve`](/zh-hant/guides/launch_files/#auditing-a-composed-launch) 時，Peppy 會分三個關卡驗證此範圍：
+1. 每個 `option` 都屬於副本軸線（`zero_or_more` / `one_or_more`）。
+2. 每個 `feature` 都在該機器人選項上選取了合法的自有軸線與非空選項。
+3. 每一種功能組合套用在基礎堆疊上皆可乾淨組合成有效的 join，且不含任何功能的基礎副本本身尚未包含所列的任何功能。這些組合涵蓋的所有節點都會在協調器上預先建置為[可加入節點](/zh-hant/guides/launch_files/#building-the-nodes-a-join-brings)。
+
+**結構描述限縮（Schema narrowing）**：執行中的 MCP 伺服器會依據生效的範圍限縮對外公開的 JSON Schema（將 `join.option` 限制在範圍內的選項；將 `features` 限制在範圍內的功能或 `[]`；驗證名稱為不含 `self` 的核心節點名稱；`robot_leases` 僅公開範圍內成員以及每個範圍皆賦予的 `check_move` 工具）。超出範圍的呼叫會在抵達常駐程式之前就被攔截，並在[呼叫記錄](#the-call-record)中記為 `refused`。（由於範圍屬於執行個體層級設定，`peppy mcp catalog` 印出的會是未限縮的原始結構描述。）
+
+#### `robot_membership` 各工具的行為 [#what-the-tools-of-robot_membership-do]
+
+- **`list`**：每次呼叫都會即時讀取堆疊與聯邦在線狀態（因此新上線或離線的機器會立刻顯現）。只要範圍內選項有任何 join 或 remove 進行中，就會回傳 `change`，並以 `launch_copies` 列出初始啟動時帶起的副本（每項皆為合法的 `join` 輸入）。
+- **`join`**：驗證選項、功能、名稱唯一性與 `max_copies`，檢查目標機器存活狀態，並以預設 CLI 逾時執行 join，同時將堆疊啟動時保留的 `env_vars` 與 [`env_from_launch`](/zh-hant/guides/launch_files/#env_from_launch-optional) 值傳遞給各執行個體，行為與 `peppy stack join` 一致。本機協調器上的 join 會重用預建置成品於數秒內完成；遠端部分或以 `--no-prebuild` 啟動者則會依需求即時建置。同一時間僅允許一個 `robot_membership` `join` 執行（並行呼叫會回傳 `busy`）。失敗的 join 會自動回滾並回報日誌路徑。
+- **`remove`**：拒絕不在範圍內的名稱（`rejected`），依啟動順序的反向跨機器停止執行個體；若堆疊規則禁止移除（例如觸及 `one_or_more` 下限或該副本正擔任作用中的時鐘發布者）則回傳 `precondition_failed`，若另有操作進行中則回傳 `busy`。
+- **取消與逾時**：透過 `tasks/cancel` 取消、關閉直接呼叫，或超過 `progress_timeout_ms`（此處依機器時鐘計時）皆會取消常駐程式目標（`join` 會回滾，`remove` 會中止停止其餘執行個體）。請等待 `list.change` 清空後再發起下一次變更。
+
+| [呼叫記錄](#the-call-record)中的呼叫結果 | `outcome` | `failure_kind` |
+| --- | --- | --- |
+| 超出限縮後的結構描述 | `refused` | |
+| 無效功能、未知副本或未授權發送者 | `refused` | `rejected` |
+| 副本名稱重複或已達 `max_copies` 上限 | `refused` | `precondition_failed` |
+| 同時有另一個 `join` 或堆疊/節點操作執行中 | `refused` | `busy` |
+| 遭租約或停機阻擋 | `refused` | `leased` 或 `halted` |
+| 完成 | `completed` | |
+| 失敗（包含機器離線） | `failed` | 常駐程式失敗類型 |
+| 遭用戶端取消 | `cancelled` | |
+| 常駐程式無回應或目標中斷 | `failed` | |
+
+### 公開名稱 [#public-names]
+
+`resource`、`tool` 與 `picture.tool` 決定用戶端看到的名稱。這些名稱由你自由訂定，不需要與內部成員名稱一致。整份公開定義中的所有公開名稱共用**單一命名空間**，即使跨不同目標，資源與工具也不得同名。名稱長度必須為 1 至 128 個字元，僅限 ASCII 字母、數字、`_`、`-` 或 `.`，且 `.` 不可位於開頭、結尾，也不可連續出現。
+
+資源的 URI 依其名稱推導為 `peppy://resource/<name>`。
+
+每份公開定義都有自己獨立的端點與目錄，因此同一個程序同時提供的兩份公開定義可以使用相同公開名稱而不會衝突。
+
+## 政策設定 [#policies]
+
+政策用來限制每個公開成員的使用方式。你為每個成員宣告政策，並由執行中的伺服器嚴格把關。
+
+### 主題政策 [#topic-policies]
+
+| 欄位 | 必填 | 作用 |
+| --- | --- | --- |
+| `freshness.max_age_ms` | 是 | 依[伺服器執行個體的時鐘](#which-clock-a-field-counts-on)，若快照超過此時間即視為過期，不再當作最新資料回傳 |
+| `update.max_hz` | 是 | 依伺服器執行個體的時鐘，限制快照刷新與通知訂閱者的最高頻率。超過此速率的訊息會在解碼或轉碼**之前**直接丟棄 |
+| `representation` | 否 | 將訊息解讀為影像，並以指定編解碼格式將其圖片作為獨立的二進位區塊（blob）發佈（見下文） |
+| `max_result_bytes` | 條件必填 | 套用 representation 後快照內容的大小上限：序列化後的 JSON 文件加上（若有 representation）圖片 blob 的 base64 文字長度 |
+| `on_oversize` | 條件必填 | 內容超出上限時的處理方式：`downscale`（重新編碼縮圖至符合上限）或 `reject`（回報讀取失敗） |
+| `picture` | 否 | 同時透過[影像工具](#picture-tools)發佈圖片。須搭配 `jpeg` representation |
+
+訊息格式決定大小政策是否必填：
+
+- 具備**靜態最大尺寸**的酬載僅由固定大小的純量、固定長度陣列或由它們組成的巢狀物件構成。`max_result_bytes` 為選填；若設定，則不得小於可能的最大尺寸。不得設定 `on_oversize`，因為酬載不可能超出上限。
+- **不具靜態最大尺寸**的酬載包含 `string`、`bytes` 或可變長度陣列（例如攝影機畫面）。你必須同時設定 `max_result_bytes` 與 `on_oversize`，以約束單次讀取回傳的大小。
+
+影像 `representation` 會依角色指明該主題自身訊息格式中的對應欄位：
+
+```json5
+representation: {
+  image: "jpeg",     // `png16` for a 16-bit single-channel picture, `png` for a grid of cells (see below), or `raw`, which passes the picture bytes through untouched
+  quality: 80,       // `jpeg` only; `png16` is lossless and `raw` has no encode step
+  fields: {
+    data: "data",         // `bytes` or an array of `u8`
+    encoding: "encoding", // `string`
+    width: "width",       // `u8`, `u16`, or `u32`
+    height: "height",     // `u8`, `u16`, or `u32`
+  },
+  depth_range: { near: 100, far: 10000 },  // `jpeg` only; how a `z16` depth picture renders
+}
+```
+
+這四個欄位（以及[網格圖像](#grid-pictures)的四個欄位）都必須指向頂層必填、非 `$optional` 且型別正確的成員，因為執行階段需要這四個值來解讀影像。`jpeg` 會轉碼 `rgb8` 與 `bgr8` 影像，以及搭配 `depth_range` 的 `z16` 深度影像；`png16` 會轉碼每像素一個無號 16 位元小端取樣（標記為 `z16`、`mono16` 或 `16UC1`，例如深度圖）的影像，並以編碼標籤 `png` 寫出 16 位元 PNG。在 `jpeg` 下已標記為 `jpeg` 或 `mjpeg` 的圖片會原樣透傳；在 `png16` 下標記為 `png` 的圖片在解碼確認為 16 位元單通道後會原樣透傳，其他 PNG 則遭拒。16 位元影像會為每個輸出像素保留單一原始取樣。
+
+`jpeg` representation 會將 `rgb8` 與 `bgr8` 轉為彩色圖，將標記為 `z16`、`mono16` 或 `16UC1` 的 16 位元深度圖（每像素一個小端 `u16` 讀值，0 代表無讀值）轉為灰階圖。`depth_range` 以深度圖本身的計數單位設定灰階涵蓋區間，使相同灰階在每張圖片都代表相同距離：小於等於 `near` 繪製為白色、大於等於 `far` 繪製為黑色，兩者之間線性對應，0 則繪製為黑色。`near` 必須大於 0 且小於 `far`。若 `z16` 影像送達未設定 `depth_range` 的 representation 會遭到拒絕；在 `raw` representation 上設定 `depth_range` 則是解析錯誤。
+
+設定了 representation 的快照包含兩部分，讀取時會分別作為兩段內容回傳：
+
+- **文件（document）**：去除 `fields.data` 所指成員後的 JSON 訊息。轉碼後會更新為發佈圖片的編碼標籤與尺寸；在 `png` 網格模式下則帶有繪製後網格的欄數、列數與格子尺寸。
+- **二進位區塊（blob）**：該 representation 編解碼格式的圖片，附帶對應 MIME 類型：
+
+| `representation.image` | Blob MIME 類型 |
+| --- | --- |
+| `jpeg` | `image/jpeg` |
+| `png` | `image/png` |
+| `png16` | `image/png` |
+| `raw` | `application/octet-stream` |
+
+未設定 representation 的主題快照則只有文件本身，即完整訊息的 JSON。
+
+同一個目標可以多次挑選同一個主題成員，每次各自賦予不同的 `resource` 名稱、representation 與政策並維護獨立快照：例如讓同一張深度圖同時發佈為供模型判斷距離的 `jpeg`，以及供程式精準解碼的無損 `png16`。
+
+#### 網格圖像 [#grid-pictures]
+
+`png` representation 會將格狀資料（例如地圖或代價地圖）繪製成可供模型判讀的無損圖片，並必須指定 `grid` 說明格子內容的語意：
+
+```json5
+representation: {
+  image: "png",
+  grid: "occupancy",   // or `costs`
+  fields: {
+    data: "cells",              // `bytes` or an array of `u8`: one byte per cell
+    width: "columns",           // `u8`, `u16`, or `u32`
+    height: "rows",             // `u8`, `u16`, or `u32`
+    cell_size: "cell_size_m",   // `f32` or `f64`: the side of a cell
+  },
+}
+```
+
+`data` 從最低 y 起逐列存放格子，每列從最低 x 開始，且 `fields` 不指定 `encoding`。圖片為每格一像素且最高 y 在最上方。`grid: "occupancy"` 將格子解讀為 `nav_msgs/OccupancyGrid` 資料（0 至 100，255 為未知）並以 RViz 地圖配色繪製：0 白至 100 黑、未知灰綠色，訊息未定義的 101 至 254 則套用 RViz 的綠與紅轉黃色階。`grid: "costs"` 解讀 Nav2 代價值，比照 Nav2 costmap 發布器將其對應至 0 至 100 並將未知（255）對應為 -1，再以 RViz 代價地圖配色繪製：藍轉紅、內切（253）青色、致命（254）紫色、未知（255）灰綠色、自由（0）白色（RViz 會將其透明疊加於地圖上）。
+
+縮圖（downscale）時會比照 Nav2 的 costmap 降採樣器，從最低 x 與 y 起以 2 × 2 區塊減半並保留每塊中的代表格：在 `costs` 模式下取最高代價（因此未知優先於致命，與 Nav2 一致）；在 `occupancy` 模式下優先保留佔用格（65 至 100）、其次未知格（大於 100）、最後取最高值，確保單格寬的牆壁在每次縮圖後仍不會消失。每次減半時，文件中對應 `width` 與 `height` 的成員會取無條件進位的減半值，`cell_size` 對應成員則加倍。圖片左下角像素永遠對應最低 x 與 y 的格子，因此當原本尺寸為奇數時，縮圖後的覆蓋範圍最多會超出原本最高 x 或 y 一個來源格。無論在主題或服務上，不含任何格子的空網格都會只回傳不含 `fields.data` 成員的文件本體。
+
+#### 影像工具 [#picture-tools]
+
+`picture` 會在資源之外額外透過工具發佈主題圖片，方便讓模型主動呼叫檢視：工具結果中的影像區塊正是用戶端把圖片交給模型的標準形式。
+
+```json5
+picture: {
+  tool: "front_camera.look",  // a public name, in the one namespace of the exposure
+  description: "Look through the front-facing camera: its latest picture.",
+}
+```
+
+該主題必須使用 `representation.image: "jpeg"`（供模型觀看的圖片格式）。採用 `png16`、`raw` 或 `png` 的主題僅透過資源提供圖片：`png16` 與 `raw` 是供程式讀取的資料，而空網格的 `png` 只會回傳純文件，沒有圖片可供工具回應。請勿在這類主題上設定 `picture`，改由資源讀取即可。影像工具會在同一次呼叫內直接以該主題資源的快照回應，套用相同的新鮮度政策，不會向 Peppy 圖發送任何請求。在固定操作面上不需參數，在[逐機器人操作面](#per-robot-surfaces)上則接收該目標的路由參數。
+
+### 服務政策 [#service-policies]
+
+| 欄位 | 必填 | 作用 |
+| --- | --- | --- |
+| `operation` | 是 | `read_only` 或 `mutating`，對外宣告給用戶端。長時間運作應使用動作，因此沒有第三個值 |
+| `deadline_ms` | 是 | 呼叫依機器時鐘最長等待多少毫秒，逾時即回傳工具錯誤 |
+| `restrict` | 否 | 以含端點的 `min`/`max` 邊界限縮數值請求欄位 |
+| `representation` | 否 | 將回應解讀為影像，並將圖片與回應其餘欄位分開回傳（見下文） |
+| `max_result_bytes` | 否 | 序列化後工具結果的大小上限：序列化文件加上（若有 representation）圖片的 base64 文字長度。超出即回傳工具錯誤 |
+| `on_oversize` | 否 | 結果超出上限時的處理方式：`downscale`（重編碼縮圖以符合上限，須搭配 `jpeg`、`png` 或 `png16` representation）或 `reject`（工具錯誤）。須同時設定 `max_result_bytes` |
+
+服務的 `representation` 規則與[主題 `representation`](#topic-policies) 相同，差別僅在於指向的是服務回應的成員：`fields.data` 指向攜帶圖片的回應成員，其餘三個欄位指向編碼標籤與尺寸（或網格的欄數、列數與格子尺寸），型別要求與主題一致。工具會先回傳圖片，再將其餘回應欄位作為文字與結構化內容回傳。`jpeg`、`png` 與 `png16` 會以對應格式的影像區塊回傳（同[影像工具](#picture-tools)）；`raw` 圖片則是給程式用的資料，會以類型為 `application/octet-stream`、URI 為 `peppy://tool/<tool>/frame` 的內嵌資源回傳，用戶端不會將其當成圖片交給模型。對外公開的輸出結構描述即為去除圖片欄位後的文件結構。若回應中的圖片為空，則僅回傳文件本身。無法回應的服務會回傳錯誤回覆，以[失敗呼叫](#refused-and-failed-calls)的工具錯誤呈現給用戶端；無法解碼的圖片同樣視為工具錯誤。
+
+```json5
+{
+  member: "render_view",
+  tool: "scene.look",
+  description: "Look at the simulated world from a free viewpoint.",
+  operation: "read_only",
+  deadline_ms: 10000,
+  representation: {
+    image: "jpeg",
+    quality: 80,
+    fields: { data: "data", encoding: "encoding", width: "width", height: "height" },
+  },
+  max_result_bytes: 524288,
+  on_oversize: "downscale",
+}
+```
+
+`restrict` 可在不改變合約型別的前提下收窄數值範圍。每個鍵對應**請求格式中的頂層成員**。Peppy 會將上下限加入公開的輸入結構描述作為 `minimum` 與 `maximum`，讓用戶端清楚看見允許範圍；端點也會在送入 Peppy 圖之前攔截超出範圍的值。
+
+每個邊界都必須落在該成員型別的合法範圍內（例如驗證會拒絕為 `i8` 設定 `min: -200`）。你無法限制 `u64` 或 `i64` 成員，因為它們在公開結構描述中是以十進位字串而非 JSON 數字表示；若需要數值邊界限制，請在合約中改用較窄的型別。
+
+### 動作政策 [#action-policies]
+
+| 欄位 | 必填 | 作用 |
+| --- | --- | --- |
+| `operation` | 是 | `long_running`（唯一合法值；動作本質上皆為長時間運作） |
+| `deadline_ms` | 二擇一 | 整體目標期限：依[伺服器執行個體的時鐘](#which-clock-a-field-counts-on)，目標最長可執行的總時間 |
+| `progress_timeout_ms` | 二擇一 | 依伺服器執行個體的時鐘，目標最長可連續沒有進度跡象的時間。只要持續回報進度，作為任務最長可執行一天。該動作必須宣告 `feedback_topic` |
+| `safety_sensitive` | 否 | 宣告該呼叫會改變實體世界。預設為 `false` |
+| `confirmation_required` | 否 | 任務會停在 `input_required` 狀態且不送出目標，直到用戶端於機器時鐘的 `deadline_ms` 內透過 `tasks/update` 確認。未支援任務擴充的用戶端無法呼叫此工具。不可與 `progress_timeout_ms` 並用。預設為 `false` |
+
+動作必須恰好宣告 `deadline_ms` 與 `progress_timeout_ms` 其中之一：
+
+- **`deadline_ms`** 限制總執行時間。收到回饋不會延長此期限。時間一到，呼叫或任務會以逾時訊息失敗，端點並向提供者取消該目標。
+- **`progress_timeout_ms`** 限制兩次進度跡象之間的靜默時間（適合耗時受外部因素如慢速下載影響的工作）。下列任一事件皆會重設計時視窗：目標受理、每筆回饋訊息（包含解碼失敗的回饋，端點會記錄日誌並對用戶端隱藏），以及回饋串流結束。串流結束後讀取最終結果會獲得一次依機器時鐘計算的視窗時間。若視窗靜默到期，呼叫或任務會以 `no progress within <N> ms; the endpoint stopped following the goal and cancelled it` 失敗並取消目標。
+
+這兩種上限也同時約束等待提供者受理目標的初始等待時間（機器時鐘的 `deadline_ms` 或一個 `progress_timeout_ms` 視窗）。若初始等待逾時，呼叫會失敗；僅當提供者已確認受理該目標時，端點才會送出取消。
+
+**在 `progress_timeout_ms` 下的取消行為**：用戶端取消目標時，端點會轉發取消請求並在同一個進度視窗下持續觀察：
+
+- 若目標順利完成，則照常回傳結果。
+- 若目標以取消結束，則依[已取消的目標](#cancelled-goals)回傳提供者的結果。
+- 若靜默滿一個視窗，則以 `no progress within <N> ms; a cancel was sent and the provider did not answer it` 失敗。
+- 若提供者回覆目標已結束，端點會立即抓取結果（若結果已過期，則以 `the goal ended, but its result is no longer readable` 失敗）。
+- 若提供者不認識該目標，則以 `a cancel was sent and the provider does not know the goal` 失敗。
+- 若送出取消失敗或逾時，則以 `a cancel was sent and failed: <error>` 失敗並記錄警告（該目標可能仍在執行）。
+
+`progress_timeout_ms` 前提是提供者只在有真實進度時才發送回饋（定時發送心跳回饋會掩蓋卡死的目標）。由於等待使用者確認期間不會產生進度，因此 `progress_timeout_ms` 不可與 `confirmation_required` 並用。
+
+[常駐程式目標](#daemon-targets)工具遵循相同規則（請參閱[`robot_membership` 各工具的行為](#what-the-tools-of-robot_membership-do)）。唯一例外是[會驅動機器人移動的成員](#members-that-move-a-robot)：靜默視窗到期後，呼叫會以 `no progress within <N> ms; the goal moves a robot, so the endpoint follows it on until it ends, and cancels it at a halt of the stack` 失敗，但不會自動取消該目標。
+
+### 各欄位依據哪個時鐘計時 [#which-clock-a-field-counts-on]
+
+伺服器本身也是堆疊的一個執行個體，擁有自己的[時鐘](/zh-hant/advanced_guides/system_clock/)：機器時鐘，或其 `framework.clock` 指定的模擬領域。
+
+| 欄位 | 依據的時鐘 |
+| --- | --- |
+| 動作的 `deadline_ms` 與 `progress_timeout_ms` | 執行個體時鐘。但在[常駐程式目標](#daemon-targets)上為機器時鐘，因為常駐程式的工作（例如建置新加入機器人的節點）消耗的是真實機器時間 |
+| `freshness.max_age_ms`、`update.max_hz` | 執行個體時鐘 |
+| 服務的 `deadline_ms` | 機器時鐘 |
+
+因此，在模擬環境中，目標的時限對應的是機器人移動所在的模擬時間：模擬暫停時時限一併暫停，半速模擬則會花費兩倍真實時間。用戶端仍可在任何時刻（包含模擬暫停期間）取消目標：取消會送達提供者，並依提供者的收尾方式結束。若提供者離線，目標會以遭遺棄（abandoned）結束。
+
+模擬暫停時，資源快照也會維持暫停當下的新鮮度。若模擬重設時間，重設前的快照會全數失效：讀取會如同尚未收到任何快照般遭到拒絕，直到下一筆新訊息到達；無論 `update.max_hz` 如何設定，端點都會立即接納該第一筆訊息。
+
+等待單次回覆的操作則一律依機器時鐘計時：包含目標受理、取消回覆、回饋結束後讀取結果、任務確認等待，以及等待下一筆訊息的資源讀取；任務的 TTL 同樣依機器時鐘計算（請參閱[用戶端所見行為](#what-a-client-sees)）。
+
+### 會驅動機器人移動的成員 [#members-that-move-a-robot]
+
+合約會以 `moves_robot` 標記涉及實體移動或改變硬體狀態的成員（請參閱[標記](/zh-hant/advanced_guides/contract_implementation/#marks)）。針對由 `moves_robot` 成員支撐的任何工具，MCP 伺服器都會強制執行堆疊的[機群安全規則](/zh-hant/advanced_guides/fleet/)：
+
+- **呼叫前移動檢查**：轉發呼叫前，伺服器會對目標執行個體呼叫協調常駐程式的 `check_move`。若遭拒，呼叫絕不會送達提供者，直接以 `the stack refused the move: <kind>: <message>` 失敗（`<kind>` 為 `halted`、`leased` 或 `not_leased`），並在 `structuredContent`（或任務錯誤）填入 `outcome: "refused"`、`failure_kind` 與 `message`，同時在[呼叫記錄](#the-call-record)記為 `refused`。若常駐程式無回應，同樣拒絕呼叫（`"the daemon did not answer the move check of <instance>: ..."`）。
+- **停機追蹤**：在 `moves_robot` 目標執行期間，伺服器會訂閱機群的 `changes`。只要收到修訂版號高於該目標移動檢查的停機事件，伺服器就會立即取消目標並等待提供者的最終結果（早於移動檢查的舊停機事件會被忽略）。
+- **停機訂閱中斷時採失效安全關閉（fail-closed）**：若 `changes` 訂閱非預期中斷（常駐程式拒絕、斷線或路由器重啟），伺服器會立即取消所有進行中的 `moves_robot` 目標，並於下一次目標啟動時重新訂閱。
+- **逾時不自動取消**：若用戶端因 `deadline_ms`、`progress_timeout_ms` 或任務 TTL 停止等待，伺服器**不會**自動取消 `moves_robot` 目標，而是會繼續追蹤直到它自然結束（在提供者存活期間持續重試查詢結果），且在堆疊停機時仍會取消它。用戶端主動發起的取消（`tasks/cancel` 或關閉呼叫）則照常取消目標。
+- **不自行持有租約**：MCP 伺服器絕不會自行取得租約。若呼叫的目標機器人正由其他用戶端租用，呼叫會以 `leased` 遭拒，直到持有者開放或釋放該租約。
+
+### 呼叫記錄 [#the-call-record]
+
+公開定義可記錄端點收到的所有狀態變更呼叫，並透過工具對外公開：
+
+```json5
+// Beside `server` and `targets`.
+call_record: {
+  tool: "robot.recent_calls",  // a public name, in the one namespace of the exposure
+  description: "The last state-changing calls of this endpoint, newest first, each with how it ended: its outcome, and the failure kind and message of a refused or failed call.",
+  keep: 200,  // how many calls the endpoint keeps, 1 to 1000
+},
+```
+
+端點會記錄每次非唯讀工具的呼叫（包含 `mutating` 服務以及所有動作，不論是在呼叫內執行或作為任務執行），並在程序存續期間於記憶體中保留最近 `keep` 筆。此工具不帶參數、列為唯讀、本身不留下記錄，並依最新在前順序回傳 `{ calls: [...] }`。每筆記錄包含：
+
+| 欄位 | 說明 |
+| --- | --- |
+| `started_at` | 呼叫開始時間，採用主機掛鐘時間的 RFC 3339 格式（即使端點新鮮度使用模擬時間亦然） |
+| `client` | 用戶端宣告的實作 `name` 與 `version`；未宣告時為 `null` |
+| `tool` | 被呼叫的工具名稱 |
+| `arguments` | 原始傳入引數（僅當其 JSON 大小不超過 1024 位元組時保留，否則為 `null`） |
+| `arguments_bytes` | 引數 JSON 的位元組大小 |
+| `outcome` | `running`、`completed`、`failed`、`cancelled` 或 `refused` |
+| `failure_kind` | 提供者為遭拒或失敗呼叫回傳的[失敗類型](#refused-and-failed-calls)，否則為 `null` |
+| `message` | 導致呼叫未完成的原因：提供者的拒絕/失敗訊息、取消原因或端點自身訊息；執行中或已完成時為 `null` |
+| `duration_ms` | 呼叫結束後的總耗時毫秒數 |
+
+記錄不保存結果酬載：目標完成與服務回應皆視為成功。任務在結束前都維持 `running`；用戶端關閉直接呼叫後，在提供者完成取消收尾前亦維持 `running`。各種結束狀態如下：
+
+- `completed`：目標順利完成或服務正常回覆。
+- `refused`：提供者拒絕目標（附帶其回傳類型），或呼叫在抵達提供者前即被端點攔截（引數不符公開結構描述、指定了不存在的機器人或成員、需要用戶端未宣告的任務擴充，或未繫結提供者）。只有提供者發出的拒絕會帶有 `failure_kind`。
+- `failed`：目標失敗或服務回傳錯誤回覆（附帶提供者給出的類型），或呼叫未取得提供者給出的正常終態（逾時、確認超時、進度視窗無進度、傳輸錯誤、提供者遺棄目標、提供者回傳未宣告的失敗類型、回饋緩衝區溢位、任務 TTL 在目標結束前到期 `the task expired before its goal ended; the endpoint cancelled the goal` 或在目標啟動前到期 `the task expired before its goal started`）。只有提供者發出的失敗會帶有 `failure_kind`。
+- `cancelled`：目標以取消結束並附帶原因（例如用戶端取消任務或關閉呼叫），或任務在送出目標前即結束（確認遭拒，或在等待確認期間由用戶端取消）。
+
+此記錄只記載該端點上各 MCP 用戶端的呼叫，不包含遙控操作或堆疊中其他節點發出的動作。當用戶端發現機器人處於並非自己下令的狀態時，可透過此記錄判斷是否由該端點的其他用戶端所為；若查無對應記錄，則表示並非由任何 MCP 用戶端下令。
+
+## 對外發佈的結構描述 [#the-published-schemas]
+
+你不需要在公開定義中定義請求與回應格式。Peppy 會從合約的 [`message_format`](/zh-hant/reference/message_format/) 宣告自動推導，並在目錄中記錄產生結構描述所用的對映版本。帶有 representation 的資源，其結構描述即為其文件的結構描述（原訊息去除圖片 blob 所佔欄位）；這同樣是該主題影像工具的輸出結構描述，而帶有 representation 的服務也是以相同方式公開其文件結構描述。
+
+多數型別可直接對應至 JSON。以下是關鍵對映規則，包含 JSON 無法直接表達的型別：
+
+| `message_format` | 發佈的 JSON Schema | 原因 |
+| --- | --- | --- |
+| `bool`、`string`、`f32`、`f64` | `boolean`、`string`、`number` | 直接對應 |
+| `u8`…`u32`、`i8`…`i32` | 附帶 `minimum`/`maximum` 的 `integer` | 一併公開型別本身的數值上下限 |
+| `u64`、`i64` | 附帶正規十進位 `pattern` 的 `string` | JSON 數字超過 2<sup>53</sup> 會遺失精度 |
+| `time` | `string`，`format: "date-time"` | RFC 3339 格式，小數秒保留完整奈秒精度 |
+| `bytes`、`u8` 陣列 | `string`，`contentEncoding: "base64"` | 網路線上編碼完全一致，故採單一呈現；固定位元組長度會同時鎖定確切 base64 長度 |
+| 其他陣列 | 帶有 `items` 的 `array`；固定長度會加上 `minItems`/`maxItems` | 直接對應 |
+| 巢狀物件 | 每個欄位各為一個屬性的 `object` | 直接對應 |
+| 任意深度的 `$optional` 欄位 | 從所屬物件的 `required` 清單省略 | 直接對應 |
+| 欄位的 [`$description`](/zh-hant/reference/message_format/#description-modifier) | 對應屬性的 `description` | 直接對應 |
+
+每個工具、資源與任務的輸入輸出結構描述都會保留各欄位的 `$description`，透過[範圍](#scopes)限縮屬性時也會保留其描述。工具、資源或任務本身的描述則取自公開定義中的設定。
+
+公開屬性名稱沿用 DSL 的 `snake_case` 拼法，而內部網路線編碼使用 `lowerCamelCase`。每個推導出的物件結構描述一律設定 `additionalProperties: false`。
+
+## 檢查與驗證 [#check-it]
+
+公開定義會在發佈它的儲存庫檢查中進行驗證，並在每次提供它的啟動作業時再次驗證。兩者皆透過本機儲存庫快取讀取合約（請先在機器上執行 [`peppy repo refresh`](/zh-hant/advanced_guides/repositories/#refresh-the-index)），並從執行檢查的 `peppy` 讀取常駐程式介面。這兩項檢查都不需要執行中的常駐程式。
+
+```sh
+peppy repo index . --check --validate-mcp-exposures   # the index, then every exposure against its contracts
+peppy mcp catalog camera_and_recording:v1             # the catalog an endpoint for the exposure advertises
+```
+
+`peppy repo index --check --validate-mcp-exposures` 會針對儲存庫索引列出的每一份公開定義，比對它參照的合約與常駐程式介面，並一次回報**每份公開定義**的**所有違規**，讓你一趟就能修完文件。快取無法解析的合約一律回報為指明該合約的錯誤，絕不放行。若某檔案宣告了公開定義結構描述卻無法成功解析（例如重複宣告同一個公開名稱），它不會出現在索引中，但此檢查仍會依路徑點名回報，避免漏網。建議像 [mcp-hub](https://github.com/Peppy-bot/mcp-hub) 一樣在儲存庫 CI 中執行此檢查，防止任何會被啟動器拒絕的公開定義被合併。
+
+```text
+2 exposures do not validate:
+  - mcp_exposure `camera_and_recording:v1` (exposures/camera_and_recording.json5):
+    - target `front_camera` selects service member `set_brightnes`, but contract `rgb_camera:v1` declares no such service (declared services: `video_stream_info`, `set_brightness`)
+  - mcp_exposure `recording_only:v1` (exposures/recording_only.json5):
+    - contract `episode_recording:v1` not in contract cache; run `peppy repo refresh`
+```
+
+`peppy mcp catalog <name:tag>` 會印出伺服器為單一公開定義推導出的完整目錄：包含每個資源、工具、任務與影像工具的公開名稱、描述、政策與推導出的 JSON Schema、呼叫記錄設定（若有）、端點對外宣告的身分、合約目標轉換而成的合約插槽（`contracts`），以及各常駐程式目標對應的介面（`daemon_targets`）。這正是執行中端點透過探索與列舉方法回傳的內容，適合用來預覽用戶端將看到什麼。對於常駐程式目標，它印出的是未經[範圍](#scopes)限縮的介面結構描述（執行中的端點會再依啟動器為該執行個體設定的範圍加以限縮，因為範圍隸屬於執行個體而非公開定義）。此目錄隨需推導，無須提交至版本控制。
+
+```json
+{
+  "bundle_format": 1,
+  "schema_mapping_version": 1,
+  "exposure": { "name": "camera_and_recording", "tag": "v1" },
+  "server": {
+    "title": "OpenArm camera and recording",
+    "instructions": "Observe the front camera and record teleoperation episodes."
+  },
+  "contracts": [
+    { "name": "rgb_camera", "tag": "v1", "sha256": "44527ab0…fb736ab", "link_id": "front_camera" },
+    { "name": "episode_recording", "tag": "v1", "sha256": "a4cfd6ec…f177c0d2", "link_id": "recorder" }
+  ],
+  "resources": [ { "name": "front_camera.latest_frame", "uri": "peppy://resource/front_camera.latest_frame", "…": "…" } ],
+  "tools": [ { "name": "front_camera.info", "…": "…" }, { "name": "front_camera.set_brightness", "…": "…" } ],
+  "tasks": [ { "name": "recorder.record_episode", "…": "…" } ],
+  "pictures": [ { "name": "front_camera.look", "resource": "front_camera.latest_frame", "…": "…" } ]
+}
+```
+
+## 部署方式 [#deploy-it]
+
+啟動器使用 `source: { exposures: [...] }` 部署公開定義，以 `"<name>:<tag>"` 列出各份定義。此部署接受單一引數 `port`，以及為所列各份公開定義中的每個合約目標提供一筆 `links` 項目，將邏輯角色連接至執行中的執行個體。[逐機器人操作面](#per-robot-surfaces)不需要填寫 `links`，而是由各機器人選項下的啟動器 `adjustments` 動態填入。[常駐程式目標](#daemon-targets)同樣不需要連結，改為設定範圍。
+
+<Code code={mcpLauncher} lang="json5" title="launchers/mcp_camera_and_recording.json5" />
+
+```sh
+peppy stack launch mcp_camera_and_recording
+```
+
+常駐程式會透過本機[儲存庫快取](/zh-hant/advanced_guides/repositories/)先解析每份公開定義，再解析它們參照的每份合約，針對這些合約與內建常駐程式介面驗證每份公開定義，最後直接推導出伺服器節點：包含節點身分、資訊清單（每個合約目標對應一個合約插槽，恰好只消費挑選出來的成員），以及每個端點的目錄。無須額外新增或建置節點。此節點會直接就緒進入堆疊，以已安裝的 `peppy` 執行檔作為成品，其執行個體執行 `peppy mcp serve`。你不需要手動執行該指令：常駐程式會透過環境變數交給它釘選好的文件，若手動執行它會拒絕並指出缺少 `PEPPY_MCP_SERVE_SPEC`。推導出的資訊清單與伺服器讀取的文件會寫入 `~/.peppy/built_in/<node name>/`。在 Linux 上，若常駐程式執行期間磁碟上的 `peppy` 二進位檔被替換（例如升級或重新建置），常駐程式不會因此癱瘓：它會繼續從自身執行中的映像啟動內建節點、在 add 日誌警告檔案已變更，並在下次重啟後改用新版本。
+
+節點身分依它提供的公開定義推導而出，讓重新啟動、對等端與檢視 `peppy stack list` 的人看到一致的名稱：以 `mcp` 開頭，依序按名稱與標籤排序串接每份公開定義的 `_<name>_<tag>`，標籤固定為 `builtin`。上述啟動器註冊的即是 `mcp_camera_and_recording_v1:builtin`。
+
+執行個體優先繫結 `127.0.0.1:<port>`（預設 `8900`），並在各自路徑提供每份公開定義：
+
+```text
+http://127.0.0.1:8900/<exposure name>/<exposure tag>/mcp
+```
+
+其他所有路徑一律回傳 404，包含單獨的 `/mcp`。請將用戶端指向 `http://127.0.0.1:8900/camera_and_recording/v1/mcp`。
+
+部署含有常駐程式目標的公開定義時，請比照[範圍設定](#scopes)中的啟動器寫法，以目標名稱為鍵指定該目標的範圍。
+
+範圍會隨執行個體的執行期組態送達伺服器，並於啟動時解析。啟動與加入流程在拉起伺服器前便會檢查所有範圍。如果伺服器啟動時缺少某個常駐程式目標的範圍、範圍無法解析，或範圍鍵指向不存在的常駐程式目標（例如直接對該節點執行 `peppy node run`），伺服器將拒絕提供服務並停止；其 run 日誌會列出每個缺漏範圍的常駐程式目標，並提示應在執行個體的 `daemon_scopes` 或透過 `set_daemon_scopes` 調整項補上。
+
+`port` 屬於優先偏好。若該連接埠空閒，伺服器就會使用它；若已被其他程序佔用，伺服器會在同一個 loopback 位址上改取作業系統分配的連接埠，在 run 日誌印出同時包含新舊連接埠的警告，並對外宣告實際取得的連接埠。只有連接埠被佔用時才會退回改配：其他任何繫結失敗都會使程序停止、在 run 日誌寫出 `cannot bind 127.0.0.1:<port>`，並讓啟動以該執行個體失敗告終。你永遠不必猜測伺服器實際落在哪個 URL：啟動或加入完成時都會在 `MCP endpoints:` 下印出，且在執行個體存活期間都能從 [`peppy stack list`](#seeing-what-is-served) 查到。
+
+伺服器僅回應執行於同一台機器且非網頁的用戶端。它會拒絕 `Host` 標頭不是 loopback 名稱或位址的請求，也會拒絕攜帶 `Origin` 標頭的請求（瀏覽器發起網頁請求時會自動附帶）：確保使用者開啟的其他網站頁面無法呼叫本機端點（包含防範 DNS 重新繫結攻擊）。
+
+推導出的資訊清單會在 `execution.endpoints` 下為每份公開定義宣告一筆項目，標籤為 `<name>_<tag>`（標籤拼法同產生程式碼，`-` 轉為 `_`）、種類為 `mcp`、描述取自公開定義的標題。伺服器繫結完成時會宣告每一筆，常駐程式則依該標籤回報 URL。啟動結尾會在 `MCP endpoints:` 列出它們；由於伺服器僅繫結 loopback，每份公開定義只會有一個 URL：
+
+```text
+MCP endpoints:
+  mcp_server (mcp_camera_and_recording_v1:builtin) @cn-sweet-edison
+    camera_and_recording_v1  http://127.0.0.1:8900/camera_and_recording/v1/mcp
+Launch completed successfully
+```
+
+### 逐機器人操作面 [#per-robot-surfaces]
+
+宣告了 `robots` 的公開定義即為**逐機器人操作面（per-robot surface）**：為堆疊中的所有機器人（不限型號）提供單一端點，每次呼叫皆指名目標機器人。它的目標對應機器人可能提供的合約，堆疊中的每台機器人則各自以自己的執行個體填入它所實作的目標。
+
+```json5
+{
+  peppy_schema: "mcp_exposure/v1",
+  manifest: { name: "robot_control", tag: "v1" },
+  server: { title: "Robots", instructions: "Call robot.list first; every other tool names a robot it lists." },
+  robots: {
+    list: { tool: "robot.list", description: "The robots of the stack, with what each one fills." },
+    describe: {
+      identity: { target: "identity", service: "get_identity" },
+      limbs: { target: "limb_state", service: "get_limbs" },
+    },
+  },
+  targets: {
+    identity: {
+      contract: { name: "robot_identity", tag: "v1" },
+      services: [
+        { member: "get_identity", tool: "robot.get_identity", description: "Who the robot is.", operation: "read_only", deadline_ms: 2000 },
+      ],
+    },
+    limb_state: {
+      contract: { name: "limb_state", tag: "v1" },
+      topics: [
+        { member: "limb_states", resource: "robot.limb_state", description: "The robot's limbs.", freshness: { max_age_ms: 2000 }, update: { max_hz: 2 }, max_result_bytes: 65536, on_oversize: "reject" },
+      ],
+      services: [
+        { member: "get_limbs", tool: "robot.get_limbs", description: "The robot's arms and grippers, by name.", operation: "read_only", deadline_ms: 2000 },
+      ],
+    },
+    camera: {
+      contract: { name: "rgb_camera", tag: "v1" },
+      argument: "camera",
+      topics: [
+        { member: "video_stream", resource: "camera.latest_frame", description: "The camera's latest picture, JPEG encoded.", freshness: { max_age_ms: 2000 }, update: { max_hz: 2 }, representation: { image: "jpeg", fields: { data: "data", encoding: "encoding", width: "width", height: "height" } }, max_result_bytes: 524288, on_oversize: "downscale", picture: { tool: "camera.look", description: "Look through one of the robot's cameras." } },
+      ],
+    },
+  },
+}
+```
+
+**路由與接線運作方式：**
+
+- **必填 `robot` 引數**：逐機器人操作面上的每個工具都需要 `robot` 引數（對應 `robots.list` 回傳的副本名稱）。
+- **單一成員與多重成員目標**：未設定 `argument` 的目標每台機器人最多填入一個執行個體（例如 `limb_state`）。設定了 `argument`（例如 `argument: "camera"`，不可為 `"robot"`）的目標允許每台機器人填入多個執行個體，且每次呼叫都須提供該路由引數（即片段中未加前綴的執行個體 ID）。合約請求欄位不得與路由引數撞名。
+- **清單擴充資訊（`robots.describe`）**：將每台機器人項目上的額外輸出欄位對應到單一成員目標上的無參數唯讀服務（不得覆蓋保留鍵 `robot`、`tools`、`resources`、`members`、`notes`）。
+- **動態啟動器接線**：每個目標都會成為 `zero_or_more` 合約插槽。伺服器執行個體上不必寫 `links`，而是改在每個機器人選項下使用 `add_links`，讓機器人透過[副本](/zh-hant/guides/launch_files/#copies)動態加入與離開而無須重啟伺服器。只有副本內的執行個體才能填入逐機器人目標（由 `launch`、`join` 與 `resolve` 強制檢查）。
+
+```json5
+{
+  source: { exposures: ["robot_control:v1"] },
+  instances: [{ instance_id: "robot_control_inst", arguments: { port: 8900 } }],
+}
+```
+
+```json5
+// In the launcher, under the option that selects the robot: the robot's own
+// instances fill the targets.
+options: {
+  openarm: {
+    fragments: ["openarm/fragments/openarm.json5"],
+    adjustments: [
+      { target: "robot_control_inst",
+        add_links: { identity: ["init_inst"], limb_state: ["backbone_inst"] } },
+      { target: "robot_control_inst", when: { camera_rig: "cameras" },
+        add_links: { camera: ["wrist_left", "wrist_right"] } },
+    ],
+  },
+}
+```
+
+用戶端在逐機器人操作面上看到的內容：
+
+- **列舉工具（`robot.list`）**：不帶參數，回傳 `{ robots: [...] }`，包含每台機器人的 `robot` 名稱、排序後的 `tools`、排序後的 `resources`、每個具 `argument` 目標的 `members`、`notes`（任何讀取錯誤）以及各 `describe` 欄位（讀取失敗時為 `null`）。機器人加入或離開時會即時更新。
+- **工具**：所有目標工具（含影像工具）的靜態聯集。呼叫未知機器人、未填入的目標或不存在的成員會在進入 Peppy 前被攔截，並列出有效選項（若該成員名稱其實屬於另一個目標，例如 `depth_camera` 而非 `camera`，也會一併提示）。
+- **資源**：依機器人與成員區隔命名空間（`peppy://resource/alpha/robot.limb_state` 或 `peppy://resource/alpha/wrist_left/camera.latest_frame`）。`resources/list` 會隨副本增減即時更新並發送 `notifications/resources/list_changed`。
+
+### 在單一端點上提供多份公開定義 [#several-exposures-on-one-endpoint]
+
+單一部署可以列出多份公開定義（包含同一份公開定義的兩個標籤）。它們只共用同一個程序與連接埠，其餘完全隔離：每個端點各自維護獨立的目錄、快照、訂閱與任務控制代碼，因此某個端點上的公開名稱、訂閱或任務控制代碼對其他端點皆不可見。
+
+若多份公開定義含有同名的目標且指向同一份合約，它們會**共用同一個插槽**，資訊清單會消費它們所選成員的聯集，啟動器只需一筆 `links` 項目即可同時供應所有使用它的公開定義。同名且指向同一介面的常駐程式目標則共用同一份範圍設定。若同名目標指向不同來源（兩份不同合約、合約與常駐程式介面，或兩個不同常駐程式介面），系統會拒絕並列出兩份公開定義與兩個來源：共用目標名稱的公開定義必須指向同一來源。
+
+```json5
+{
+  source: { exposures: ["camera_and_recording:v1", "camera_only:v2"] },
+  instances: [
+    {
+      instance_id: "mcp_server",
+      arguments: { port: 8900 },
+      // `front_camera` is a target of both exposures, bound to `rgb_camera:v1`
+      // in each, so one link fills it for both endpoints.
+      links: { front_camera: "front_cam_inst", recorder: "recorder_inst" },
+    },
+  ],
+}
+```
+
+若出現以下任一情況，啟動會在任何節點開始前即拒絕：
+
+- 公開定義或其參照的合約不在快取中，或公開定義無法解析；
+- 公開定義指定的常駐程式介面或標籤不為目前 peppy 所提供（拒絕訊息會指出目前提供的標籤）；
+- 公開定義未通過對合約與常駐程式介面的驗證（報告會一次列出所有已列公開定義的所有違規）；
+- 公開定義的 `sha256` 與啟動解析出的合約位元組不符，或兩份已列公開定義將同一合約釘選至不同位元組（單一部署對每份合約僅採用單一內容）；
+- 同一部署重複列出同一份公開定義；
+- 兩個部署列出相同的公開定義集合（這會推導出重複的節點身分；錯誤會指出該集合並說明正解：若要在多台主機提供同一組公開定義，請宣告單一部署並為每台主機各設一個執行個體）；
+- 單一部署同時混合列出逐機器人操作面與固定操作面，或兩份操作面共用同一目標卻以不同引數命名其成員；
+- `links` 項目名稱不對應任何已列公開定義的目標，或某合約目標未獲得連結（同一般節點插槽規則）；
+- 常駐程式目標缺少範圍、範圍無法解析為對應介面型別或與啟動器不合，或範圍/連結寫在錯誤的執行個體或目標上（請參閱 [`daemon_scopes` 的檢查規則](/zh-hant/guides/launch_files/#daemon_scopes-optional)）；
+- 在[逐機器人操作面](#per-robot-surfaces)上，同一台機器人重複填入未設 `argument` 的目標，或啟動器部署於副本之外的執行個體試圖填入目標（`peppy stack join` 在副本啟動前同樣會攔截這兩種錯誤）。
+
+單一機器上可執行任意數量的伺服器執行個體，無論各自偏好哪個連接埠。最先繫結該連接埠者會取得它，其餘會自動改用其他連接埠；因此若啟動器需要為每個伺服器保留固定 URL，請分別指定不同 `port`，新加入的副本則可搭配 `--set-arguments <instance>.port=<n>` 指定。同時啟動且偏好相同連接埠的兩個伺服器會自行協調誰取得該埠。可對該節點身分執行 [`peppy node info`](/zh-hant/guides/node_stack/#inspecting-a-node-with-peppy-node-info) 檢視伺服器的 run 日誌。
+
+### 查看目前提供的端點 [#seeing-what-is-served]
+
+只要有任何執行個體正在提供端點，`peppy stack list` 就會多出一張 **`Instance endpoints`** 表格：依提供端點的節點與執行個體，每個端點 URL 佔一列，並顯示其種類與標籤。
+
+```text
+Instance endpoints
+
+┌──────────────────────────────────────┬────────────┬──────┬─────────────────────────┬───────────────────────────────────────────────────┐
+│ NODE                                 │ INSTANCE   │ KIND │ LABEL                   │ ENDPOINT                                          │
+├──────────────────────────────────────┼────────────┼──────┼─────────────────────────┼───────────────────────────────────────────────────┤
+│ mcp_camera_and_recording_v1:builtin  │ mcp_server │ mcp  │ camera_and_recording_v1 │ http://127.0.0.1:8900/camera_and_recording/v1/mcp │
+└──────────────────────────────────────┴────────────┴──────┴─────────────────────────┴───────────────────────────────────────────────────┘
+```
+
+`peppy node info mcp_camera_and_recording_v1:builtin` 也會在該執行個體底下以 `camera_and_recording_v1 (mcp)  http://127.0.0.1:8900/camera_and_recording/v1/mcp` 列出相同端點。
+
+`peppy stack resolve` 會從相同的快取推導同一個節點，並依據其插槽檢查部署的 `links`，讓你在實際啟動前先驗證啟動器。請參閱[稽核組合式啟動](/zh-hant/guides/launch_files/#auditing-a-composed-launch)。
+
+### 配置位置 [#placement]
+
+公開定義部署的配置規則與其他節點完全相同：執行個體上的 `core_node` 指定其執行的機器，協調器會將釘選好的公開定義文件與參照合約送往該機器，由該機器推導出相同的伺服器。唯一的例外是提供會更動堆疊之[常駐程式目標](#daemon-targets)的執行個體：它必須執行於協調器，不得指定 `core_node`，也不得屬於任何副本。此處同樣受[跨機聯邦限制](/zh-hant/advanced_guides/federation/#limits)約束：從檔案系統儲存庫解析出的公開定義或合約無法支撐配置在其他機器上的執行個體。由於伺服器與一般節點一樣讀取訊息傳遞層，主題流量龐大的公開定義建議配置在產生該主題的同一台機器上。
+
+## 用戶端所見行為 [#what-a-client-sees]
+
+**探索（Discovery）**：`server/discover` 回傳公開定義的 `title` 與 `instructions`、實作身分（公開定義的名稱與標籤），以及唯一支援的協定修訂版 `2026-07-28`。探索結果與 `tools/list` 帶有 1 小時 TTL 的私有快取提示，固定操作面的 `resources/list` 亦然；[逐機器人操作面](#per-robot-surfaces)的資源清單隨機器人動態變化，因此不附快取提示。伺服器執行期間工具清單不會變動；若要變更，請修改公開定義文件、重新整理儲存庫並重新啟動。
+
+**資源（Resources）**：讀取會回傳通過政策檢查的快照，在資源 URI 下以型別化內容呈現：文件以 `application/json` 文字呈現，若有 representation 則緊接著以編解碼格式 MIME 類型附上圖片 blob。`resources/list` 對帶有 representation 的資源標示其 blob 的 MIME 類型，其餘資源皆為 `application/json`。讀取回應中的 `ttlMs` 指出該快照還能維持新鮮多久。在收到第一筆發布值之前，資源為不可用狀態。即使主題開啟了[最新值保留](/zh-hant/advanced_guides/topics/#retaining-the-latest-value)，資源也只讀取即時訊息。一旦快取值超過 `freshness.max_age_ms`，讀取就會回報過期，絕不把舊資料當最新資料回傳。若新快照因大小政策遭拒，伺服器會保留前一份快照直到其過期。
+
+讀取請求送達後，端點會以之後收到的第一筆新訊息回應，不受 `update.max_hz` 節流門檻限制：用戶端修改設定後立刻讀取時，看到的是變更後的新訊息，而非前一個節流區間留存的舊快照。這段等待以掛鐘時間的 `freshness.max_age_ms` 為上限；若主題在這段時間內毫無新訊息，則在既有快照仍新鮮時回傳該快照，否則回傳過期拒絕。同時等待的多個讀取者會共享同一筆訊息，因此每筆訊息最多只會解碼一次。訂閱者仍維持其節流頻率：僅為等待中讀取者放行的訊息不會觸發 `notifications/resources/updated`，只有通過節流區間的訊息才會發送通知（落後訂閱的追趕通知為唯一例外，詳見下文）。訂閱在收到 `subscriptions/listen` 請求當下即開始生效，而非等到用戶端收到確認回應之後：凡請求之後發生的資源更新與資源清單變更（含確認回傳前發生者）皆會通知，請求之前的則不會。
+
+這項保證針對的是端點「收到」訊息的時機，而非來源「擷取」的時機。訊息本身帶有來源依其時鐘（模擬中為模擬時間）打上的時間戳記；若來源在變更前就已擷取一張影像、卻在讀取送達後才傳到端點，畫面呈現的仍是舊狀態。需要嚴格確認變更後畫面的用戶端應檢查訊息時間戳記。
+
+端點會為旗下所有資源共同保留最近 256 筆事件（未落入某個訂閱篩選條件的資源更新也計入其中）。若某訂閱的用戶端消費通知的速度慢於端點發布事件的速度，就會落後並錯失更早的事件。此時端點會改發一次追趕（catch-up）取代截至該刻的所有漏接事件：在逐機器人操作面上若篩選條件包含清單變更，先送出一筆 `notifications/resources/list_changed`，接著為篩選條件中每個目前正在發佈的資源各送出一筆 `notifications/resources/updated`（正在發佈的資源指固定操作面的資源，或逐機器人操作面上所屬機器人仍在堆疊且有成員供應的資源）。即使篩選條件重複列出同一個資源，追趕中也只會通知一次。之後該訂閱繼續接收後續事件。因此，只要用戶端在每次收到通知時讀取資源，就算曾經落後也能拿到最新快照。
+
+單次追趕最多包含 64 筆通知（即 rmcp 用戶端預設為單一訂閱保留的數量）。若需要送出的追趕通知超過 64 筆，端點會改以錯誤結束該訂閱，由用戶端重新訂閱後再自行讀取篩選條件內的各資源。
+
+**工具（Tools）**：端點在將呼叫送進 Peppy 圖之前，會先依據公開結構描述（含 `restrict` 邊界）檢查輸入，拒絕不合法的輸入與未知工具名稱。若服務未在 `deadline_ms` 內回應，用戶端會收到可讀的工具錯誤。服務回傳錯誤回覆時，會以[失敗呼叫](#refused-and-failed-calls)的工具錯誤結束。帶有 [`representation`](#service-policies) 的服務會先回傳圖片（影像區塊，或 `raw` 圖片的內嵌資源），再將回應其餘部分以文字與結構化內容回傳；若回應不含圖片則只回傳文件。
+
+**影像工具（Picture tools）**：影像工具列為唯讀（`readOnlyHint: true`、`destructiveHint: false`），且對所有用戶端皆在呼叫內立即回應，絕不以任務形式執行。其結果攜帶當下讀取該資源所取得的快照：
+
+```json
+{
+  "content": [
+    { "type": "image", "data": "<base64>", "mimeType": "image/jpeg" },
+    { "type": "text", "text": "{\"encoding\":\"mjpeg\",\"width\":1280,\"height\":720}" }
+  ],
+  "structuredContent": { "encoding": "mjpeg", "width": 1280, "height": 720 },
+  "isError": false
+}
+```
+
+若資源尚無快照或快照已過期，工具會回傳工具錯誤，其文字與讀取該資源在該狀態下回傳的錯誤訊息相同；它同樣會比照資源讀取等待下一筆訊息。
+
+**動作（Actions）**：動作支撐工具會依呼叫端當次請求宣告的能力，選擇合適的操作面執行目標。
+
+對於宣告了任務擴充（在其 `extensions` 中包含 `io.modelcontextprotocol/tasks`）的用戶端，呼叫會回傳任務控制代碼並依以下流程進行：
+
+1. 若設定了 `confirmation_required`，任務會停在 `input_required` 狀態直到用戶端透過 `tasks/update` 確認，在此之前不會送出目標。
+2. 伺服器送出目標。動作回饋會持續更新任務的狀態訊息。
+3. `tasks/cancel` 會將取消請求轉發至動作的協作取消路徑，這也是用戶端取消任務的唯一方式。拒絕確認，或在確認前取消任務，會直接讓任務以 `cancelled` 結束且不送出目標。
+4. 目標順利完成時，任務以結構化結果完成；目標以取消結束時，任務以 `cancelled` 結束且狀態訊息說明原因（詳見[已取消的目標](#cancelled-goals)）；目標遭提供者拒絕或失敗時，任務以 `failed` 結束並將失敗詳情置於錯誤物件中（詳見[遭拒絕與失敗的呼叫](#refused-and-failed-calls)）；目標遭遺棄、過期或超出時限時，任務同樣以 `failed` 結束並說明發生了哪一事件。
+
+任務控制代碼的壽命超越單次網路連線，但不會超越伺服器程序本身。用戶端在目標執行期間斷線不會取消任何東西：目標會繼續執行，用戶端重新連線後可繼續查詢與追蹤同一個任務。停止堆疊則會結束該端點上所有執行中的任務（請參閱[目標與連線生命週期](#goals-and-connections)）。
+
+任務的 TTL 依機器時鐘從任務啟動起算。採用 `deadline_ms` 的任務會宣告「期限加一小時」的 TTL（額外一小時是為模擬可能多耗費的機器時間預留）。採用 `progress_timeout_ms` 的任務會宣告一天（86400000 毫秒）的 TTL，即持續有進度的目標以任務形式最長可執行的時間。若目標執行過久或靜默過久，會由目標自身的政策上限使任務失敗。未在 `deadline_ms` 內獲得確認的任務會以 `the confirmation did not come within <N> ms: the goal never ran` 失敗。TTL 到期時，任務會以一般過期失敗，端點會向提供者送出取消，且[呼叫記錄](#the-call-record)會將該任務記為 `failed`。每個任務在結束後仍會多保留一個 TTL 的時間供讀取。
+
+對於未宣告任務擴充的用戶端，目標會在呼叫內直接執行：
+
+1. 伺服器送出目標並維持呼叫開啟，直到目標落定或觸及政策上限失敗。在 `progress_timeout_ms` 下，端點不設總時間上限：只要持續回報進度，目標會一直執行到完成或用戶端關閉呼叫。
+2. 動作回饋會依序以 `notifications/progress` 掛在該呼叫的進度權杖下傳送，並先於最終結果送達。第一筆通知也會同時開啟 HTTP 回應（隨之送出回應標頭）。端點同一時間只為用戶端暫存一筆通知：在用戶端收下之前，端點不會再從目標讀取更多回饋，新回饋會暫存在目標的回饋緩衝區中（見下文）。未帶進度權杖的呼叫不會收到回饋，在目標落定之前也不會收到任何資料（包含回應標頭）。
+3. 關閉呼叫會立刻向動作的協作取消路徑發送取消請求，即使當下正有一筆通知等待用戶端領取亦然（請參閱[目標與連線生命週期](#goals-and-connections)）。端點會持續追蹤該目標直到提供者完成取消後的最終狀態，並在[呼叫記錄](#the-call-record)記下該終態（若提供者接受取消則為 `cancelled`）。
+4. 目標完成時回傳結構化結果；以取消結束時回傳[已取消的目標](#cancelled-goals)的工具錯誤；遭提供者拒絕或失敗時回傳[遭拒絕與失敗的呼叫](#refused-and-failed-calls)的工具錯誤；遭遺棄、過期或逾時則回傳指明該事件的可讀工具錯誤。
+
+在兩種操作面上，每筆目標回饋在端點送出前都會暫存在目標的[回饋緩衝區](/zh-hant/advanced_guides/actions/#receiving-feedback)中，上限為預設的 1024 筆未讀訊息。在任務模式下端點收到回饋即刻顯示；在呼叫模式下須等用戶端收下前一筆才會顯示下一筆，因此讀取緩慢的用戶端會讓訊息堆積在緩衝區。一旦未讀回饋超出上限就會中斷串流：緩衝區會捨棄未讀訊息並取消目標，呼叫或任務則以 `the action failed: the endpoint fell behind the feedback of the goal by more than 1024 unread messages, so it cancelled the goal` 失敗。
+
+設定了 `confirmation_required` 的工具無法在直接呼叫內執行，因為確認請求只有任務介面才能承載。端點會以錯誤碼 `-32021`（Missing Required Client Capability）拒絕它，在訊息中指出工具與擴充名稱，並在錯誤資料中標明所需能力。
+
+### 目標與連線生命週期 [#goals-and-connections]
+
+MCP 伺服器是其工具所發目標的實際發送者：提供者看到的是伺服器節點，而非背後的 MCP 用戶端。目標會在提供者結束它、用戶端取消它、端點停止追蹤它，或伺服器停止時結束。當伺服器程序停止時，各提供者會偵測到發送者已離線，並在各自的發送者寬限期過後取消其目標。
+
+用戶端取消目標的方式取決於所使用的操作面：
+
+- 任務的壽命超越發起它的連線。用戶端在目標執行期間斷線不會取消任何東西：目標會繼續執行，重新連線後可繼續讀取同一個任務。`tasks/cancel` 是取消任務的唯一方式。
+- 在呼叫內執行的目標會在呼叫關閉時取消。在 Streamable HTTP 中，用戶端是透過關閉連線來取消呼叫，而意外斷線同樣表現為關閉連線：端點無法區分兩者，一律視為取消並立刻通知提供者取消目標，確保用戶端（例如使用者中斷操作時）停止等待後能同步停下正在移動的機器人。若用戶端需要在離線後仍讓目標繼續執行，應宣告啟用任務擴充。
+
+當用戶端取消任務或關閉呼叫時，端點會代其向提供者取消目標。此外，當端點在目標自然結束前必須停止追蹤它時（包括到達期限、`progress_timeout_ms` 靜默視窗到期、任務 TTL 到期，以及未讀回饋超出上限，見[用戶端所見行為](#what-a-client-sees)），端點也會主動取消目標，並讓呼叫或任務失敗，絕不讓目標在無人追蹤的情況下繼續執行。[會驅動機器人移動的成員](#members-that-move-a-robot)是唯一例外：端點會繼續追蹤直到它結束，只在堆疊停機時取消它。端點對單一目標至多只送出一次取消請求。
+
+### 遭拒絕與失敗的呼叫 [#refused-and-failed-calls]
+
+當提供者拒絕目標、目標執行失敗，或服務給出錯誤回覆時，都會附帶一個**失敗類型（failure kind）**與一段訊息。此類型可以是 Peppy 內建的失敗類型（所有提供者皆可使用），或是該成員所屬合約為該成員宣告的自訂類型（例如 `move_arm` 的 `unreachable`）。[常駐程式介面](#the-interfaces-peppy-serves)也以相同方式宣告自己的類型（例如 `robot_membership:v1` 的 `busy`）：
+
+| Peppy 內建類型 | 意義 |
+| --- | --- |
+| `attempt_failed` | 嘗試執行但未取得結果 |
+| `timeout` | 超出提供者的執行時限 |
+| `precondition_failed` | 前置條件未滿足 |
+| `resource_unavailable` | 機器人、肢體或主機離線或不存在 |
+| `rejected` | 提供者拒絕了目標，且無其他更精確的類型可說明原因 |
+
+在直接呼叫中，端點會回傳工具錯誤：
+
+- `isError` 為 `true`。
+- 單段文字內容說明發生的狀況、失敗類型與訊息：`the provider refused the goal: <kind>: <message>`、`the provider failed the goal: <kind>: <message>`，或 `the provider gave an error reply: <kind>: <message>`。
+- `structuredContent` 包含 `outcome`（遭拒未執行的目標為 `refused`；失敗的目標或錯誤回覆為 `failed`）、`failure_kind` 與 `message`。它不屬於工具的輸出結構描述（輸出結構描述僅描述成功結果），因此請先檢查 `isError`。
+
+```json
+{
+  "content": [
+    { "type": "text", "text": "the provider refused the goal: unreachable: no plan reaches the pose" }
+  ],
+  "structuredContent": {
+    "outcome": "refused",
+    "failure_kind": "unreachable",
+    "message": "no plan reaches the pose"
+  },
+  "isError": true
+}
+```
+
+在任務模式下，任務以 `failed` 結束，其 `error` 的 `message` 為相同的文字，`data` 為相同的結構物件：
+
+```json
+{
+  "code": -32603,
+  "message": "the provider failed the goal: unreachable: no plan reaches the pose",
+  "data": { "outcome": "failed", "failure_kind": "unreachable", "message": "no plan reaches the pose" }
+}
+```
+
+失敗的目標不會回傳結果酬載。[呼叫記錄](#the-call-record)會保存該次呼叫的結果狀態、失敗類型與訊息。
+
+提供者只能回傳 Peppy 內建類型或該成員合約宣告的類型。回傳兩者皆未宣告的類型屬於提供者缺陷：呼叫會以不含 `structuredContent` 的可讀工具錯誤失敗，並指名該成員與不合法類型，例如 ``the action failed: the provider of `move_arm` gave the failure kind `melted`, which neither peppy nor the contract of the member declares``。
+
+### 已取消的目標 [#cancelled-goals]
+
+當用戶端取消任務或關閉呼叫，或提供者基於自身理由取消目標（例如被較新的目標取代，或另一用戶端停止了機器人）時，目標即以取消結束，並由提供者附帶一個結果與取消原因。
+
+若直接呼叫仍保持開啟，端點會以工具錯誤形式回傳該結果：
+
+- 無論結果內容為何，`isError` 一律為 `true`（因為目標並未完整執行到結束）。
+- 第一段文字說明目標已取消及原因：`the action was cancelled: <reason>`（使用提供者給出的原因）。
+- `structuredContent` 為符合工具輸出結構描述的提供者結果，第二段文字則為同一份結果的 JSON 字串。
+
+在任務模式下，任務會以不帶獨立結果欄位的 `cancelled` 結束，其狀態訊息為相同的第一段文字，後方接上 `: ` 與提供者結果的 JSON 字串。
+
+[呼叫記錄](#the-call-record)會將該取消原因保存為呼叫的 `message`。
+
+## 驗證會拒絕哪些問題 [#what-validation-refuses]
+
+驗證會一次回報**所有**違規項目，讓你一趟就能把文件改好。遇到下列任何情況時驗證會拒絕該公開定義：
+
+- 挑選的成員在合約中不存在，或屬於不同種類（錯誤訊息會列出合約成員，若該名稱存在於其他區段也會指出正確位置）。
+- 訊息定義無法轉換成公開結構描述。
+- representation 的角色指向主題訊息或服務回應中不存在、標記為 `$optional` 或型別不符的成員。
+- `restrict` 邊界超出對應成員型別的範圍、指向非數值成員，或套用於 `u64`/`i64`。
+- `max_result_bytes` 小於酬載的靜態最大尺寸，或無界酬載的主題遺漏了大小政策。
+- 使用 `progress_timeout_ms` 的動作在合約中沒有宣告 `feedback_topic`。
+- 合約 `sha256` 與解析出文件的實際位元組不符。
+- 常駐程式目標指定的介面或標籤不為目前 peppy 所提供（錯誤訊息會指出目前提供的標籤，或在名稱未知時列出所有提供的介面）。
+
+在這些驗證之前，解析階段會先攔截文件層級的錯誤，例如：
+
+- 公開定義未宣告任何目標，或某目標未挑選任何成員。
+- 某目標同時指定 `contract` 與 `daemon`，或兩者皆未指定。
+- 常駐程式目標附帶了 `sha256`（常駐程式介面直接編譯於 peppy 中，絕不釘選）。
+- 含有 `robots` 的文件宣告了常駐程式目標（逐機器人操作面的所有工具皆依 `robot` 路由）。
+- 文件中任何位置重複使用同一個公開名稱（包含影像工具與呼叫記錄工具的名稱），或單一目標重複挑選同一個服務或動作。
+- 在不含 `robots` 的文件上使用目標 `argument`、將目標 `argument` 命名為 `robot`、`describe` 指向允許多重填入的目標或該目標未選為工具的服務，或引數名稱非 `snake_case`。
+- 空白的 `title`、`instructions` 或 `description`。
+- 動作同時宣告或都未宣告 `deadline_ms` 與 `progress_timeout_ms`，或同時宣告 `progress_timeout_ms` 與 `confirmation_required`。
+- `deadline_ms` 或 `progress_timeout_ms` 為零，或 `max_hz` 非有限正數。
+- 在 `raw`、`png` 或 `png16` representation 上設定 `quality`。
+- 在 `raw`、`png` 或 `png16` representation 上設定 `depth_range`，或 `near` 為 0 或未小於 `far`。
+- `png` representation 缺少 `grid`，或在其他 representation 上設定了 `grid`。
+- `png` representation 的 `fields` 指定了 `encoding` 或缺少 `cell_size`，或其他 representation 的 `fields` 指定了 `cell_size` 或缺少 `encoding`。
+- 在主題或服務上設定了 `on_oversize` 卻未設定 `max_result_bytes`。
+- 在主題或服務上使用 `downscale` 卻未搭配 `jpeg`、`png` 或 `png16` representation。
+- `call_record` 的 `keep` 為 0 或超過 1000。
+- 在採用 `png`、`png16`、`raw` representation 或無 representation 的主題上設定 `picture`。
+- `restrict` 項目兩端邊界皆未設定，或 `min` 大於 `max`。
+
+## 哪些內容保持私有 [#what-stays-private]
+
+除了公開定義明確選出的成員外，其餘一切皆保持私有：
+
+- MCP 端點**不是**訊息傳遞層的橋接器。它無法透傳任意訊息，也無法存取公開定義未挑選的內部成員（例如執行中堆疊雖有 `finish_session`，但公開定義並未發佈它）。
+- 目錄中只包含被挑選出來的成員。`tools/list` 與 `resources/list` 僅回傳目錄內的項目，端點會拒絕任何未知名稱。
+- 單一程序同時提供的多個端點彼此完全隔離。名稱、訂閱或任務控制代碼僅屬於建立它們的那個端點。
+- 端點預設僅繫結於 `127.0.0.1`。除非你刻意設定網路存取，否則其他機器無法連線。

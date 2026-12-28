@@ -1,0 +1,567 @@
+---
+title: 配對
+description: 透過具名、雙角色的合約與明確配對機制，實現節點執行個體之間的一級雙向通訊
+sidebar:
+  order: 5
+---
+
+import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
+import armLinkPairing from '../../guides/snippets/pairings/arm_link/peppy.json5?raw';
+import robotArmPythonConfig from '../../guides/snippets/python/robot_arm/peppy.json5?raw';
+import robotArmRustConfig from '../../guides/snippets/rust/robot_arm/peppy.json5?raw';
+import armControllerPythonConfig from '../../guides/snippets/python/arm_controller/peppy.json5?raw';
+import armControllerRustConfig from '../../guides/snippets/rust/arm_controller/peppy.json5?raw';
+import robotArmPython from '../../guides/snippets/python/robot_arm/src/robot_arm/__main__.py?raw';
+import robotArmRust from '../../guides/snippets/rust/robot_arm/src/main.rs?raw';
+import armControllerPython from '../../guides/snippets/python/arm_controller/src/arm_controller/__main__.py?raw';
+import armControllerRust from '../../guides/snippets/rust/arm_controller/src/main.rs?raw';
+
+在標準的 Peppy 配置中，節點會透過 `link_id` 訂閱其宣告之相依節點的主題。這會形成一個有向圖：如果 `arm_controller` 相依於 `robot_arm`，它可以接收來自 `robot_arm` 的主題，但反過來卻不行，因為反向相依會讓相依圖出現循環。
+
+**配對（Pairing）**是 Peppy 為「兩個節點確實需要雙向對話」這類情境提供的一級機制。一個*配對*是一份具名、具版本的合約，其中恰好包含**兩個角色**；兩個節點**執行個體**（各扮演一個角色）透過此合約進行*配對*，且雙方發送的主題只會流向與其配對的對等節點：
+
+- **明確建立**：配對必須由維運操作明確指定（在 `peppy node run` 使用 `--link`，或在啟動器使用 `links:`），絕不透過自動探索建立。
+- **獨佔關係**：一組配對存在於兩個執行個體之間。一個插槽預設只容納一組配對；實際可容納幾組配對取決於其宣告的[基數（cardinality）](#pairing-with-several-peers-through-one-slot)。當第二個執行個體嘗試配對至已被佔用的單一插槽時，會遭到拒絕。
+- **先配對再傳流量**：配對在執行個體啟動時建立。尚未配對時，插槽處於靜默狀態：發布不會送往任何地方，訂閱也不會收到任何訊息。
+- **任一方終止即解除配對**：當任一執行個體結束時，配對會自動解除。存活的一方會繼續執行，其插槽回到未配對狀態，直到有新的對等執行個體啟動並與其配對。
+
+配對相依在設計上刻意**對節點相依圖不可見**：互相配對的兩個節點永遠不會構成循環，建置時也都不需要對方存在。配對**僅限主題**，詳見[為何僅支援主題？](#why-topics-only)。若想了解配對與其他通訊機制的定位差異，請參閱[選擇通訊模式](/zh-hant/advanced_guides/communication_patterns/)。
+
+## 範例：機器手臂控制迴圈 [#example-robot-arm-control-loop]
+
+假設有一支機器手臂需要在兩個節點之間進行雙向通訊：
+
+- **`arm_controller`**：規劃軌跡並發送關節指令。
+- **`robot_arm`**：驅動實體關節並回報關節狀態。
+
+```
+        arm_controller (role: controller)      robot_arm (role: arm)
+              │                                       │
+  slot "arm"  │─ emits joint_commands ───────────────▶│  slot "controller"
+              │                                       │
+              │◀─────────────────── emits joint_states│
+              │                                       │
+              └───────────────  ⇌  ───────────────────┘
+                     one pair over arm_link/v1
+```
+
+一份配對文件同時描述兩個方向。每個主題都會宣告由哪個**角色**發射，而另一個角色即負責消費。
+
+## 定義配對 [#define-the-pairing]
+
+配對是一份獨立的 `pairing/v1` 文件，存放在 Peppy 會掃描的儲存庫中（請參閱[儲存庫](/zh-hant/advanced_guides/repositories/)）。與合約一樣，`message_format` 在此僅定義一次並由雙方透過參照繼承；不同於合約的是，配對會同時命名*兩個*方向以及扮演這兩個方向的角色。
+
+<Code code={armLinkPairing} lang="json5" title="pairings/arm_link/peppy.json5" />
+
+規則如下：
+
+- `roles` 必須宣告**恰好兩個**相異的角色。
+- `topics` 為單一扁平清單；每個主題的 `emitted_by` 都必須指定其中一個角色，且整個清單中的主題名稱不可重複。
+- 配對**僅可宣告主題**：不可包含服務或動作。
+- 配對主題**僅限即時傳輸**：不可設定 `retention`。
+- 主題可透過 `rate_hz` 宣告必須維持的[頻率](/zh-hant/advanced_guides/stack_topics/#declaring-the-rate-of-a-topic)。若已配對執行個體發布主題的頻率低於此值，常駐程式會將其標記。
+- 配對透過 `manifest.description` 自我描述，每個主題則在 `name` 之後以 `description` 描述；個別欄位亦可加上 `$description`。請參閱[描述說明](/zh-hant/reference/concepts/#descriptions)。
+
+執行 `peppy repo refresh` 後，配對便會進入快取並可透過 `(name, tag)` 存取。`peppy repo show <name>:<tag>` 會列出扮演各角色與觀察各角色的已索引節點，而 `peppy repo show <node>:<tag>` 則從節點端回答相同問題，為其宣告的每個配對插槽各自列出一節（請參閱[顯示符合查詢的詳細資訊](/zh-hant/advanced_guides/repositories/#show-what-a-query-matches)）。
+
+## 設定節點 [#configure-the-nodes]
+
+每個節點在 `depends_on.pairings` 下宣告一個**配對插槽**：包含配對合約、本節點扮演的角色，以及命名該插槽的 `link_id`。`link_id` 是節點自身程式碼與配對指令用來指稱*另一端*的名稱；配對建立後，插槽持有的每一組配對背後都對應一個對等執行個體。除非 `cardinality` 另有宣告，否則插槽預設只容納一組配對（請參閱[透過單一插槽與多個對等節點配對](#pairing-with-several-peers-through-one-slot)）；本頁其餘部分皆先以此預設行為說明。
+
+插槽宣告節點加入*哪一場*對話；`interfaces.topics` 則宣告節點*透過該插槽使用哪些主題*，與合約實作者及消費者的寫法完全一致。由配對支撐的項目格式為 `{ link_id, name }`，可選擇性加上 `refine` 區塊（詳見[下文](#refining-the-pairings-generic-arrays)），並在 `topics.emits` 中選擇性以 `rate_hz` 覆寫配對文件的頻率：由於配對文件仍是描述、資料結構與 QoS 的唯一來源，在此項目上內嵌 `description`、`message_format`、`qos_profile` 或 `retention` 會遭到拒絕。
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={robotArmPythonConfig} lang="json5" title="robot_arm/peppy.json5" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={robotArmRustConfig} lang="json5" title="robot_arm/peppy.json5" />
+  </TabItem>
+</Tabs>
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={armControllerPythonConfig} lang="json5" title="arm_controller/peppy.json5" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={armControllerRustConfig} lang="json5" title="arm_controller/peppy.json5" />
+  </TabItem>
+</Tabs>
+
+兩份資訊清單互為鏡像，讓讀者單看任一方就能清楚理解整場對話：
+
+| 節點 | 在 `arm_link` 中的角色 | 插槽（`link_id`） | 發射給對等節點 | 從對等節點消費 |
+|---|---|---|---|---|
+| `robot_arm` | `arm` | `controller` | `joint_states` | `joint_commands` |
+| `arm_controller` | `controller` | `arm` | `joint_commands` | `joint_states` |
+
+### 涵蓋規則：發射端須完整，消費端可自選 [#coverage-emit-side-complete-consume-side-free]
+
+兩個方向的檢查規則不同，背後理由與合約機制一致：
+
+- **`emits` 必須完全吻合。**該插槽列出的項目必須不多不少正好等於文件中 `emitted_by` 為本插槽角色的所有主題：不得遺漏、不得出現未知或重複名稱，也不得列出由*對手*角色發射的主題。若某角色默默不再發射其承諾的主題，就會讓對等節點失效，而配對文件正是這項承諾的保證。
+- **`consumes` 可以只取子集。**你可以只列出對手角色所發射主題的任意子集。省略某個主題是忽略配對其中一部分的合法作法：系統不會為它產生模組，因此也無法對其建立訂閱。這屬於本機決定，對對等節點毫無影響。宣告零個 `consumes` 也是合法的，包括對手角色本身未發射任何主題的情況。
+
+在 `consumes` 中列出由自身角色發射的主題或文件中不存在的主題皆屬於錯誤。每個插槽會彙整所有差異為單一清晰報告，避免多個錯誤項目引發連鎖報錯。
+
+每個參與者插槽都必須有所交代：啟動執行個體時若既未替插槽建立配對，也未宣告其留空，啟動會明確失敗。若部署確實需要讓節點在某個插槽未配對的情況下執行，必須以 `--vacant-link 'SLOT=<why>'` 或 `links: { <slot>: { vacant: "<why>" } }` 註明，且理由為必填，確保任何未配對插槽都是部署刻意寫下並附帶理由的結果，而非一時遺漏。
+
+插槽*是否允許*留空則由節點本身決定，在資訊清單的 `depends_on.pairings` 項目中透過 `cardinality: "zero_or_one"` 一次性宣告。這是與部署無關的一半承諾：閱讀節點定義的人不必翻遍所有啟動器就能知道哪些插槽可在沒有對等節點時運作，而絕不能未配對啟動的插槽也無法被任何部署繞過。資訊清單說明「可以留空」，部署則說明「此處留空的原因」；兩邊都未提及的插槽一律視為未涵蓋。若對必填插槽宣告留空，系統會拒絕並提示需要修改哪個資訊清單欄位才能放寬限制。
+
+涵蓋檢查屬於啟動時期的規則，與節點透過插槽宣告的介面無關：留空啟動的插槽所受的介面檢查與已配對插槽完全相同。
+
+### 細化配對中的泛型陣列 [#refining-the-pairings-generic-arrays]
+
+主控端（leader）與任意關節裝置之間的配對會讓關節向量保持泛型（`positions: { $type: "array", $items: "f64" }`，每個關節一個元素），因為配對文件不可能預知每款裝置的關節數量。裝置節點自己則知道確切數量，因此可以在插槽雙向的配對項目上以 `refine` 區塊固定長度：
+
+```json5
+topics: {
+  emits: [
+    { link_id: "leader", name: "joint_states", refine: { message_format: { positions: { $length: 7 } } } },
+  ],
+  consumes: [
+    { link_id: "leader", name: "joint_setpoints", refine: { message_format: { positions: { $length: 7 } } } },
+  ],
+},
+```
+
+產生的模組會帶有固定長度型別（Rust 為 `[f64; 7]`，Python 為附長度檢查的 `list[float]`），而直接從原始配對文件產生的對等端則維持泛型；兩者在網路線上的編碼完全一致。觀察者的 `consumes` 項目也能以相同方式細化所觀察角色的主題。此區塊的語法與允許固定的規則與合約項目相同，詳見[合約實作](/zh-hant/advanced_guides/contract_implementation/#refining-the-contracts-generic-arrays)；在插槽涵蓋檢查通過後，若有不合法的固定規則，系統會逐項回報並指出該插槽解析所經的配對。
+
+## 建立配對 [#establishing-pairs]
+
+配對是在**執行個體啟動時**建立的，不存在執行期間的「配對」指令。正在啟動的執行個體會指明要與哪個對等執行個體配對；該對等端必須已經處於執行中（或正在啟動）且帶有互補的未配對插槽。
+
+對等雙方也必須讀取同一個時鐘。無論是在啟動器啟動還是 `peppy node run`，只要配對的兩端解析到不同的[時鐘領域](/zh-hant/advanced_guides/system_clock/#clock-domains)，建立配對時就會遭到拒絕。
+
+```sh
+peppy repo refresh
+peppy node add -s ./robot_arm        # sync interfaces, then add to the stack
+peppy node add -s ./arm_controller
+
+# The first instance has no peer yet. Its manifest declares the slot
+# `cardinality: "zero_or_one"`, so this deployment may declare it vacant; it
+# boots with the slot silent.
+peppy node run --instance-id arm_1 robot_arm:v1 \
+  --vacant-link 'controller=the commander starts after this arm'
+
+# The second instance pairs its `arm` slot with arm_1 at start.
+peppy node run --instance-id ctrl_1 arm_controller:v1 --link arm@arm_1
+```
+
+`--link` 的格式為 `LINK_ID@PEER_INSTANCE[/PEER_LINK]`：依次為本端插槽名稱、執行中的對等執行個體 ID，以及（僅當對等端宣告了多個相同配對的互補插槽時）要配對的對等插槽名稱。`--vacant-link` 的格式為 `SLOT=<why>`，系統會依第一個 `=` 切分，因此理由本身可以包含 `=` 而無須跳脫。執行節點時若某插槽既未 `--link` 也未 `--vacant-link`，指令會直接報錯並指出缺漏插槽，同時依據資訊清單給出合適的修正方式。`zero_or_one` 插槽的錯誤訊息會列出兩種方式：
+
+```sh
+$ peppy node run arm_controller:v1
+Error: instance `brave-lovelace-4821` declares pairing slot `arm` (pairing `arm_link:v1`,
+role `controller`, cardinality `zero_or_one`) with no pair. Pair it (launcher
+`links: { arm: "<peer_instance>" }` / `--link arm@<peer_instance>`), or leave it empty on purpose
+(`links: { arm: { vacant: "<why>" } }` / `--vacant-link 'arm=<why>'`)
+```
+
+`one` 插槽的錯誤訊息則會列出配對方式，以及若要留空所需完成的兩個步驟（修改資訊清單欄位與宣告留空），絕不暗示節點本身禁止的繞道作法：
+
+```sh
+Error: instance `brave-lovelace-4821` declares pairing slot `arm` (pairing `arm_link:v1`,
+role `controller`, cardinality `one`) with no pair. Pair it (launcher
+`links: { arm: "<peer_instance>" }` / `--link arm@<peer_instance>`), or, if it is meant to run
+empty, declare `cardinality: "zero_or_one"` on its `depends_on.pairings` entry and then leave it
+empty on purpose (`links: { arm: { vacant: "<why>" } }` / `--vacant-link 'arm=<why>'`)
+```
+
+在啟動器中，配對只需在任一側的執行個體上以 `links:` 宣告一次即可；刻意留空的插槽則在同一對照表寫上 `{ vacant: "<why>" }`：
+
+```json5 title="peppy_launcher.json5"
+{
+  peppy_schema: "launcher/v1",
+  description: ["One arm and its controller, paired over arm_link:v1. It needs no device."],
+  deployments: [
+    {
+      source: { name: "robot_arm:v1" },
+      instances: [{ instance_id: "arm_1" }],
+    },
+    {
+      source: { name: "arm_controller:v1" },
+      instances: [{
+        instance_id: "ctrl_1",
+        // My `arm` slot pairs with the arm_1 instance. Declaring the same
+        // pair from arm_1's side instead (or as well) is equivalent.
+        links: { arm: "arm_1" },
+      }],
+    },
+  ],
+}
+```
+
+`peppy stack launch` 會事先驗證整份配對計畫（涵蓋性、角色互補、獨佔性、歧義檢查），並在每一組配對的第二個端點啟動時完成建立。
+
+`peppy stack list` 會列出每一個配對參與者插槽（不論是否已配對），以雙向箭頭 `⇌` 標示，每一組配對佔一列（[觀察者插槽](#observers-watching-a-pairing-without-joining-it)不會列於此處）：
+
+```
+Instance pairings
+
+NODE                INSTANCE   PAIRINGS
+robot_arm:v1        arm_1      controller ⇌ ctrl_1:arm@cn-adoring-zebra (arm_link:v1)
+arm_controller:v1   ctrl_1     arm ⇌ arm_1:controller@cn-adoring-zebra (arm_link:v1)
+```
+
+## 使用產生的 API [#using-the-generated-api]
+
+`peppy node sync` 會為資訊清單中每個已宣告的插槽主題產生對應模組，位置在 `peppygen.paired_topics.<link_id>.<topic>`（Python）或 `peppygen::paired_topics::<link_id>::<topic>`（Rust）；插槽的收發兩個方向都歸在同一個 `link_id` 底下。產生的模組依據資訊清單的宣告而非配對文件的完整主題清單，因此你在 `consumes` 中略過的對手主題就不會有對應模組。不論資料流方向為何，配對主題都不會出現在 `consumed_topics` 或 `emitted_topics` 中。發射與消費的用法與一般主題完全一致，此外每個模組都提供查詢插槽狀態的方法：`paired()` 回傳目前對等節點的身分（未配對時為 `None`），`wait_paired()` 則等待直到建立配對。可容納多組配對的插槽則改為提供 `peers()`（請參閱[透過單一插槽與多個對等節點配對](#pairing-with-several-peers-through-one-slot)）。
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={robotArmPython} lang="python" title="src/robot_arm/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={robotArmRust} lang="rust" title="src/main.rs" />
+  </TabItem>
+</Tabs>
+
+在另一端，`arm_controller` 則透過其 `arm` 插槽發射 `joint_commands` 並消費 `joint_states`：
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={armControllerPython} lang="python" title="src/arm_controller/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={armControllerRust} lang="rust" title="src/main.rs" />
+  </TabItem>
+</Tabs>
+
+執行階段在底層提供以下關鍵行為保證，應用程式無須自行實作任何邏輯：
+
+- **未配對時保持靜默**：在未配對的插槽上發布訊息是合法的無操作（no-op），而未配對插槽的訂閱只會靜待。節點無須在控制迴圈中寫一堆判斷配對狀態的條件式。
+- **僅與已配對的對等節點通訊**：訂閱只會送達來自已配對對等執行個體的訊息，不會收到同節點其他執行個體或第三方實作的訊息。發布也只會送達已配對的對象，配對發射的訊息會明確定址至該對等端，因此使用同一份配對合約的其他配對組合完全不會收到。插槽本身*就是*身分，無須在酬載裡手動加入 `arm_id` 等欄位做分流。
+- **配對是即時串流，而非信箱**：在配對建立前發布的訊息絕不會補送。
+- **無縫重新綁定**：當常駐程式將存活插槽重新配對給新的對等節點時，既有訂閱會在內部自動切換目標，絕不會漏進任何來自舊對等端的殘留訊息。
+
+## 生命週期：終止、容錯移轉與獨佔性 [#lifecycle-death-failover-exclusivity]
+
+配對僅在雙方執行個體同時執行時存在：
+
+- **崩潰或停止**：當任一執行個體異常結束或停止時，常駐程式會解除該配對並通知存活的一方，使其插槽立即進入靜默狀態，同時保持該存活執行個體繼續執行。
+- **重啟時自動重新配對**：當常駐程式依據[重啟政策](/zh-hant/guides/launch_files/#restart-policy)重新啟動崩潰的執行個體時，會自動重新請求該執行個體先前持有的所有配對：
+  - 若對等端目前也處於停機狀態（`restarting`、`finished` 或 `failed`），系統會記住此配對，等任一方重新啟動時再自動重建。
+  - 若在此期間已有其他執行個體佔用了對等端的單一插槽（或遠端常駐程式已不再追蹤該對等端），則會遺忘舊配對而不會強行搶佔插槽。跨常駐程式的 run 日誌會記錄此事並說明復原方式（在協調器執行 `peppy stack launch`，或針對副本執行 `peppy stack remove` 搭配 `peppy stack join`）。
+- **刻意停止會遺忘配對**：明確停止執行個體（`peppy node stop`、`node remove`、`node add`、`stack remove`）會通知存活的對等端遺忘該配對，避免日後若有新執行個體剛好重用相同 ID 時被誤連回去（除非啟動時重新傳入 `--link`）。若停止當下存活端的常駐程式無法連線，已停止對等端的常駐程式在重啟時也會拒絕過期的重新配對請求。
+
+因此容錯移轉只需在啟動新執行個體時再帶上 `--link` 即可：
+
+```sh
+# ctrl_1 died (or was stopped). arm_1 keeps running, slot unpaired.
+peppy node run --instance-id ctrl_2 arm_controller:v1 --link arm@arm_1
+```
+
+`ctrl_2` 會與存活中的 `arm_1` 完成配對，`arm_1` 的訂閱與發布器會在執行中無縫切換至新對等節點；手臂節點無須重啟，除了 `paired()` 回傳新身分之外幾乎毫無察覺。
+
+獨佔性在建立配對時強制執行：當 `arm_1` 的插槽已配對時，第三個執行個體若以 `--link arm@arm_1` 啟動會遭到拒絕並指出現有配對。若要將手臂交接給另一台控制器，請先停止舊控制器（或改將新控制器連到另一支手臂）。[多重插槽](#pairing-with-several-peers-through-one-slot)則對所有尚未配對的對象保持開放，只會拒絕重複宣告同一組配對。
+
+:::note[配對不會跨越常駐程式重啟保存]
+配對狀態與節點堆疊本身一樣存放在常駐程式的記憶體中。常駐程式重新啟動後，所有執行個體與配對都會消失，需要重新啟動堆疊來建立它們。
+:::
+
+## 多插槽：雙臂指揮官 [#multiple-slots-the-two-arm-commander]
+
+由於配對的基本單位是插槽而非節點，單一節點可以為*同一份*配對合約宣告多個插槽，每個插槽各自配對一個對等節點，並保有完全隔離的串流。
+
+每個插槽都各自獨立宣告與檢查涵蓋性，讓兩支手臂一路到產生的模組都維持彼此獨立：
+
+```json5
+// two_arm_commander/peppy.json5 (manifest excerpt)
+depends_on: {
+  pairings: [
+    { name: "arm_link", tag: "v1", role: "controller", link_id: "left_arm" },
+    { name: "arm_link", tag: "v1", role: "controller", link_id: "right_arm" },
+  ],
+},
+interfaces: {
+  topics: {
+    // Emit coverage is per slot, so the controller role's `joint_commands`
+    // is listed once for each arm.
+    emits: [
+      { link_id: "left_arm", name: "joint_commands" },
+      { link_id: "right_arm", name: "joint_commands" },
+    ],
+    consumes: [
+      { link_id: "left_arm", name: "joint_states" },
+      { link_id: "right_arm", name: "joint_states" },
+    ],
+  },
+},
+```
+
+```sh
+peppy node add -s ./two_arm_commander
+
+peppy node run --instance-id arm_l robot_arm:v1 \
+  --vacant-link 'controller=the commander starts after both arms'
+peppy node run --instance-id arm_r robot_arm:v1 \
+  --vacant-link 'controller=the commander starts after both arms'
+peppy node run --instance-id cmd_1 two_arm_commander:v1 \
+  --link left_arm@arm_l --link right_arm@arm_r
+```
+
+產生的程式碼會透過各自的插槽模組存取每支手臂（Python 為 `paired_topics.left_arm.joint_commands` 與 `paired_topics.right_arm.joint_commands`，Rust 為 `paired_topics::left_arm::joint_commands` 與 `paired_topics::right_arm::joint_commands`），每個訂閱也只會收到對應手臂的狀態。若對等執行個體同樣宣告了多個互補插槽（例如將兩名指揮官的手臂互相配對），可用 `--link left_arm@cmd_2/right_arm` 明確指定目標插槽以消除歧義。
+
+## 透過單一插槽與多個對等節點配對 [#pairing-with-several-peers-through-one-slot]
+
+參與者插槽與生產者繫結插槽一樣支援[`cardinality`](/zh-hant/advanced_guides/topics/#dependency-cardinality)，只是以配對組數計算：例如模擬引擎透過單一 `limbs` 插槽承接所有骨幹節點的 `arm_link` 配對，或機群協調器與每台機器人的規劃器配對。每一組配對依然獨立存在於兩個執行個體之間（本端的這個插槽與某個對等端的插槽），且每一組配對的每個方向都是獨立的串流。
+
+```json5
+// sim_engine/peppy.json5 (manifest excerpt)
+depends_on: {
+  pairings: [
+    // One pair per backbone limb; a fleet with no robots yet holds none.
+    { name: "arm_link", tag: "v1", role: "arm", link_id: "limbs", cardinality: "zero_or_more" },
+  ],
+},
+```
+
+| `cardinality` | 啟動器 `links:` 寫法 | 省略此插槽時 |
+|---|---|---|
+| `one`（預設） | 單一對等端，`limbs: "ctrl_1"` | 拒絕：必須恰好持有一組配對，不可省略 |
+| `zero_or_one` | 單一對等端，或 `{ vacant: "<why>" }` | 拒絕：必須配對或明確宣告留空 |
+| `one_or_more` | 陣列，`limbs: ["ctrl_1", "ctrl_2"]` | 拒絕：沒有空集合狀態，至少須提供一個對等端 |
+| `zero_or_more` | 陣列，可為空陣列 | 合法，代表沒有任何配對 |
+
+在 CLI 中，陣列對應到重複傳入參數：`--link limbs@ctrl_1 --link limbs@ctrl_2`。每個目標都是獨立的配對，因此對等端的插槽必須處於可配對狀態：若對等端的單一插槽已被其他對象佔用則遭到拒絕，若對等端也是多重插槽則會將新配對併入其現有清單。同一插槽重複宣告同一組配對會以重複項遭拒。
+
+多重插槽的成員集合會隨堆疊動態增減。`peppy stack join` 會將新加入副本的執行個體配對至執行中執行個體的多重插槽，讓動態加入執行中機群的機器人直接把骨幹節點接上正在模擬其他機器人的引擎；`peppy stack remove` 則精準解除這些配對，而崩潰的執行個體同樣會帶走屬於它的配對，行為與單一插槽一致。每組配對都附帶對等端啟動時所屬的副本名稱，讓同時承接每台機器人四條肢體配對的節點無須仰賴命名慣例即可依副本分組；不在副本中執行的執行個體則不帶副本名稱。`peppy stack list` 會為每組配對顯示一列。
+
+每一列都會標出對等端所屬的副本，方便同時模擬多台機器人的引擎直接區分（不在副本中執行的對等端不會顯示 `[copy ...]`）：
+
+```
+Instance pairings
+
+NODE            INSTANCE    PAIRINGS
+sim_engine:v1   engine_1    limbs ⇌ alpha_backbone:engine@cn-adoring-zebra [copy alpha] (arm_link:v1)
+                            limbs ⇌ bravo_backbone:engine@cn-adoring-zebra [copy bravo] (arm_link:v1)
+```
+
+在還沒有任何機器人加入前，這個插槽顯示的是 `(no pairs)` 而非 `(unpaired)`：空的 `zero_or_more` 插槽本來就是它的正常穩態，而不是缺少預期的對等端。
+
+```
+Instance pairings
+
+NODE            INSTANCE    PAIRINGS
+sim_engine:v1   engine_1    limbs ⇌ (no pairs) [role arm of arm_link:v1]
+```
+
+宣告的基數決定了產生出來的存取方法。單一插槽（`one`、`zero_or_one`）提供 `paired()` 與 `wait_paired()`；多重插槽（`one_or_more`、`zero_or_more`）則提供 `peers()`，以清單回傳該插槽目前持有的所有配對。`one_or_more` 的下限是啟動計畫階段的保證，執行期仍反映即時集合，因此當所有對等端都停止後清單會變空。每個元素都是 `PeerMember`：其 `info` 為對等端身分（與單一插槽 `paired()` 回傳的 `PeerInfo` 相同），`copy` 則是該對等端所屬的副本。此集合為即時狀態，並依配對建立順序排列。
+
+發布時須指明目標對等端。多重插槽上的 `declare_publisher` 會回傳 `PeerPublisher`，其 `publish_to(peer, payload)` 會將訊息送給指定成員的 `info`；若指定了插槽並未持有的對等端會遭到拒絕，避免訊息送往已結束的配對。在單一插槽上，`declare_publisher` 回傳的仍是與一般主題相同的 `TopicPublisher`，呼叫 `publish(payload)` 會送達唯一已配對的對象，未配對時則為無操作。`subscribe` 在所有基數下介面皆維持一致，會匯入整個集合的訊息，並為每筆訊息標上發布者的 `PeerInfo`。
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.paired_topics.limbs import joint_commands, joint_states
+
+# `limbs` is zero_or_more: read every pair the slot holds, with the copy
+# each peer was launched in, and command each peer by name.
+commands = await joint_commands.declare_publisher(node_runner)
+for member in joint_commands.peers(node_runner):
+    print(member.info.producer.instance_id, member.copy)
+    await commands.publish_to(member.info, joint_commands.build_message([0.0, 0.5, 1.0], 0.25))
+
+# One subscription covers every pair; the peer tag says which limb spoke.
+subscription = await joint_states.subscribe(node_runner)
+async for peer, states in subscription:
+    print(peer.producer.instance_id, states.positions)
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::paired_topics::limbs::{joint_commands, joint_states};
+
+// `limbs` is zero_or_more: read every pair the slot holds, with the copy
+// each peer was launched in, and command each peer by name.
+let commands = joint_commands::declare_publisher(&node_runner).await?;
+for member in joint_commands::peers(&node_runner)? {
+    println!("{} {:?}", member.info.producer.instance_id, member.copy);
+    commands
+        .publish_to(&member.info, joint_commands::build_message([0.0, 0.5, 1.0], 0.25)?)
+        .await?;
+}
+
+// One subscription covers every pair; the peer tag says which limb spoke.
+let mut subscription = joint_states::subscribe(&node_runner).await?;
+while let Some((peer, states)) = subscription.next().await? {
+    println!("{} {:?}", peer.producer.instance_id, states.positions);
+}
+```
+  </TabItem>
+</Tabs>
+
+執行個體自身所屬的副本在兩種語言中皆可透過 `node_runner.copy()` 取得（不在副本內時為 `None`），讓跨多個副本配對的節點能分辨自己與各對等端的所屬副本。
+
+## 觀察者：旁觀配對而不加入其中 [#observers-watching-a-pairing-without-joining-it]
+
+配對是兩個執行個體之間的獨佔關係，但有時第三個節點只需要*旁觀*其中一方的串流，例如記錄器要保存手臂發出的每一筆 `joint_states`，或儀表板要即時檢視控制器的設定點。讓這類節點加入配對並不合理（旁觀者沒有任何東西要回傳），而另立一份合約又會重複定義主題格式。**觀察者插槽（observer slot）**正是為此而生：它被動擷取選定角色所發射的主題，並跟隨來源執行個體本身的生命週期，而不綁定於某一次特定配對。
+
+觀察者同樣會讀取來源端的時鐘：若旁觀者與來源端解析到不同的[時鐘領域](/zh-hant/advanced_guides/system_clock/#clock-domains)，該觀察關係會依與配對及生產者繫結相同的規則遭到拒絕。
+
+在 `depends_on.pairing_observers` 宣告觀察者插槽，其中的 `role` 指定要觀察的角色（而非本節點扮演的角色），並在 `interfaces.topics.consumes` 下以該 `link_id` 列出要擷取的主題。觀察者不扮演任何角色、不佔用配對端點，也不發射任何訊息，因此沒有發射端涵蓋檢查：
+
+```json5
+// recorder/peppy.json5 (manifest excerpt)
+depends_on: {
+  pairing_observers: [
+    // Watch whatever the `arm` role of arm_link/v1 publishes.
+    { name: "arm_link", tag: "v1", role: "arm", link_id: "watch" }
+  ]
+},
+interfaces: {
+  topics: {
+    // The `arm` role emits joint_states; tap it through the `watch` slot.
+    consumes: [{ link_id: "watch", name: "joint_states" }]
+  }
+}
+```
+
+連結觀察者至**來源執行個體**的語法與建立配對相同，同樣使用 `--link`（或啟動器 `links:` 項目）；目標是要觀察的來源執行個體，而非要配對的對等端：
+
+```sh
+peppy node add -s ./recorder
+
+# Observe arm_1, whichever controller it happens to be paired with (or none).
+peppy node run --instance-id rec_1 recorder:v1 --link watch@arm_1
+```
+
+其執行階段保證與配對相呼應，並具備觀察者特有的生命週期語意：
+
+- **跟隨來源，而非某次配對**：無論 `arm_1` 目前與哪個控制器配對，觀察者都會收到 `arm_1` 的發射內容；當 `arm_1` 重新配對給另一台控制器時也不受影響，因為它錨定在來源執行個體本身。當 `arm_1` 處於未配對狀態時其插槽靜默，觀察者也就不會收到訊息。
+- **單一來源可有多個觀察者**：觀察不具獨佔性，任意數量的記錄器可以同時觀察同一支手臂，彼此及原本的配對皆不受影響。
+- **跨啟動世代隔離（incarnation-isolated）**：如果來源執行個體重新啟動，觀察者會透明地捨棄舊串流並銜接至新的執行世代：切換時會清除訂閱中先前緩衝的所有訊息，確保上一次執行的殘留資料不會滲入新串流。此切換是在常駐程式的生命週期通知記錄並傳遞新世代時發生，延遲取決於通知傳遞時間；隔離是在該邊界強制執行，而非與重啟當下的系統牆鐘時間嚴格同時。
+- **唯讀介面**：觀察者主題產生的模組具備與一般消費主題相同的訂閱介面，加上查詢所觀察配對的輔助函式。它沒有發布器也沒有 `paired()`，觀察者絕不回傳資料。
+- **不出現在 `peppy stack list`**：`Instance pairings` 表格僅顯示參與者插槽；如需檢視觀察者的連線，請改用產生出的來源查詢輔助函式。
+
+觀察者的產生模組與參與者插槽一樣，位於 `peppygen.paired_topics.<link_id>.<topic>`（Python）與 `peppygen::paired_topics::<link_id>::<topic>`（Rust）。
+
+### 以另一端點指定特定配對 [#naming-a-pair-by-its-other-end]
+
+當一個插槽同時持有多組配對時（例如模擬引擎透過單一 `zero_or_more` 插槽為整支控制器機群扮演 `arm` 角色），它會為每組配對各發布一份 `joint_states`，此時 `watch: "engine_1"` 會在同一個來源標記下收到所有複本。若只想觀察其中一組特定配對，可以改用其另一端來指定：目標填寫扮演*對手*角色的執行個體與插槽，觀察關係就會釘選在該端點所持有的那一組配對上。
+
+```json5
+// The recorder of copy `alpha` records its own controller's pair with the engine.
+links: { watch: "alpha_ctrl/arm" }
+```
+
+串流內容依然是 `arm` 角色發布的資料：`source()` 會將模擬引擎回報為來源，並將控制器那一端記錄在 `peer`，訂閱也只會收到該配對專屬的那一份資料。若另有一個觀察 `controller` 角色的 `commanded` 插槽，也能以同一個端點指定這組配對（`commanded: "alpha_ctrl/arm"`），讓啟動器只需寫一個目標名稱即可涵蓋配對的兩個方向。所指定的端點在計畫或執行中的堆疊裡必須恰好持有一組配對；持有零組或多組時系統會拒絕並提示修正方式。
+
+### 透過單一插槽觀察多個配對 [#observing-several-pairings-through-one-slot]
+
+觀察者插槽同樣支援[`cardinality`](/zh-hant/advanced_guides/topics/#dependency-cardinality)，讓單一插槽即可觀察整個機群：
+
+| `cardinality` | 啟動器 `links:` 寫法 | 省略此插槽時 |
+|---|---|---|
+| `one`（預設） | 單一目標，`watch: "arm_1"` | 拒絕：必須恰好觀察一組配對，須指定來源 |
+| `zero_or_one` | 單一目標，或 `{ vacant: "<why>" }` | 拒絕：必須連結或明確宣告留空 |
+| `one_or_more` | 陣列，`watch: ["arm_1", "arm_2"]` | 拒絕：沒有空集合狀態，至少須提供一個來源 |
+| `zero_or_more` | 陣列，可為空陣列 | 合法，代表空集合 |
+
+在觀察者插槽中，只有 `zero_or_one` 允許留空，與參與者插槽的規則一致：由宣告此基數的節點表明自己不觀察任何對象也能正常執行。`one` 插槽必定觀察一組配對，`one_or_more` 沒有空集合狀態可寫，而 `zero_or_more` 本身就能以 `[]` 表示空集合。生產者繫結插槽也以相同方式解讀此設定（請參閱[相依基數](/zh-hant/advanced_guides/topics/#dependency-cardinality)）。只有 `zero_or_more` 可以直接省略，因為它是唯一省略後不會產生失效模式的情況；其他所有插槽都需要明確寫出一行，以區分「忘記填寫」與「刻意留空」。
+
+在 CLI 中，陣列對應到重複傳入參數：`--link watch@arm_1 --link watch@arm_2`。無論哪種方式，節點讀回的順序皆與填寫順序完全一致，讓部署能將第 N 個被觀察配對與自己的第 N 個指令插槽一一對應。
+
+當有[副本加入](/zh-hant/guides/launch_files/#copies)並將自己的執行個體加入執行中觀察者的 `one_or_more` 或 `zero_or_more` 插槽時，該插槽的觀察集合會即時擴充；副本移除時則會縮減。常駐程式會推送更新後的完整集合：下次呼叫 `sources()` 就會回傳新集合，且既有的訂閱無須重啟便會開始接收新成員並停止接收已離線成員的訊息。透過 join 加入的成員行為與啟動時指定的成員完全一致：維持加入順序的位置、具備世代隔離，且在來源停機時標示為未存活。
+
+宣告的基數會同時決定產生出之存取方法的名稱與回傳型別，讓你在調整基數時能在每個呼叫處獲得編譯或靜態檢查提示，而不致於默默從多個成員中只讀一個，或讀到計畫保證不會發生的空集合。`one` 插槽提供 `source()` 直接回傳被觀察配對，沒有缺值情況須處理。`zero_or_one` 插槽提供同樣為單數的 `source()`，在 Python 回傳 `Optional[ObservedSource]`、在 Rust 回傳 `Option<ObservedSource>`，於部署宣告留空時為空。`one_or_more` 插槽提供 `sources()` 回傳絕不為空的集合，取首項無須解包（unwrap）：Rust 為提供必定成功之 `first()` 的 `NonEmptyObservedSources`，Python 則為文件保證非空的 `List`（因 Python 缺乏非空清單型別，改以方法名稱切換作為型別變更提示）。`zero_or_more` 插槽的 `sources()` 則依計畫順序回傳可能為空的一般清單，讓空集合分支恰好只出現在部署可能產生空集合的地方。
+
+`subscribe` 在所有基數下維持一致的介面，會匯入整個集合的訊息，並為每筆訊息標上發布它的 `ObservedSource`：包含生產者的網路位址、生產端的 `link_id`，以及當連結是透過對端指定該配對時附帶的另一端資訊（請參閱[以另一端點指定特定配對](#naming-a-pair-by-its-other-end)），與存取方法列舉的身分完全一致，因此即使多個成員觀察同一個執行個體依然能彼此區分。
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.paired_topics.watch import joint_states
+
+# `watch` is one_or_more: read the whole observed set, in plan order. The
+# set is never empty at that cardinality, so `[0]` is always valid.
+sources = joint_states.sources(node_runner)
+print("lead arm:", sources[0].producer.instance_id)
+for source in sources:
+    print(source.producer.instance_id, source.source_link_id)
+
+# One subscription covers every member; the source tag says which pairing
+# sent what, even when members share one instance.
+subscription = await joint_states.subscribe(node_runner)
+async for source, states in subscription:
+    print(source.producer.instance_id, source.source_link_id, states.positions)
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::paired_topics::watch::joint_states;
+
+// `watch` is one_or_more: read the whole observed set, in plan order. The
+// set is never empty at that cardinality, so `first()` needs no unwrap.
+let sources = joint_states::sources(&node_runner)?;
+println!("lead arm: {}", sources.first().producer.instance_id);
+for source in &sources {
+    println!("{} {}", source.producer.instance_id, source.source_link_id);
+}
+
+// One subscription covers every member; the source tag says which pairing
+// sent what, even when members share one instance.
+let mut subscription = joint_states::subscribe(&node_runner).await?;
+while let Some((source, states)) = subscription.next().await? {
+    println!(
+        "{} {} {:?}",
+        source.producer.instance_id, source.source_link_id, states.positions
+    );
+}
+```
+  </TabItem>
+</Tabs>
+
+觀察集合採**啟動時植入種子、之後即時更新**的設計。常駐程式交給節點程序的啟動設定中，已載明部署所寫每個插槽的計畫成員集合，並標記當下各來源的世代與存活狀態；因此從節點執行的第一條指令（含 setup 階段）起，`sources()` 就能回傳部署定義的成員清單，讓節點在開始提供服務前就掌握機器人組態。之後集合會持續即時更新：每當計畫中的觀察配對變動，或某成員的來源啟動、停止或重啟時，常駐程式就會整批替換集合，所以兩次呼叫 `sources()` 之間內容可能會改變。來源停機（或尚未啟動）的成員仍會留在集合的原本位置上，避免插槽結構隨機群健康狀態閃爍。部署中省略的 `zero_or_more` 插槽不帶初始種子，在有副本加入並新增成員前都會讀到空集合。
+
+規劃器在啟動與每次加入或移除時都會驗證每個插槽的集合大小，而節點在啟動讀取種子以及收到常駐程式推送的每次更新時也會依相同規則再次驗證，確保各基數的下限在每次讀取時都成立：只有 `zero_or_one` 與 `zero_or_more` 可能讀到空值，且讀到空值代表計畫確實未透過該插槽觀察任何對象。這正是存取方法能具備嚴格型別保證的原因。
+
+## 為何僅支援主題？ [#why-topics-only]
+
+Peppy 共有三種通訊模式（主題、服務與動作），但配對**僅允許宣告主題**。這源於貫穿整個相依模型的核心區別：主題相依屬於被動接收，而服務與動作相依則是呼叫端驅動。
+
+| | 主題 | 服務 | 動作 |
+|---|---|---|---|
+| 模式 | 發布-訂閱 | 請求-回應 | 目標-回饋-結果 |
+| 執行期資料流 | 單向：生產者 → 消費者 | 雙向：消費者呼叫提供者，提供者回覆 | 多步驟：消費者驅動提供者的生命週期 |
+| 消費的意義 | 「我被動接收這些訊息」 | 「我主動呼叫此提供者」 | 「我主動編排此提供者」 |
+| 是否允許於配對中使用？ | 是 | 否 | 否 |
+
+配對的兩個方向本質上是兩條互不相干的單向串流：雙方在有資料時各自發布，協定層面上絕不會互相*阻塞等待*。正因如此，才能安全地將這種雙向關係隱藏於靜態相依圖之外。相對地，服務與動作屬於呼叫端驅動：若雙方彼此主動呼叫，會在執行期形成真正的請求-回應循環，這正是非循環相依模型致力防範的死鎖風險。相同的限制也適用於[合約實作](/zh-hant/advanced_guides/contract_implementation/#caller-driven-cycles-are-rejected)：無論如何接線，服務或動作的雙向循環一律遭到拒絕。
+
+如果兩個配對節點同時還需要有界限的請求-回應互動，請將持續串流留在配對中，並將有明確起訖的工作建模為單向的[動作](/zh-hant/advanced_guides/actions/)（由用戶端單向相依於伺服器，不構成循環）。
+
+## 配對與合約的比較 [#pairing-vs-contracts]
+
+配對與[合約實作](/zh-hant/advanced_guides/contract_implementation/)都能透過共享合約讓節點彼此解耦，但兩者解決的問題不同：
+
+| | 配對 | 合約 |
+|---|---|---|
+| 宣告模型 | 節點在 `interfaces.topics` 列舉使用的項目；由配對文件掌握資料格式與 QoS | 節點在 `interfaces` 列舉使用的項目；由合約文件掌握資料格式、QoS 與保留策略 |
+| 涵蓋規則 | 產生端（`emits`）按插槽精確吻合，消費端可自由選取 | 產生端（`implements`）按插槽精確吻合，消費端可自由選取 |
+| 基數 | 按插槽以配對組數宣告：預設恰好一組、`zero_or_one` 至多一組、`one_or_more` / `zero_or_more` 為即時集合；每組配對在兩個執行個體間獨佔 | 按插槽宣告：預設恰好一個、`zero_or_one` 至多一個、`one_or_more` / `zero_or_more` 為應用程式選定的集合 |
+| 方向性 | 單一合約涵蓋雙向（兩個角色） | 單一合約代表單一方向 |
+| 建立方式 | 執行個體啟動時只需在任一方宣告一次（`--link arm@peer`），同時涵蓋兩端 | 執行個體啟動時由各消費端插槽繫結至生產者（`--link slot@producer`） |
+| 對象身分 | 插槽本身*就是*身分；執行階段保證訊息來源，每筆訊息附帶對等端的 `PeerInfo` | 每筆訊息附帶 `ProducerRef`，由消費端自行區分各生產者 |
+| 生命週期 | 任一方終止即解除配對，存活方插槽靜默直到重新配對 | 生產者可自由上下線 |
+| 適用情境 | 控制迴圈、遙控操作，任何「這兩個特定執行個體成對綁定」的關係 | 遙測資料、監控、可抽換資料來源（專屬插槽或單一多重基數插槽） |
+
+當互動具有獨佔性且雙向屬於同一場對話（例如控制器與*它的*手臂）時，請使用**配對**。當多個鬆散耦合的生產者需要將資料送給同一個消費者（例如場地上所有手臂都將診斷資訊發布給同一個觀察者，使用單一 `one_or_more` 插槽繫結所有手臂，或為各具獨立角色的手臂各設一個插槽）時，請使用**合約**。兩者可以同時組合：`robot_arm` 既能與其控制器配對，*同時*也能實作單向的 `joint_state_source` 合約供儀表板監看。
+
+## 配對與動作的比較 [#pairing-vs-actions]
+
+配對與[動作](/zh-hant/advanced_guides/actions/)表面上都像是「兩個節點一來一往地通訊」，但它們建模的是截然不同的互動形態。關鍵差異在於**生命週期**：這場互動是有明確開始與結束的，還是只要節點開著就會持續不斷地運行？
+
+|  | 配對 | 動作 |
+|---|---|---|
+| 生命週期 | 持續不斷；只要配對存在就會一直運作 | 有明確邊界；每個目標都有明確的開始（接受目標）與結束（回傳結果、取消或錯誤） |
+| 發起者 | 雙方只要有資料就能隨時發布 | 由用戶端發起目標，伺服器回應 |
+| 並行性 | 兩條串流平行且無止盡地流動 | 允許並行目標；由伺服器的目標處理常式決定接受策略 |
+| 互動過程回饋 | 隱含於雙向串流（雙方各自發布自己的串流） | 目標進行期間提供明確的回饋通道 |
+| 取消方式 | 解除配對（停止任一端點），或停止發布 | 支援執行中途的一級取消請求 |
+| 適用情境 | 內層控制迴圈、持續狀態鏡像 | 具備明確「完成條件」的離散作業 |
+
+一個實用的判斷標準：如果你發現自己想說的是*「控制器請手臂執行 X 並等待它完成」*，那就該用動作。如果你說的是*「控制器以 100 Hz 串流設定點，手臂以 1 kHz 回傳狀態」*，那就該用配對。
+
+這兩種形態也能並存於同一對節點上。例如 `robot_arm` 可以對外提供一個 `calibrate` 動作（在啟動時執行一次，有明確的結束點），**同時**與配對的控制器持續交換 `joint_commands` 與 `joint_states`。

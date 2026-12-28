@@ -1,0 +1,140 @@
+---
+title: ノードの公開
+description: コンテナノードのビルド済みイメージを OCI レジストリへプッシュし、他のマシンでビルドせずにプルして利用します
+sidebar:
+  order: 26
+---
+
+コンテナノードは単一の Apptainer `.sif` イメージへとビルドされます。Peppy はそのイメージを OCI レジストリ（GitHub Container Registry、Docker Hub、またはプライベートレジストリ）へプッシュでき、その [`oci` リポジトリ](/ja/advanced_guides/repositories/#oci-repositories)を登録した他のマシンはソースから再ビルドする代わりにイメージをダウンロードできます。これによりビルドごとに数分単位の時間を節約でき、特に Raspberry Pi のような小型デバイスで大きな効果があります。
+
+公開できるのは[コンテナノード](/ja/advanced_guides/containers/)のみです。プロセスノード（`build_cmd` / `run_cmd`）は常にローカルでビルドされます。
+
+## リポジトリをセットアップする [#set-up-a-repository]
+
+1. 公開したノードを保存する OCI リポジトリを 1 つ選びます（例：`oci://ghcr.io/acme/peppy-nodes`）。各アーティファクトに固有のタグが付与されるため、1 つのリポジトリにすべての Peppy バージョン向けのノードを格納できます（[レジストリレイアウト](#registry-layout)を参照）。
+2. 公開を行うマシンで `~/.peppy/conf/peppy_config.json5` に [`publish_repository`](/ja/advanced_guides/daemon_config/#publish_repository-where-nodes-are-published) を設定し、デーモンを再起動します。
+
+   ```json5
+   publish_repository: "oci://ghcr.io/acme/peppy-nodes",
+   ```
+
+3. 公開を行うすべてのマシン、およびプライベートリポジトリからプルするすべてのマシンでレジストリにログインします（[レジストリ認証情報](#registry-credentials)を参照）。
+4. ビルド済みイメージをプルさせたいマシンでは、ソースリポジトリより小さい `id` になるように `--top` を付けて OCI リポジトリを追加し、リフレッシュします。
+
+   ```sh
+   peppy repo add oci://ghcr.io/acme/peppy-nodes --top
+   peppy repo refresh
+   ```
+
+アーティファクトは特定の Peppy リリースバージョンに紐づくため、OCI ノードアーティファクトの公開とプルは Peppy のリリースビルドでのみ可能です。非リリースビルドではどちらの操作も理由付きで拒否されます。
+
+## レジストリ認証情報 [#registry-credentials]
+
+Peppy は Apptainer の認証ファイルチェーンからレジストリ認証情報を読み取ります。`$APPTAINER_AUTH_FILE` が設定されていればそれを、そうでなければ `~/.apptainer/docker-config.json`（`apptainer registry login` で作成）が存在すればそれを、それもなければ `~/.docker/config.json`（`docker login` で作成）を使用します。いずれかのツールでログインしてください。
+
+```sh
+docker login ghcr.io
+apptainer registry login --username <user> docker://ghcr.io
+```
+
+特定のレジストリに対して、Peppy は次の順序で認証情報を解決します。
+
+1. `credHelpers` でそのレジストリに指定されたヘルパー。
+2. `credsStore` で指定されたデフォルトヘルパー。
+3. `auths` 配下のそのレジストリのエントリ（ユーザー名・パスワード、トークン、または `identitytoken`）。
+
+認証情報ヘルパーはデーモンの `PATH` 上にある `docker-credential-<name>` として実行されます。認証情報がない場合、Peppy は未認証リクエストを送信します（パブリックリポジトリからのプルではこれで動作します）。認証ファイルはプルおよびプッシュのたびに再読み込みされるため、新しいログインはデーモンを再起動せずに反映されます。
+
+プッシュには書き込み権限が必要です（GitHub Container Registry の場合、`write:packages` スコープを持つパーソナルアクセストークンが必要です）。
+
+## ノードを公開する [#publish-a-node]
+
+```sh
+peppy node publish <name>:<tag> [--platforms <platform>,...] [--idle-timeout <secs>] [--max-timeout <secs>] [--force]
+```
+
+対象ノードはあらかじめスタックに追加されている必要があります（`peppy node add <name>:<tag>`）。デーモンはホストプラットフォーム向けにノードをビルドし（`peppy node build` と同様）、`.sif` を `<name>.<tag>.<peppy version>.linux-<arch>` というタグ（例：`camera.v1.v0.32.0.linux-amd64`）で `publish_repository` へプッシュします。
+
+| フラグ | 効果 |
+|------|--------|
+| `--platforms` | ホストプラットフォームに加えてビルド・プッシュする追加プラットフォームをカンマ区切りで指定します（`linux/amd64`、`linux/arm64`）。[別アーキテクチャ向けにビルドする](#build-for-another-architecture)を参照してください。 |
+| `--idle-timeout` | プラットフォームごとのビルド無応答タイムアウト秒数（`peppy node build` と同じ）。 |
+| `--max-timeout` | プラットフォームごとの最大ビルド時間（秒）。各プラットフォームは順次ビルドされるため、合計時間は最大でこの値にプラットフォーム数を掛けた値になります。 |
+| `--force` | 実行中のノードビルドがあればキャンセルし、公開を開始します。 |
+
+### 事前チェック [#the-checks]
+
+ビルドを開始する前に、`peppy node publish` は次の事前チェックを順に実行します。最初の失敗時点で修正方法のメッセージとともに即座に中断します。
+
+1. デーモンに `publish_repository` が設定されていること。
+2. Peppy がリリースビルドであること。
+3. コンテナノードであること（プロセスノードは[コンテナガイド](/ja/advanced_guides/containers/)へのリンクとともに拒否されます）。
+4. `oci` リポジトリ由来のノードでないこと（ビルド対象のローカルソースが存在しないため）。
+5. `--platforms` の各要素が `linux/amd64` または `linux/arm64` であること（CLI がローカルで検証します）。
+6. このマシンの認証情報でレジストリがプッシュを受け付けること。
+7. `--platforms` に非ホストプラットフォームが含まれる場合、クロスアーキテクチャ前提条件が揃っていること：QEMU システムエミュレーターと UEFI ファームウェアがインストールされていること、Peppy がそのアーキテクチャ向けの Lima と Apptainer を備えていること、`apptainer.def` のベースイメージがそのプラットフォームに対応していること、および（Python ノードの場合）Peppy がそのプラットフォーム向けの `peppylib` ネイティブ拡張を含んでいること。リリースビルドには、対応するすべての Linux プラットフォーム向けの Lima、Apptainer、`peppylib` が同梱されています。
+8. 対象プラットフォームの既存タグがレジストリにある場合、その**ソースダイジェスト**がこのノードと一致していること。タグはイミュータブルであり、上書きされることはありません。
+
+**ソースダイジェスト**はノードのステージング済みツリー（Python ノードではベンダー済みの `peppylib` を除く）の SHA-256 であるため、同一のソースであればどのマシン・どのプラットフォームでも同じダイジェストになります。コマンドはこの値を出力します（例：`` Source digest of `camera:v1`: sha256:9c1e... ``）。
+
+- **同じダイジェストがすでに公開済みの場合：** そのプラットフォームはスキップされ、`already published` と報告されます。
+- **同じタグに異なるダイジェストが存在する場合：** 公開は失敗し、両方のダイジェストが表示されます。ノードタグを更新する（例：`v2`）か、新しい Peppy バージョンで公開してください（Peppy リリースごとに別のタグが使われます）。
+
+### コマンドの出力 [#what-the-command-prints]
+
+コマンドはビルド出力とハッシュ計算・プッシュの進捗（転送中は 1% ごと、かつ少なくとも 10 秒に 1 回）をストリーミング表示し、最後にプラットフォームごとの要約行を 1 行ずつ出力します。
+
+```text
+linux/amd64: pushed camera.v1.v0.32.0.linux-amd64 (sha256:4b7f...)
+linux/arm64: already published as camera.v1.v0.32.0.linux-arm64
+Published node camera:v1
+```
+
+指定したいずれかのプラットフォームの公開に失敗すると、失敗したプラットフォーム数を報告してエラー終了します。
+
+### 別アーキテクチャ向けにビルドする [#build-for-another-architecture]
+
+ホストのアーキテクチャに加えて別の Linux アーキテクチャ向けにもビルドするには、`--platforms` を指定します（amd64 マシンで `--platforms linux/arm64`、または arm64 マシンで `--platforms linux/amd64`）。ホスト自身のプラットフォームを指定に含めても二重にビルドされることはありません。
+
+クロスアーキテクチャビルドは、Linux と macOS のいずれでも QEMU エミュレーションを用いた永続的な [Lima](https://lima-vm.io/) VM（`linux/arm64` では `peppy-aarch64`、`linux/amd64` では `peppy-x86_64`）内で実行されます。Peppy には両アーキテクチャ向けの Lima と Apptainer が同梱されていますが、ホストに QEMU と UEFI ファームウェアをインストールする必要があります。
+
+| オペレーティングシステム | amd64 マシンでの `linux/arm64` 向け | arm64 マシンでの `linux/amd64` 向け |
+|------------------|---------------------------------------|---------------------------------------|
+| macOS | `brew install qemu` | `brew install qemu` |
+| Debian、Ubuntu | `sudo apt install qemu-system-arm qemu-efi-aarch64` | `sudo apt install qemu-system-x86 ovmf` |
+| Fedora | `sudo dnf install qemu-system-aarch64-core edk2-aarch64` | `sudo dnf install qemu-system-x86-core edk2-ovmf` |
+| Arch Linux | `sudo pacman -S qemu-system-aarch64 edk2-aarch64` | `sudo pacman -S qemu-system-x86 edk2-ovmf` |
+
+エミュレーションによるビルドはネイティブビルドより大幅に低速です。各プラットフォームはステージング済みツリーの独立したコピーと、アーキテクチャ別の[ビルドキャッシュ](/ja/advanced_guides/containers/#build-caches-inside-container-builds)を使ってビルドされます。定義ファイルのベースイメージは対象プラットフォームに対応している必要があります（`ghcr.io/peppy-bot/rust-cargo-base` と `ghcr.io/peppy-bot/python-uv-base` は両方に対応しています）。
+
+## スタックのノードを一括公開する [#publish-the-nodes-of-a-stack]
+
+```sh
+peppy stack build <launcher> --publish [--platforms <platform>,...]
+```
+
+スタック内の各マシンは、自分に割り当てられたコンテナノードをビルドし、それぞれのマシン自身のレジストリ認証情報で認証した上で、**コマンドを実行したデーモンの** `publish_repository` へ `.sif` イメージをプッシュします。`--platforms`（`--publish` と併用が必須）を指定すると、各マシンでそれらの追加プラットフォームも合わせてビルド・プッシュされます。
+
+ビルドを開始する前に、実行元デーモンは[事前チェック](#the-checks)の 1、2、6 をローカルで実行し、他の参加マシンは予約処理中にレジストリへのプッシュ権限を検証します。ここで失敗するとコマンド全体が中断され、該当マシン名が表示されます。ノード単位・プラットフォーム単位のチェック失敗ではスタック全体は中断されず、スキップされた項目が最終レポートに記録されつつ他のノードの処理が続行されます。
+
+```text
+Publish report:
+  camera:v1@cn-atlas linux/amd64: pushed camera.v1.v0.32.0.linux-amd64 (sha256:4b7f...)
+  camera:v1@cn-atlas linux/arm64: not published: the base image docker.io/acme/camera-base:1.2 of apptainer.def has no linux/arm64
+  planner:v2@cn-atlas: not published: process node
+  arm_driver:v1@cn-pi: not published: comes from the oci repository oci://ghcr.io/acme/peppy-nodes
+```
+
+いずれかのコンテナノードのプラットフォームで公開に失敗した場合、コマンドはレポートを最後まで出力した上で終了コード `4`（失敗したゴール）で終了します。プロセスノードおよび `oci` リポジトリ由来のノードはレポートに表示されますが、エラーにはなりません。
+
+## レジストリレイアウト [#registry-layout]
+
+1 つの OCI リポジトリに公開済みのすべてのノードが格納されます。各アーティファクトは 1 つの `(node, Peppy version, platform)` の組を表します。
+
+- **タグ：** `<node name>.<node tag>.<peppy version>.linux-<arch>`（`amd64` または `arm64`）。レジストリのタグ長上限は 128 文字であるため、タグが 128 文字を超えるノードは公開できません。
+- **マニフェスト：** アーティファクトタイプ `application/vnd.peppy.node.v1`、空のコンフィグ `application/vnd.oci.empty.v1+json` を持つ OCI イメージマニフェスト。
+- **レイヤー 1（`.sif` イメージ）：** メディアタイプ `application/vnd.sylabs.sif.layer.v1.sif`。
+- **レイヤー 2（`peppy.json5` マニフェスト）：** メディアタイプ `application/vnd.peppy.node.manifest.v1+json5`。`peppy repo refresh` は `.sif` をダウンロードせず、このレイヤーだけを読み取ります。
+- **アノテーション：** `bot.peppy.node.name`、`bot.peppy.node.tag`、`bot.peppy.version`、`bot.peppy.platform`、および `bot.peppy.source-digest`。`git` リポジトリ由来のノードには、さらに `bot.peppy.source.url`、`bot.peppy.source.commit`、`bot.peppy.source.path` も含まれます。
+
+Peppy がタグを削除したり上書きしたりすることはありません。不要になった古い Peppy バージョン向けのタグは、お使いのレジストリのツールで削除してください。

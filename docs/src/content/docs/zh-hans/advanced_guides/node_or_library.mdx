@@ -1,0 +1,112 @@
+---
+title: 选择节点还是共享库
+description: 判断一段机器人代码应该作为独立节点运行，还是作为共享库直接供调用节点引用
+sidebar:
+  order: 0
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+需要在机器人多个部分之间复用的代码，通常有两种归宿：
+
+- [**节点（node）**](/zh-hans/reference/concepts/#node)是由 Peppy 守护进程管理的独立操作系统进程。其他节点通过[话题](/zh-hans/advanced_guides/topics/)、[服务](/zh-hans/advanced_guides/services/)和[动作](/zh-hans/advanced_guides/actions/)与它通信。
+- **共享库**是普通的 Rust crate 或 Python 包，直接编译或导入到调用它的每个节点内部。
+
+你可以借助本页判断哪种方式更合适。如果你决定将其做成节点，请继续阅读[选择通信模式](/zh-hans/advanced_guides/communication_patterns/)。
+
+这一选择的核心归结为两个问题：
+
+1. **这段代码是否需要独立的生命周期？** 节点可以独立启动、停止、崩溃和重启，并由 Peppy 负责监控；共享库则与调用方共用进程和生命周期。
+2. **每次调用能否承受消息通信的开销？** 调用节点需要通过传输层序列化并传递消息；调用共享库则是进程内的直接函数调用。
+
+## 对比一览 [#side-by-side]
+
+| | 节点 | 共享库 |
+|---|---|---|
+| 运行方式 | 每个实例拥有独立的操作系统进程 | 在每个调用节点的进程内部运行 |
+| 接口形式 | 在 `peppy.json5` 中声明（话题、服务、动作） | 编程语言原生的函数和类型 |
+| 调用方 | 任意机器上的 Rust 或 Python 节点、`peppy node call` 以及 [MCP](/zh-hans/advanced_guides/mcp/) | 同一编程语言编写的节点 |
+| 传递数据 | 声明的[消息格式](/zh-hans/reference/message_format/)（经由线缆复制传输） | 任意语言类型，可按值或按引用传递 |
+| 调用开销 | 序列化 + 消息传输跳数 + 反序列化 | 函数调用 |
+| 故障隔离 | 相互隔离，受各自的[重启策略](/zh-hans/guides/launch_files/#restart-policy)管理 | 崩溃时会连带调用节点一起崩溃 |
+| 可观测性 | 拥有独立状态、健康检查、重启记录、运行日志和 OpenTelemetry 导出 | 无独立可观测性（归入调用方日志） |
+| 状态管理 | 多个消费者共享同一份状态 | 每个调用节点各持一份独立副本 |
+| 版本管理 | 每次启动解析出统一版本 | 每个节点独立固定各自依赖的版本 |
+| 分发方式 | Peppy [仓库](/zh-hans/advanced_guides/repositories/) | 语言包管理器（`cargo`、`uv` 等） |
+
+## 适合做成节点 [#make-it-a-node]
+
+满足以下任意条件时，请选择**节点**：
+
+- **独立的机器人子系统**：相机驱动、机械臂控制器和运动规划器拥有清晰的输入输出，可以独立运行。在 `peppy.json5` 中声明它们后，无需额外代码即可直接查看（`peppy node describe`）和调用（`peppy node call`）。
+- **跨节点栈复用**：启动器可以通过[参数](/zh-hans/guides/parameters/)和绑定灵活配置实例，团队也能按 `name:tag` 从[仓库](/zh-hans/advanced_guides/repositories/)直接拉取（参见[共享节点](/zh-hans/guides/sharing_nodes/)）。
+- **需要录制、监控或基准测试**：录制器和仪表盘只能捕获经由 Peppy 接口传输的数据（[契约](/zh-hans/advanced_guides/contract_implementation/)、[观察者](/zh-hans/advanced_guides/pairing/#observers-watching-a-pairing-without-joining-it)、[`peppy stack topics`](/zh-hans/advanced_guides/stack_topics/)、[`peppy stack benchmark`](/zh-hans/advanced_guides/stack_benchmark/)）。进程内库函数的返回值对其他节点不可见。
+- **跨语言调用**：Rust 和 Python 节点通过生成的 `peppygen` 绑定无缝交换消息，无需手动编写 FFI 桥接层。
+- **多机器人复用或可替换实现**：同一个通用节点可以通过参数和[契约](/zh-hans/advanced_guides/contract_implementation/)服务于多台机器人。
+- **需要故障隔离或自动重启**：每个实例都有独立的[重启策略](/zh-hans/guides/launch_files/#restart-policy)（1 秒到 60 秒指数退避）和健康检查（连续错过 3 次检查记为 `unhealthy`，静默 60 秒后在 `on_failure`/`always` 策略下终止并重启；参见[实例健康与生命周期](/zh-hans/guides/node_stack/#instance-health-and-lifecycle)），消费者会自动重连。
+- **需要按组件区分的可观测性**：会显示在 [`peppy stack list`](/zh-hans/guides/node_stack/#checking-node-status) 中，拥有独立运行日志，并在 [OpenTelemetry](/zh-hans/advanced_guides/opentelemetry/#filtering-by-node-and-by-machine) 日志中附带 `service.name`（节点）和 `service.namespace`（机器）标签。
+- **需要独立的运行环境或主机**：可以运行在依赖隔离的[容器](/zh-hans/advanced_guides/containers/)中，或通过[联邦](/zh-hans/advanced_guides/federation/)部署到配备 GPU 的主机上。
+- **独占外部资源**：硬件总线、共享地图或驻留显存的模型应由单个节点独占管理，再向多个消费者提供服务。
+
+## 适合做成共享库 [#make-it-a-shared-library]
+
+满足以下任意条件时，请选择**共享库**：
+
+- **位于高频控制闭环内部**：高频率循环（例如 1 kHz 逆运动学计算）无法承受消息传输延迟。建议先用 [`peppy stack benchmark`](/zh-hans/advanced_guides/stack_benchmark/) 在实际硬件上实测消息开销再做评估。
+- **零传输故障容忍**：关键校验逻辑（例如电机安全限位）必须在进程内同步执行，不能冒超时或断连的风险。
+- **无生命周期的纯计算**：数学工具、解析器、通信协议编解码和机器人运动学定义没有独立状态或数据流。
+- **复杂的内存数据结构**：需要传递大型地图引用、闭包或泛型的函数不适合强行塞进序列化的[消息格式](/zh-hans/reference/message_format/)。
+
+共享库的权衡在于：它会与调用方一同崩溃，对 Peppy 监控不可见，局限于单一语言（除非自行维护 FFI 绑定），并且每个节点都链接各自的状态和固定版本。
+
+## 基于共享库构建节点 [#a-node-built-on-a-library]
+
+你可以结合两者的优势：将纯业务逻辑放进不依赖传输层的共享库，再在外层包一层轻量节点，负责处理 `peppy.json5` 接口声明和参数配置。
+
+- 高频控制节点直接链接共享库，而低频消费者调用外层的封装节点。
+- 真机硬件驱动和仿真孪生节点可以复用同一个共享库，并实现同一套[契约](/zh-hans/advanced_guides/contract_implementation/)。
+- 单元测试直接用 `cargo test` 或 `pytest` 测试共享库，而[测试框架](/zh-hans/advanced_guides/testing/)负责测试节点封装层。
+
+Peppy 官方仓库正是采用这种模式：[`public-peppy-libs`](https://github.com/Peppy-bot/public-peppy-libs) 存放不依赖传输层的运动学、碰撞几何和运动规划库，而 [`nodes-hub`](https://github.com/Peppy-bot/nodes-hub) 将它们封装为机械臂节点和 `motion_planner`。
+
+## 节点如何引入共享库 [#how-a-node-takes-a-shared-library]
+
+节点通过对应语言的原生包管理器（`cargo` 或 `uv`）拉取共享库：
+
+- **节点目录内部**：对于仅由该节点使用的私有代码，可使用本地路径依赖。
+- **跨节点共享**：从 Git 仓库或包注册表拉取。由于 [`peppy node add`](/zh-hans/guides/node_stack/#adding-hello_world-to-the-stack) 只会对节点目录本身做快照且绝不跟随符号链接，指向节点目录外部的相对路径（例如 `../shared`）会导致构建失败。
+
+请固定精确的 Git 提交（`rev`）而非分支名，以确保在不同机器上的构建结果可复现：
+
+<Tabs>
+  <TabItem label="Python">
+    ```toml title="pyproject.toml"
+    [project]
+    dependencies = ["arm_kinematics"]
+
+    [tool.uv.sources.arm_kinematics]
+    git = "https://github.com/acme/robot-libs"
+    subdirectory = "arm_kinematics"
+    rev = "<commit>"
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```toml title="Cargo.toml"
+    [dependencies]
+    arm_kinematics = { git = "https://github.com/acme/robot-libs", rev = "<commit>" }
+    ```
+  </TabItem>
+</Tabs>
+
+当两个相互通信的节点必须在共享计算逻辑（例如单位换算）上保持严格一致时，请将它们固定到同一个提交。
+
+## 实战示例：单条机械臂 [#worked-example-one-arm]
+
+- **电机协议（共享库）**：在驱动程序每个控制周期内直接调用，无共享状态。
+- **机械臂驱动（节点）**：独占电机总线，可独立重启，向控制器、仪表盘和录制器发布关节状态。
+- **运动学（共享库）**：同时在 1 kHz 控制循环和运动规划器内部调用。
+- **运动规划器（节点）**：单次规划耗时约 1 秒（消息通信开销可忽略不计），适用于所有实现其契约的机器人，并可部署在远端算力机器上。
+- **机器人模型描述（共享库）**：将关节限位和网格模型固定到同一提交，确保驱动、仿真器和规划器保持一致。
+- **录制器（节点）**：无需修改驱动或相机节点即可直接旁路采集它们的输出。
+
+**经验法则：** 需要独立生命周期或面向外部消费者的代码做成**节点**；只为调用方执行计算的代码做成**共享库**。

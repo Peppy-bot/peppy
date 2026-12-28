@@ -1,0 +1,914 @@
+---
+title: Actions
+description: Comment utiliser les actions dans Peppy
+sidebar:
+  order: 4
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+Les actions sont conçues pour les **tâches de longue durée** qui nécessitent un feedback pendant l'exécution et prennent en charge l'annulation.
+Un client envoie un objectif (*goal*) à un nœud d'action, qui peut fournir un feedback périodique pendant son travail et livre un résultat final une fois terminé.
+
+Utilisez les actions pour des tâches telles que la navigation, le mouvement d'un bras ou toute opération qui s'étale dans le temps et tire parti d'un suivi de progression. (Pour un échange bidirectionnel *continu* sans fin définie, comme une boucle de commande interne plutôt qu'une tâche discrète, utilisez plutôt un [appairage](/fr/advanced_guides/pairing/#pairing-vs-actions).) Pour une vue d'ensemble de tous les mécanismes, consultez [Choisir un modèle de communication](/fr/advanced_guides/communication_patterns/).
+
+Un nœud peut piloter **plusieurs objectifs en parallèle** pour la même action. Chaque objectif accepté produit son propre `GoalContext` (qui possède son flux de feedback, son signal d'annulation et son résultat), permettant à un même serveur de router sur un discriminant de la requête (par exemple `arm_id`) et de piloter plusieurs ressources indépendantes en parallèle. Le framework achemine les requêtes d'annulation et de résultat de chaque client vers le bon objectif grâce à `goal_id` ; la décision d'accepter un second objectif concurrent revient à votre gestionnaire d'objectifs.
+
+## Cycle de vie d'une action [#action-lifecycle]
+
+Une action se compose de quatre canaux de communication construits sur des services et des topics :
+
+1. **Objectif (`Goal`)** (service) : le client envoie une requête d'objectif ; le serveur l'accepte ou la refuse.
+2. **Feedback** (topic) : le serveur publie des mises à jour d'avancement pendant qu'il travaille sur l'objectif.
+3. **Annulation (`Cancel`)** (service) : le client demande à tout moment à un objectif actif de s'arrêter ; la livraison correspond à un signal que le worker peut honorer ou ignorer.
+4. **Résultat (`Result`)** (service) : le client demande comment l'objectif s'est terminé une fois le serveur fini.
+
+```
+Client                              Server
+  │                                    │
+  │──── fire_goal (request) ──────────>│
+  │<─── goal ack (+ GoalResponse) ─────│
+  │                                    │
+  │<─── feedback ──────────────────────│  (repeated)
+  │<─── feedback ──────────────────────│
+  │                                    │
+  │──── get_result (request) ─────────>│
+  │<─── ResultResponse ────────────────│
+```
+
+### Comment un objectif se termine [#how-a-goal-ends]
+
+Tout d'abord, le serveur **accepte** ou **refuse** l'objectif. Chaque objectif accepté se conclut ensuite dans un état terminal unique :
+
+| Statut | Déclencheur | Ce que reçoit le client |
+| --- | --- | --- |
+| `completed` | Le worker appelle `complete(...)` | Charge utile de résultat (succès). |
+| `failed` | Le worker appelle `fail(kind, message)` | `Failure` typée (`kind` + `message`), sans charge utile de résultat. |
+| `cancelled` | Le worker appelle `complete_cancelled(reason, ...)` | Motif d'annulation + charge utile de résultat. |
+| `abandoned` | Le worker abandonne l'objectif sans le conclure, ou le producteur s'arrête | Rien. |
+| `expired` | L'objectif s'est terminé, mais son résultat a dépassé la fenêtre de rétention | Rien. |
+
+Les refus et les objectifs en échec transportent un **type d'échec** structuré et un message afin que les appelants puissent réessayer, replanifier ou escalader par programme sans analyser de texte libre. Les types autorisés regroupent l'ensemble intégré de Peppy et tous les types personnalisés déclarés sur le [contrat](/fr/advanced_guides/contract_implementation/#failure-kinds) de l'action :
+
+| `failure_kind` | Signification |
+| --- | --- |
+| `attempt_failed` | L'exécution n'a pas permis d'atteindre l'objectif. |
+| `timeout` | L'échéance interne du fournisseur est dépassée. |
+| `precondition_failed` | Un état système requis ou une précondition n'était pas satisfait. |
+| `resource_unavailable` | Le robot, le membre ou l'hôte cible est hors ligne ou manquant. |
+| `rejected` | L'objectif a été refusé pour une autre raison. |
+
+Le démon Peppy déclare également `busy` sur ses propres interfaces (une autre opération stack/node/repo est déjà en cours ; réessayez lorsqu'elle se termine ; voir [Comment une commande stack se termine](/fr/guides/launch_files/#how-a-stack-command-ends)).
+
+La génération de code produit une énumération typée `FailureKind` et un type `Failure(kind, message)` pour chaque action : les fournisseurs ne peuvent pas envoyer de types non déclarés (erreur de compilation en Rust, `ValueError` en Python ; `TypeError` en Python si `message` n'est pas un `str`), et les clients rejettent comme une erreur tout type non déclaré reçu sur le réseau. Comme les échecs circulent hors de la charge utile de résultat, n'ajoutez jamais de champs `success: false` aux résultats d'action.
+
+Utilisez [`peppy node call`](/fr/advanced_guides/calling_instances/) pour invoquer n'importe quelle action depuis la CLI avec un code de sortie distinct par état terminal.
+
+## Exposer une action [#exposing-an-action]
+
+Un nœud qui traite des objectifs d'action déclare ses actions sous `interfaces.actions.exposes` dans son fichier `peppy.json5`.
+Chaque action définit un `name` et une [`description`](/fr/reference/concepts/#descriptions) précisant son objectif, son feedback et son résultat, et peut définir un `goal_service`, un `feedback_topic` et un `result_service` :
+
+<Tabs>
+  <TabItem label="Python">
+    ```json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "brain",
+        tag: "v1",
+        description: ["The brain of a robot with arms: it moves an arm to a position on request. It needs no device."],
+      },
+      interfaces: {
+        actions: {
+          exposes: [
+            {
+              name: "move_arm",
+              description: "Move an arm to a position. The goal gives the arm and the position, each feedback gives the new position of the arm, and the result gives its final position.",
+              goal_service: {
+                request_message_format: {
+                  arm_id: "u16",
+                  desired_position: {
+                    $type: "array",
+                    $items: "i32",
+                    $length: 3
+                  }
+                }
+              },
+              feedback_topic: {
+                message_format: {
+                  new_position: {
+                    $type: "array",
+                    $items: "i32",
+                    $length: 3
+                  }
+                }
+              },
+              result_service: {
+                response_message_format: {
+                  final_position: {
+                    $type: "array",
+                    $items: "i32",
+                    $length: 3
+                  }
+                }
+              }
+            }
+          ],
+        },
+      },
+      execution: {
+        language: "python",
+        build_cmd: ["uv", "sync"],
+        run_cmd: ["uv", "run", "brain"]
+      },
+    }
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "brain",
+        tag: "v1",
+        description: ["The brain of a robot with arms: it moves an arm to a position on request. It needs no device."],
+      },
+      interfaces: {
+        actions: {
+          exposes: [
+            {
+              name: "move_arm",
+              description: "Move an arm to a position. The goal gives the arm and the position, each feedback gives the new position of the arm, and the result gives its final position.",
+              goal_service: {
+                request_message_format: {
+                  arm_id: "u16",
+                  desired_position: {
+                    $type: "array",
+                    $items: "i32",
+                    $length: 3
+                  }
+                }
+              },
+              feedback_topic: {
+                message_format: {
+                  new_position: {
+                    $type: "array",
+                    $items: "i32",
+                    $length: 3
+                  }
+                }
+              },
+              result_service: {
+                response_message_format: {
+                  final_position: {
+                    $type: "array",
+                    $items: "i32",
+                    $length: 3
+                  }
+                }
+              }
+            }
+          ],
+        },
+      },
+      execution: {
+        language: "rust",
+        build_cmd: ["cargo", "build", "--release"],
+        run_cmd: ["./target/release/brain"]
+      },
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+Les charges utiles de `goal_service` et la réponse de `result_service` sont toutes optionnelles : chacun des champs `goal_service.request_message_format`, `goal_service.response_message_format` et `result_service.response_message_format` est omis lorsque la charge utile correspondante ne contient aucun champ. Par exemple, une action `calibrate` peut omettre `goal_service.request_message_format` parce qu'elle ne prend pas de paramètres d'objectif, et un `result_service` qui se contente de signaler l'achèvement peut aussi omettre son `response_message_format`. Le bloc `result_service` lui-même est également optionnel : les objectifs d'une action qui l'omet se concluent malgré tout par `complete`, `fail` ou `complete_cancelled`, avec un résultat vide.
+
+`result_service` ne transporte jamais de requête définie par l'utilisateur. Un appel `get_result` est corrélé à son objectif via le `goal_id` attribué par le framework lors de `fire_goal` ; la seule charge utile à déclarer côté résultat est donc `response_message_format`, que le producteur fournit à travers `complete` ou `complete_cancelled`. Déclarer un `result_service.request_message_format` est rejeté lors de l'analyse de la configuration, car aucune API générée, aucun message réseau et aucun gestionnaire producteur ne pourrait jamais le lire.
+
+Le bloc `feedback_topic` est optionnel : les actions qui ne diffusent pas d'avancement peuvent l'omettre entièrement. En revanche, lorsque vous déclarez `feedback_topic`, son `message_format` est requis et ne peut pas être vide : chaque message de feedback doit porter une charge utile non vide, les charges utiles vides étant réservées au signal de fin de flux par objectif du framework (voir [Recevoir le feedback](#receiving-feedback)). Un `feedback_topic` déclaré sans `message_format`, ou avec un format vide, est rejeté lors de l'analyse de la configuration, de façon identique pour les nœuds Rust et Python.
+
+Le feedback est uniquement en temps réel : `feedback_topic` n'accepte pas `retention`. Le serveur publie toujours le feedback avec les réglages du profil `reliable` ; une clé `qos_profile` sur `feedback_topic` n'est pas lue par le code généré. Le client choisit combien de messages de feedback non lus son handle conserve via la borne de feedback de `fire_goal` (voir [Recevoir le feedback](#receiving-feedback)).
+
+### Gérer les objectifs [#handling-goals]
+
+Après l'exécution de `peppy node sync`, le générateur de code crée un module pour chaque action exposée sous `peppygen::exposed_actions`.
+Utilisez `ActionHandle::expose` pour mettre en place l'action, puis bouclez pour accepter les objectifs. `handle_goal_next_request` renvoie le prochain objectif *accepté* sous forme de `GoalContext` ; les objectifs refusés reçoivent leur réponse et sont passés automatiquement, de sorte que la boucle d'acceptation ne se termine que lorsque le flux d'objectifs se ferme (arrêt du nœud). Lancez un worker par contexte pour exécuter les objectifs en parallèle ; chaque contexte possède le feedback, le signal d'annulation et le résultat de son objectif, sans aucune interférence entre objectifs :
+
+<Tabs>
+  <TabItem label="Python">
+```python
+import asyncio
+
+from peppygen import NodeBuilder
+from peppygen.exposed_actions import move_arm
+
+
+# Drive one accepted goal concurrently with any others already running. The
+# context owns this goal's feedback, cancel signal, and result.
+async def drive(ctx):
+    # Feedback goes through this goal's context, not a shared slot.
+    await ctx.publish_feedback([7, 31, 43])
+    # Deliver the result for this specific goal; the client's
+    # get_result(handle) is routed back here by goal_id.
+    await ctx.complete([98, 4, 26])
+
+
+async def run_action(node_runner):
+    action = await move_arm.ActionHandle.expose(node_runner)
+
+    # The decider sets the concurrency policy: e.g. refuse a goal for a busy
+    # arm_id. Refused goals are answered and skipped internally.
+    def decide(request):
+        print(
+            f"goal from {request.instance_id}: arm_id={request.data.arm_id} "
+            f"desired={request.data.desired_position}",
+            flush=True,
+        )
+        return move_arm.GoalDecision.accept()
+
+    while True:
+        ctx = await action.handle_goal_next_request(decide)
+        if ctx is None:
+            break  # goal stream closed (node shutting down)
+        asyncio.create_task(drive(ctx))
+
+
+async def setup(parameters, node_runner):
+    # Spawn the accept loop so setup returns and the node starts serving.
+    return [asyncio.create_task(run_action(node_runner))]
+
+
+def main():
+    NodeBuilder().run(setup)
+
+
+if __name__ == "__main__":
+    main()
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::exposed_actions::move_arm;
+use peppygen::{NodeBuilder, Parameters, Result};
+
+fn main() -> Result<()> {
+    NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+        let mut action = move_arm::ActionHandle::expose(&node_runner).await?;
+
+        // Spawn the accept loop so this setup closure returns and the node
+        // starts serving. The loop runs for the life of the node.
+        tokio::spawn(async move {
+            // Each call returns the next accepted goal; refused goals are
+            // answered and skipped, so the loop ends only when the stream
+            // closes (None) or errors.
+            while let Ok(Some(ctx)) = action
+                .handle_goal_next_request(|request| -> Result<move_arm::GoalDecision> {
+                    println!(
+                        "goal from {}: arm_id={} desired={:?}",
+                        request.instance_id, request.data.arm_id, request.data.desired_position
+                    );
+                    // The decider sets the concurrency policy: e.g. refuse a
+                    // goal for a busy `arm_id`.
+                    Ok(move_arm::GoalDecision::accept())
+                })
+                .await
+            {
+                // Drive this goal concurrently with any others already running.
+                tokio::spawn(async move {
+                    // Feedback goes through this goal's context, not a shared slot.
+                    ctx.publish_feedback([7, 31, 43]).await.ok();
+                    // Deliver the result for this specific goal; the client's
+                    // get_result(handle) is routed back here by goal_id.
+                    ctx.complete([98, 4, 26]).await.ok();
+                });
+            }
+        });
+
+        Ok(())
+    })
+}
+```
+  </TabItem>
+</Tabs>
+
+`GoalDecision` contrôle l'admission. La décision et l'échec d'un refus voyagent dans une enveloppe gérée par le framework autour de la réponse d'objectif, de sorte qu'ils n'apparaissent jamais dans votre schéma : `GoalResponse` contient exactement les champs déclarés dans `goal_service.response_message_format`, et le framework n'y ajoute jamais de champ `accepted` ni de champ d'erreur.
+
+- `GoalDecision::accept()` (`GoalDecision.accept()` en Python) accepte l'objectif, répond au client et produit un `GoalContext`. Lorsque l'action déclare un `response_message_format`, le constructeur prend plutôt la réponse déclarée : `GoalDecision::accept(response)`.
+- `GoalDecision::refuse(kind, message)` (`GoalDecision.refuse(kind, message)` en Python) le refuse avec un [type d'échec](#how-a-goal-ends) de l'action et un message : le client observe `accepted == false` et l'échec sur son handle, aucun contexte n'est créé et la boucle d'acceptation passe de manière transparente à l'objectif suivant. Un refus ne porte aucune réponse d'objectif. C'est ici que vous appliquez vos limites de concurrence par ressource.
+
+En Python, le constructeur `GoalDecision(response, refusal)` attend soit une acceptation accompagnée de la réponse déclarée, soit un refus sans réponse, et lève une `ValueError` pour toute autre combinaison. Le serveur reconstruit la décision renvoyée par le décideur comme une décision de sa propre action avant de répondre à l'objectif, si bien qu'un décideur partagé entre deux actions peut renvoyer les décisions de l'une ou l'autre. Un décideur qui lève une exception ou renvoie une décision que l'action servie ne peut pas émettre (un refus avec un type que l'action ne déclare pas, ou une acceptation sans la réponse déclarée) refuse l'objectif avec le type `attempt_failed` et le texte de l'erreur. Rien de cette décision n'atteint le réseau, le client reçoit une réponse et le serveur continue de traiter l'objectif suivant. En Rust, un décideur qui renvoie `Err` a le même effet : l'objectif est refusé avec `attempt_failed` et le texte `the goal decider failed: <error>`, et `handle_goal_next_request` poursuit l'attente.
+
+Un objectif dont les octets de requête ne se décodent pas dans le `request_message_format` déclaré (champ manquant, tableau de longueur fixe de mauvaise taille) n'atteint jamais votre décideur : le serveur généré le refuse avec le type `rejected` et l'erreur de décodage comme message, puis continue de servir l'objectif suivant. Le client a envoyé des données incompatibles avec la forme attendue par ce serveur, ce que le client doit apprendre, sans que cela justifie d'arrêter le serveur.
+
+Le `GoalRequest` transmis au décideur contient :
+- `instance_id` : l'instance cliente ayant envoyé l'objectif. Le producteur est indépendant des liaisons : il ignore vers quel slot du client cet objectif se dirige.
+- `core_node` : le Core Node de l'appelant.
+- `data` : les paramètres d'objectif désérialisés (présents uniquement lorsque `request_message_format` est défini).
+
+Le `GoalContext` (`ctx`) est le seul handle dont vous avez besoin pour piloter l'objectif :
+- `ctx.request()` : le `GoalRequest` décodé.
+- `ctx.goal_id()` : l'identifiant de corrélation de cet objectif.
+- `ctx.sender()` (Rust) : le processus ayant envoyé l'objectif (voir [Objectifs qui se terminent avec leur émetteur](#goals-that-end-with-their-sender)).
+- `ctx.publish_feedback(...)` : publie un message de feedback sur le flux de cet objectif.
+- `ctx.cancel_signal()` / `ctx.is_cancelled()` / `ctx.cancel_cause()` : observe l'annulation et son origine (voir ci-dessous). En Python, `ctx.cancel_reason()` donne le motif de cette cause sous forme de texte.
+- `ctx.complete(...)` : termine l'objectif avec son résultat (succès).
+- `ctx.fail(kind, message)` : termine l'objectif en échec, avec un type d'échec de l'action, un message et sans résultat.
+- `ctx.complete_cancelled(reason, ...)` : termine l'objectif comme annulé, pour le motif `reason`, avec son résultat.
+
+Le premier appel parmi `complete`, `fail` et `complete_cancelled` clôt l'objectif ; les appels ultérieurs sont sans effet.
+
+Un producteur expose son action une fois et sert tout client qui lui envoie un objectif. Démarrer le producteur avant ou après le client est tout aussi valide.
+
+Pour imposer une limite de concurrence (par exemple un seul objectif actif par bras), refusez tout objectif dont le bras est déjà occupé, puis libérez le bras lorsque l'objectif se termine. Le décideur et les workers par objectif partagent l'ensemble des bras occupés :
+
+<Tabs>
+  <TabItem label="Python">
+```python
+# Arms currently driving a goal. Shared by the decider and the workers;
+# asyncio is single-threaded, so a plain set is safe here.
+busy: set[int] = set()
+
+
+async def drive(ctx):
+    arm_id = ctx.request().data.arm_id
+    await ctx.complete([98, 4, 26])
+    # Release the arm so future goals for it are accepted again.
+    busy.discard(arm_id)
+
+
+def decide(request):
+    arm_id = request.data.arm_id
+    if arm_id in busy:
+        # The failure rides back to the client in the goal ack.
+        return move_arm.GoalDecision.refuse(
+            move_arm.FailureKind.REJECTED, f"arm {arm_id} is already moving"
+        )
+    busy.add(arm_id)
+    return move_arm.GoalDecision.accept()
+
+
+while True:
+    ctx = await action.handle_goal_next_request(decide)
+    if ctx is None:
+        break
+    asyncio.create_task(drive(ctx))
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
+
+// Arms currently driving a goal. Shared by the decider and the workers.
+let busy: Arc<Mutex<HashSet<u16>>> = Arc::new(Mutex::new(HashSet::new()));
+
+while let Ok(Some(ctx)) = action
+    .handle_goal_next_request({
+        let busy = Arc::clone(&busy);
+        move |request| -> Result<move_arm::GoalDecision> {
+            // `HashSet::insert` returns false when the arm is already busy.
+            if busy.lock().unwrap().insert(request.data.arm_id) {
+                Ok(move_arm::GoalDecision::accept())
+            } else {
+                // The failure rides back to the client in the goal ack.
+                Ok(move_arm::GoalDecision::refuse(
+                    move_arm::FailureKind::Rejected,
+                    format!("arm {} is already moving", request.data.arm_id),
+                ))
+            }
+        }
+    })
+    .await
+{
+    let busy = Arc::clone(&busy);
+    tokio::spawn(async move {
+        let arm_id = ctx.request().data.arm_id;
+        ctx.complete([98, 4, 26]).await.ok();
+        // Release the arm so future goals for it are accepted again.
+        busy.lock().unwrap().remove(&arm_id);
+    });
+}
+```
+  </TabItem>
+</Tabs>
+
+### Faire échouer un objectif [#failing-a-goal]
+
+Un worker qui ne parvient pas à mener son objectif à terme le conclut avec `fail`, en précisant un type d'échec de l'action et un message. Un objectif en échec ne fournit aucun résultat, de sorte que le client ne lit jamais de résultat destiné uniquement à signaler l'erreur :
+
+<Tabs>
+  <TabItem label="Python">
+```python
+async def drive(ctx):
+    plan = await plan_motion(ctx.request().data.desired_position)
+    if plan is None:
+        await ctx.fail(move_arm.FailureKind.ATTEMPT_FAILED, "no plan to the target")
+        return
+    await ctx.complete(plan.final_position)
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+tokio::spawn(async move {
+    let Some(plan) = plan_motion(ctx.request().data.desired_position).await else {
+        ctx.fail(move_arm::FailureKind::AttemptFailed, "no plan to the target")
+            .await
+            .ok();
+        return;
+    };
+    ctx.complete(plan.final_position).await.ok();
+});
+```
+  </TabItem>
+</Tabs>
+
+Un contrat peut déclarer ses propres types d'échec, comme `unreachable` pour « No plan to the target ». L'action d'un nœud qui implémente ce contrat les expose alors également : `FailureKind::Unreachable` en Rust, `FailureKind.UNREACHABLE` en Python.
+
+### Gérer l'annulation [#handling-cancellation]
+
+Un worker réagit à l'annulation de **son** objectif via `ctx.cancel_signal()`, qui se résout dès que l'objectif reçoit son signal d'annulation : soit une demande d'annulation de son appelant arrive pour ce `goal_id`, soit [son émetteur a disparu](#goals-that-end-with-their-sender). `ctx.cancel_cause()` indique lequel : `CancelCause::Caller` ou `CancelCause::SenderGone` en Rust (`CancelCause::reason()` en donne le motif en toutes lettres), `"caller"` ou `"sender_gone"` en Python (`ctx.cancel_reason()` en donne le motif en toutes lettres). Associez ce signal au travail de l'objectif et terminez-le avec `complete_cancelled`, son motif et son résultat :
+
+<Tabs>
+  <TabItem label="Python">
+```python
+async def drive(ctx):
+    cancel_task = asyncio.ensure_future(ctx.cancel_signal())
+    work_task = asyncio.ensure_future(run_arm(ctx.request().data.arm_id))
+    done, pending = await asyncio.wait(
+        [cancel_task, work_task], return_when=asyncio.FIRST_COMPLETED
+    )
+    for task in pending:
+        task.cancel()
+
+    if cancel_task in done:
+        # This goal received its cancel signal; wind down and report it.
+        await ctx.complete_cancelled(
+            ctx.cancel_reason(), False, None, last_known_position
+        )
+    else:
+        outcome = work_task.result()
+        for position in outcome.steps:
+            await ctx.publish_feedback(position)
+        await ctx.complete(outcome.final_position)
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+tokio::spawn(async move {
+    tokio::select! {
+        outcome = run_arm(ctx.request().data.arm_id) => {
+            for position in outcome.steps {
+                ctx.publish_feedback(position).await.ok();
+            }
+            ctx.complete(outcome.final_position).await.ok();
+        }
+        _ = ctx.cancel_signal() => {
+            // This goal received its cancel signal; wind down and report it.
+            let reason = ctx.cancel_cause().map_or("cancelled", |cause| cause.reason());
+            ctx.complete_cancelled(reason, false, None, last_known_position)
+                .await
+                .ok();
+        }
+    }
+});
+```
+  </TabItem>
+</Tabs>
+
+L'annulation est **acquittée automatiquement** par le framework : l'appel `cancel_goal` du client renvoie un `CancelState` typé : `Signalled` lorsqu'un objectif portant ce `goal_id` est en cours (le signal a été livré), `AlreadyTerminal` lorsqu'il s'était déjà terminé, ou `Unknown`. `Signalled` signifie *livré*, et non *va s'arrêter* : un worker reste libre d'ignorer le signal et de continuer. C'est le worker qui décide du sort de l'objectif : l'appel à `complete_cancelled` (ou `complete`, ou `fail`) détermine ce que renverra un `get_result` ultérieur. La première fin exécutée l'emporte ; le framework ferme le flux de feedback de cet objectif à sa terminaison, afin que la boucle `on_next_feedback_message` du client se termine proprement. Une fermeture propre n'est pas la seule fin possible d'un flux : si l'instance productrice s'arrête en plein objectif, la boucle du client se termine plutôt par une erreur de producteur disparu (voir [Recevoir le feedback](#receiving-feedback)). L'annulation d'un objectif n'affecte jamais les autres objectifs concurrents.
+
+Un membre qui met fin aux objectifs d'autres clients, comme un `stop` interrompant tout mouvement en cours, termine chacun d'eux avec `complete_cancelled` et un motif qui lui est propre, par exemple `"stopped by a stop request"`. Les clients de ces objectifs lisent ce motif dans l'issue `Cancelled`.
+
+### Objectifs qui se terminent avec leur émetteur [#goals-that-end-with-their-sender]
+
+Si le processus client qui a envoyé un objectif plante ou se déconnecte, Peppy annule automatiquement ses objectifs actifs afin que les robots ne continuent pas à bouger pour un appelant disparu. Chaque client annonce un jeton de présence ; lorsque cette présence disparaît (confirmée par deux sondes) et que la **période de grâce émetteur** (*sender grace*) de l'action est écoulée, le serveur délivre un signal d'annulation portant la cause `SenderGone` (`"sender_gone"` en Python) à chaque objectif actif de cet émetteur.
+
+La période de grâce émetteur vaut `0` par défaut (annulation immédiate). Ne l'augmentez que lorsqu'un client est censé redémarrer brièvement et reprendre le suivi de ses objectifs (par exemple un initialiseur de robot) :
+
+<Tabs>
+  <TabItem label="Python">
+```python
+action = await move_arm.ActionHandle.expose(node_runner)
+await action.set_sender_grace(5.0)  # seconds
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+let action = move_arm::ActionHandle::expose(&node_runner).await?;
+action.set_sender_grace(std::time::Duration::from_secs(5));
+```
+  </TabItem>
+</Tabs>
+
+La nouvelle période de grâce s'applique aux émetteurs détectés comme disparus après cet appel.
+
+## Consommer une action [#consuming-an-action]
+
+Un nœud qui envoie des objectifs déclare ce qu'il consomme sous `interfaces.actions.consumes`.
+Les dépendances sont déclarées dans `manifest.depends_on` et référencées par `link_id` dans l'interface :
+
+<Tabs>
+  <TabItem label="Python">
+    ```json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "controller",
+        tag: "v1",
+        description: ["A controller that sends the goals of its arm motions to a brain. It needs no device."],
+        depends_on: {
+          nodes: [
+            { name: "brain", tag: "v1", link_id: "brain" },
+          ]
+        },
+      },
+      interfaces: {
+        actions: {
+          consumes: [
+            {
+              link_id: "brain",  // References depends_on.nodes[].link_id
+              name: "move_arm",        // Action name on that node
+            },
+          ],
+        },
+      },
+      execution: {
+        language: "python",
+        build_cmd: ["uv", "sync"],
+        run_cmd: ["uv", "run", "controller"]
+      },
+    }
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "controller",
+        tag: "v1",
+        description: ["A controller that sends the goals of its arm motions to a brain. It needs no device."],
+        depends_on: {
+          nodes: [
+            { name: "brain", tag: "v1", link_id: "brain" },
+          ]
+        },
+      },
+      interfaces: {
+        actions: {
+          consumes: [
+            {
+              link_id: "brain",  // References depends_on.nodes[].link_id
+              name: "move_arm",        // Action name on that node
+            },
+          ],
+        },
+      },
+      execution: {
+        language: "rust",
+        build_cmd: ["cargo", "build", "--release"],
+        run_cmd: ["./target/release/controller"]
+      },
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+:::note
+Par défaut, les commandes `node add` et `node sync` exigent que chaque nœud de dépendance soit déjà présent dans la stack de nœuds afin de générer les interfaces appropriées. Lorsqu'un nœud de dépendance est absent de la stack, passez `peppy node sync --include-repositories` (`-r`) pour autoriser le démon à se replier sur le [cache des dépôts](/fr/advanced_guides/repositories/#syncing-against-repositories) pour les dépendances absentes de la stack.
+:::
+
+### Envoyer un objectif [#firing-a-goal]
+
+Le générateur de code crée un module pour chaque action consommée sous `peppygen::consumed_actions`.
+Utilisez `fire_goal` pour envoyer un objectif, puis écoutez le feedback et demandez le résultat :
+
+<Tabs>
+  <TabItem label="Python">
+```python
+import asyncio
+
+from peppygen import NodeBuilder
+from peppygen.consumed_actions.brain import move_arm
+
+
+async def run(node_runner):
+    # `one`: the accessor returns the slot's sole producer directly.
+    arm = move_arm.bound_producer(node_runner)
+    request = move_arm.GoalRequest(arm_id=7, desired_position=[10, 20, 30])
+    action_handle = await move_arm.ActionHandle.fire_goal(
+        node_runner,
+        arm,                    # which bound instance executes the goal
+        request,
+        5.0,                    # timeout (seconds)
+        feedback_bound=None,    # unread feedback messages kept; None: 1024
+    )
+    if action_handle.refusal is not None:
+        print(
+            f"goal refused kind={action_handle.refusal.kind.value} "
+            f"message={action_handle.refusal.message}",
+            flush=True,
+        )
+
+
+async def setup(parameters, node_runner):
+    return [asyncio.create_task(run(node_runner))]
+
+
+def main():
+    NodeBuilder().run(setup)
+
+
+if __name__ == "__main__":
+    main()
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::consumed_actions::brain::move_arm;
+use peppygen::{DEFAULT_FEEDBACK_BOUND, NodeBuilder, Parameters, Result};
+use std::time::Duration;
+
+fn main() -> Result<()> {
+    NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+        // `one`: the accessor returns the slot's sole producer directly.
+        let arm = move_arm::bound_producer(&node_runner);
+        let request = move_arm::GoalRequest {
+            arm_id: 7,
+            desired_position: [10, 20, 30],
+        };
+        let action_handle = move_arm::ActionHandle::fire_goal(
+            &node_runner,
+            arm,                    // which bound instance executes the goal
+            Duration::from_secs(5), // timeout
+            request,
+            DEFAULT_FEEDBACK_BOUND, // unread feedback messages kept: 1024
+        )
+        .await?;
+
+        if let Some(refusal) = &action_handle.refusal {
+            println!("goal refused kind={} message={}", refusal.kind, refusal.message);
+        }
+
+        Ok(())
+    })
+}
+```
+  </TabItem>
+</Tabs>
+
+`fire_goal` exige que l'appelant passe une cible explicite pour chaque [cardinalité](/fr/advanced_guides/topics/#dependency-cardinality), y compris `one` par défaut ; obtenez-la via l'accesseur typé selon la cardinalité du slot (le singulier infaillible `bound_producer()` sur un slot `one`, le même nom renvoyant une `Option` sur un slot `zero_or_one`, où un slot vacant n'a pas de cible à solliciter et l'appelant commence par vérifier ce cas, et `bound_producers()` sur les cardinalités multiples, jamais vide pour `one_or_more`). La cible doit appartenir à l'ensemble lié du slot ; toute autre cible échoue par une erreur à l'exécution avant que l'objectif n'atteigne le réseau. Envoyer un objectif à chaque producteur lié d'un slot à cardinalité multiple se fait par une simple boucle sur `bound_producers()` ; chaque handle renvoyé pilote son propre flux de feedback, sa propre annulation et son propre résultat, exactement comme pour un objectif unique.
+
+`fire_goal` renvoie un `ActionHandle`. Son indicateur `accepted` et son champ `refusal` sont décodés depuis l'acquittement d'objectif du framework : `refusal` contient la `Failure` d'un objectif refusé (`kind`, un [type d'échec](#how-a-goal-ends) de l'action, et `message`), et est absent pour un objectif accepté. Lorsque l'action déclare un `response_message_format`, son champ `data` porte la réponse d'objectif déclarée d'un objectif accepté ; un objectif refusé n'en a pas. Le handle conserve la cible sélectionnée : soumission de l'objectif, feedback, récupération du résultat et annulation restent tous épinglés à ce même producteur ; aucune étape n'utilise de joker, de producteur de repli, de découverte ni de recâblage automatique. C'est ce handle que vous utilisez pour les appels ultérieurs de feedback, de résultat et d'annulation. Vous pouvez envoyer plusieurs objectifs en parallèle ; chacun renvoie son propre handle afin que le serveur puisse les piloter simultanément.
+
+### Recevoir le feedback [#receiving-feedback]
+
+Utilisez `on_next_feedback_message` sur le handle pour recevoir le feedback. Le schéma idiomatique consiste en une boucle qui consomme le feedback jusqu'à ce qu'une erreur terminale mette fin au flux :
+
+<Tabs>
+  <TabItem label="Python">
+```python
+import peppylib
+
+while True:
+    try:
+        feedback = await action_handle.on_next_feedback_message()
+        print(f"new_position={feedback.new_position}", flush=True)
+    except ConnectionError:
+        break  # producer instance died; get_result yields ABANDONED
+    except peppylib.FeedbackOverflowError:
+        break  # this caller fell behind its bound; the handle cancelled the goal
+    except Exception:
+        break  # the goal ended
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::Error;
+
+loop {
+    match action_handle.on_next_feedback_message().await {
+        Ok(feedback) => println!("new_position={:?}", feedback.new_position),
+        Err(Error::ActionFeedbackProducerGone { .. }) => {
+            break; // producer instance died; get_result yields Abandoned
+        }
+        Err(Error::ActionFeedbackOverflow { bound, .. }) => {
+            // This caller fell behind by more than `bound` unread messages;
+            // the handle cancelled the goal.
+            println!("lost feedback beyond {bound} unread messages");
+            break;
+        }
+        Err(_) => break, // the goal ended
+    }
+}
+```
+  </TabItem>
+</Tabs>
+
+Le feedback que le handle n'a pas encore lu attend dans le tampon du handle. Ce tampon conserve **chaque** message jusqu'à sa lecture par le handle, dans la limite de la borne de feedback passée à `fire_goal` : un nombre de messages non lus, `DEFAULT_FEEDBACK_BOUND` (1024) en Rust, ou `feedback_bound=None` pour la même valeur par défaut en Python. La fin du flux est toujours conservée. La réception n'attend jamais le handle : un feedback lu tardivement, ou jamais lu, ne bloque ni `get_result` ni aucun autre message destiné au nœud.
+
+Un handle qui accumule plus de messages non lus que sa borne **déborde** (*overflow*) : le tampon abandonne les messages non lus et n'accepte plus aucun message ultérieur. Un handle qui lit le feedback suit l'objectif ; dès la première lecture effectuée, le débordement annule donc immédiatement l'objectif et la lecture suivante signale la perte par une erreur, `ActionFeedbackOverflow` (`peppylib.FeedbackOverflowError` en Python) : un client ne rate jamais un message de feedback sans en être averti. Un handle qui ne lit jamais le feedback conserve son objectif : son tampon s'arrête à la borne, et `get_result` renvoie l'issue normalement. Fixez une borne capable d'absorber tout retard de votre client, ou lisez le feedback au fil de son arrivée.
+
+Chaque objectif dispose de son propre flux de feedback, adressé par `goal_id`, de sorte que le feedback d'un objectif n'atteint jamais un autre handle, même lorsque plusieurs objectifs tournent en parallèle sur le même serveur. Trois erreurs terminales terminent la boucle de lecture :
+
+- **Fermeture propre** (`ActionFeedbackChannelClosed` ; `RuntimeError` en Python) : le serveur a fermé le flux de cet objectif : son worker a terminé l'objectif (`complete`, `fail` ou `complete_cancelled`) ou l'a abandonné sans conclusion (retour prématuré ou panic). Appelez `get_result` pour connaître l'issue.
+- **Producteur disparu** (`ActionFeedbackProducerGone` ; `ConnectionError` en Python) : l'instance productrice à laquelle cet objectif est épinglé est morte sans fermer le flux (processus tué, hôte perdu). Le feedback déjà en transit (y compris une fermeture propre qui a pu être émise) est vidé en premier, de sorte qu'un arrêt propre n'apparaît jamais comme une disparition de producteur. Après cette erreur, `get_result` se résout en `Abandoned`.
+- **Débordement** (`ActionFeedbackOverflow` ; `peppylib.FeedbackOverflowError` en Python) : l'appelant a pris trop de retard par rapport à sa borne et le handle a annulé l'objectif. `get_result` renvoie alors l'issue par laquelle le worker a conclu l'objectif, en général `Cancelled`.
+
+Dans tous les cas, un client qui lit le feedback termine toujours sa boucle au lieu de rester bloqué. En Python, interceptez `ConnectionError` et `peppylib.FeedbackOverflowError` avant le gestionnaire générique lorsque vous souhaitez les distinguer d'une fermeture propre ; un simple `except Exception` traite les trois comme une fin de flux.
+
+:::note
+La disparition d'un producteur est confirmée par des sondes de vivacité : une coupure de transport (par exemple le redémarrage d'un routeur) dépassant la fenêtre de confirmation peut donc apparaître comme une disparition de producteur même si le processus a survécu. L'issue `Abandoned` reste la bonne interprétation côté consommateur : les résultats de l'objectif sont inaccessibles.
+:::
+
+### Obtenir le résultat [#getting-the-result]
+
+Utilisez `get_result` sur le handle pour demander le résultat final. L'appel est routé vers cet objectif par `goal_id` et **se met en attente jusqu'à ce que l'objectif atteigne un état terminal définitif**, puis renvoie une issue typée :
+
+<Tabs>
+  <TabItem label="Python">
+```python
+result = await action_handle.get_result(5.0)
+
+if result.status == move_arm.ResultStatus.COMPLETED:
+    print(f"completed at {result.data.final_position}", flush=True)
+elif result.status == move_arm.ResultStatus.FAILED:
+    print(
+        f"failed: kind={result.failure.kind.value} message={result.failure.message}",
+        flush=True,
+    )
+elif result.status == move_arm.ResultStatus.CANCELLED:
+    print(
+        f"cancelled ({result.cancel_reason}) at {result.data.final_position}",
+        flush=True,
+    )
+elif result.status == move_arm.ResultStatus.ABANDONED:
+    print("the worker abandoned the goal without producing a result", flush=True)
+elif result.status == move_arm.ResultStatus.EXPIRED:
+    print("the result expired before it was fetched", flush=True)
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+let result = action_handle.get_result(Duration::from_secs(5)).await?;
+
+match result.outcome {
+    move_arm::ResultOutcome::Completed(data) => {
+        println!("completed at {:?}", data.final_position)
+    }
+    move_arm::ResultOutcome::Failed(failure) => {
+        println!("failed: kind={} message={}", failure.kind, failure.message)
+    }
+    move_arm::ResultOutcome::Cancelled { reason, data } => {
+        println!("cancelled ({reason}) at {:?}", data.final_position)
+    }
+    move_arm::ResultOutcome::Abandoned => {
+        println!("the worker abandoned the goal without producing a result")
+    }
+    move_arm::ResultOutcome::Expired => {
+        println!("the result expired before it was fetched")
+    }
+}
+```
+  </TabItem>
+</Tabs>
+
+Un appel sur un objectif encore en cours **se met en attente** jusqu'à ce que l'objectif atteigne un état terminal, puis renvoie une issue typée ; vous pouvez donc appeler `get_result` quand vous le souhaitez, et un nœud relais n'a pas besoin de synchroniser son appel sur le cycle de vie du worker. L'issue renvoyée (une énumération Rust `ResultOutcome`, ou `result.status` accompagné de `result.data`, `result.failure` et `result.cancel_reason` en Python) indique exactement ce qui s'est passé :
+
+- **`Completed`** : le worker a livré un résultat via `complete` ; l'objectif est un succès et la charge utile se trouve dans `data`.
+- **`Failed`** : le worker a terminé l'objectif via `fail` ; `Failure` fournit le type et le message, sans résultat.
+- **`Cancelled`** : le worker a terminé l'objectif via `complete_cancelled` ; l'issue fournit `reason` (`cancel_reason` en Python) et la charge utile dans `data`.
+- **`Abandoned`** : le worker a laissé tomber l'objectif sans jamais produire de résultat (retour prématuré ou panic), ou l'instance productrice elle-même s'est arrêtée en cours d'objectif. Un appel sur un objectif dont le producteur est confirmé disparu se résout en `Abandoned` au lieu d'attendre indéfiniment.
+- **`Expired`** : l'objectif s'est terminé, mais son résultat n'était conservé que pendant une fenêtre bornée (30&nbsp;s par défaut) désormais écoulée, ou le résultat avait déjà été évincé.
+
+Un résultat terminal reste récupérable pendant toute cette fenêtre de rétention, et vous pouvez le récupérer plusieurs fois au cours de celle-ci, ce qui rend le relais fiable. Si l'attente dépasse le `timeout` propre à l'appelant, vous recevez une erreur de délai dépassé ordinaire, comme pour toute autre requête.
+
+### Annuler un objectif [#cancelling-a-goal]
+
+Utilisez `cancel_goal` sur le handle pour demander l'annulation de cet objectif précis. L'appel renvoie un `CancelState` typé :
+
+<Tabs>
+  <TabItem label="Python">
+```python
+cancel_response = await action_handle.cancel_goal(5.0)
+
+if cancel_response.state == move_arm.CancelState.SIGNALLED:
+    print("cancel delivered to a live goal", flush=True)
+elif cancel_response.state == move_arm.CancelState.ALREADY_TERMINAL:
+    print("goal had already finished", flush=True)
+elif cancel_response.state == move_arm.CancelState.UNKNOWN:
+    print("no goal with that id is known", flush=True)
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+let cancel_response = action_handle.cancel_goal(Duration::from_secs(5)).await?;
+
+match cancel_response.state {
+    move_arm::CancelState::Signalled => println!("cancel delivered to a live goal"),
+    move_arm::CancelState::AlreadyTerminal => println!("goal had already finished"),
+    move_arm::CancelState::Unknown => println!("no goal with that id is known"),
+}
+```
+  </TabItem>
+</Tabs>
+
+`CancelState` indique ce que l'annulation a trouvé :
+
+- **`Signalled`** : un objectif actif a reçu le signal d'annulation. *Livré*, mais pas nécessairement *va s'arrêter* : le worker peut l'ignorer.
+- **`AlreadyTerminal`** : l'objectif avait déjà atteint un état terminal, il n'y avait donc plus rien à annuler. Cette réponse survit à l'éviction du résultat : un ensemble borné de marqueurs mémorise les objectifs terminaux après la suppression de leurs résultats.
+- **`Unknown`** : aucun objectif portant ce `goal_id` n'est connu (il n'a jamais existé, ou son marqueur est sorti de l'ensemble borné).
+
+L'annulation cible uniquement cet objectif ; les autres objectifs concurrents ne sont pas affectés. Pour connaître l'état final de l'objectif, appelez `get_result` : si le worker a réagi par `complete_cancelled`, vous obtenez une issue `Cancelled` avec son motif ; s'il a ignoré l'annulation et terminé normalement, vous obtenez `Completed`.
+
+## Liaisons et routage [#bindings-and-routing]
+
+Le routage des actions suit le même modèle côté consommateur que les topics et les services. Une liaison `KEY: VALUE` crée un canal privé depuis l'instance productrice `VALUE` vers l'un des slots déclarés du client ; le serveur d'action lui-même ignore les liaisons.
+
+Un slot d'action se résout grâce à ses liaisons : la fonction générée `fire_goal` vérifie la cible choisie par l'appelant par rapport à l'ensemble lié du slot et épingle les canaux d'objectif, d'annulation, de résultat et de feedback à l'adresse réseau complète `(core_node, instance_id)` de ce producteur unique. Le nombre de producteurs pouvant être liés au slot est sa [cardinalité](/fr/advanced_guides/topics/#dependency-cardinality) déclarée (`one` si omise) ; comme tout le cycle d'un objectif requiert exactement un serveur, chaque objectif envoyé sélectionne exactement un membre de l'ensemble lié, et un slot `one` ou `one_or_more` sans liaison est rejeté lors de la validation du lancement, avant tout démarrage.
+
+Dans un lanceur ou une configuration de stack :
+
+```json5
+{
+  source: { name: "consumer:v1" },
+  instances: [{
+    instance_id: "my_consumer",
+    links: { brain: "left-arm-1" },
+  }],
+}
+```
+
+ou, lors du lancement d'un nœud isolé en développement :
+
+```sh
+peppy node run --link brain@left-arm-1 consumer:v1
+```
+
+### Exemple concret : `openarm01_backbone` [#worked-example-openarm01_backbone]
+
+Un client qui raccorde deux caméras de profondeur à deux slots dédiés :
+
+```json5
+// openarm01_backbone/peppy.json5
+{
+  manifest: {
+    name: "openarm01_backbone",
+    tag: "v1",
+    description: ["The backbone of an OpenArm with a depth camera on each wrist."],
+    depends_on: {
+      contracts: [
+        { name: "depth_camera", tag: "v1", link_id: "wrist_left_camera" },
+        { name: "depth_camera", tag: "v1", link_id: "wrist_right_camera" },
+      ],
+    },
+  },
+  // ...
+}
+```
+
+```json5
+// peppy_launcher.json5
+{
+  description: ["An OpenArm backbone with a depth camera on each wrist. It needs the arm and the two cameras."],
+  deployments: [
+    { source: { name: "depth_camera:v1" }, instances: [
+      { instance_id: "left_cam" },
+      { instance_id: "right_cam" },
+    ]},
+    { source: { name: "openarm01_backbone:v1" }, instances: [
+      { instance_id: "backbone_inst_1", links: {
+        wrist_left_camera: "left_cam",
+        wrist_right_camera: "right_cam",
+      }},
+    ]},
+  ],
+}
+```
+
+Trois propriétés contractuelles découlent de ce manifeste :
+
+1. `fire_goal` sur le module imbriqué `wrist_left_camera.<action>` (Python) / `wrist_left_camera::<action>` (Rust) joint `left_cam`.
+2. `fire_goal` sur le module imbriqué `wrist_right_camera.<action>` (Python) / `wrist_right_camera::<action>` (Rust) joint `right_cam`.
+3. Si la ligne de liaison `wrist_right_camera` était supprimée, la validation rejetterait le lancement (un slot déclaré possède une liaison, ou une vacance écrite lorsque sa cardinalité est `zero_or_one`) : un cycle d'objectif n'a pas de repli par joker.
+
+### Pourquoi une cible unique explicite ? [#why-an-explicit-single-target]
+
+Sans cible épinglée, une requête d'objectif serait diffusée à chaque producteur correspondant et chacun exécuterait l'objectif simultanément, ce qui constitue un danger concret pour les actions modifiant l'état (commandes moteur, écritures de fichiers, ordres de paiement). Exiger que chaque `fire_goal` désigne un membre de l'ensemble lié validé du slot supprime ce danger par construction : la cible choisie porte l'adresse réseau complète `(core_node, instance_id)` du producteur, si bien que l'objectif joint exactement un producteur sans aller-retour de sondage, les canaux d'objectif, d'annulation, de résultat et de feedback restent tous sur ce producteur pendant tout le cycle de l'objectif, et toute cible hors ensemble (jamais vérifiée par la validation des liaisons au plan) est rejetée avant d'atteindre le réseau. Si le producteur sélectionné s'arrête en milieu de cycle, l'échec remonte à chaque étape : `fire_goal` et `cancel_goal` signalent `ServiceUnreachable`, `get_result` signale `ActionResultUnreachable` (ou résout l'objectif en `Abandoned` dès que le producteur est confirmé disparu), et le flux de feedback se termine sur `ActionFeedbackProducerGone`. L'appelant peut réessayer une fois le producteur revenu : la mort d'un producteur ne modifie jamais l'ensemble lié. Sur un slot `one_or_more` ou `zero_or_more`, l'[ajout ou le retrait d'une copie](/fr/guides/launch_files/#copies) le modifie ; lisez donc `bound_producers()` au moment de l'utilisation.
+
+### Règles du validateur [#validator-rules]
+
+Le validateur du lanceur effectue les vérifications suivantes avant le démarrage de la stack :
+
+1. **Chaque `KEY` doit nommer un slot déclaré, et chaque slot déclaré doit se résoudre.** Une liaison dont `KEY` ne correspond à aucun `link_id` de `depends_on` est rejetée ; il n'existe pas de clés libres. Un slot déclaré `one`, `zero_or_one` ou `one_or_more` sans entrée dans `links` fait échouer le lancement avant tout démarrage ; un slot `zero_or_more` sans entrée se résout en ensemble vide, tout comme un slot `zero_or_one` déclaré vacant par le déploiement.
+2. **La forme de la valeur doit correspondre à la cardinalité du slot.** Un slot scalaire (`one` ou `zero_or_one`) accepte un scalaire, un slot multiple accepte un tableau, un tableau vide ne satisfait que `zero_or_more`, et les cibles en double dans un même slot sont rejetées. Les options `--link KEY@…` répétées s'accumulent sur un slot multiple et constituent une erreur stricte sur un slot scalaire.
+3. **Chaque cible doit satisfaire le slot, vérification faite pour chaque instance liée.** Une cible `instance_id` qui déploie un nœud différent de celui attendu par le slot (ou qui n'implémente pas le contrat demandé) est rejetée.
+4. **Unicité de `instance_id` sur toute la stack.** Chaque `instance_id` doit être unique à l'échelle de toute la stack, pas seulement au sein d'un groupe `(node_name, node_tag)`. La syntaxe `--link` nomme les producteurs par `instance_id` : un doublon rendrait donc la liaison ambiguë.
+5. **Les liaisons sont estampillées avec le `core_node` du producteur.** Sur le réseau, les producteurs sont adressés par la paire complète `(core_node, instance_id)` ; le validateur inscrit dans la liaison le `core_node` résolu de chaque instance productrice cible (égal à celui du démon lanceur uniquement dans le cas mono-machine), en conservant l'ordre du plan, de sorte que les appels générés joignent exactement le producteur sélectionné sans jamais correspondre sur `instance_id` seul. L'ordre du plan correspond à l'ordre du tableau dans le lanceur, suivi des membres ajoutés par chaque copie rejointe, dans l'ordre d'arrivée des copies (voir [règle de validation 5](/fr/advanced_guides/topics/#validator-rules)).
+
+## Traitement concurrent [#concurrent-processing]
+
+Un unique serveur d'action peut piloter de nombreux objectifs à la fois. La boucle d'acceptation attend simplement le prochain objectif ; chaque objectif accepté s'exécute dans sa propre tâche lancée avec son propre `GoalContext`. Le framework achemine chaque requête d'annulation et de résultat vers le bon objectif via `goal_id`, et chaque objectif possède son propre flux de feedback, si bien que les objectifs n'interfèrent jamais entre eux.
+
+Cela rend naturel le modèle « un serveur, plusieurs ressources » : incluez un discriminant dans la requête d'objectif (par exemple `arm_id` ou `device_id`) et routez vers un worker par ressource. Votre gestionnaire d'objectifs est responsable de la politique de concurrence : acceptez les objectifs pour les exécuter en parallèle, ou refusez un objectif (avec `GoalDecision::refuse(kind, message)`) lorsque sa ressource cible est déjà occupée. Un objectif non accepté ne produit aucun `GoalContext` et ne peut ni être annulé ni être terminé.

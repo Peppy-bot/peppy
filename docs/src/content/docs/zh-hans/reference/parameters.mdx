@@ -1,0 +1,174 @@
+---
+title: 参数
+description: 在 peppy.json5 中声明节点参数模式的语法参考
+sidebar:
+  order: 3
+---
+
+`execution` 内的 `parameters` 块用于声明节点在运行时接受的参数模式。每个条目将一个参数名映射到一个带类型的声明。
+
+```json5
+execution: {
+  language: "rust",
+  parameters: {
+    name: "string",
+    fps:  "u16"
+  }
+}
+```
+
+如需入门教程，请参阅[节点参数指南](/zh-hans/guides/parameters/)。本页是参数模式语法本身的完整参考。
+
+---
+
+## 基本类型 [#primitive-types]
+
+每个叶子参数都会声明一个基本类型。简写形式是一个裸类型标记：
+
+```json5
+parameters: {
+  fps: "u16"
+}
+```
+
+可用的类型标记及其在各语言中的映射见[消息格式 → 基本类型](/zh-hans/reference/message_format/#primitive-types)。注意，`bytes` 和 `time` 不能设置 `$default`（详见下方[默认值](#default-values)）。
+
+---
+
+## 基本类型的完整写法 [#long-form-primitive]
+
+完整写法是一个包含 `$type` 和可选 `$default` 的对象：
+
+```json5
+parameters: {
+  fps: { $type: "u16", $default: 30 }
+}
+```
+
+| 字段 | 是否必填 | 说明 |
+|------------|----------|--------------------------------------------------------------|
+| `$type` | 是 | 基本类型标记（与消息格式的类型集合相同） |
+| `$default` | 否 | 运行时省略该参数时使用的默认值 |
+
+简写 `"u16"` 等价于不带默认值的 `{ $type: "u16" }`。
+
+---
+
+## 默认值 [#default-values]
+
+基本类型参数可以声明 `$default`，当启动器未提供该参数时，运行时会自动使用该默认值。
+
+```json5
+parameters: {
+  device: {
+    path: { $type: "string", $default: "/dev/video0" },
+    serial: "string"   // still required (varies per unit)
+  },
+  frame_rate: { $type: "u16", $default: 30 }
+}
+```
+
+### 解析期校验 [#parse-time-validation]
+
+`$default` 在加载 `peppy.json5` 时就会进行类型和取值范围校验，因此拼写错误或越界数值会立刻暴露，而不会拖到运行时：
+
+| 声明 | 校验结果 |
+|----------------------------------------------|-----------------------------------------------------------------|
+| `{ $type: "u8", $default: 300 }` | 拒绝：`300` 超出 `u8` 的取值范围 `[0, 255]` |
+| `{ $type: "u16", $default: "thirty" }` | 拒绝：字符串不能赋值给 `u16` |
+| `{ $type: "u32", $default: -1 }` | 拒绝：无符号类型不能使用负数 |
+| `{ width: "u16", $default: 5 }` | 拒绝：参数分组上不允许设置 `$default` |
+| `{ $type: "string", $optional: true }` | 拒绝：`$optional` 仅用于消息格式，不可用于参数 |
+| `{ $type: "bytes", $default: ... }` | 拒绝：`bytes` 和 `time` 不支持 `$default` |
+
+### 分组自动填充 [#group-fill-in]
+
+`$default` 仅允许写在基本类型上。如果某个分组下所有可达的叶子参数都声明了默认值，那么运行时可以省略整个分组，Peppy 会自动填充整棵子树。同样地，对于只提供了部分子字段的分组，任何缺失但声明了 `$default` 的子字段都会被自动补全，而没有默认值的缺失子字段则会触发 `MissingParameters` 错误并指明具体的叶子路径（例如 `device.serial`）。
+
+例如，给定以下参数模式：
+
+```json5
+parameters: {
+  device: {
+    path:   { $type: "string", $default: "/dev/video0" },
+    serial: "string"
+  },
+  video: {
+    frame_rate: { $type: "u16", $default: 30 },
+    encoding:   "string"
+  }
+}
+```
+
+如果启动器仅提供必填字段：
+
+```json5
+arguments: {
+  device: { serial: "0001A2B3" },
+  video:  { encoding: "yuyv" }
+}
+```
+
+启动后的节点最终会收到补齐了默认值的完整参数集：
+
+```json5
+{
+  device: { path: "/dev/video0", serial: "0001A2B3" },
+  video:  { frame_rate: 30, encoding: "yuyv" }
+}
+```
+
+:::note
+`$default` 仅用于**节点参数**。写法相似的 `$optional` 修饰符属于[接口消息格式](/zh-hans/reference/message_format/#optional-modifier)，在参数中**无效**，两者是不同的概念。
+:::
+
+---
+
+## 分组 [#groups]
+
+直接书写一个普通对象即可嵌套参数分组：
+
+```json5
+parameters: {
+  video: {
+    width:  "u16",
+    height: "u16"
+  }
+}
+```
+
+分组也可以显式写出 `$type: "object"`，效果完全等价：
+
+```json5
+parameters: {
+  video: {
+    $type: "object",
+    width:  "u16",
+    height: "u16"
+  }
+}
+```
+
+这两种写法在 Rust 中都会生成相同的嵌套结构体，在 Python 中都会生成相同的 dataclass。分组可以任意深度嵌套，里面的每个叶子参数都可以通过点分路径访问（例如 `video.width`）。
+
+在运行时，`peppy node run` 接受这些点分路径作为尾随参数并自动还原嵌套结构：`peppy node run cam:v1 video.width=1280` 会填充 `video` 分组内的 `video.width`。字符串类型的叶子参数还可以在容器的 `mount_paths` 中通过 `${parameters:<path>}` 引用，详见[在挂载路径中使用参数](/zh-hans/advanced_guides/containers/#using-parameters-in-mount-paths)。
+
+---
+
+## 数组 [#arrays]
+
+参数可以声明元素数组：
+
+```json5
+parameters: {
+  flags: { $type: "array", $items: "string" }
+}
+```
+
+| 字段 | 是否必填 | 说明 |
+|------------|----------|------------------------------------------------------------|
+| `$type` | 是 | 必须为 `"array"` |
+| `$items` | 是 | 每个元素的基本类型或嵌套模式 |
+| `$length` | 否 | 固定元素个数；省略表示变长数组 |
+
+数组不能设置 `$default`。上述模式虽然能通过语法解析，但 Rust 和 Python 的接口代码生成器均拒绝数组类型的参数，因此 `peppy node sync` 和 `peppy node add` 在遇到包含数组参数的节点时会失败。可用的参数模式应仅由基本类型和分组构成。

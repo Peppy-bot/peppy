@@ -28,3 +28,10 @@ test('a long first line is shortened in the button name', () => {
 test('a block with no text gets a generic name', () => {
 	assert.equal(copyButtonLabel(undefined, '   '), 'Copy code');
 });
+
+test('copy button labels localize for each supported locale', () => {
+	assert.equal(copyButtonLabel('peppy.json5', '{}', 'fr'), 'Copier peppy.json5');
+	assert.equal(copyButtonLabel(undefined, 'peppy info', 'zh-Hant'), '複製程式碼：peppy info');
+	assert.equal(copyButtonLabel(undefined, 'peppy info', 'zh-Hans'), '复制代码：peppy info');
+	assert.equal(copyButtonLabel('peppy.json5', '{}', 'ja'), 'peppy.json5 をコピー');
+});

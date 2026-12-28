@@ -1,0 +1,318 @@
+---
+title: 节点通信
+description: 学习如何让节点之间互相发送消息
+sidebar:
+  order: 6
+---
+
+import { Code, Steps, Tabs, TabItem } from '@astrojs/starlight/components';
+
+import helloReceiverRust from '../../guides/snippets/rust/hello_receiver/src/lib.rs?raw';
+import helloReceiverRustNodeConfig from '../../guides/snippets/rust/hello_receiver/peppy.json5?raw';
+
+import helloReceiverPython from '../../guides/snippets/python/hello_receiver/src/hello_receiver/__main__.py?raw';
+import helloReceiverPythonConfig from '../../guides/snippets/python/hello_receiver/peppy.json5?raw';
+
+如果无法与节点栈中的其他节点通信，单个节点本身的作用非常有限。
+每个节点只需感知其 `peppy.json5` 配置中声明的对外暴露接口和所消费接口。例如：
+
+<Tabs>
+  <TabItem label="Python">
+    ```json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "controller",
+        tag: "v1",
+        description: ["A controller that declares no topic, service or action yet."],
+      },
+      interfaces: {
+        topics: {
+          emits: [],
+          consumes: [],
+        },
+        services: {
+          exposes: [],
+          consumes: [],
+        },
+        actions: {
+          exposes: [],
+          consumes: [],
+        },
+      },
+      execution: {
+        language: "python",
+        build_cmd: ["uv", "sync", "--no-editable"],
+        run_cmd: ["uv", "run", "controller"]
+      },
+    }
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "controller",
+        tag: "v1",
+        description: ["A controller that declares no topic, service or action yet."],
+      },
+      interfaces: {
+        topics: {
+          emits: [],
+          consumes: [],
+        },
+        services: {
+          exposes: [],
+          consumes: [],
+        },
+        actions: {
+          exposes: [],
+          consumes: [],
+        },
+      },
+      execution: {
+        language: "rust",
+        build_cmd: ["cargo", "build", "--release"],
+        run_cmd: ["./target/release/controller"]
+      },
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+这里的 `interfaces` 按通信类别划分为 `topics`、`services` 和 `actions`。话题使用 `emits` 和 `consumes` 列表，而服务和动作使用 `exposes` 和 `consumes` 列表。节点自身声明的每个 `emits` 和 `exposes` 条目都需要提供该成员的 [`description`](/zh-hans/reference/concepts/#descriptions)。`interfaces` 声明节点生产和消费什么内容，而 `manifest.depends_on` 区块则声明那些 `consumes` 条目通过 `link_id` 所绑定的依赖槽位。
+
+## 话题、服务与动作 [#topics-services-and-actions]
+
+Peppy 为节点间的数据交换提供了三种主要的通信模式：
+
+- **话题**（Topics）用于持续的、单向的数据流。
+  一个节点向话题*发布*消息，任意数量的节点可以*订阅*并接收这些消息。
+  这非常适合传感器数据、状态更新或任何持续流动的信息（例如相机图像、里程计数据）。
+
+- **服务**（Services）实现请求-响应模式。一个节点向另一个节点发起调用并等待响应。
+  适用于需要立即返回结果的短时操作，例如查询节点状态或触发一次性计算。
+
+- **动作**（Actions）用于需要过程反馈和取消支持的长时间运行任务。
+  客户端向动作节点发送一个目标（goal），动作节点在执行过程中定期返回反馈，并在完成时返回最终结果。
+  动作在内部基于话题和服务构建。
+  适用于导航或机械臂运动等任务。
+  一个节点可以并发处理同一动作的多个目标；由其目标处理函数决定接受还是拒绝新目标，例如当目标机械臂正在运动时拒绝新的请求。
+
+这三种模式并非全部：[配对](/zh-hans/advanced_guides/pairing/)用于两个实例之间的独占双向通信，而[契约实现](/zh-hans/advanced_guides/contract_implementation/)允许任何实现该契约的生产者填充消费者的槽位。如需并排对比以做出选型，请参阅[选择通信模式](/zh-hans/advanced_guides/communication_patterns/)。
+
+## 消费接口 [#consumed-interfaces]
+
+在 `hello_world_param` 节点中，我们已经发布了一个话题。现在让我们让另一个节点接收这个话题的消息。
+
+首先在一个新目录中初始化 `hello_receiver` 节点：
+
+<Steps>
+1. 初始化节点：
+   <Tabs>
+     <TabItem label="Python">
+       ```sh
+       peppy node init --toolchain uv hello_receiver "A node that receives the greetings of one hello_world_param instance and prints them."
+       ```
+     </TabItem>
+     <TabItem label="Rust">
+       ```sh
+       peppy node init --toolchain cargo hello_receiver "A node that receives the greetings of one hello_world_param instance and prints them."
+       ```
+     </TabItem>
+   </Tabs>
+
+2. 进入节点目录：
+   ```sh
+   cd hello_receiver
+   ```
+</Steps>
+
+将其 `peppy.json5` 配置如下：
+<Tabs>
+  <TabItem label="Python">
+    <Code code={helloReceiverPythonConfig} lang="json5" title="peppy.json5" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={helloReceiverRustNodeConfig} lang="json5" title="peppy.json5" />
+  </TabItem>
+</Tabs>
+
+并将源文件编写如下：
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={helloReceiverPython} lang="python" title="src/hello_receiver/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={helloReceiverRust} lang="rust" title="src/lib.rs" />
+  </TabItem>
+</Tabs>
+
+对于 Rust，`peppy node init` 会将节点逻辑生成在 `src/lib.rs` 中，而 `src/main.rs` 仅负责委托调用它（`peppygen::NodeBuilder::new().run(hello_receiver::setup)`）；这种拆分让 `setup` 可以被导入，从而使[生成的测试框架](/zh-hans/advanced_guides/testing/)能够在进程内启动同一个节点。
+
+最后，将这个新节点添加到节点栈中：
+
+<Steps>
+1. 同步节点接口：
+   ```sh
+   peppy node sync
+   ```
+
+2. 将节点添加到节点栈：
+   ```sh
+   peppy node add .
+   ```
+</Steps>
+
+:::tip
+你可以使用 `peppy node add . --sync`（或 `-s`）将这两步合并为一条命令。再加上 `-b`/`-r` 还可以在同一次调用中完成构建或启动，例如 `peppy node add . -sb`。
+:::
+
+:::note
+请确保 `hello_world_param` 已经存在于节点栈中，否则可能会遇到以下错误：
+```text
+Error: `hello_receiver:v1` depends on `hello_world_param:v1`, but it does not exist in the stack
+```
+`node add` 和 `node sync` 命令都要求所消费的节点已存在于节点栈中，以便为对应编程语言生成正确的接口。（也可以使用 `peppy node sync -r` 改为从已配置的仓库解析缺失的依赖；详见[结合仓库进行同步](/zh-hans/advanced_guides/repositories/#syncing-against-repositories)。）
+:::
+
+## 启动节点 [#starting-the-nodes]
+
+现在我们需要确保两个节点都已经启动。先查看当前节点栈：
+```
+$ peppy stack list
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ Core node: cn-sweet-buffalo (host: robot-host)                                                                                    │
+├───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ Node stack                                                                                                                        │
+│                                                                                                                                   │
+│ ┌──────────────────────────────────────┬───────┬───────────┬────────────────────────────────────────────────────────────────────┐ │
+│ │ NODE                                 │ STAGE │ INSTANCES │ PATH                                                               │ │
+│ ├──────────────────────────────────────┼───────┼───────────┼────────────────────────────────────────────────────────────────────┤ │
+│ │ cn-sweet-buffalo:v0.10.0             │ Root  │ 1 running │ ~/workspace/peppy                                                  │ │
+│ │ hello_receiver:v1                    │ Ready │ 0         │ ~/.peppy/built_nodes/hello_receiver_v1/a0c3e8f51b72d946.tar.zst    │ │
+│ │ hello_world_param:v1                 │ Ready │ 0         │ ~/.peppy/built_nodes/hello_world_param_v1/4e7b2d19c6a8f053.tar.zst │ │
+│ └──────────────────────────────────────┴───────┴───────────┴────────────────────────────────────────────────────────────────────┘ │
+│                                                                                                                                   │
+│ Instance bindings                                                                                                                 │
+│                                                                                                                                   │
+│ ┌──────────────────────────────────────┬──────────────────────────────┬─────────┬─────────┬──────────┬───────┬──────────┐         │
+│ │ NODE                                 │ INSTANCE                     │ STATUS  │ HEALTH  │ RESTARTS │ CLOCK │ BINDINGS │         │
+│ ├──────────────────────────────────────┼──────────────────────────────┼─────────┼─────────┼──────────┼───────┼──────────┤         │
+│ │ cn-sweet-buffalo:v0.10.0             │ cn-sweet-buffalo             │ running │ healthy │ 0        │ wall  │ (none)   │         │
+│ └──────────────────────────────────────┴──────────────────────────────┴─────────┴─────────┴──────────┴───────┴──────────┘         │
+│                                                                                                                                   │
+│ Dependencies                                                                                                                      │
+│   hello_receiver:v1 ➔ hello_world_param:v1                                                                                        │
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+我们需要分别为 `hello_receiver:v1` 和 `hello_world_param:v1` 至少启动一个实例。
+启动顺序本身不影响消息投递：后启动的订阅者仍能收到绑定之后发布的所有消息，以及配置了[消息保留](/zh-hans/advanced_guides/topics/#retaining-the-latest-value)的话题所保留的最新消息。但启动顺序会约束 `--link` 标志：由于生产者实例必须已经存在才能在该标志中被指定，因此生产者需要先启动。
+下面启动一个 `hello_world_param:v1` 实例：
+```
+$ peppy node run hello_world_param:v1 name=planet
+Running node hello_world_param:v1...
+Starting node hello_world_param:v1 with instance_id 'gifted-moser-9365' and 1 argument(s)...
+Calling node_run for hello_world_param:v1 (instance_id=gifted-moser-9365)...
+Log file: /home/ubuntu/.peppy/logs/run/gifted-moser-9365_20260124_100215_412Z.log
+Started node instance 'gifted-moser-9365' (pid: 76981)
+```
+
+由于该节点需要一个 `name` 参数，我们在启动时传入了这个实参。记下输出中生产者的实例 ID（这里是 `gifted-moser-9365`）：消费者只会接收显式绑定到其槽位的生产者发出的消息，因此启动接收节点时需要用到这个 ID。
+现在启动 `hello_receiver` 节点，使用 `--link LINK_ID@INSTANCE_ID` 将其 `hello_world_param` 槽位绑定到该生产者实例：
+```
+$ peppy node run hello_receiver:v1 --link hello_world_param@gifted-moser-9365
+Running node hello_receiver:v1...
+Starting node hello_receiver:v1 with instance_id 'vigorous-buck-8117' and 0 argument(s)...
+Calling node_run for hello_receiver:v1 (instance_id=vigorous-buck-8117)...
+Log file: /home/ubuntu/.peppy/logs/run/vigorous-buck-8117_20260124_100243_907Z.log
+Started node instance 'vigorous-buck-8117' (pid: 77190)
+```
+
+如果未通过 `--link` 绑定生产者槽位则会报错：每个声明的生产者槽位都必须绑定（除非其基数为 `zero_or_more`），否则启动请求会在生成进程前就被拒绝。如果清单中为某个槽位声明了 `cardinality: "zero_or_one"`，则可以改用 `--vacant-link 'SLOT=<why>'` 以未解析状态启动，并注明留空原因。（配对槽位和观察者槽位遵循相同规则：`zero_or_one` 的参与者或观察者槽位使用同一标志，而 `zero_or_more` 槽位则完全无需传链接。）
+
+启动节点后，终端会打印日志文件路径。本例中为 `/home/ubuntu/.peppy/logs/run/vigorous-buck-8117_20260124_100243_907Z.log`。实例的每个进程都会写入独立的日志文件，以实例 ID 和启动时的 UTC 时间命名。
+打开该日志文件：
+```
+[2026-01-24T10:02:47.630+00:00] [stderr]     Finished `release` profile [optimized] target(s) in 0.21s
+[2026-01-24T10:02:47.635+00:00] [stderr]      Running `target/release/hello_receiver`
+[2026-01-24T10:02:51.243+00:00] [stdout] Received from gifted-moser-9365: hello planet count 7
+[2026-01-24T10:02:54.243+00:00] [stdout] Received from gifted-moser-9365: hello planet count 8
+[2026-01-24T10:02:57.244+00:00] [stdout] Received from gifted-moser-9365: hello planet count 9
+```
+
+可以看到已经收到了来自 `hello_world_param:v1` 实例的消息！
+
+## 使用不同参数启动第二个实例 [#starting-a-second-instance-with-different-parameters]
+
+接下来我们再进一步。假设我们需要使用不同的参数启动第二个实例，可以这样运行：
+```
+$ peppy node run hello_world_param:v1 name=you
+Running node hello_world_param:v1...
+Starting node hello_world_param:v1 with instance_id 'admiring-black-0614' and 1 argument(s)...
+Calling node_run for hello_world_param:v1 (instance_id=admiring-black-0614)...
+Log file: /home/ubuntu/.peppy/logs/run/admiring-black-0614_20260124_100412_118Z.log
+Started node instance 'admiring-black-0614' (pid: 78063)
+```
+
+正在运行的接收者仍然只绑定了 `gifted-moser-9365`，因此不会收到新生产者的消息：该槽位采用默认基数 `one`，只能绑定恰好一个生产者，也只有该绑定生产者的消息会送达。若要改读新实例的消息，请重新启动接收者并将其绑定到新实例：
+```
+$ peppy node stop vigorous-buck-8117
+$ peppy node run hello_receiver:v1 -i vigorous-buck-8117 \
+    --link hello_world_param@admiring-black-0614
+Running node hello_receiver:v1...
+Starting node hello_receiver:v1 with instance_id 'vigorous-buck-8117' and 0 argument(s)...
+```
+检查这次新运行的日志：
+```
+$ tail /home/ubuntu/.peppy/logs/run/vigorous-buck-8117_20260124_100441_052Z.log
+[2026-01-24T10:04:47.085+00:00] [stdout] Received from admiring-black-0614: hello you count 1
+[2026-01-24T10:04:50.085+00:00] [stdout] Received from admiring-black-0614: hello you count 2
+[2026-01-24T10:04:53.086+00:00] [stdout] Received from admiring-black-0614: hello you count 3
+[2026-01-24T10:04:56.085+00:00] [stdout] Received from admiring-black-0614: hello you count 4
+```
+现在接收者只订阅 `admiring-black-0614`。`gifted-moser-9365` 仍在持续发布消息，但由于没有任何绑定指向它，它的消息不会送达任何槽位。（如需同时消费两个生产者，请将槽位声明为 `one_or_more` 基数并多次传入 `--link`，每次指定一个生产者；或者声明两个 `one` 基数的槽位，分别为每个生产者分配独立的 `link_id`；详见[绑定与路由](/zh-hans/advanced_guides/topics/#bindings-and-routing)。）
+
+```
+$ peppy stack list
+┌────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ Core node: cn-sweet-buffalo (host: robot-host)                                                                                             │
+├────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ Node stack                                                                                                                                 │
+│                                                                                                                                            │
+│ ┌──────────────────────────────────────┬───────┬───────────┬────────────────────────────────────────────────────────────────────┐          │
+│ │ NODE                                 │ STAGE │ INSTANCES │ PATH                                                               │          │
+│ ├──────────────────────────────────────┼───────┼───────────┼────────────────────────────────────────────────────────────────────┤          │
+│ │ cn-sweet-buffalo:v0.10.0             │ Root  │ 1 running │ ~/workspace/peppy                                                  │          │
+│ │ hello_receiver:v1                    │ Ready │ 1 running │ ~/.peppy/built_nodes/hello_receiver_v1/a0c3e8f51b72d946.tar.zst    │          │
+│ │ hello_world_param:v1                 │ Ready │ 2 running │ ~/.peppy/built_nodes/hello_world_param_v1/4e7b2d19c6a8f053.tar.zst │          │
+│ └──────────────────────────────────────┴───────┴───────────┴────────────────────────────────────────────────────────────────────┘          │
+│                                                                                                                                            │
+│ Instance bindings                                                                                                                          │
+│                                                                                                                                            │
+│ ┌──────────────────────────────────────┬──────────────────────────────┬─────────┬─────────┬──────────┬───────┬───────────────────────────┐ │
+│ │ NODE                                 │ INSTANCE                     │ STATUS  │ HEALTH  │ RESTARTS │ CLOCK │ BINDINGS                  │ │
+│ ├──────────────────────────────────────┼──────────────────────────────┼─────────┼─────────┼──────────┼───────┼───────────────────────────┤ │
+│ │ cn-sweet-buffalo:v0.10.0             │ cn-sweet-buffalo             │ running │ healthy │ 0        │ wall  │ (none)                    │ │
+│ ├──────────────────────────────────────┼──────────────────────────────┼─────────┼─────────┼──────────┼───────┼───────────────────────────┤ │
+│ │ hello_receiver:v1                    │ vigorous-buck-8117           │ running │ healthy │ 0        │ wall  │ hello_world_param →       │ │
+│ │                                      │                              │         │         │          │       │ admiring-black-0614@cn-sw │ │
+│ │                                      │                              │         │         │          │       │ eet-buffalo               │ │
+│ ├──────────────────────────────────────┼──────────────────────────────┼─────────┼─────────┼──────────┼───────┼───────────────────────────┤ │
+│ │ hello_world_param:v1                 │ gifted-moser-9365            │ running │ healthy │ 0        │ wall  │ (none)                    │ │
+│ │                                      │ admiring-black-0614          │ running │ healthy │ 0        │ wall  │ (none)                    │ │
+│ └──────────────────────────────────────┴──────────────────────────────┴─────────┴─────────┴──────────┴───────┴───────────────────────────┘ │
+│                                                                                                                                            │
+│ Dependencies                                                                                                                               │
+│   hello_receiver:v1 ➔ hello_world_param:v1                                                                                                 │
+└────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+`Instance bindings` 表格清晰展示了路由关系：`hello_receiver` 实例将其 `hello_world_param` 槽位解析为我们所绑定的那一个生产者，并以 `instance_id@core_node`（完整线路地址）显示。槽位永远只会接收来自已绑定生产者的消息：这正是上面 `vigorous-buck-8117` 只打印 `admiring-black-0614` 的消息、而不打印 `gifted-moser-9365` 消息的原因。
+
+---
+我们将在进阶指南中深入探讨[服务](/zh-hans/advanced_guides/services/)与[动作](/zh-hans/advanced_guides/actions/)，它们的底层工作原理基本相同。
+如需更多话题、服务和动作的使用示例，请参考[此仓库](https://github.com/Peppy-bot/nodes-hub.git)中的节点。

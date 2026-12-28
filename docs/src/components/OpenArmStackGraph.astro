@@ -26,6 +26,13 @@
  * mujoco option and the openarm_sim fragment's web_commander option, if
  * those change.
  */
+const t = Astro.locals.t;
+const ariaLabel = t('peppy.stackGraph.ariaLabel');
+const legendCommands = t('peppy.stackGraph.legendCommands');
+const legendReadiness = t('peppy.stackGraph.legendReadiness');
+const legendEngineLinks = t('peppy.stackGraph.legendEngineLinks');
+const caption = t('peppy.stackGraph.caption');
+const pauseAnimation = t('peppy.stackGraph.pauseAnimation');
 ---
 
 <div class="stack-graph-frame">
@@ -33,7 +40,7 @@
 		class="stack-graph"
 		viewBox="0 -12 660 518"
 		role="img"
-		aria-label="Node graph of the openarm_simulation launcher with the mujoco option, drawn as a bimanual robot. alpha_commander_inst, the browser control panel, sits at the top and streams commands down to alpha_backbone_inst, the coordinator. The backbone holds four limb pairs with simulation_inst, the MuJoCo simulation at the base: an arm pair and a gripper pair per side, drawn as the arms running out along the shoulders and down into the simulation. alpha_init_inst on the spine joins the robot into the simulation and reports it ready up to the backbone. Each pair streams measured state back the other way, and the panel observes the four pairs on the backbone."
+		aria-label={ariaLabel}
 	>
 		<defs>
 			<radialGradient id="sgHaloViolet" cx="50%" cy="50%" r="50%">
@@ -192,25 +199,22 @@
 			<g class="stack-graph__links stack-graph__links--command">
 				<line x1="18" y1="22" x2="44" y2="22"></line>
 			</g>
-			<text x="52" y="26">commands</text>
+			<text x="52" y="26">{legendCommands}</text>
 			<g class="stack-graph__links stack-graph__links--ready">
 				<line x1="18" y1="44" x2="44" y2="44"></line>
 			</g>
-			<text x="52" y="48">readiness</text>
+			<text x="52" y="48">{legendReadiness}</text>
 			<g class="stack-graph__links stack-graph__links--engine">
 				<line x1="18" y1="66" x2="44" y2="66"></line>
 			</g>
-			<text x="52" y="70">engine links</text>
+			<text x="52" y="70">{legendEngineLinks}</text>
 		</g>
 
-		<text class="stack-graph__caption" x="330" y="492" text-anchor="middle"
-			>Each limb pair streams measured state back the other way; the panel observes the four
-			pairs on the backbone.</text
-		>
+		<text class="stack-graph__caption" x="330" y="492" text-anchor="middle">{caption}</text>
 	</svg>
 	<label class="stack-graph__pause" data-pagefind-ignore>
 		<input type="checkbox" class="stack-graph__pause-input" />
-		Pause animation
+		{pauseAnimation}
 	</label>
 </div>
 

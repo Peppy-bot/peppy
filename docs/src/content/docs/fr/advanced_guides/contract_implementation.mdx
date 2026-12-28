@@ -1,0 +1,890 @@
+---
+title: Implémentation de contrats
+description: Déclarez des contrats de messages réutilisables et laissez les nœuds les implémenter explicitement, afin que les consommateurs puissent se lier à n'importe quel producteur implémentant au moment du lancement
+sidebar:
+  order: 7
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+Un nœud Peppy peut soit déclarer ses `topics`, `services` et `actions` nativement dans son propre `peppy.json5`, soit implémenter un **contrat** défini séparément. Un contrat est un document autonome muni de son propre `peppy_schema: "contract/v1"` qui nomme un ensemble de topics, services et actions. Les producteurs implémentent le contrat ; les consommateurs dépendent du contrat. Les deux côtés désignent le contrat par `(name, tag)`, et le lanceur lie un producteur implémentant au consommateur au moment du lancement.
+
+L'implémentation de contrat est l'abstraction adaptée lorsque plusieurs nœuds fournissent la même capacité. Un pilote `realsense_d405`, un pilote `zed_2i` et un `mujoco_depth_camera_sim` exposent tous le même topic `video_stream`. Sans contrats, chaque consommateur devrait coder en dur l'un de ces noms de producteurs. Avec les contrats, le consommateur demande le contrat `depth_camera:v1` et le lanceur choisit quel pilote physique (ou son équivalent simulé) remplit l'emplacement. Pour comparer l'implémentation de contrat aux autres manières de relier des nœuds, voir [Choisir un modèle de communication](/fr/advanced_guides/communication_patterns/).
+
+## Les trois éléments [#the-three-pieces]
+
+### 1. Le document de contrat [#1-the-contract-document]
+
+Un contrat réside dans son propre fichier au sein d'un dépôt analysé par Peppy (voir [Dépôts](/fr/advanced_guides/repositories/)). Il utilise `peppy_schema: "contract/v1"` et déclare les mêmes formes de `topics` / `services` / `actions` que sur un nœud, à ceci près que le bloc `interfaces` constitue le contrat lui-même, sans séparation `emits` / `consumes` :
+
+```json5
+// depth_camera/peppy.json5 (inside a registered repo)
+{
+  peppy_schema: "contract/v1",
+  manifest: {
+    name: "depth_camera",
+    tag: "v1",
+    description: ["A depth camera: a stream of its frames, and a service that gives the settings of that stream."],
+  },
+  interfaces: {
+    topics: [
+      {
+        name: "video_stream",
+        description: "Each picture of the camera, with its size and its encoding.",
+        qos_profile: "sensor_data",
+        message_format: {
+          header: { $type: "object", frame: "string", timestamp: "time", capture_index: "u32" },
+          encoding: "string",
+          width: "u32",
+          height: "u32",
+          data: { $type: "array", $items: "u8", $description: "The pixels of the picture, row by row, in its encoding." },
+        },
+      },
+    ],
+    services: [
+      {
+        name: "video_stream_info",
+        description: "The size, the frame rate and the encoding of the stream.",
+        response_message_format: {
+          width: "u32",
+          height: "u32",
+          frames_per_second: "u8",
+          encoding: "string",
+        },
+      },
+    ],
+  },
+}
+```
+
+#### Types d'échec [#failure-kinds]
+
+Les réponses d'erreur de services ainsi que les objectifs d'actions refusés ou échoués renvoient toujours un **type d'échec** typé issu d'un ensemble fermé. Chaque fournisseur peut renvoyer les cinq types intégrés de Peppy :
+
+| `failure_kind` | Signification |
+| --- | --- |
+| `attempt_failed` | L'exécution n'a pas réussi à produire un résultat. |
+| `timeout` | Le délai interne du fournisseur a expiré. |
+| `precondition_failed` | Une précondition requise n'était pas satisfaite. |
+| `resource_unavailable` | Le robot, le membre ou l'hôte cible n'est plus disponible. |
+| `rejected` | Requête ou objectif refusé pour une autre raison. |
+
+Un contrat peut ajouter des types propres à son domaine dans une table de premier niveau `failure_kinds` (nom -> description), puis les référencer dans la liste `failure_kinds` de chaque service ou action :
+
+```json5
+{
+  peppy_schema: "contract/v1",
+  manifest: { name: "limb_motion", tag: "v1", description: ["The motions of the arms and the grippers of a robot."] },
+  failure_kinds: {
+    unreachable: "No plan to the target",
+    leader_streaming: "A leader streams a limb of the goal",
+  },
+  interfaces: {
+    actions: [
+      { name: "move_arm", /* ... */ failure_kinds: ["unreachable", "leader_streaming"] },
+      { name: "move_gripper", /* ... */ failure_kinds: ["leader_streaming"] },
+    ],
+  },
+}
+```
+
+Règles :
+- Les noms de types comportent de 1 à 64 lettres ASCII minuscules, chiffres et `_`, commencent par une lettre et ne peuvent pas masquer les types intégrés de Peppy.
+- Chaque description doit être non vide, chaque type listé doit être déclaré dans `failure_kinds` (sans doublon) et chaque type déclaré doit être utilisé par au moins un membre.
+- La génération de code émet une énumération `FailureKind` et un type `Failure` par membre ; les types non déclarés sont rejetés par les fournisseurs, les clients et le [serveur MCP](/fr/advanced_guides/mcp/). Voir [Comment se termine un objectif](/fr/advanced_guides/actions/#how-a-goal-ends) et [Réponses d'erreur](/fr/advanced_guides/services/#error-replies).
+
+#### Marques [#marks]
+
+Un contrat peut attacher des étiquettes sémantiques à tout topic, service ou action via une liste `marks`. Peppy attribue un comportement particulier à une marque intégrée : **`moves_robot`**, destinée à tout membre capable de déplacer un robot (pinces incluses) ou de modifier l'état d'un dispositif physique. Les membres qui ne font qu'arrêter le mouvement (comme `stop` de `robot_stop`) l'omettent, de même que ceux qui se contentent de vérifier un mouvement (comme `check_arm_move`) :
+
+```json5
+{
+  peppy_schema: "contract/v1",
+  manifest: { name: "limb_motion", tag: "v1", description: ["The motions of the arms and the grippers of a robot."] },
+  interfaces: {
+    actions: [
+      { name: "move_arm", marks: ["moves_robot"], /* ... */ },
+    ],
+    services: [
+      { name: "check_arm_move", /* ... */ },
+    ],
+  },
+}
+```
+
+Les noms de marques utilisent `snake_case` (1 à 64 octets, lettres ASCII minuscules et chiffres, chaque mot commençant par une lettre, séparateurs `_` uniques). Les listes doivent être non vides et sans doublon. Les marques personnalisées sont conservées telles quelles et exposées via l'[API codec](/fr/advanced_guides/codec_api/). Les champs individuels d'un message peuvent aussi déclarer `$marks` et `$enum` ([Format de message](/fr/reference/message_format/#enum-modifier)).
+
+#### Descriptions [#descriptions]
+
+Chaque contrat requiert `manifest.description` (une liste de paragraphes dont le premier est le résumé) et une `description` sur chaque topic, service et action. Les champs de message peuvent également inclure `$description` ([Descriptions](/fr/reference/concepts/#descriptions)).
+
+Ces descriptions sont exposées par l'[API codec](/fr/advanced_guides/codec_api/#parse-a-contract), `peppy repo show`, [`peppy node describe`](/fr/advanced_guides/calling_instances/#peppy-node-describe) et le [serveur MCP](/fr/advanced_guides/mcp/#the-published-schemas). Les commentaires JSON5 sont ignorés par tous les outils.
+
+Après `peppy repo refresh`, les contrats sont mis en cache par `name:tag` quel que soit leur nom de fichier (identifiés par `peppy_schema: "contract/v1"`). Exécutez `peppy repo show <name>:<tag>` pour lister tous les nœuds qui implémentent ou consomment un contrat ([Afficher ce à quoi une requête correspond](/fr/advanced_guides/repositories/#show-what-a-query-matches)).
+
+### 2. Un producteur qui implémente le contrat [#2-a-producer-that-implements-the-contract]
+
+Un nœud producteur revendique un contrat dans `manifest.implements`. Chaque entrée nomme un contrat par `(name, tag)` et définit un `link_id` pour l'emplacement. Le producteur liste ensuite **chaque** membre du contrat comme entrée explicite adossée au contrat dans sa section `interfaces`, en référençant l'emplacement via ce `link_id` :
+
+<Tabs>
+  <TabItem label="Python">
+    ```json5
+    // realsense_d405/peppy.json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "realsense_d405",
+        tag: "v1",
+        description: ["The driver of an Intel RealSense D405 depth camera. It needs a D405 on a USB port of its machine."],
+        implements: [
+          { name: "depth_camera", tag: "v1", link_id: "cam" },
+        ],
+      },
+      interfaces: {
+        topics: {
+          emits: [
+            { link_id: "cam", name: "video_stream" },
+          ],
+        },
+        services: {
+          exposes: [
+            { link_id: "cam", name: "video_stream_info" },
+          ],
+        },
+      },
+      execution: {
+        language: "python",
+        build_cmd: ["uv", "sync"],
+        run_cmd: ["uv", "run", "realsense_d405"],
+      },
+    }
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```json5
+    // realsense_d405/peppy.json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "realsense_d405",
+        tag: "v1",
+        description: ["The driver of an Intel RealSense D405 depth camera. It needs a D405 on a USB port of its machine."],
+        implements: [
+          { name: "depth_camera", tag: "v1", link_id: "cam" },
+        ],
+      },
+      interfaces: {
+        topics: {
+          emits: [
+            { link_id: "cam", name: "video_stream" },
+          ],
+        },
+        services: {
+          exposes: [
+            { link_id: "cam", name: "video_stream_info" },
+          ],
+        },
+      },
+      execution: {
+        language: "rust",
+        build_cmd: ["cargo", "build", "--release"],
+        run_cmd: ["./target/release/realsense_d405"],
+      },
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+Une entrée adossée à un contrat a la forme `{link_id, name}`, accompagnée d'un bloc optionnel `refine` décrit [ci-dessous](#refining-the-contracts-generic-arrays) et, dans `topics.emits`, d'un champ optionnel `rate_hz` : la [fréquence](/fr/advanced_guides/stack_topics/#declaring-the-rate-of-a-topic) à laquelle ce nœud publie le topic, qui remplace la fréquence du contrat. La description, la structure, la QoS et la [rétention](/fr/advanced_guides/topics/#retaining-the-latest-value) proviennent du document de contrat, jamais du manifeste : un champ `description`, `message_format`, `qos_profile`, `retention` ou une charge utile de service/action déclaré en ligne sur une entrée adossée à un contrat est rejeté dès l'analyse. Le champ `name` est un sélecteur strict, identique octet pour octet à un membre déclaré par le contrat.
+
+Le nœud producteur s'appelle `realsense_d405`, et non `depth_camera`. Les deux noms sont indépendants. Le seul élément qui fait de `realsense_d405` un `depth_camera` valide est la déclaration explicite dans `implements`. Après `peppy node sync`, la génération de code émet les mêmes modules `video_stream` et `video_stream_info` que ceux qu'obtiendrait un nœud déclarant les formats nativement, imbriqués sous le `link_id` de l'emplacement `implements` (`emitted_topics/cam/video_stream`), et non sous le nom ou le tag du contrat.
+
+#### La couverture complète est obligatoire [#full-coverage-is-mandatory]
+
+L'ensemble des entrées adossées à un contrat référençant un emplacement doit couvrir chaque membre de son contrat exactement une fois, sans entrée supplémentaire. Une implémentation partielle est rejetée lors de `node add` / `node sync` avec un seul différentiel agrégé par emplacement incomplet, listant en une fois chaque entrée manquante, inconnue, dupliquée ou de mauvais type :
+
+```
+contract `uvc_camera:v1` (implements slot `cam`) is not fully implemented: every
+contract member needs exactly one contract-backed entry in `interfaces`
+referencing link_id `cam`; missing: [video_stream_info (service), set_contrast (service)]
+```
+
+C'est tout le sens de la conception par entrées explicites : le `peppy.json5` du nœud montre exactement ce qu'il émet et expose, et le démon garantit que la liste est complète.
+
+#### Règles relatives à `link_id` [#link_id-rules]
+
+Les `link_id` de `implements` partagent un unique espace de noms plat avec ceux de `depends_on.{nodes,contracts,daemon,pairings,pairing_observers}` ; toute collision est rejetée à l'analyse. Le sens de la relation compte :
+
+- `services.exposes` et `actions.exposes` ne peuvent référencer qu'un emplacement `manifest.implements`.
+- `topics.emits` peut référencer un emplacement `manifest.implements` ou un emplacement `depends_on.pairings`, car un rôle d'[appairage](/fr/advanced_guides/pairing/) produit les topics du document tout autant qu'il en consomme.
+- `services.consumes` et `actions.consumes` ne peuvent référencer qu'un emplacement `depends_on.{nodes,contracts}` ; un document d'appairage ne déclare que des topics, il n'expose donc ni service ni action à consommer.
+- `topics.consumes` peut également référencer un emplacement `depends_on.pairings`, en nommant un topic émis par le rôle symétrique, ou un emplacement `depends_on.pairing_observers`, en nommant un topic émis par le rôle observé.
+
+Choisissez des noms courts et sémantiques pour les `link_id` de `implements` (`cam`, `collision`, `hw_ready`, `moves`), dans le même esprit que côté consommateur, plutôt que de répéter le nom du contrat.
+
+Un même nœud peut implémenter plusieurs contrats (par exemple `depth_camera:v1` et `uvc_camera:v1` sous des `link_id` distincts) et satisfait alors tout emplacement consommateur demandant l'un ou l'autre. Un nœud peut implémenter chaque contrat `(name, tag)` au plus une fois ; gérer plusieurs instances d'une même capacité relève des instances de nœuds et des [appairages](/fr/advanced_guides/pairing/), non d'entrées `implements` répétées. Un nœud peut également implémenter un contrat *et* dépendre de ce même contrat sous un autre `link_id` (le motif relais).
+
+Une entrée native et une entrée adossée à un contrat peuvent porter le même nom sur un même producteur : les deux sont séparées dans des espaces de noms distincts au niveau des modules générés, des clés de schéma et des clés réseau.
+
+#### Raffiner les tableaux génériques du contrat [#refining-the-contracts-generic-arrays]
+
+Un contrat laisse un tableau générique lorsque sa longueur est une propriété du matériel qui l'implémente plutôt que de l'interface. Un contrat `limb_motion` déclare `joint_positions: { $type: "array", $items: "f64" }` avec « une entrée par articulation du bras », car un contrat destiné aux bras robotiques ne peut pas fixer le nombre d'articulations de tous les bras. Le nœud pilotant un bras donné le connaît et l'indique grâce à un bloc `refine` sur l'entrée :
+
+```json5
+actions: {
+  exposes: [
+    {
+      link_id: "moves",
+      name: "move_arm_joints",
+      // This arm has seven joints: pin the contract's generic joint vectors.
+      refine: {
+        goal_service: { request_message_format: { joint_positions: { $length: 7 } } },
+        result_service: { response_message_format: { final_joint_positions: { $length: 7 } } },
+      },
+    },
+  ],
+},
+```
+
+Le bloc reflète la structure du membre jusqu'au tableau et porte `{ $length: N }` à la feuille : une entrée topic raffine `message_format`, une entrée service `request_message_format` et/ou `response_message_format`, une entrée action `goal_service`, `feedback_topic` et/ou `result_service`. On descend dans les objets imbriqués en nommant leurs champs, et dans un tableau d'objets via `$items` :
+
+```json5
+refine: {
+  message_format: {
+    arm: { joint_positions: { $length: 7 } },
+    fingers: { $items: { joint_positions: { $length: 3 } } },
+  },
+},
+```
+
+Le code généré reprend exactement la structure du contrat avec ces longueurs fixées et rien d'autre de modifié : `[f64; 7]` au lieu de `Vec<f64>` en Rust, une `list[float]` à longueur vérifiée en Python, exactement comme le produit un `$length: 7` natif. Les consommateurs continuent de générer leur code à partir du contrat tel qu'il est écrit et restent génériques. Les deux interopèrent parce qu'un tableau à longueur fixe et un tableau à longueur variable partagent le même encodage réseau ; `$length` ne fait que spécialiser les types du nœud qui raffine et ajouter ses contrôles de longueur. Un objectif dont le tableau n'a pas la longueur fixée est rejeté par le serveur d'action généré avant même l'exécution du gestionnaire d'objectifs du nœud, comme tout autre objectif impossible à décoder (voir [Traiter les objectifs](/fr/advanced_guides/actions/#handling-goals)). Les raffinements restent invisibles aux autres composants : le schéma d'exposition MCP, `stack benchmark` et les vérifications de liaison au lancement lisent tous le document de contrat.
+
+Le contenu d'un bloc `refine` est vérifié lors de la résolution du contrat, à `node add` / `node sync`, avec tous les problèmes d'une entrée signalés en une seule fois :
+
+- chaque chemin épinglé doit désigner un tableau déclaré par le contrat, et ce tableau doit être générique : un tableau déjà fixé par le contrat est refusé, que les longueurs concordent ou non, car c'est le contrat qui fixe cette longueur ;
+- les éléments du tableau doivent être des scalaires (la même règle que pour un `$length` natif) : `string`, `bytes`, `time` et les objets ne peuvent pas être fixés ;
+- `$items` ne descend que dans un tableau d'objets, et les noms de champs imbriqués uniquement dans un objet.
+
+```
+entry `move_arm_joints` (link_id `moves`) refines contract `limb_motion:v1` in ways the document
+does not admit: `goal_service.request_message_format.arm_id`: `$length` and `$items` apply to
+arrays, but the document declares a `u8`; `result_service.response_message_format.position`:
+the document already fixes the length at 3
+```
+
+Un défaut de couverture sur l'emplacement est signalé en premier ; les raffinements sont vérifiés une fois que l'emplacement liste les bons membres. La structure propre du bloc (feuille contenant exactement `$length`, aucun bloc vide, aucun modificateur de forme tel que `$type` à l'intérieur) est vérifiée dès l'analyse, où `refine` sur une entrée native est aussi rejeté : une entrée native possède son propre format et pose `$length` dans son propre `message_format`.
+
+Le raffinement fonctionne à l'identique côté consommateur : une entrée `depends_on.contracts` dans `topics.consumes`, `services.consumes` ou `actions.consumes` peut porter le même bloc `refine`, pour un consommateur qui connaît le matériel auquel il sera lié. Une entrée `depends_on.nodes` ne le peut pas : une dépendance de nœud se résout vers le format natif du producteur, pris tel quel. Les entrées adossées à un appairage raffinent les topics de leur document d'appairage de la même manière ; voir [Appairage](/fr/advanced_guides/pairing/#refining-the-pairings-generic-arrays).
+
+### 3. Un consommateur qui dépend du contrat [#3-a-consumer-that-depends-on-the-contract]
+
+Un consommateur référence un contrat via `manifest.depends_on.contracts` plutôt que `depends_on.nodes`. Chaque dépendance de contrat porte un `link_id` (exactement comme une dépendance de nœud), mais son `(name, tag)` désigne le contrat plutôt qu'un producteur concret :
+
+<Tabs>
+  <TabItem label="Python">
+    ```json5
+    // video_reconstruction/peppy.json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "video_reconstruction",
+        tag: "v1",
+        description: ["A node that makes a video from the frames of one depth camera. It needs no device."],
+        depends_on: {
+          contracts: [
+            { name: "depth_camera", tag: "v1", link_id: "rear_camera" },
+          ],
+        },
+      },
+      interfaces: {
+        topics: {
+          consumes: [
+            {
+              name: "video_stream",
+              link_id: "rear_camera",
+            },
+          ],
+        },
+      },
+      execution: {
+        language: "python",
+        build_cmd: ["uv", "sync"],
+        run_cmd: ["uv", "run", "video_reconstruction"],
+      },
+    }
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```json5
+    // video_reconstruction/peppy.json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "video_reconstruction",
+        tag: "v1",
+        description: ["A node that makes a video from the frames of one depth camera. It needs no device."],
+        depends_on: {
+          contracts: [
+            { name: "depth_camera", tag: "v1", link_id: "rear_camera" },
+          ],
+        },
+      },
+      interfaces: {
+        topics: {
+          consumes: [
+            {
+              name: "video_stream",
+              link_id: "rear_camera",
+            },
+          ],
+        },
+      },
+      execution: {
+        language: "rust",
+        build_cmd: ["cargo", "build", "--release"],
+        run_cmd: ["./target/release/video_reconstruction"],
+      },
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+Le consommateur ne nomme jamais un nœud producteur. Il nomme le contrat, et le lanceur assure la mise en relation.
+
+#### Les dépendances de nœud n'exposent que les interfaces natives [#node-dependencies-expose-native-interfaces-only]
+
+Une entrée consommée dont le `link_id` désigne un emplacement `depends_on.nodes` se résout exclusivement par rapport aux entrées **natives** (sans `link_id`) du producteur. Une interface adossée à un contrat ne peut être consommée que via un emplacement `depends_on.contracts`. Les deux espaces de noms ne pouvant pas se chevaucher, aucune règle de priorité n'est à retenir : consommer un nom que le producteur ne fournit qu'au travers d'un contrat échoue avec une erreur indiquant la dépendance de contrat à déclarer à la place. Cela maintient un adressage réseau sans ambiguïté : une consommation par dépendance de nœud est toujours adressée par nœud, une consommation par dépendance de contrat toujours adressée par contrat.
+
+## Lier un producteur implémentant [#binding-an-implementing-producer]
+
+Le prédicat de correspondance au moment de la liaison est le suivant : *un producteur satisfait un emplacement de contrat si son `manifest.implements` inclut le `(name, tag)` de l'emplacement*. Le nom propre du nœud producteur n'intervient pas. Un nœud `zed_2i:v1` qui implémente `depth_camera:v1` est tout aussi valide pour un emplacement `depth_camera:v1` qu'un nœud `realsense_d405:v1` qui l'implémente.
+
+Les deux instances doivent également lire la même horloge. Une liaison dont le producteur et le consommateur relèvent de [domaines d'horloge](/fr/advanced_guides/system_clock/#clock-domains) différents est refusée avant tout démarrage, car les horodatages qu'elle transporterait n'auraient aucun sens de l'autre côté.
+
+### Lier un emplacement de contrat [#binding-a-contract-slot]
+
+Un emplacement de contrat se lie avec `--link link_id@producer_instance_id` (ou une entrée `links:` du lanceur) dont la valeur pointe vers une instance dont le nœud implémente le contrat demandé :
+
+```json5
+// peppy_launcher.json5
+{
+  peppy_schema: "launcher/v1",
+  description: ["A RealSense D405 camera and a video reconstruction of its frames. It needs a D405 on a USB port."],
+  deployments: [
+    {
+      source: { name: "realsense_d405:v1" },
+      instances: [{ instance_id: "depth_cam_inst1" }],
+    },
+    {
+      source: { name: "video_reconstruction:v1" },
+      instances: [{
+        instance_id: "video_rec_1",
+        links: { rear_camera: "depth_cam_inst1" },
+      }],
+    },
+  ],
+}
+```
+
+Le même exemple en ligne de commande, en lançant le producteur puis le consommateur lié :
+
+```sh
+peppy node run --instance-id depth_cam_inst1 realsense_d405:v1
+peppy node run --instance-id=video_rec_1 --link rear_camera@depth_cam_inst1 video_reconstruction:v1
+```
+
+Si `depth_cam_inst1` était à la place une instance d'un nœud sans `implements`, le lanceur rejetterait la liaison avec une erreur `BindingContractNotImplemented` citant le contrat attendu et le `(name, tag)` réel du producteur. Le nom du nœud producteur ne le sauve **pas** : un nœud nommé `depth_camera:v1` qui omet de déclarer `implements: [{ depth_camera, v1, link_id }]` est traité comme n'importe quel autre nœud non implémentant.
+
+### Un emplacement par producteur implémentant [#one-slot-per-implementing-producer]
+
+Le nombre de producteurs implémentants liés à un emplacement dépend de sa [cardinalité](/fr/advanced_guides/topics/#dependency-cardinality) déclarée : exactement un par défaut, au plus un pour `zero_or_one`, un ensemble choisi par l'application pour `one_or_more` / `zero_or_more`. Un consommateur lisant plusieurs producteurs implémentants peut soit déclarer un emplacement de contrat par producteur (donnant à chacun un rôle distinct dans le code), soit déclarer un unique emplacement à cardinalité multiple lié à tout l'ensemble derrière une seule API. Dans les deux cas, les emplacements de contrat constituent la forme naturelle d'une consommation plusieurs-vers-un dont l'application choisit les membres : télémétrie, supervision ou tout consommateur lisant des données d'un ensemble de producteurs déterminé au lancement. Chaque emplacement `one` / `one_or_more` déclaré doit être lié, et un emplacement `zero_or_one` doit être lié ou déclaré vacant ; un lancement qui en laisse un non satisfait est rejeté. (Pour une relation bidirectionnelle exclusive 1:1 entre deux instances précises, utilisez plutôt un [appairage](/fr/advanced_guides/pairing/).)
+
+```json5
+manifest: {
+  depends_on: {
+    contracts: [
+      { name: "depth_camera", tag: "v1", link_id: "left_cam" },
+      { name: "depth_camera", tag: "v1", link_id: "right_cam" },
+      { name: "depth_camera", tag: "v1", link_id: "overhead_cam" },
+    ],
+  },
+}
+```
+
+Chaque clé de liaison nomme directement le `link_id` de son emplacement, et chaque producteur lié doit implémenter le contrat. Les mêmes règles de routage que pour les dépendances de nœuds s'appliquent ; voir [Liaisons et routage](/fr/advanced_guides/topics/#bindings-and-routing).
+
+#### Plusieurs instances productrices sous une même identité de nœud [#multiple-producer-instances-under-the-same-node-identity]
+
+Un cas fréquent consiste à déployer plusieurs instances d'un même nœud implémentant (par exemple trois caméras `realsense_d405:v1` branchées sur un même robot). Chaque caméra reçoit son propre emplacement : le consommateur déclare une dépendance de contrat par caméra et consomme le topic de chaque caméra via le `link_id` correspondant :
+
+<Tabs>
+  <TabItem label="Python">
+    ```json5
+    // video_reconstruction/peppy.json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "video_reconstruction",
+        tag: "v1",
+        description: ["A node that makes one video from the frames of three depth cameras: front, back left and back right. It needs no device."],
+        depends_on: {
+          contracts: [
+            { name: "depth_camera", tag: "v1", link_id: "front" },
+            { name: "depth_camera", tag: "v1", link_id: "back_left" },
+            { name: "depth_camera", tag: "v1", link_id: "back_right" },
+          ],
+        },
+      },
+      interfaces: {
+        topics: {
+          consumes: [
+            { name: "video_stream", link_id: "front" },
+            { name: "video_stream", link_id: "back_left" },
+            { name: "video_stream", link_id: "back_right" },
+          ],
+        },
+      },
+      execution: {
+        language: "python",
+        build_cmd: ["uv", "sync"],
+        run_cmd: ["uv", "run", "video_reconstruction"],
+      },
+    }
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```json5
+    // video_reconstruction/peppy.json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "video_reconstruction",
+        tag: "v1",
+        description: ["A node that makes one video from the frames of three depth cameras: front, back left and back right. It needs no device."],
+        depends_on: {
+          contracts: [
+            { name: "depth_camera", tag: "v1", link_id: "front" },
+            { name: "depth_camera", tag: "v1", link_id: "back_left" },
+            { name: "depth_camera", tag: "v1", link_id: "back_right" },
+          ],
+        },
+      },
+      interfaces: {
+        topics: {
+          consumes: [
+            { name: "video_stream", link_id: "front" },
+            { name: "video_stream", link_id: "back_left" },
+            { name: "video_stream", link_id: "back_right" },
+          ],
+        },
+      },
+      execution: {
+        language: "rust",
+        build_cmd: ["cargo", "build", "--release"],
+        run_cmd: ["./target/release/video_reconstruction"],
+      },
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+Le lanceur lie ensuite chaque emplacement à son instance productrice :
+
+```json5
+// peppy_launcher.json5
+{
+  peppy_schema: "launcher/v1",
+  description: ["Three RealSense D405 cameras, front, back left and back right, and one video reconstruction of their frames. It needs the three cameras."],
+  deployments: [
+    {
+      source: { name: "realsense_d405:v1" },
+      instances: [
+        { instance_id: "rs_front" },
+        { instance_id: "rs_back_left" },
+        { instance_id: "rs_back_right" },
+      ],
+    },
+    {
+      source: { name: "video_reconstruction:v1" },
+      instances: [
+        {
+          instance_id: "recon_1",
+          links: {
+            front: "rs_front",
+            back_left: "rs_back_left",
+            back_right: "rs_back_right",
+          },
+        },
+      ],
+    },
+  ],
+}
+```
+
+Les trois liaisons alimentent les trois emplacements, et le consommateur reçoit les flux via les modules `video_stream` générés sous les emplacements `front`, `back_left` et `back_right`. Une quatrième caméra lancée sans emplacement dédié n'atteindrait aucun consommateur : seuls les producteurs liés alimentent un emplacement.
+
+Dans le consommateur, chaque API de topic consommé renvoie l'**identité complète `(core_node, instance_id)` du producteur** aux côtés de la charge utile du message. Le consommateur ne code jamais en dur les identifiants d'instance du lanceur ; il utilise simplement l'identité renvoyée comme clé d'exécution pour maintenir un état par producteur (dernière image, compteur d'images, dernier horodatage, etc.) lorsqu'il fusionne ses emplacements dans un agrégat unique, permettant ainsi au lanceur de rediriger un emplacement vers une autre instance implémentante sans toucher au code du consommateur.
+
+<Tabs>
+  <TabItem label="Python">
+    ```python
+    import asyncio
+
+    from peppylib import ProducerRef
+    from peppygen.consumed_topics.front import video_stream as front_video_stream
+    from peppygen.consumed_topics.back_left import video_stream as back_left_video_stream
+    from peppygen.consumed_topics.back_right import video_stream as back_right_video_stream
+
+    frames_by_producer: dict[ProducerRef, Frame] = {}
+
+    async def pump(subscription):
+        async for producer, frame in subscription:
+            # Key by the returned ProducerRef (its full core_node/instance_id
+            # identity); do not compare against a hard-coded name.
+            frames_by_producer[producer] = frame
+            reconstruct(frames_by_producer)
+
+    await asyncio.gather(
+        pump(await front_video_stream.subscribe(node_runner)),
+        pump(await back_left_video_stream.subscribe(node_runner)),
+        pump(await back_right_video_stream.subscribe(node_runner)),
+    )
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use peppygen::consumed_topics::{
+        front::video_stream as front_video_stream,
+        back_left::video_stream as back_left_video_stream,
+        back_right::video_stream as back_right_video_stream,
+    };
+    use peppylib::messaging::ProducerRef;
+    use std::collections::HashMap;
+
+    let mut frames_by_producer: HashMap<ProducerRef, Frame> = HashMap::new();
+
+    let mut front = front_video_stream::subscribe(&node_runner).await?;
+    let mut back_left = back_left_video_stream::subscribe(&node_runner).await?;
+    let mut back_right = back_right_video_stream::subscribe(&node_runner).await?;
+
+    loop {
+        let next = tokio::select! {
+            next = front.next() => next?,
+            next = back_left.next() => next?,
+            next = back_right.next() => next?,
+        };
+        let Some((producer, frame)) = next else { break };
+        // Key by the returned producer identity; do not compare against a
+        // hard-coded name.
+        frames_by_producer.insert(producer, frame);
+        reconstruct(&frames_by_producer);
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+Il en va de même lorsque les producteurs mélangent plusieurs identités de nœuds, dès lors que chacun implémente `depth_camera:v1` : un lanceur peut lier `front` à une instance de `realsense_d405:v1` et `back_left` à une instance de `zed_2i:v1`, car le prédicat de correspondance porte sur la déclaration `implements` et non sur l'identité du nœud. L'identité `(core_node, instance_id)` renvoyée avec chaque message désigne toujours précisément le producteur, quelle que soit l'implémentation dont il provient.
+
+## Épinglage par `sha256` [#sha256-pinning]
+
+Les deux côtés peuvent optionnellement épingler une révision précise d'un contrat par `sha256` :
+
+```json5
+// consumer side
+depends_on: {
+  contracts: [{ name: "depth_camera", tag: "v1", sha256: "aaaa…", link_id: "rear_camera" }],
+}
+
+// producer side
+manifest: {
+  implements: [{ name: "depth_camera", tag: "v1", sha256: "aaaa…", link_id: "cam" }],
+}
+```
+
+Chaque côté vérifie indépendamment son `sha256` épinglé par rapport au document de contrat présent sur disque lors de la résolution du cache. Peppy refuse de démarrer un nœud dont la révision de contrat épinglée est absente du cache. Les deux côtés ne sont pas croisés : un producteur qui épingle le `sha256` du contrat en cache et un consommateur sans épinglage peuvent tout de même se lier, dès lors que chacun passe ses propres vérifications. `peppy repo show <name>:<tag>` affiche l'épinglage de chaque implémenteur et consommateur à côté de l'empreinte du document publié, afin qu'un épinglage qui serait refusé à la synchronisation soit visible avant celle-ci.
+
+## Exemple complet : reconstruction multi-caméras [#worked-example-multi-camera-reconstruction]
+
+En assemblant les éléments ci-dessus, une architecture typique ressemble à ceci :
+
+```
+┌─ depth_camera:v1 (contract)
+│   topics: [video_stream]
+│   services: [video_stream_info]
+│
+├─ realsense_d405:v1          (node)  implements: [{depth_camera, v1, link_id: cam}]
+├─ zed_2i:v1                  (node)  implements: [{depth_camera, v1, link_id: cam}]
+└─ mujoco_depth_camera_sim:v1 (node)  implements: [{depth_camera, v1, link_id: cam}]
+
+video_reconstruction:v1 (consumer)
+   depends_on.contracts: [
+     { depth_camera, v1, link_id: left_cam },
+     { depth_camera, v1, link_id: right_cam },
+     { depth_camera, v1, link_id: overhead_cam },
+   ]
+```
+
+Un lanceur peut relier les trois emplacements à n'importe quelle combinaison de producteurs implémentants :
+
+```json5
+{
+  peppy_schema: "launcher/v1",
+  description: ["Two RealSense D405 cameras and a ZED 2i camera, and a video reconstruction of their frames. It needs the three cameras."],
+  deployments: [
+    {
+      source: { name: "realsense_d405:v1" },
+      instances: [
+        { instance_id: "rs_left" },
+        { instance_id: "rs_right" },
+      ],
+    },
+    {
+      source: { name: "zed_2i:v1" },
+      instances: [
+        { instance_id: "zed_overhead" },
+      ],
+    },
+    {
+      source: { name: "video_reconstruction:v1" },
+      instances: [
+        {
+          instance_id: "recon_1",
+          links: {
+            left_cam: "rs_left",
+            right_cam: "rs_right",
+            overhead_cam: "zed_overhead",
+          },
+        },
+      ],
+    },
+  ],
+}
+```
+
+Chaque clé de liaison nomme le `link_id` de son emplacement, et le lanceur vérifie que chaque cible implémente `depth_camera:v1` : `rs_left` et `rs_right` le font via le nœud producteur `realsense_d405:v1`, et `zed_overhead` via `zed_2i:v1`. L'identité du nœud n'importe jamais, seule compte la déclaration `implements`.
+
+Remplacer `realsense_d405:v1` par `mujoco_depth_camera_sim:v1` dans le lanceur n'exige aucune modification du nœud consommateur, car les deux producteurs implémentent le même contrat et la liaison fonctionne telle quelle.
+
+Une fois la stack lancée, ces dépendances résolues par contrat apparaissent dans les outils aux côtés des dépendances directes. `peppy stack list` les inclut dans sa section **Dependencies**, annotées `(via depth_camera:v1 contract implementation)`, [`peppy stack benchmark`](/fr/advanced_guides/stack_benchmark/) mesure chaque topic, service et action consommé sur l'arête résolue, et [`peppy stack topics`](/fr/advanced_guides/stack_topics/) affiche la fréquence, les pertes et la latence de livraison de chaque topic de contrat. `peppy stack benchmark` trace une flèche épaisse `➔` pour une arête d'implémentation de contrat afin de la distinguer d'une arête directe `depends_on.nodes` (`→`) ; dans `peppy stack list`, toutes les arêtes de dépendance utilisent `➔` et c'est l'annotation `(via ...)` qui distingue celles résolues par contrat.
+
+## Les cycles pilotés par l'appelant sont rejetés [#caller-driven-cycles-are-rejected]
+
+Une dépendance de contrat est volontairement invisible au graphe de dépendances entre nœuds, ce qui permet à deux nœuds de dépendre des contrats l'un de l'autre sans former de cycle structurel (la même propriété sur laquelle reposent les [appairages](/fr/advanced_guides/pairing/)). Pour les **topics**, c'est toujours sûr : une dépendance de topic est passive (« je reçois tout ce qui est publié »), donc deux nœuds peuvent chacun recevoir de l'autre sans ordre d'exécution imposé entre eux.
+
+**Les services et les actions sont différents.** Consommer un contrat de service ou d'action signifie « je vais appeler activement le fournisseur et attendre sa réponse ». Si deux nœuds appellent chacun un service (ou une action) fourni par l'autre, aucun ne peut progresser tant que l'autre ne répond pas : c'est un interblocage requête/réponse. Faire passer les appels par des contrats masque ce cycle au graphe statique, mais ne fait pas disparaître l'interblocage. Peppy reconstruit donc séparément les arêtes *pilotées par l'appelant*, en résolvant chaque dépendance de contrat vers ses fournisseurs implémentants via `manifest.implements`, et rejette tout cycle de services ou d'actions détecté.
+
+### Un exemple rejeté [#an-example-that-is-rejected]
+
+Deux contrats de service, chacun fourni par un nœud :
+
+```json5
+// pose_service/peppy.json5 (contract)
+{
+  peppy_schema: "contract/v1",
+  manifest: { name: "pose_service", tag: "v1", description: ["The pose of a robot on its map."] },
+  interfaces: {
+    services: [
+      {
+        name: "current_pose",
+        description: "The current position and heading of the robot on the map.",
+        response_message_format: { x: "f64", y: "f64", theta: "f64" },
+      },
+    ],
+  },
+}
+
+// obstacle_service/peppy.json5 (contract)
+{
+  peppy_schema: "contract/v1",
+  manifest: { name: "obstacle_service", tag: "v1", description: ["The obstacles of a map."] },
+  interfaces: {
+    services: [
+      {
+        name: "nearest_obstacle",
+        description: "The distance and the bearing of the obstacle nearest to a point of the map.",
+        request_message_format: { x: "f64", y: "f64" },
+        response_message_format: { distance: "f64", bearing: "f64" },
+      },
+    ],
+  },
+}
+```
+
+`localizer` fournit `pose_service` et *appelle* `obstacle_service` ; `mapper` fournit `obstacle_service` et *appelle* `pose_service`. Chaque nœud implémente le contrat qu'il fournit et consomme le service qu'il appelle via un `link_id`, exactement comme un câblage mutuel par topics, sauf que les deux liens consommés sont des **services** :
+
+<Tabs>
+  <TabItem label="Python">
+    ```json5
+    // localizer/peppy.json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "localizer",
+        tag: "v1",
+        description: ["A localizer: it gives the pose of the robot on the map, and asks the mapper for the nearest obstacle."],
+        implements: [
+          { name: "pose_service", tag: "v1", link_id: "pose_out" }, // provides current_pose
+        ],
+        depends_on: {
+          contracts: [
+            { name: "obstacle_service", tag: "v1", link_id: "obstacles" },
+          ],
+        },
+      },
+      interfaces: {
+        services: {
+          exposes: [
+            { link_id: "pose_out", name: "current_pose" },
+          ],
+          consumes: [
+            { name: "nearest_obstacle", link_id: "obstacles" }, // calls mapper
+          ],
+        },
+      },
+      execution: {
+        language: "python",
+        build_cmd: ["uv", "sync"],
+        run_cmd: ["uv", "run", "localizer"],
+      },
+    }
+
+    // mapper/peppy.json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "mapper",
+        tag: "v1",
+        description: ["A mapper: it gives the obstacle nearest to a point, and asks the localizer for the pose of the robot."],
+        implements: [
+          { name: "obstacle_service", tag: "v1", link_id: "obstacles_out" }, // provides nearest_obstacle
+        ],
+        depends_on: {
+          contracts: [
+            { name: "pose_service", tag: "v1", link_id: "pose" },
+          ],
+        },
+      },
+      interfaces: {
+        services: {
+          exposes: [
+            { link_id: "obstacles_out", name: "nearest_obstacle" },
+          ],
+          consumes: [
+            { name: "current_pose", link_id: "pose" }, // calls localizer
+          ],
+        },
+      },
+      execution: {
+        language: "python",
+        build_cmd: ["uv", "sync"],
+        run_cmd: ["uv", "run", "mapper"],
+      },
+    }
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```json5
+    // localizer/peppy.json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "localizer",
+        tag: "v1",
+        description: ["A localizer: it gives the pose of the robot on the map, and asks the mapper for the nearest obstacle."],
+        implements: [
+          { name: "pose_service", tag: "v1", link_id: "pose_out" }, // provides current_pose
+        ],
+        depends_on: {
+          contracts: [
+            { name: "obstacle_service", tag: "v1", link_id: "obstacles" },
+          ],
+        },
+      },
+      interfaces: {
+        services: {
+          exposes: [
+            { link_id: "pose_out", name: "current_pose" },
+          ],
+          consumes: [
+            { name: "nearest_obstacle", link_id: "obstacles" }, // calls mapper
+          ],
+        },
+      },
+      execution: {
+        language: "rust",
+        build_cmd: ["cargo", "build", "--release"],
+        run_cmd: ["./target/release/localizer"],
+      },
+    }
+
+    // mapper/peppy.json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "mapper",
+        tag: "v1",
+        description: ["A mapper: it gives the obstacle nearest to a point, and asks the localizer for the pose of the robot."],
+        implements: [
+          { name: "obstacle_service", tag: "v1", link_id: "obstacles_out" }, // provides nearest_obstacle
+        ],
+        depends_on: {
+          contracts: [
+            { name: "pose_service", tag: "v1", link_id: "pose" },
+          ],
+        },
+      },
+      interfaces: {
+        services: {
+          exposes: [
+            { link_id: "obstacles_out", name: "nearest_obstacle" },
+          ],
+          consumes: [
+            { name: "current_pose", link_id: "pose" }, // calls localizer
+          ],
+        },
+      },
+      execution: {
+        language: "rust",
+        build_cmd: ["cargo", "build", "--release"],
+        run_cmd: ["./target/release/mapper"],
+      },
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+Les deux arêtes pilotées par l'appelant forment un cycle :
+
+```
+localizer ── calls obstacle_service (nearest_obstacle) ──▶ mapper
+    ▲                                                        │
+    └────────── calls pose_service (current_pose) ◀──────────┘
+```
+
+Quel que soit le nœud ajouté en second, il est rejeté à l'ajout avec une erreur `ServiceActionContractCycle`. Le nœud fautif n'est **pas** enregistré et la stack reste inchangée :
+
+```
+service dependency cycle through contracts involving localizer:v1 -> mapper:v1 (closing dependency `obstacle_service:v1`). service request/response cycles deadlock and are not allowed; only topics may be bidirectional. If these providers are not actually cross-bound, pin the binding or split the contract.
+```
+
+Le même rejet s'applique quelle que soit la façon de câbler : directement via `depends_on.nodes`, via des contrats, via le lanceur (`peppy stack launch`) ou incrémentalement par commandes séparées. Ajouter les nœuds un par un n'assouplit pas la règle : le premier nœud est accepté parce que son fournisseur n'est pas encore présent, mais dès que le second rend les deux sens résolubles, la vérification globale du démon détecte le cycle et rejette ce second nœud.
+
+### Deux propriétés de cette vérification [#two-properties-of-the-check]
+
+- **Elle est conservatrice (au niveau des types).** La vérification raisonne sur les identités de nœuds et leurs `implements` déclarés, et non sur le producteur exact vers lequel pointe un `--link` précis. Si un contrat de service ou d'action compte plusieurs fournisseurs implémentants et qu'un seul d'entre eux referme un cycle, la configuration est tout de même rejetée, car *n'importe quel* fournisseur implémentant pourrait être lié à l'emplacement cyclique. Si vous rencontrez ce cas, épinglez la liaison sur un fournisseur non cyclique ou scindez le contrat afin que la capacité cyclique ne soit pas déclarée sur le contrat partagé.
+- **Les topics ne comptent jamais.** Seuls les liens consommés en tant que *service* ou *action* créent une arête pilotée par l'appelant. Les deux mêmes nœuds câblés pour consommer le `link_id` l'un de l'autre sous forme de **topic** sont acceptés, car les abonnements passifs ne peuvent pas provoquer d'interblocage, ce qui est exactement le principe de l'[appairage](/fr/advanced_guides/pairing/).
+
+### Comment corriger ce cas [#how-to-fix-it]
+
+Si les deux nœuds doivent réellement échanger des données, modélisez cet échange sans cycle piloté par l'appelant :
+
+- Transformez au moins un sens en flux de **topic** plutôt qu'en service ou action : les abonnements passifs ne provoquent jamais d'interblocage. Si les deux nœuds entretiennent une relation exclusive 1:1, modélisez les deux sens par un [appairage](/fr/advanced_guides/pairing/).
+- Ou modélisez l'échange requête/réponse sous forme d'[action](/fr/advanced_guides/actions/), unidirectionnelle par construction (le client dépend du serveur), qui ne requiert donc jamais d'arête de retour.
+
+Voir [Pourquoi uniquement des topics ?](/fr/advanced_guides/pairing/#why-topics-only) pour l'explication complète de la distinction entre topics, services et actions.
+
+## Ce que l'implémentation de contrat n'est pas [#what-contract-implementation-is-not]
+
+- **L'implémentation est explicite.** Un nœud qui émet nativement `video_stream` sans déclarer `implements: [{ depth_camera, v1, link_id }]` ne satisfait **pas** un emplacement de contrat `depth_camera:v1`, même si tous les champs correspondent. Le contrat repose sur la déclaration explicite `implements` et les entrées explicites par membre, pas sur un typage structurel implicite (*duck typing*).
+- **L'identité du nœud est sans importance.** Un producteur dont le nom et le tag coïncident par hasard avec le `(name, tag)` d'un contrat est traité comme n'importe quel autre producteur : il ne satisfait l'emplacement que s'il déclare `implements`. L'inverse est également vrai : un producteur nommé `realsense_d405:v1` satisfait un emplacement `depth_camera:v1` dès qu'il implémente le contrat.
+- **L'implémentation ne transite pas par les dépendances de nœud.** `depends_on.nodes` désigne toujours un nœud producteur précis par `(name, tag)` et n'expose que ses interfaces *natives* ; c'est `depends_on.contracts` qui introduit la correspondance par implémentation et la consommation adressée par contrat. Les deux coexistent sur un même consommateur.

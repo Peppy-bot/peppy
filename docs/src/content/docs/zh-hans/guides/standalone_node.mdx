@@ -1,0 +1,188 @@
+---
+title: 独立节点
+description: 学习如何在将节点添加到节点栈之前对其进行调试
+sidebar:
+  order: 8
+---
+import { Code, Steps, Tabs, TabItem } from '@astrojs/starlight/components';
+
+import standaloneRust from '../../guides/snippets/rust/standalone/src/main.rs?raw';
+import standaloneRustConfig from '../../guides/snippets/rust/standalone/peppy.json5?raw';
+import standaloneRustParams from '../../guides/snippets/rust/standalone/params.json?raw';
+
+import standalonePython from '../../guides/snippets/python/standalone/src/standalone/__main__.py?raw';
+import standalonePythonConfig from '../../guides/snippets/python/standalone/peppy.json5?raw';
+import standalonePythonParams from '../../guides/snippets/python/standalone/params.json?raw';
+
+在开发过程中，反复通过节点栈添加和运行节点的效率非常低。
+在这种场景下，你希望能够像普通的 Rust 或 Python 程序一样直接运行节点，并使用自己习惯的 IDE 进行断点调试。
+
+## 调试节点 [#debugging-a-node]
+
+虽然通过日志调试节点很有帮助，但最直接高效的方式还是启动调试器，单步检查原本要运行在 Peppy 节点栈里的代码。
+为此，`peppy` 支持以“独立模式（standalone mode）”运行节点：它仍然可以与节点栈中的其他节点通信，但本身作为普通进程运行在节点栈之外，使你能够使用标准的调试工具。
+下面我们创建一个新节点：
+
+<Steps>
+1. 初始化节点：
+   <Tabs>
+     <TabItem label="Python">
+       ```sh
+       peppy node init --toolchain uv standalone "A node with no topic, service or action, which takes the parameters of a camera."
+       ```
+     </TabItem>
+     <TabItem label="Rust">
+       ```sh
+       peppy node init --toolchain cargo standalone "A node with no topic, service or action, which takes the parameters of a camera."
+       ```
+     </TabItem>
+   </Tabs>
+
+2. 进入节点目录：
+   ```sh
+   cd standalone
+   ```
+</Steps>
+
+然后将 `peppy.json5` 配置修改为如下内容：
+<Tabs>
+  <TabItem label="Python">
+    <Code code={standalonePythonConfig} lang="json5" title="peppy.json5" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={standaloneRustConfig} lang="json5" title="peppy.json5" />
+  </TabItem>
+</Tabs>
+
+接下来同步节点：
+```sh
+peppy node sync
+```
+
+（如果你想一步完成同步和添加，也可以向 `peppy node add` 传入 `--sync`/`-s`，例如 `peppy node add . -sb` 可同时完成同步、添加和构建。）
+
+现在，如果你尝试直接运行该节点：
+
+<Tabs>
+  <TabItem label="Python">
+    ```sh
+    uv run standalone
+    ```
+    你会遇到如下错误：
+    ```text
+    RuntimeError: missing required parameter(s) for standalone mode: device_path, video. Provide them via StandaloneConfig().with_parameters()
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```sh
+    cargo run
+    ```
+    你会遇到如下错误：
+    ```text
+    Error: NodeArgumentsValidation(MissingParameters(["device_path", "video"]))
+    ```
+  </TabItem>
+</Tabs>
+
+这些参数通常是在 `peppy node run` 时传入的，但既然我们要将该节点作为独立程序运行，就需要在 Peppy 守护进程环境之外提供它们。
+我们可以在项目根目录下创建一个 `params.json` 文件来定义参数：
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={standalonePythonParams} lang="json" title="params.json" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={standaloneRustParams} lang="json" title="params.json" />
+  </TabItem>
+</Tabs>
+
+然后修改源文件以读取该参数文件：
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={standalonePython} lang="python" title="src/standalone/__main__.py" />
+    现在再次运行以下命令：
+    ```sh
+    uv run standalone
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={standaloneRust} lang="rust" title="src/main.rs" />
+    现在再次运行以下命令：
+    ```sh
+    cargo run
+    ```
+  </TabItem>
+</Tabs>
+
+节点现在应该可以正常运行且不再崩溃。
+通过 standalone 配置对象，我们可以从外部 JSON 文件加载参数并传递给节点，从而像普通 Rust/Python 程序一样运行和调试节点。
+请注意，当节点通过 `peppy node run` 启动时，standalone 配置会被完全忽略，此时始终以 `node run` 提供的参数为准。
+
+## 预置槽位绑定 [#seeding-slots]
+
+当节点在守护进程管理下运行时，守护进程会自动注入其[配对](/zh-hans/advanced_guides/pairing/)、[生产者槽位](/zh-hans/advanced_guides/topics/#bindings-and-routing)和[观察者槽位](/zh-hans/advanced_guides/pairing/#observing-several-pairings-through-one-slot)的解析绑定。在独立模式下没有守护进程，因此需要通过 `StandaloneConfig` 手动提供这些绑定：
+
+| 构建方法 | 等效的启动器 / CLI 连线 |
+|---|---|
+| `with_peer_pin(slot, core_node, peer_id, peer_slot)` | 将 `depends_on.pairings` 槽位与对端实例配对。 |
+| `with_peer_pin_in_copy(slot, core_node, peer_id, peer_slot, copy_name)` | 与 `with_peer_pin` 相同，同时标记该对端属于某个启动器副本。 |
+| `with_bound_producer(slot, core_node, producer_id)` | 将 `depends_on.nodes` 或 `depends_on.contracts` 槽位绑定到生产者实例。 |
+| `with_bound_producer_in_copy(slot, core_node, copy_name, fragment_id)` | 与 `with_bound_producer` 相同，用于绑定副本内的生产者（解析为 `<copy_name>_<fragment_id>` 并附带副本元数据）。 |
+| `with_vacant_producer_slot(slot)` | 将 `zero_or_one` 生产者槽位标记为有意留空（`{ vacant: "..." }`）。 |
+| `with_observed_source(slot, core_node, source_id, source_slot)` | 向 `depends_on.pairing_observers` 槽位添加一个被观察源。 |
+
+<Tabs>
+  <TabItem label="Python">
+```python
+standalone_config = (
+    StandaloneConfig()
+    .with_parameters(params)
+    .with_peer_pin("arm", "core_x", "arm_1", "controller")
+    .with_bound_producer("camera", "core_x", "front_camera")
+    .with_vacant_producer_slot("greeter")
+    .with_observed_source("watch", "core_x", "arm_1", "controller")
+)
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+let standalone_config = StandaloneConfig::new()
+    .with_parameters(&params)
+    .with_peer_pin("arm", "core_x", "arm_1", "controller")
+    .with_bound_producer("camera", "core_x", "front_camera")
+    .with_vacant_producer_slot("greeter")
+    .with_observed_source("watch", "core_x", "arm_1", "controller");
+```
+  </TabItem>
+</Tabs>
+
+独立模式下的槽位规则与启动校验完全一致：
+
+- **多次调用按顺序累积**：适用于多基数槽位（与多次传入 `--link` 标志一致）。
+- **启动时强制校验基数**：`one` 必须有且仅有 1 个条目，`one_or_more` 至少需要 1 个，`zero_or_more` 可以省略，`zero_or_one` 需要 1 个条目或显式调用 `with_vacant_producer_slot(...)`。
+- **未知的 `link_id`**：仅记录一条警告并忽略，不会导致启动崩溃。
+
+## 选择时钟 [#choosing-the-clock]
+
+在独立模式下，使用 `with_clock(ClockBinding)` 选择节点的[时钟域](/zh-hans/advanced_guides/system_clock/#clock-domains)：
+
+| 绑定方式 | 作用 |
+|---|---|
+| `ClockBinding.wall()` | 默认操作系统墙钟。 |
+| `ClockBinding.consumer(domain, domain_core, incarnation, pub_core, pub_id)` | 读取由另一个实例发布的仿真时钟域。 |
+| `ClockBinding.publisher(domain, domain_core, incarnation)` | 发布一个仿真时钟域（启用 `ClockPublisher.for_node`）。 |
+
+由 `peppygen.clock.init`（Rust 中为 `peppygen::clock::init`）返回的[实例时钟](/zh-hans/advanced_guides/system_clock/#reading-the-clock-in-a-node)会遵循此绑定，行为与在守护进程下运行时一致。在 `wall()` 模式下读取机器时钟；在 `consumer(...)` 模式下读取指定发布者的时钟节拍，在发布者开始发布前 `now_ns` 会报告未就绪，`started()`、等待与循环步进均会阻塞等待；在 `publisher(...)` 模式下读取节点自身 `ClockPublisher` 提交的时间点。
+
+```python
+from peppylib.clock import ClockBinding
+
+standalone_config = (
+    StandaloneConfig()
+    .with_parameters(params)
+    .with_clock(
+        ClockBinding.consumer("simulation", "core_x", 1, "core_x", "simulation_inst")
+    )
+)
+```

@@ -1,0 +1,160 @@
+---
+title: 从 ROS 2 迁移
+description: ROS 2 的术语、工具和工作流如何对应到 Peppy
+sidebar:
+  order: 4
+---
+
+import { Steps } from '@astrojs/starlight/components';
+
+[ROS 2](https://docs.ros.org/en/lyrical/About-ROS.html) 是一套用于开发机器人应用的开源工具与库框架。如果你已经熟悉 ROS 2，本页将把常见的 ROS 2 概念映射到对应的 Peppy 概念，并在十一个核心工作流上对比两者的差异。
+
+文中所有 ROS 2 文档链接均对应 Lyrical Luth 发行版。
+
+## ROS 2 术语与 Peppy 术语对照 [#ros-2-terms-and-peppy-terms]
+
+| ROS 2 | Peppy |
+| --- | --- |
+| [Node](https://docs.ros.org/en/lyrical/ROS-Framework/About-Nodes.html) | [节点（Node）](/zh-hans/reference/concepts/#node)（单个运行中的副本称为[节点实例](/zh-hans/reference/concepts/#node-instance)） |
+| [Topic](https://docs.ros.org/en/lyrical/ROS-Framework/interfaces/About-Topics.html) | [主题（Topic）](/zh-hans/advanced_guides/topics/) |
+| [Service](https://docs.ros.org/en/lyrical/ROS-Framework/interfaces/About-Services.html) | [服务（Service）](/zh-hans/advanced_guides/services/) |
+| [Action](https://docs.ros.org/en/lyrical/ROS-Framework/interfaces/About-Actions.html) | [动作（Action）](/zh-hans/advanced_guides/actions/) |
+| [Interface file](https://docs.ros.org/en/lyrical/ROS-Framework/interfaces/Working-with-interfaces/Interface-specifications.html)（`.msg`、`.srv`、`.action`） | 写在 `peppy.json5` 或[契约](/zh-hans/advanced_guides/contract_implementation/)中的[消息格式](/zh-hans/reference/message_format/) |
+| [Quality of Service settings](https://docs.ros.org/en/lyrical/ROS-Framework/interfaces/topics/About-Quality-of-Service-Settings.html) | 主题上的 [`qos_profile`](/zh-hans/advanced_guides/topics/#emitting-a-topic) |
+| [Parameter](https://docs.ros.org/en/lyrical/ROS-Framework/About-Parameters.html) | [参数](/zh-hans/guides/parameters/) |
+| [Package](https://docs.ros.org/en/lyrical/ROS-Framework/client-libraries/Working-with-Client-Libraries/Creating-Your-First-ROS2-Package.html#what-is-a-ros-2-package)（`package.xml`） | [节点目录](/zh-hans/guides/first_node/#project-structure)（`peppy.json5`） |
+| [Workspace](https://docs.ros.org/en/lyrical/ROS-Framework/client-libraries/Working-with-Client-Libraries/Creating-A-Workspace/Creating-A-Workspace.html#background) | [仓库（Repository）](/zh-hans/advanced_guides/repositories/)：用于索引节点、启动器和契约的本地目录或 Git 仓库 |
+| [Launch file](https://docs.ros.org/en/lyrical/Developer-Tools/About-Launch.html) | [启动器（Launcher）](/zh-hans/guides/launch_files/) |
+| [ROS graph](https://docs.ros.org/en/lyrical/ROS-Framework/How-ROS-Works.html#the-ros-graph) | [节点栈（Node Stack）](/zh-hans/reference/concepts/#node-stack) |
+| [`ros2` 命令](https://docs.ros.org/en/lyrical/Developer-Tools/Introspection-and-analysis/About-Command-Line-Tools.html) | `peppy` 命令 |
+| `ros2 run` | [`peppy node run`](/zh-hans/guides/node_stack/#starting-your-node) |
+| `ros2 launch` | [`peppy stack launch`](/zh-hans/guides/launch_files/#launching-from-a-repository) |
+| `ros2 node list` | [`peppy stack list`](/zh-hans/guides/node_stack/#checking-node-status) |
+| `ros2 node info` | [`peppy node info`](/zh-hans/guides/node_stack/#inspecting-a-node-with-peppy-node-info) |
+| `ros2 topic echo` | [`peppy node echo`](/zh-hans/guides/node_stack/#calling-a-running-instance) |
+| `ros2 topic hz`、`ros2 topic delay` | [`peppy stack topics`](/zh-hans/advanced_guides/stack_topics/)：持续统计所有主题的频率、丢包情况和投递延迟，一次查看全部 |
+| `colcon build` | [`peppy node build`](/zh-hans/guides/node_stack/#building-hello_world) |
+
+## 计算图 [#the-graph]
+
+**ROS 2**：节点在运行时的代码中动态创建发布者和订阅者（例如[编写简单的 Python 发布者和订阅者](https://docs.ros.org/en/lyrical/ROS-Framework/client-libraries/Working-with-Client-Libraries/Writing-A-Simple-Py-Publisher-And-Subscriber.html#write-the-publisher-node)中的 `create_publisher`）。[自动发现（Discovery）](https://docs.ros.org/en/lyrical/ROS-Framework/About-Nodes.html#discovery)在启动后动态连接节点。通常使用 `ros2 node list` 或 `rqt_graph` 检查运行中的计算图（详见[理解 ROS 2 主题](https://docs.ros.org/en/lyrical/ROS-Framework/interfaces/topics/Understanding-ROS2-Topics/Understanding-ROS2-Topics.html)），并依赖 [ROS 2 Daemon](https://docs.ros.org/en/lyrical/Developer-Tools/Introspection-and-analysis/About-Command-Line-Tools.html#ros-2-daemon-background-discovery-service) 缓存辅助查询。
+
+**Peppy**：每台机器上的守护进程维护一个[节点栈](/zh-hans/reference/concepts/#node-stack)，它是一个基于 `peppy.json5` 中 `depends_on.nodes` 声明构建的有向无环图，而非在运行时代码中临时拼装。所有依赖边在添加节点时即完成校验，早于任何实例启动。`peppy stack list` 会打印每个守护进程上的节点、实例绑定与依赖关系（传入 `--json` 可输出 JSON）。[契约](#contracts)依赖不会添加静态图边，`peppy stack list` 会将其展示为显式的实例绑定。
+
+## 接口与启动前错误检查 [#interfaces-and-errors-before-the-start]
+
+**ROS 2**：`.msg`、`.srv` 和 `.action` 文件仅定义消息类型（详见[接口规范](https://docs.ros.org/en/lyrical/ROS-Framework/interfaces/Working-with-interfaces/Interface-specifications.html)），需要通过 `CMakeLists.txt` 和 `package.xml` 构建（[自定义 ROS 2 接口](https://docs.ros.org/en/lyrical/ROS-Framework/client-libraries/Working-with-Client-Libraries/Custom-ROS2-Interfaces.html)）。主题名以字符串形式写在节点代码里。由于主题允许没有发布者（[Topics](https://docs.ros.org/en/lyrical/ROS-Framework/interfaces/About-Topics.html#publish-subscribe)），拼错主题名只会在运行时静默失效，导致收不到任何消息。
+
+**Peppy**：`peppy.json5` 是节点身份、接口、参数及构建/运行命令的唯一事实来源（[节点](/zh-hans/reference/concepts/#node)）。`peppy node sync` 会为每个接口生成带类型的 Rust 或 Python 模块（[发布消息](/zh-hans/advanced_guides/topics/#publishing-messages)），节点代码完全无需手写原始主题字符串。消费者在 `depends_on` 中声明数据来源，Peppy 会在启动任何实例之前验证每个依赖是否存在且暴露了所需接口（[依赖机制](/zh-hans/reference/concepts/#how-dependencies-work)）。
+
+## 单独运行与测试单个节点 [#running-and-testing-one-node-alone]
+
+**ROS 2**：`ros2 run` 启动包含一个或多个节点的可执行文件（[节点管理](https://docs.ros.org/en/lyrical/ROS-Framework/About-Nodes.html#node-management)），可通过 `--prefix 'gdb -ex run --args'` 进行调试（[在 ROS 2 中获取回溯](https://docs.ros.org/en/lyrical/Developer-Tools/Debugging/Getting-Backtraces-in-ROS-2.html)）。集成测试使用 `launch_testing`（[集成测试](https://docs.ros.org/en/lyrical/Developer-Tools/Debugging/Testing/Integration.html)），需要手写模拟发布者/订阅者节点，并借助 `WaitForTopics` 等辅助工具做同步。
+
+**Peppy**：在独立模式（standalone mode）下，节点可以直接在任意 IDE 或调试器中通过 `cargo run` 或 `uv run <node>` 运行，同时照常与运行中的节点栈通信（[调试节点](/zh-hans/guides/standalone_node/#debugging-a-node)）。
+
+在自动化测试方面，`peppy node sync` 会为每个依赖生成强类型的模拟对象（mock）以及进程内测试框架（[sync 生成的内容](/zh-hans/advanced_guides/testing/#what-sync-generates)）。传入 `-r` 可直接从仓库解析依赖，无需将其添加到节点栈（[从仓库同步](/zh-hans/advanced_guides/repositories/#syncing-against-repositories)）。测试运行时无需守护进程、无需外部二进制文件、也无需 `sleep` 等待，启动同步完全通过确定性就绪屏障完成（[第一个测试](/zh-hans/advanced_guides/testing/#a-first-test)）。
+
+## 构建工具 [#build-tools]
+
+**ROS 2**：使用自有的构建系统（`ament`）和工作空间工具（`colcon`）来管理 CMake 与 setuptools 包（[创建包](https://docs.ros.org/en/lyrical/ROS-Framework/client-libraries/Working-with-Client-Libraries/Creating-Your-First-ROS2-Package.html#what-is-a-ros-2-package)、[Colcon 教程](https://docs.ros.org/en/lyrical/ROS-Framework/client-libraries/Working-with-Client-Libraries/Colcon-Tutorial.html#build-the-workspace)）。开发时需要运行 `colcon build` 构建工作空间，执行 `source install/local_setup.bash`，再用 `ros2 run` 启动节点。
+
+**Peppy**：没有自定义构建系统。节点就是标准的各语言项目（Rust 使用 `cargo`，Python 使用 `uv`，或者只要引入生成的 `.peppy/libs/peppygen` 和 `peppylib` 路径，即可使用 `pip`、`poetry` 或 `pixi` 等任意工具）。`peppy.json5` 指定 `build_cmd` 和 `run_cmd`（[执行配置](/zh-hans/reference/concepts/#execution)）。`peppy node build` 执行 `build_cmd` 并缓存构建产物，`peppy node run` 执行 `run_cmd`。[容器节点](/zh-hans/advanced_guides/containers/)则通过 Apptainer 定义文件构建，不使用 `build_cmd`。
+
+## 多机部署 [#several-machines]
+
+**ROS 2**：同一网络中具有相同 `ROS_DOMAIN_ID` 的节点会自动相互发现（[自动发现](https://docs.ros.org/en/lyrical/ROS-Framework/About-Nodes.html#discovery)）。不过 ROS 2 的 launch 文件不再支持 ROS 1 的 `machine` 标签（[迁移 Launch 文件](https://docs.ros.org/en/lyrical/Migration-and-Upgrades/Migrating-from-ROS1/Migrating-Launch-Files.html#machine)），因此需要在每台机器上分别启动各自的 launch 文件（[双机安全配置](https://docs.ros.org/en/lyrical/Developer-Tools/Launch/Security/Security-on-Two.html#launch-the-nodes)）。
+
+**Peppy**：启动器声明逻辑机器占位符（`core_nodes`），而不是写死主机名（[核心节点链接](/zh-hans/advanced_guides/federation/#core-node-links)）。在每台机器上执行一次 `peppy platform login` 将其注册到同一个项目（[登录](/zh-hans/advanced_guides/platform/#signing-in)），随后只需一条命令即可启动整个分布式节点栈：
+
+```sh
+peppy stack launch --place robot_onboard@self \
+                   --place cloud_inference@cn-atlas-h100 \
+                   split_compute_manipulation
+```
+
+加上 `--local` 即可在单台工作站上直接运行同一个多机启动器，无需修改任何文件（[在没有第二台机器的情况下开发](/zh-hans/advanced_guides/federation/#developing-without-a-second-machine)）。你也可以不借助 Peppy Platform，直接使用自建的 Honez 路由器组建联邦（[在 Peppy Platform 之外组建联邦](/zh-hans/advanced_guides/platform/#federation-outside-the-peppy-platform)）。
+
+## 契约 [#contracts]
+
+**ROS 2**：主题是匿名的，只要发布者和订阅者使用相同的主题名和消息类型就会自动连接（[Topics](https://docs.ros.org/en/lyrical/ROS-Framework/interfaces/About-Topics.html#anonymous)），发布者的可替换性依赖命名约定。接口文件只定义消息类型，不包含主题名、服务名或动作名。
+
+**Peppy**：[契约](/zh-hans/advanced_guides/contract_implementation/#1-the-contract-document)是一份独立文档，将命名好的主题、服务和动作打包在同一个 `name:tag` 下。生产者通过 `manifest.implements` 显式声明实现该契约，并覆盖其中的全部成员（[生产者](/zh-hans/advanced_guides/contract_implementation/#2-a-producer-that-implements-the-contract)）；消费者则声明 `depends_on.contracts`（[消费者](/zh-hans/advanced_guides/contract_implementation/#3-a-consumer-that-depends-on-the-contract)）。启动器将具体的实现实例绑定到消费者槽位，若绑定的实例未实现该契约，Peppy 会在启动前直接拒绝。当不需要抽象替换时，依然可以使用直接节点依赖（`depends_on.nodes`）。
+
+## 用同一个启动器切换仿真与真实硬件 [#simulation-and-real-hardware-with-one-launcher]
+
+**ROS 2**：Launch 文件通过启动参数（`DeclareLaunchArgument` / `<arg>`）配合条件判断（`IfCondition` / `if`）在仿真（[Simulation](https://docs.ros.org/en/lyrical/Capabilities/About-Simulation.html)）和真实硬件之间切换（[使用替换表达式](https://docs.ros.org/en/lyrical/Developer-Tools/Launch/Using-Substitutions.html)）。
+
+**Peppy**：启动器声明**组件轴（component axes）**，即带有可切换选项（如 `mujoco`、`isaac_sim` 或 `real`）的命名槽位（[在启动时切换组件](/zh-hans/guides/launch_files/#swapping-parts-at-launch-time)）。每个组件轴通过 `provides` 声明所有选项共同提供的实例 ID，从而确保切换选项后所有连接依然有效。启动时通过 `--with <option>` 选择具体选项，正如[快速开始](/zh-hans/quickstart/#step-2-launch-the-simulated-robot)所示：`peppy stack launch openarm_simulation --with mujoco`。
+
+## MCP [#mcp]
+
+**ROS 2**：未内置 [Model Context Protocol (MCP)](https://modelcontextprotocol.io) 服务器（[CLI 工具](https://docs.ros.org/en/lyrical/Developer-Tools/Introspection-and-analysis/About-Command-Line-Tools.html#usage)、[相关项目](https://docs.ros.org/en/lyrical/Integrations-and-related/Related-Projects.html)），需要自行集成第三方桥接工具。
+
+**Peppy**：`peppy` 二进制文件内置了 MCP 服务器。[暴露文档（exposure document）](/zh-hans/advanced_guides/mcp/)作为严格的白名单，将契约成员映射为 MCP 原语：主题映射为资源（resource），服务映射为工具（tool），动作映射为动作型工具或 MCP 任务（[暴露文档发布的内容](/zh-hans/advanced_guides/mcp/#what-an-exposure-publishes)）。将暴露文档添加到启动器后，守护进程会自动对外提供服务（[部署暴露文档](/zh-hans/advanced_guides/mcp/#deploy-it)）。未列在暴露文档中的所有接口均保持私有。
+
+## 首次运行其他团队开发的机器人栈 [#the-first-run-of-a-robot-stack-that-another-team-made]
+
+**ROS 2：7 个步骤、4 个工具（`git`、`rosdep`、`colcon` 和 `ros2`）**。步骤对应官方文档的[创建工作空间](https://docs.ros.org/en/lyrical/ROS-Framework/client-libraries/Working-with-Client-Libraries/Creating-A-Workspace/Creating-A-Workspace.html#tasks)与[启动多个节点](https://docs.ros.org/en/lyrical/ROS-Framework/nodes/Working-with-nodes/Launching-Multiple-Nodes/Launching-Multiple-Nodes.html)。
+
+<Steps>
+1. 安装 ROS 2、`colcon`、`git` 和 `rosdep`（[安装指南](https://docs.ros.org/en/lyrical/Get-Started/Installation.html)）。
+2. 加载 ROS 2 环境：`source /opt/ros/<distro>/setup.bash`。
+3. 创建工作空间并克隆源码：`mkdir -p ~/ros2_ws/src && cd ~/ros2_ws/src && git clone <repository>`。
+4. 安装包依赖：`rosdep install -i --from-path src --rosdistro <distro> -y`。
+5. 构建工作空间：`colcon build`。
+6. 打开新终端，重新加载 ROS 2 环境并执行 `source install/local_setup.bash`。
+7. 启动节点栈：`ros2 launch <package> <launch file>`。
+</Steps>
+
+**Peppy：2 个步骤、1 个工具（`peppy`）**。针对默认仓库中的启动器（[快速开始](/zh-hans/quickstart/)）：
+
+<Steps>
+1. 安装 Peppy：`curl -fsSL https://peppy.bot/install.sh | sh`。此命令会安装 CLI、注册守护进程并索引默认仓库（[安装指南](/zh-hans/guides/installation/)）。
+2. 按名称启动：`peppy stack launch <launcher>`（[从仓库启动](/zh-hans/guides/launch_files/#launching-from-a-repository)）。Peppy 会按依赖顺序自动拉取、构建并启动所有节点。
+</Steps>
+
+对于第三方 Git 仓库（需包含已提交的 `peppy_repository.json5`），只需先执行一次 `peppy repo add <repository>` 和 `peppy repo refresh` 注册仓库即可（[添加仓库](/zh-hans/advanced_guides/repositories/#add-a-repository)）。非容器节点要求宿主机上已安装对应的构建工具（如 `uv`、`cargo` 等）。
+
+## 在两个节点之间新增一条消息 [#a-new-message-between-two-nodes]
+
+**ROS 2：5 个步骤**（[创建自定义 msg 和 srv 文件](https://docs.ros.org/en/lyrical/ROS-Framework/client-libraries/Working-with-Client-Libraries/Custom-ROS2-Interfaces.html#tasks)）：
+
+<Steps>
+1. 在 `ament_cmake` 接口包的 `msg/` 目录中添加一个 `.msg` 文件。
+2. 在 `CMakeLists.txt` 中添加 `find_package(rosidl_default_generators REQUIRED)` 和 `rosidl_generate_interfaces(...)`。
+3. 在 `package.xml` 中添加 `rosidl_default_generators`、`rosidl_default_runtime` 和 `rosidl_interface_packages` 条目。
+4. 运行 `colcon build --packages-select <interface_pkg>` 构建接口包。
+5. 在新终端中执行 `source install/setup.bash`。
+</Steps>
+
+然后还需将该接口包添加到每个消费者包的 `package.xml` 中并重新构建（[测试新接口](https://docs.ros.org/en/lyrical/ROS-Framework/client-libraries/Working-with-Client-Libraries/Custom-ROS2-Interfaces.html#test-the-new-interfaces)）。
+
+**Peppy：2 个步骤**（[编写你的第一个节点](/zh-hans/guides/first_node/#writing-your-first-node)）：
+
+<Steps>
+1. 在生产者的 `peppy.json5` 中，于 `interfaces.topics.emits` 下声明该主题及其 `message_format`。
+2. 在节点目录中运行 `peppy node sync` 生成强类型代码。
+</Steps>
+
+在消费者一侧，将生产者添加到 `depends_on.nodes`，把该主题添加到 `interfaces.topics.consumes`，然后运行 `peppy node sync`（或运行 `peppy node sync -r` 从仓库读取接口定义）（[消费主题](/zh-hans/advanced_guides/topics/#consuming-a-topic)）。
+
+## 构建、运行和测试单个 Python 节点的工具 [#the-tools-that-build-run-and-test-one-node-in-python]
+
+**ROS 2：`ament` 与 `colcon`**。需要在工作空间内维护 `package.xml`、`setup.py`、`setup.cfg`、`resource/` 标记文件以及包目录（[ROS 2 包的组成](https://docs.ros.org/en/lyrical/ROS-Framework/client-libraries/Working-with-Client-Libraries/Creating-Your-First-ROS2-Package.html#what-makes-up-a-ros-2-package)）：
+
+<Steps>
+1. **构建**：在工作空间根目录执行 `colcon build`。
+2. **运行**：加载 ROS 2 环境，运行 `source install/local_setup.bash`，再执行 `ros2 run <package> <node>`。
+3. **测试**：执行 `colcon test`（[Python 测试](https://docs.ros.org/en/lyrical/Developer-Tools/Debugging/Testing/Python.html)）。
+</Steps>
+
+**Peppy：标准 Python 工具**。`peppy node init --toolchain uv` 会创建一个附带 `peppy.json5` 的标准 `uv` 项目，`peppy node sync` 会生成本地绑定代码（[项目结构](/zh-hans/guides/first_node/#project-structure)）。所有操作都在节点目录中直接执行：
+
+<Steps>
+1. **构建**：`uv sync --no-editable`（即 `peppy.json5` 中列出的构建命令）。
+2. **独立运行**：`uv run <node>`（[调试节点](/zh-hans/guides/standalone_node/#debugging-a-node)）。
+3. **测试**：`uv run --group dev pytest`（[第一个测试](/zh-hans/advanced_guides/testing/#a-first-test)）。
+</Steps>
+
+Rust 节点遵循完全相同的模式，分别使用 `cargo build --release`、`cargo run` 和 `cargo test`。在节点栈内运行时，`peppy node build` 和 `peppy node run` 会调用 `peppy.json5` 中声明的对应命令。

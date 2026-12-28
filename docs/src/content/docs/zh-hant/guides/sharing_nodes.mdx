@@ -1,0 +1,117 @@
+---
+title: 分享節點
+description: 學習如何分享自己的節點或使用他人的節點
+sidebar:
+  order: 7
+---
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+Peppy 的核心特色之一，就是能輕鬆與他人分享節點。
+以下我們將在另一個終端機中示範如何從[此儲存庫](https://github.com/Peppy-bot/nodes-hub.git)拉取 `uvc_camera` 節點。
+
+由於 `nodes-hub` 是隨附的預設[儲存庫](/zh-hant/advanced_guides/repositories/)之一，`uvc_camera` 已存在於本機索引中，因此您完全不需要輸入 Git 網址，直接以 `name:tag` 即可新增：
+
+```sh
+peppy node add uvc_camera:v1
+```
+
+若要依功能尋找節點，可以搜尋已建立索引的文件名稱與說明。結果表格會顯示每個符合項目的摘要：
+
+```sh
+peppy repo search --text camera
+```
+
+請參閱[搜尋儲存庫](/zh-hant/advanced_guides/repositories/#search-the-repositories)。
+
+儲存庫分享的是節點原始碼，每台新增該節點的機器都會各自建置它。若要分享已預先建置完成的容器節點，請使用 `peppy node publish` 將映像檔發布至 OCI 登錄檔：所有將該登錄檔設為儲存庫的機器都能直接拉取映像檔，無需重新建置。詳見[發布節點](/zh-hant/advanced_guides/publishing/)。
+
+## 從未建立索引的儲存庫新增節點 [#adding-a-node-from-an-unindexed-repository]
+
+如果節點位於未註冊在 `repositories.json5` 中的儲存庫，您仍可直接透過網址新增：
+
+```sh
+peppy node add https://github.com/some-user/custom_nodes.git/uvc_camera
+```
+或
+```sh
+peppy node add --ref main https://github.com/some-user/custom_nodes.git/uvc_camera
+```
+
+網址可以是 HTTPS 或 SSH 格式（`git@host:owner/repo.git`）；SSH 網址會依[透過 SSH 存取私人 Git 儲存庫](/zh-hant/advanced_guides/repositories/#private-git-repositories-over-ssh)所述的驗證機制連線至私人儲存庫。
+
+:::note
+在 `peppy node add` 中使用 `--ref` 時，它對應的是儲存庫的 Git 標籤／版本或提交雜湊；相對地，`peppy node run uvc_camera:v1` 中的標籤則是 `peppy.json5` 裡宣告的節點標籤。`--ref` 僅適用於完整 Git 網址；對 `name:tag` 來源而言，Git ref 是在註冊儲存庫時統一固定於 `repositories.json5` 中。
+:::
+
+
+節點新增完成後，即可啟動它：
+```sh
+peppy node run uvc_camera:v1 device_path=/dev/video0 video.camera_encoding="mjpeg" video.topic_encoding="rgb8" video.frame_rate=25 video.resolution.width=1280 video.resolution.height=720
+```
+
+並檢視其執行日誌：
+```
+$ tail /home/ubuntu/.peppy/logs/run/angry-ride-4256_20260125_163851_604Z.log
+[2026-01-25T16:38:51.860+00:00] [stdout] [uvc_camera] Video params: 1280x720 @ 25 fps, encoding: rgb8
+[2026-01-25T16:38:51.860+00:00] [stdout] [uvc_camera] Starting video loop...
+[2026-01-25T16:38:51.860+00:00] [stdout] [uvc_camera] Video file found: /home/ubuntu/.peppy/instances/angry-ride-4256/assets/robot.mp4
+[2026-01-25T16:38:51.860+00:00] [stdout] [uvc_camera] Opening video file for playback...
+[2026-01-25T16:38:54.892+00:00] [stdout] [uvc_camera] Emitted frame 65
+[2026-01-25T16:38:57.913+00:00] [stdout] [uvc_camera] Emitted frame 129
+[2026-01-25T16:39:00.926+00:00] [stdout] [uvc_camera] Emitted frame 194
+```
+
+可以看到該節點正在持續發出視訊影格。接著我們可以拉取另一個相依於 `uvc_camera` 的節點，讀取這些影格並重建一段短片。
+從範例儲存庫拉取另一個節點：
+<Tabs>
+  <TabItem label="Python">
+```sh
+peppy node add https://github.com/Peppy-bot/example_nodes.git/python/fake_video_reconstruction
+```
+  </TabItem>
+  <TabItem label="Rust">
+```sh
+peppy node add https://github.com/Peppy-bot/example_nodes.git/rust/fake_video_reconstruction
+```
+  </TabItem>
+</Tabs>
+
+啟動該節點：
+```sh
+peppy node run fake_video_reconstruction:v1 video_duration_seconds=5
+```
+
+查看已啟動的 `fake_video_reconstruction` 節點日誌：
+```text
+[2026-01-26T15:35:25.170+00:00] [stdout] Recording 250 frames (5 seconds at 50 fps)...
+[2026-01-26T15:35:27.408+00:00] [stdout] Recorded 50/250 frames (1 seconds)
+[2026-01-26T15:35:29.526+00:00] [stdout] Recorded 100/250 frames (2 seconds)
+[2026-01-26T15:35:31.811+00:00] [stdout] Recorded 150/250 frames (3 seconds)
+[2026-01-26T15:35:34.106+00:00] [stdout] Recorded 200/250 frames (4 seconds)
+[2026-01-26T15:35:36.423+00:00] [stdout] Recorded 250/250 frames (5 seconds)
+[2026-01-26T15:35:36.423+00:00] [stdout] Recording complete. Encoding video...
+[2026-01-26T15:35:37.222+00:00] [stdout] Video saved to: /tmp/.tmpCJoXVL/reconstructed_video.mp4
+```
+
+影片會儲存在暫存目錄中，開啟它即可觀看重建後的機器人影片。
+
+若要分享您自己的節點，有三種方式：
+
+- **Git 儲存庫**：將節點託管於 Git 儲存庫中，撰寫清楚的 `manifest.description`（其第一段會顯示在 `peppy repo search` 中，因此請寫明功能以及所需的硬體或執行環境；請參閱[說明文字](/zh-hant/reference/concepts/#descriptions)），接著執行 `peppy repo index .` 並提交 `peppy_repository.json5`。
+- **封存檔**：您也可以從 Zstandard 壓縮的 tar 封存檔（`.tar.zst`、`.tar.zstd`、`.tzst`）新增節點。封存檔可包含一般檔案、目錄以及不超出封存檔範圍的相對符號連結（禁止 `..`、硬連結、裝置檔或 FIFO）。上限為下載 4 GiB、解壓後 16 GiB。
+- **預先建置的容器**：透過 `peppy node publish` 將容器節點發布至 OCI 登錄檔，讓其他機器直接拉取可直接執行的映像檔，而無需從原始碼建置（請參閱[發布節點](/zh-hant/advanced_guides/publishing/)）。
+
+```sh
+peppy repo index .
+peppy repo index . --check   # what CI runs on your pull request
+```
+
+`peppy repo index` 會確保單一儲存庫內的 `name:tag` 保持唯一，若發現重複會同時列出兩個檔案並予以拒絕。詳見[儲存庫索引](/zh-hant/advanced_guides/repositories/#the-repository-index)。
+
+:::note
+透過 HTTP 下載封存檔具備應對不穩定網路的容錯能力：暫時性錯誤（連線錯誤或 `5xx` 回應）會以短暫退避自動重試，最多嘗試三次。校驗碼不符或用戶端（`4xx`）錯誤則會立即失敗，不會重試。
+:::
+
+:::tip
+當您正在開發相依於 hub 節點的節點，且不想為了重新產生 peppygen 而先執行 `peppy node add` 新增該 hub 節點時，請改用 `peppy node sync -r`（`--include-repositories` 的簡寫）。此旗標可讓常駐程式直接透過[儲存庫快取](/zh-hant/advanced_guides/repositories/#syncing-against-repositories)解析缺少的相依項目。
+:::
