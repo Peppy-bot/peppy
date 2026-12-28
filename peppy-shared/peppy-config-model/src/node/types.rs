@@ -1414,11 +1414,30 @@ where
     deserialize_non_empty_identifier(deserializer, "DaemonTargetDependency.link_id")
 }
 
-fn deserialize_implements_link_id<'de, D>(deserializer: D) -> Result<String, D::Error>
+/// The `link_id` of an implementation slot. The wire carries it as a part of a
+/// segment, so it holds the characters of a name.
+fn deserialize_implements_link_id<'de, D>(deserializer: D) -> Result<Name, D::Error>
 where
     D: Deserializer<'de>,
 {
-    deserialize_non_empty_identifier(deserializer, "ImplementsEntry.link_id")
+    let link_id = deserialize_non_empty_identifier(deserializer, "ImplementsEntry.link_id")?;
+    Name::new(link_id).map_err(de::Error::custom)
+}
+
+/// The `cardinality` of an implementation slot. A slot that a node implements
+/// is never vacant, so `zero_or_one` has no meaning on it.
+fn deserialize_implements_cardinality<'de, D>(deserializer: D) -> Result<Cardinality, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let cardinality = Cardinality::deserialize(deserializer)?;
+    if cardinality == Cardinality::ZeroOrOne {
+        return Err(de::Error::custom(
+            "`manifest.implements` takes no `cardinality: \"zero_or_one\"`: write `one` for a slot \
+             with one endpoint, or `zero_or_more` or `one_or_more` for a slot with named endpoints",
+        ));
+    }
+    Ok(cardinality)
 }
 
 fn deserialize_non_empty_identifier<'de, D>(
@@ -1755,18 +1774,35 @@ pub fn device_slots<'a>(
 /// the slot via `link_id`, which shares one flat namespace with
 /// `depends_on.{nodes,contracts,pairings}` `link_ids`. `sha256` optionally pins
 /// the contract document, with the same semantics as
-/// `ContractDependency::sha256`. Shape-identical to `ContractDependency`
-/// but deliberately a distinct type, because the two point in opposite
-/// directions.
+/// `ContractDependency::sha256`.
+///
+/// A slot offers one endpoint, which links name by the instance and, when the
+/// node implements the contract in several slots, by the slot. A slot whose
+/// `cardinality` is `zero_or_more` or `one_or_more` offers any number of named
+/// endpoints, which the node opens while it runs; a `one_or_more` slot offers
+/// at least one from the end of the node's setup on.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ImplementsEntry {
     pub name: Name,
     pub tag: String,
     #[serde(deserialize_with = "deserialize_implements_link_id")]
-    pub link_id: String,
+    pub link_id: Name,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Cardinality::is_one",
+        deserialize_with = "deserialize_implements_cardinality"
+    )]
+    pub cardinality: Cardinality,
+}
+
+impl ImplementsEntry {
+    /// Whether the slot offers named endpoints.
+    pub fn has_members(&self) -> bool {
+        !self.cardinality.is_scalar()
+    }
 }
 
 /// A participant pairing slot, declared under `depends_on.pairings`: this node

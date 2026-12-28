@@ -5,8 +5,9 @@
 //! `wire::honez_format`.
 
 use crate::call_proof::CallSigning;
+use crate::types::TopicMessage;
 use config::consts::wire_segment_reserved_char;
-use config::runtime::ProducerRef;
+use config::runtime::{EndpointRef, ProducerRef};
 use std::fmt;
 
 /// A validated keyexpr segment. The wire format builds keyexprs by joining
@@ -370,6 +371,47 @@ impl SenderTarget {
     }
 }
 
+impl SenderTarget {
+    /// What a producer of this contract serves at `endpoint`.
+    #[must_use]
+    pub fn at(self, endpoint: EndpointRef) -> ServedTarget {
+        ServedTarget {
+            identity: self,
+            endpoint: Some(endpoint),
+        }
+    }
+}
+
+/// What a service or an action is served as: a node, or a contract at one
+/// endpoint of the instance.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServedTarget {
+    identity: SenderTarget,
+    endpoint: Option<EndpointRef>,
+}
+
+impl From<SenderTarget> for ServedTarget {
+    fn from(identity: SenderTarget) -> Self {
+        Self {
+            identity,
+            endpoint: None,
+        }
+    }
+}
+
+impl ServedTarget {
+    /// The `link_id` wire slot that the target is served under: the endpoint of
+    /// a contract, the reserved default for a node.
+    fn link_id(&self) -> crate::error::Result<Segment> {
+        match (&self.endpoint, self.identity.is_contract()) {
+            (Some(endpoint), true) => endpoint_segment(endpoint),
+            (None, false) => Ok(Segment::default_link_id()),
+            (None, true) => Err(crate::error::Error::ContractNamesNoEndpoint),
+            (Some(_), false) => Err(crate::error::Error::EndpointOnNonContract),
+        }
+    }
+}
+
 /// Returned by [`ContractIdentifier::new`] / [`NodeIdentifier::new`] /
 /// [`PairingIdentifier::new`] / [`SenderTarget::contract`] /
 /// [`SenderTarget::node`] / [`SenderTarget::pairing`] when a name or tag
@@ -478,18 +520,24 @@ impl WirePeer {
     }
 }
 
-/// The address of one instance, as a topic key names it.
+/// The endpoint of a contract that a consumer of the contract emits to, as a
+/// topic key names it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WireInstance {
+pub struct WireDevice {
     pub(crate) core_node: Segment,
     pub(crate) instance_id: Segment,
+    pub(crate) endpoint: EndpointRef,
 }
 
-impl WireInstance {
-    pub fn new(instance: &ProducerRef) -> crate::error::Result<Self> {
+impl WireDevice {
+    pub fn new(device: &ProducerRef) -> crate::error::Result<Self> {
         Ok(Self {
-            core_node: Segment::try_from(instance.core_node.as_str())?,
-            instance_id: Segment::try_from(instance.instance_id.as_str())?,
+            core_node: Segment::try_from(device.core_node.as_str())?,
+            instance_id: Segment::try_from(device.instance_id.as_str())?,
+            endpoint: device
+                .endpoint
+                .clone()
+                .ok_or(crate::error::Error::ContractNamesNoEndpoint)?,
         })
     }
 
@@ -500,6 +548,19 @@ impl WireInstance {
     pub fn instance_id(&self) -> &str {
         &self.instance_id
     }
+
+    pub fn endpoint(&self) -> &EndpointRef {
+        &self.endpoint
+    }
+
+    fn link_id(&self) -> crate::error::Result<Segment> {
+        endpoint_segment(&self.endpoint)
+    }
+}
+
+/// The `link_id` wire slot that names `endpoint`.
+fn endpoint_segment(endpoint: &EndpointRef) -> crate::error::Result<Segment> {
+    Ok(Segment::try_from(endpoint.to_wire_segment())?)
 }
 
 /// Who a topic emission is for.
@@ -510,7 +571,7 @@ pub enum TopicRecipient {
     /// The one peer of a pairing emission.
     Peer(WirePeer),
     /// The one device of a contract emission of a consumer.
-    Device(WireInstance),
+    Device(WireDevice),
 }
 
 impl TopicRecipient {
@@ -522,14 +583,17 @@ impl TopicRecipient {
         }
     }
 
-    /// The one instance the emission is for, when it names one.
+    /// The one instance the emission is for, when it names one: with its
+    /// endpoint when it is a device.
     pub fn instance(&self) -> Option<ProducerRef> {
-        let (core_node, instance_id) = match self {
-            Self::Subscribers => return None,
-            Self::Peer(peer) => (&peer.core_node, &peer.instance_id),
-            Self::Device(device) => (&device.core_node, &device.instance_id),
-        };
-        Some(ProducerRef::new(core_node.as_str(), instance_id.as_str()))
+        match self {
+            Self::Subscribers => None,
+            Self::Peer(peer) => Some(ProducerRef::new(peer.core_node(), peer.instance_id())),
+            Self::Device(device) => Some(
+                ProducerRef::new(device.core_node(), device.instance_id())
+                    .at(device.endpoint.clone()),
+            ),
+        }
     }
 }
 
@@ -541,7 +605,9 @@ impl TopicRecipient {
 /// addressed to whoever subscribes. A pairing emission names the peer it is
 /// for, whatever the cardinality of its slot, so each peer hears its own alone
 /// and an instance that the slot does not pair with hears none. The emission
-/// of a contract by a consumer names the device it is for. [`Self::new`]
+/// of a contract names the endpoint that it belongs to in its `link_id`: the
+/// one that the implementer emits as, or the one of the device that a consumer
+/// emits to. [`Self::new`]
 /// builds the first and refuses a pairing target, [`Self::to_peer`] the second
 /// and [`Self::to_device`] the third.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -564,6 +630,9 @@ impl TopicWireSender {
     ) -> crate::error::Result<Self> {
         if as_target.is_pairing() {
             return Err(crate::error::Error::PairingPublishNamesNoPeer);
+        }
+        if as_target.is_contract() && link_id.is_none() {
+            return Err(crate::error::Error::ContractNamesNoEndpoint);
         }
         Ok(Self {
             as_core_node: Segment::try_from(as_core_node)?,
@@ -610,13 +679,14 @@ impl TopicWireSender {
         if !contract.is_contract() {
             return Err(crate::error::Error::DeviceOnNonContractTopic);
         }
+        let device = WireDevice::new(device)?;
         Ok(Self {
             as_core_node: Segment::try_from(as_core_node)?,
             as_instance_id: Segment::try_from(as_instance_id)?,
             as_target: contract,
-            link_id: Segment::link_id_or_default(None)?,
+            link_id: device.link_id()?,
             as_topic_name: Segment::try_from(as_topic_name)?,
-            recipient: TopicRecipient::Device(WireInstance::new(device)?),
+            recipient: TopicRecipient::Device(device),
         })
     }
 
@@ -634,13 +704,14 @@ impl TopicWireSender {
 /// and [`crate::SourceStats::keyexpr`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TopicPublishKey {
-    /// The instance that publishes.
+    /// The instance that publishes, with its endpoint when it implements the
+    /// contract of the topic.
     pub producer: ProducerRef,
     /// The contract, the node or the pairing the topic belongs to.
     pub target: SenderTarget,
     /// The `link_id` the instance publishes under: the reserved default
-    /// ([`DEFAULT_LINK_ID`]) for a contract or a node, and the `link_id` of
-    /// its slot for a pairing.
+    /// ([`DEFAULT_LINK_ID`]) for a node, the endpoint for a contract, and the
+    /// `link_id` of its slot for a pairing.
     pub link_id: String,
     pub topic: String,
     pub recipient: TopicRecipient,
@@ -677,7 +748,7 @@ pub(crate) enum SubscriptionRecipient {
     Subscribers,
     Pairing(PairingRecipient),
     /// The emissions of the consumers of a contract to one device.
-    Device(WireInstance),
+    Device(WireDevice),
 }
 
 /// Subscriber-side addressing for a topic. `from_core_node` / `from_instance_id` /
@@ -688,7 +759,8 @@ pub(crate) enum SubscriptionRecipient {
 /// slots wildcarded and peppylib's `Subscription` wrapper filters incoming
 /// messages against the bound producer set above the adapter.
 /// `from_link_id` follows the same rule: `Some` pins to a producer's specific
-/// `link_id` (pairing subscriptions), `None` matches any.
+/// `link_id` (a pairing slot, or one endpoint of a contract), `None` matches
+/// any.
 ///
 /// A pairing subscription also says which recipient it stands for
 /// ([`PairingRecipient`]), because a pairing emission names its peer:
@@ -747,15 +819,16 @@ impl TopicWireReceiver {
         if !contract.is_contract() {
             return Err(crate::error::Error::DeviceOnNonContractTopic);
         }
+        let device = WireDevice::new(device)?;
         Ok(Self {
             as_core_node: Segment::try_from(as_core_node)?,
             as_instance_id: Segment::try_from(as_instance_id)?,
             from_core_node: None,
             from_instance_id: None,
             from_target: Some(contract),
-            from_link_id: None,
+            from_link_id: Some(device.link_id()?),
             to_topic: Segment::try_from(to_topic)?,
-            recipient: SubscriptionRecipient::Device(WireInstance::new(device)?),
+            recipient: SubscriptionRecipient::Device(device),
         })
     }
 
@@ -853,36 +926,54 @@ impl TopicWireReceiver {
 
 // ─── Services ────────────────────────────────────────────────────────────────
 
-/// The producer's `(core_node, instance_id)` wire slots of a caller-side
-/// sender: both pinned for a `Some` target, both open for `None`.
-fn producer_slots(
-    target: Option<&ProducerRef>,
-) -> Result<(Option<Segment>, Option<Segment>), SegmentError> {
-    let Some(target) = target else {
-        return Ok((None, None));
-    };
-    let core_node = Segment::try_from(target.core_node.as_str())?;
-    let instance_id = Segment::try_from(target.instance_id.as_str())?;
-    Ok((Some(core_node), Some(instance_id)))
+/// The producer that a caller addresses, as the wire slots of the call: all
+/// open for the discovery probe shape.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ProducerSlots {
+    pub(crate) core_node: Option<Segment>,
+    pub(crate) instance_id: Option<Segment>,
+    /// The endpoint, when the producer implements the contract of the call. A
+    /// node serves its own interfaces under the reserved `_`, which the open
+    /// slot matches.
+    pub(crate) link_id: Option<Segment>,
 }
 
-/// Caller-side addressing for a service. `target` is the producer's full
-/// `(core_node, instance_id)` wire address; `None` is a genuine wildcard
-/// on both slots (the discovery probe shape). The one representable
-/// half-address is core-without-instance via [`Self::scoped_to_core_node`],
-/// for callers that know which core node must answer but cannot know
-/// the producer's per-boot `instance_id`. Instance-without-core stays
-/// unrepresentable at this boundary.
-/// The `link_id` wire slot is always emitted as `*`: producers advertise under
-/// the reserved `_` segment, and Honez's matcher unifies the two.
+impl ProducerSlots {
+    /// The slots of `producer`. An instance can offer several endpoints of one
+    /// contract, so a call of a contract that pins an instance names the
+    /// endpoint too.
+    fn of(producer: Option<&ProducerRef>, target: &SenderTarget) -> crate::error::Result<Self> {
+        let Some(producer) = producer else {
+            return Ok(Self::default());
+        };
+        let link_id = match (&producer.endpoint, target.is_contract()) {
+            (Some(endpoint), true) => Some(endpoint_segment(endpoint)?),
+            (None, false) => None,
+            (None, true) => return Err(crate::error::Error::ContractNamesNoEndpoint),
+            (Some(_), false) => return Err(crate::error::Error::EndpointOnNonContract),
+        };
+        Ok(Self {
+            core_node: Some(Segment::try_from(producer.core_node.as_str())?),
+            instance_id: Some(Segment::try_from(producer.instance_id.as_str())?),
+            link_id,
+        })
+    }
+}
+
+/// Caller-side addressing for a service. `target` is the full wire address of
+/// the producer, with its endpoint for a service of a contract; `None` is a
+/// genuine wildcard on every slot (the discovery probe shape). The one
+/// representable half-address is core-without-instance via
+/// [`Self::scoped_to_core_node`], for callers that know which core node must
+/// answer but cannot know the producer's per-boot `instance_id`.
+/// Instance-without-core stays unrepresentable at this boundary.
 /// `signing` says how the sender signs the call, when it signs it (see
 /// `crate::call_proof`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServiceWireSender {
     pub(crate) bound_core_node: Segment,
     pub(crate) as_instance_id: Segment,
-    pub(crate) target_core_node: Option<Segment>,
-    pub(crate) target_instance_id: Option<Segment>,
+    pub(crate) producer: ProducerSlots,
     pub(crate) to_target: SenderTarget,
     pub(crate) to_service_name: Segment,
     pub(crate) kind: ServiceKind,
@@ -898,14 +989,10 @@ impl ServiceWireSender {
         to_service_name: &str,
         kind: ServiceKind,
     ) -> crate::error::Result<Self> {
-        let bound_core_node = Segment::try_from(bound_core_node)?;
-        let as_instance_id = Segment::try_from(as_instance_id)?;
-        let (target_core_node, target_instance_id) = producer_slots(target)?;
         Ok(Self {
-            bound_core_node,
-            as_instance_id,
-            target_core_node,
-            target_instance_id,
+            bound_core_node: Segment::try_from(bound_core_node)?,
+            as_instance_id: Segment::try_from(as_instance_id)?,
+            producer: ProducerSlots::of(target, &to_target)?,
             to_target,
             to_service_name: Segment::try_from(to_service_name)?,
             kind,
@@ -937,7 +1024,7 @@ impl ServiceWireSender {
 
     /// The core node of the producer, when the sender pins it.
     pub fn target_core_node(&self) -> Option<&str> {
-        self.target_core_node.as_deref()
+        self.producer.core_node.as_deref()
     }
 
     /// Scopes the selector's target `core_node` slot to `target_core_node`
@@ -945,8 +1032,10 @@ impl ServiceWireSender {
     /// half-address. The selector then matches only producers hosted by that
     /// core node, regardless of their per-boot `instance_id`.
     pub fn scoped_to_core_node(mut self, target_core_node: &str) -> crate::error::Result<Self> {
-        self.target_core_node = Some(Segment::try_from(target_core_node)?);
-        self.target_instance_id = None;
+        self.producer = ProducerSlots {
+            core_node: Some(Segment::try_from(target_core_node)?),
+            ..ProducerSlots::default()
+        };
         Ok(self)
     }
 
@@ -955,20 +1044,21 @@ impl ServiceWireSender {
     }
 
     pub fn target_instance_id(&self) -> Option<&str> {
-        self.target_instance_id.as_deref()
+        self.producer.instance_id.as_deref()
     }
 }
 
-/// Server-side addressing for a service. Producers always advertise their
-/// queryables under the reserved default `_` segment at the `link_id` wire
-/// slot; inbound queries carry `*` (callers always wildcard the `link_id`
-/// slot) or the `_` literal, and the dispatch filter at the adapter
-/// accepts both.
+/// Server-side addressing for a service. A producer advertises its queryable
+/// under one literal at the `link_id` wire slot: the endpoint for a service of
+/// a contract, the reserved default `_` for one of a node. An inbound query
+/// carries that literal or `*`, and the dispatch filter at the adapter accepts
+/// both.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServiceWireReceiver {
     pub(crate) bound_core_node: Segment,
     pub(crate) as_instance_id: Segment,
     pub(crate) as_identity: SenderTarget,
+    pub(crate) link_id: Segment,
     pub(crate) as_service_name: Segment,
     pub(crate) kind: ServiceKind,
     /// Precomputed `[root, discriminator, name, tag]` segments of the
@@ -981,15 +1071,17 @@ impl ServiceWireReceiver {
     pub fn new(
         bound_core_node: &str,
         as_instance_id: &str,
-        as_identity: SenderTarget,
+        served: impl Into<ServedTarget>,
         as_service_name: &str,
         kind: ServiceKind,
     ) -> crate::error::Result<Self> {
-        let service_root_prefix = service_root_prefix(&as_identity, kind);
+        let served = served.into();
+        let service_root_prefix = service_root_prefix(&served.identity, kind);
         Ok(Self {
             bound_core_node: Segment::try_from(bound_core_node)?,
             as_instance_id: Segment::try_from(as_instance_id)?,
-            as_identity,
+            link_id: served.link_id()?,
+            as_identity: served.identity,
             as_service_name: Segment::try_from(as_service_name)?,
             kind,
             service_root_prefix,
@@ -1006,16 +1098,12 @@ impl ServiceWireReceiver {
 /// Caller-side addressing for an action. Goal / cancel / result are exposed
 /// as derived [`ServiceWireSender`]s with the appropriate [`ServiceKind`].
 /// Feedback subscription is built per `goal_id` by the transport adapter.
-/// `target` is the producer's full `(core_node, instance_id)` wire address;
-/// `None` is a genuine wildcard on both slots (the discovery probe shape).
-/// The `link_id` wire slot is always `*`: producers advertise under the
-/// reserved `_` segment.
+/// `target` is as in [`ServiceWireSender`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActionWireSender {
     pub(crate) as_core_node: Segment,
     pub(crate) as_instance_id: Segment,
-    pub(crate) target_core_node: Option<Segment>,
-    pub(crate) target_instance_id: Option<Segment>,
+    pub(crate) producer: ProducerSlots,
     pub(crate) to_target: SenderTarget,
     pub(crate) to_action_name: Segment,
 }
@@ -1028,14 +1116,10 @@ impl ActionWireSender {
         to_target: SenderTarget,
         to_action_name: &str,
     ) -> crate::error::Result<Self> {
-        let as_core_node = Segment::try_from(as_core_node)?;
-        let as_instance_id = Segment::try_from(as_instance_id)?;
-        let (target_core_node, target_instance_id) = producer_slots(target)?;
         Ok(Self {
-            as_core_node,
-            as_instance_id,
-            target_core_node,
-            target_instance_id,
+            as_core_node: Segment::try_from(as_core_node)?,
+            as_instance_id: Segment::try_from(as_instance_id)?,
+            producer: ProducerSlots::of(target, &to_target)?,
             to_target,
             to_action_name: Segment::try_from(to_action_name)?,
         })
@@ -1058,23 +1142,25 @@ impl ActionWireSender {
     }
 
     pub fn target_core_node(&self) -> Option<&str> {
-        self.target_core_node.as_deref()
+        self.producer.core_node.as_deref()
     }
 
     pub fn target_instance_id(&self) -> Option<&str> {
-        self.target_instance_id.as_deref()
+        self.producer.instance_id.as_deref()
     }
 
-    /// Returns a clone with `target_core_node` and `target_instance_id`
-    /// overwritten by the given values. Used by `ActionMessenger::send_goal`
-    /// to latch the stored sender to the responding producer after the first
-    /// `goal_response` arrives, so cancel / result / feedback all target the
-    /// winner instead of fanning out to every producer that received the
-    /// wildcard goal.
-    pub fn pinned_to(&self, core_node: &str, instance_id: &str) -> crate::error::Result<Self> {
+    /// This sender pinned to the producer that sent `response`. Used by
+    /// `ActionMessenger::send_goal` to latch the stored sender to the
+    /// responding producer after the first `goal_response` arrives, so cancel /
+    /// result / feedback all target the winner instead of fanning out to every
+    /// producer that received the wildcard goal.
+    pub fn pinned_to(&self, response: &TopicMessage) -> crate::error::Result<Self> {
         let mut out = self.clone();
-        out.target_core_node = Some(Segment::try_from(core_node)?);
-        out.target_instance_id = Some(Segment::try_from(instance_id)?);
+        out.producer = ProducerSlots {
+            core_node: Some(Segment::try_from(response.core_node())?),
+            instance_id: Some(Segment::try_from(response.instance_id())?),
+            link_id: Some(Segment::try_link_id(response.link_id())?),
+        };
         Ok(out)
     }
 
@@ -1082,8 +1168,7 @@ impl ActionWireSender {
         ServiceWireSender {
             bound_core_node: self.as_core_node.clone(),
             as_instance_id: self.as_instance_id.clone(),
-            target_core_node: self.target_core_node.clone(),
-            target_instance_id: self.target_instance_id.clone(),
+            producer: self.producer.clone(),
             to_target: self.to_target.clone(),
             to_service_name: self.to_action_name.clone(),
             kind,
@@ -1092,15 +1177,15 @@ impl ActionWireSender {
     }
 }
 
-/// Server-side addressing for an action. Producers always advertise under the
-/// reserved default `_` `link_id` segment; the adapter accepts `*` or `_` at the
-/// `link_id` wire slot. Per-goal feedback publishes use the goal's own `link_id`
-/// (extracted from the goal request).
+/// Server-side addressing for an action, with the `link_id` slot of
+/// [`ServiceWireReceiver`]. The feedback of a goal and the liveliness of the
+/// action are published under the same one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActionWireReceiver {
     pub(crate) bound_core_node: Segment,
     pub(crate) as_instance_id: Segment,
     pub(crate) as_identity: SenderTarget,
+    pub(crate) link_id: Segment,
     pub(crate) as_action_name: Segment,
 }
 
@@ -1108,13 +1193,15 @@ impl ActionWireReceiver {
     pub fn new(
         bound_core_node: &str,
         as_instance_id: &str,
-        as_identity: SenderTarget,
+        served: impl Into<ServedTarget>,
         as_action_name: &str,
     ) -> crate::error::Result<Self> {
+        let served = served.into();
         Ok(Self {
             bound_core_node: Segment::try_from(bound_core_node)?,
             as_instance_id: Segment::try_from(as_instance_id)?,
-            as_identity,
+            link_id: served.link_id()?,
+            as_identity: served.identity,
             as_action_name: Segment::try_from(as_action_name)?,
         })
     }
@@ -1137,6 +1224,7 @@ impl ActionWireReceiver {
             bound_core_node: self.bound_core_node.clone(),
             as_instance_id: self.as_instance_id.clone(),
             as_identity: self.as_identity.clone(),
+            link_id: self.link_id.clone(),
             as_service_name: self.as_action_name.clone(),
             kind,
             service_root_prefix,

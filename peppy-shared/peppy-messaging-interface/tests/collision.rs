@@ -82,7 +82,7 @@ async fn topic_node_vs_contract_no_collision() {
         "core_pub",
         "pub_inst_contract",
         SenderTarget::contract("widget", "v1").expect("valid contract target"),
-        None,
+        Some("widget"),
         "frames",
     )
     .unwrap();
@@ -179,7 +179,7 @@ async fn topic_untargeted_subscriber_matches_both_node_and_contract() {
         "core_pub",
         "pub_inst_contract",
         SenderTarget::contract("widget", "v1").unwrap(),
-        None,
+        Some("widget"),
         "frames",
     )
     .unwrap();
@@ -243,7 +243,9 @@ async fn service_node_vs_contract_no_collision() {
     let contract_server_receiver = ServiceWireReceiver::new(
         "server_core",
         "server_inst_contract",
-        SenderTarget::contract("widget", "v1").unwrap(),
+        SenderTarget::contract("widget", "v1")
+            .unwrap()
+            .at("widget".parse().expect("a valid endpoint")),
         "ping",
         ServiceKind::Service,
     )

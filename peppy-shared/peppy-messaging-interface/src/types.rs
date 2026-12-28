@@ -1,15 +1,16 @@
 use super::adapters::mock::{MockAdapter, MockPublisher};
 use super::call_proof::{CallProof, SignedCall};
-use super::error::Result;
+use super::error::{Error, Result};
 use super::failure::Failure;
 use super::topic_stats::TopicMeters;
 use super::wire::honez_format::{HonezWireFormat, ServiceReplyAttachment};
 use super::wire::{
-    ActionWireReceiver, ActionWireSender, Segment, ServiceQueryKind, ServiceReplyKind,
-    ServiceWireReceiver, ServiceWireSender, TopicWireReceiver, TopicWireSender,
+    ActionWireReceiver, ActionWireSender, Segment, SenderTarget, ServiceQueryKind,
+    ServiceReplyKind, ServiceWireReceiver, ServiceWireSender, TopicWireReceiver, TopicWireSender,
 };
 use config::namespace::Namespace;
 use config::node::{QoSProfile, TopicRetention};
+use config::runtime::{EndpointRef, ProducerRef};
 use config::write_access::TurnId;
 #[cfg(feature = "honez")]
 use honez::bytes::ZBytes;
@@ -714,9 +715,7 @@ impl CoreNodePresenceList {
 /// Server-side handle yielded by [`MessengerBackend::listen_service`] for a
 /// service or action sub-service. The adapter-owned `_guard` keeps the
 /// producer's one queryable (a Honez `Queryable<()>`, or the mock's
-/// forwarder task) alive. Its keyexpr has `*` at the `link_id` slot, so it
-/// receives the queries for every bound `link_id`. Dropping the handle
-/// undeclares it.
+/// forwarder task) alive. Dropping the handle undeclares it.
 ///
 /// Like [`Subscription`], the channel uses `flume` so the honez reception
 /// callback can `send` synchronously with backpressure rather than dropping
@@ -794,11 +793,6 @@ pub struct IncomingRequest {
     /// and an empty payload, never invoking the user handler). Decoded
     /// from the mandatory query attachment.
     pub kind: ServiceQueryKind,
-    /// The producer-side `link_id` that received this request: the `link_id`
-    /// the adapter claimed for the query, which is always
-    /// [`crate::DEFAULT_LINK_ID`]. Surfaced to action goal handlers so
-    /// per-goal feedback addresses the `link_id` the consumer targeted.
-    pub link_id: String,
     /// Caller's `core_node` segment, parsed from the inbound query selector.
     pub caller_core: String,
     /// Caller's `instance_id` segment, parsed from the inbound query selector.
@@ -912,7 +906,7 @@ impl HonezResponseToken {
             .reply(self.reply_keyexpr.as_str(), payload.into_zbytes())
             .attachment(attachment)
             .await
-            .map_err(|e| crate::error::Error::BackendError(e.to_string()))?;
+            .map_err(|e| Error::BackendError(e.to_string()))?;
         Ok(())
     }
 }
@@ -942,7 +936,7 @@ impl MockResponseToken {
         self.reply_tx
             .send(ServiceReply::new(message, kind))
             .await
-            .map_err(|_| crate::error::Error::BackendError("mock reply channel closed".into()))?;
+            .map_err(|_| Error::BackendError("mock reply channel closed".into()))?;
         Ok(())
     }
 }
@@ -1127,6 +1121,18 @@ impl TopicMessage {
         &self.link_id
     }
 
+    /// The address of the sender as a producer of `target`: with the endpoint
+    /// that it answers or publishes under when `target` is a contract.
+    pub fn producer_of(&self, target: &SenderTarget) -> Result<ProducerRef> {
+        let producer = ProducerRef::new(&*self.core_node, &*self.instance_id);
+        if !target.is_contract() {
+            return Ok(producer);
+        }
+        let endpoint = EndpointRef::from_wire_segment(&self.link_id)
+            .map_err(|error| Error::BackendError(error.to_string()))?;
+        Ok(producer.at(endpoint))
+    }
+
     /// The turn under which a consumer of a contract emitted the message to a
     /// device; `None` on every other message.
     pub fn turn(&self) -> Option<TurnId> {
@@ -1270,24 +1276,20 @@ impl Messenger {
 
     /// Pre-bind a per-goal action-feedback publisher. Mirrors
     /// [`declare_topic_publisher`](Self::declare_topic_publisher) for action
-    /// feedback streams keyed by `goal_id`. `link_id` is the `link_id` parsed
-    /// from the goal's request keyexpr; feedback for a goal must publish
-    /// under the same wire identity the consumer subscribed for, even when
-    /// the producer is bound to multiple `link_ids`.
+    /// feedback streams keyed by `goal_id`.
     pub fn declare_action_feedback_publisher(
         &self,
         recv: &ActionWireReceiver,
-        link_id: &str,
         goal_id: &str,
         qos: PublisherQoS,
     ) -> Result<MessengerPublisher> {
         match &self.adapter {
             #[cfg(feature = "honez")]
             MessengerAdapter::Honez(adapter) => Ok(MessengerPublisher::Honez(
-                adapter.declare_action_feedback_publisher(recv, link_id, goal_id, qos)?,
+                adapter.declare_action_feedback_publisher(recv, goal_id, qos)?,
             )),
             MessengerAdapter::Mock(adapter) => Ok(MessengerPublisher::Mock(
-                adapter.declare_action_feedback_publisher(recv, link_id, goal_id, qos)?,
+                adapter.declare_action_feedback_publisher(recv, goal_id, qos)?,
             )),
         }
     }

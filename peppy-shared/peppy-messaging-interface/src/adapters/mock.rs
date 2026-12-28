@@ -441,11 +441,7 @@ impl MessengerBackend for MockAdapter {
         goal_id: &str,
         buffer: FeedbackBuffer,
     ) -> Result<Subscription> {
-        // Action feedback publishes exactly once per goal (see the wire
-        // comment on `action_feedback_publish`), so there are no secondaries
-        // to drop even though the subscribe keyexpr wildcards the link_id
-        // slot, and a goal's feedback is not a topic the session measures.
-        // See the matching note in `HonezAdapter::subscribe_action_feedback`.
+        // See the note in `HonezAdapter::subscribe_action_feedback`.
         self.subscribe_keyexpr(
             &HonezWireFormat::action_feedback_subscribe(sender, goal_id),
             // A feedback buffer takes its own bound, so the QoS tier, which
@@ -797,12 +793,11 @@ impl MockAdapter {
     pub fn declare_action_feedback_publisher(
         &self,
         recv: &ActionWireReceiver,
-        link_id: &str,
         goal_id: &str,
         _qos: PublisherQoS,
     ) -> Result<MockPublisher> {
         Ok(self.publisher(
-            HonezWireFormat::action_feedback_publish(recv, link_id, goal_id),
+            HonezWireFormat::action_feedback_publish(recv, goal_id),
             None,
             // A goal's feedback is not a topic: no snapshot lists its stream.
             self.meters.unlisted_stream(),
@@ -1004,11 +999,10 @@ impl MockAdapter {
 
 /// Per-queryable forwarder for the mock adapter. Mirrors the honez
 /// adapter's `process_inbound_query`: drains inbound `MockQuery`s, parses
-/// the caller identity and `link_id` slot, claims the producer's default `_`
-/// segment via `ParsedInboundQuery::claim`, builds an [`IncomingRequest`]
+/// the caller identity and `link_id` slot, builds an [`IncomingRequest`]
 /// with a [`ResponseToken::Mock`] carrying the per-query reply channel, and
-/// pushes it to peppylib. Queries whose `link_id` slot is neither `*` nor `_`
-/// are dropped (the `mock_query`'s `reply_tx` clone falls out of scope at end
+/// pushes it to peppylib. Queries for another `link_id` slot
+/// (`ParsedInboundQuery::claims`) are dropped (the `mock_query`'s `reply_tx` clone falls out of scope at end
 /// of iteration so the caller's reply stream finalizes once every `reply_tx`
 /// is dropped).
 async fn handle_mock_queryable(
@@ -1033,21 +1027,17 @@ async fn handle_mock_queryable(
             }
         };
 
-        let Some(chosen_link_id) = parsed.claim() else {
+        if !parsed.claims(&recv) {
             tracing::trace!(
                 selector = %mock_query.selector_keyexpr,
                 parsed_link_id = %parsed.link_id,
-                "mock queryable: dropping query with link_id slot neither '*' nor '_'",
+                "mock queryable: dropping a query for another link_id slot",
             );
             continue;
-        };
+        }
 
-        let reply_keyexpr = HonezWireFormat::service_reply_keyexpr(
-            &recv,
-            chosen_link_id,
-            &parsed.caller_core,
-            &parsed.caller_inst,
-        );
+        let reply_keyexpr =
+            HonezWireFormat::service_reply_keyexpr(&recv, &parsed.caller_core, &parsed.caller_inst);
 
         let token = ResponseToken::Mock(MockResponseToken::new(mock_query.reply_tx, reply_keyexpr));
 
@@ -1067,7 +1057,6 @@ async fn handle_mock_queryable(
         let request = IncomingRequest {
             payload: mock_query.payload,
             kind: parsed.kind,
-            link_id: chosen_link_id.to_string(),
             caller_core: parsed.caller_core,
             caller_inst: parsed.caller_inst,
             key_expr: mock_query.selector_keyexpr,
@@ -1123,7 +1112,7 @@ impl MockPublisher {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wire::test_support::seg;
+    use crate::wire::test_support::{node, seg};
     use std::assert_matches;
 
     #[test]
@@ -1201,7 +1190,6 @@ mod tests {
         // intersects a selector pinned to it, the wildcard probe selector and
         // a selector scoped to its core node, and not a selector pinned to
         // another core node.
-        use crate::wire::test_support::node;
         use crate::wire::{ServiceKind, ServiceWireReceiver, ServiceWireSender};
         use config::runtime::ProducerRef;
 
@@ -1282,8 +1270,7 @@ mod tests {
         // responder must be able to push a reply that the caller observes,
         // without going through a real honezd.
         use crate::wire::{
-            SenderTarget, ServiceKind, ServiceQueryKind, ServiceReplyKind, ServiceWireReceiver,
-            ServiceWireSender,
+            ServiceKind, ServiceQueryKind, ServiceReplyKind, ServiceWireReceiver, ServiceWireSender,
         };
 
         let mut adapter = MockAdapter::default();
@@ -1292,14 +1279,12 @@ mod tests {
         let receiver = ServiceWireReceiver::new(
             "server_core",
             "server_inst",
-            SenderTarget::contract("depth_camera", "v1").expect("contract target"),
+            node("depth_camera", "v1"),
             "ping",
             ServiceKind::Service,
         )
         .expect("valid receiver");
 
-        // The link_id wire slot is unconditionally `*`; the producer accepts
-        // it via `ParsedInboundQuery::claim` and dispatches under `_`.
         let sender = ServiceWireSender::new(
             "caller_core",
             "caller_inst",
@@ -1307,7 +1292,7 @@ mod tests {
                 "server_core",
                 "server_inst",
             )),
-            SenderTarget::contract("depth_camera", "v1").expect("contract target"),
+            node("depth_camera", "v1"),
             "ping",
             ServiceKind::Service,
         )
@@ -1335,7 +1320,6 @@ mod tests {
             .expect("producer should receive the query");
         assert_eq!(incoming.payload.to_bytes().as_ref(), b"ping?");
         assert_eq!(incoming.kind, ServiceQueryKind::UserRequest);
-        assert_eq!(incoming.link_id, "_");
         assert_eq!(incoming.caller_core, "caller_core");
         assert_eq!(incoming.caller_inst, "caller_inst");
 
@@ -1370,7 +1354,7 @@ mod tests {
         let receiver = ServiceWireReceiver::new(
             "server_core",
             "server_inst",
-            target.clone(),
+            target.clone().at("camera".parse().expect("an endpoint")),
             "ping",
             ServiceKind::Service,
         )
@@ -2077,7 +2061,8 @@ mod tests {
         let mut messenger = Messenger::new(MessengerAdapter::Mock(MockAdapter::default()));
         messenger.start_session().await.expect("a session");
         let contract = SenderTarget::contract("drive_link", "v1").expect("contract target");
-        let device = config::runtime::ProducerRef::new("core_b", "backbone");
+        let device = config::runtime::ProducerRef::new("core_b", "backbone")
+            .at("drive".parse().expect("an endpoint"));
         let commands = messenger
             .subscribe_topic(
                 &TopicWireReceiver::written_to(
@@ -2124,7 +2109,7 @@ mod tests {
     #[tokio::test]
     async fn messenger_declare_action_feedback_publisher_reaches_goal_subscriber() {
         // The action-feedback dispatch wrapper: feedback pre-bound for a
-        // specific (link_id, goal_id) must reach a consumer subscribed to that
+        // specific goal_id must reach a consumer subscribed to that
         // producer's feedback for the same goal.
         use crate::wire::{ActionWireReceiver, ActionWireSender, SenderTarget};
 
@@ -2162,7 +2147,7 @@ mod tests {
             .expect("subscribe feedback");
 
         let publisher = messenger
-            .declare_action_feedback_publisher(&receiver, "_", "g7", PublisherQoS::Standard)
+            .declare_action_feedback_publisher(&receiver, "g7", PublisherQoS::Standard)
             .expect("declare feedback publisher");
         publisher
             .publish(bytes::Bytes::from_static(b"progress-50"))
@@ -2727,7 +2712,7 @@ mod tests {
                 .await
                 .expect("subscribe feedback");
             let publisher = adapter
-                .declare_action_feedback_publisher(&receiver, "_", "g7", PublisherQoS::Standard)
+                .declare_action_feedback_publisher(&receiver, "g7", PublisherQoS::Standard)
                 .expect("declare the feedback publisher");
             publish(&publisher, [50]).await;
             assert_eq!(waiting(&subscription), vec![50]);

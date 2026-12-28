@@ -168,8 +168,8 @@ pub mod runtime {
     pub use crate::internal::runtime::{
         BoundMember, BoundProducers, ClockBinding, ClockDomainId, ClockIncarnation, ClockRole,
         CopyName, CopyNameError, CopyTag, CoreNodeName, CoreNodeNameError, CoreNodeTarget,
-        DaemonScopes, DiscoveryConfig, InvalidIncarnation, LifecycleRuntimeConfig,
-        MAX_CORE_NODE_NAME_LEN, Name, NodeInstanceConfig, NodeInstancePlan, ObservationSeedMember,
+        DaemonScopes, DiscoveryConfig, EndpointMember, EndpointRef, InvalidIncarnation,
+        LifecycleRuntimeConfig, LinkTarget, MAX_CORE_NODE_NAME_LEN, Name, NodeInstanceConfig, NodeInstancePlan, ObservationSeedMember,
         ObservationSeeds, ObservedPeer, PairedPeer, PairingSlots, ProducerRef, ResolvedFramework,
         RuntimeConfig, SELF_CORE_NODE, SlotBindings, first_duplicate, instance_id_in_copy,
     };

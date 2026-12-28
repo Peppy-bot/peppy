@@ -42,6 +42,11 @@ pub enum Error {
     RecipientOnNonPairingSubscription,
     /// Only a contract topic is emitted by its consumers to one device.
     DeviceOnNonContractTopic,
+    /// An instance can offer several endpoints of one contract, so whatever
+    /// addresses the contract of one instance names the endpoint.
+    ContractNamesNoEndpoint,
+    /// Only a contract has endpoints: a node serves its own interfaces as one.
+    EndpointOnNonContract,
     /// A publish key takes one retention for the life of its session, and a
     /// retaining key one QoS; this publish asked for another.
     RetainingTopicMismatch {

@@ -10,11 +10,11 @@
 use crate::call_proof::{CallProof, CallProofDecodeError, SignedCall};
 use crate::types::{ClientPresence, CoreNodePresence, Payload, PresenceScope};
 use crate::wire::{
-    ActionWireReceiver, ActionWireSender, DEFAULT_LINK_ID, PairingRecipient, Segment, SenderTarget,
-    ServiceKind, ServiceWireReceiver, ServiceWireSender, SubscriptionRecipient, TopicPublishKey,
-    TopicRecipient, TopicWireReceiver, TopicWireSender, WireInstance, WirePeer,
+    ActionWireReceiver, ActionWireSender, PairingRecipient, Segment, SenderTarget, ServiceKind,
+    ServiceWireReceiver, ServiceWireSender, SubscriptionRecipient, TopicPublishKey, TopicRecipient,
+    TopicWireReceiver, TopicWireSender, WireDevice, WirePeer,
 };
-use config::runtime::ProducerRef;
+use config::runtime::{EndpointRef, ProducerRef};
 use config::write_access::TurnId;
 use std::fmt;
 
@@ -76,8 +76,8 @@ impl HonezWireFormat {
         let core_node = extract_caller_segment(caller_core, "caller_core_node")?;
         let instance_id = extract_caller_segment(caller_inst, "caller_instance_id")?;
         // link_id sits at index 8 of the topic publish shape. A service reply
-        // keyexpr carries the link_id the responder claimed (see
-        // `ParsedInboundQuery::claim`) at the same index. A key cut short
+        // keyexpr carries the link_id that the responder serves under at the
+        // same index. A key cut short
         // before index 8, or with an empty segment there, surfaces an empty
         // link_id.
         let link_id = segments.nth(4).unwrap_or_default().to_string();
@@ -144,6 +144,11 @@ impl HonezWireFormat {
             return None;
         };
         let target = SenderTarget::from_discriminator(discriminator, name, tag)?;
+        let endpoint = match target {
+            SenderTarget::Contract(_) => Some(EndpointRef::from_wire_segment(link_id).ok()?),
+            SenderTarget::Node(_) | SenderTarget::Pairing(_) => None,
+        };
+        let mut producer = ProducerRef::new(*as_core, *as_inst);
         let recipient = match (&target, to_link_id) {
             (SenderTarget::Pairing(_), Some(to_link_id)) => {
                 TopicRecipient::Peer(WirePeer::new(to_core, to_inst, to_link_id).ok()?)
@@ -151,11 +156,14 @@ impl HonezWireFormat {
             (SenderTarget::Contract(_) | SenderTarget::Node(_), None)
                 if *to_core == SINGLE_CHUNK_WILDCARD && *to_inst == SINGLE_CHUNK_WILDCARD =>
             {
+                producer.endpoint = endpoint;
                 TopicRecipient::Subscribers
             }
-            (SenderTarget::Contract(_), None) => TopicRecipient::Device(
-                WireInstance::new(&ProducerRef::new(*to_core, *to_inst)).ok()?,
-            ),
+            (SenderTarget::Contract(_), None) => {
+                let mut device = ProducerRef::new(*to_core, *to_inst);
+                device.endpoint = endpoint;
+                TopicRecipient::Device(WireDevice::new(&device).ok()?)
+            }
             _ => return None,
         };
         let is_written = |segment: &str| Segment::is_valid(segment);
@@ -163,7 +171,7 @@ impl HonezWireFormat {
             return None;
         }
         Some(TopicPublishKey {
-            producer: ProducerRef::new(*as_core, *as_inst),
+            producer,
             target,
             link_id: Segment::try_link_id(link_id).ok()?.as_str().to_string(),
             topic: (*topic).to_string(),
@@ -219,24 +227,16 @@ impl HonezWireFormat {
     //
     // Services and action sub-services (goal / cancel / result) ride on
     // Honez queryables. The producer declares exactly one queryable per
-    // `listen_service` call with `*` at the link_id slot. Producers always
-    // advertise under the reserved default `_` link_id; callers always
-    // wildcard the link_id slot, so the adapter [`ParsedInboundQuery::claim`]
-    // accepts either `*` or the `_` literal there and drops anything else
-    // defensively.
+    // `listen_service` call, under the literal of its link_id slot: the
+    // endpoint for a contract, the reserved default `_` for a node. A caller
+    // writes that literal or `*`, and [`ParsedInboundQuery::claims`] drops
+    // anything else defensively.
 
     /// Producer-side queryable keyexpr, declared once per `listen_service`.
     /// Layout `{bound_core}/*/{as_inst}/*/{service_root}`. The `*` slots
-    /// match any caller's `core_node` / `instance_id`, and the `link_id` slot
-    /// inside `service_root` is also `*` so a single queryable absorbs the
-    /// `*` and `_` literals consumers may send.
+    /// match any caller's `core_node` / `instance_id`.
     pub(crate) fn service_queryable_declare(r: &ServiceWireReceiver) -> String {
-        let root = service_root(
-            &r.as_identity,
-            SINGLE_CHUNK_WILDCARD,
-            &r.as_service_name,
-            r.kind,
-        );
+        let root = service_root(&r.as_identity, &r.link_id, &r.as_service_name, r.kind);
         format!(
             "{}/{SINGLE_CHUNK_WILDCARD}/{}/{SINGLE_CHUNK_WILDCARD}/{root}",
             r.bound_core_node, r.as_instance_id,
@@ -246,19 +246,18 @@ impl HonezWireFormat {
     /// Caller-side get selector. Layout
     /// `{to_core|*}/{bound_core_caller}/{to_inst|*}/{caller_inst}/{service_root}`.
     ///
-    /// The `link_id` slot inside `service_root` is always `*`: producers
-    /// advertise under the reserved `_` segment and Honez's matcher unifies
-    /// the two. The `to_core` / `to_inst` slots use `*` when the caller
-    /// broadcasts.
+    /// The `link_id` slot inside `service_root` holds the endpoint that a call
+    /// of a contract is for, and `*` in a call to a node. The `to_core` /
+    /// `to_inst` slots use `*` when the caller broadcasts.
     pub(crate) fn service_get_selector(s: &ServiceWireSender) -> String {
         let root = service_root(
             &s.to_target,
-            SINGLE_CHUNK_WILDCARD,
+            pinned_or_wildcard(s.producer.link_id.as_ref()),
             &s.to_service_name,
             s.kind,
         );
-        let target_core = pinned_or_wildcard(s.target_core_node.as_ref());
-        let target_inst = pinned_or_wildcard(s.target_instance_id.as_ref());
+        let target_core = pinned_or_wildcard(s.producer.core_node.as_ref());
+        let target_inst = pinned_or_wildcard(s.producer.instance_id.as_ref());
         format!(
             "{target_core}/{}/{target_inst}/{}/{root}",
             s.bound_core_node, s.as_instance_id,
@@ -266,16 +265,15 @@ impl HonezWireFormat {
     }
 
     /// Concrete topic-shape reply keyexpr passed to `query.reply()`. Builds
-    /// `{caller_core}/{bound_core_producer}/{caller_inst}/{as_inst_producer}/{service_root_with_link_id_literal}`,
+    /// `{caller_core}/{bound_core_producer}/{caller_inst}/{as_inst_producer}/{service_root}`,
     /// so the caller's [`HonezWireFormat::parse_topic_keyexpr`] surfaces the
-    /// responder's `(core_node, instance_id)` to the user.
+    /// responder's `(core_node, instance_id)` and `link_id` to the user.
     pub(crate) fn service_reply_keyexpr(
         r: &ServiceWireReceiver,
-        link_id_literal: &str,
         caller_core: &str,
         caller_inst: &str,
     ) -> String {
-        let root = service_root(&r.as_identity, link_id_literal, &r.as_service_name, r.kind);
+        let root = service_root(&r.as_identity, &r.link_id, &r.as_service_name, r.kind);
         format!(
             "{caller_core}/{}/{caller_inst}/{}/{root}",
             r.bound_core_node, r.as_instance_id,
@@ -284,11 +282,8 @@ impl HonezWireFormat {
 
     /// Parses a query selector keyexpr (the caller's get-side keyexpr, as
     /// delivered to the producer via `query.key_expr()`) to extract the
-    /// caller's identity slots and the `link_id` slot. The producer's single
-    /// queryable declares `*` at the `link_id` position, so the selector
-    /// carries either `*` (the shape every caller emits) or `_` (the default
-    /// literal). [`ParsedInboundQuery::claim`] confirms it's one of the two
-    /// and resolves to the default `_` segment.
+    /// caller's identity slots and the `link_id` slot, which
+    /// [`ParsedInboundQuery::claims`] checks against the one of the receiver.
     pub(crate) fn parse_inbound_query(
         receiver: &ServiceWireReceiver,
         query_keyexpr: &str,
@@ -382,19 +377,11 @@ impl HonezWireFormat {
 
     // ─── Actions ──────────────────────────────────────────────────────────
 
-    /// Server-side per-goal feedback publish:
+    /// Server-side per-goal feedback publish, on the `link_id` slot that the
+    /// action is served under:
     /// `*/{bound_core}/*/{as_inst}/action/{discriminator}/{name}/{tag}/{link_id}/{as_action}/feedback/{as_inst}/{goal_id}`.
-    ///
-    /// `link_id` is the `link_id` parsed from the goal's request keyexpr: the
-    /// adapter's `claim()` resolves it to the producer's default `_` segment
-    /// before publishing, so feedback rides on the same wire slot the goal
-    /// targeted.
-    pub(crate) fn action_feedback_publish(
-        r: &ActionWireReceiver,
-        link_id: &str,
-        goal_id: &str,
-    ) -> String {
-        let action_root = action_root(&r.as_identity, link_id, &r.as_action_name);
+    pub(crate) fn action_feedback_publish(r: &ActionWireReceiver, goal_id: &str) -> String {
+        let action_root = action_root(&r.as_identity, &r.link_id, &r.as_action_name);
         format!(
             "{SINGLE_CHUNK_WILDCARD}/{}/{SINGLE_CHUNK_WILDCARD}/{}/{action_root}/feedback/{}/{goal_id}",
             r.bound_core_node, r.as_instance_id, r.as_instance_id,
@@ -402,12 +389,12 @@ impl HonezWireFormat {
     }
 
     /// Client-side per-goal feedback subscribe. Wildcards on server-side fields
-    /// when the target is not pinned. The `link_id` slot is always `*` to match
-    /// the producer's `_` advertisement via Honez's matcher.
+    /// when the target is not pinned.
     pub(crate) fn action_feedback_subscribe(s: &ActionWireSender, goal_id: &str) -> String {
-        let action_root = action_root(&s.to_target, SINGLE_CHUNK_WILDCARD, &s.to_action_name);
-        let target_core = pinned_or_wildcard(s.target_core_node.as_ref());
-        let target_inst = pinned_or_wildcard(s.target_instance_id.as_ref());
+        let link_id = pinned_or_wildcard(s.producer.link_id.as_ref());
+        let action_root = action_root(&s.to_target, link_id, &s.to_action_name);
+        let target_core = pinned_or_wildcard(s.producer.core_node.as_ref());
+        let target_inst = pinned_or_wildcard(s.producer.instance_id.as_ref());
         format!(
             "{}/{target_core}/{}/{target_inst}/{action_root}/feedback/{target_inst}/{goal_id}",
             s.as_core_node, s.as_instance_id,
@@ -416,7 +403,7 @@ impl HonezWireFormat {
 
     /// Producer-side liveliness-token keyexpr, declared once per exposed
     /// action:
-    /// `action_liveliness/{bound_core}/{as_inst}/{discriminator}/{name}/{tag}/{action}`.
+    /// `action_liveliness/{bound_core}/{as_inst}/{discriminator}/{name}/{tag}/{link_id}/{action}`.
     ///
     /// Liveliness tokens live in Honez's liveliness space (a distinct
     /// interest type: regular subscribers never observe them), but the
@@ -426,8 +413,8 @@ impl HonezWireFormat {
     pub(crate) fn action_liveliness_token(r: &ActionWireReceiver) -> String {
         let (discriminator, name, tag) = target_segments(Some(&r.as_identity));
         format!(
-            "action_liveliness/{}/{}/{discriminator}/{name}/{tag}/{}",
-            r.bound_core_node, r.as_instance_id, r.as_action_name,
+            "action_liveliness/{}/{}/{discriminator}/{name}/{tag}/{}/{}",
+            r.bound_core_node, r.as_instance_id, r.link_id, r.as_action_name,
         )
     }
 
@@ -436,10 +423,11 @@ impl HonezWireFormat {
     /// taken from the (typically pinned) sender; unpinned slots wildcard.
     pub(crate) fn action_liveliness_watch(s: &ActionWireSender) -> String {
         let (discriminator, name, tag) = target_segments(Some(&s.to_target));
-        let target_core = pinned_or_wildcard(s.target_core_node.as_ref());
-        let target_inst = pinned_or_wildcard(s.target_instance_id.as_ref());
+        let target_core = pinned_or_wildcard(s.producer.core_node.as_ref());
+        let target_inst = pinned_or_wildcard(s.producer.instance_id.as_ref());
+        let link_id = pinned_or_wildcard(s.producer.link_id.as_ref());
         format!(
-            "action_liveliness/{target_core}/{target_inst}/{discriminator}/{name}/{tag}/{}",
+            "action_liveliness/{target_core}/{target_inst}/{discriminator}/{name}/{tag}/{link_id}/{}",
             s.to_action_name,
         )
     }
@@ -940,10 +928,8 @@ impl ServiceReplyAttachment {
 }
 
 /// Result of parsing an inbound queryable selector. Carries the
-/// caller-identity slots plus the `link_id` slot from the selector. The
-/// producer's single queryable declares `*` at the `link_id` slot, so the
-/// adapter inspects this field via [`Self::claim`] to confirm the selector
-/// targeted the producer's default `_` segment (or a `*` wildcard).
+/// caller-identity slots plus the `link_id` slot from the selector, which the
+/// adapter checks via [`Self::claims`].
 ///
 /// `kind` is decoded from the query attachment and distinguishes user
 /// requests (handler runs) from probes (auto-replied without invoking the
@@ -952,9 +938,8 @@ impl ServiceReplyAttachment {
 pub(crate) struct ParsedInboundQuery {
     pub(crate) caller_core: String,
     pub(crate) caller_inst: String,
-    /// Raw value of the `link_id` slot in the selector. Either the
-    /// single-chunk wildcard `*` (the shape every caller emits) or the
-    /// default `_` literal.
+    /// Raw value of the `link_id` slot in the selector: the literal of one
+    /// receiver, or the single-chunk wildcard `*`.
     pub(crate) link_id: String,
     /// Whether this query is a real user request or a discovery probe.
     /// Decoded from the mandatory query attachment.
@@ -964,18 +949,12 @@ pub(crate) struct ParsedInboundQuery {
 }
 
 impl ParsedInboundQuery {
-    /// Confirms the inbound `link_id` slot is one the producer answers to and
-    /// returns the literal the producer should claim (always
-    /// [`DEFAULT_LINK_ID`]). Wildcard `*` and the literal `_` both succeed;
-    /// anything else returns `None` so the adapter drops the query without
-    /// replying. Honez's keyexpr matcher should already filter the selector
-    /// against the producer's queryable, but this stays as a second guard
-    /// against stale routing views and mid-rollout schema skew.
-    pub(crate) fn claim(&self) -> Option<&'static str> {
-        match self.link_id.as_str() {
-            SINGLE_CHUNK_WILDCARD | DEFAULT_LINK_ID => Some(DEFAULT_LINK_ID),
-            _ => None,
-        }
+    /// Whether the query is one that `receiver` answers: it names the
+    /// receiver's `link_id`, or any. Honez's keyexpr matcher filters the
+    /// selector against the producer's queryable already; this stays as a
+    /// second guard against stale routing views.
+    pub(crate) fn claims(&self, receiver: &ServiceWireReceiver) -> bool {
+        self.link_id == SINGLE_CHUNK_WILDCARD || receiver.link_id == *self.link_id
     }
 }
 
