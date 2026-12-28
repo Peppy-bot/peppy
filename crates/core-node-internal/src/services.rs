@@ -906,8 +906,8 @@ impl CoreNode {
                 ctx.raw_calls.clone(),
             )
             .boxed(),
-            ServiceId::WriteLink => self.write_access(ctx).listen(id, node::answer_link).boxed(),
-            ServiceId::WriteUnlink => self
+            ServiceId::ContractLink => self.write_access(ctx).listen(id, node::answer_link).boxed(),
+            ServiceId::ContractUnlink => self
                 .write_access(ctx)
                 .listen(id, node::answer_unlink)
                 .boxed(),
@@ -919,16 +919,16 @@ impl CoreNode {
                 .write_access(ctx)
                 .listen(id, node::answer_release)
                 .boxed(),
-            ServiceId::WriteState => self
+            ServiceId::EndpointState => self
                 .write_access(ctx)
                 .listen(id, node::answer_state)
                 .boxed(),
             ServiceId::WriteFree => self.write_access(ctx).listen(id, node::answer_free).boxed(),
-            ServiceId::WriterLinked => self
+            ServiceId::ConsumerLinked => self
                 .write_access(ctx)
                 .listen(id, node::answer_writer_linked)
                 .boxed(),
-            ServiceId::NodeTopicStats | ServiceId::WriteAdmission | ServiceId::WriteTurnUpdate => {
+            ServiceId::NodeTopicStats | ServiceId::WriteAdmission | ServiceId::EndpointUpdate => {
                 return Err(NotHostedHere::SpawnedNode);
             }
         })
@@ -1086,7 +1086,7 @@ impl CoreNode {
             // The coordinator publishes each change as it makes it. The
             // publisher is declared at boot, so the first change finds the
             // followers that subscribed before it.
-            TopicId::WriteTurns => async {
+            TopicId::EndpointStates => async {
                 self.write_access.declare_news().await?;
                 let shutdown_token = self.shutdown_token.clone();
                 Ok(tokio::spawn(async move {

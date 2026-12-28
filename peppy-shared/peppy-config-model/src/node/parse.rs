@@ -2995,7 +2995,7 @@ mod tests {
         );
         assert_eq!(
             depends_on.producer_slots().collect::<Vec<_>>(),
-            [("fleet", crate::node::Cardinality::One)],
+            [("fleet", Cardinality::One)],
             "the daemon is the one producer of a daemon target"
         );
         assert!(

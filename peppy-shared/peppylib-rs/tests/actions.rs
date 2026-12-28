@@ -80,7 +80,7 @@ async fn action_messenger_communication() {
                 async move {
                     let wire = req_ctx.message().payload().into_inner();
                     let declared = factory
-                        .declare_from_wire("_", wire)
+                        .declare_from_wire(wire)
                         .await
                         .expect("declare from wire");
                     if let Some(tx) = publisher_tx.lock().unwrap().take() {
@@ -207,7 +207,7 @@ async fn setup_goal_handshake(
                 async move {
                     let wire = req_ctx.message().payload().into_inner();
                     let declared = factory
-                        .declare_from_wire("_", wire)
+                        .declare_from_wire(wire)
                         .await
                         .expect("declare from wire");
                     if let Some(tx) = publisher_tx.lock().unwrap().take() {
@@ -1156,7 +1156,9 @@ async fn action_contract_scoped_native_and_implemented_do_not_collide() {
         &contract_handle,
         core_node,
         instance_id,
-        SenderTarget::contract(contract_name, contract_tag).expect("test target"),
+        SenderTarget::contract(contract_name, contract_tag)
+            .expect("test target")
+            .at("home".parse().expect("an endpoint")),
         action_name,
     )
     .await
@@ -1181,7 +1183,7 @@ async fn action_contract_scoped_native_and_implemented_do_not_collide() {
                     let kept = Arc::clone(&kept);
                     async move {
                         let declared = factory
-                            .declare_from_wire("_", req.message().payload().into_inner())
+                            .declare_from_wire(req.message().payload().into_inner())
                             .await
                             .expect("declare_from_wire");
                         kept.lock().unwrap().replace(declared.publisher);
@@ -1226,7 +1228,7 @@ async fn action_contract_scoped_native_and_implemented_do_not_collide() {
         instance_id,
         SenderTarget::contract(contract_name, contract_tag).expect("test target"),
         action_name,
-        Some(&ProducerRef::new(core_node, instance_id)),
+        Some(&ProducerRef::new(core_node, instance_id).at("home".parse().expect("an endpoint"))),
         Payload::from_static(b"contract_goal"),
         DEFAULT_FEEDBACK_BOUND,
         Duration::from_secs(2),
@@ -1299,7 +1301,7 @@ async fn action_wildcard_send_goal_runs_handler_on_winner_only() {
                 &handle,
                 spec.core,
                 spec.inst,
-                spec.target,
+                spec.target.at("arm".parse().expect("an endpoint")),
                 spec.action_name,
             )
             .await

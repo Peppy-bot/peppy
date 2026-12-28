@@ -8,7 +8,7 @@ use crate::error::Result;
 use crate::messaging::MessengerHandle;
 use crate::runtime::CancellationToken;
 use config::runtime::ProducerRef;
-use config::write_access::{ProcessId, WriteEndpoint, WriterRef};
+use config::write_access::{ContractEndpoint, ProcessId, WriterRef};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -25,7 +25,7 @@ struct Shared {
     process: ProcessId,
     shutdown: CancellationToken,
     attempts: Arc<AttemptCounter>,
-    follows: tokio::sync::Mutex<HashMap<WriteEndpoint, WeakFollow>>,
+    follows: tokio::sync::Mutex<HashMap<ContractEndpoint, WeakFollow>>,
 }
 
 impl WriteHub {
@@ -49,7 +49,7 @@ impl WriteHub {
 
     /// The follower of `endpoint`, started when nothing in the process follows
     /// it yet.
-    pub(crate) async fn follow(&self, endpoint: &WriteEndpoint) -> Result<WriteFollow> {
+    pub(crate) async fn follow(&self, endpoint: &ContractEndpoint) -> Result<WriteFollow> {
         let mut follows = self.shared.follows.lock().await;
         if let Some(follow) = follows.get(endpoint).and_then(WeakFollow::upgrade) {
             return Ok(follow);
@@ -66,7 +66,7 @@ impl WriteHub {
     pub(crate) async fn writer(
         &self,
         link_id: &str,
-        endpoint: &WriteEndpoint,
+        endpoint: &ContractEndpoint,
     ) -> Result<EndpointWriter> {
         Ok(EndpointWriter::new(
             WriterRef {

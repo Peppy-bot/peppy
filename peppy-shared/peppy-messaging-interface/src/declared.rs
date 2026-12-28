@@ -89,6 +89,12 @@ impl<H: Clone> DeclaredTopics<H> {
         }
     }
 
+    /// Forgets `keyexpr` with the messages it retains, so that a later
+    /// declaration of it starts anew.
+    pub(crate) fn forget(&mut self, keyexpr: &str) {
+        self.topics.remove(keyexpr);
+    }
+
     /// Every retaining topic and its publisher.
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&str, &H)> {
         self.topics
@@ -230,6 +236,19 @@ mod tests {
                  publisher of the topic with the same retention"
             )
         );
+    }
+
+    #[test]
+    fn a_forgotten_key_is_declared_anew_and_the_others_stay() {
+        let other = "*/core/*/instance/topic/node/robot/v1/_/pose";
+        let mut topics = DeclaredTopics::default();
+        for keyexpr in [KEYEXPR, other] {
+            declared_on(&mut topics, keyexpr, latest(1)).expect("the first declaration");
+        }
+        topics.forget(KEYEXPR);
+        assert_eq!(topics.iter().collect::<Vec<_>>(), [(other, &7)]);
+        declared_on(&mut topics, KEYEXPR, latest(3)).expect("the key takes another depth");
+        declared_on(&mut topics, other, latest(3)).expect_err("the key kept its depth");
     }
 
     #[test]

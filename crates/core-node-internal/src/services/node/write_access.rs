@@ -27,8 +27,8 @@ pub(crate) use listen::{
 
 use config::node::{NodeConfig, WriteAccess, device_slots};
 use config::runtime::{BoundProducers, Name, ProducerRef, SlotBindings};
-use config::write_access::{ContractKey, ProcessId, WriteEndpoint, WriteState, WriterRef};
-use core_node_api::encoding::{WriteLinkRequest, WriteUnlinkRequest, WriterLinkedRequest};
+use config::write_access::{ContractKey, ProcessId, ContractEndpoint, EndpointState, WriterRef};
+use core_node_api::encoding::{ContractLinkRequest, ContractUnlinkRequest, ConsumerLinkedRequest};
 use futures::future::join_all;
 use local_writers::LocalWriters;
 use node_stack::NodeStack;
@@ -68,7 +68,7 @@ const ASK_AGAIN: Duration = Duration::from_secs(1);
 /// One link of a writer slot of an instance of this daemon.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct WriterLink {
-    endpoint: WriteEndpoint,
+    endpoint: ContractEndpoint,
     writer: WriterRef,
 }
 
@@ -229,7 +229,7 @@ impl WriteAccessCoordinator {
     /// each link that waited for it is made. Answers one line per writer that
     /// it does not take, whose link is removed.
     pub(crate) async fn device_running(&self, instance_id: &str, node: &NodeConfig) -> Vec<String> {
-        let endpoints: Vec<WriteEndpoint> = self
+        let endpoints: Vec<ContractEndpoint> = self
             .device_endpoints(instance_id, node)
             .map(|(_, endpoint)| endpoint)
             .collect();
@@ -326,7 +326,7 @@ impl WriteAccessCoordinator {
             .node_stack
             .find_instance_and_entity_any_state(instance_id)
             .map(|(_, entity)| entity.read().config().clone());
-        let slots: Vec<(String, WriteEndpoint)> = node
+        let slots: Vec<(String, ContractEndpoint)> = node
             .iter()
             .flat_map(|node| self.device_endpoints(instance_id.as_str(), node))
             .collect();
@@ -354,7 +354,7 @@ impl WriteAccessCoordinator {
                 ),
             });
         }
-        let endpoints: Vec<WriteEndpoint> = endpoints.into_iter().collect();
+        let endpoints: Vec<ContractEndpoint> = endpoints.into_iter().collect();
         Ok(self.authority.free(&endpoints).await)
     }
 
@@ -362,7 +362,7 @@ impl WriteAccessCoordinator {
         &self.authority
     }
 
-    pub(super) fn is_linked(&self, writer: &WriterRef, endpoint: &WriteEndpoint) -> bool {
+    pub(super) fn is_linked(&self, writer: &WriterRef, endpoint: &ContractEndpoint) -> bool {
         self.writers.is_linked(writer, endpoint)
     }
 
@@ -457,10 +457,10 @@ impl WriteAccessCoordinator {
         &'a self,
         instance_id: &'a str,
         node: &'a NodeConfig,
-    ) -> impl Iterator<Item = (String, WriteEndpoint)> + 'a {
+    ) -> impl Iterator<Item = (String, ContractEndpoint)> + 'a {
         device_slots(&node.manifest.implements, node.interfaces.consumed_topics()).map(
             move |slot| {
-                let endpoint = WriteEndpoint {
+                let endpoint = ContractEndpoint {
                     device: ProducerRef::new(&self.daemon.core_node, instance_id),
                     contract: ContractKey::new(slot.name.as_str(), slot.tag.as_str()),
                 };
@@ -495,7 +495,7 @@ impl WriteAccessCoordinator {
             .producers()
             .map(|device| {
                 let link = WriterLink {
-                    endpoint: WriteEndpoint {
+                    endpoint: ContractEndpoint {
                         device: device.clone(),
                         contract: slot.contract.clone(),
                     },
@@ -528,7 +528,7 @@ impl WriteAccessCoordinator {
             let linked = self.authority.link(endpoint, writer, access).await;
             linked.map_err(LinkFailure::Refused)
         } else {
-            let request = WriteLinkRequest {
+            let request = ContractLinkRequest {
                 endpoint: endpoint.clone(),
                 writer: writer.clone(),
                 access,
@@ -572,7 +572,7 @@ impl WriteAccessCoordinator {
         let unlinked = if self.runs_here(&endpoint.device) {
             self.authority.unlink(endpoint, writer).await
         } else {
-            let request = WriteUnlinkRequest {
+            let request = ContractUnlinkRequest {
                 endpoint: endpoint.clone(),
                 writer: writer.clone(),
             };
@@ -625,7 +625,7 @@ impl DaemonPorts {
 
     /// The node that the device of `endpoint` runs, which its services are
     /// addressed by.
-    fn node_of(&self, endpoint: &WriteEndpoint) -> Result<SenderTarget, String> {
+    fn node_of(&self, endpoint: &ContractEndpoint) -> Result<SenderTarget, String> {
         let instance_id = Name::new(&endpoint.device.instance_id)
             .map_err(|error| format!("invalid instance id: {error}"))?;
         let (name, tag) = self
@@ -637,7 +637,7 @@ impl DaemonPorts {
 }
 
 impl WritePorts for DaemonPorts {
-    async fn install(&self, endpoint: &WriteEndpoint, state: &WriteState) -> Result<(), String> {
+    async fn install(&self, endpoint: &ContractEndpoint, state: &EndpointState) -> Result<(), String> {
         self.calls
             .install(self.node_of(endpoint)?, endpoint, state)
             .await
@@ -646,7 +646,7 @@ impl WritePorts for DaemonPorts {
 
     async fn admit(
         &self,
-        endpoint: &WriteEndpoint,
+        endpoint: &ContractEndpoint,
         writer: &WriterRef,
         access: WriteAccess,
     ) -> Result<(), String> {
@@ -655,11 +655,11 @@ impl WritePorts for DaemonPorts {
             .await
     }
 
-    async fn standing(&self, endpoint: &WriteEndpoint, writer: &WriterRef) -> WriterStanding {
+    async fn standing(&self, endpoint: &ContractEndpoint, writer: &WriterRef) -> WriterStanding {
         if writer.instance.core_node == self.daemon.core_node {
             return standing_of(self.writers.is_linked(writer, endpoint));
         }
-        let request = WriterLinkedRequest {
+        let request = ConsumerLinkedRequest {
             endpoint: endpoint.clone(),
             writer: writer.clone(),
         };
@@ -678,7 +678,7 @@ impl WritePorts for DaemonPorts {
         }
     }
 
-    async fn announce(&self, endpoint: &WriteEndpoint, state: &WriteState) {
+    async fn announce(&self, endpoint: &ContractEndpoint, state: &EndpointState) {
         let told = async { self.news().await?.tell(endpoint, state).await };
         if let Err(error) = told.await {
             debug!("the followers of {endpoint} were not told who writes to it: {error}");
@@ -702,7 +702,7 @@ fn reason_of(error: &PeppyError) -> String {
     }
 }
 
-fn refused_line(writer: &WriterRef, endpoint: &WriteEndpoint, reason: &str) -> String {
+fn refused_line(writer: &WriterRef, endpoint: &ContractEndpoint, reason: &str) -> String {
     format!("{writer} cannot write to {endpoint}: {reason}")
 }
 

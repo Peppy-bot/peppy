@@ -1,4 +1,4 @@
-use super::Name;
+use super::{CopyTag, Name};
 use crate::error::ParsingError;
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -103,6 +103,11 @@ impl EndpointRef {
         Self { slot, member: None }
     }
 
+    /// The endpoint at which each daemon serves the daemon interface `name`.
+    pub fn of_daemon_interface(name: Name) -> Self {
+        Self::of_slot(name)
+    }
+
     /// The endpoint `member` of a slot that offers several.
     pub fn of_member(slot: Name, member: EndpointMember) -> Self {
         Self {
@@ -124,6 +129,16 @@ impl EndpointRef {
         self.member.as_ref()?.copy()
     }
 
+    /// The tag of a producer that this endpoint is, when it is a part of a
+    /// robot copy: the part stands for the instance that the copy has not.
+    pub fn copy_tag(&self) -> Option<CopyTag> {
+        let member = self.member.as_ref()?;
+        Some(CopyTag {
+            name: member.copy()?.clone(),
+            instance_id: member.part().clone(),
+        })
+    }
+
     /// The endpoint as the one wire segment that carries it.
     pub fn to_wire_segment(&self) -> String {
         match &self.member {
@@ -132,9 +147,33 @@ impl EndpointRef {
         }
     }
 
+    /// Whether `segment` is the one that [`Self::to_wire_segment`] writes, told
+    /// without writing it: a subscription asks for each of its messages.
+    pub fn is_wire_segment(&self, segment: &str) -> bool {
+        let member = self
+            .member
+            .iter()
+            .flat_map(|member| member.copy.iter().chain([&member.part]));
+        std::iter::once(&self.slot)
+            .chain(member)
+            .map(Name::as_str)
+            .eq(segment.split(MEMBER_SEPARATOR))
+    }
+
     /// The endpoint that [`Self::to_wire_segment`] wrote.
     pub fn from_wire_segment(segment: &str) -> Result<Self, ParsingError> {
         Self::split_at(segment, MEMBER_SEPARATOR)
+    }
+
+    /// The text that carries the endpoint of an address in a message: empty for
+    /// the address of an instance alone.
+    pub fn to_wire(endpoint: Option<&Self>) -> String {
+        endpoint.map_or_default(Self::to_string)
+    }
+
+    /// The endpoint that [`Self::to_wire`] wrote.
+    pub fn from_wire(text: &str) -> Result<Option<Self>, ParsingError> {
+        (!text.is_empty()).then(|| text.parse()).transpose()
     }
 
     fn split_at(raw: &str, separator: char) -> Result<Self, ParsingError> {
@@ -200,10 +239,12 @@ impl LinkTarget {
     pub fn in_copy(self, instance_id: Name, copy: &Name) -> Self {
         Self {
             instance_id,
-            endpoint: self.endpoint.map(|EndpointRef { slot, member }| EndpointRef {
-                slot,
-                member: member.map(|member| member.in_copy(copy)),
-            }),
+            endpoint: self
+                .endpoint
+                .map(|EndpointRef { slot, member }| EndpointRef {
+                    slot,
+                    member: member.map(|member| member.in_copy(copy)),
+                }),
         }
     }
 }
@@ -271,7 +312,15 @@ mod tests {
 
     #[test]
     fn a_member_with_a_blank_or_a_second_separator_is_refused() {
-        for raw in ["", ".", "alpha.", ".wrist", "alpha.wrist.left", "a b", "a/b"] {
+        for raw in [
+            "",
+            ".",
+            "alpha.",
+            ".wrist",
+            "alpha.wrist.left",
+            "a b",
+            "a/b",
+        ] {
             assert_matches!(
                 raw.parse::<EndpointMember>(),
                 Err(ParsingError::InvalidEndpointMember(refused)) if refused == raw
@@ -303,6 +352,38 @@ mod tests {
     }
 
     #[test]
+    fn an_endpoint_matches_its_own_wire_segment_alone() {
+        let segments = [
+            "arm",
+            "arm.left",
+            "arm.alpha.left",
+            "arm.beta.left",
+            "arm.alpha.right",
+            "arm2",
+        ];
+        for own in segments {
+            let endpoint = EndpointRef::from_wire_segment(own).unwrap();
+            for segment in segments.into_iter().chain(["", "_", "arm."]) {
+                assert_eq!(
+                    endpoint.is_wire_segment(segment),
+                    segment == own,
+                    "`{own}` and `{segment}`"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_message_carries_no_endpoint_as_an_empty_text() {
+        assert_eq!(EndpointRef::to_wire(None), "");
+        assert_eq!(EndpointRef::from_wire("").unwrap(), None);
+        let endpoint: EndpointRef = "rgb_cameras/alpha.wrist".parse().unwrap();
+        let text = EndpointRef::to_wire(Some(&endpoint));
+        assert_eq!(EndpointRef::from_wire(&text).unwrap(), Some(endpoint));
+        EndpointRef::from_wire("rgb_cameras/").expect_err("an empty member");
+    }
+
+    #[test]
     fn a_link_target_has_one_to_three_parts() {
         let alone: LinkTarget = "arm_1".parse().unwrap();
         assert_eq!(alone.instance_id, name("arm_1"));
@@ -314,7 +395,14 @@ mod tests {
         ] {
             assert_eq!(raw.parse::<LinkTarget>().unwrap().to_string(), raw);
         }
-        for raw in ["", "/slot", "inst/", "inst/slot/", "inst/slot/a/b", "inst//a"] {
+        for raw in [
+            "",
+            "/slot",
+            "inst/",
+            "inst/slot/",
+            "inst/slot/a/b",
+            "inst//a",
+        ] {
             assert!(raw.parse::<LinkTarget>().is_err(), "`{raw}` is no target");
         }
     }
@@ -329,7 +417,9 @@ mod tests {
         );
         let owned: LinkTarget = "backbone_inst/leader_left_arm".parse().unwrap();
         assert_eq!(
-            owned.in_copy(name("alpha_backbone_inst"), &alpha).to_string(),
+            owned
+                .in_copy(name("alpha_backbone_inst"), &alpha)
+                .to_string(),
             "alpha_backbone_inst/leader_left_arm"
         );
     }

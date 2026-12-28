@@ -364,6 +364,8 @@ pub enum ParsingError {
         "`{0}` names no endpoint: write a part (`wrist_left`), or the copy and the part of a robot (`alpha.wrist_left`)"
     )]
     InvalidEndpointMember(String),
+    #[error("`{0}` addresses an instance and none of its endpoints")]
+    AddressNamesNoEndpoint(String),
     #[error(
         "Copy tag `{copy}`/`{instance_id}`: an instance of a copy carries both the copy's name and the id the copy's fragment wrote for it, and an instance outside every copy carries neither"
     )]

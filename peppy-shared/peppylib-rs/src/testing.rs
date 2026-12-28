@@ -30,9 +30,9 @@ use std::time::Duration;
 use crate::clock::{ClockSource, ClockSourceError, PeppyClock, WallClockSource};
 use crate::error::{Error, Result};
 use crate::messaging::{
-    ConcurrentAction, GoalContext, MessengerHandle, PendingGoal, SenderTarget, ServiceEndpoint,
-    ServiceMessenger, ServiceRequestContext, ServiceResponder, TopicBuffer, TopicMessenger,
-    TopicPublisher,
+    ConcurrentAction, GoalContext, MessengerHandle, PendingGoal, SenderTarget, ServedTarget,
+    ServiceEndpoint, ServiceMessenger, ServiceRequestContext, ServiceResponder, TopicBuffer,
+    TopicMessenger, TopicPublisher,
 };
 use crate::runtime::{
     CancellationToken, NodeBuilder, NodeRunner, StandaloneConfig, TaskHandle, converge_on_shutdown,
@@ -51,7 +51,8 @@ use tracing::warn;
 pub use crate::runtime::STANDALONE_CORE_NODE;
 use config::runtime::{ClockDomainId, ClockIncarnation};
 pub use write_access::{
-    HarnessCommands, HarnessDevice, MockCommandPublisher, MockTurns, MockWriter,
+    HarnessCommands, HarnessDevice, HarnessNode, HarnessReader, MockCommandPublisher, MockTurns,
+    MockWriter,
 };
 
 /// How long readiness waits (subscriber matching, service/action reachability)
@@ -623,8 +624,6 @@ async fn wait_reachable(
 pub struct CapturedServiceRequest {
     /// Caller identity and request payload.
     pub message: Message,
-    /// Producer-side `link_id` that received the request.
-    pub link_id: String,
 }
 
 /// Server side of one mocked service: a background pump owns the endpoint and
@@ -649,7 +648,7 @@ impl MockServiceCore {
         messenger: &MessengerHandle,
         as_core_node: &str,
         as_instance_id: &str,
-        as_identity: SenderTarget,
+        as_identity: impl Into<ServedTarget>,
         as_service_name: &str,
     ) -> Result<Self> {
         let mut endpoint: ServiceEndpoint = ServiceMessenger::listen(
@@ -692,7 +691,6 @@ impl MockServiceCore {
                     .unwrap_or_else(PoisonError::into_inner)
                     .push(CapturedServiceRequest {
                         message: context.message().clone(),
-                        link_id: context.link_id().to_string(),
                     });
                 // Scripted responses win over manual receives: a test that
                 // enqueued N responses gets them served in order as requests
@@ -815,7 +813,7 @@ impl MockActionServerCore {
         messenger: &MessengerHandle,
         bound_core_node: &str,
         as_instance_id: &str,
-        as_identity: SenderTarget,
+        as_identity: impl Into<ServedTarget>,
         as_action_name: &str,
         has_feedback: bool,
     ) -> Result<Self> {
@@ -1361,8 +1359,17 @@ pub struct HarnessCore {
     node_runner: Arc<NodeRunner>,
     cancellation_token: CancellationToken,
     setup_task: Option<TaskHandle<Result<()>>>,
-    /// Whether `setup` returned well, for the devices of the node.
-    set_up: tokio::sync::watch::Receiver<bool>,
+    device: HarnessNode,
+}
+
+/// Tells the harness node of a setup that the setup ended, also when its task
+/// is aborted.
+struct EndOfSetup(HarnessNode);
+
+impl Drop for EndOfSetup {
+    fn drop(&mut self) {
+        self.0.setup_ended();
+    }
 }
 
 impl HarnessCore {
@@ -1442,16 +1449,18 @@ impl HarnessCore {
             .await?;
         }
 
-        // Setup ends with the same check production runs: every endpoint the
+        // Setup ends with the same checks production runs: every endpoint the
         // manifest declares was announced, and nothing can be announced after.
-        let (setup_returned, set_up) = tokio::sync::watch::channel(false);
+        let device = HarnessNode::of(&node_runner).await?;
         let setup_future = setup(params, Arc::clone(&node_runner));
         let setup_task = spawn({
             let node_runner = Arc::clone(&node_runner);
+            let end = EndOfSetup(device.clone());
             async move {
                 setup_future.await?;
                 node_runner.seal_endpoints()?;
-                setup_returned.send_replace(true);
+                node_runner.check_offered_endpoints()?;
+                end.0.setup_returned().await;
                 Ok(())
             }
         });
@@ -1460,14 +1469,21 @@ impl HarnessCore {
             node_runner,
             cancellation_token,
             setup_task: Some(setup_task),
-            set_up,
+            device,
         })
     }
 
-    /// The contract that the node implements at `link_id`, as the device of the
-    /// writers that a test links to it. `session` is one of the harness.
-    pub async fn device(&self, session: &MessengerHandle, link_id: &str) -> Result<HarnessDevice> {
-        HarnessDevice::of_node(session, &self.node_runner, link_id, self.set_up.clone()).await
+    /// The endpoint `name` of the node, as the device of the writers that a test
+    /// links to it: `<slot>`, or `<slot>/<endpoint>` for one that the node has
+    /// open. `session` is one of the harness.
+    pub fn device(&self, session: &MessengerHandle, name: &str) -> Result<HarnessDevice> {
+        self.device.device(session, name)
+    }
+
+    /// Links a mocked reader to the endpoint `name` of the node, also before the
+    /// node offers it, for as long as the answer is kept.
+    pub async fn reader_as(&self, instance_id: &str, name: &str) -> Result<HarnessReader> {
+        self.device.reader_as(instance_id, name).await
     }
 
     /// The running node, for registering observation subscriptions or calling

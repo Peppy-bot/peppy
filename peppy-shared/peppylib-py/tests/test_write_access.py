@@ -81,7 +81,7 @@ async def _backbone(tmp_path, setup):
             [],
             setup,
         )
-        yield core, await core.device(session, "drive_link")
+        yield core, core.device(session, "drive_link")
 
 
 @contextlib.asynccontextmanager
@@ -89,9 +89,8 @@ async def _writing_to_a_mock(tmp_path, manifest, access=None):
     """A node whose slot ``base`` is bound to a mocked base."""
     async with await EphemeralRouter.start() as router:
         session = await router.connect()
-        mock = await HarnessDevice.mock(
-            session, MOCK_CORE, "base_1", "drive_link", "v1"
-        )
+        base = ProducerRef(MOCK_CORE, "base_1", "drive_link")
+        mock = await HarnessDevice.mock(session, base, "drive_link", "v1")
         commands = await mock.commands(TOPIC, QoSProfile.Reliable)
         node = ProducerRef(STANDALONE_CORE_NODE, "navigator")
         readiness = []
@@ -113,7 +112,7 @@ async def _writing_to_a_mock(tmp_path, manifest, access=None):
             StandaloneConfig()
             .with_messaging(router.host, router.port)
             .with_instance_id(node.instance_id)
-            .with_bound_producer("base", MOCK_CORE, "base_1"),
+            .with_bound_producer("base", MOCK_CORE, "base_1/drive_link"),
             readiness,
             setup,
         )
@@ -121,8 +120,9 @@ async def _writing_to_a_mock(tmp_path, manifest, access=None):
 
 
 async def _take_commands(node_runner: NodeRunner, taken: list) -> None:
+    endpoint = node_runner.device_endpoint("drive_link")
     taken.append(
-        await node_runner.subscribe_commands("drive_link", TOPIC, QoSProfile.Reliable)
+        await node_runner.subscribe_commands(endpoint, TOPIC, QoSProfile.Reliable)
     )
 
 
@@ -276,7 +276,9 @@ async def test_an_on_demand_node_writes_under_its_grant_until_it_ends(tmp_path):
             "base", TOPIC, QoSProfile.Reliable
         )
         with pytest.raises(ValueError, match="stranger"):
-            await node_runner.endpoint_writer("base", ProducerRef("other", "stranger"))
+            await node_runner.endpoint_writer(
+                "base", ProducerRef("other", "stranger", "drive_link")
+            )
         writer = await node_runner.endpoint_writer("base", mock.device)
 
         grant = await writer.acquire()
@@ -378,7 +380,7 @@ async def test_a_reader_sees_the_commands_that_the_device_takes_and_who_sends_th
 
 
 @pytest.mark.asyncio
-async def test_a_slot_that_neither_writes_nor_takes_commands_says_so(tmp_path):
+async def test_a_slot_that_the_node_does_not_implement_says_so(tmp_path):
     async def setup(params, node_runner):
         pass
 

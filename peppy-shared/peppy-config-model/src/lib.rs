@@ -169,9 +169,10 @@ pub mod runtime {
         BoundMember, BoundProducers, ClockBinding, ClockDomainId, ClockIncarnation, ClockRole,
         CopyName, CopyNameError, CopyTag, CoreNodeName, CoreNodeNameError, CoreNodeTarget,
         DaemonScopes, DiscoveryConfig, EndpointMember, EndpointRef, InvalidIncarnation,
-        LifecycleRuntimeConfig, LinkTarget, MAX_CORE_NODE_NAME_LEN, Name, NodeInstanceConfig, NodeInstancePlan, ObservationSeedMember,
-        ObservationSeeds, ObservedPeer, PairedPeer, PairingSlots, ProducerRef, ResolvedFramework,
-        RuntimeConfig, SELF_CORE_NODE, SlotBindings, first_duplicate, instance_id_in_copy,
+        LifecycleRuntimeConfig, LinkTarget, MAX_CORE_NODE_NAME_LEN, Name, NodeInstanceConfig,
+        NodeInstancePlan, ObservationSeedMember, ObservationSeeds, ObservedPeer, PairedPeer,
+        PairingSlots, ProducerRef, ResolvedFramework, RuntimeConfig, SELF_CORE_NODE, SlotBindings,
+        first_duplicate, instance_id_in_copy,
     };
 }
 
@@ -197,7 +198,8 @@ pub mod schema {
 // -- write access --
 pub mod write_access {
     pub use crate::internal::write_access::{
-        ContractKey, ProcessId, TurnId, WriteEndpoint, WriteState, WriteTurn, WriterRef,
+        ConsumerRef, ContractEndpoint, ContractKey, EndpointState, LinkAccess, ProcessId, Standing,
+        TurnId, WriteTurn, WriterRef,
     };
 }
 

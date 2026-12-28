@@ -331,7 +331,7 @@ async def test_action_iface_scoped_native_and_conformed_do_not_collide():
             iface_handle,
             CORE_NODE,
             INSTANCE_ID,
-            SenderTarget.contract("arm", "v1"),
+            SenderTarget.contract("arm", "v1").at("arm"),
             "move",
         )
 
@@ -345,7 +345,6 @@ async def test_action_iface_scoped_native_and_conformed_do_not_collide():
                     _goal_id,
                     _user_payload,
                 ) = await action.feedback_publisher_factory.declare_from_wire(
-                    req.link_id,
                     bytes(req.message.payload),
                 )
                 captured[0] = publisher
@@ -380,7 +379,7 @@ async def test_action_iface_scoped_native_and_conformed_do_not_collide():
             INSTANCE_ID,
             SenderTarget.contract("arm", "v1"),
             "move",
-            ProducerRef(CORE_NODE, INSTANCE_ID),
+            ProducerRef(CORE_NODE, INSTANCE_ID, "arm"),
             b"iface_goal",
             goal_timeout_secs=2.0,
         )

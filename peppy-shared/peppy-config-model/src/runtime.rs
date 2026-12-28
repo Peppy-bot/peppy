@@ -154,13 +154,17 @@ impl ProducerRef {
     /// The endpoint `endpoint` of this instance.
     #[must_use]
     pub fn at(self, endpoint: EndpointRef) -> Self {
-        Self {
-            endpoint: Some(endpoint),
-            ..self
-        }
+        self.with_endpoint(Some(endpoint))
+    }
+
+    /// This instance with the endpoint that its address names, if any.
+    #[must_use]
+    pub fn with_endpoint(self, endpoint: Option<EndpointRef>) -> Self {
+        Self { endpoint, ..self }
     }
 
     /// The instance alone, whatever endpoint of it this names.
+    #[must_use]
     pub fn instance(&self) -> Self {
         Self::new(&self.core_node, &self.instance_id)
     }
@@ -239,10 +243,10 @@ impl CopyTag {
 }
 
 /// One member of a bound producer set: the producer's wire address and the
-/// copy it belongs to (`None` for a producer outside any copy). A node holding members from several copies groups them
-/// by `copy.name` and names each one by `copy.instance_id`. The boot-config,
-/// node-info and delivery twin of the wire's `BoundMember`; the
-/// producer-binding counterpart of [`PairedPeer`].
+/// copy it belongs to (`None` for a producer outside any copy). A node holding
+/// members from several copies groups them by `copy.name` and names each one by
+/// `copy.instance_id`. The boot-config, node-info and delivery twin of the
+/// wire's `BoundMember`; the producer-binding counterpart of [`PairedPeer`].
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(deny_unknown_fields)]
 pub struct BoundMember {
@@ -336,9 +340,7 @@ impl TryFrom<Vec<BoundMember>> for BoundProducers {
         // The first duplicated producer in declaration order names the error.
         let producers: Vec<&ProducerRef> = members.iter().map(|member| &member.producer).collect();
         if let Some(duplicate) = first_duplicate(&producers) {
-            return Err(ParsingError::DuplicateBoundProducer(
-                duplicate.to_string(),
-            ));
+            return Err(ParsingError::DuplicateBoundProducer(duplicate.to_string()));
         }
         Ok(Self(members))
     }

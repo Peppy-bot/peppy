@@ -26,6 +26,11 @@ struct BoundMember {
     # outside a copy.
     instanceIdInCopy @3 :Text;
     # The id the copy's fragment wrote for the instance, which the copy runs
-    # as `<copy>_<instanceIdInCopy>`. Set exactly when `copy` is; the node
+    # as `<copy>_<instanceIdInCopy>`, or the part of an endpoint that a shared
+    # instance offers for the copy. Set exactly when `copy` is; the node
     # refuses a delivery that names one without the other.
+    endpoint @4 :Text;
+    # The endpoint of the instance that the member is: its implementation slot,
+    # followed by `/` and the name of the endpoint in a slot that offers
+    # several. Empty for a producer that a `depends_on.nodes` slot binds.
 }

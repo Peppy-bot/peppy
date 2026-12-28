@@ -1,17 +1,21 @@
-//! The record of links and turns that the daemon of a device keeps for the
-//! endpoints of its instances. It decides and records in one step, holds no
+//! The record of links, offers and turns that the daemon of a device keeps for
+//! the endpoints of its instances. It decides and records in one step, holds no
 //! clock and does no I/O; [`super::authority::WriteAuthority`] drives it and
-//! talks to the devices and the writers.
+//! talks to the devices and the consumers.
 
 use config::node::WriteAccess;
-use config::write_access::{ProcessId, TurnId, WriteEndpoint, WriteState, WriteTurn, WriterRef};
-use core_node_api::encoding::WriteAcquireResponse;
-use std::collections::{BTreeMap, HashMap};
+use config::runtime::{EndpointRef, Name};
+use config::write_access::{
+    ConsumerRef, ContractEndpoint, EndpointState, LinkAccess, ProcessId, Standing, TurnId,
+    WriteTurn, WriterRef,
+};
+use core_node_api::encoding::{EndpointOfferRequest, OfferedSlot, WriteAcquireResponse};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Link {
-    pub(super) writer: WriterRef,
-    pub(super) access: WriteAccess,
+    pub(super) consumer: ConsumerRef,
+    pub(super) access: LinkAccess,
 }
 
 #[derive(Debug)]
@@ -31,10 +35,9 @@ struct Attempts {
     last: Option<(u64, WriteAcquireResponse)>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct Endpoint {
     sequence: u64,
-    device_runs: bool,
     /// In the order they were made.
     links: Vec<Link>,
     held: Option<Held>,
@@ -43,25 +46,61 @@ struct Endpoint {
 
 impl Endpoint {
     fn end_turn_if(&mut self, ends: impl FnOnce(&Held) -> bool) -> bool {
-        if !self.held.as_ref().is_some_and(ends) {
-            return false;
-        }
-        self.held = None;
-        self.sequence += 1;
-        true
+        self.held.take_if(|held| ends(held)).is_some()
     }
 
-    fn link_of(&self, writer: &WriterRef) -> Option<&Link> {
-        self.links.iter().find(|link| link.writer == *writer)
+    fn link_of(&self, consumer: &ConsumerRef) -> Option<&Link> {
+        self.links.iter().find(|link| link.consumer == *consumer)
+    }
+
+    /// Whether a consumer that runs on none of the `lost` machines is linked.
+    fn is_linked(&self, lost: &BTreeSet<String>) -> bool {
+        self.links
+            .iter()
+            .any(|link| !lost.contains(&link.consumer.instance.core_node))
     }
 }
 
-/// The links and turns of the endpoints of one daemon.
+/// The endpoints that one instance offers for one robot copy, or for none, at
+/// its slots that offer several.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndpointGroupOffer {
+    /// Which group of the process this is, counted from 1.
+    pub id: u64,
+    pub copy: Option<Name>,
+    pub slots: BTreeMap<Name, BTreeSet<Name>>,
+}
+
+impl From<EndpointOfferRequest> for EndpointGroupOffer {
+    fn from(request: EndpointOfferRequest) -> Self {
+        Self {
+            id: request.group,
+            copy: request.copy,
+            slots: request
+                .slots
+                .into_iter()
+                .map(|OfferedSlot { slot, parts }| (slot, parts.into_iter().collect()))
+                .collect(),
+        }
+    }
+}
+
+type GroupKey = (String, Option<Name>);
+
+/// The endpoints of one daemon.
 #[derive(Debug)]
 pub(super) struct WriteBook {
     epoch: u64,
     last_turn: u64,
-    endpoints: BTreeMap<WriteEndpoint, Endpoint>,
+    /// Counts the changes of every endpoint together.
+    last_sequence: u64,
+    endpoints: BTreeMap<ContractEndpoint, Endpoint>,
+    /// The instances whose process runs, which offer each of their slots of one
+    /// endpoint.
+    running: BTreeSet<String>,
+    offers: BTreeMap<GroupKey, EndpointGroupOffer>,
+    /// The machines whose daemon cannot be reached.
+    lost: BTreeSet<String>,
 }
 
 impl WriteBook {
@@ -72,96 +111,156 @@ impl WriteBook {
         Self {
             epoch,
             last_turn: epoch,
+            last_sequence: 0,
             endpoints: BTreeMap::new(),
+            running: BTreeSet::new(),
+            offers: BTreeMap::new(),
+            lost: BTreeSet::new(),
         }
     }
 
-    fn entry(&mut self, endpoint: &WriteEndpoint) -> &mut Endpoint {
-        self.endpoints
-            .entry(endpoint.clone())
-            .or_insert_with(|| Endpoint {
-                sequence: 0,
-                device_runs: false,
-                links: Vec::new(),
-                held: None,
-                attempts: HashMap::new(),
-            })
-    }
-
-    fn get(&self, endpoint: &WriteEndpoint) -> Option<&Endpoint> {
+    fn get(&self, endpoint: &ContractEndpoint) -> Option<&Endpoint> {
         self.endpoints.get(endpoint)
     }
 
-    pub(super) fn state(&self, endpoint: &WriteEndpoint) -> WriteState {
+    /// Changes the record of `endpoint`, and gives its state the next sequence
+    /// when the change shows in it.
+    fn update<R>(
+        &mut self,
+        endpoint: &ContractEndpoint,
+        change: impl FnOnce(&mut Endpoint) -> R,
+    ) -> R {
+        let shown = |entry: &Endpoint, lost: &BTreeSet<String>| {
+            (
+                entry.held.as_ref().map(|held| held.turn.id),
+                entry.is_linked(lost),
+            )
+        };
+        let entry = self.endpoints.entry(endpoint.clone()).or_default();
+        let before = shown(entry, &self.lost);
+        let answer = change(entry);
+        if shown(entry, &self.lost) != before {
+            self.last_sequence += 1;
+            entry.sequence = self.last_sequence;
+        }
+        answer
+    }
+
+    /// The device of `endpoint` started or ended a lifetime of it: a turn of
+    /// the lifetime before is over.
+    fn renew(&mut self, endpoint: &ContractEndpoint) {
+        let entry = self.endpoints.entry(endpoint.clone()).or_default();
+        entry.held = None;
+        self.last_sequence += 1;
+        entry.sequence = self.last_sequence;
+    }
+
+    pub(super) fn state(&self, endpoint: &ContractEndpoint) -> EndpointState {
         let entry = self.get(endpoint);
-        WriteState {
+        EndpointState {
             epoch: self.epoch,
             sequence: entry.map_or(0, |entry| entry.sequence),
+            group: self.offer_of(endpoint).map_or(0, |offer| offer.id),
+            standing: self.standing(endpoint),
+            linked: entry.is_some_and(|entry| entry.is_linked(&self.lost)),
             turn: entry
                 .and_then(|entry| entry.held.as_ref())
                 .map(|held| held.turn.clone()),
         }
     }
 
-    pub(super) fn device_runs(&self, endpoint: &WriteEndpoint) -> bool {
-        self.get(endpoint).is_some_and(|entry| entry.device_runs)
+    /// The offered group that a member endpoint belongs to.
+    fn offer_of(&self, endpoint: &ContractEndpoint) -> Option<&EndpointGroupOffer> {
+        let member = endpoint.name().member()?;
+        self.offers.get(&(
+            endpoint.device().instance_id.clone(),
+            member.copy().cloned(),
+        ))
     }
 
-    pub(super) fn endpoints(&self) -> Vec<WriteEndpoint> {
+    pub(super) fn standing(&self, endpoint: &ContractEndpoint) -> Standing {
+        let name = endpoint.name();
+        let Some(member) = name.member() else {
+            return if self.running.contains(&endpoint.device().instance_id) {
+                Standing::Offered
+            } else {
+                Standing::Waiting
+            };
+        };
+        let Some(offer) = self.offer_of(endpoint) else {
+            return Standing::Waiting;
+        };
+        match offer.slots.get(name.slot()) {
+            Some(parts) if parts.contains(member.part()) => Standing::Offered,
+            parts => Standing::Missing {
+                offered: parts.into_iter().flatten().cloned().collect(),
+            },
+        }
+    }
+
+    pub(super) fn is_offered(&self, endpoint: &ContractEndpoint) -> bool {
+        self.standing(endpoint) == Standing::Offered
+    }
+
+    fn endpoints(&self) -> Vec<ContractEndpoint> {
         self.endpoints.keys().cloned().collect()
     }
 
-    pub(super) fn endpoints_of(&self, instance_id: &str) -> Vec<WriteEndpoint> {
+    pub(super) fn endpoints_of(&self, instance_id: &str) -> Vec<ContractEndpoint> {
+        self.endpoints_where(|endpoint| endpoint.device().instance_id == instance_id)
+    }
+
+    fn endpoints_where(&self, wanted: impl Fn(&ContractEndpoint) -> bool) -> Vec<ContractEndpoint> {
         self.endpoints
             .keys()
-            .filter(|endpoint| endpoint.device.instance_id == instance_id)
+            .filter(|endpoint| wanted(endpoint))
             .cloned()
             .collect()
     }
 
-    /// Every link of a writer that runs on `core_node`.
-    pub(super) fn links_from(&self, core_node: &str) -> Vec<(WriteEndpoint, WriterRef)> {
+    /// Every link of a consumer that runs on `core_node`.
+    pub(super) fn links_from(&self, core_node: &str) -> Vec<(ContractEndpoint, ConsumerRef)> {
         self.endpoints
             .iter()
             .flat_map(|(endpoint, entry)| {
                 entry
                     .links
                     .iter()
-                    .filter(|link| link.writer.instance.core_node == core_node)
-                    .map(|link| (endpoint.clone(), link.writer.clone()))
+                    .filter(|link| link.consumer.instance.core_node == core_node)
+                    .map(|link| (endpoint.clone(), link.consumer.clone()))
             })
             .collect()
     }
 
-    pub(super) fn links(&self, endpoint: &WriteEndpoint) -> Vec<Link> {
+    pub(super) fn links(&self, endpoint: &ContractEndpoint) -> Vec<Link> {
         self.get(endpoint)
             .map_or_default(|entry| entry.links.clone())
     }
 
-    pub(super) fn is_linked(&self, endpoint: &WriteEndpoint, writer: &WriterRef) -> bool {
+    pub(super) fn has_link(&self, endpoint: &ContractEndpoint, consumer: &ConsumerRef) -> bool {
         self.get(endpoint)
-            .is_some_and(|entry| entry.link_of(writer).is_some())
+            .is_some_and(|entry| entry.link_of(consumer).is_some())
     }
 
-    /// The link of another slot that excludes a link of `writer` with
+    /// The link of another slot that excludes a link of `consumer` with
     /// `access`.
     pub(super) fn blocker(
         &self,
-        endpoint: &WriteEndpoint,
-        writer: &WriterRef,
-        access: WriteAccess,
+        endpoint: &ContractEndpoint,
+        consumer: &ConsumerRef,
+        access: LinkAccess,
     ) -> Option<Link> {
         self.get(endpoint)?
             .links
             .iter()
-            .find(|link| !link.writer.is_same_slot(writer) && link.access.excludes(access))
+            .find(|link| !link.consumer.is_same_slot(consumer) && link.access.excludes(access))
             .cloned()
     }
 
     /// The writer that holds the endpoint and is not `writer`.
     pub(super) fn holder_other_than(
         &self,
-        endpoint: &WriteEndpoint,
+        endpoint: &ContractEndpoint,
         writer: &WriterRef,
     ) -> Option<WriterRef> {
         self.get(endpoint)?
@@ -172,34 +271,38 @@ impl WriteBook {
             .cloned()
     }
 
-    /// Records the link of `writer`, which takes the place of the link that an
-    /// earlier process of the same slot left and ends the turn of that
+    /// Records the link of `consumer`, which takes the place of the link that
+    /// an earlier process of the same slot left and ends the turn of that
     /// process. The caller has checked [`Self::blocker`].
     pub(super) fn link(
         &mut self,
-        endpoint: &WriteEndpoint,
-        writer: &WriterRef,
-        access: WriteAccess,
+        endpoint: &ContractEndpoint,
+        consumer: &ConsumerRef,
+        access: LinkAccess,
     ) {
         let is_earlier =
-            |other: &WriterRef| other.is_same_slot(writer) && other.process != writer.process;
-        let entry = self.entry(endpoint);
-        entry.end_turn_if(|held| is_earlier(&held.turn.writer));
-        entry.attempts.retain(|other, _| !is_earlier(other));
-        entry.links.retain(|link| !link.writer.is_same_slot(writer));
-        entry.links.push(Link {
-            writer: writer.clone(),
-            access,
+            |other: &ConsumerRef| other.is_same_slot(consumer) && other.process != consumer.process;
+        self.update(endpoint, |entry| {
+            entry.end_turn_if(|held| is_earlier(&held.turn.writer));
+            entry.attempts.retain(|other, _| !is_earlier(other));
+            entry
+                .links
+                .retain(|link| !link.consumer.is_same_slot(consumer));
+            entry.links.push(Link {
+                consumer: consumer.clone(),
+                access,
+            });
         });
     }
 
-    /// Removes the link of `writer` and ends its turn. Answers whether it held
-    /// the endpoint. The attempts of the process stay recorded, so that an
+    /// Removes the link of `consumer` and ends its turn. Answers whether it
+    /// held the endpoint. The attempts of the process stay recorded, so that an
     /// acquire it sent before cannot arrive late and grant.
-    pub(super) fn unlink(&mut self, endpoint: &WriteEndpoint, writer: &WriterRef) -> bool {
-        let entry = self.entry(endpoint);
-        entry.links.retain(|link| link.writer != *writer);
-        entry.end_turn_if(|held| held.turn.writer == *writer)
+    pub(super) fn unlink(&mut self, endpoint: &ContractEndpoint, consumer: &ConsumerRef) -> bool {
+        self.update(endpoint, |entry| {
+            entry.links.retain(|link| link.consumer != *consumer);
+            entry.end_turn_if(|held| held.turn.writer == *consumer)
+        })
     }
 
     /// The answer to `attempt` that is known without a grant: the one an
@@ -207,7 +310,7 @@ impl WriteBook {
     /// writer has let go of or passed, or whose turn ended.
     pub(super) fn answered(
         &self,
-        endpoint: &WriteEndpoint,
+        endpoint: &ContractEndpoint,
         writer: &WriterRef,
         attempt: u64,
     ) -> Option<WriteAcquireResponse> {
@@ -237,7 +340,7 @@ impl WriteBook {
     /// that the writer released meanwhile is refused instead.
     pub(super) fn answer(
         &mut self,
-        endpoint: &WriteEndpoint,
+        endpoint: &ContractEndpoint,
         writer: &WriterRef,
         attempt: u64,
         answer: WriteAcquireResponse,
@@ -245,12 +348,10 @@ impl WriteBook {
         if let Some(answered) = self.answered(endpoint, writer, attempt) {
             return answered;
         }
-        let attempts = self
-            .entry(endpoint)
-            .attempts
-            .entry(writer.clone())
-            .or_default();
-        attempts.last = Some((attempt, answer.clone()));
+        self.update(endpoint, |entry| {
+            let attempts = entry.attempts.entry(writer.clone()).or_default();
+            attempts.last = Some((attempt, answer.clone()));
+        });
         answer
     }
 
@@ -259,67 +360,161 @@ impl WriteBook {
     /// holds the endpoint.
     pub(super) fn grant(
         &mut self,
-        endpoint: &WriteEndpoint,
+        endpoint: &ContractEndpoint,
         writer: &WriterRef,
         access: WriteAccess,
         attempt: Option<u64>,
     ) -> TurnId {
         self.last_turn += 1;
         let id = TurnId::new(self.last_turn).expect("the turns count up from above zero");
-        let entry = self.entry(endpoint);
-        entry.sequence += 1;
-        entry.held = Some(Held {
-            turn: WriteTurn {
-                id,
-                writer: writer.clone(),
-                access,
-            },
-            attempt,
+        self.update(endpoint, |entry| {
+            entry.held = Some(Held {
+                turn: WriteTurn {
+                    id,
+                    writer: writer.clone(),
+                    access,
+                },
+                attempt,
+            });
         });
         id
     }
 
     /// Ends the turn `id` alone.
-    pub(super) fn end_turn(&mut self, endpoint: &WriteEndpoint, id: TurnId) -> bool {
-        self.entry(endpoint).end_turn_if(|held| held.turn.id == id)
+    pub(super) fn end_turn(&mut self, endpoint: &ContractEndpoint, id: TurnId) -> bool {
+        self.update(endpoint, |entry| {
+            entry.end_turn_if(|held| held.turn.id == id)
+        })
     }
 
     /// Records that `writer` let go of `attempt` and of each attempt before
     /// it, and ends the turn that one of them acquired.
     pub(super) fn release(
         &mut self,
-        endpoint: &WriteEndpoint,
+        endpoint: &ContractEndpoint,
         writer: &WriterRef,
         attempt: u64,
     ) -> bool {
-        let entry = self.entry(endpoint);
-        let attempts = entry.attempts.entry(writer.clone()).or_default();
-        attempts.released = attempts.released.max(attempt);
-        entry.end_turn_if(|held| {
-            held.turn.writer == *writer && held.attempt.is_some_and(|held| held <= attempt)
+        self.update(endpoint, |entry| {
+            let attempts = entry.attempts.entry(writer.clone()).or_default();
+            attempts.released = attempts.released.max(attempt);
+            entry.end_turn_if(|held| {
+                held.turn.writer == *writer && held.attempt.is_some_and(|held| held <= attempt)
+            })
         })
     }
 
-    /// A process of the device started: it holds no turn yet.
-    pub(super) fn device_up(&mut self, endpoint: &WriteEndpoint) {
-        let entry = self.entry(endpoint);
-        entry.device_runs = true;
-        entry.held = None;
-        entry.sequence += 1;
+    /// A process of the device started and offers each of `endpoints`, the ones
+    /// of its slots of one endpoint.
+    pub(super) fn device_up(&mut self, instance_id: &str, endpoints: &[ContractEndpoint]) {
+        self.running.insert(instance_id.to_owned());
+        for endpoint in endpoints {
+            self.renew(endpoint);
+        }
+    }
+
+    /// The process of the device ended, and its turns and offers with it. The
+    /// links wait for its next start. Answers the endpoints of the instance.
+    pub(super) fn device_down(&mut self, instance_id: &str) -> Vec<ContractEndpoint> {
+        self.running.remove(instance_id);
+        self.offers.retain(|(device, _), _| device != instance_id);
+        self.renew_each(self.endpoints_of(instance_id))
+    }
+
+    /// `instance_id` offers `offer`, which takes the place of an earlier group
+    /// of the same copy. Answers the endpoints of the copy that a link named,
+    /// missing ones included: none for a repeat of the offer.
+    pub(super) fn offer(
+        &mut self,
+        instance_id: &str,
+        offer: EndpointGroupOffer,
+    ) -> Vec<ContractEndpoint> {
+        let key = (instance_id.to_owned(), offer.copy.clone());
+        if self
+            .offers
+            .get(&key)
+            .is_some_and(|held| held.id == offer.id)
+        {
+            return Vec::new();
+        }
+        let endpoints = self.endpoints_of_group(&key);
+        self.offers.insert(key, offer);
+        self.renew_each(endpoints)
+    }
+
+    /// `instance_id` withdraws the group `id` of `copy`. Answers the endpoints
+    /// that a link named: none when the group is not the one that is offered.
+    pub(super) fn withdraw(
+        &mut self,
+        instance_id: &str,
+        copy: Option<&Name>,
+        id: u64,
+    ) -> Vec<ContractEndpoint> {
+        let key = (instance_id.to_owned(), copy.cloned());
+        if self.offers.get(&key).is_none_or(|held| held.id != id) {
+            return Vec::new();
+        }
+        self.offers.remove(&key);
+        self.renew_each(self.endpoints_of_group(&key))
+    }
+
+    fn endpoints_of_group(&self, (instance_id, copy): &GroupKey) -> Vec<ContractEndpoint> {
+        let is_in_group = |name: &EndpointRef| {
+            name.member()
+                .is_some_and(|member| member.copy() == copy.as_ref())
+        };
+        self.endpoints_where(|endpoint| {
+            endpoint.device().instance_id == *instance_id && is_in_group(endpoint.name())
+        })
+    }
+
+    fn renew_each(&mut self, endpoints: Vec<ContractEndpoint>) -> Vec<ContractEndpoint> {
+        for endpoint in &endpoints {
+            self.renew(endpoint);
+        }
+        endpoints
+    }
+
+    /// Records whether the daemon of `core_node` can be reached: the links of
+    /// its consumers count only while it can. Answers the endpoints that gained
+    /// their first consumer or lost their last one by it.
+    pub(super) fn reach(&mut self, core_node: &str, reachable: bool) -> Vec<ContractEndpoint> {
+        let was_lost = self.lost.clone();
+        let changed = if reachable {
+            self.lost.remove(core_node)
+        } else {
+            self.lost.insert(core_node.to_owned())
+        };
+        if !changed {
+            return Vec::new();
+        }
+        let mut turned = Vec::new();
+        for (endpoint, entry) in &mut self.endpoints {
+            if entry.is_linked(&was_lost) != entry.is_linked(&self.lost) {
+                self.last_sequence += 1;
+                entry.sequence = self.last_sequence;
+                turned.push(endpoint.clone());
+            }
+        }
+        turned
+    }
+
+    /// Every instance ended, and every link with it. Answers the endpoints.
+    pub(super) fn clear(&mut self) -> Vec<ContractEndpoint> {
+        self.running.clear();
+        self.offers.clear();
+        for entry in self.endpoints.values_mut() {
+            entry.links.clear();
+        }
+        self.renew_each(self.endpoints())
     }
 
     /// Removes every link of the endpoint.
-    pub(super) fn unlink_all(&mut self, endpoint: &WriteEndpoint) {
-        self.entry(endpoint).links.clear();
-    }
-
-    /// The process of the device ended, and its turns with it. The links wait
-    /// for its next start.
-    pub(super) fn device_down(&mut self, endpoint: &WriteEndpoint) {
-        let entry = self.entry(endpoint);
-        entry.device_runs = false;
-        entry.held = None;
-        entry.sequence += 1;
+    pub(super) fn unlink_all(&mut self, endpoint: &ContractEndpoint) {
+        self.update(endpoint, |entry| {
+            entry.links.clear();
+            entry.held = None;
+        });
     }
 }
 

@@ -234,17 +234,18 @@ async fn a_daemon_takes_the_cancel_of_a_goal_from_its_sender_alone() {
         MessengerHandle::from_shared(Arc::clone(&session)).checking_calls_with(Arc::new(check));
     let (name, tag) = core_node_api::names::ROBOT_LEASES_INTERFACE;
     let leases = || SenderTarget::contract(name, tag).unwrap();
+    let endpoint: config::runtime::EndpointRef = name.parse().unwrap();
     let mut action = ConcurrentAction::expose(
         &daemon,
         DAEMON_CORE_NODE,
         DAEMON_INSTANCE_ID,
-        leases(),
+        leases().at(endpoint.clone()),
         "lease",
         false,
     )
     .await
     .unwrap();
-    let producer = ProducerRef::new(DAEMON_CORE_NODE, DAEMON_INSTANCE_ID);
+    let producer = ProducerRef::new(DAEMON_CORE_NODE, DAEMON_INSTANCE_ID).at(endpoint);
 
     let holder_client = signing(MessengerHandle::from_shared(Arc::clone(&session)), holder);
     let send = ActionMessenger::send_goal(

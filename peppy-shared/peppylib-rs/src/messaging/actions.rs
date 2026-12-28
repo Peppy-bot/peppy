@@ -2,7 +2,7 @@ use super::call_check::VerifiedCaller;
 use super::discovery::{budget_left_after_discovery, discover_producer};
 use super::generate_short_id;
 use super::topics::Subscription;
-use super::{MessengerHandle, ServiceEndpoint, ServiceResponder, TopicPublisher};
+use super::{Lifetime, MessengerHandle, ServiceEndpoint, ServiceResponder, TopicPublisher};
 use crate::error::{Error, Result};
 use crate::messaging::ProducerRef;
 use crate::runtime::{CancellationToken, TaskHandle, spawn};
@@ -12,7 +12,7 @@ use config::failure_kind::PeppyFailureKind;
 use pmi::{
     ActionWireReceiver, ActionWireSender, ClientPresence, Failure, FeedbackBound, FeedbackBuffer,
     FeedbackOverflow, LivelinessEvent, LivelinessToken, LivelinessWatch, PublisherQoS, Segment,
-    SenderTarget, ServiceQueryKind,
+    SenderTarget, ServedTarget, ServiceQueryKind,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -493,18 +493,11 @@ impl ActionFeedbackPublisherFactory {
     }
 
     /// Standard server-side entry point: unwrap the goal envelope, declare
-    /// a feedback publisher on the per-goal topic scoped to the `link_id` the
-    /// consumer targeted, and return both alongside the user payload so the
-    /// caller can dispatch it to the goal handler.
-    ///
-    /// `link_id` comes from the goal request's parsed keyexpr (surfaced via
-    /// [`crate::messaging::ServiceRequestContext::link_id`]). A producer
-    /// bound to multiple `link_ids` will see different `link_ids` for different
-    /// goal requests, and each goal's feedback must be addressed back under
-    /// the `link_id` its consumer subscribed for.
-    pub async fn declare_from_wire(&self, link_id: &str, wire: Bytes) -> Result<DeclaredFeedback> {
+    /// a feedback publisher on the per-goal topic, and return both alongside
+    /// the user payload so the caller can dispatch it to the goal handler.
+    pub async fn declare_from_wire(&self, wire: Bytes) -> Result<DeclaredFeedback> {
         let request = split_goal_request(&wire)?;
-        let publisher = self.declare_for_goal(link_id, &request.goal_id).await?;
+        let publisher = self.declare_for_goal(&request.goal_id).await?;
         Ok(DeclaredFeedback {
             publisher,
             goal_id: request.goal_id,
@@ -513,13 +506,8 @@ impl ActionFeedbackPublisherFactory {
         })
     }
 
-    /// Declare the feedback publisher of the goal `goal_id`, under the
-    /// `link_id` its consumer targeted.
-    async fn declare_for_goal(
-        &self,
-        link_id: &str,
-        goal_id: &str,
-    ) -> Result<ActionFeedbackPublisher> {
+    /// Declare the feedback publisher of the goal `goal_id`.
+    async fn declare_for_goal(&self, goal_id: &str) -> Result<ActionFeedbackPublisher> {
         // The goal_id is appended to the feedback topic to scope the publisher
         // per goal cycle. Reject anything that could let a malicious or
         // malformed envelope escape that scope (extra segments, Honez
@@ -532,7 +520,7 @@ impl ActionFeedbackPublisherFactory {
         }
         let inner = self
             .messenger
-            .declare_action_feedback_publisher(&self.receiver, link_id, goal_id, self.qos)
+            .declare_action_feedback_publisher(&self.receiver, goal_id, self.qos)
             .await?;
         Ok(ActionFeedbackPublisher::new(TopicPublisher::new(Arc::new(
             inner,
@@ -1028,16 +1016,16 @@ pub struct ActionCreation {
 }
 
 impl ActionMessenger {
-    /// Expose an action server. The producer declares its queryables under
-    /// the reserved default `_` `link_id` segment; consumers pin a specific
-    /// producer by `target_instance_id` derived from the consumer's
-    /// binding map. `as_identity` must match what callers pass to
-    /// [`Self::send_goal`].
+    /// Expose an action server. Consumers pin a specific producer by the
+    /// target that comes from the consumer's binding map. `as_identity` must
+    /// match what callers pass to [`Self::send_goal`]. An action of a contract
+    /// is served at one endpoint of the instance ([`SenderTarget::at`]), and
+    /// answers only the goals that name it.
     pub async fn expose(
         messenger: &MessengerHandle,
         bound_core_node: &str,
         as_instance_id: &str,
-        as_identity: SenderTarget,
+        as_identity: impl Into<ServedTarget>,
         as_action_name: &str,
     ) -> Result<ActionCreation> {
         let recv =
@@ -1553,6 +1541,9 @@ pub enum CancelCause {
     /// The sender of the goal is gone, and the sender grace of the action
     /// passed.
     SenderGone,
+    /// The device withdrew the contract endpoint of the action, such as when
+    /// the robot of the endpoint is detached.
+    EndpointWithdrawn,
 }
 
 impl CancelCause {
@@ -1561,6 +1552,7 @@ impl CancelCause {
         match self {
             Self::Caller => "cancelled by its caller",
             Self::SenderGone => "its sender is gone",
+            Self::EndpointWithdrawn => "its endpoint is withdrawn",
         }
     }
 }
@@ -2304,6 +2296,8 @@ pub struct ConcurrentAction {
     sender_grace: SenderGrace,
     has_feedback: bool,
     result_retention_grace: Duration,
+    /// How long the action is served; `None` until it drops.
+    lifetime: Option<Lifetime>,
     stop: CancellationToken,
     cancel_loop: TaskHandle<()>,
     result_loop: TaskHandle<()>,
@@ -2323,7 +2317,7 @@ impl ConcurrentAction {
         messenger: &MessengerHandle,
         bound_core_node: &str,
         as_instance_id: &str,
-        as_identity: SenderTarget,
+        as_identity: impl Into<ServedTarget>,
         as_action_name: &str,
         has_feedback: bool,
     ) -> Result<Self> {
@@ -2387,12 +2381,35 @@ impl ConcurrentAction {
             sender_grace: SenderGrace::default(),
             has_feedback,
             result_retention_grace: RESULT_RETENTION_GRACE,
+            lifetime: None,
             stop,
             cancel_loop,
             result_loop,
             sweeper_loop,
             _liveliness_token: liveliness_token,
         }
+    }
+
+    /// Ends the action with `lifetime`: no goal is received any more, and each
+    /// goal that did not end gets its cancel signal, with the cause
+    /// [`CancelCause::EndpointWithdrawn`].
+    pub(crate) fn end_with(&mut self, lifetime: Lifetime) {
+        spawn({
+            let (lifetime, stop) = (lifetime.clone(), self.stop.clone());
+            let registry = Arc::clone(&self.registry);
+            async move {
+                tokio::select! {
+                    () = lifetime.ended() => {}
+                    () = stop.cancelled() => return,
+                }
+                let slots: Vec<GoalSlot> = registry.lock().unwrap().values().cloned().collect();
+                for slot in slots.iter().filter(|slot| !slot.is_terminal()) {
+                    slot.signal_cancel(CancelCause::EndpointWithdrawn);
+                }
+            }
+        });
+        self.goal_service.end_with(lifetime.clone());
+        self.lifetime = Some(lifetime);
     }
 
     /// Override how long a completed-but-unfetched result stays routable after
@@ -2422,7 +2439,8 @@ impl ConcurrentAction {
     /// Wait for the next goal request. Returns a [`PendingGoal`] the caller
     /// inspects and then [`accept`](PendingGoal::accept)s or
     /// [`refuse`](PendingGoal::refuse)s. Returns `Ok(None)` when the goal
-    /// service stream has closed.
+    /// service stream has closed, or once the contract endpoint of the action is
+    /// withdrawn.
     ///
     /// A request that is not a well-formed goal request is refused with
     /// `rejected`, and a goal whose feedback publisher cannot be declared is
@@ -2441,11 +2459,7 @@ impl ConcurrentAction {
                 }
             };
             let feedback = if self.has_feedback {
-                match self
-                    .factory
-                    .declare_for_goal(context.link_id(), &request.goal_id)
-                    .await
-                {
+                match self.factory.declare_for_goal(&request.goal_id).await {
                     Ok(publisher) => Some(publisher),
                     Err(err) => {
                         refuse_unadmitted_goal(responder, PeppyFailureKind::AttemptFailed, err)
@@ -2490,6 +2504,7 @@ impl ConcurrentAction {
                 senders: Arc::clone(&self.senders),
                 sender_grace: self.sender_grace.clone(),
                 result_retention_grace: self.result_retention_grace,
+                lifetime: self.lifetime.clone(),
             },
         }
     }
@@ -2551,6 +2566,7 @@ struct EngineShared {
     senders: SenderWatches,
     sender_grace: SenderGrace,
     result_retention_grace: Duration,
+    lifetime: Option<Lifetime>,
 }
 
 impl EngineShared {
@@ -2660,6 +2676,15 @@ impl PendingGoal {
             .is_some()
         {
             slot.signal_cancel(CancelCause::Caller);
+        }
+        // The end of the endpoint signals each goal of the registry once.
+        if self
+            .engine
+            .lifetime
+            .as_ref()
+            .is_some_and(Lifetime::has_ended)
+        {
+            slot.signal_cancel(CancelCause::EndpointWithdrawn);
         }
 
         // Adopt any result polls that parked before this slot existed. The

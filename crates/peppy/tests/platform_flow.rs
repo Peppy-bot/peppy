@@ -328,7 +328,7 @@ fn write_state(dir: &tempfile::TempDir, state: &DaemonState) {
 }
 
 /// What a test writes under the data root before the command runs.
-type WriteState = fn(&tempfile::TempDir);
+type EndpointState = fn(&tempfile::TempDir);
 
 /// Writes the state of a daemon that died under `dir`: a pid outside the
 /// valid range names no live process.
@@ -806,7 +806,7 @@ fn login_with_nobody_to_ask_keeps_the_session_and_names_enroll() {
 /// the device flow starts, so the person never approves a code for nothing.
 #[test]
 fn login_without_a_running_daemon_fails_before_the_device_flow() {
-    let cases: [(Option<WriteState>, &str); 2] = [
+    let cases: [(Option<EndpointState>, &str); 2] = [
         (None, "no state file"),
         (
             Some(write_dead_daemon_state),
@@ -1700,7 +1700,7 @@ fn enroll_writes_the_bundle_and_waits_for_the_daemon_to_restart() {
 /// refreshed and nothing is minted.
 #[test]
 fn enroll_without_a_running_daemon_is_refused_before_any_platform_call() {
-    let cases: [(Option<WriteState>, &str); 2] = [
+    let cases: [(Option<EndpointState>, &str); 2] = [
         (None, "no state file"),
         (
             Some(write_dead_daemon_state),

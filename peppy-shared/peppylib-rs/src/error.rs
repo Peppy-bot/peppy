@@ -153,13 +153,10 @@ pub enum Error {
         reason: String,
     },
 
-    #[error(
-        "instance id `{instance_id}` inside copy `{copy}`, on the pin of slot `{link_id}`, is not a name: {reason}"
-    )]
-    InvalidInstanceIdInCopy {
+    #[error("slot `{link_id}` cannot bind `{target}`: {reason}")]
+    InvalidProducerTarget {
         link_id: String,
-        copy: String,
-        instance_id: String,
+        target: String,
         reason: String,
     },
 
@@ -168,7 +165,7 @@ pub enum Error {
     WriteAccessHeld {
         endpoint: String,
         /// The writer that has the access.
-        holder: config::write_access::WriterRef,
+        holder: Box<config::write_access::ConsumerRef>,
     },
 
     #[error("no write access to {endpoint}: {reason}")]
@@ -177,14 +174,28 @@ pub enum Error {
     #[error("core node `{core_node}` does not answer who writes to {endpoint}")]
     WriterUnknown { endpoint: String, core_node: String },
 
-    #[error(
-        "slot `{link_id}` has no write access: {reason}; the generated code and the manifest disagree"
-    )]
-    NoWriteSlot { link_id: String, reason: String },
+    #[error("slot `{link_id}`: {reason}; the generated code and the manifest disagree")]
+    WrongSlot { link_id: String, reason: String },
 
     /// A command without a turn, which the device would drop.
     #[error("this node has no write access to {endpoint}, so nothing is published to it")]
     NoWriteAccess { endpoint: String },
+
+    // -- endpoints of a contract
+    #[error("{endpoint} is withdrawn")]
+    EndpointWithdrawn { endpoint: String },
+
+    #[error("this node offers no `{part}` at `{slot}`")]
+    UnknownEndpoint { slot: String, part: String },
+
+    #[error("slot `{link_id}` offers one endpoint at least, and setup returned with none offered")]
+    NoEndpointOffered { link_id: String },
+
+    #[error("cannot open the endpoints{of_copy}: {reason}", of_copy = copy.as_ref().map_or_default(|copy| format!(" of `{copy}`")))]
+    EndpointsRefused {
+        copy: Option<String>,
+        reason: String,
+    },
 
     // -- observation (pairing observers)
     #[error(
@@ -508,13 +519,14 @@ pub enum Error {
     /// producer bound to a different slot of the same consumer is rejected
     /// all the same.
     #[error(
-        "target `{instance_id}@{core_node}` is not bound to consumer slot `{link_id}` now: pass \
+        "target `{target}` on core node `{core_node}` is not bound to consumer slot `{link_id}` now: pass \
          a member of what `bound_producer()` / `bound_producers()` returns for this slot"
     )]
     TargetNotBound {
         link_id: String,
         core_node: String,
-        instance_id: String,
+        /// The producer as a link names it.
+        target: String,
     },
 
     #[error("message format for `{context}` is not available in the generator")]

@@ -789,6 +789,15 @@ impl MockAdapter {
         self.declare_publisher_keyexpr(HonezWireFormat::topic_publish(sender), qos, retention)
     }
 
+    /// Forgets the topic of `sender`, see
+    /// [`Messenger::forget_topic`](crate::Messenger::forget_topic).
+    pub fn forget_topic(&self, sender: &TopicWireSender) {
+        self.declared
+            .lock()
+            .unwrap()
+            .forget(&HonezWireFormat::topic_publish(sender));
+    }
+
     /// Pre-bind a per-goal action-feedback publisher.
     pub fn declare_action_feedback_publisher(
         &self,

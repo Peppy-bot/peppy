@@ -2,7 +2,7 @@
 
 use super::WriterLink;
 use config::node::{NodeConfig, WriteAccess, writer_slots};
-use config::write_access::{ContractKey, ProcessId, WriteEndpoint, WriterRef};
+use config::write_access::{ContractKey, ProcessId, ContractEndpoint, WriterRef};
 use parking_lot::Mutex;
 use std::collections::BTreeMap;
 
@@ -100,7 +100,7 @@ impl LocalWriters {
 
     /// Records the link of `writer` to `endpoint`. Answers `false` when the
     /// process of the writer ended.
-    pub(super) fn link(&self, writer: &WriterRef, endpoint: &WriteEndpoint) -> bool {
+    pub(super) fn link(&self, writer: &WriterRef, endpoint: &ContractEndpoint) -> bool {
         self.edit(writer, |process| {
             process
                 .links
@@ -109,7 +109,7 @@ impl LocalWriters {
         .is_some()
     }
 
-    pub(super) fn unlink(&self, writer: &WriterRef, endpoint: &WriteEndpoint) {
+    pub(super) fn unlink(&self, writer: &WriterRef, endpoint: &ContractEndpoint) {
         self.edit(writer, |process| {
             process.links.remove(&link_of(writer, endpoint));
         });
@@ -117,7 +117,7 @@ impl LocalWriters {
 
     /// Whether the process of `writer` runs and is linked to `endpoint`, or is
     /// going to be linked to it.
-    pub(super) fn is_linked(&self, writer: &WriterRef, endpoint: &WriteEndpoint) -> bool {
+    pub(super) fn is_linked(&self, writer: &WriterRef, endpoint: &ContractEndpoint) -> bool {
         self.edit(writer, |process| {
             process.links.contains_key(&link_of(writer, endpoint))
         })
@@ -165,7 +165,7 @@ impl LocalWriters {
     }
 }
 
-fn link_of(writer: &WriterRef, endpoint: &WriteEndpoint) -> WriterLink {
+fn link_of(writer: &WriterRef, endpoint: &ContractEndpoint) -> WriterLink {
     WriterLink {
         endpoint: endpoint.clone(),
         writer: writer.clone(),

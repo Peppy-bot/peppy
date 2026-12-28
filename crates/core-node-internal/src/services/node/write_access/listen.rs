@@ -7,11 +7,11 @@ use crate::Result;
 use crate::services::raw_calls::{RawCallGate, verified};
 use crate::services::response::failure;
 use config::failure_kind::PeppyFailureKind;
-use config::write_access::{WriteEndpoint, WriterRef};
+use config::write_access::{ContractEndpoint, WriterRef};
 use core_node_api::encoding::{
-    FreedWriter, WriteAck, WriteAcquireRequest, WriteFreeRequest, WriteFreeResponse,
-    WriteLinkRequest, WriteReleaseRequest, WriteStateRequest, WriteStateResponse,
-    WriteUnlinkRequest, WriterLinkedRequest, WriterLinkedResponse,
+    FreedWriter, LinkAck, WriteAcquireRequest, WriteFreeRequest, WriteFreeResponse,
+    ContractLinkRequest, WriteReleaseRequest, EndpointStateRequest, EndpointStateResponse,
+    ContractUnlinkRequest, ConsumerLinkedRequest, ConsumerLinkedResponse,
 };
 use core_node_api::{ServiceId, names};
 use peppylib::messaging::{
@@ -74,7 +74,7 @@ pub(crate) async fn answer_link(
     context: ServiceRequestContext,
     access: Arc<WriteAccessCoordinator>,
 ) -> ServiceAnswer {
-    let request = WriteLinkRequest::decode(&context.message().payload_bytes()).map_err(refused)?;
+    let request = ContractLinkRequest::decode(&context.message().payload_bytes()).map_err(refused)?;
     from_daemon_of(&context, &request.writer)?;
     access.owned(&request.endpoint)?;
     access.watch_writers_of(&request.writer.instance.core_node);
@@ -83,7 +83,7 @@ pub(crate) async fn answer_link(
         .link(&request.endpoint, &request.writer, request.access)
         .await
         .map_err(refused)?;
-    encoded(WriteAck.encode())
+    encoded(LinkAck.encode())
 }
 
 /// The daemon of a writer removes the link of it.
@@ -92,7 +92,7 @@ pub(crate) async fn answer_unlink(
     access: Arc<WriteAccessCoordinator>,
 ) -> ServiceAnswer {
     let request =
-        WriteUnlinkRequest::decode(&context.message().payload_bytes()).map_err(refused)?;
+        ContractUnlinkRequest::decode(&context.message().payload_bytes()).map_err(refused)?;
     from_daemon_of(&context, &request.writer)?;
     access.owned(&request.endpoint)?;
     access
@@ -100,7 +100,7 @@ pub(crate) async fn answer_unlink(
         .unlink(&request.endpoint, &request.writer)
         .await
         .map_err(attempt_failed)?;
-    encoded(WriteAck.encode())
+    encoded(LinkAck.encode())
 }
 
 pub(crate) async fn answer_acquire(
@@ -132,7 +132,7 @@ pub(crate) async fn answer_release(
         .release(&request.endpoint, &request.writer, request.attempt)
         .await
         .map_err(attempt_failed)?;
-    encoded(WriteAck.encode())
+    encoded(LinkAck.encode())
 }
 
 /// Any client may ask who writes to a device of this daemon.
@@ -140,10 +140,10 @@ pub(crate) async fn answer_state(
     context: ServiceRequestContext,
     access: Arc<WriteAccessCoordinator>,
 ) -> ServiceAnswer {
-    let request = WriteStateRequest::decode(&context.message().payload_bytes()).map_err(refused)?;
+    let request = EndpointStateRequest::decode(&context.message().payload_bytes()).map_err(refused)?;
     access.owned(&request.endpoint)?;
     let state = access.authority().state(&request.endpoint).await;
-    encoded(WriteStateResponse(state).encode())
+    encoded(EndpointStateResponse(state).encode())
 }
 
 pub(crate) async fn answer_free(
@@ -172,15 +172,15 @@ pub(crate) async fn answer_writer_linked(
     context: ServiceRequestContext,
     access: Arc<WriteAccessCoordinator>,
 ) -> ServiceAnswer {
-    refuse_instances(&context, ServiceId::WriterLinked)?;
+    refuse_instances(&context, ServiceId::ConsumerLinked)?;
     let request =
-        WriterLinkedRequest::decode(&context.message().payload_bytes()).map_err(refused)?;
+        ConsumerLinkedRequest::decode(&context.message().payload_bytes()).map_err(refused)?;
     let linked = access.is_linked(&request.writer, &request.endpoint);
-    encoded(WriterLinkedResponse { linked }.encode())
+    encoded(ConsumerLinkedResponse { linked }.encode())
 }
 
 impl WriteAccessCoordinator {
-    fn owned(&self, endpoint: &WriteEndpoint) -> std::result::Result<(), Failure> {
+    fn owned(&self, endpoint: &ContractEndpoint) -> std::result::Result<(), Failure> {
         if self.runs_here(&endpoint.device) {
             return Ok(());
         }

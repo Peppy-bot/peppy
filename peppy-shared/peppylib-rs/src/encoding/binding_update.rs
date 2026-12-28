@@ -5,7 +5,7 @@
 use crate::binding_update_capnp;
 use crate::error::{Error, Result};
 use crate::types::Payload;
-use config::runtime::{BoundMember, BoundProducers, CopyTag};
+use config::runtime::{BoundMember, BoundProducers, CopyTag, EndpointRef};
 use core_node_api::encoding::capnp_list_len;
 
 /// Absolute producer-binding state pushed by the daemon: the consumer slot's
@@ -34,6 +34,7 @@ impl BindingUpdateRequest {
                 let mut entry = wire.reborrow().get(idx);
                 entry.set_core_node(&member.producer.core_node);
                 entry.set_instance_id(&member.producer.instance_id);
+                entry.set_endpoint(EndpointRef::to_wire(member.producer.endpoint.as_ref()));
                 let (copy, instance_id_in_copy) = CopyTag::to_wire(member.copy.as_ref());
                 entry.set_copy(copy);
                 entry.set_instance_id_in_copy(instance_id_in_copy);
@@ -60,6 +61,12 @@ impl BindingUpdateRequest {
                     "binding_update",
                     ("coreNode", "instanceId"),
                 )?;
+                let endpoint =
+                    super::read_text(entry.get_endpoint(), "binding_update", "endpoint")?;
+                let producer = producer.with_endpoint(
+                    EndpointRef::from_wire(&endpoint)
+                        .map_err(|e| super::field_error("binding_update", "endpoint", e))?,
+                );
                 let copy = super::read_text(entry.get_copy(), "binding_update", "copy")?;
                 let instance_id_in_copy = super::read_text(
                     entry.get_instance_id_in_copy(),
@@ -68,8 +75,7 @@ impl BindingUpdateRequest {
                 )?;
                 let copy = CopyTag::from_wire(&copy, &instance_id_in_copy).map_err(|error| {
                     Error::Deserialization(format!(
-                        "binding_update for slot `{link_id}`: member `{}/{}`: {error}",
-                        producer.core_node, producer.instance_id
+                        "binding_update for slot `{link_id}`: member `{producer}`: {error}"
                     ))
                 })?;
                 Ok(BoundMember { producer, copy })
@@ -105,6 +111,15 @@ mod tests {
         }
     }
 
+    /// A member that is one of the endpoints of `instance_id`.
+    fn endpoint(instance_id: &str, endpoint: &str, copy: (&str, &str)) -> BoundMember {
+        let member = member("core_a", instance_id, Some(copy));
+        BoundMember {
+            producer: member.producer.at(endpoint.parse().expect("an endpoint")),
+            copy: member.copy,
+        }
+    }
+
     fn request(members: Vec<BoundMember>) -> BindingUpdateRequest {
         BindingUpdateRequest {
             link_id: "cameras".to_string(),
@@ -122,6 +137,10 @@ mod tests {
                 member("core_a", "rear", None),
                 member("core_b", "alpha_front", Some(("alpha", "front"))),
                 member("core_a", "bravo_front", Some(("bravo", "front"))),
+            ],
+            vec![
+                endpoint("sim", "rgb_cameras/alpha.front", ("alpha", "front")),
+                endpoint("sim", "rgb_cameras/bravo.front", ("bravo", "front")),
             ],
         ] {
             let sent = request(members);

@@ -1,15 +1,19 @@
-//! Encoding types for the write access to the consumer-emitted topics of a
-//! contract. See `schemas/write_access.capnp` for who sends each message and
+//! Encoding types for the links to the endpoints of a contract and for the
+//! write access to its consumer-emitted topics. See `schemas/write_access.capnp` for who sends each message and
 //! which daemon is the authority on what.
 
 use capnp::message::Builder;
 use config::node::WriteAccess;
-use config::runtime::{CoreNodeName, Name, ProducerRef};
+use config::runtime::{CoreNodeName, EndpointRef, Name, ProducerRef};
 use config::write_access::{
-    ContractKey, ProcessId, TurnId, WriteEndpoint, WriteState, WriteTurn, WriterRef,
+    ConsumerRef, ContractEndpoint, ContractKey, EndpointState, LinkAccess, ProcessId, Standing,
+    TurnId, WriteTurn, WriterRef,
 };
 
-use super::{capnp_list_len, decode_message, encode_message, required_text};
+use super::{
+    capnp_list_len, decode_message, encode_message, read_endpoint_name, read_name_list,
+    required_text, write_text_list,
+};
 use crate::write_access_capnp as wire;
 use crate::{Error, Payload, Result};
 
@@ -33,31 +37,33 @@ fn read_instance(core_node: &str, instance_id: &str) -> Result<ProducerRef> {
     Ok(ProducerRef::new(core_node, instance_id))
 }
 
-fn write_endpoint(mut builder: wire::endpoint::Builder<'_>, endpoint: &WriteEndpoint) {
-    builder.set_core_node(&endpoint.device.core_node);
-    builder.set_instance_id(&endpoint.device.instance_id);
-    write_contract(builder.init_contract(), &endpoint.contract);
+fn write_endpoint(mut builder: wire::endpoint::Builder<'_>, endpoint: &ContractEndpoint) {
+    builder.set_core_node(&endpoint.device().core_node);
+    builder.set_instance_id(&endpoint.device().instance_id);
+    builder.set_name(endpoint.name().to_string());
+    write_contract(builder.init_contract(), endpoint.contract());
 }
 
-fn read_endpoint(reader: wire::endpoint::Reader<'_>) -> Result<WriteEndpoint> {
-    Ok(WriteEndpoint {
-        device: read_instance(
+fn read_endpoint(reader: wire::endpoint::Reader<'_>) -> Result<ContractEndpoint> {
+    Ok(ContractEndpoint::new(
+        read_instance(
             reader.get_core_node()?.to_str()?,
             reader.get_instance_id()?.to_str()?,
         )?,
-        contract: read_contract(reader.get_contract()?)?,
-    })
+        read_endpoint_name(reader.get_name()?.to_str()?, "endpoint name")?,
+        read_contract(reader.get_contract()?)?,
+    ))
 }
 
-fn write_writer(mut builder: wire::writer::Builder<'_>, writer: &WriterRef) {
-    builder.set_core_node(&writer.instance.core_node);
-    builder.set_instance_id(&writer.instance.instance_id);
-    builder.set_link_id(&writer.link_id);
-    builder.set_process(writer.process.0);
+fn write_consumer(mut builder: wire::consumer::Builder<'_>, consumer: &ConsumerRef) {
+    builder.set_core_node(&consumer.instance.core_node);
+    builder.set_instance_id(&consumer.instance.instance_id);
+    builder.set_link_id(&consumer.link_id);
+    builder.set_process(consumer.process.0);
 }
 
-fn read_writer(reader: wire::writer::Reader<'_>) -> Result<WriterRef> {
-    Ok(WriterRef {
+fn read_consumer(reader: wire::consumer::Reader<'_>) -> Result<ConsumerRef> {
+    Ok(ConsumerRef {
         instance: read_instance(
             reader.get_core_node()?.to_str()?,
             reader.get_instance_id()?.to_str()?,
@@ -81,38 +87,77 @@ fn access_from_wire(access: wire::Access) -> WriteAccess {
     }
 }
 
+fn write_link_access(mut builder: wire::link_access::Builder<'_>, access: LinkAccess) {
+    match access {
+        LinkAccess::Read => builder.set_read(()),
+        LinkAccess::Write(access) => builder.set_write(access_to_wire(access)),
+    }
+}
+
+fn read_link_access(reader: wire::link_access::Reader<'_>) -> Result<LinkAccess> {
+    Ok(match reader.which()? {
+        wire::link_access::Which::Read(()) => LinkAccess::Read,
+        wire::link_access::Which::Write(access) => LinkAccess::Write(access_from_wire(access?)),
+    })
+}
+
 fn read_turn_id(raw: u64) -> Result<TurnId> {
     TurnId::new(raw).ok_or_else(|| Error::Decoding("a turn has the id 0".to_owned()))
 }
 
-fn write_state(mut builder: wire::state::Builder<'_>, state: &WriteState) {
+fn write_state(mut builder: wire::state::Builder<'_>, state: &EndpointState) -> Result<()> {
     builder.set_epoch(state.epoch);
     builder.set_sequence(state.sequence);
+    builder.set_linked(state.linked);
+    builder.set_group(state.group);
+    let mut standing = builder.reborrow().init_standing();
+    match &state.standing {
+        Standing::Waiting => standing.set_waiting(()),
+        Standing::Offered => standing.set_offered(()),
+        Standing::Missing { offered } => {
+            let count = capnp_list_len(offered.len(), "missing")?;
+            write_text_list(
+                standing.init_missing(count),
+                offered.iter().map(Name::as_str),
+            );
+        }
+    }
     let Some(turn) = &state.turn else {
         builder.set_no_writer(());
-        return;
+        return Ok(());
     };
     let mut wire_turn = builder.init_turn();
     wire_turn.set_id(turn.id.get());
     wire_turn.set_access(access_to_wire(turn.access));
-    write_writer(wire_turn.init_writer(), &turn.writer);
+    write_consumer(wire_turn.init_writer(), &turn.writer);
+    Ok(())
 }
 
-fn read_state(reader: wire::state::Reader<'_>) -> Result<WriteState> {
+fn read_state(reader: wire::state::Reader<'_>) -> Result<EndpointState> {
     let turn = match reader.which()? {
         wire::state::Which::NoWriter(()) => None,
         wire::state::Which::Turn(turn) => {
             let turn = turn?;
             Some(WriteTurn {
                 id: read_turn_id(turn.get_id())?,
-                writer: read_writer(turn.get_writer()?)?,
+                writer: read_consumer(turn.get_writer()?)?,
                 access: access_from_wire(turn.get_access()?),
             })
         }
     };
-    Ok(WriteState {
+    let standing = match reader.get_standing().which()? {
+        wire::state::standing::Which::Waiting(()) => Standing::Waiting,
+        wire::state::standing::Which::Offered(()) => Standing::Offered,
+        wire::state::standing::Which::Missing(offered) => Standing::Missing {
+            offered: read_name_list(offered?, "missing")?,
+        },
+    };
+    Ok(EndpointState {
         epoch: reader.get_epoch(),
         sequence: reader.get_sequence(),
+        group: reader.get_group(),
+        standing,
+        linked: reader.get_linked(),
         turn,
     })
 }
@@ -128,7 +173,7 @@ macro_rules! endpoint_message {
         $(#[$doc])*
         #[derive(Debug, Clone, PartialEq, Eq)]
         pub struct $name {
-            pub endpoint: WriteEndpoint,
+            pub endpoint: ContractEndpoint,
             $($(#[$field_doc])* pub $field: $type,)*
         }
 
@@ -138,7 +183,7 @@ macro_rules! endpoint_message {
                 {
                     let mut root = builder.init_root::<wire::$module::Builder<'_>>();
                     write_endpoint(root.reborrow().init_endpoint(), &self.endpoint);
-                    $(($set)(&mut root, &self.$field);)*
+                    $(($set)(&mut root, &self.$field)?;)*
                 }
                 encode_message(&builder)
             }
@@ -160,33 +205,34 @@ macro_rules! endpoint_message {
 }
 
 endpoint_message! {
-    /// Links a writer to an endpoint.
-    WriteLinkRequest => write_link_request {
-        writer: WriterRef = (
-            |root: &mut wire::write_link_request::Builder<'_>, writer| {
-                write_writer(root.reborrow().init_writer(), writer);
+    /// Links a consumer to an endpoint.
+    ContractLinkRequest => contract_link_request {
+        consumer: ConsumerRef = (
+            |root: &mut wire::contract_link_request::Builder<'_>, consumer: &ConsumerRef| -> Result<()> {
+                write_consumer(root.reborrow().init_consumer(), consumer);
+                Ok(())
             },
-            |root: &wire::write_link_request::Reader<'_>| read_writer(root.get_writer()?)
+            |root: &wire::contract_link_request::Reader<'_>| read_consumer(root.get_consumer()?)
         ),
-        access: WriteAccess = (
-            |root: &mut wire::write_link_request::Builder<'_>, access: &WriteAccess| {
-                root.set_access(access_to_wire(*access));
+        access: LinkAccess = (
+            |root: &mut wire::contract_link_request::Builder<'_>, access: &LinkAccess| -> Result<()> {
+                write_link_access(root.reborrow().init_access(), *access);
+                Ok(())
             },
-            |root: &wire::write_link_request::Reader<'_>| -> Result<WriteAccess> {
-                Ok(access_from_wire(root.get_access()?))
-            }
+            |root: &wire::contract_link_request::Reader<'_>| read_link_access(root.get_access()?)
         ),
     }
 }
 
 endpoint_message! {
-    /// Removes the link of a writer and ends its turn.
-    WriteUnlinkRequest => write_unlink_request {
-        writer: WriterRef = (
-            |root: &mut wire::write_unlink_request::Builder<'_>, writer| {
-                write_writer(root.reborrow().init_writer(), writer);
+    /// Removes the link of a consumer and ends its turn.
+    ContractUnlinkRequest => contract_unlink_request {
+        consumer: ConsumerRef = (
+            |root: &mut wire::contract_unlink_request::Builder<'_>, consumer: &ConsumerRef| -> Result<()> {
+                write_consumer(root.reborrow().init_consumer(), consumer);
+                Ok(())
             },
-            |root: &wire::write_unlink_request::Reader<'_>| read_writer(root.get_writer()?)
+            |root: &wire::contract_unlink_request::Reader<'_>| read_consumer(root.get_consumer()?)
         ),
     }
 }
@@ -195,15 +241,17 @@ endpoint_message! {
     /// Asks for a turn on an endpoint.
     WriteAcquireRequest => write_acquire_request {
         writer: WriterRef = (
-            |root: &mut wire::write_acquire_request::Builder<'_>, writer| {
-                write_writer(root.reborrow().init_writer(), writer);
+            |root: &mut wire::write_acquire_request::Builder<'_>, writer: &WriterRef| -> Result<()> {
+                write_consumer(root.reborrow().init_writer(), writer);
+                Ok(())
             },
-            |root: &wire::write_acquire_request::Reader<'_>| read_writer(root.get_writer()?)
+            |root: &wire::write_acquire_request::Reader<'_>| read_consumer(root.get_writer()?)
         ),
         /// Which attempt of this process on this endpoint this is.
         attempt: u64 = (
-            |root: &mut wire::write_acquire_request::Builder<'_>, attempt: &u64| {
+            |root: &mut wire::write_acquire_request::Builder<'_>, attempt: &u64| -> Result<()> {
                 root.set_attempt(*attempt);
+                Ok(())
             },
             |root: &wire::write_acquire_request::Reader<'_>| -> Result<u64> {
                 Ok(root.get_attempt())
@@ -216,14 +264,16 @@ endpoint_message! {
     /// Ends the turn of an attempt and of every attempt before it.
     WriteReleaseRequest => write_release_request {
         writer: WriterRef = (
-            |root: &mut wire::write_release_request::Builder<'_>, writer| {
-                write_writer(root.reborrow().init_writer(), writer);
+            |root: &mut wire::write_release_request::Builder<'_>, writer: &WriterRef| -> Result<()> {
+                write_consumer(root.reborrow().init_writer(), writer);
+                Ok(())
             },
-            |root: &wire::write_release_request::Reader<'_>| read_writer(root.get_writer()?)
+            |root: &wire::write_release_request::Reader<'_>| read_consumer(root.get_writer()?)
         ),
         attempt: u64 = (
-            |root: &mut wire::write_release_request::Builder<'_>, attempt: &u64| {
+            |root: &mut wire::write_release_request::Builder<'_>, attempt: &u64| -> Result<()> {
                 root.set_attempt(*attempt);
+                Ok(())
             },
             |root: &wire::write_release_request::Reader<'_>| -> Result<u64> {
                 Ok(root.get_attempt())
@@ -233,32 +283,33 @@ endpoint_message! {
 }
 
 endpoint_message! {
-    /// Asks who writes to an endpoint.
-    WriteStateRequest => write_state_request {}
+    /// Asks for the state of an endpoint.
+    EndpointStateRequest => endpoint_state_request {}
 }
 
 endpoint_message! {
-    /// One change of the state of one endpoint, as the `write_turns` topic
+    /// One change of the state of one endpoint, as the `endpoint_states` topic
     /// carries it.
-    WriteStateChange => write_state_change {
-        state: WriteState = (
-            |root: &mut wire::write_state_change::Builder<'_>, state| {
-                write_state(root.reborrow().init_state(), state);
+    EndpointStateChange => endpoint_state_change {
+        state: EndpointState = (
+            |root: &mut wire::endpoint_state_change::Builder<'_>, state: &EndpointState| {
+                write_state(root.reborrow().init_state(), state)
             },
-            |root: &wire::write_state_change::Reader<'_>| read_state(root.get_state()?)
+            |root: &wire::endpoint_state_change::Reader<'_>| read_state(root.get_state()?)
         ),
     }
 }
 
 endpoint_message! {
-    /// Asks the daemon of a writer whether the process runs and is bound to
+    /// Asks the daemon of a consumer whether the process runs and is bound to
     /// the endpoint.
-    WriterLinkedRequest => writer_linked_request {
-        writer: WriterRef = (
-            |root: &mut wire::writer_linked_request::Builder<'_>, writer| {
-                write_writer(root.reborrow().init_writer(), writer);
+    ConsumerLinkedRequest => consumer_linked_request {
+        consumer: ConsumerRef = (
+            |root: &mut wire::consumer_linked_request::Builder<'_>, consumer: &ConsumerRef| -> Result<()> {
+                write_consumer(root.reborrow().init_consumer(), consumer);
+                Ok(())
             },
-            |root: &wire::writer_linked_request::Reader<'_>| read_writer(root.get_writer()?)
+            |root: &wire::consumer_linked_request::Reader<'_>| read_consumer(root.get_consumer()?)
         ),
     }
 }
@@ -266,17 +317,17 @@ endpoint_message! {
 /// The success of a request that answers with nothing. A refusal is an error
 /// reply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct WriteAck;
+pub struct LinkAck;
 
-impl WriteAck {
+impl LinkAck {
     pub fn encode(&self) -> Result<Payload> {
         let mut builder = Builder::new_default();
-        builder.init_root::<wire::write_ack::Builder<'_>>();
+        builder.init_root::<wire::link_ack::Builder<'_>>();
         encode_message(&builder)
     }
 
     pub fn decode(data: &[u8]) -> Result<Self> {
-        decode_message(data)?.get_root::<wire::write_ack::Reader<'_>>()?;
+        decode_message(data)?.get_root::<wire::link_ack::Reader<'_>>()?;
         Ok(Self)
     }
 }
@@ -285,7 +336,7 @@ impl WriteAck {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WriteAcquireResponse {
     /// The state of the endpoint with the turn of the writer.
-    Granted(WriteState),
+    Granted(EndpointState),
     /// Another writer holds the endpoint.
     Held(WriterRef),
     /// The writer has no turn, for this reason.
@@ -298,8 +349,8 @@ impl WriteAcquireResponse {
         {
             let mut root = builder.init_root::<wire::write_acquire_response::Builder<'_>>();
             match self {
-                Self::Granted(state) => write_state(root.init_granted(), state),
-                Self::Held(writer) => write_writer(root.init_held(), writer),
+                Self::Granted(state) => write_state(root.init_granted(), state)?,
+                Self::Held(writer) => write_consumer(root.init_held(), writer),
                 Self::Refused(reason) => root.set_refused(reason),
             }
         }
@@ -313,20 +364,20 @@ impl WriteAcquireResponse {
         let root = reader.get_root::<wire::write_acquire_response::Reader<'_>>()?;
         Ok(match root.which()? {
             Which::Granted(state) => Self::Granted(read_state(state?)?),
-            Which::Held(writer) => Self::Held(read_writer(writer?)?),
+            Which::Held(writer) => Self::Held(read_consumer(writer?)?),
             Which::Refused(reason) => Self::Refused(required_text(reason?.to_str()?, "refused")?),
         })
     }
 }
 
-/// Who writes to the endpoint a [`WriteStateRequest`] names.
+/// The state of the endpoint that an [`EndpointStateRequest`] names.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WriteStateResponse(pub WriteState);
+pub struct EndpointStateResponse(pub EndpointState);
 
-impl WriteStateResponse {
+impl EndpointStateResponse {
     pub fn encode(&self) -> Result<Payload> {
         let mut builder = Builder::new_default();
-        write_state(builder.init_root::<wire::state::Builder<'_>>(), &self.0);
+        write_state(builder.init_root::<wire::state::Builder<'_>>(), &self.0)?;
         encode_message(&builder)
     }
 
@@ -341,8 +392,9 @@ impl WriteStateResponse {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WriteFreeRequest {
     pub instance_id: Name,
-    /// One implementation slot, or `None` for each slot of the instance.
-    pub link_id: Option<String>,
+    /// One endpoint, or `None` for each of the instance. A slot that offers
+    /// several endpoints stands for all of them.
+    pub endpoint: Option<EndpointRef>,
 }
 
 impl WriteFreeRequest {
@@ -351,7 +403,7 @@ impl WriteFreeRequest {
         {
             let mut root = builder.init_root::<wire::write_free_request::Builder<'_>>();
             root.set_instance_id(self.instance_id.as_str());
-            root.set_link_id(self.link_id.as_deref().unwrap_or_default());
+            root.set_endpoint(EndpointRef::to_wire(self.endpoint.as_ref()));
         }
         encode_message(&builder)
     }
@@ -361,7 +413,7 @@ impl WriteFreeRequest {
         let root = reader.get_root::<wire::write_free_request::Reader<'_>>()?;
         Ok(Self {
             instance_id: super::read_name(root.get_instance_id()?.to_str()?, "instance_id")?,
-            link_id: super::optional_text(root.get_link_id()?.to_str()?),
+            endpoint: super::read_optional_endpoint(root.get_endpoint()?.to_str()?, "endpoint")?,
         })
     }
 }
@@ -369,8 +421,8 @@ impl WriteFreeRequest {
 /// A writer that an operator removed from an endpoint.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FreedWriter {
-    /// The contract of the endpoint.
-    pub contract: ContractKey,
+    /// The endpoint, by its name on the instance.
+    pub endpoint: EndpointRef,
     pub writer: WriterRef,
     /// Whether the writer had the turn of the endpoint.
     pub held: bool,
@@ -390,8 +442,8 @@ impl WriteFreeResponse {
             for (index, freed) in (0_u32..).zip(&self.freed) {
                 let mut entry = list.reborrow().get(index);
                 entry.set_held(freed.held);
-                write_contract(entry.reborrow().init_contract(), &freed.contract);
-                write_writer(entry.init_writer(), &freed.writer);
+                entry.set_endpoint(freed.endpoint.to_string());
+                write_consumer(entry.init_writer(), &freed.writer);
             }
         }
         encode_message(&builder)
@@ -405,8 +457,11 @@ impl WriteFreeResponse {
             .iter()
             .map(|entry| {
                 Ok(FreedWriter {
-                    contract: read_contract(entry.get_contract()?)?,
-                    writer: read_writer(entry.get_writer()?)?,
+                    endpoint: read_endpoint_name(
+                        entry.get_endpoint()?.to_str()?,
+                        "freed.endpoint",
+                    )?,
+                    writer: read_consumer(entry.get_writer()?)?,
                     held: entry.get_held(),
                 })
             })
@@ -416,22 +471,22 @@ impl WriteFreeResponse {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct WriterLinkedResponse {
+pub struct ConsumerLinkedResponse {
     pub linked: bool,
 }
 
-impl WriterLinkedResponse {
+impl ConsumerLinkedResponse {
     pub fn encode(&self) -> Result<Payload> {
         let mut builder = Builder::new_default();
         builder
-            .init_root::<wire::writer_linked_response::Builder<'_>>()
+            .init_root::<wire::consumer_linked_response::Builder<'_>>()
             .set_linked(self.linked);
         encode_message(&builder)
     }
 
     pub fn decode(data: &[u8]) -> Result<Self> {
         let reader = decode_message(data)?;
-        let root = reader.get_root::<wire::writer_linked_response::Reader<'_>>()?;
+        let root = reader.get_root::<wire::consumer_linked_response::Reader<'_>>()?;
         Ok(Self {
             linked: root.get_linked(),
         })
@@ -441,7 +496,8 @@ impl WriterLinkedResponse {
 /// Asks a device whether it takes a writer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WriteAdmissionRequest {
-    pub contract: ContractKey,
+    /// The endpoint, by its name on the device.
+    pub endpoint: EndpointRef,
     pub writer: WriterRef,
     pub access: WriteAccess,
 }
@@ -451,8 +507,8 @@ impl WriteAdmissionRequest {
         let mut builder = Builder::new_default();
         {
             let mut root = builder.init_root::<wire::write_admission_request::Builder<'_>>();
-            write_contract(root.reborrow().init_contract(), &self.contract);
-            write_writer(root.reborrow().init_writer(), &self.writer);
+            root.set_endpoint(self.endpoint.to_string());
+            write_consumer(root.reborrow().init_writer(), &self.writer);
             root.set_access(access_to_wire(self.access));
         }
         encode_message(&builder)
@@ -462,8 +518,8 @@ impl WriteAdmissionRequest {
         let reader = decode_message(data)?;
         let root = reader.get_root::<wire::write_admission_request::Reader<'_>>()?;
         Ok(Self {
-            contract: read_contract(root.get_contract()?)?,
-            writer: read_writer(root.get_writer()?)?,
+            endpoint: read_endpoint_name(root.get_endpoint()?.to_str()?, "endpoint")?,
+            writer: read_consumer(root.get_writer()?)?,
             access: access_from_wire(root.get_access()?),
         })
     }
@@ -498,41 +554,139 @@ impl WriteAdmissionResponse {
     }
 }
 
-/// Replaces the turn of one endpoint of a device.
+/// Replaces the state of one endpoint of a device.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WriteTurnUpdateRequest {
-    pub contract: ContractKey,
-    pub state: WriteState,
+pub struct EndpointUpdateRequest {
+    /// The endpoint, by its name on the device.
+    pub endpoint: EndpointRef,
+    pub state: EndpointState,
 }
 
-impl WriteTurnUpdateRequest {
+impl EndpointUpdateRequest {
     pub fn encode(&self) -> Result<Payload> {
         let mut builder = Builder::new_default();
         {
-            let mut root = builder.init_root::<wire::write_turn_update_request::Builder<'_>>();
-            write_contract(root.reborrow().init_contract(), &self.contract);
-            write_state(root.reborrow().init_state(), &self.state);
+            let mut root = builder.init_root::<wire::endpoint_update_request::Builder<'_>>();
+            root.set_endpoint(self.endpoint.to_string());
+            write_state(root.reborrow().init_state(), &self.state)?;
         }
         encode_message(&builder)
     }
 
     pub fn decode(data: &[u8]) -> Result<Self> {
         let reader = decode_message(data)?;
-        let root = reader.get_root::<wire::write_turn_update_request::Reader<'_>>()?;
+        let root = reader.get_root::<wire::endpoint_update_request::Reader<'_>>()?;
         Ok(Self {
-            contract: read_contract(root.get_contract()?)?,
+            endpoint: read_endpoint_name(root.get_endpoint()?.to_str()?, "endpoint")?,
             state: read_state(root.get_state()?)?,
         })
     }
 }
 
-impl super::Wire for WriteAck {
-    type Root = wire::write_ack::Owned;
+/// The endpoints of one implementation slot that a device offers in one group.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OfferedSlot {
+    pub slot: Name,
+    pub parts: Vec<Name>,
+}
+
+/// Offers a group of endpoints of the calling device: those of one robot copy,
+/// or those of no copy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndpointOfferRequest {
+    /// Which group of the process this is, counted from 1.
+    pub group: u64,
+    pub copy: Option<Name>,
+    pub slots: Vec<OfferedSlot>,
+}
+
+impl EndpointOfferRequest {
+    pub fn encode(&self) -> Result<Payload> {
+        let mut builder = Builder::new_default();
+        {
+            let mut root = builder.init_root::<wire::endpoint_offer_request::Builder<'_>>();
+            root.set_group(self.group);
+            root.set_copy(copy_to_wire(self.copy.as_ref()));
+            let mut slots = root.init_slots(capnp_list_len(self.slots.len(), "slots")?);
+            for (index, offered) in (0_u32..).zip(&self.slots) {
+                let mut entry = slots.reborrow().get(index);
+                entry.set_slot(offered.slot.as_str());
+                let count = capnp_list_len(offered.parts.len(), "slots.parts")?;
+                write_text_list(
+                    entry.init_parts(count),
+                    offered.parts.iter().map(Name::as_str),
+                );
+            }
+        }
+        encode_message(&builder)
+    }
+
+    pub fn decode(data: &[u8]) -> Result<Self> {
+        let reader = decode_message(data)?;
+        let root = reader.get_root::<wire::endpoint_offer_request::Reader<'_>>()?;
+        let slots = root
+            .get_slots()?
+            .iter()
+            .map(|entry| {
+                Ok(OfferedSlot {
+                    slot: super::read_name(entry.get_slot()?.to_str()?, "slots.slot")?,
+                    parts: read_name_list(entry.get_parts()?, "slots.parts")?,
+                })
+            })
+            .collect::<Result<_>>()?;
+        Ok(Self {
+            group: root.get_group(),
+            copy: super::read_optional_copy(root.get_copy()?.to_str()?, "copy")?,
+            slots,
+        })
+    }
+}
+
+/// Withdraws the group of endpoints that the calling device offers for `copy`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndpointWithdrawRequest {
+    pub group: u64,
+    pub copy: Option<Name>,
+}
+
+impl EndpointWithdrawRequest {
+    pub fn encode(&self) -> Result<Payload> {
+        let mut builder = Builder::new_default();
+        {
+            let mut root = builder.init_root::<wire::endpoint_withdraw_request::Builder<'_>>();
+            root.set_group(self.group);
+            root.set_copy(copy_to_wire(self.copy.as_ref()));
+        }
+        encode_message(&builder)
+    }
+
+    pub fn decode(data: &[u8]) -> Result<Self> {
+        let reader = decode_message(data)?;
+        let root = reader.get_root::<wire::endpoint_withdraw_request::Reader<'_>>()?;
+        Ok(Self {
+            group: root.get_group(),
+            copy: super::read_optional_copy(root.get_copy()?.to_str()?, "copy")?,
+        })
+    }
+}
+
+fn copy_to_wire(copy: Option<&Name>) -> &str {
+    copy.map_or("", Name::as_str)
+}
+
+impl super::Wire for EndpointOfferRequest {
+    type Root = wire::endpoint_offer_request::Owned;
+}
+impl super::Wire for EndpointWithdrawRequest {
+    type Root = wire::endpoint_withdraw_request::Owned;
+}
+impl super::Wire for LinkAck {
+    type Root = wire::link_ack::Owned;
 }
 impl super::Wire for WriteAcquireResponse {
     type Root = wire::write_acquire_response::Owned;
 }
-impl super::Wire for WriteStateResponse {
+impl super::Wire for EndpointStateResponse {
     type Root = wire::state::Owned;
 }
 impl super::Wire for WriteFreeRequest {
@@ -541,8 +695,8 @@ impl super::Wire for WriteFreeRequest {
 impl super::Wire for WriteFreeResponse {
     type Root = wire::write_free_response::Owned;
 }
-impl super::Wire for WriterLinkedResponse {
-    type Root = wire::writer_linked_response::Owned;
+impl super::Wire for ConsumerLinkedResponse {
+    type Root = wire::consumer_linked_response::Owned;
 }
 impl super::Wire for WriteAdmissionRequest {
     type Root = wire::write_admission_request::Owned;
@@ -550,8 +704,8 @@ impl super::Wire for WriteAdmissionRequest {
 impl super::Wire for WriteAdmissionResponse {
     type Root = wire::write_admission_response::Owned;
 }
-impl super::Wire for WriteTurnUpdateRequest {
-    type Root = wire::write_turn_update_request::Owned;
+impl super::Wire for EndpointUpdateRequest {
+    type Root = wire::endpoint_update_request::Owned;
 }
 
 #[cfg(test)]
@@ -559,11 +713,20 @@ mod tests {
     use super::*;
     use crate::encoding::decoding_error;
 
-    fn endpoint() -> WriteEndpoint {
-        WriteEndpoint {
-            device: ProducerRef::new("cn-robot", "backbone_inst"),
-            contract: ContractKey::new("drive_link", "v1"),
-        }
+    fn endpoint() -> ContractEndpoint {
+        ContractEndpoint::new(
+            ProducerRef::new("cn-robot", "backbone_inst"),
+            endpoint_name("drive"),
+            ContractKey::new("drive_link", "v1"),
+        )
+    }
+
+    fn endpoint_name(text: &str) -> EndpointRef {
+        text.parse().expect("an endpoint name")
+    }
+
+    fn name(text: &str) -> Name {
+        Name::new(text).expect("a name")
     }
 
     fn writer() -> WriterRef {
@@ -578,15 +741,18 @@ mod tests {
         TurnId::new(id).expect("a turn")
     }
 
-    fn state(turn: Option<WriteTurn>) -> WriteState {
-        WriteState {
+    fn state(turn: Option<WriteTurn>) -> EndpointState {
+        EndpointState {
             epoch: 4,
             sequence: 9,
+            group: 3,
+            standing: Standing::Offered,
+            linked: true,
             turn,
         }
     }
 
-    fn held_state(access: WriteAccess) -> WriteState {
+    fn held_state(access: WriteAccess) -> EndpointState {
         state(Some(WriteTurn {
             id: turn(12),
             writer: writer(),
@@ -619,22 +785,24 @@ mod tests {
     }
 
     round_trip!(
-        WriteLinkRequest,
-        WriteUnlinkRequest,
+        ContractLinkRequest,
+        ContractUnlinkRequest,
         WriteAcquireRequest,
         WriteAcquireResponse,
         WriteReleaseRequest,
-        WriteStateRequest,
-        WriteStateResponse,
-        WriteStateChange,
+        EndpointStateRequest,
+        EndpointStateResponse,
+        EndpointStateChange,
         WriteFreeRequest,
         WriteFreeResponse,
-        WriterLinkedRequest,
-        WriterLinkedResponse,
+        ConsumerLinkedRequest,
+        ConsumerLinkedResponse,
         WriteAdmissionRequest,
         WriteAdmissionResponse,
-        WriteTurnUpdateRequest,
-        WriteAck,
+        EndpointUpdateRequest,
+        EndpointOfferRequest,
+        EndpointWithdrawRequest,
+        LinkAck,
     );
 
     fn decode_as<T: RoundTrip>(_: &T, bytes: &[u8]) -> T {
@@ -644,10 +812,19 @@ mod tests {
     #[test]
     fn every_message_round_trips() {
         assert_round_trips!(
-            WriteAck,
-            WriteUnlinkRequest {
+            LinkAck,
+            ContractUnlinkRequest {
                 endpoint: endpoint(),
-                writer: writer(),
+                consumer: writer(),
+            },
+            ContractLinkRequest {
+                endpoint: ContractEndpoint::new(
+                    endpoint().device().instance(),
+                    endpoint_name("rgb_cameras/alpha.wrist_left"),
+                    endpoint().contract().clone(),
+                ),
+                consumer: writer(),
+                access: LinkAccess::Read,
             },
             WriteAcquireRequest {
                 endpoint: endpoint(),
@@ -662,53 +839,95 @@ mod tests {
                 writer: writer(),
                 attempt: 3,
             },
-            WriteStateRequest {
+            EndpointStateRequest {
                 endpoint: endpoint(),
             },
-            WriteStateResponse(state(None)),
-            WriteStateChange {
+            EndpointStateResponse(state(None)),
+            EndpointStateChange {
                 endpoint: endpoint(),
                 state: held_state(WriteAccess::OnDemand),
             },
             WriteFreeRequest {
                 instance_id: Name::new("backbone_inst").unwrap(),
-                link_id: None,
+                endpoint: None,
             },
             WriteFreeRequest {
                 instance_id: Name::new("backbone_inst").unwrap(),
-                link_id: Some("base".to_owned()),
+                endpoint: Some(endpoint_name("rgb_cameras/alpha.wrist_left")),
             },
             WriteFreeResponse { freed: Vec::new() },
             WriteFreeResponse {
                 freed: vec![FreedWriter {
-                    contract: endpoint().contract,
+                    endpoint: endpoint_name("drive"),
                     writer: writer(),
                     held: true,
                 }],
             },
-            WriterLinkedRequest {
+            ConsumerLinkedRequest {
                 endpoint: endpoint(),
-                writer: writer(),
+                consumer: writer(),
             },
-            WriterLinkedResponse { linked: true },
-            WriterLinkedResponse { linked: false },
+            ConsumerLinkedResponse { linked: true },
+            ConsumerLinkedResponse { linked: false },
             WriteAdmissionResponse(Ok(())),
             WriteAdmissionResponse(Err("the base charges".to_owned())),
-            WriteTurnUpdateRequest {
-                contract: endpoint().contract,
+            EndpointUpdateRequest {
+                endpoint: endpoint_name("rgb_cameras/wrist_left"),
                 state: state(None),
             },
+            EndpointWithdrawRequest {
+                group: 1,
+                copy: None,
+            },
+            EndpointWithdrawRequest {
+                group: 2,
+                copy: Some(name("alpha")),
+            },
         );
+        for copy in [None, Some(name("alpha"))] {
+            assert_round_trips!(EndpointOfferRequest {
+                group: 7,
+                copy,
+                slots: vec![
+                    OfferedSlot {
+                        slot: name("rgb_cameras"),
+                        parts: vec![name("wrist_left"), name("wrist_right")],
+                    },
+                    OfferedSlot {
+                        slot: name("lidars"),
+                        parts: Vec::new(),
+                    },
+                ],
+            });
+        }
+        for standing in [
+            Standing::Waiting,
+            Standing::Offered,
+            Standing::Missing {
+                offered: vec![name("wrist_left")],
+            },
+            Standing::Missing {
+                offered: Vec::new(),
+            },
+        ] {
+            for linked in [false, true] {
+                assert_round_trips!(EndpointStateResponse(EndpointState {
+                    standing: standing.clone(),
+                    linked,
+                    ..state(None)
+                }));
+            }
+        }
         for access in [WriteAccess::WhileLinked, WriteAccess::OnDemand] {
             assert_round_trips!(
-                WriteLinkRequest {
+                ContractLinkRequest {
                     endpoint: endpoint(),
-                    writer: writer(),
-                    access,
+                    consumer: writer(),
+                    access: LinkAccess::Write(access),
                 },
-                WriteStateResponse(held_state(access)),
+                EndpointStateResponse(held_state(access)),
                 WriteAdmissionRequest {
-                    contract: endpoint().contract,
+                    endpoint: endpoint_name("drive"),
                     writer: writer(),
                     access,
                 },
@@ -718,13 +937,27 @@ mod tests {
 
     #[test]
     fn a_message_that_names_no_device_or_no_turn_is_refused() {
-        let nameless = WriteStateRequest {
-            endpoint: WriteEndpoint {
-                device: ProducerRef::new("cn-robot", ""),
-                ..endpoint()
-            },
+        let nameless = EndpointStateRequest {
+            endpoint: ContractEndpoint::new(
+                ProducerRef::new("cn-robot", ""),
+                endpoint_name("drive"),
+                endpoint().contract().clone(),
+            ),
         };
-        WriteStateRequest::decode(&nameless.encode().unwrap()).expect_err("no instance id");
+        EndpointStateRequest::decode(&nameless.encode().unwrap()).expect_err("no instance id");
+
+        let mut builder = Builder::new_default();
+        {
+            let mut address = builder
+                .init_root::<wire::endpoint_state_request::Builder<'_>>()
+                .init_endpoint();
+            address.set_core_node("cn-robot");
+            address.set_instance_id("backbone_inst");
+            write_contract(address.init_contract(), endpoint().contract());
+        }
+        let bytes = encode_message(&builder).unwrap();
+        let error = decoding_error(EndpointStateRequest::decode(&bytes));
+        assert!(error.contains("endpoint name"), "{error}");
 
         let mut builder = Builder::new_default();
         builder

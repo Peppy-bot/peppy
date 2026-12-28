@@ -19,16 +19,16 @@ use config::failure_kind::PeppyFailureKind;
 use config::node::{Cardinality, RestartRequest, WriteAccess};
 use config::peppy_config::DEFAULT_SHUTDOWN_GRACE_SECS;
 use config::runtime::{BoundProducers, ProducerRef, SlotBindings};
-use config::write_access::{ContractKey, ProcessId, TurnId, WriteEndpoint, WriteState, WriterRef};
+use config::write_access::{ContractKey, ProcessId, TurnId, ContractEndpoint, EndpointState, WriterRef};
 use core_node::HealthMonitorPolicy;
 use core_node::test_support::{dump_runtime_config, instant_restart_backoff, signal_process};
 use core_node_api::encoding::{
     FreedWriter, NodeRunResult, NodeStopRequest, ParticipantReleaseRequest,
     ParticipantReserveRequest, ParticipantSetsUpdateRequest, ParticipantSliceBeginRequest,
-    SlotMembers, SlotSet, StackResetRequest, WriteAck, WriteAcquireRequest, WriteAcquireResponse,
-    WriteAdmissionRequest, WriteAdmissionResponse, WriteFreeRequest, WriteLinkRequest,
-    WriteReleaseRequest, WriteStateRequest, WriteTurnUpdateRequest, WriteUnlinkRequest,
-    WriterLinkedRequest, WriterLinkedResponse,
+    SlotMembers, SlotSet, StackResetRequest, LinkAck, WriteAcquireRequest, WriteAcquireResponse,
+    WriteAdmissionRequest, WriteAdmissionResponse, WriteFreeRequest, ContractLinkRequest,
+    WriteReleaseRequest, EndpointStateRequest, EndpointUpdateRequest, ContractUnlinkRequest,
+    ConsumerLinkedRequest, ConsumerLinkedResponse,
 };
 use core_node_api::{InstanceState, ServiceId, ServiceRequest};
 use peppylib::core_node::transport::{poll, poll_node_stop};
@@ -161,8 +161,8 @@ fn depends_on(access: WriteAccess) -> String {
     )
 }
 
-fn endpoint(started: &StartedCoreNode) -> WriteEndpoint {
-    WriteEndpoint {
+fn endpoint(started: &StartedCoreNode) -> ContractEndpoint {
+    ContractEndpoint {
         device: ProducerRef::new(&started.core_node_name, BASE_ID),
         contract: ContractKey::new("drive_link", "v1"),
     }
@@ -209,10 +209,10 @@ impl Base {
                 started,
                 BASE,
                 BASE_ID,
-                ServiceId::WriteTurnUpdate.name(),
+                ServiceId::EndpointUpdate.name(),
                 move |context| {
                     let request =
-                        WriteTurnUpdateRequest::decode(&context.message().payload_bytes())
+                        EndpointUpdateRequest::decode(&context.message().payload_bytes())
                             .expect("a turn");
                     given.lock().unwrap().push(
                         request
@@ -220,7 +220,7 @@ impl Base {
                             .turn
                             .map(|turn| (turn.id, turn.writer.instance.instance_id)),
                     );
-                    std::future::ready(WriteAck.encode().map_err(attempt_failed))
+                    std::future::ready(LinkAck.encode().map_err(attempt_failed))
                 },
             )
             .await,
@@ -369,8 +369,8 @@ async fn ask_as<R: ServiceRequest>(
     })
 }
 
-async fn state(started: &StartedCoreNode) -> WriteState {
-    let request = WriteStateRequest {
+async fn state(started: &StartedCoreNode) -> EndpointState {
+    let request = EndpointStateRequest {
         endpoint: endpoint(started),
     };
     ask(started, &request).await.expect("a device of here").0
@@ -752,15 +752,15 @@ impl Cloud {
         let asked = Arc::<AtomicUsize>::default();
         let (answers, count) = (Arc::clone(&says), Arc::clone(&asked));
         let service =
-            peer_daemon_service(started, CLOUD, ServiceId::WriterLinked, move |context| {
-                WriterLinkedRequest::decode(&context.message().payload_bytes())
+            peer_daemon_service(started, CLOUD, ServiceId::ConsumerLinked, move |context| {
+                ConsumerLinkedRequest::decode(&context.message().payload_bytes())
                     .expect("a question");
                 count.fetch_add(1, Ordering::SeqCst);
                 let said = answers.load(Ordering::SeqCst);
                 std::future::ready(if said == Says::Nothing as u8 {
                     Err(attempt_failed("the machine is cut off"))
                 } else {
-                    WriterLinkedResponse {
+                    ConsumerLinkedResponse {
                         linked: said == Says::Linked as u8,
                     }
                     .encode()
@@ -800,7 +800,7 @@ impl Cloud {
         writer: &WriterRef,
         access: WriteAccess,
     ) -> Result<(), Failure> {
-        let request = WriteLinkRequest {
+        let request = ContractLinkRequest {
             endpoint: endpoint(started),
             writer: writer.clone(),
             access,
@@ -809,7 +809,7 @@ impl Cloud {
     }
 
     async fn unlink(&self, started: &StartedCoreNode, writer: &WriterRef) -> Result<(), Failure> {
-        let request = WriteUnlinkRequest {
+        let request = ContractUnlinkRequest {
             endpoint: endpoint(started),
             writer: writer.clone(),
         };
@@ -836,7 +836,7 @@ async fn a_remote_writer_is_gone_only_when_its_daemon_says_so() {
     let cloud = Cloud::serve(&started).await;
     let remote = Cloud::writer(&started, "pilot", 7).writer;
 
-    let request = WriteLinkRequest {
+    let request = ContractLinkRequest {
         endpoint: endpoint(&started),
         writer: remote.clone(),
         access: WriteAccess::WhileLinked,
@@ -924,7 +924,7 @@ async fn a_daemon_that_returns_is_asked_about_its_writers() {
 async fn a_writer_that_restarts_beside_a_silent_daemon_is_linked_once_it_answers() {
     let (started, _dirs) = daemon().await;
     let cloud = Cloud::serve(&started).await;
-    let remote_base = WriteEndpoint {
+    let remote_base = ContractEndpoint {
         device: ProducerRef::new(CLOUD, BASE_ID),
         contract: ContractKey::new("drive_link", "v1"),
     };
@@ -933,15 +933,15 @@ async fn a_writer_that_restarts_beside_a_silent_daemon_is_linked_once_it_answers
     let answer_links = async |unreadable: usize| {
         let linked = linked.clone();
         let mut left = unreadable;
-        peer_daemon_service(&started, CLOUD, ServiceId::WriteLink, move |context| {
+        peer_daemon_service(&started, CLOUD, ServiceId::ContractLink, move |context| {
             let request =
-                WriteLinkRequest::decode(&context.message().payload_bytes()).expect("a link");
+                ContractLinkRequest::decode(&context.message().payload_bytes()).expect("a link");
             linked.send(request).expect("the test runs");
             let answer = if left > 0 {
                 left -= 1;
                 Ok(peppylib::types::Payload::from(vec![u8::MAX]))
             } else {
-                WriteAck.encode().map_err(attempt_failed)
+                LinkAck.encode().map_err(attempt_failed)
             };
             std::future::ready(answer)
         })
@@ -978,7 +978,7 @@ async fn a_writer_that_restarts_beside_a_silent_daemon_is_linked_once_it_answers
             process: ProcessId(last.writer.process.0 + 1),
             ..last.writer.clone()
         };
-        let question = WriterLinkedRequest {
+        let question = ConsumerLinkedRequest {
             endpoint: remote_base.clone(),
             writer: restarted.clone(),
         };
@@ -1151,31 +1151,31 @@ async fn a_writer_that_ends_while_its_link_is_made_elsewhere_keeps_none() {
     let (called, mut calls) = tokio::sync::mpsc::unbounded_channel();
     let (make, made) = tokio::sync::watch::channel(false);
     let link_called = called.clone();
-    let _link = peer_daemon_service(&started, CLOUD, ServiceId::WriteLink, move |_| {
+    let _link = peer_daemon_service(&started, CLOUD, ServiceId::ContractLink, move |_| {
         let mut made = made.clone();
         link_called
-            .send(ServiceId::WriteLink)
+            .send(ServiceId::ContractLink)
             .expect("the test runs");
         async move {
             made.wait_for(|made| *made).await.expect("the test runs");
-            WriteAck.encode().map_err(attempt_failed)
+            LinkAck.encode().map_err(attempt_failed)
         }
     })
     .await;
-    let _unlink = peer_daemon_service(&started, CLOUD, ServiceId::WriteUnlink, move |_| {
-        called.send(ServiceId::WriteUnlink).expect("the test runs");
-        std::future::ready(WriteAck.encode().map_err(attempt_failed))
+    let _unlink = peer_daemon_service(&started, CLOUD, ServiceId::ContractUnlink, move |_| {
+        called.send(ServiceId::ContractUnlink).expect("the test runs");
+        std::future::ready(LinkAck.encode().map_err(attempt_failed))
     })
     .await;
 
     let remote_base = ProducerRef::new(CLOUD, BASE_ID);
     let update = driver_writes_to(&[&remote_base]);
     let end_meanwhile = async {
-        assert_eq!(calls.recv().await, Some(ServiceId::WriteLink));
+        assert_eq!(calls.recv().await, Some(ServiceId::ContractLink));
         signal_process(pid, "-KILL");
-        assert_eq!(calls.recv().await, Some(ServiceId::WriteUnlink));
+        assert_eq!(calls.recv().await, Some(ServiceId::ContractUnlink));
         make.send(true).expect("the link waits");
-        assert_eq!(calls.recv().await, Some(ServiceId::WriteUnlink));
+        assert_eq!(calls.recv().await, Some(ServiceId::ContractUnlink));
     };
     let (updated, ()) = tokio::time::timeout(WAIT, async {
         tokio::join!(

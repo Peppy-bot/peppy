@@ -1,12 +1,12 @@
 use super::call_check::{CallCheck, ReceivedCall, VerifiedCaller};
 use super::discovery::{budget_left_after_discovery, discover_producer};
-use super::{MessengerHandle, generate_short_id};
+use super::{Lifetime, MessengerHandle, generate_short_id};
 use crate::error::{Error, Result};
 use crate::messaging::ProducerRef;
 use crate::runtime::{TaskHandle, spawn};
 use crate::types::{Message, Payload};
 use pmi::{
-    Failure, IncomingRequest, Messenger, ResponseToken, SenderTarget, ServiceKind,
+    Failure, IncomingRequest, Messenger, ResponseToken, SenderTarget, ServedTarget, ServiceKind,
     ServiceQueryKind, ServiceQueryable, ServiceWireReceiver, ServiceWireSender, TopicMessage,
 };
 use std::{fmt, sync::Arc};
@@ -138,6 +138,8 @@ pub struct ServiceEndpoint {
     queryable: ServiceQueryable,
     _messenger: Arc<Mutex<Messenger>>,
     call_check: Option<Arc<dyn CallCheck>>,
+    /// How long the service is served; `None` until its session closes.
+    lifetime: Option<Lifetime>,
 }
 
 impl fmt::Debug for ServiceEndpoint {
@@ -161,7 +163,13 @@ impl ServiceEndpoint {
             queryable,
             _messenger: messenger,
             call_check,
+            lifetime: None,
         }
+    }
+
+    /// Ends the stream of requests with `lifetime`.
+    pub(crate) fn end_with(&mut self, lifetime: Lifetime) {
+        self.lifetime = Some(lifetime);
     }
 
     /// The verdict of the check of the endpoint on `incoming`: `Ok(None)`
@@ -220,7 +228,8 @@ impl ServiceEndpoint {
     /// Waits for the next service request, auto-handles probes, sends ACK, and returns the
     /// request context together with a [`ServiceResponder`] that must be used to send the reply.
     ///
-    /// Returns `Ok(None)` when the subscription stream has closed. ACK send
+    /// Returns `Ok(None)` when the subscription stream has closed, or once the
+    /// contract endpoint that the service belongs to is withdrawn. ACK send
     /// failures (e.g. the caller dropped its reply stream before we replied)
     /// are logged and the request is silently dropped so a single misbehaving
     /// client cannot tear down the listener.
@@ -302,9 +311,21 @@ impl ServiceEndpoint {
         Ok(Some(task))
     }
 
+    async fn next_incoming(&self) -> Option<IncomingRequest> {
+        let incoming = &self.queryable.rx;
+        let Some(lifetime) = &self.lifetime else {
+            return incoming.recv_async().await.ok();
+        };
+        tokio::select! {
+            biased;
+            () = lifetime.ended() => None,
+            incoming = incoming.recv_async() => incoming.ok(),
+        }
+    }
+
     async fn next_request(&mut self) -> Result<(ServiceRequestContext, ResponseToken)> {
         loop {
-            let Ok(incoming) = self.queryable.rx.recv_async().await else {
+            let Some(incoming) = self.next_incoming().await else {
                 return Err(Error::ServiceRequestStreamClosed);
             };
             match incoming.kind {
@@ -320,7 +341,7 @@ impl ServiceEndpoint {
                         "ServiceQueryKind::Probe leaked past the adapter dispatch"
                     );
                     warn!(
-                        link_id = %incoming.link_id,
+                        caller_instance_id = %incoming.caller_inst,
                         "dropping probe that leaked past the adapter dispatch"
                     );
                 }
@@ -347,8 +368,7 @@ impl ServiceEndpoint {
                     );
 
                     let request_id = generate_short_id("request");
-                    let mut context =
-                        ServiceRequestContext::new(topic_message, request_id, incoming.link_id);
+                    let mut context = ServiceRequestContext::new(topic_message, request_id);
                     context.verified_caller = verified_caller;
                     return Ok((context, incoming.token));
                 }
@@ -360,22 +380,16 @@ impl ServiceEndpoint {
 pub struct ServiceRequestContext {
     message: Message,
     request_id: String,
-    /// Producer-side `link_id` that received this request: whichever bound
-    /// `link_id`'s queryable yielded the inbound query. Surfaced so action
-    /// goal handlers can scope per-goal feedback under the `link_id` the
-    /// consumer actually targeted.
-    link_id: String,
     /// The caller that the check of the endpoint verified; `None` on an
     /// endpoint with no check.
     pub(crate) verified_caller: Option<VerifiedCaller>,
 }
 
 impl ServiceRequestContext {
-    pub fn new(message: TopicMessage, request_id: String, link_id: String) -> Self {
+    pub fn new(message: TopicMessage, request_id: String) -> Self {
         Self {
             message: Message(message),
             request_id,
-            link_id,
             verified_caller: None,
         }
     }
@@ -394,10 +408,6 @@ impl ServiceRequestContext {
     pub fn request_id(&self) -> &str {
         &self.request_id
     }
-
-    pub fn link_id(&self) -> &str {
-        &self.link_id
-    }
 }
 
 impl fmt::Debug for ServiceRequestContext {
@@ -406,24 +416,23 @@ impl fmt::Debug for ServiceRequestContext {
             .field("core_node", &self.message.core_node())
             .field("instance_id", &self.message.instance_id())
             .field("request_id", &self.request_id)
-            .field("link_id", &self.link_id)
             .finish_non_exhaustive()
     }
 }
 
 impl ServiceMessenger {
-    /// Listen as a service. The producer declares one queryable under the
-    /// reserved default `_` `link_id` segment; consumers pin a specific
-    /// producer by the `(core_node, instance_id)` target derived from the
-    /// consumer's binding map.
+    /// Listen as a service. Consumers pin a specific producer by the target
+    /// that comes from the consumer's binding map.
     ///
     /// `as_identity` must match the [`SenderTarget`] callers will use in
-    /// [`Self::poll`].
+    /// [`Self::poll`]. A service of a contract is served at one endpoint of
+    /// the instance ([`SenderTarget::at`]), and answers only the calls that
+    /// name it.
     pub async fn listen(
         messenger: &MessengerHandle,
         as_core_node: &str,
         as_instance_id: &str,
-        as_identity: SenderTarget,
+        as_identity: impl Into<ServedTarget>,
         as_service_name: &str,
     ) -> Result<ServiceEndpoint> {
         let recv = ServiceWireReceiver::new(
@@ -436,14 +445,13 @@ impl ServiceMessenger {
         messenger.expose_service(&recv).await
     }
 
-    /// Poll a service. The `link_id` wire slot is always emitted as `*`;
-    /// producers advertise under the reserved `_` segment and Honez's
-    /// matcher unifies the two.
+    /// Poll a service.
     ///
     /// `target` scopes which producer answers.
     /// [`ServiceTarget::Producer`] (a dep slot bound to exactly one
     /// producer, or an infra caller that already knows the full address)
-    /// addresses that producer directly:
+    /// addresses that producer directly, with its endpoint for a service of a
+    /// contract:
     /// **no discovery probe is issued and no discovery timeout applies**;
     /// the call has the caller's whole `response_timeout` to itself.
     /// [`ServiceTarget::Any`] is a genuine wildcard (core-node infra

@@ -7,8 +7,8 @@
 
 use capnp::message::Builder;
 use config::runtime::{
-    BoundMember, BoundProducers, CopyTag, CoreNodeName, Name, ObservedPeer, ProducerRef,
-    first_duplicate,
+    BoundMember, BoundProducers, CopyTag, CoreNodeName, EndpointRef, Name, ObservedPeer,
+    ProducerRef, first_duplicate,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -18,7 +18,7 @@ use crate::{Payload, Result};
 use crate::encoding::{
     ObservationTarget, ObservationTargets, capnp_list_len, decode_message, encode_message,
     read_cardinality, read_core_node_name, read_name, read_name_list, read_optional_copy,
-    read_text_list, required_text, required_text_list, write_text_list,
+    read_optional_endpoint, read_text_list, required_text, required_text_list, write_text_list,
 };
 
 /// Reserves one participant for one launch, carrying the pins for every
@@ -542,6 +542,7 @@ fn write_instance_address(
 ) {
     address.set_core_node(&producer.core_node);
     address.set_instance_id(&producer.instance_id);
+    address.set_endpoint(EndpointRef::to_wire(producer.endpoint.as_ref()));
 }
 
 /// Writes one member of a producer-binding slot into an initialized
@@ -615,13 +616,13 @@ fn read_observation_member(
     })
 }
 
-/// Inverse of [`write_instance_address`]. Both halves are required: an address
-/// missing either one names no instance in particular.
+/// Inverse of [`write_instance_address`]. The core node and the instance id are
+/// required: an address missing either one names no instance in particular.
 fn read_instance_address(
     address: federation_capnp::instance_address::Reader<'_>,
     field: &str,
 ) -> Result<ProducerRef> {
-    Ok(ProducerRef::new(
+    let instance = ProducerRef::new(
         required_text(
             address.get_core_node()?.to_str()?,
             &format!("{field}.core_node"),
@@ -630,7 +631,12 @@ fn read_instance_address(
             address.get_instance_id()?.to_str()?,
             &format!("{field}.instance_id"),
         )?,
-    ))
+    );
+    let endpoint = read_optional_endpoint(
+        address.get_endpoint()?.to_str()?,
+        &format!("{field}.endpoint"),
+    )?;
+    Ok(instance.with_endpoint(endpoint))
 }
 
 /// Asks a peer daemon to record its half of a cross-daemon pair and deliver the
@@ -925,7 +931,8 @@ mod tests {
                                 copy: Some(copy_tag("bravo", "arm_inst")),
                             },
                             BoundMember {
-                                producer: ProducerRef::new("cn-cloud", "alpha_arm_inst"),
+                                producer: ProducerRef::new("cn-cloud", "alpha_arm_inst")
+                                    .at("arms/alpha.left".parse().unwrap()),
                                 copy: Some(copy_tag("alpha", "arm_inst")),
                             },
                             BoundMember::from(ProducerRef::new("cn-robot", "fixed_arm_inst")),

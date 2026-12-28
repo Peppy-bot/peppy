@@ -1,4 +1,6 @@
-//! Who writes to an endpoint, for the code of a device or of a reader.
+//! What changes of an endpoint while a node runs: who writes to it, for the
+//! code of a device or of a reader, and whether anything is linked to it, for
+//! the code of the device.
 
 use super::follow::WriteFollow;
 use config::write_access::{WriteTurn, WriterRef};
@@ -41,5 +43,30 @@ impl WriterWatch {
             .borrow_and_update()
             .as_ref()
             .map(|turn| turn.writer.clone())
+    }
+}
+
+/// Whether a consumer is linked to one endpoint of this node, and every change
+/// of it. A caller that was busy during several changes gets the latest one.
+#[derive(Debug, Clone)]
+pub struct LinkWatch(watch::Receiver<bool>);
+
+impl LinkWatch {
+    pub(super) fn new(linked: watch::Receiver<bool>) -> Self {
+        Self(linked)
+    }
+
+    /// Whether a consumer is linked to the endpoint now.
+    pub fn is_linked(&self) -> bool {
+        *self.0.borrow()
+    }
+
+    /// Waits until the first consumer is linked or the last one is gone, and
+    /// answers whether one is linked. Waits forever once the endpoint is gone.
+    pub async fn changed(&mut self) -> bool {
+        if self.0.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+        *self.0.borrow_and_update()
     }
 }

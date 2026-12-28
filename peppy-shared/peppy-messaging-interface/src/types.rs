@@ -1274,6 +1274,17 @@ impl Messenger {
         }
     }
 
+    /// Forgets what this session declared on the topic of `sender`, for an
+    /// endpoint that ended. A subscriber that joins later gets no message that
+    /// the topic retained, once each publisher of it is dropped too.
+    pub fn forget_topic(&self, sender: &TopicWireSender) {
+        match &self.adapter {
+            #[cfg(feature = "honez")]
+            MessengerAdapter::Honez(adapter) => adapter.forget_topic(sender),
+            MessengerAdapter::Mock(adapter) => adapter.forget_topic(sender),
+        }
+    }
+
     /// Pre-bind a per-goal action-feedback publisher. Mirrors
     /// [`declare_topic_publisher`](Self::declare_topic_publisher) for action
     /// feedback streams keyed by `goal_id`.

@@ -10,7 +10,7 @@ use pyo3::types::PyBytes;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
-use super::target::{PyProducerRef, PySenderTarget};
+use super::target::{PyProducerRef, PySenderTarget, ServedTargetArg};
 use super::{PyMessengerHandle, PyTopicMessage, duration_from_secs_f64, to_py_err};
 
 /// Python wrapper for a service request received by a listener.
@@ -32,12 +32,6 @@ impl PyServiceRequestContext {
         self.inner.request_id()
     }
 
-    /// The producer-side `link_id` whose queryable received this request.
-    #[getter]
-    fn link_id(&self) -> &str {
-        self.inner.link_id()
-    }
-
     #[getter]
     fn payload<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
         PyBytes::new(py, self.inner.message().payload_bytes().as_ref())
@@ -54,8 +48,8 @@ impl PyServiceRequestContext {
     }
 
     /// Returns the underlying message as a `TopicMessage`. Its `link_id` is
-    /// empty, unlike this context's: a service request arrives on a query
-    /// keyexpr, whose caller slots encode no producer `link_id`.
+    /// empty: a service request arrives on a query keyexpr, whose caller slots
+    /// encode no producer `link_id`.
     #[getter]
     fn message(&self) -> PyTopicMessage {
         PyTopicMessage::from(self.inner.message().clone())
@@ -287,6 +281,14 @@ fn awaited_response_bytes(awaited: PyResult<Py<PyAny>>) -> Result<Vec<u8>, Failu
     }
 }
 
+impl From<ServiceEndpoint> for PyServiceEndpoint {
+    fn from(endpoint: ServiceEndpoint) -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(endpoint)),
+        }
+    }
+}
+
 /// Python wrapper for `ServiceMessenger` (request-response pattern).
 #[derive(Debug)]
 #[pyclass(name = "ServiceMessenger")]
@@ -296,6 +298,10 @@ pub struct PyServiceMessenger;
 impl PyServiceMessenger {
     /// Start listening for service requests.
     ///
+    /// `as_identity` is `SenderTarget.node(name, tag)` for a service of the node
+    /// itself, or `SenderTarget.contract(name, tag).at(endpoint)` for one of a
+    /// contract.
+    ///
     /// Returns a `ServiceEndpoint` that can be used to handle incoming requests.
     #[staticmethod]
     #[pyo3(signature = (messenger, as_core_node, as_instance_id, as_identity, as_service_name))]
@@ -304,7 +310,7 @@ impl PyServiceMessenger {
         messenger: &PyMessengerHandle,
         as_core_node: String,
         as_instance_id: String,
-        as_identity: PySenderTarget,
+        as_identity: ServedTargetArg,
         as_service_name: String,
     ) -> PyResult<Bound<'py, PyAny>> {
         let handle = messenger.inner.clone();
@@ -319,9 +325,7 @@ impl PyServiceMessenger {
             )
             .await
             .map_err(to_py_err)?;
-            Ok(PyServiceEndpoint {
-                inner: Arc::new(Mutex::new(endpoint)),
-            })
+            Ok(PyServiceEndpoint::from(endpoint))
         })
     }
 

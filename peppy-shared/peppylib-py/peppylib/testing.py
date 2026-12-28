@@ -50,6 +50,7 @@ from peppylib import (
     ProducerRef,
     QoSProfile,
     SenderTarget,
+    ServedTarget,
     ServiceMessenger,
     StandaloneConfig,
     TopicMessenger,
@@ -60,10 +61,11 @@ from peppylib import (
 from peppylib._peppylib.testing import (  # type: ignore[import-not-found]
     HarnessCommands as HarnessCommands,
     HarnessDevice,
+    HarnessNode as _HarnessNode,
+    HarnessReader,
     MockCommandPublisher as MockCommandPublisher,
     MockTurns as MockTurns,
     MockWriter as MockWriter,
-    SetupSignal as _SetupSignal,
 )
 from peppylib.clock import (
     ClockBinding,
@@ -653,7 +655,6 @@ class CapturedServiceRequest:
 
     core_node: str
     instance_id: str
-    link_id: str
     payload: bytes
 
 
@@ -679,7 +680,7 @@ class MockServiceCore:
         messenger: MessengerHandle,
         as_core_node: str,
         as_instance_id: str,
-        as_identity: SenderTarget,
+        as_identity: SenderTarget | ServedTarget,
         as_service_name: str,
     ) -> MockServiceCore:
         endpoint = await ServiceMessenger.listen(
@@ -709,7 +710,6 @@ class MockServiceCore:
                 CapturedServiceRequest(
                     core_node=context.core_node,
                     instance_id=context.instance_id,
-                    link_id=context.link_id,
                     payload=bytes(context.payload),
                 )
             )
@@ -836,7 +836,7 @@ class MockActionServerCore:
         messenger: MessengerHandle,
         bound_core_node: str,
         as_instance_id: str,
-        as_identity: SenderTarget,
+        as_identity: SenderTarget | ServedTarget,
         as_action_name: str,
         has_feedback: bool,
     ) -> MockActionServerCore:
@@ -1256,11 +1256,11 @@ class HarnessCore:
         self,
         node_runner: NodeRunner,
         setup_task: asyncio.Task[None],
-        set_up: _SetupSignal,
+        device: _HarnessNode,
     ) -> None:
         self._node_runner = node_runner
         self._setup_task: asyncio.Task[None] | None = setup_task
-        self._set_up = set_up
+        self._device = device
 
     @classmethod
     async def start(
@@ -1339,19 +1339,20 @@ class HarnessCore:
                 READINESS_TIMEOUT,
             )
 
-        set_up = _SetupSignal()
+        device = await _HarnessNode.of(node_runner)
 
         async def setup_then_seal() -> None:
-            # Setup ends with the same check production runs: every endpoint
+            # Setup ends with the same checks production runs: every endpoint
             # the manifest declares was announced, and nothing can be
             # announced after.
             await setup(parameters, node_runner)
             node_runner.seal_endpoints()
-            set_up.returned()
+            node_runner.check_offered_endpoints()
+            await device.setup_returned()
 
         setup_task = asyncio.create_task(setup_then_seal())
-        setup_task.add_done_callback(lambda _task: set_up.ended())
-        return cls(node_runner, setup_task, set_up)
+        setup_task.add_done_callback(lambda _task: device.setup_ended())
+        return cls(node_runner, setup_task, device)
 
     @property
     def node_runner(self) -> NodeRunner:
@@ -1363,13 +1364,16 @@ class HarnessCore:
     def bound_core_node(self) -> str:
         return self._node_runner.bound_core_node()
 
-    async def device(self, session: MessengerHandle, link_id: str) -> HarnessDevice:
-        """The contract that the node implements at ``link_id``, as the device
-        of the writers that a test links to it. ``session`` is one of the
-        harness."""
-        return await HarnessDevice.of_node(
-            session, self._node_runner, link_id, self._set_up
-        )
+    def device(self, session: MessengerHandle, name: str) -> HarnessDevice:
+        """The endpoint ``name`` of the node, as the device of the writers that
+        a test links to it: ``<slot>``, or ``<slot>/<endpoint>`` for one that
+        the node has open. ``session`` is one of the harness."""
+        return self._device.device(session, name)
+
+    async def reader_as(self, instance_id: str, name: str) -> HarnessReader:
+        """Link a mocked reader to the endpoint ``name`` of the node, also
+        before the node offers it, for as long as the answer is kept."""
+        return await self._device.reader_as(instance_id, name)
 
     def setup_finished(self) -> bool:
         """Whether the spawned ``setup`` has already returned (many setups

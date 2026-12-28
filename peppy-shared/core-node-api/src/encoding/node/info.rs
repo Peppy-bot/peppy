@@ -500,7 +500,8 @@ mod tests {
                 config::runtime::BoundProducers::try_from(vec![
                     config::runtime::BoundMember::from(ProducerRef::new("core_a", "cam2")),
                     config::runtime::BoundMember {
-                        producer: ProducerRef::new("core_a", "bravo_cam"),
+                        producer: ProducerRef::new("core_a", "bravo_cam")
+                            .at("rgb_cameras/bravo.front".parse().unwrap()),
                         copy: Some(config::runtime::CopyTag {
                             name: config::runtime::Name::new("bravo").unwrap(),
                             instance_id: config::runtime::Name::new("cam").unwrap(),

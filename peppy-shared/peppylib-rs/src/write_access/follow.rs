@@ -5,7 +5,7 @@ use super::daemon::{DeviceDaemon, EndpointNews, News};
 use super::watch::WriterWatch;
 use crate::error::{Error, Result};
 use crate::runtime::{TaskHandle, spawn};
-use config::write_access::{TurnId, WriteEndpoint, WriteState, WriteTurn, WriterRef};
+use config::write_access::{ContractEndpoint, EndpointState, TurnId, WriteTurn, WriterRef};
 use std::cmp::Ordering;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -48,7 +48,7 @@ impl Drop for Follower {
 
 #[derive(Debug)]
 struct Shared {
-    endpoint: WriteEndpoint,
+    endpoint: ContractEndpoint,
     known: watch::Sender<Known>,
     /// How often the daemon was to be asked.
     asked: watch::Sender<u64>,
@@ -59,7 +59,7 @@ struct Shared {
 /// What the follower knows.
 #[derive(Debug, Default)]
 struct Known {
-    state: Option<WriteState>,
+    state: Option<EndpointState>,
     /// The latest turn that the follower has an answer about: every turn up
     /// to it that is not the one of `state` ended.
     latest: Option<TurnId>,
@@ -81,7 +81,7 @@ enum Standing {
 
 impl Known {
     fn standing(&self, turn: TurnId) -> Standing {
-        if self.state.as_ref().and_then(WriteState::turn_id) == Some(turn) {
+        if self.state.as_ref().and_then(EndpointState::turn_id) == Some(turn) {
             return Standing::Active;
         }
         match self.latest {
@@ -93,7 +93,7 @@ impl Known {
     /// Takes a state that the daemon told unasked. Answers whether the daemon
     /// has to be asked: a notice can be late, and only the live daemon can
     /// say which of two epochs is the current one.
-    fn hear(&mut self, state: WriteState) -> bool {
+    fn hear(&mut self, state: EndpointState) -> bool {
         let Some(held) = &self.state else {
             return true;
         };
@@ -108,7 +108,7 @@ impl Known {
 
     /// Takes the answer of the live daemon. Only a newer state of the same
     /// epoch, which arrived while the answer was on its way, stays.
-    fn learn(&mut self, state: WriteState) {
+    fn learn(&mut self, state: EndpointState) {
         let overtaken = self.state.as_ref().is_some_and(|held| {
             held.epoch == state.epoch && held.sequence.cmp(&state.sequence) == Ordering::Greater
         });
@@ -117,7 +117,7 @@ impl Known {
         }
     }
 
-    fn replace(&mut self, state: WriteState) {
+    fn replace(&mut self, state: EndpointState) {
         self.latest = self.latest.max(state.turn_id());
         self.state = Some(state);
     }
@@ -149,7 +149,7 @@ impl Shared {
 
 impl WriteFollow {
     pub(super) fn start(
-        endpoint: WriteEndpoint,
+        endpoint: ContractEndpoint,
         daemon: Arc<dyn DeviceDaemon>,
         news: impl EndpointNews,
     ) -> Self {
@@ -176,13 +176,13 @@ impl WriteFollow {
         if !self.wait_asked().await {
             return Err(Error::WriterUnknown {
                 endpoint: self.endpoint().to_string(),
-                core_node: self.endpoint().device.core_node.clone(),
+                core_node: self.endpoint().device().core_node.clone(),
             });
         }
         Ok(WriterWatch::new(self.turn(), Some(self.clone())))
     }
 
-    pub fn endpoint(&self) -> &WriteEndpoint {
+    pub fn endpoint(&self) -> &ContractEndpoint {
         &self.follower.shared.endpoint
     }
 
@@ -210,7 +210,7 @@ impl WriteFollow {
         &self,
         wanted: impl Fn(Option<&WriterRef>) -> bool,
     ) -> bool {
-        let writer = |state: &WriteState| wanted(state.turn.as_ref().map(|turn| &turn.writer));
+        let writer = |state: &EndpointState| wanted(state.turn.as_ref().map(|turn| &turn.writer));
         let mut known = self.follower.shared.known.subscribe();
         known
             .wait_for(|known| known.state.as_ref().is_some_and(writer))
@@ -255,7 +255,7 @@ impl WriteFollow {
     }
 
     /// Takes a state that came with the answer to another call.
-    pub(super) fn learn(&self, state: WriteState) {
+    pub(super) fn learn(&self, state: EndpointState) {
         self.follower.shared.update(|known| known.learn(state));
     }
 }
@@ -282,7 +282,7 @@ async fn follow(shared: Arc<Shared>, daemon: Arc<dyn DeviceDaemon>, mut news: im
                 heard = news.next() => match heard {
                     Some(News::Changed(state)) => {
                         let mut ask = false;
-                        shared.update(|known| ask = known.hear(state));
+                        shared.update(|known| ask = known.hear(*state));
                         if ask {
                             break;
                         }

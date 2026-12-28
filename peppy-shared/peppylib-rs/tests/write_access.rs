@@ -2,7 +2,7 @@
 //! device, its writers and a reader each run in a session of their own.
 
 use config::node::{NodeConfigParser, QoSProfile, WriteAccess};
-use config::write_access::{ContractKey, WriteEndpoint, WriterRef};
+use config::write_access::{ContractEndpoint, ContractKey, WriterRef};
 use futures::FutureExt;
 use peppylib::PeppyError;
 use peppylib::messaging::{MessengerHandle, ProducerRef};
@@ -50,6 +50,10 @@ fn drive_link() -> ContractKey {
     ContractKey::new("drive_link", "v1")
 }
 
+fn base_1() -> ProducerRef {
+    ProducerRef::new(MOCK_CORE, "base_1").at("drive_link".parse().expect("an endpoint"))
+}
+
 fn text(message: &peppylib::Message) -> String {
     String::from_utf8(message.payload_bytes().into_owned()).expect("text")
 }
@@ -68,7 +72,7 @@ impl Node {
         router: &EphemeralRouter,
         manifest: &str,
         instance_id: &str,
-        bound: &[&WriteEndpoint],
+        bound: &[&ContractEndpoint],
     ) -> Self {
         let mut config = StandaloneConfig::new()
             .with_messaging(router.host(), router.port())
@@ -76,8 +80,8 @@ impl Node {
         for endpoint in bound {
             config = config.with_bound_producer(
                 "base",
-                endpoint.device.core_node.as_str(),
-                endpoint.device.instance_id.as_str(),
+                endpoint.device().core_node.as_str(),
+                endpoint.device().link_target(),
             );
         }
         let manifest = NodeConfigParser::from_content(manifest).expect("the manifest parses");
@@ -121,17 +125,17 @@ impl Backbone {
             &[],
             &[],
             async move |_, node| {
-                node.device_endpoint("drive_link")?
-                    .admit_writers(move |writer, _| admit(writer));
+                let endpoint = node.device_endpoint("drive_link")?;
+                endpoint.admit_writers(move |writer, _| admit(writer));
                 let commands =
-                    subscribe_commands(&node, "drive_link", TOPIC, QoSProfile::Reliable).await?;
+                    subscribe_commands(&node, &endpoint, TOPIC, QoSProfile::Reliable).await?;
                 let _ = subscribed.send(commands);
                 Ok(())
             },
         )
         .await
         .expect("the node starts");
-        let device = core.device(session, "drive_link").await.expect("a slot");
+        let device = core.device(session, "drive_link").expect("a slot");
         Self {
             core,
             device,
@@ -170,7 +174,7 @@ async fn a_device_takes_the_commands_of_one_writer_at_a_time() {
     let grant = headset.acquire().await.expect("granted");
     assert_eq!(device.turn(), Some(grant.turn()));
     match console.acquire().await {
-        Err(PeppyError::WriteAccessHeld { holder, .. }) => assert_eq!(&holder, headset.identity()),
+        Err(PeppyError::WriteAccessHeld { holder, .. }) => assert_eq!(&*holder, headset.identity()),
         other => panic!("not held: {other:?}"),
     }
     console_commands.publish(payload("no turn")).await.unwrap();
@@ -253,7 +257,7 @@ async fn a_device_refuses_a_writer_with_its_own_reason() {
 async fn a_mocked_writer_that_starts_again_is_another_writer() {
     let router = EphemeralRouter::start().await.expect("a router");
     let session = router.connect().await.expect("a session");
-    let mock = HarnessDevice::mock(&session, MOCK_CORE, "base_1", drive_link())
+    let mock = HarnessDevice::mock(&session, &base_1(), drive_link())
         .await
         .expect("a device");
     let start = async |instance_id| {
@@ -279,7 +283,7 @@ async fn a_mocked_writer_that_starts_again_is_another_writer() {
         assert!(grant.turn() > first);
         match console.acquire().await {
             Err(PeppyError::WriteAccessHeld { holder, .. }) => {
-                assert_eq!(&holder, headset.identity());
+                assert_eq!(&*holder, headset.identity());
             }
             other => panic!("not held: {other:?}"),
         }
@@ -291,7 +295,7 @@ async fn a_mocked_writer_that_starts_again_is_another_writer() {
 async fn an_on_demand_node_writes_under_its_grant_until_it_ends() {
     let router = EphemeralRouter::start().await.expect("a router");
     let session = router.connect().await.expect("a session");
-    let mock = HarnessDevice::mock(&session, MOCK_CORE, "base_1", drive_link())
+    let mock = HarnessDevice::mock(&session, &base_1(), drive_link())
         .await
         .expect("a device");
     let mut commands = mock.commands(TOPIC, QoSProfile::Reliable).await.unwrap();
@@ -309,7 +313,7 @@ async fn an_on_demand_node_writes_under_its_grant_until_it_ends() {
         declare_granted_publisher(&node.runner, "base", TOPIC, QoSProfile::Reliable).unwrap();
     let writer = node
         .runner
-        .endpoint_writer("base", &mock.endpoint().device)
+        .endpoint_writer("base", mock.endpoint().device())
         .await
         .expect("a bound device");
     assert_eq!(mock.writer(), None);
@@ -331,7 +335,7 @@ async fn an_on_demand_node_writes_under_its_grant_until_it_ends() {
     grant.ended().await;
     match publisher.publish(&grant, payload("late")).await {
         Err(PeppyError::NoWriteAccess { endpoint }) => {
-            assert_eq!(endpoint, "`drive_link:v1` of `base_1`");
+            assert_eq!(endpoint, "`base_1/drive_link` (`drive_link:v1`)");
         }
         other => panic!("published: {other:?}"),
     }
@@ -345,10 +349,10 @@ async fn an_on_demand_node_writes_under_its_grant_until_it_ends() {
 async fn a_linked_node_may_write_from_its_first_message_on() {
     let router = EphemeralRouter::start().await.expect("a router");
     let session = router.connect().await.expect("a session");
-    let mock = HarnessDevice::mock(&session, MOCK_CORE, "base_1", drive_link())
+    let mock = HarnessDevice::mock(&session, &base_1(), drive_link())
         .await
         .expect("a device");
-    let device = &mock.endpoint().device;
+    let device = mock.endpoint().device();
     let mut commands = mock.commands(TOPIC, QoSProfile::Reliable).await.unwrap();
     mock.link(
         &ProducerRef::new(STANDALONE_CORE_NODE, "navigator"),
@@ -379,7 +383,7 @@ async fn a_linked_node_may_write_from_its_first_message_on() {
 async fn a_while_linked_node_writes_for_as_long_as_its_link() {
     let router = EphemeralRouter::start().await.expect("a router");
     let session = router.connect().await.expect("a session");
-    let mock = HarnessDevice::mock(&session, MOCK_CORE, "base_1", drive_link())
+    let mock = HarnessDevice::mock(&session, &base_1(), drive_link())
         .await
         .expect("a device");
     let mut commands = mock.commands(TOPIC, QoSProfile::Reliable).await.unwrap();
@@ -390,7 +394,7 @@ async fn a_while_linked_node_writes_for_as_long_as_its_link() {
         &[mock.endpoint()],
     )
     .await;
-    let device = &mock.endpoint().device;
+    let device = mock.endpoint().device();
     let publisher =
         declare_linked_publisher(&node.runner, "base", TOPIC, QoSProfile::Reliable).unwrap();
     match publisher.publish(device, payload("too early")).await {
@@ -412,7 +416,7 @@ async fn a_while_linked_node_writes_for_as_long_as_its_link() {
     };
     assert_eq!(text(&command.expect("a command").1), "forward");
 
-    let other = ProducerRef::new(MOCK_CORE, "other");
+    let other = ProducerRef::new(MOCK_CORE, "other").with_endpoint(device.endpoint.clone());
     match publisher.publish(&other, payload("astray")).await {
         Err(PeppyError::NoWriteAccess { .. } | PeppyError::TargetNotBound { .. }) => {}
         published => panic!("published: {published:?}"),
@@ -432,7 +436,7 @@ async fn a_while_linked_node_writes_for_as_long_as_its_link() {
 async fn a_writer_that_the_daemon_was_not_asked_about_yet_did_not_lose_its_link() {
     let router = EphemeralRouter::start().await.expect("a router");
     let session = router.connect().await.expect("a session");
-    let mock = HarnessDevice::mock(&session, MOCK_CORE, "base_1", drive_link())
+    let mock = HarnessDevice::mock(&session, &base_1(), drive_link())
         .await
         .expect("a device");
     let node = Node::start(
@@ -442,7 +446,7 @@ async fn a_writer_that_the_daemon_was_not_asked_about_yet_did_not_lose_its_link(
         &[mock.endpoint()],
     )
     .await;
-    let device = &mock.endpoint().device;
+    let device = mock.endpoint().device();
     mock.link(&node.identity, "base", WriteAccess::WhileLinked)
         .await
         .expect("linked");
@@ -460,7 +464,7 @@ async fn a_writer_that_the_daemon_was_not_asked_about_yet_did_not_lose_its_link(
 async fn a_reader_sees_the_commands_that_the_device_takes_and_who_sends_them() {
     let router = EphemeralRouter::start().await.expect("a router");
     let session = router.connect().await.expect("a session");
-    let mock = HarnessDevice::mock(&session, MOCK_CORE, "base_1", drive_link())
+    let mock = HarnessDevice::mock(&session, &base_1(), drive_link())
         .await
         .expect("a device");
     let _device_reads = mock.commands(TOPIC, QoSProfile::Reliable).await.unwrap();
@@ -471,7 +475,7 @@ async fn a_reader_sees_the_commands_that_the_device_takes_and_who_sends_them() {
         &[mock.endpoint()],
     )
     .await;
-    let device = &mock.endpoint().device;
+    let device = mock.endpoint().device();
     let mut read = subscribe_written(&node.runner, "base", TOPIC, QoSProfile::Reliable)
         .await
         .expect("subscribed");

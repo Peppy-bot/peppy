@@ -1,10 +1,10 @@
-//! Python bindings of the write access to a contract: [`PyTurn`] and
-//! [`PyCommandSubscription`] for the node that takes the commands,
-//! [`PyEndpointWriter`], [`PyWriteGrant`] and the two publishers for a node
-//! that sends them, and [`PyWrittenSubscription`] and [`PyWriterWatch`] for a
-//! node that looks on.
+//! Python bindings of the links of a contract: [`PyDeviceEndpoint`] and
+//! [`PyEndpointGroup`] for the node that offers its endpoints, [`PyTurn`] and
+//! [`PyCommandSubscription`] for the commands it takes, [`PyEndpointWriter`],
+//! [`PyWriteGrant`] and the two publishers for a node that sends them, and
+//! [`PyWrittenSubscription`] and [`PyWriterWatch`] for a node that looks on.
 
-use super::target::PyProducerRef;
+use super::target::{PyEndpointRef, PyProducerRef};
 use super::topics::PyTopicMessage;
 use super::{future_into_py_unit, to_py_err};
 use config::node::WriteAccess;
@@ -14,7 +14,8 @@ use peppylib::runtime::{
 };
 use peppylib::types::Payload;
 use peppylib::write_access::{
-    DeviceEndpoint, EndpointWriter, Turn, TurnPermit, WriteGrant, WriterRef, WriterWatch,
+    DeviceEndpoint, EndpointGroup, EndpointWriter, LinkWatch, Turn, TurnPermit, WriteGrant,
+    WriterRef, WriterWatch,
 };
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
@@ -44,6 +45,14 @@ pyo3::create_exception!(
      grant ended, or the link has no turn."
 );
 
+pyo3::create_exception!(
+    peppylib,
+    EndpointWithdrawn,
+    PyRuntimeError,
+    "The endpoint that a publisher publishes at is withdrawn: the robot that \
+     it is a part of is gone."
+);
+
 /// The exception of a refused `acquire`: one that names the holder carries it
 /// as its `holder`.
 fn acquire_err(err: PeppyError) -> PyErr {
@@ -51,7 +60,7 @@ fn acquire_err(err: PeppyError) -> PyErr {
         return to_py_err(err);
     };
     let held = WriteAccessHeld::new_err(err.to_string());
-    let holder = PyWriterRef::from(holder.clone());
+    let holder = PyWriterRef::from((**holder).clone());
     crate::py_future::try_attach_gated(|py| held.value(py).setattr("holder", holder))
         .transpose()
         .err()
@@ -216,27 +225,63 @@ impl PyTurnPermit {
     }
 }
 
-/// One contract that this node implements and whose commands it takes, vended
-/// by `node_runner.device_endpoint(link_id)`.
-#[pyclass(name = "DeviceEndpoint", frozen)]
-#[derive(Debug)]
+/// One endpoint of this node: a contract that it implements under one name.
+/// Vended by `node_runner.device_endpoint(link_id)` for a slot that offers one,
+/// and by an `EndpointGroup` for a slot that offers several.
+#[pyclass(name = "DeviceEndpoint", frozen, from_py_object)]
+#[derive(Debug, Clone)]
 pub struct PyDeviceEndpoint {
     pub(crate) inner: DeviceEndpoint,
 }
 
+impl From<DeviceEndpoint> for PyDeviceEndpoint {
+    fn from(inner: DeviceEndpoint) -> Self {
+        Self { inner }
+    }
+}
+
 #[pymethods]
 impl PyDeviceEndpoint {
+    /// The name of the endpoint on this node.
+    #[getter]
+    fn name(&self) -> PyEndpointRef {
+        PyEndpointRef::from(self.inner.name().clone())
+    }
+
+    /// The endpoint itself when it is one of the slot `link_id`. Raises
+    /// `ValueError` for one of another slot.
+    fn at_slot(&self, link_id: &str) -> PyResult<Self> {
+        self.inner
+            .at_slot(link_id)
+            .cloned()
+            .map(Self::from)
+            .map_err(to_py_err)
+    }
+
+    /// Whether a consumer is linked to the endpoint: a node that reads its
+    /// topics, writes to it or calls it. A device does the work of an endpoint,
+    /// such as rendering a camera, only while one is. `False` once the endpoint
+    /// is withdrawn, and always `True` in a node that runs with no daemon.
+    fn is_linked(&self) -> bool {
+        self.inner.is_linked()
+    }
+
+    /// Whether a consumer is linked to the endpoint, and every change of it.
+    fn watch_links(&self) -> PyLinkWatch {
+        PyLinkWatch::from(self.inner.watch_links())
+    }
+
     /// The writer whose commands this node takes now, or `None`.
     fn writer(&self) -> Option<PyWriterRef> {
         self.inner.writer().map(PyWriterRef::from)
     }
 
-    /// The writer of this node and every change of it.
+    /// The writer of the endpoint and every change of it.
     fn watch_writer(&self) -> PyWriterWatch {
         PyWriterWatch::from(self.inner.watch_writer())
     }
 
-    /// Decides which writers may be linked to this node, also while it has no
+    /// Decides which writers may be linked to this endpoint, also while it has no
     /// writer: `admit(writer, access)` answers `None`, or the reason that the
     /// writer is refused with. A writer is refused with the exception that
     /// `admit` raises too.
@@ -259,10 +304,110 @@ impl PyDeviceEndpoint {
     }
 }
 
-/// Stream of the commands that this node takes on one topic, vended by
-/// `node_runner.subscribe_commands(...)`. Each `on_next_message()` yields a
-/// `(turn, message)` tuple, or `None` once the node shuts down. A command of
-/// a writer without the turn never surfaces.
+/// The named endpoints that this node offers for one robot copy, or for no copy,
+/// vended by `node_runner.open_endpoints(...)`. They are offered and withdrawn
+/// together. The end of the last reference to the group withdraws it.
+#[pyclass(name = "EndpointGroup", frozen)]
+#[derive(Debug)]
+pub struct PyEndpointGroup {
+    inner: Arc<EndpointGroup>,
+}
+
+impl From<EndpointGroup> for PyEndpointGroup {
+    fn from(group: EndpointGroup) -> Self {
+        Self {
+            inner: Arc::new(group),
+        }
+    }
+}
+
+#[pymethods]
+impl PyEndpointGroup {
+    /// The robot copy of the group, or `None` for the group of no copy.
+    #[getter]
+    fn copy(&self) -> Option<&str> {
+        self.inner.copy()
+    }
+
+    /// The endpoint `part` of the slot `slot`. Raises `ValueError` for one that
+    /// the group does not hold.
+    fn endpoint(&self, slot: &str, part: &str) -> PyResult<PyDeviceEndpoint> {
+        self.inner
+            .endpoint(slot, part)
+            .map(PyDeviceEndpoint::from)
+            .map_err(to_py_err)
+    }
+
+    /// Every endpoint of the group, by slot and name.
+    fn endpoints(&self) -> Vec<PyDeviceEndpoint> {
+        self.inner
+            .endpoints()
+            .cloned()
+            .map(PyDeviceEndpoint::from)
+            .collect()
+    }
+
+    /// Offers the endpoints to their consumers, once the node serves them. A
+    /// writer that waited for one of them has its turn when the call returns.
+    /// Offering the group again changes nothing.
+    fn offer<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let group = Arc::clone(&self.inner);
+        future_into_py_unit(py, async move { group.offer().await.map_err(to_py_err) })
+    }
+
+    /// Withdraws the endpoints, and waits until nothing is served at them, no
+    /// command to them can have an effect, and the daemon knows it. The copy can
+    /// be opened again from then on. The withdrawal goes on without the caller
+    /// when the call is cancelled.
+    fn withdraw<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let group = Arc::clone(&self.inner);
+        future_into_py_unit(py, async move {
+            group.withdraw().await;
+            Ok(())
+        })
+    }
+}
+
+/// Whether a consumer is linked to one endpoint of this node, and every change
+/// of it.
+#[pyclass(name = "LinkWatch", frozen)]
+#[derive(Debug)]
+pub struct PyLinkWatch {
+    current: LinkWatch,
+    changes: Arc<tokio::sync::Mutex<LinkWatch>>,
+}
+
+impl From<LinkWatch> for PyLinkWatch {
+    fn from(watch: LinkWatch) -> Self {
+        Self {
+            current: watch.clone(),
+            changes: Arc::new(tokio::sync::Mutex::new(watch)),
+        }
+    }
+}
+
+#[pymethods]
+impl PyLinkWatch {
+    /// Whether a consumer is linked to the endpoint now.
+    fn is_linked(&self) -> bool {
+        self.current.is_linked()
+    }
+
+    /// Waits until the first consumer is linked or the last one is gone, and
+    /// answers whether one is linked. Waits forever once the endpoint is gone.
+    fn changed<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let changes = Arc::clone(&self.changes);
+        crate::py_future::future_into_py(
+            py,
+            async move { Ok(changes.lock().await.changed().await) },
+        )
+    }
+}
+
+/// Stream of the commands that this node takes on one topic at one endpoint,
+/// vended by `node_runner.subscribe_commands(...)`. Each `on_next_message()`
+/// yields a `(turn, message)` tuple, or `None` once the endpoint is withdrawn or
+/// the node shuts down. A command of a writer without the turn never surfaces.
 #[pyclass(name = "CommandSubscription", frozen)]
 #[derive(Debug)]
 pub struct PyCommandSubscription {
@@ -565,11 +710,14 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("WriteAccessHeld", py.get_type::<WriteAccessHeld>())?;
     module.add("WriteAccessRefused", py.get_type::<WriteAccessRefused>())?;
     module.add("NoWriteAccess", py.get_type::<NoWriteAccess>())?;
+    module.add("EndpointWithdrawn", py.get_type::<EndpointWithdrawn>())?;
     module.add_class::<PyWriteAccess>()?;
     module.add_class::<PyWriterRef>()?;
     module.add_class::<PyTurn>()?;
     module.add_class::<PyTurnPermit>()?;
     module.add_class::<PyDeviceEndpoint>()?;
+    module.add_class::<PyEndpointGroup>()?;
+    module.add_class::<PyLinkWatch>()?;
     module.add_class::<PyCommandSubscription>()?;
     module.add_class::<PyWrittenSubscription>()?;
     module.add_class::<PyWriterWatch>()?;

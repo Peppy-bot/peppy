@@ -363,23 +363,24 @@ methods! {
             schema: "topics.capnp",
         }
         /// The daemon that runs the device of an endpoint is the only authority on
-        /// who writes to it. The daemon of a writer calls `write_link` and
-        /// `write_unlink`, and the writer itself calls `write_acquire` and
-        /// `write_release`.
-        WriteLink {
-            name: "write_link",
+        /// the links to it and on who writes to it. The daemon of a consumer calls
+        /// `contract_link` and `contract_unlink`, a writer itself calls
+        /// `write_acquire` and `write_release`, and the device itself calls
+        /// `endpoint_offer` and `endpoint_withdraw`.
+        ContractLink {
+            name: "contract_link",
             host: CoreNodeDaemon,
-            summary: "Link a writer to a contract endpoint of an instance of this daemon.",
-            request: WriteLinkRequest,
-            response: WriteAck,
+            summary: "Link a consumer to a contract endpoint of an instance of this daemon.",
+            request: ContractLinkRequest,
+            response: LinkAck,
             schema: "write_access.capnp",
         }
-        WriteUnlink {
-            name: "write_unlink",
+        ContractUnlink {
+            name: "contract_unlink",
             host: CoreNodeDaemon,
-            summary: "Remove the link of a writer to a contract endpoint and end its turn.",
-            request: WriteUnlinkRequest,
-            response: WriteAck,
+            summary: "Remove the link of a consumer to a contract endpoint and end its turn.",
+            request: ContractUnlinkRequest,
+            response: LinkAck,
             schema: "write_access.capnp",
         }
         WriteAcquire {
@@ -395,15 +396,15 @@ methods! {
             host: CoreNodeDaemon,
             summary: "End the turn of an attempt of a writer and of every attempt before it.",
             request: WriteReleaseRequest,
-            response: WriteAck,
+            response: LinkAck,
             schema: "write_access.capnp",
         }
-        WriteState {
-            name: "write_state",
+        EndpointState {
+            name: "endpoint_state",
             host: CoreNodeDaemon,
-            summary: "Tell which writer holds a contract endpoint of an instance of this daemon.",
-            request: WriteStateRequest,
-            response: WriteStateResponse,
+            summary: "Tell whether an instance of this daemon offers a contract endpoint, whether it is linked, and which writer holds it.",
+            request: EndpointStateRequest,
+            response: EndpointStateResponse,
             schema: "write_access.capnp",
         }
         WriteFree {
@@ -414,14 +415,30 @@ methods! {
             response: WriteFreeResponse,
             schema: "write_access.capnp",
         }
-        /// The daemon that runs a writer is the only authority on its process, so
-        /// the daemon of the device asks it before it takes the writer for gone.
-        WriterLinked {
-            name: "writer_linked",
+        EndpointOffer {
+            name: "endpoint_offer",
             host: CoreNodeDaemon,
-            summary: "Tell whether a writer process of this daemon runs and is bound to an endpoint.",
-            request: WriterLinkedRequest,
-            response: WriterLinkedResponse,
+            summary: "Offer the contract endpoints of one robot copy, or of none, on the calling instance of this daemon.",
+            request: EndpointOfferRequest,
+            response: LinkAck,
+            schema: "write_access.capnp",
+        }
+        EndpointWithdraw {
+            name: "endpoint_withdraw",
+            host: CoreNodeDaemon,
+            summary: "Withdraw the contract endpoints that the calling instance of this daemon offers for a robot copy.",
+            request: EndpointWithdrawRequest,
+            response: LinkAck,
+            schema: "write_access.capnp",
+        }
+        /// The daemon that runs a consumer is the only authority on its process, so
+        /// the daemon of the device asks it before it takes the consumer for gone.
+        ConsumerLinked {
+            name: "consumer_linked",
+            host: CoreNodeDaemon,
+            summary: "Tell whether a consumer process of this daemon runs and is bound to an endpoint.",
+            request: ConsumerLinkedRequest,
+            response: ConsumerLinkedResponse,
             schema: "write_access.capnp",
         }
         WriteAdmission {
@@ -433,13 +450,13 @@ methods! {
             response: WriteAdmissionResponse,
             schema: "write_access.capnp",
         }
-        WriteTurnUpdate {
-            name: "write_turn_update",
+        EndpointUpdate {
+            name: "endpoint_update",
             host: SpawnedNode,
-            summary: "Framework service of a spawned node that takes the commands of a contract; \
-                      its daemon installs the turn of the writer through it.",
-            request: WriteTurnUpdateRequest,
-            response: WriteAck,
+            summary: "Framework service of a spawned node that implements a contract; its daemon \
+                      installs the state of an endpoint through it.",
+            request: EndpointUpdateRequest,
+            response: LinkAck,
             schema: "write_access.capnp",
         }
     }
@@ -556,13 +573,14 @@ methods! {
             message: ClockTick,
             schema: "clock.capnp",
         }
-        /// Each change of who writes to a contract endpoint of an instance of
-        /// the daemon, "no writer" included. A subscriber that may have missed
-        /// a change asks `write_state`.
-        WriteTurns {
-            name: "write_turns",
-            summary: "Each change of the writer of a contract endpoint of this daemon's instances.",
-            message: WriteStateChange,
+        /// Each change of the state of a contract endpoint of an instance of the
+        /// daemon: whether it is offered, whether it is linked, and who writes
+        /// to it. A subscriber that may have missed a change asks
+        /// `endpoint_state`.
+        EndpointStates {
+            name: "endpoint_states",
+            summary: "Each change of the state of a contract endpoint of this daemon's instances.",
+            message: EndpointStateChange,
             schema: "write_access.capnp",
         }
     }

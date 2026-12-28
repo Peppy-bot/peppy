@@ -7,12 +7,14 @@
 
 use capnp::message::Builder;
 use config::rate::{MeasuredHz, RateHz};
-use config::runtime::ProducerRef;
+use config::runtime::{EndpointRef, ProducerRef};
 
 use crate::topics_capnp;
 use crate::{Payload, Result};
 
-use super::{capnp_list_len, decode_message, encode_message, required_text};
+use super::{
+    capnp_list_len, decode_message, encode_message, read_optional_endpoint, required_text,
+};
 
 // ─── node_topic_stats ────────────────────────────────────────────────────
 
@@ -700,20 +702,33 @@ pub struct UnmeasuredInstance {
     pub reason: String,
 }
 
-/// Reads the pair of text fields that names an instance and its core node.
-/// Both empty is no instance; one alone names nothing and is refused.
+/// Reads the text fields that name an instance, its core node and the endpoint
+/// of it that a contract topic goes through. The first two are required.
+fn read_instance(
+    core_node: &str,
+    instance_id: &str,
+    endpoint: &str,
+    field: &str,
+) -> Result<ProducerRef> {
+    let instance = ProducerRef::new(
+        required_text(core_node, &format!("{field}_core_node"))?,
+        required_text(instance_id, &format!("{field}_instance_id"))?,
+    );
+    let endpoint = read_optional_endpoint(endpoint, &format!("{field}_endpoint"))?;
+    Ok(instance.with_endpoint(endpoint))
+}
+
+/// [`read_instance`] of fields that are all empty for no instance.
 fn read_optional_instance(
     core_node: &str,
     instance_id: &str,
+    endpoint: &str,
     field: &str,
 ) -> Result<Option<ProducerRef>> {
-    if core_node.is_empty() && instance_id.is_empty() {
+    if core_node.is_empty() && instance_id.is_empty() && endpoint.is_empty() {
         return Ok(None);
     }
-    Ok(Some(ProducerRef::new(
-        required_text(core_node, &format!("{field}_core_node"))?,
-        required_text(instance_id, &format!("{field}_instance_id"))?,
-    )))
+    read_instance(core_node, instance_id, endpoint, field).map(Some)
 }
 
 impl StackTopicsResponse {
@@ -735,12 +750,11 @@ impl StackTopicsResponse {
                     entry.set_instance_id(&topic.instance_id);
                     entry.set_node_name(&topic.node_name);
                     entry.set_node_tag(&topic.node_tag);
-                    let (to_core_node, to_instance_id) =
-                        topic.to_peer.as_ref().map_or(("", ""), |peer| {
-                            (peer.core_node.as_str(), peer.instance_id.as_str())
-                        });
-                    entry.set_to_core_node(to_core_node);
-                    entry.set_to_instance_id(to_instance_id);
+                    if let Some(peer) = &topic.to_peer {
+                        entry.set_to_core_node(&peer.core_node);
+                        entry.set_to_instance_id(&peer.instance_id);
+                        entry.set_to_endpoint(EndpointRef::to_wire(peer.endpoint.as_ref()));
+                    }
                     entry.set_published(topic.published);
                     write_rate(entry.reborrow().init_rate(), topic.rate_hz);
                     entry.set_declared_hz(topic.check.declared().map_or(0.0, RateHz::get));
@@ -765,6 +779,8 @@ impl StackTopicsResponse {
                         source.name.write(entry.reborrow().init_name());
                         entry.set_from_core_node(&source.from.core_node);
                         entry.set_from_instance_id(&source.from.instance_id);
+                        entry
+                            .set_from_endpoint(EndpointRef::to_wire(source.from.endpoint.as_ref()));
                         entry.set_received(source.received);
                         write_rate(entry.reborrow().init_rate(), source.rate_hz);
                         entry.set_transport_lost(source.transport_lost);
@@ -802,6 +818,7 @@ impl StackTopicsResponse {
                 to_peer: read_optional_instance(
                     entry.get_to_core_node()?.to_str()?,
                     entry.get_to_instance_id()?.to_str()?,
+                    entry.get_to_endpoint()?.to_str()?,
                     "published.to",
                 )?,
                 published: entry.get_published(),
@@ -819,16 +836,12 @@ impl StackTopicsResponse {
                         "subscriptions.sources.key_expr",
                     )?,
                     name: TopicName::read(source.get_name()?, "subscriptions.sources.name")?,
-                    from: ProducerRef::new(
-                        required_text(
-                            source.get_from_core_node()?.to_str()?,
-                            "subscriptions.sources.from_core_node",
-                        )?,
-                        required_text(
-                            source.get_from_instance_id()?.to_str()?,
-                            "subscriptions.sources.from_instance_id",
-                        )?,
-                    ),
+                    from: read_instance(
+                        source.get_from_core_node()?.to_str()?,
+                        source.get_from_instance_id()?.to_str()?,
+                        source.get_from_endpoint()?.to_str()?,
+                        "subscriptions.sources.from",
+                    )?,
                     received: source.get_received(),
                     rate_hz: read_rate(source.get_rate()?, "subscriptions.sources.rate")?,
                     transport_lost: source.get_transport_lost(),
@@ -947,7 +960,8 @@ mod tests {
         TopicSource {
             keyexpr: KEY.to_string(),
             name: frames(),
-            from: ProducerRef::new("core_a", "camera_1"),
+            from: ProducerRef::new("core_a", "camera_1")
+                .at("rgb_cameras/alpha.wrist_left".parse().unwrap()),
             received: 4_100,
             rate_hz: Some(measured(29.5)),
             transport_lost: 7,
@@ -1138,7 +1152,8 @@ mod tests {
             owner_tag: "v1".to_string(),
             topic: "command".to_string(),
         };
-        topic.to_peer = Some(ProducerRef::new("core_b", "follower_1"));
+        topic.to_peer =
+            Some(ProducerRef::new("core_b", "follower_1").at("leader_left_arm".parse().unwrap()));
         let sent = response(vec![topic], Vec::new());
         assert_eq!(round_trip(&sent), sent);
     }

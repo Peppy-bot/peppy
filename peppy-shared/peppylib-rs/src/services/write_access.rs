@@ -1,11 +1,11 @@
-//! The framework services of a node that implements a contract with topics that
-//! its consumers emit. Both are registered before setup, and only the daemon of
-//! this node calls them.
+//! The framework services of a node that implements a contract. Both are
+//! registered before setup, and only the daemon of this node calls them.
 //!
 //! - `write_admission` asks the node whether it takes a writer, which user code
 //!   answers ([`DeviceEndpoint::admit_writers`]).
-//! - `write_turn_update` installs the turn of an endpoint. It answers once no
-//!   command of an earlier turn can have an effect any more.
+//! - `endpoint_update` installs the state of an endpoint: whether it is linked,
+//!   and the turn of its writer. It answers once no command of an earlier turn
+//!   can have an effect any more.
 //!
 //! [`DeviceEndpoint::admit_writers`]: crate::write_access::DeviceEndpoint::admit_writers
 
@@ -14,10 +14,10 @@ use crate::messaging::{SenderTarget, ServiceAnswer, ServiceRequestContext};
 use crate::runtime::TaskHandle;
 use crate::write_access::{DeviceEndpoint, DeviceEndpoints};
 use crate::{MessengerHandle, PeppyError, PeppyResult, ServiceMessenger};
-use config::write_access::ContractKey;
+use config::runtime::EndpointRef;
 use core_node_api::ServiceId;
 use core_node_api::encoding::{
-    WriteAck, WriteAdmissionRequest, WriteAdmissionResponse, WriteTurnUpdateRequest,
+    EndpointUpdateRequest, LinkAck, WriteAdmissionRequest, WriteAdmissionResponse,
 };
 use pmi::Failure;
 
@@ -40,7 +40,7 @@ pub(crate) async fn listen_for_write_admission(
     .await
 }
 
-pub(crate) async fn listen_for_write_turn_update(
+pub(crate) async fn listen_for_endpoint_update(
     messenger: &MessengerHandle,
     core_node: &str,
     instance_id: &str,
@@ -52,9 +52,9 @@ pub(crate) async fn listen_for_write_turn_update(
         core_node,
         instance_id,
         as_identity,
-        ServiceId::WriteTurnUpdate,
+        ServiceId::EndpointUpdate,
         endpoints,
-        turn_update,
+        update,
     )
     .await
 }
@@ -104,37 +104,30 @@ where
 async fn admission(context: ServiceRequestContext, endpoints: DeviceEndpoints) -> ServiceAnswer {
     let request =
         WriteAdmissionRequest::decode(&context.message().payload_bytes()).map_err(refusal)?;
-    let admitted =
-        implemented(&endpoints, &request.contract)?.admits(&request.writer, request.access);
+    let admitted = offered(&endpoints, &request.endpoint)?.admits(&request.writer, request.access);
     WriteAdmissionResponse(admitted)
         .encode()
         .map_err(PeppyError::from)
         .map_err(refusal)
 }
 
-async fn turn_update(context: ServiceRequestContext, endpoints: DeviceEndpoints) -> ServiceAnswer {
+async fn update(context: ServiceRequestContext, endpoints: DeviceEndpoints) -> ServiceAnswer {
     let request =
-        WriteTurnUpdateRequest::decode(&context.message().payload_bytes()).map_err(refusal)?;
-    let gate = implemented(&endpoints, &request.contract)?.gate().clone();
-    if !gate.install(request.state).await {
+        EndpointUpdateRequest::decode(&context.message().payload_bytes()).map_err(refusal)?;
+    let endpoint = offered(&endpoints, &request.endpoint)?;
+    if !endpoint.gate().install(request.state).await {
         return Err(refusal(format!(
             "a newer state of `{}` replaced this one",
-            request.contract
+            request.endpoint
         )));
     }
-    WriteAck.encode().map_err(PeppyError::from).map_err(refusal)
+    LinkAck.encode().map_err(PeppyError::from).map_err(refusal)
 }
 
-fn implemented<'a>(
-    endpoints: &'a DeviceEndpoints,
-    contract: &ContractKey,
-) -> Result<&'a DeviceEndpoint, Failure> {
-    endpoints.implementing(contract).ok_or_else(|| {
-        refusal(format!(
-            "this node implements no `{contract}` whose commands it consumes; the plan and this \
-             node's manifest disagree"
-        ))
-    })
+fn offered(endpoints: &DeviceEndpoints, name: &EndpointRef) -> Result<DeviceEndpoint, Failure> {
+    endpoints
+        .find(name)
+        .ok_or_else(|| refusal(format!("this node offers no endpoint `{name}`")))
 }
 
 #[cfg(test)]
@@ -144,7 +137,8 @@ mod tests {
     use crate::write_access::DeviceCalls;
     use config::node::{NodeConfigParser, WriteAccess};
     use config::write_access::{
-        ProcessId, TurnId, WriteEndpoint, WriteState, WriteTurn, WriterRef,
+        ContractEndpoint, ContractKey, EndpointState, ProcessId, Standing, TurnId, WriteTurn,
+        WriterRef,
     };
     use pmi::{Messenger, MessengerAdapter, MessengerBackend, MockAdapter};
     use std::sync::Arc;
@@ -158,23 +152,25 @@ mod tests {
                 peppy_schema: "node/v1",
                 manifest: {
                     name: "backbone", tag: "v1", description: ["A base."],
-                    implements: [{ name: "drive_link", tag: "v1", link_id: "drive_link" }],
+                    implements: [{ name: "drive_link", tag: "v1", link_id: "drive" }],
                 },
                 interfaces: { topics: { consumes: [
-                    { link_id: "drive_link", name: "drive_setpoints" },
+                    { link_id: "drive", name: "drive_setpoints" },
                 ] } },
                 execution: { language: "rust", run_cmd: ["backbone"] },
             }"#,
         )
         .expect("the manifest parses");
-        DeviceEndpoints::of(&node)
+        let device = ProducerRef::new(CORE, INSTANCE);
+        DeviceEndpoints::of(&node.manifest.implements, device, None)
     }
 
-    fn endpoint(contract: &str) -> WriteEndpoint {
-        WriteEndpoint {
-            device: ProducerRef::new(CORE, INSTANCE),
-            contract: ContractKey::new(contract, "v1"),
-        }
+    fn endpoint(slot: &str) -> ContractEndpoint {
+        ContractEndpoint::new(
+            ProducerRef::new(CORE, INSTANCE),
+            slot.parse().expect("an endpoint"),
+            ContractKey::new("drive_link", "v1"),
+        )
     }
 
     fn writer(instance: &str) -> WriterRef {
@@ -192,7 +188,7 @@ mod tests {
         let messenger = MessengerHandle::from_shared(Arc::new(tokio::sync::Mutex::new(messenger)));
         let node = SenderTarget::node("backbone", "v1").expect("a node");
         let endpoints = endpoints();
-        let device = endpoints.at("drive_link").expect("a slot").clone();
+        let device = endpoints.at_slot("drive").expect("a slot");
         device.admit_writers(|writer, _| match writer.instance.instance_id.as_str() {
             "headset" => Ok(()),
             other => Err(format!("no `{other}` here")),
@@ -201,24 +197,27 @@ mod tests {
             listen_for_write_admission(&messenger, CORE, INSTANCE, node.clone(), endpoints.clone())
                 .await
                 .expect("listens");
-        let _turns =
-            listen_for_write_turn_update(&messenger, CORE, INSTANCE, node.clone(), endpoints)
+        let _states =
+            listen_for_endpoint_update(&messenger, CORE, INSTANCE, node.clone(), endpoints)
                 .await
                 .expect("listens");
         let daemon = |core_node: &str| {
             DeviceCalls::new(messenger.clone(), ProducerRef::new(core_node, "daemon"))
         };
         let own = daemon(CORE);
-        let link = endpoint("drive_link");
-        let admit = async |calls: &DeviceCalls, endpoint: &WriteEndpoint, instance: &str| {
+        let link = endpoint("drive");
+        let admit = async |calls: &DeviceCalls, endpoint: &ContractEndpoint, instance: &str| {
             let writer = writer(instance);
             calls
                 .admit(node.clone(), endpoint, &writer, WriteAccess::OnDemand)
                 .await
         };
-        let state = |sequence: u64| WriteState {
+        let state = |sequence: u64| EndpointState {
             epoch: 1,
             sequence,
+            group: 0,
+            standing: Standing::Offered,
+            linked: true,
             turn: TurnId::new(sequence).map(|id| WriteTurn {
                 id,
                 writer: writer("headset"),
@@ -231,9 +230,9 @@ mod tests {
             admit(&own, &link, "console").await,
             Err("no `console` here".to_owned())
         );
-        let unknown = admit(&own, &endpoint("arm_link"), "headset").await;
-        let unknown = unknown.expect_err("no such contract");
-        assert!(unknown.contains("implements no `arm_link:v1`"), "{unknown}");
+        let unknown = admit(&own, &endpoint("arm"), "headset").await;
+        let unknown = unknown.expect_err("no such slot");
+        assert!(unknown.contains("offers no endpoint `arm`"), "{unknown}");
         let foreign = admit(&daemon("cn-other"), &link, "headset").await;
         let foreign = foreign.expect_err("another daemon");
         assert!(foreign.contains("cn-other"), "{foreign}");

@@ -6,27 +6,30 @@ use super::*;
 use crate::PeppyResult;
 use crate::error::Error;
 use crate::runtime::CancellationToken;
-use config::node::WriteAccess::{OnDemand, WhileLinked};
-use config::runtime::ProducerRef;
-use config::write_access::{ProcessId, WriteState};
+use LinkAccess::Read;
+use config::runtime::{EndpointRef, Name};
+use config::write_access::{EndpointState, ProcessId};
 use core_node_api::encoding::WriteAcquireResponse;
 use futures::FutureExt;
 use futures::future::BoxFuture;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::{mpsc, watch};
 
 const EPOCH: u64 = 1_000;
+const WHILE_LINKED: LinkAccess = LinkAccess::Write(WriteAccess::WhileLinked);
+const ON_DEMAND: LinkAccess = LinkAccess::Write(WriteAccess::OnDemand);
 
-fn endpoint_of(device: &str) -> WriteEndpoint {
-    WriteEndpoint {
-        device: ProducerRef::new("cn-robot", device),
-        contract: ContractKey::new("drive_link", "v1"),
-    }
+fn endpoint_of(device: &str) -> ContractEndpoint {
+    ContractEndpoint::new(
+        ProducerRef::new("cn-robot", device),
+        "drive".parse().unwrap(),
+        ContractKey::new("drive_link", "v1"),
+    )
 }
 
-fn base() -> WriteEndpoint {
+fn base() -> ContractEndpoint {
     endpoint_of("backbone")
 }
 
@@ -45,21 +48,21 @@ fn writer(name: &str) -> WriterRef {
 /// The devices and the daemons of the writers around one authority.
 #[derive(Default)]
 struct World {
-    gates: Mutex<HashMap<WriteEndpoint, WriteGate>>,
-    standings: Mutex<HashMap<WriterRef, WriterStanding>>,
+    gates: Mutex<HashMap<ContractEndpoint, WriteGate>>,
+    standings: Mutex<HashMap<WriterRef, ConsumerStanding>>,
     /// The reason that each device refuses the writers with.
     refusals: Mutex<HashMap<String, String>>,
     /// Every device answers about a writer once it can read this.
     admission: tokio::sync::RwLock<()>,
     /// The devices that do not answer an install.
     deaf: Mutex<HashSet<String>>,
-    told: Mutex<Vec<(WriteEndpoint, WriteState)>>,
-    followers: Mutex<Vec<(WriteEndpoint, mpsc::UnboundedSender<News>)>>,
+    told: Mutex<Vec<(ContractEndpoint, EndpointState)>>,
+    followers: Mutex<Vec<(ContractEndpoint, mpsc::UnboundedSender<News>)>>,
     asked_standing: AtomicUsize,
 }
 
 impl World {
-    fn gate(&self, endpoint: &WriteEndpoint) -> WriteGate {
+    fn gate(&self, endpoint: &ContractEndpoint) -> WriteGate {
         self.gates
             .lock()
             .unwrap()
@@ -68,7 +71,7 @@ impl World {
             .clone()
     }
 
-    fn stand(&self, writer: &WriterRef, standing: WriterStanding) {
+    fn stand(&self, writer: &WriterRef, standing: ConsumerStanding) {
         self.standings
             .lock()
             .unwrap()
@@ -76,7 +79,7 @@ impl World {
     }
 
     fn cut_off(&self, writer: &WriterRef) {
-        self.stand(writer, WriterStanding::Unknown("no route".to_owned()));
+        self.stand(writer, ConsumerStanding::Unknown("no route".to_owned()));
     }
 
     fn set_deaf(&self, device: &str, deaf: bool) {
@@ -106,13 +109,17 @@ impl World {
 struct Ports(Arc<World>);
 
 impl WritePorts for Ports {
-    async fn install(&self, endpoint: &WriteEndpoint, state: &WriteState) -> Result<(), String> {
+    async fn install(
+        &self,
+        endpoint: &ContractEndpoint,
+        state: &EndpointState,
+    ) -> std::result::Result<(), String> {
         if self
             .0
             .deaf
             .lock()
             .unwrap()
-            .contains(&endpoint.device.instance_id)
+            .contains(&endpoint.device().instance_id)
         {
             return Err("no answer".to_owned());
         }
@@ -125,24 +132,24 @@ impl WritePorts for Ports {
 
     async fn admit(
         &self,
-        endpoint: &WriteEndpoint,
+        endpoint: &ContractEndpoint,
         _writer: &WriterRef,
         _access: WriteAccess,
-    ) -> Result<(), String> {
+    ) -> std::result::Result<(), String> {
         let _answers = self.0.admission.read().await;
         match self
             .0
             .refusals
             .lock()
             .unwrap()
-            .get(&endpoint.device.instance_id)
+            .get(&endpoint.device().instance_id)
         {
             Some(reason) => Err(reason.clone()),
             None => Ok(()),
         }
     }
 
-    async fn standing(&self, _endpoint: &WriteEndpoint, writer: &WriterRef) -> WriterStanding {
+    async fn standing(&self, _endpoint: &ContractEndpoint, writer: &WriterRef) -> ConsumerStanding {
         self.0.asked_standing.fetch_add(1, Ordering::Relaxed);
         self.0
             .standings
@@ -150,10 +157,10 @@ impl WritePorts for Ports {
             .unwrap()
             .get(writer)
             .cloned()
-            .unwrap_or(WriterStanding::Linked)
+            .unwrap_or(ConsumerStanding::Linked)
     }
 
-    async fn announce(&self, endpoint: &WriteEndpoint, state: &WriteState) {
+    async fn announce(&self, endpoint: &ContractEndpoint, state: &EndpointState) {
         self.0
             .told
             .lock()
@@ -161,7 +168,7 @@ impl WritePorts for Ports {
             .push((endpoint.clone(), state.clone()));
         for (followed, follower) in self.0.followers.lock().unwrap().iter() {
             if followed == endpoint {
-                let _ = follower.send(News::Changed(state.clone()));
+                let _ = follower.send(News::Changed(Box::new(state.clone())));
             }
         }
     }
@@ -177,7 +184,7 @@ fn robot() -> (Arc<World>, Authority) {
 
 async fn running_robot() -> (Arc<World>, Authority) {
     let (world, authority) = robot();
-    assert_eq!(authority.device_up(&[base()]).await, []);
+    assert_eq!(authority.device_up("backbone", &[base()]).await, []);
     (world, authority)
 }
 
@@ -210,7 +217,7 @@ async fn a_while_linked_writer_has_the_turn_from_its_link_to_its_unlink() {
     let (world, authority) = running_robot().await;
     let navigator = writer("navigator");
     authority
-        .link(&base(), &navigator, WhileLinked)
+        .link(&base(), &navigator, WHILE_LINKED)
         .await
         .unwrap();
     let turn = authority.state(&base()).await.turn_id().expect("a turn");
@@ -225,16 +232,16 @@ async fn a_while_linked_writer_has_the_turn_from_its_link_to_its_unlink() {
 async fn a_second_while_linked_writer_is_refused_with_the_name_of_the_first() {
     let (_world, authority) = running_robot().await;
     authority
-        .link(&base(), &writer("first"), WhileLinked)
+        .link(&base(), &writer("first"), WHILE_LINKED)
         .await
         .unwrap();
     let refused = authority
-        .link(&base(), &writer("second"), WhileLinked)
+        .link(&base(), &writer("second"), WHILE_LINKED)
         .await
         .unwrap_err();
     assert_eq!(
         refused,
-        "`first/base` on core node `cn-first` is linked to `drive_link:v1` of `backbone` with \
+        "`first/base` on core node `cn-first` is linked to `backbone/drive` (`drive_link:v1`) with \
          `write_access: \"while_linked\"`, which excludes a writer with `write_access: \
          \"while_linked\"`"
     );
@@ -242,7 +249,7 @@ async fn a_second_while_linked_writer_is_refused_with_the_name_of_the_first() {
 
     authority.unlink(&base(), &writer("first")).await.unwrap();
     authority
-        .link(&base(), &writer("second"), WhileLinked)
+        .link(&base(), &writer("second"), WHILE_LINKED)
         .await
         .unwrap();
     assert_eq!(holder(&authority).await.as_deref(), Some("second"));
@@ -250,7 +257,7 @@ async fn a_second_while_linked_writer_is_refused_with_the_name_of_the_first() {
 
 #[tokio::test]
 async fn the_two_modes_exclude_each_other_both_ways() {
-    for (existing, added) in [(WhileLinked, OnDemand), (OnDemand, WhileLinked)] {
+    for (existing, added) in [(WHILE_LINKED, ON_DEMAND), (ON_DEMAND, WHILE_LINKED)] {
         let (_world, authority) = running_robot().await;
         authority
             .link(&base(), &writer("first"), existing)
@@ -275,11 +282,11 @@ async fn the_two_modes_exclude_each_other_both_ways() {
 async fn a_writer_that_its_daemon_calls_gone_makes_room_for_the_other_mode() {
     let (world, authority) = running_robot().await;
     let crashed = writer("crashed");
-    authority.link(&base(), &crashed, OnDemand).await.unwrap();
+    authority.link(&base(), &crashed, ON_DEMAND).await.unwrap();
     authority.acquire(&base(), &crashed, 1).await;
-    world.stand(&crashed, WriterStanding::Gone);
+    world.stand(&crashed, ConsumerStanding::Gone);
     authority
-        .link(&base(), &writer("navigator"), WhileLinked)
+        .link(&base(), &writer("navigator"), WHILE_LINKED)
         .await
         .unwrap();
     assert_eq!(holder(&authority).await.as_deref(), Some("navigator"));
@@ -289,15 +296,21 @@ async fn a_writer_that_its_daemon_calls_gone_makes_room_for_the_other_mode() {
 async fn an_unreachable_writer_keeps_its_link_and_the_refusal_names_the_way_out() {
     let (world, authority) = running_robot().await;
     let remote = writer("remote");
-    authority.link(&base(), &remote, WhileLinked).await.unwrap();
+    authority
+        .link(&base(), &remote, WHILE_LINKED)
+        .await
+        .unwrap();
     world.cut_off(&remote);
     let refused = authority
-        .link(&base(), &writer("navigator"), WhileLinked)
+        .link(&base(), &writer("navigator"), WHILE_LINKED)
         .await
         .unwrap_err();
     assert!(refused.contains("`remote/base`"), "{refused}");
     assert!(refused.contains("no route"), "{refused}");
-    assert!(refused.contains("peppy node free backbone"), "{refused}");
+    assert!(
+        refused.contains("peppy node free backbone/drive"),
+        "{refused}"
+    );
     assert_eq!(holder(&authority).await.as_deref(), Some("remote"));
 }
 
@@ -305,10 +318,13 @@ async fn an_unreachable_writer_keeps_its_link_and_the_refusal_names_the_way_out(
 async fn a_restarted_writer_takes_the_place_of_its_earlier_process() {
     let (world, authority) = running_robot().await;
     let first = process_of("navigator", 1);
-    authority.link(&base(), &first, WhileLinked).await.unwrap();
+    authority.link(&base(), &first, WHILE_LINKED).await.unwrap();
     let old = authority.state(&base()).await.turn_id();
     let second = process_of("navigator", 2);
-    authority.link(&base(), &second, WhileLinked).await.unwrap();
+    authority
+        .link(&base(), &second, WHILE_LINKED)
+        .await
+        .unwrap();
     assert!(world.gate(&base()).take(old).is_none());
 
     authority.unlink(&base(), &first).await.unwrap();
@@ -320,11 +336,11 @@ async fn a_restarted_writer_takes_the_place_of_its_earlier_process() {
 #[tokio::test]
 async fn a_link_that_is_asked_for_twice_keeps_its_turn() {
     let base = base();
-    for access in [WhileLinked, OnDemand] {
+    for access in [WHILE_LINKED, ON_DEMAND] {
         let (world, authority) = running_robot().await;
         let navigator = writer("navigator");
         authority.link(&base, &navigator, access).await.unwrap();
-        if access == OnDemand {
+        if access == ON_DEMAND {
             granted(&authority.acquire(&base, &navigator, 1).await);
         }
         let state = authority.state(&base).await;
@@ -338,7 +354,7 @@ async fn a_link_that_is_asked_for_twice_keeps_its_turn() {
 
 #[tokio::test]
 async fn a_writer_that_ends_while_the_device_is_asked_about_it_keeps_no_link() {
-    for access in [WhileLinked, OnDemand] {
+    for access in [WHILE_LINKED, ON_DEMAND] {
         let base = base();
         let (world, authority) = running_robot().await;
         let navigator = writer("navigator");
@@ -354,7 +370,7 @@ async fn a_writer_that_ends_while_the_device_is_asked_about_it_keeps_no_link() {
         assert_eq!(holder(&authority).await, None);
         assert_eq!(world.gate(&base).writer(), None);
         authority
-            .link(&base, &writer("second"), WhileLinked)
+            .link(&base, &writer("second"), WHILE_LINKED)
             .await
             .unwrap();
     }
@@ -366,12 +382,12 @@ async fn a_waiting_writer_that_ends_while_the_started_device_is_asked_gets_no_tu
     let (world, authority) = robot();
     let navigator = writer("navigator");
     authority
-        .link(&base, &navigator, WhileLinked)
+        .link(&base, &navigator, WHILE_LINKED)
         .await
         .unwrap();
     let asked = world.admission.write().await;
     let endpoints = [base.clone()];
-    let mut start = authority.device_up(&endpoints).boxed();
+    let mut start = authority.device_up("backbone", &endpoints).boxed();
     assert!(start.as_mut().now_or_never().is_none());
     let mut unlink = authority.unlink(&base, &navigator).boxed();
     assert!(unlink.as_mut().now_or_never().is_none());
@@ -379,10 +395,10 @@ async fn a_waiting_writer_that_ends_while_the_started_device_is_asked_gets_no_tu
     assert_eq!(start.await, []);
     unlink.await.unwrap();
 
-    assert_eq!(world.told_writers(), [None]);
+    assert!(world.told_writers().iter().all(Option::is_none));
     assert_eq!(world.gate(&base).writer(), None);
     authority
-        .link(&base, &writer("second"), WhileLinked)
+        .link(&base, &writer("second"), WHILE_LINKED)
         .await
         .unwrap();
 }
@@ -395,13 +411,13 @@ async fn the_device_can_refuse_a_writer_although_it_is_free() {
         .lock()
         .unwrap()
         .insert("backbone".to_owned(), "the base charges".to_owned());
-    for access in [WhileLinked, OnDemand] {
+    for access in [WHILE_LINKED, ON_DEMAND] {
         let refused = authority.link(&base(), &writer("navigator"), access).await;
         assert_eq!(refused, Err("the base charges".to_owned()));
     }
     world.refusals.lock().unwrap().clear();
     authority
-        .link(&base(), &writer("navigator"), WhileLinked)
+        .link(&base(), &writer("navigator"), WHILE_LINKED)
         .await
         .unwrap();
 }
@@ -411,18 +427,18 @@ async fn links_made_before_the_device_runs_wait_for_it() {
     let (world, authority) = robot();
     let navigator = writer("navigator");
     authority
-        .link(&base(), &navigator, WhileLinked)
+        .link(&base(), &navigator, WHILE_LINKED)
         .await
         .unwrap();
     assert_eq!(holder(&authority).await, None);
-    assert_eq!(authority.device_up(&[base()]).await, []);
+    assert_eq!(authority.device_up("backbone", &[base()]).await, []);
     assert_eq!(holder(&authority).await.as_deref(), Some("navigator"));
 
     let before = authority.state(&base()).await.turn_id();
     authority.device_down("backbone").await;
     assert_eq!(holder(&authority).await, None);
     world.gates.lock().unwrap().clear();
-    assert_eq!(authority.device_up(&[base()]).await, []);
+    assert_eq!(authority.device_up("backbone", &[base()]).await, []);
     let after = authority.state(&base()).await.turn_id();
     assert!(
         after > before,
@@ -436,7 +452,7 @@ async fn a_device_that_refuses_a_waiting_writer_reports_it_and_drops_the_link() 
     let (world, authority) = robot();
     let navigator = writer("navigator");
     authority
-        .link(&base(), &navigator, WhileLinked)
+        .link(&base(), &navigator, WHILE_LINKED)
         .await
         .unwrap();
     world
@@ -445,7 +461,7 @@ async fn a_device_that_refuses_a_waiting_writer_reports_it_and_drops_the_link() 
         .unwrap()
         .insert("backbone".to_owned(), "the base charges".to_owned());
     assert_eq!(
-        authority.device_up(&[base()]).await,
+        authority.device_up("backbone", &[base()]).await,
         [RefusedLink {
             endpoint: base(),
             writer: navigator,
@@ -454,9 +470,245 @@ async fn a_device_that_refuses_a_waiting_writer_reports_it_and_drops_the_link() 
     );
     world.refusals.lock().unwrap().clear();
     authority
-        .link(&base(), &writer("other"), WhileLinked)
+        .link(&base(), &writer("other"), WHILE_LINKED)
         .await
         .unwrap();
+}
+
+// ─── readers ────────────────────────────────────────────────────────────
+
+/// Runs the loop that tells the devices of `authority` what a reader changed.
+fn keep_settled(authority: &Authority) {
+    let authority = Arc::clone(authority);
+    tokio::spawn(async move { authority.keep_settled().await });
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reader_keeps_no_writer_out_and_waits_for_no_device() {
+    let (world, authority) = running_robot().await;
+    world.set_deaf("backbone", true);
+    for name in ["monitor", "recorder"] {
+        authority.link(&base(), &writer(name), Read).await.unwrap();
+    }
+    world.set_deaf("backbone", false);
+    authority
+        .link(&base(), &writer("navigator"), WHILE_LINKED)
+        .await
+        .unwrap();
+    authority
+        .link(&base(), &writer("late"), Read)
+        .await
+        .unwrap();
+    assert_eq!(holder(&authority).await.as_deref(), Some("navigator"));
+
+    let freed = authority.free(&[base()]).await;
+    let freed: Vec<_> = freed.into_iter().map(|freed| freed.writer).collect();
+    assert_eq!(freed, [writer("navigator")], "a reader stays");
+    assert!(authority.state(&base()).await.linked);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_device_hears_of_its_first_consumer_and_of_the_loss_of_the_last_one() {
+    for access in [Read, ON_DEMAND] {
+        let (world, authority) = running_robot().await;
+        keep_settled(&authority);
+        let mut linked = world.gate(&base()).linked();
+        assert!(!*linked.borrow_and_update());
+
+        world.set_deaf("backbone", true);
+        authority
+            .link(&base(), &writer("first"), access)
+            .await
+            .unwrap();
+        world.set_deaf("backbone", false);
+        linked.wait_for(|linked| *linked).await.unwrap();
+
+        authority
+            .link(&base(), &writer("second"), access)
+            .await
+            .unwrap();
+        authority.unlink(&base(), &writer("first")).await.unwrap();
+        assert!(!linked.has_changed().unwrap(), "one consumer is left");
+        authority.unlink(&base(), &writer("second")).await.unwrap();
+        assert!(!*linked.borrow());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reader_behind_a_cut_does_not_count() {
+    let (world, authority) = running_robot().await;
+    keep_settled(&authority);
+    let mut linked = world.gate(&base()).linked();
+    let remote = writer("remote");
+    authority.link(&base(), &remote, Read).await.unwrap();
+    linked.wait_for(|linked| *linked).await.unwrap();
+
+    world.cut_off(&remote);
+    authority.consumers_lost("cn-remote");
+    linked.wait_for(|linked| !*linked).await.unwrap();
+
+    world.stand(&remote, ConsumerStanding::Linked);
+    assert!(authority.consumers_returned("cn-remote").await);
+    linked.wait_for(|linked| *linked).await.unwrap();
+
+    authority.consumers_lost("cn-remote");
+    linked.wait_for(|linked| !*linked).await.unwrap();
+    world.stand(&remote, ConsumerStanding::Gone);
+    assert!(authority.consumers_returned("cn-remote").await);
+    assert!(!authority.state(&base()).await.linked);
+}
+
+// ─── groups of endpoints ────────────────────────────────────────────────
+
+fn name(raw: &str) -> Name {
+    Name::new(raw).unwrap()
+}
+
+/// The endpoint `name` that a simulator offers at its slot `arms`.
+fn arm(member: &str) -> ContractEndpoint {
+    let endpoint: EndpointRef = format!("arms/{member}").parse().unwrap();
+    ContractEndpoint::new(
+        ProducerRef::new("cn-robot", "simulation"),
+        endpoint,
+        ContractKey::new("arm_link", "v1"),
+    )
+}
+
+/// The group `id`, in which the simulator offers the arms `parts` of `copy`.
+fn arms_of(id: u64, copy: Option<&str>, parts: &[&str]) -> EndpointGroupOffer {
+    EndpointGroupOffer {
+        id,
+        copy: copy.map(name),
+        slots: BTreeMap::from([(name("arms"), parts.iter().copied().map(name).collect())]),
+    }
+}
+
+#[tokio::test]
+async fn a_link_to_a_part_waits_until_the_robot_of_the_part_is_offered() {
+    let (world, authority) = robot();
+    let navigator = writer("navigator");
+    let alpha_left = arm("alpha.left");
+    authority
+        .link(&alpha_left, &navigator, WHILE_LINKED)
+        .await
+        .unwrap();
+    assert_eq!(authority.device_up("simulation", &[]).await, []);
+    authority
+        .offer("simulation", arms_of(1, Some("beta"), &["left"]))
+        .await;
+    assert_eq!(authority.standing(&alpha_left), Standing::Waiting);
+    assert_eq!(authority.state(&alpha_left).await.turn, None);
+
+    let alpha = arms_of(2, Some("alpha"), &["left"]);
+    assert_eq!(authority.offer("simulation", alpha.clone()).await, []);
+    assert_eq!(authority.standing(&alpha_left), Standing::Offered);
+    let turn = authority.state(&alpha_left).await.turn_id();
+    assert!(world.gate(&alpha_left).take(turn).is_some());
+
+    assert_eq!(authority.offer("simulation", alpha).await, []);
+    assert_eq!(
+        authority.state(&alpha_left).await.turn_id(),
+        turn,
+        "an offer that is repeated changes nothing"
+    );
+}
+
+#[tokio::test]
+async fn a_part_that_an_offered_robot_lacks_is_missing() {
+    let (_world, authority) = robot();
+    authority
+        .offer("simulation", arms_of(1, Some("alpha"), &["left", "right"]))
+        .await;
+    authority
+        .offer("simulation", arms_of(2, None, &["left"]))
+        .await;
+    let missing = arm("alpha.middle");
+    let standing = authority.standing(&missing);
+    assert_eq!(
+        standing,
+        Standing::Missing {
+            offered: vec![name("left"), name("right")]
+        }
+    );
+    assert_eq!(authority.standing(&arm("left")), Standing::Offered);
+    assert_eq!(
+        authority.standing(&arm("right")),
+        Standing::Missing {
+            offered: vec![name("left")]
+        }
+    );
+
+    authority
+        .link(&missing, &writer("headset"), ON_DEMAND)
+        .await
+        .unwrap();
+    let refused = refusal(authority.acquire(&missing, &writer("headset"), 1).await);
+    assert_eq!(Some(refused), standing.why_not_ready(&missing));
+}
+
+#[tokio::test]
+async fn a_robot_that_leaves_ends_its_own_turns_and_gets_its_links_again() {
+    let (_world, authority) = robot();
+    let (of_alpha, of_beta) = (arm("alpha.left"), arm("beta.left"));
+    for (endpoint, name) in [(&of_alpha, "for_alpha"), (&of_beta, "for_beta")] {
+        authority
+            .link(endpoint, &writer(name), WHILE_LINKED)
+            .await
+            .unwrap();
+    }
+    let alpha = |id| arms_of(id, Some("alpha"), &["left"]);
+    authority.offer("simulation", alpha(1)).await;
+    authority
+        .offer("simulation", arms_of(2, Some("beta"), &["left"]))
+        .await;
+    let before = authority.state(&of_alpha).await;
+    let other = authority.state(&of_beta).await;
+    assert_eq!((before.group, other.group), (1, 2));
+
+    authority
+        .withdraw("simulation", Some(&name("alpha")), 1)
+        .await;
+    let withdrawn = authority.state(&of_alpha).await;
+    assert_eq!(withdrawn.standing, Standing::Waiting);
+    assert_eq!(withdrawn.turn, None);
+    assert_eq!(authority.state(&of_beta).await, other);
+
+    authority.offer("simulation", alpha(3)).await;
+    let after = authority.state(&of_alpha).await;
+    assert_eq!(after.group, 3);
+    assert!(after.turn_id() > before.turn_id());
+
+    authority
+        .withdraw("simulation", Some(&name("alpha")), 1)
+        .await;
+    assert_eq!(
+        authority.state(&of_alpha).await,
+        after,
+        "a late withdrawal of an earlier group changes nothing"
+    );
+    assert_eq!(authority.state(&of_beta).await, other);
+}
+
+#[tokio::test]
+async fn the_end_of_a_process_withdraws_what_it_offered() {
+    let (_world, authority) = robot();
+    let left = arm("alpha.left");
+    authority
+        .link(&left, &writer("navigator"), WHILE_LINKED)
+        .await
+        .unwrap();
+    let alpha = || arms_of(1, Some("alpha"), &["left"]);
+    authority.offer("simulation", alpha()).await;
+    let before = authority.state(&left).await.turn_id();
+    authority.device_down("simulation").await;
+    assert_eq!(authority.standing(&left), Standing::Waiting);
+    assert_eq!(authority.state(&left).await.turn, None);
+
+    assert_eq!(authority.offer("simulation", alpha()).await, []);
+    assert!(
+        authority.state(&left).await.turn_id() > before,
+        "the next process counts its groups from 1 again"
+    );
 }
 
 // ─── turns on demand ────────────────────────────────────────────────────
@@ -466,7 +718,7 @@ async fn on_demand_writers_take_turns_and_the_second_is_refused_at_once() {
     let (world, authority) = running_robot().await;
     let (headset, console) = (writer("headset"), writer("console"));
     for name in [&headset, &console] {
-        authority.link(&base(), name, OnDemand).await.unwrap();
+        authority.link(&base(), name, ON_DEMAND).await.unwrap();
     }
     let mut last = None;
     for attempt in (1..=9).step_by(2) {
@@ -494,12 +746,12 @@ async fn on_demand_writers_take_turns_and_the_second_is_refused_at_once() {
 async fn a_repeated_attempt_gets_its_answer_again() {
     let (_world, authority) = running_robot().await;
     let headset = writer("headset");
-    authority.link(&base(), &headset, OnDemand).await.unwrap();
+    authority.link(&base(), &headset, ON_DEMAND).await.unwrap();
     let first = authority.acquire(&base(), &headset, 1).await;
     assert_eq!(authority.acquire(&base(), &headset, 1).await, first);
 
     let console = writer("console");
-    authority.link(&base(), &console, OnDemand).await.unwrap();
+    authority.link(&base(), &console, ON_DEMAND).await.unwrap();
     let held = authority.acquire(&base(), &console, 1).await;
     authority.release(&base(), &headset, 1).await.unwrap();
     assert_eq!(authority.acquire(&base(), &console, 1).await, held);
@@ -510,10 +762,10 @@ async fn a_repeated_attempt_gets_its_answer_again() {
 async fn an_attempt_whose_turn_ended_is_refused_when_it_is_repeated() {
     let (_world, authority) = running_robot().await;
     let headset = writer("headset");
-    authority.link(&base(), &headset, OnDemand).await.unwrap();
+    authority.link(&base(), &headset, ON_DEMAND).await.unwrap();
     granted(&authority.acquire(&base(), &headset, 1).await);
     authority.free(&[base()]).await;
-    authority.link(&base(), &headset, OnDemand).await.unwrap();
+    authority.link(&base(), &headset, ON_DEMAND).await.unwrap();
     refusal(authority.acquire(&base(), &headset, 1).await);
     granted(&authority.acquire(&base(), &headset, 2).await);
 }
@@ -523,7 +775,7 @@ async fn an_attempt_whose_link_goes_while_the_device_takes_its_turn_is_refused()
     let base = base();
     let (world, authority) = running_robot().await;
     let headset = writer("headset");
-    authority.link(&base, &headset, OnDemand).await.unwrap();
+    authority.link(&base, &headset, ON_DEMAND).await.unwrap();
     let old = granted(&authority.acquire(&base, &headset, 1).await);
     let applying = world
         .gate(&base)
@@ -546,7 +798,7 @@ async fn an_attempt_whose_link_goes_while_the_device_takes_its_turn_is_refused()
 async fn a_release_that_overtakes_its_acquire_leaves_nothing_behind() {
     let (_world, authority) = running_robot().await;
     let headset = writer("headset");
-    authority.link(&base(), &headset, OnDemand).await.unwrap();
+    authority.link(&base(), &headset, ON_DEMAND).await.unwrap();
     authority.release(&base(), &headset, 3).await.unwrap();
     for late in [1, 2, 3] {
         refusal(authority.acquire(&base(), &headset, late).await);
@@ -559,14 +811,14 @@ async fn a_release_that_overtakes_its_acquire_leaves_nothing_behind() {
 async fn a_delayed_release_ends_only_the_turn_it_names() {
     let (_world, authority) = running_robot().await;
     let headset = writer("headset");
-    authority.link(&base(), &headset, OnDemand).await.unwrap();
+    authority.link(&base(), &headset, ON_DEMAND).await.unwrap();
     granted(&authority.acquire(&base(), &headset, 1).await);
     let second = granted(&authority.acquire(&base(), &headset, 2).await);
     authority.release(&base(), &headset, 1).await.unwrap();
     assert_eq!(authority.state(&base()).await.turn_id(), Some(second));
 
     let console = writer("console");
-    authority.link(&base(), &console, OnDemand).await.unwrap();
+    authority.link(&base(), &console, ON_DEMAND).await.unwrap();
     authority.release(&base(), &headset, 2).await.unwrap();
     granted(&authority.acquire(&base(), &console, 1).await);
     authority.release(&base(), &headset, 2).await.unwrap();
@@ -578,8 +830,8 @@ async fn an_attempt_released_while_the_device_takes_its_turn_is_refused() {
     let base = base();
     let (world, authority) = running_robot().await;
     let (headset, console) = (writer("headset"), writer("console"));
-    authority.link(&base, &headset, OnDemand).await.unwrap();
-    authority.link(&base, &console, OnDemand).await.unwrap();
+    authority.link(&base, &headset, ON_DEMAND).await.unwrap();
+    authority.link(&base, &console, ON_DEMAND).await.unwrap();
     let old = granted(&authority.acquire(&base, &headset, 1).await);
     let applying = world
         .gate(&base)
@@ -605,8 +857,8 @@ async fn a_release_and_the_next_turn_wait_for_the_command_that_is_being_applied(
     let base = base();
     let (world, authority) = running_robot().await;
     let (headset, console) = (writer("headset"), writer("console"));
-    authority.link(&base, &headset, OnDemand).await.unwrap();
-    authority.link(&base, &console, OnDemand).await.unwrap();
+    authority.link(&base, &headset, ON_DEMAND).await.unwrap();
+    authority.link(&base, &console, ON_DEMAND).await.unwrap();
     let old = granted(&authority.acquire(&base, &headset, 1).await);
     let command = world.gate(&base).take(Some(old)).expect("active");
     let applying = command.try_apply().expect("active");
@@ -628,8 +880,8 @@ async fn a_release_and_the_next_turn_wait_for_the_command_that_is_being_applied(
 async fn an_end_that_the_device_does_not_confirm_blocks_the_next_turn() {
     let (world, authority) = running_robot().await;
     let (headset, console) = (writer("headset"), writer("console"));
-    authority.link(&base(), &headset, OnDemand).await.unwrap();
-    authority.link(&base(), &console, OnDemand).await.unwrap();
+    authority.link(&base(), &headset, ON_DEMAND).await.unwrap();
+    authority.link(&base(), &console, ON_DEMAND).await.unwrap();
     granted(&authority.acquire(&base(), &headset, 1).await);
 
     world.set_deaf("backbone", true);
@@ -651,10 +903,10 @@ async fn an_end_that_the_device_does_not_confirm_blocks_the_next_turn() {
 async fn a_writer_without_a_link_gets_none_unless_its_daemon_has_it() {
     let (world, authority) = running_robot().await;
     let headset = writer("headset");
-    world.stand(&headset, WriterStanding::Gone);
+    world.stand(&headset, ConsumerStanding::Gone);
     let reason = refusal(authority.acquire(&base(), &headset, 1).await);
     assert!(reason.contains("is not linked to"), "{reason}");
-    world.stand(&headset, WriterStanding::Linked);
+    world.stand(&headset, ConsumerStanding::Linked);
     granted(&authority.acquire(&base(), &headset, 2).await);
 }
 
@@ -662,12 +914,12 @@ async fn a_writer_without_a_link_gets_none_unless_its_daemon_has_it() {
 async fn a_device_that_does_not_run_gives_no_turn() {
     let (_world, authority) = running_robot().await;
     let headset = writer("headset");
-    authority.link(&base(), &headset, OnDemand).await.unwrap();
+    authority.link(&base(), &headset, ON_DEMAND).await.unwrap();
     granted(&authority.acquire(&base(), &headset, 1).await);
     authority.device_down("backbone").await;
     assert_eq!(holder(&authority).await, None);
     let reason = refusal(authority.acquire(&base(), &headset, 2).await);
-    assert_eq!(reason, "`backbone` does not run");
+    assert_eq!(reason, "`backbone` does not run yet");
     authority.release(&base(), &headset, 1).await.unwrap();
 }
 
@@ -677,25 +929,28 @@ async fn a_device_that_does_not_run_gives_no_turn() {
 async fn a_partition_keeps_the_turn_until_the_daemon_of_the_writer_answers() {
     let (world, authority) = running_robot().await;
     let (remote, console) = (writer("remote"), writer("console"));
-    authority.link(&base(), &remote, OnDemand).await.unwrap();
-    authority.link(&base(), &console, OnDemand).await.unwrap();
+    authority.link(&base(), &remote, ON_DEMAND).await.unwrap();
+    authority.link(&base(), &console, ON_DEMAND).await.unwrap();
     granted(&authority.acquire(&base(), &remote, 1).await);
 
     world.cut_off(&remote);
     let reason = refusal(authority.acquire(&base(), &console, 1).await);
     assert!(reason.contains("`remote/base`"), "{reason}");
-    assert!(reason.contains("peppy node free backbone"), "{reason}");
-    authority.writers_returned("cn-remote").await;
+    assert!(
+        reason.contains("peppy node free backbone/drive"),
+        "{reason}"
+    );
+    authority.consumers_returned("cn-remote").await;
     assert_eq!(holder(&authority).await.as_deref(), Some("remote"));
 
     // The cut ends and the process runs: nothing changed.
-    world.stand(&remote, WriterStanding::Linked);
-    authority.writers_returned("cn-remote").await;
+    world.stand(&remote, ConsumerStanding::Linked);
+    authority.consumers_returned("cn-remote").await;
     assert_eq!(holder(&authority).await.as_deref(), Some("remote"));
 
     // It ended behind a second cut.
-    world.stand(&remote, WriterStanding::Gone);
-    authority.writers_returned("cn-remote").await;
+    world.stand(&remote, ConsumerStanding::Gone);
+    authority.consumers_returned("cn-remote").await;
     assert_eq!(holder(&authority).await, None);
     granted(&authority.acquire(&base(), &console, 2).await);
 }
@@ -704,10 +959,10 @@ async fn a_partition_keeps_the_turn_until_the_daemon_of_the_writer_answers() {
 async fn a_competing_acquire_finds_out_that_the_holder_is_gone() {
     let (world, authority) = running_robot().await;
     let (crashed, console) = (writer("crashed"), writer("console"));
-    authority.link(&base(), &crashed, OnDemand).await.unwrap();
-    authority.link(&base(), &console, OnDemand).await.unwrap();
+    authority.link(&base(), &crashed, ON_DEMAND).await.unwrap();
+    authority.link(&base(), &console, ON_DEMAND).await.unwrap();
     granted(&authority.acquire(&base(), &crashed, 1).await);
-    world.stand(&crashed, WriterStanding::Gone);
+    world.stand(&crashed, ConsumerStanding::Gone);
     granted(&authority.acquire(&base(), &console, 1).await);
 }
 
@@ -716,7 +971,7 @@ async fn an_operator_frees_the_endpoint_of_a_writer_behind_a_cut() {
     let (world, authority) = running_robot().await;
     let (remote, console, idle) = (writer("remote"), writer("console"), writer("idle"));
     for name in [&remote, &console, &idle] {
-        authority.link(&base(), name, OnDemand).await.unwrap();
+        authority.link(&base(), name, ON_DEMAND).await.unwrap();
     }
     let old = granted(&authority.acquire(&base(), &remote, 7).await);
     world.cut_off(&remote);
@@ -737,7 +992,7 @@ async fn an_operator_frees_the_endpoint_of_a_writer_behind_a_cut() {
     authority.release(&base(), &remote, 7).await.unwrap();
     assert_eq!(authority.state(&base()).await.turn_id(), Some(turn));
     refusal(authority.acquire(&base(), &remote, 7).await);
-    world.stand(&remote, WriterStanding::Linked);
+    world.stand(&remote, ConsumerStanding::Linked);
     assert_eq!(
         authority.acquire(&base(), &remote, 8).await,
         WriteAcquireResponse::Held(console)
@@ -748,8 +1003,8 @@ async fn an_operator_frees_the_endpoint_of_a_writer_behind_a_cut() {
 async fn the_followers_hear_of_each_change_with_no_writer_between_two() {
     let (world, authority) = running_robot().await;
     let (headset, console) = (writer("headset"), writer("console"));
-    authority.link(&base(), &headset, OnDemand).await.unwrap();
-    authority.link(&base(), &console, OnDemand).await.unwrap();
+    authority.link(&base(), &headset, ON_DEMAND).await.unwrap();
+    authority.link(&base(), &console, ON_DEMAND).await.unwrap();
     authority.acquire(&base(), &headset, 1).await;
     authority.release(&base(), &headset, 1).await.unwrap();
     authority.acquire(&base(), &console, 1).await;
@@ -757,7 +1012,8 @@ async fn the_followers_hear_of_each_change_with_no_writer_between_two() {
     let name = |name: &str| Some(name.to_owned());
     assert_eq!(
         world.told_writers(),
-        [None, name("headset"), None, name("console"), None]
+        [None, None, name("headset"), None, name("console"), None],
+        "the second change is the first link"
     );
     let sequences: Vec<_> = world
         .told
@@ -775,9 +1031,9 @@ async fn the_turns_of_a_later_start_of_the_daemon_are_larger() {
     let new = Arc::new(WriteAuthority::new(EPOCH + 60_000, Ports(Arc::default())));
     let mut turns = Vec::new();
     for authority in [&old, &new] {
-        authority.device_up(&[base()]).await;
+        authority.device_up("backbone", &[base()]).await;
         authority
-            .link(&base(), &writer("headset"), OnDemand)
+            .link(&base(), &writer("headset"), ON_DEMAND)
             .await
             .unwrap();
         turns.push(granted(
@@ -840,7 +1096,7 @@ impl Line {
 
     /// The news about `endpoint` that this line hears, and the sender that
     /// tells it that the daemon came back.
-    fn news(&self, endpoint: &WriteEndpoint) -> (LineNews, mpsc::UnboundedSender<News>) {
+    fn news(&self, endpoint: &ContractEndpoint) -> (LineNews, mpsc::UnboundedSender<News>) {
         let (tell, heard) = mpsc::unbounded_channel();
         self.world
             .followers
@@ -860,7 +1116,7 @@ struct Daemon(Arc<Line>);
 impl DeviceDaemon for Daemon {
     fn acquire(
         &self,
-        endpoint: &WriteEndpoint,
+        endpoint: &ContractEndpoint,
         writer: &WriterRef,
         attempt: u64,
     ) -> BoxFuture<'static, PeppyResult<WriteAcquireResponse>> {
@@ -872,7 +1128,7 @@ impl DeviceDaemon for Daemon {
 
     fn release(
         &self,
-        endpoint: &WriteEndpoint,
+        endpoint: &ContractEndpoint,
         writer: &WriterRef,
         attempt: u64,
     ) -> BoxFuture<'static, PeppyResult<()>> {
@@ -888,7 +1144,7 @@ impl DeviceDaemon for Daemon {
         })
     }
 
-    fn state(&self, endpoint: &WriteEndpoint) -> BoxFuture<'static, PeppyResult<WriteState>> {
+    fn state(&self, endpoint: &ContractEndpoint) -> BoxFuture<'static, PeppyResult<EndpointState>> {
         let endpoint = endpoint.clone();
         self.0.states_asked.fetch_add(1, Ordering::Relaxed);
         self.0
@@ -922,7 +1178,7 @@ struct Commander {
 impl Commander {
     async fn linked(world: &Arc<World>, authority: &Authority, name: &str) -> Self {
         authority
-            .link(&base(), &writer(name), OnDemand)
+            .link(&base(), &writer(name), ON_DEMAND)
             .await
             .unwrap();
         let line = Line::new(world, authority);
@@ -957,7 +1213,7 @@ async fn a_grant_works_from_its_answer_to_its_release() {
     assert!(grant.is_active());
     assert!(world.gate(&base()).take(Some(grant.turn())).is_some());
     match console.endpoint.acquire().await {
-        Err(Error::WriteAccessHeld { holder, .. }) => assert_eq!(holder, writer("headset")),
+        Err(Error::WriteAccessHeld { holder, .. }) => assert_eq!(*holder, writer("headset")),
         other => panic!("not held: {other:?}"),
     }
     grant.release().await;
@@ -1122,13 +1378,16 @@ async fn a_late_notice_of_an_earlier_daemon_does_not_replace_the_state() {
     let (world, authority) = running_robot().await;
     let headset = Commander::linked(&world, &authority, "headset").await;
     let grant = headset.acquire().await;
-    let stale = WriteState {
+    let stale = EndpointState {
         epoch: EPOCH - 500,
         sequence: 900,
+        group: 0,
+        standing: Standing::Offered,
+        linked: true,
         turn: None,
     };
     let asked = headset.line.states_asked.load(Ordering::Relaxed);
-    headset.tell.send(News::Changed(stale)).unwrap();
+    headset.tell.send(News::Changed(Box::new(stale))).unwrap();
     while headset.line.states_asked.load(Ordering::Relaxed) == asked {
         tokio::task::yield_now().await;
     }
@@ -1144,7 +1403,7 @@ async fn a_follower_makes_up_for_a_lost_notice_without_a_command() {
     assert!(reader.wait_asked().await);
     line.connected.send_replace(false);
     authority
-        .link(&base(), &writer("navigator"), WhileLinked)
+        .link(&base(), &writer("navigator"), WHILE_LINKED)
         .await
         .unwrap();
     tokio::task::yield_now().await;

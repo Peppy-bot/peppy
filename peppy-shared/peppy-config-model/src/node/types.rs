@@ -8,7 +8,7 @@ use crate::{
     error::ParsingError,
     internal::description::{Description, DocumentDescription},
     internal::mark::{EnumValues, Marks},
-    internal::runtime::Name,
+    internal::runtime::{EndpointRef, Name},
     schema::PeppySchema,
 };
 use indexmap::IndexMap;
@@ -1988,6 +1988,11 @@ impl DaemonTargetDependency {
     /// The size of the producer set of every daemon target: the daemon that
     /// runs the instance, and nothing else.
     pub const CARDINALITY: Cardinality = Cardinality::One;
+
+    /// The endpoint of the daemon that the slot is bound to.
+    pub fn endpoint(&self) -> EndpointRef {
+        EndpointRef::of_daemon_interface(self.name.clone())
+    }
 }
 
 /// The wire shape of [`DaemonTargetDependency`]. `sha256` and `cardinality`
@@ -2077,6 +2082,13 @@ impl DependsOn {
             .iter()
             .map(|dep| (dep.link_id.as_str(), DaemonTargetDependency::CARDINALITY));
         nodes.chain(contracts).chain(daemon)
+    }
+
+    /// Whether the slot `link_id` is bound to endpoints: the ones of a contract
+    /// or of a daemon interface. A `nodes` slot is bound to whole instances.
+    pub fn binds_endpoints(&self, link_id: &str) -> bool {
+        self.contracts.iter().any(|dep| dep.link_id == link_id)
+            || self.daemon.iter().any(|dep| dep.link_id == link_id)
     }
 
     /// Every pairing slot `link_id`, participants first then observers. The two

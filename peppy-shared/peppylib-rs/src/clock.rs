@@ -1314,7 +1314,6 @@ mod clock_request_tests {
                 payload,
             ),
             "request".to_string(),
-            "_".to_string(),
         )
     }
 

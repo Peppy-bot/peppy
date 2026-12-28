@@ -140,8 +140,10 @@ mod tests {
     #[test]
     fn a_daemon_interface_call_goes_to_the_daemon_that_it_pins() {
         let leases = || contract_target(names::ROBOT_LEASES_INTERFACE);
-        let here = ProducerRef::new("cn-desk", "brave-otter-1234");
-        let there = ProducerRef::new("cn-arm", "calm-heron-5678");
+        let (name, _) = names::ROBOT_LEASES_INTERFACE;
+        let at_leases = |daemon: ProducerRef| daemon.at(name.parse().unwrap());
+        let here = at_leases(ProducerRef::new("cn-desk", "brave-otter-1234"));
+        let there = at_leases(ProducerRef::new("cn-arm", "calm-heron-5678"));
         assert_eq!(
             daemon_receiver(&sender(leases(), Some(&here))),
             Some(CallReceiver::ThisMachine)
@@ -156,6 +158,8 @@ mod tests {
             "an unpinned call may reach another machine, so it carries the machine proof"
         );
         let membership = contract_target(names::ROBOT_MEMBERSHIP_INTERFACE);
+        let (name, _) = names::ROBOT_MEMBERSHIP_INTERFACE;
+        let here = here.at(name.parse().unwrap());
         assert!(daemon_receiver(&sender(membership, Some(&here))).is_some());
     }
 

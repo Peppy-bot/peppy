@@ -14,7 +14,7 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 
 use super::services::PyServiceEndpoint;
-use super::target::{PyProducerRef, PySenderTarget};
+use super::target::{PyProducerRef, PySenderTarget, ServedTargetArg};
 use super::{
     PyMessengerHandle, PyTopicMessage, duration_from_secs_f64, failure_from_py,
     future_into_py_unit, to_py_err,
@@ -84,19 +84,17 @@ pub struct PyActionFeedbackPublisherFactory {
 #[pymethods]
 impl PyActionFeedbackPublisherFactory {
     /// Standard server-side entry point used by the Python codegen. Unwraps
-    /// the wire envelope, declares a per-goal publisher scoped to the
-    /// `link_id` the consumer targeted, and returns
-    /// `(publisher, goal_id, user_payload)`.
+    /// the wire envelope, declares a per-goal publisher at the endpoint of the
+    /// action, and returns `(publisher, goal_id, user_payload)`.
     fn declare_from_wire<'py>(
         &self,
         py: Python<'py>,
-        link_id: String,
         wire: Vec<u8>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let factory = self.inner.clone();
         crate::py_future::future_into_py(py, async move {
             let declared = factory
-                .declare_from_wire(&link_id, Bytes::from(wire))
+                .declare_from_wire(Bytes::from(wire))
                 .await
                 .map_err(to_py_err)?;
             Ok((
@@ -383,7 +381,8 @@ impl PyActionMessenger {
     /// Expose an action server, returning the goal, cancel, result services and feedback publisher.
     ///
     /// Pass `SenderTarget.node(name, tag)` for nodes or
-    /// `SenderTarget.contract(name, tag)` for contract-implemented actions.
+    /// `SenderTarget.contract(name, tag).at(endpoint)` for contract-implemented
+    /// actions.
     #[staticmethod]
     #[pyo3(signature = (messenger, as_core_node, as_instance_id, as_identity, as_action_name))]
     fn expose<'py>(
@@ -391,7 +390,7 @@ impl PyActionMessenger {
         messenger: &PyMessengerHandle,
         as_core_node: String,
         as_instance_id: String,
-        as_identity: PySenderTarget,
+        as_identity: ServedTargetArg,
         as_action_name: String,
     ) -> PyResult<Bound<'py, PyAny>> {
         let handle = messenger.inner.clone();
@@ -615,13 +614,23 @@ pub struct PyConcurrentAction {
     sender_grace: SenderGrace,
 }
 
+impl From<ConcurrentAction> for PyConcurrentAction {
+    fn from(action: ConcurrentAction) -> Self {
+        Self {
+            sender_grace: action.sender_grace(),
+            inner: Arc::new(Mutex::new(action)),
+        }
+    }
+}
+
 #[pymethods]
 impl PyConcurrentAction {
     /// Expose an action server and start its concurrent engine.
     ///
     /// `has_feedback` must reflect whether the action declares a feedback
     /// topic. Pass `SenderTarget.node(name, tag)` for nodes or
-    /// `SenderTarget.contract(name, tag)` for contract-implemented actions.
+    /// `SenderTarget.contract(name, tag).at(endpoint)` for contract-implemented
+    /// actions.
     #[staticmethod]
     #[pyo3(signature = (messenger, as_core_node, as_instance_id, as_identity, as_action_name, has_feedback))]
     fn expose<'py>(
@@ -629,7 +638,7 @@ impl PyConcurrentAction {
         messenger: &PyMessengerHandle,
         as_core_node: String,
         as_instance_id: String,
-        as_identity: PySenderTarget,
+        as_identity: ServedTargetArg,
         as_action_name: String,
         has_feedback: bool,
     ) -> PyResult<Bound<'py, PyAny>> {
@@ -646,10 +655,7 @@ impl PyConcurrentAction {
             )
             .await
             .map_err(to_py_err)?;
-            Ok(Self {
-                sender_grace: action.sender_grace(),
-                inner: Arc::new(Mutex::new(action)),
-            })
+            Ok(Self::from(action))
         })
     }
 
@@ -813,7 +819,8 @@ impl PyGoalContext {
     }
 
     /// Resolves when this goal receives its cancel signal: a cancel request
-    /// of its caller, or the end of its sender.
+    /// of its caller, the end of its sender, or the end of the endpoint that
+    /// the action is served at.
     fn cancel_signal<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let inner = Arc::clone(&self.inner);
         future_into_py_unit(py, async move {
@@ -827,19 +834,21 @@ impl PyGoalContext {
         self.inner.is_cancelled()
     }
 
-    /// Why this goal received its cancel signal: `"caller"` or
-    /// `"sender_gone"`; `None` before it did.
+    /// Why this goal received its cancel signal: `"caller"`, `"sender_gone"` or
+    /// `"endpoint_withdrawn"`; `None` before it did.
     #[getter]
     fn cancel_cause(&self) -> Option<&'static str> {
         self.inner.cancel_cause().map(|cause| match cause {
             CancelCause::Caller => "caller",
             CancelCause::SenderGone => "sender_gone",
+            CancelCause::EndpointWithdrawn => "endpoint_withdrawn",
         })
     }
 
     /// The reason that the cause of the cancel signal gives, for
-    /// `complete_cancelled`: `"cancelled by its caller"` or `"its sender is
-    /// gone"`; `None` before the goal received its cancel signal.
+    /// `complete_cancelled`: `"cancelled by its caller"`, `"its sender is gone"`
+    /// or `"its endpoint is withdrawn"`; `None` before the goal received its
+    /// cancel signal.
     #[getter]
     fn cancel_reason(&self) -> Option<&'static str> {
         self.inner.cancel_cause().map(CancelCause::reason)
