@@ -230,6 +230,18 @@ def test_heartbeat_says_the_minutes_so_far_until_stopped(
     stop.wait.assert_called_with(HEARTBEAT_SECONDS)
 
 
+def test_heartbeat_prints_bracketed_text_of_the_activity_as_it_is(
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    stop = MagicMock()
+    stop.wait.side_effect = [False, True]
+    with patch("functions.claude.time.monotonic", return_value=60.0):
+        _heartbeat("confirming the gap in ID[/SLOT]", stop, 0.0)
+
+    err = unwrapped(capfd.readouterr().err)
+    assert "Still confirming the gap in ID[/SLOT] (1 min so far)..." in err
+
+
 class _RecordedThread:
     """A stand-in for threading.Thread that records how it was driven."""
 

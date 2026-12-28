@@ -34,6 +34,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
+from rich.markup import escape
 
 from .cli import ReleaseError, console
 from .concepts_video import (
@@ -687,13 +688,15 @@ def _close_blocking_docs_gaps(
     """
     console.print(f"[yellow]'{DOCS_DIR}/' is out of date:[/yellow]")
     for change in blocking:
-        console.print(f"  [bold]{change.file}[/bold]: {change.change}")
+        console.print(
+            f"  [bold]{escape(change.file)}[/bold]: {escape(change.change)}"
+        )
 
     _stop_on_open_docs_pr(client, slug, branch)
 
     console.print("Asking Claude to update the docs...")
     update = update_docs(base, release_commit, blocking)
-    console.print(update.summary)
+    console.print(escape(update.summary))
 
     if has_changes_in_paths([docs_dir]):
         return blocking
@@ -720,10 +723,10 @@ def _print_video_findings(findings: tuple[SegmentFindings, ...]) -> None:
         for changed in segment.changed_sections:
             console.print(
                 f"  [bold]{segment.segment_id}[/bold]: the section "
-                f"'{changed.section}' of {changed.page} changed."
+                f"'{escape(changed.section)}' of {changed.page} changed."
             )
         for line in segment.disagreements:
-            console.print(f"  {line}")
+            console.print(f"  {escape(line)}")
 
 
 def _sync_video(
@@ -763,7 +766,7 @@ def _sync_video(
     for outcome in update.outcomes:
         console.print(
             f"  [bold]{outcome.segment_id}[/bold] "
-            f"({_STATUS_WORDS[outcome.status]}): {outcome.reason}"
+            f"({_STATUS_WORDS[outcome.status]}): {escape(outcome.reason)}"
         )
     if update.changed and not has_changes_in_paths([repo_root / TRANSCRIPT_FILE]):
         raise ReleaseError(
@@ -940,7 +943,7 @@ def _open_minor_docs_pr(
 
     console.print("Asking Claude to apply the minor suggestions...")
     update = update_docs(base, release_commit, minor)
-    console.print(update.summary)
+    console.print(escape(update.summary))
 
     if not has_changes_in_paths([docs_dir]):
         console.print(

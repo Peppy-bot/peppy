@@ -442,6 +442,27 @@ def test_prepare_writes_the_plan_without_asking_anything(
     assert CONTENT.description in output
 
 
+def test_prepare_prints_bracketed_text_of_the_draft_as_it_is(
+    tmp_path: Path, prepare_mocks: PrepareMocks, capfd: pytest.CaptureFixture[str]
+) -> None:
+    content = ReleaseContent(
+        title="Free one [/SLOT]",
+        description="Frees `INSTANCE_ID[/SLOT]`",
+        notes="- `peppy node free INSTANCE_ID[/SLOT]` frees a [bold] slot",
+    )
+    prepare_mocks.draft.return_value = DraftedRelease(
+        version=ReleaseVersion(minor=3, patch=0), content=content
+    )
+
+    plan_path = _prepare(tmp_path)
+
+    assert ReleasePlan.load(plan_path).content == content
+    output = unwrapped(capfd.readouterr().err)
+    assert content.title in output
+    assert content.description in output
+    assert content.notes in output
+
+
 def test_prepare_releases_the_version_the_draft_gives(
     tmp_path: Path, prepare_mocks: PrepareMocks
 ) -> None:
@@ -2201,7 +2222,7 @@ def test_publish_interrupt_leaves_a_release_that_went_live(
 
 @patch(
     "functions.parallel_release.delete_draft_release",
-    side_effect=ReleaseError("cleanup failed"),
+    side_effect=ReleaseError("cleanup failed on [/draft]"),
 )
 @patch("functions.parallel_release.publish_release")
 @patch(
@@ -2225,7 +2246,9 @@ def test_failed_draft_cleanup_warns_and_keeps_the_upload_error(
         )
 
     mock_publish.assert_not_called()
-    assert "Manual cleanup required" in unwrapped(capfd.readouterr().err)
+    output = unwrapped(capfd.readouterr().err)
+    assert "(id=1): cleanup failed on [/draft]" in output
+    assert "Manual cleanup required" in output
 
 
 # --- hub-check ---

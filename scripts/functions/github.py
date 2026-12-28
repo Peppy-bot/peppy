@@ -15,6 +15,7 @@ from threading import Event, Thread
 from typing import Any
 
 import httpx
+from rich.markup import escape
 
 from .cli import ReleaseError, console
 
@@ -294,7 +295,7 @@ def github_upload_asset(
             delete_asset_if_exists(client, release_id, asset_name, slug)
             delay = _UPLOAD_RETRY_BASE_DELAY * (2 ** (attempt - 1)) + random.random()
             console.print(
-                f"[yellow]Upload attempt {attempt} failed ({last_exc}), "
+                f"[yellow]Upload attempt {attempt} failed ({escape(str(last_exc))}), "
                 f"retrying in {delay:.0f}s...[/yellow]"
             )
             time.sleep(delay)
