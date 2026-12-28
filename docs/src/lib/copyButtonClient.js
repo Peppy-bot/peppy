@@ -24,9 +24,11 @@ export function copyButtonClient() {
 	const messagesByLang = {
 		en: { copied: 'Copied', failed: 'Copy failed', code: 'Code' },
 		fr: { copied: 'Copié', failed: 'Échec de la copie', code: 'Code' },
+		es: { copied: 'Copiado', failed: 'Error al copiar', code: 'Código' },
 		'zh-hant': { copied: '已複製', failed: '複製失敗', code: '程式碼' },
 		'zh-hans': { copied: '已复制', failed: '复制失败', code: '代码' },
 		ja: { copied: 'コピーしました', failed: 'コピーに失敗しました', code: 'コード' },
+		ko: { copied: '복사됨', failed: '복사 실패', code: '코드' },
 	};
 	const activeLang = (document.documentElement.lang || 'en').toLowerCase();
 	const messages = messagesByLang[activeLang] ?? messagesByLang.en;

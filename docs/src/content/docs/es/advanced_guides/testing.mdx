@@ -1,0 +1,789 @@
+---
+title: Pruebas
+description: "Pruebe un nodo sin levantar sus dependencias reales: mocks tipados generados y un arnés en proceso sobre la red real, con disponibilidad determinista y sin esperas artificiales"
+sidebar:
+  order: 6
+---
+
+import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
+
+import helloReceiverRustLib from '../../guides/snippets/rust/hello_receiver/src/lib.rs?raw';
+import helloReceiverRustTest from '../../guides/snippets/rust/hello_receiver/tests/hello.rs?raw';
+import helloReceiverPythonMain from '../../guides/snippets/python/hello_receiver/src/hello_receiver/__main__.py?raw';
+import helloReceiverPythonTest from '../../guides/snippets/python/hello_receiver/tests/test_hello.py?raw';
+
+Un nodo rara vez puede probarse de forma aislada: consume tópicos, consulta servicios y lanza acciones contra nodos de dependencia que una prueba unitaria no debería tener que levantar. Por ello, `peppy node sync` genera una **superficie de pruebas** junto a los enlaces de producción: **mocks** tipados que desempeñan cada ranura de dependencia sobre el transporte real, y un **arnés** que arranca su nodo en proceso conectado a ellos.
+
+Las pruebas que esto permite no son simulaciones de la capa de mensajería. Los mocks publican cargas útiles Cap'n Proto reales a través de un router Honez real (efímero, uno por prueba), el nodo ejecuta su `setup` real con sus enlaces generados reales, y los servicios y acciones funcionan sobre los mismos motores que utiliza un productor en producción. Lo que se ahorra es todo lo demás: sin daemon, sin stack, sin binarios de dependencias y sin pausas arbitrarias, porque cada etapa del arranque queda controlada por una barrera determinista de disponibilidad en lugar de un temporizador.
+
+## Qué genera sync [#what-sync-generates]
+
+Después de `peppy node sync`, junto a los enlaces de producción se sitúan dos árboles de módulos que se regeneran en cada sincronización:
+
+- `peppygen.mock` (Python) / `peppygen::mock` (Rust) ofrece un módulo por cada ranura de dependencia, emparejamiento y observador, nombrado por `link_id` y agrupado por espacio de nombres: `mock.deps.<link_id>`, `mock.pairings.<link_id>`, `mock.observed.<link_id>`. Cada uno contiene un `Mock` con una subsuperficie tipada por cada interfaz que porta la ranura, nombrada según la interfaz. Una interfaz cuyo nombre ya usa el propio `Mock` (`start`, `stop`, `session`, `router`, `instance_id`, `node_instance_id`, `self`, `cls`) se accede como `<link_id>_<name>`: el servicio `stop` de una ranura `robot_stop` es `mocks.deps.robot_stop.robot_stop_stop`, junto al propio `stop()` del mock.
+- `peppygen.fixtures` (Python) / `peppygen::fixtures` (Rust) ofrece el arnés (`fixtures.harness`), además de la observación tipada de la **propia** superficie del nodo: `fixtures.emitted_topics.<topic>`, `fixtures.exposed_services.<service>`, `fixtures.exposed_actions.<action>`.
+
+Ninguno de los dos árboles puede filtrarse a una compilación de producción:
+
+- En Rust, los módulos solo se compilan bajo la característica `testing` de peppygen, y `sync` activa esa característica en las **dev-dependencies** del nodo:
+
+  ```toml
+  [dev-dependencies]
+  peppygen = { path = ".peppy/libs/peppygen", features = ["testing"] }
+  ```
+
+  `cargo build` nunca resuelve las dev-dependencies, de modo que `cargo test` es el único lugar donde existen las superficies de prueba; los binarios de producción no pueden acceder a ellas ni por accidente. `sync` escribe y mantiene esta entrada por usted.
+- En Python, los paquetes `mock` y `fixtures` se incluyen inactivos: `peppygen/__init__.py` nunca los importa, por lo que no se carga nada a menos que un archivo de prueba los importe explícitamente.
+
+### La división lib/main [#the-libmain-split]
+
+El arnés arranca su nodo llamando directamente a su función `setup`, por lo que `setup` debe poder importarse desde el código de pruebas. `peppy node init` crea esta estructura desde el principio:
+
+- **Python** ya la tiene: `setup` vive en `src/<node>/__main__.py`, importable como `from <node>.__main__ import setup`.
+- **Rust** adopta una división lib/main: `src/lib.rs` contiene `pub async fn setup(...)`, y `src/main.rs` únicamente delega:
+
+  ```rust
+  fn main() -> peppygen::Result<()> {
+      peppygen::NodeBuilder::new().run(my_node::setup)
+  }
+  ```
+
+`init` también genera una prueba básica de arranque (`tests/smoke.rs` / `tests/test_smoke.py`) que inicia el nodo mediante el arnés y lo apaga limpiamente, además de, en Python, un grupo de dependencias `dev` con `pytest` y `pytest-asyncio` configurado con `asyncio_mode = "auto"`.
+
+## Una primera prueba [#a-first-test]
+
+El nodo [`hello_receiver`](/es/guides/communication/#consumed-interfaces) consume un tópico, `message_stream`, desde su ranura de dependencia `hello_world_param`. Su código de nodo:
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={helloReceiverPythonMain} lang="python" title="src/hello_receiver/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={helloReceiverRustLib} lang="rust" title="src/lib.rs" />
+  </TabItem>
+</Tabs>
+
+Y su prueba completa, ejecutable con `cargo test` / `uv run --group dev pytest` sin nada más en ejecución en la máquina:
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={helloReceiverPythonTest} lang="python" title="tests/test_hello.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={helloReceiverRustTest} lang="rust" title="tests/hello.rs" />
+  </TabItem>
+</Tabs>
+
+Observe lo que falta: ningún proceso `hello_world_param`, ningún daemon, ningún lanzador y ninguna espera antes de publicar. La primera publicación del mock espera a que la suscripción del nodo sea visible en el router, de modo que «el nodo está listo» se observa, nunca se supone.
+
+Incluso la aserción es determinista, no una conjetura: la publicación solo puede retornar cuando la suscripción del nodo ha coincidido, esa suscripción la abre la tarea que lanza `setup` y esa tarea no puede ejecutarse antes de que `setup` retorne. Una publicación que retorna demuestra por tanto que `setup` terminó, que es exactamente lo que comprueba `setup_finished()`. (Para un nodo cuyo propio `setup` entra en un bucle infinito, `setup_finished()` permanece `false` por diseño; haga las aserciones sobre las superficies en su lugar.)
+
+## El ciclo de vida del arnés [#the-harness-lifecycle]
+
+`start` recibe su función `setup`, exactamente con la misma firma que recibe `NodeBuilder().run`, y retorna con el nodo en ejecución:
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.fixtures import harness
+
+from my_node.__main__ import setup
+
+async def test_something():
+    # As a context manager, shutdown runs even when the test body fails:
+    async with harness.start(setup) as h:
+        assert h.instance_id  # the generated unique id
+        ...  # drive the node; assert on the mocks and h.emitted
+    # Or awaited directly, with an explicit shutdown:
+    h = await harness.start(setup)
+    ...
+    await h.shutdown()
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::fixtures::harness::Harness;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_something() -> peppygen::Result<()> {
+    let (mut harness, mut mocks) = Harness::start(my_node::setup).await?;
+    assert!(harness.instance_id().starts_with("test-"));
+    // ... drive the node through `mocks` / `harness.emitted`, asserting as you go ...
+    harness.shutdown().await?;
+    Ok(())
+}
+```
+  </TabItem>
+</Tabs>
+
+Para cuando `start` retorna, ha ocurrido todo lo siguiente, en orden:
+
+1. **Se inició un router Honez efímero** en un puerto libre, privado para este arnés. Cada prueba obtiene su propio router y no comparte ningún estado de mensajería con ninguna otra prueba. Los routers dentro de un mismo binario de pruebas se serializan mediante un bloqueo a nivel de proceso (ejecutar varias mallas entre pares a la vez vuelve inestable el descubrimiento por gossip), por lo que las pruebas paralelas se encolan en `start` en lugar de competir entre sí.
+2. **Se inició un mock por cada enlace** (tanto ranuras de dependencia como de emparejamiento y de observador; una ranura `zero_or_more` no inicia ninguno de forma predeterminada, consulte [Configuración](#configuration)), cada uno en su propia sesión de mensajería, con todos los publicadores, servidores de consultas de servicio y motores de acciones declarados de antemano. En Rust los mocks iniciados se devuelven como el segundo elemento de la tupla de `start` (`mocks.deps.<link_id>`, `mocks.pairings.<link_id>`, `mocks.observed.<link_id>`); en Python cuelgan del arnés como `h.mocks.deps.<link_id>` y sucesivos.
+3. **El arnés se suscribió a todos los tópicos que emite el nodo** antes de que este arrancara, de modo que se captura incluso el primerísimo mensaje que publique `setup`.
+4. **Se sembró una configuración independiente** para que el nodo arranque exactamente igual que si un lanzador lo hubiera cableado: la dirección del router, un ID de instancia único, sus parámetros y, por cada ranura, un productor enlazado, una fijación de par o una fuente observada que apunta a la identidad en red del mock correspondiente.
+5. **Se superaron las barreras de disponibilidad**: las suscripciones del arnés a los tópicos emitidos por el nodo son visibles desde la sesión del nodo, y cada servicio y acción mock responde a una sonda de alcanzabilidad. Solo entonces se ejecuta el `setup` del nodo, de modo que un `setup` que consulte inmediatamente un servicio de dependencia no puede adelantarse a la declaración del mock.
+
+`shutdown` realiza el desmontaje en el orden del ciclo de vida: cancela el nodo y espera su convergencia (los [hooks de apagado](/es/advanced_guides/shutdown/) se ejecutan, acotados exactamente como en producción; luego `shutdown` falla con el error que devolvió `setup` o con el fallo que terminó el nodo durante su ejecución, como el [fin del flujo de su reloj](/es/advanced_guides/system_clock/#time-that-stands-still-steps-back-or-ends)), después cierra la sesión de observación y los mocks, y finalmente detiene el router. En Python, la forma `async with` lo llama automáticamente; en Rust, descartar el arnés sin llamar a `shutdown` igualmente cancela y aborta el nodo, pero omite la propagación de errores y los hooks de apagado, por lo que las pruebas deben terminar con `harness.shutdown().await`.
+
+Esa propagación es en sí misma una aserción sencilla: `start` retorna normalmente incluso cuando `setup` está destinado a fallar, porque `setup` solo se ha lanzado en segundo plano; el error aflora en `shutdown`.
+
+<Tabs>
+  <TabItem label="Python">
+```python
+import pytest
+
+from peppygen.fixtures import harness
+
+async def broken_setup(_params, _node_runner):
+    raise RuntimeError("hardware missing")
+
+async def test_a_failing_setup_fails_through_shutdown():
+    h = await harness.start(broken_setup)  # returns normally
+    with pytest.raises(RuntimeError, match="hardware missing"):
+        await h.shutdown()
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::fixtures::harness::Harness;
+
+async fn broken_setup(
+    _parameters: peppygen::Parameters,
+    _node_runner: std::sync::Arc<peppygen::NodeRunner>,
+) -> peppygen::Result<()> {
+    Err(peppygen::Error::Io(std::io::Error::other("hardware missing")))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failing_setup_fails_through_shutdown() {
+    let (harness, _mocks) = Harness::start(broken_setup).await.unwrap(); // normal
+    let error = harness.shutdown().await.expect_err("the setup error surfaces here");
+    assert!(error.to_string().contains("hardware missing"));
+}
+```
+  </TabItem>
+</Tabs>
+
+El arnés también expone directamente el nodo en ejecución: `node_runner()` (`h.node_runner`) para llamar a su superficie de ejecución en proceso, `instance_id()` (`h.instance_id`) para el ID de instancia generado, `setup_finished()` para consultar si `setup` ya ha retornado y `session()` (`h.session`), la sesión llamante/observadora de fixtures a través de la cual los llamantes de `fixtures` interactúan con el nodo. Bajo el arnés, el nodo lee el [presupuesto de configuración](/es/guides/node_stack/#how-an-instance-starts) de su manifiesto (`setup_timeout()` en Rust, `setup_timeout_secs()` en Python), tal como lo hace bajo un daemon que aplica ese presupuesto; el propio arnés no detiene un `setup` al finalizar el presupuesto.
+
+## Entrega de mensajes [#message-delivery]
+
+Un nodo bajo el arnés declara cada tópico con el `qos_profile` de su manifiesto, tal como lo hace en un stack. En un stack, un tópico `sensor_data` o `standard` [descarta un mensaje](/es/advanced_guides/topics/#emitting-a-topic) que no encuentre espacio en su enlace en 1 milisegundo. Un enlace se queda sin espacio mientras la tarea que envía sus mensajes no se ejecuta, algo que ocurre en un host de pruebas sin núcleos libres.
+
+El arnés elimina esa pérdida de sus pruebas. Su router, su propia sesión, la sesión de cada mock y la sesión del nodo bajo prueba conceden a cada mensaje `sensor_data` o `standard` hasta 1 segundo para encontrar espacio en su enlace, y la publicación del mensaje espera con él, tanto en la prueba como en el nodo. Así, la carga del host ralentiza una prueba, pero no altera los mensajes que reciben la prueba y el nodo: el nodo recibe cada mensaje y cada tick de reloj que envía la prueba, y la prueba recibe cada mensaje que publica el nodo.
+
+Quedan dos límites:
+
+- Una suscripción del arnés o de un mock [conserva los mensajes más recientes](#emitted-topics) que la prueba no haya leído y descarta el más antiguo sin leer cuando se llena.
+- Un enlace retiene un mensaje como máximo 1 segundo, mil veces la espera de un stack. Eso es mucho frente al tiempo que tarda un host cargado en enviar un mensaje. Un enlace solo se queda sin espacio durante 1 segundo cuando el lector en su otro extremo no consume ningún mensaje, como sucede con un nodo que dejó de leer un tópico que la prueba sigue publicando.
+
+## Controlar cada superficie [#driving-each-surface]
+
+Las secciones siguientes utilizan un mismo nodo de ejemplo: consume un tópico `video_stream` y un servicio `enable_camera` desde una ranura `camera`, una acción `plan_motion` desde una ranura `brain`, participa en un emparejamiento `arm` (emite `joint_commands`, consume `joint_states`), observa el mismo emparejamiento a través de una ranura de observador `observed_arm`, y expone un tópico emitido `status`, un servicio `ping` y una acción `move_arm` propios.
+
+Cada fragmento del resto de esta página corresponde al cuerpo de una prueba con el arnés en marcha tal como lo inicia [el ciclo de vida](#the-harness-lifecycle): `h` en Python (`async with harness.start(setup) as h:`), `harness` y `mocks` en Rust (`let (mut harness, mut mocks) = Harness::start(setup).await?;`). Los `assert` y `?` van donde irían en esa prueba.
+
+### Tópicos consumidos [#consumed-topics]
+
+Cada tópico consumido recibe un publicador tipado en el mock de la ranura. Los mensajes son del mismo tipo `Message` generado que entrega la suscripción del nodo:
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.consumed_topics.camera import video_stream
+
+# Wait for the node's subscription alone; the publish below then skips
+# its own lazy wait:
+assert await h.mocks.deps.camera.video_stream.wait_for_subscriber(10.0)
+
+await h.mocks.deps.camera.video_stream.publish(
+    video_stream.Message(width=640, data=b"\x01\x02")
+)
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::mock::deps::camera::video_stream;
+use std::time::Duration;
+
+// Wait for the node's subscription alone; the publish below then skips
+// its own lazy wait:
+assert!(
+    mocks
+        .deps
+        .camera
+        .video_stream
+        .wait_for_subscriber(Duration::from_secs(10))
+        .await?
+);
+
+mocks
+    .deps
+    .camera
+    .video_stream
+    .publish(&video_stream::Message { width: 640, data: vec![1, 2] })
+    .await?;
+```
+  </TabItem>
+</Tabs>
+
+La primera llamada a `publish` espera de forma diferida a que la suscripción del nodo coincida antes de entregar, de modo que el primer mensaje nunca se pierde por una carrera de suscripción, y un nodo que nunca se suscribe convierte la publicación en un error explícito tras el tiempo límite de disponibilidad (10 segundos) en lugar de un descarte silencioso. Para separar «el nodo está suscrito» de «entregar ahora», `wait_for_subscriber(timeout)` espera únicamente la coincidencia y devuelve si se produjo.
+
+### Servicios consumidos [#consumed-services]
+
+Cada servicio consumido dispone de un servidor mock tipado. Una bomba en segundo plano captura cada solicitud entrante, y usted puede responder en uno de dos modos:
+
+**Manual**: `next_request` espera hasta que el nodo consulte el servicio y luego le entrega la solicitud decodificada y un respondedor de un solo uso:
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.consumed_services.camera import enable_camera
+
+request, responder = await h.mocks.deps.camera.enable_camera.next_request(10.0)
+assert request.enable
+await responder.respond(enable_camera.ResponseData(enabled=True))
+# or: await responder.respond_failure(
+#     enable_camera.FailureKind.RESOURCE_UNAVAILABLE, "hardware fault"
+# )
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::mock::deps::camera::enable_camera;
+use std::time::Duration;
+
+let (request, responder) = mocks
+    .deps
+    .camera
+    .enable_camera
+    .next_request(Duration::from_secs(10))
+    .await?;
+assert!(request.enable);
+responder.respond(enable_camera::ResponseData::new(true)).await?;
+// or: responder
+//     .respond_failure(enable_camera::FailureKind::ResourceUnavailable, "hardware fault")
+//     .await?;
+```
+  </TabItem>
+</Tabs>
+
+**Guionizado**: `enqueue_response` encola respuestas tipadas que se sirven automáticamente en orden FIFO a las siguientes solicitudes entrantes. Solo las solicitudes no guionizadas esperan por `next_request`, de modo que una prueba a la que no le importe la coreografía solicitud por solicitud programa las respuestas de antemano y realiza aserciones después:
+
+<Tabs>
+  <TabItem label="Python">
+```python
+h.mocks.deps.camera.enable_camera.enqueue_response(
+    enable_camera.ResponseData(enabled=True)
+)
+# ... let the node run ...
+requests = h.mocks.deps.camera.enable_camera.captured()
+assert [r.enable for r in requests] == [True]
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+mocks
+    .deps
+    .camera
+    .enable_camera
+    .enqueue_response(enable_camera::ResponseData::new(true))?;
+// ... let the node run ...
+let requests = mocks.deps.camera.enable_camera.captured()?;
+assert_eq!(requests.len(), 1);
+```
+  </TabItem>
+</Tabs>
+
+`respond_failure` responde con una [respuesta de error](/es/advanced_guides/services/#error-replies): un tipo de fallo del servicio (un tipo de peppy o un tipo del contrato de la ranura) y un mensaje. El `poll` generado del nodo lo lee como el `Failure` tipado del servicio, de modo que la prueba ejercita las ramas de fallo del nodo con los mismos tipos que devuelve un productor real.
+
+`captured()` decodifica todas las solicitudes recibidas hasta el momento, tanto guionizadas como manuales, en orden de llegada, por lo que ambos modos dejan un registro de auditoría completo. Un mock desmontado con solicitudes pendientes o con respuestas guionizadas que el nodo nunca consumió las reporta explícitamente en el desmontaje, de modo que una llamada que la prueba olvidó responder no puede pasar en silencio.
+
+### Acciones consumidas [#consumed-actions]
+
+Cada acción consumida dispone de un servidor mock sobre el motor real de acciones, por lo que el ciclo de vida del objetivo es idéntico al de producción. La prueba desempeña el lado del productor: recibir el objetivo, admitirlo, enviarle retroalimentación y finalizarlo.
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.consumed_actions.brain import plan_motion
+
+pending = await h.mocks.deps.brain.plan_motion.next_goal(10.0)
+assert pending.request.arm_id == 7
+
+active = await pending.accept(plan_motion.GoalResponseData(planner="rrt"))
+# or: await pending.refuse(plan_motion.FailureKind.REJECTED, "busy")
+
+await active.publish_feedback(plan_motion.FeedbackMessage(progress=0.5))
+await active.complete(plan_motion.ResultResponseData(waypoint_count=12))
+# or: await active.fail(plan_motion.FailureKind.ATTEMPT_FAILED, "no plan")
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::mock::deps::brain::plan_motion;
+use std::time::Duration;
+
+let pending = mocks
+    .deps
+    .brain
+    .plan_motion
+    .next_goal(Duration::from_secs(10))
+    .await?;
+assert_eq!(pending.request.arm_id, 7);
+
+let active = pending
+    .accept(plan_motion::GoalResponseData::new("rrt".to_owned()))
+    .await?;
+// or: pending.refuse(plan_motion::FailureKind::Rejected, "busy").await?;
+
+active.publish_feedback(&plan_motion::FeedbackMessage { progress: 0.5 }).await?;
+active.complete(&plan_motion::ResultResponseData::new(12)).await?;
+// or: active.fail(plan_motion::FailureKind::AttemptFailed, "no plan").await?;
+```
+  </TabItem>
+</Tabs>
+
+`next_goal` espera hasta que el nodo envíe un objetivo (acotado por el tiempo límite) y lo devuelve con el `request` decodificado. `refuse(kind, message)` lo rechaza con un [tipo de fallo](/es/advanced_guides/actions/#how-a-goal-ends) de la acción; `accept` devuelve el manejador del objetivo activo. A partir de ahí, `publish_feedback` transmite retroalimentación tipada, y `complete`, `fail(kind, message)` y `complete_cancelled(reason, ...)` finalizan el objetivo. El cliente generado del nodo lee un rechazo y un fallo como el `Failure` tipado de la acción, y un objetivo cancelado con su motivo. Para probar la ruta de cancelación de su nodo, espere `cancel_signal()` en el objetivo activo (se resuelve cuando el nodo solicita la cancelación o cuando el nodo desaparece), consulte por qué con `cancel_cause()` (en Python, `cancel_reason()` ofrece el motivo de esa causa en palabras) y responda luego con `complete_cancelled`. `is_cancelled()` consulta el mismo estado sin bloquearse.
+
+### Pares de emparejamiento [#pairing-peers]
+
+El mock de una ranura de [emparejamiento](/es/advanced_guides/pairing/) es un par: publica los tópicos que su nodo consume en la ranura y se suscribe a los tópicos que su nodo emite en ella, fijado a la identidad de su nodo exactamente como lo estaría un par emparejado real. El arnés siembra la fijación del par, de modo que desde el punto de vista del nodo el emparejamiento está establecido al arrancar: `paired()` / `wait_paired()` se resuelven de inmediato a la identidad del mock, expuesta como `peer_info()` en el módulo mock.
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.mock.pairings import arm as mock_arm
+from peppygen.paired_topics.arm import joint_states
+
+# What the node's paired() resolves to under the harness.
+assert mock_arm.peer_info().peer_link_id == mock_arm.PEER_LINK_ID
+
+# The direction the node consumes: publish as the peer.
+await h.mocks.pairings.arm.joint_states.publish(
+    joint_states.Message(positions=[0.0, 0.5, 1.0])
+)
+
+# The direction the node emits: receive as the peer.
+command = await h.mocks.pairings.arm.joint_commands.next()
+assert command.max_velocity == 0.5
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::mock::pairings::arm as mock_arm;
+use peppygen::paired_topics::arm::joint_states;
+
+// What the node's paired() resolves to under the harness.
+assert_eq!(mock_arm::peer_info().peer_link_id, mock_arm::PEER_LINK_ID);
+
+// The direction the node consumes: publish as the peer.
+mocks
+    .pairings
+    .arm
+    .joint_states
+    .publish(&joint_states::Message { positions: [0.0, 0.5, 1.0] })
+    .await?;
+
+// The direction the node emits: receive as the peer.
+let command = mocks
+    .pairings
+    .arm
+    .joint_commands
+    .next()
+    .await?
+    .expect("pairing subscription should be open");
+assert!((command.max_velocity - 0.5).abs() < f64::EPSILON);
+```
+  </TabItem>
+</Tabs>
+
+Ambas direcciones mantienen las garantías de entrega determinista del emparejamiento: la primera publicación en la dirección de consumo espera a la suscripción fijada del nodo, y la suscripción de la dirección de emisión se abrió antes de que arrancara el nodo. Las suscripciones del mock conservan los mensajes más recientes que la prueba no ha leído, igual que hacen las [suscripciones de tópicos emitidos](#emitted-topics), de modo que una prueba puede dejarlos sin leer sin atascar la sesión del mock.
+
+Una [ranura múltiple](/es/advanced_guides/pairing/#pairing-with-several-peers-through-one-slot) recibe un mock por miembro, entregado como lista en el orden en que los nombra la configuración, cada uno con su propio ID de instancia y la copia en la que lo colocó la configuración; `peer_info_for(instance_id)` es el `info` que `peers()` del nodo lista para ese miembro. El `publish_to` del nodo llega únicamente al mock que nombra:
+
+<Tabs>
+  <TabItem label="Python">
+```python
+async with harness.start(
+    setup, limbs_members={"left": "robot_a", "right": "robot_b"}
+) as h:
+    left, right = h.mocks.pairings.limbs
+    command = await left.joint_commands.next()
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::fixtures::harness::{Config, Harness, PeerMemberSpec};
+
+let config = Config {
+    limbs_members: vec![
+        PeerMemberSpec { instance_id: "left".into(), copy: Some("robot_a".into()) },
+        PeerMemberSpec { instance_id: "right".into(), copy: Some("robot_b".into()) },
+    ],
+    ..Config::default()
+};
+let (mut harness, mut mocks) = Harness::start_with(config, my_node::setup).await?;
+let command = mocks.pairings.limbs[0].joint_commands.next().await?;
+```
+  </TabItem>
+</Tabs>
+
+### Fuentes observadas [#observed-sources]
+
+El mock de una [ranura de observador](/es/advanced_guides/pairing/#observing-several-pairings-through-one-slot) es una fuente: publica los tópicos observados bajo la identidad que el arnés sembró en la ranura, de modo que el descriptor `source()` / `sources()` del nodo y su suscripción de observación la ven como un miembro activo.
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.mock.observed import observed_arm as mock_arm
+from peppygen.paired_topics.observed_arm import joint_states
+
+# The node's source() resolves to the mock's seeded identity:
+assert joint_states.source(h.node_runner) == mock_arm.source()
+
+await h.mocks.observed.observed_arm.joint_states.publish(
+    joint_states.Message(positions=[0.0, 0.5, 1.0])
+)
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::mock::observed::observed_arm as mock_arm;
+use peppygen::paired_topics::observed_arm::joint_states;
+
+// The node's source() resolves to the mock's seeded identity:
+assert_eq!(
+    joint_states::source(harness.node_runner())?,
+    mock_arm::source()
+);
+
+mocks
+    .observed
+    .observed_arm
+    .joint_states
+    .publish(&joint_states::Message { positions: [0.0, 0.5, 1.0] })
+    .await?;
+```
+  </TabItem>
+</Tabs>
+
+Una ranura de observador de cardinalidad múltiple inicia tantas fuentes mock como pida la [configuración](#configuration); llegan como una lista (`h.mocks.observed.fleet_arms[0]` / `mocks.observed.fleet_arms[0]`), cada una publicando bajo su propia identidad de instancia, en el mismo orden en que las devuelve `sources()` del nodo.
+
+### Tópicos emitidos [#emitted-topics]
+
+El arnés se suscribe a todos los tópicos que emite el nodo **antes de que el nodo arranque**, y coloca barreras hasta que esas suscripciones sean visibles, por lo que el primerísimo mensaje que publique `setup` se captura sin carreras. Cada tópico emitido es una suscripción tipada en `harness.emitted`:
+
+<Tabs>
+  <TabItem label="Python">
+```python
+status = await h.emitted.status.next()
+assert status.outcome == "done"
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+let status = harness
+    .emitted
+    .status
+    .next()
+    .await?
+    .expect("status subscription should be open");
+assert_eq!(status.outcome, "done");
+```
+  </TabItem>
+</Tabs>
+
+`next` espera el siguiente mensaje del nodo en el tópico, en orden, y devuelve `None` cuando se cierra la sesión del arnés.
+
+Cada suscripción conserva los mensajes más recientes que su prueba no haya leído: hasta 128 mensajes, o 1024 para un tópico `sensor_data`, o la profundidad de retención del tópico si es mayor. Cuando llega un mensaje mientras la suscripción está llena, se descarta el mensaje más antiguo sin leer. Por tanto, una prueba puede leer un tópico emitido tarde, o no leerlo en absoluto: sus mensajes sin leer nunca bloquean los demás mensajes dirigidos a la sesión del arnés, como el siguiente mensaje de otro tópico emitido o la respuesta de un servicio o acción que llame la prueba. Una prueba que deba ver todos los mensajes de un tópico nunca deja sin leer más mensajes de los que caben en la suscripción.
+
+### Servicios expuestos [#exposed-services]
+
+Los llamantes de `fixtures` ejercitan la superficie expuesta del nodo desde el exterior, como un consumidor independiente con su propia identidad en red, siguiendo la misma ruta que tomaría un nodo consumidor real. Cada llamada pasa primero por una sonda de alcanzabilidad, de modo que una prueba no puede adelantarse a la propia declaración del servicio por parte del nodo:
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.fixtures.exposed_services import ping
+
+# Poll the node's service once.
+response = await ping.poll(h, ping.RequestData(value=21), 10.0)
+assert response.doubled == 42
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::fixtures::exposed_services::ping;
+use std::time::Duration;
+
+// Poll the node's service once.
+let response = ping::poll(
+    &harness,
+    &ping::RequestData { value: 21 },
+    Duration::from_secs(10),
+)
+.await?;
+assert_eq!(response.doubled, 42);
+```
+  </TabItem>
+</Tabs>
+
+`poll` envía una solicitud y espera la respuesta tipada del nodo; `timeout` acota la barrera de alcanzabilidad y la consulta por separado. Una respuesta de error del nodo corresponde al `Failure` del servicio: en Rust `ping::Failure::of(&error)` lo extrae del error de `poll`, mientras que en Python `poll` lo lanza como excepción.
+
+### Acciones expuestas [#exposed-actions]
+
+Las acciones expuestas del nodo reciben el mismo tratamiento desde la sesión de fixtures: `send_goal` pasa por la sonda de alcanzabilidad y luego conduce el objetivo a lo largo de todo su ciclo de vida:
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.fixtures.exposed_actions import move_arm
+
+goal = await move_arm.send_goal(h, move_arm.GoalRequestData(arm_id=7), 10.0)
+assert goal.accepted
+feedback = await goal.on_next_feedback()
+assert feedback.progress > 0.0
+result = await goal.get_result(10.0)
+assert result.status == move_arm.ResultStatus.COMPLETED
+assert result.data.distance_mm == 120
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::fixtures::exposed_actions::move_arm;
+use std::assert_matches;
+use std::time::Duration;
+
+let mut goal = move_arm::send_goal(
+    &harness,
+    &move_arm::GoalRequestData { arm_id: 7 },
+    peppygen::DEFAULT_FEEDBACK_BOUND,
+    Duration::from_secs(10),
+)
+.await?;
+assert!(goal.accepted);
+let feedback = goal.on_next_feedback().await?;
+assert!(feedback.progress > 0.0);
+let result = goal.get_result(Duration::from_secs(10)).await?;
+assert_matches!(
+    result.outcome,
+    move_arm::ResultOutcome::Completed(move_arm::ResultData { distance_mm: 120 })
+);
+```
+  </TabItem>
+</Tabs>
+
+El manejador de objetivo contiene la respuesta de admisión decodificada (`accepted`, el `refusal` de un objetivo rechazado como el `Failure` tipado de la acción y los datos tipados `data` de la respuesta al objetivo), recibe retroalimentación tipada mediante `on_next_feedback` y concluye con `get_result`, cuyo resultado puede ser completado, fallido, cancelado, abandonado o caducado: la carga útil de resultado tipada en completado y cancelado, el `Failure` en fallido y el motivo en cancelado. `cancel_goal(timeout)` solicita la cancelación, ejercitando la ruta de `cancel_signal` en el manejador de objetivos de su nodo.
+
+## Pérdida de productor de forma determinista [#producer-loss-deterministically]
+
+Cada mock posee una sesión de mensajería propia, por lo que `stop()` representa la pérdida total del productor: todas las declaraciones y la sesión caen juntas, liberando la presencia a la que se aferran las suscripciones y llamadas del nodo. Los objetivos de acción activos se desarman primero para que su desmontaje **no emita un cierre limpio**: el nodo observa exactamente lo que observaría si el proceso productor muriera en mitad de un objetivo, y lo observa de forma determinista en lugar de tras un tiempo límite arbitrario.
+
+<Tabs>
+  <TabItem label="Python">
+```python
+pending = await h.mocks.deps.brain.plan_motion.next_goal(10.0)
+active = await pending.accept(plan_motion.GoalResponseData(planner="rrt"))
+
+# The producer dies with the goal still active. The node's
+# on_next_feedback_message raises ConnectionError: not a clean
+# end-of-stream, and not a hang.
+await h.mocks.deps.brain.stop()
+
+# The node's recovery branch ran and reported the loss on its status
+# topic, so the branch is an ordinary assertion:
+status = await h.emitted.status.next()
+assert status.outcome == "producer-gone"
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+let pending = mocks
+    .deps
+    .brain
+    .plan_motion
+    .next_goal(Duration::from_secs(10))
+    .await?;
+let _active = pending
+    .accept(plan_motion::GoalResponseData::new("rrt".to_owned()))
+    .await?;
+
+// The producer dies with the goal still active. The node's
+// on_next_feedback_message returns
+// Err(Error::ActionFeedbackProducerGone { .. }): not a clean close,
+// and not a hang.
+mocks.deps.brain.stop();
+
+// The node's recovery branch ran and reported the loss on its status
+// topic, so the branch is an ordinary assertion:
+let status = harness
+    .emitted
+    .status
+    .next()
+    .await?
+    .expect("status subscription should be open");
+assert_eq!(status.outcome, "producer-gone");
+```
+  </TabItem>
+</Tabs>
+
+En el lado del nodo la pérdida está tipada: un bucle de lectura de retroalimentación en Rust distingue `Error::ActionFeedbackChannelClosed` (el productor cerró el flujo limpiamente) de `Error::ActionFeedbackProducerGone` (la instancia productora desapareció sin cerrarlo); Python lanza `RuntimeError` para el cierre limpio y `ConnectionError` para la pérdida. La rama de recuperación de su nodo ante una dependencia caída, habitualmente imposible de probar sin matar procesos, se convierte en una aserción ordinaria.
+
+Un mock detenido permanece detenido durante el resto de la prueba; el conjunto vinculado nunca vuelve a enlazarse, exactamente como en [producción](/es/advanced_guides/topics/#dependency-cardinality).
+
+## Configuración [#configuration]
+
+`start` sin configuración utiliza los parámetros predeterminados del esquema, un ID de instancia único generado, un mock por cada ranura `one`, `zero_or_one` y `one_or_more`, y ningún mock para ranuras `zero_or_more`. Cada ajuste es una sobrescritura:
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.parameters import Parameters
+
+async with harness.start(
+    setup,
+    parameters=Parameters(gain=2.5),  # typed override; None uses schema defaults
+    instance_id="my_test_node",       # explicit instead of generated
+    clock="consumer",                 # the test supplies time; see "The clock"
+    fleet_arms_instances=2,           # per multi-cardinality slot: mock count
+    # per zero_or_one dependency or observer slot: boot the slot
+    # empty, no mock started
+    # <link_id>_vacant=True,
+    node_dir="/path/to/node",         # see below
+) as h:
+    ...
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::fixtures::harness::{Config, Harness};
+
+let (mut harness, mut mocks) = Harness::start_with(
+    Config {
+        parameters: Some(peppygen::Parameters { gain: 2.5 }),
+        instance_id: Some("my_test_node".to_string()),
+        // The test supplies time; see "The clock"
+        clock: peppylib::testing::HarnessClock::Consumer,
+        fleet_arms_instances: 2,
+        // per zero_or_one dependency or observer slot: boot the
+        // slot empty, no mock started
+        // <link_id>_vacant: true,
+        ..Config::default()
+    },
+    my_node::setup,
+)
+.await?;
+```
+  </TabItem>
+</Tabs>
+
+- **`parameters`** corresponde a los `Parameters` tipados del nodo; dejarlo sin establecer aplica los valores predeterminados del esquema exactamente como lo haría un lanzamiento (un parámetro obligatorio sin valor predeterminado produce entonces un error al arrancar, como en producción).
+- **`instance_id`** reemplaza el ID único generado (`test-<pid>-<counter>`). La identidad en red del nodo bajo el arnés es `("standalone-core", <instance_id>)`, devuelta por `harness.node_producer_ref()`.
+- **`clock`** es el reloj con el que arranca el nodo, equivalente en pruebas al `framework.clock` de un despliegue y al publicador que nombra una declaración de dominio: `wall` (el valor predeterminado), `consumer` para un nodo que lee un dominio simulado suministrado por la prueba, o `publisher` para uno que suministra el dominio por sí mismo. Consulte [El reloj](#the-clock).
+- **`<link_id>_vacant`** (por cada ranura de dependencia o de observador `zero_or_one`) arranca la ranura [declarada vacante](/es/advanced_guides/topics/#dependency-cardinality): no se inicia ningún mock (el campo mock es `None`) y el descriptor `bound_producer()` / `source()` del nodo responde `None`, la rama para la que existe esta cardinalidad.
+- **`<link_id>_instances`** (por cada ranura de dependencia o de observador de cardinalidad múltiple) define cuántas instancias mock iniciar, cada una con su propia identidad de instancia, entregadas como una lista. El valor predeterminado es 1 para `one_or_more` y 0 para `zero_or_more`.
+- **`<link_id>_instance_ids`** (en las mismas ranuras) nombra esas instancias explícitamente, anulando el recuento cuando se establece. Úselo cuando el nodo clasifique productores por nombre de instancia (un monitor de salud que indexe informes por identidades `left_arm`/`right_gripper`, un grabador que nombre extremidades según sus fuentes), de modo que los mocks lleven identidades que acepte el clasificador del nodo.
+- **`<link_id>_vacant`** (por cada ranura de emparejamiento `zero_or_one`) arranca la ranura sin emparejar: la fijación de par nunca se siembra, por lo que `paired()` del nodo responde `None`, `wait_paired()` queda en espera y sus publicaciones en la ranura no tienen efecto. El mock par se inicia igualmente; sus suscripciones simplemente permanecen en silencio (y publicar desde él no llega a ninguna parte), para que la prueba pueda comprobar el silencio de la ranura. Una ranura de emparejamiento `one` no ofrece este ajuste.
+- **`<link_id>_instances`** (por cada ranura de emparejamiento de cardinalidad múltiple) establece cuántos pares mock emparejar en la ranura, cada uno con su propio ID de instancia y fuera de cualquier copia, entregados como una lista. El valor predeterminado es 1 para `one_or_more` y 0 para `zero_or_more`.
+- **`<link_id>_members`** (en las mismas ranuras) nombra esos pares explícitamente con la copia a la que pertenece cada uno, anulando el recuento cuando se establece: una lista de `PeerMemberSpec` en Rust, un diccionario de ID de instancia a copia (o `None`) en Python. Úselo cuando el nodo agrupe pares por copia o clasifique pares por nombre de instancia.
+- **`node_dir`** (solo Python) apunta al directorio que contiene el `peppy.json5` del nodo cuando ninguna de las resoluciones automáticas lo encuentra: el arnés primero sube desde el directorio de trabajo actual hasta el `peppy.json5` más cercano y luego recurre a la ruta absoluta del nodo incrustada en el momento de la sincronización. Ejecutar `pytest` desde cualquier punto dentro del directorio del nodo no requiere nada; un ejecutor con un directorio de trabajo externo sobre una copia movida pasa `node_dir` explícitamente. El error en caso de fallo nombra las tres fuentes. (Rust no necesita equivalente: la ruta de configuración se resuelve en tiempo de compilación a partir del propio directorio de manifiesto del crate generado.)
+
+## El reloj [#the-clock]
+
+El arnés sirve la superficie de reloj del daemon bajo la identidad `standalone-core`, mediante el mismo manejador de solicitudes que ejecuta el daemon, por lo que todo lo descrito en [Reloj del sistema](/es/advanced_guides/system_clock/) funciona bajo él: `peppylib::clock::synchronize` / `peppylib.clock.synchronize` completa su intercambio estilo NTP (protegido por la barrera de disponibilidad previa a `setup`, de modo que una sincronización dentro de `setup` no puede competir con el descubrimiento), `subscribe` recibe ticks y el reloj de la instancia que devuelve `peppygen::clock::init` lee el reloj resuelto en el arranque. El lado servidor es `harness.clock`, y el ajuste `clock` de la configuración elige con cuál de los tres arranca el nodo. El servicio `clock` responde desde el reloj del sistema operativo en los tres modos, igual que un daemon haga lo que lean sus instancias, por lo que `synchronize` se completa en todos los modos.
+
+**`wall` (el predeterminado)** refleja una instancia que lee el reloj de su propia máquina: las marcas de tiempo del servicio y el flujo de ticks a 10 Hz provienen del reloj del sistema operativo. `set_offset_ns` desplaza cada marca de tiempo servida por el reloj mediante un desfase con signo, lo que permite a una prueba simular «el reloj del daemon discrepa del mío» y comprobar el manejo de desfase del nodo sin tocar el reloj del host:
+
+<Tabs>
+  <TabItem label="Python">
+```python
+harness.clock.set_offset_ns(3_600_000_000_000)  # daemon runs 1h ahead
+sync = await synchronize(h.node_runner)
+assert sync.offset_ns > 1_800_000_000_000
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+harness.clock.set_offset_ns(3_600_000_000_000); // daemon runs 1h ahead
+let sync = peppylib::clock::synchronize(harness.node_runner(), None).await?;
+assert!(sync.offset_ns > 1_800_000_000_000);
+```
+  </TabItem>
+</Tabs>
+
+**`consumer`** refleja una instancia vinculada a un [dominio de reloj](/es/advanced_guides/system_clock/#clock-domains) simulado en el que la prueba actúa como publicador: el nodo lee el dominio del arnés y no existe tiempo alguno en él hasta que la prueba lo avanza. Cada `tick` se publica en el flujo del dominio para la suscripción `peppygen::clock` del nodo y retorna una vez que el reloj de la instancia lo ha leído. Antes del primer tick, `now_ns` del nodo indica que no está listo y su `started()` espera, exactamente como frente a un dominio real cuyo publicador aún no ha empezado a publicar. Para un nodo cuyo `setup` llama a `peppygen::clock::init`:
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen import clock
+
+async with harness.start(setup, clock="consumer") as h:
+    await h.clock.tick(1_000_000_000)  # the instance's clock starts at 1 s
+    assert clock.now_ns() == 1_000_000_000
+    await h.clock.tick(1_010_000_000)  # 10 ms pass: one step of a 100 Hz loop is due
+    ...
+    await h.clock.tick(2_500_000_000)  # time advances only when the test says so
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+let (harness, mocks) = Harness::start_with(
+    Config { clock: peppylib::testing::HarnessClock::Consumer, ..Config::default() },
+    my_node::setup,
+)
+.await?;
+harness.clock.tick(1_000_000_000).await?; // the instance's clock starts at 1 s
+assert_eq!(peppygen::clock::now_ns()?, 1_000_000_000);
+harness.clock.tick(1_010_000_000).await?; // 10 ms pass: one step of a 100 Hz loop is due
+// ...
+harness.clock.tick(2_500_000_000).await?; // time advances only when the test says so
+```
+  </TabItem>
+</Tabs>
+
+`tick` retorna una vez que el reloj de la instancia ha leído el tick, de modo que la prueba puede hacer aserciones justo después: `now_ns()` del nodo lee el tick, su `monotonic()` ha avanzado en el tiempo simulado que pasó el tick y toda espera o paso de bucle alcanzado por el tick ha sido despertado. Lo que haga después una tarea despertada, como una publicación desde el paso de un bucle, se ejecuta según la planificación propia del nodo, por lo que la prueba espera ese mensaje igual que espera cualquier otro. El tiempo avanza únicamente cuando la prueba emite un tick, así que una ventana o límite de tiempo simulado se prueba con exactitud, sin esperas sobre el reloj de la máquina.
+
+El arnés abre la suscripción del nodo a su dominio cuando arranca el nodo, y el primer `tick` espera hasta que esa suscripción sea visible, para que el descubrimiento no pueda descartarlo. Un tick que el reloj de la instancia no haya leído en 10 segundos hace fallar `tick` de forma explícita. `tick` pertenece únicamente a este modo: en un reloj `wall`, que avanza por sí mismo, y en un nodo `publisher`, que suministra su propio dominio, produce un error indicando el modo con el que arrancó el arnés.
+
+**`publisher`** refleja la instancia que nombra una [declaración de dominio](/es/advanced_guides/system_clock/#declaring-a-domain): `ClockPublisher::for_node` entrega al nodo un publicador para el dominio del arnés y la prueba nunca llama a `tick`, ya que es el nodo quien suministra el tiempo. El arnés no publica nada por sí mismo, de modo que una suscripción al reloj sobre el ejecutor del nodo ve los ticks del nodo en el orden en que los publicó y las marcas de tiempo del nodo pueden comprobarse frente a esos ticks. La suscripción vive en la propia sesión del nodo, así que la prueba la abre con `KeepLatest`: cuando quedan sin leer más ticks de los que admite (1024 de forma predeterminada), descarta los más antiguos, y los ticks que la prueba lea tarde, o nunca, no bloquean al nodo ni sus propias publicaciones.
+
+<Tabs>
+  <TabItem label="Python">
+```python
+async with harness.start(setup, clock="publisher") as h:
+    ticks = await peppylib.clock.subscribe(h.node_runner, peppylib.TopicBuffer.KeepLatest)
+    first = await ticks.on_next_tick()   # published by the node, not the test
+    assert first.time >= 1               # 0 is the wire's "no tick yet"
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+let (harness, mocks) = Harness::start_with(
+    Config {
+        clock: peppylib::testing::HarnessClock::Publisher,
+        ..Config::default()
+    },
+    my_simulator::setup,
+)
+.await?;
+let mut ticks = peppylib::clock::subscribe(
+    harness.node_runner(),
+    peppylib::messaging::TopicBuffer::KeepLatest,
+)
+.await?;
+let first = ticks.on_next_tick().await?.expect("the node publishes its clock");
+assert!(first.time() >= 1); // 0 is the wire's "no tick yet"
+```
+  </TabItem>
+</Tabs>
+
+## Advertencias [#caveats]
+
+:::caution
+- **`cargo test` y `cargo build` compilan peppygen de forma distinta.** La característica `testing` está activada para las compilaciones de pruebas (a través de dev-dependencies) y desactivada para las compilaciones de producción, por lo que alternar entre `cargo build` y `cargo test` vuelve a compilar peppygen cada vez. Este es el coste de garantizar que las superficies de prueba no puedan llegar a los binarios de producción; no afecta a la corrección.
+:::
+
+Todo lo que se encuentra bajo `peppygen::mock` y `peppygen::fixtures` se regenera con cada `peppy node sync`, igual que el resto de peppygen: añada una interfaz a su `peppy.json5`, vuelva a sincronizar y su mock y sus fixtures aparecerán junto con ella. Nunca edite los archivos generados; sus pruebas, al igual que su nodo, viven fuera de `.peppy/`.

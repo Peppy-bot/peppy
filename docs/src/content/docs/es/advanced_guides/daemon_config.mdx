@@ -1,0 +1,358 @@
+---
+title: Configuración del daemon
+description: Configura un router Honez gestionado por Peppy o administrado por el operador, el comportamiento de mensajería, los períodos de gracia del ciclo de vida de los nodos, el mirror de PyPI para compilaciones Python, el repositorio OCI donde se publican nodos y la exportación de registros OpenTelemetry mediante peppy_config.json5
+sidebar:
+  order: 11
+---
+
+De forma predeterminada, el daemon de Peppy lee un único archivo de configuración global: `~/.peppy/conf/peppy_config.json5`. Define el nombre del core node del daemon, elige entre un router Honez gestionado por Peppy o administrado por el operador, controla el comportamiento de mensajería del router gestionado, establece los períodos de gracia que rigen el ciclo de vida de los nodos, puede indicar un mirror de PyPI para compilaciones Python, puede indicar el repositorio OCI donde se publican los nodos contenedor, puede indicar un endpoint OpenTelemetry al que el daemon exporta sus archivos de registro y puede listar variables de lanzamiento que el daemon entrega a sus nodos desde su propio entorno. El daemon lo aplica a su propia sesión de core node y a cada nodo que lanza. El mismo archivo también guarda la URL del servidor de recursos del backend con el que se comunican los comandos `peppy platform`; ese bloque lo lee la CLI, no el daemon. [`PEPPY_CONFIG`](#override-with-peppy_config) permite proporcionar una fuente alternativa de solo lectura.
+
+:::note
+El daemon lee sus ajustes (`core_node_name`, `honez`, `lifecycle`, `pypi_mirror`, `publish_repository`, `otlp_endpoint`, `otlp_min_severity`, `launch_variables_from_environment` y los valores de las variables que nombra) desde la fuente activa **una sola vez, al arrancar el daemon**. Editarlos no tiene efecto en un stack en ejecución; reinicia el daemon (`peppy service serve` o `systemctl restart` de tu servicio) para aplicar los cambios. Cada comando `peppy platform` lee de nuevo el bloque `resource_servers` de la fuente activa, por lo que una edición ahí surte efecto en la siguiente invocación sin reiniciar el daemon.
+:::
+
+## Cómo se gestiona el archivo [#how-the-file-is-managed]
+
+En el flujo normal en disco, nunca necesitas crear ni migrar este archivo a mano:
+
+- **Primera carga.** Si el archivo no existe, Peppy lo crea con todos los ajustes en su valor predeterminado, anotados con comentarios explicativos.
+- **Ajustes faltantes.** Si el archivo existe pero omite ajustes definidos por esta versión, Peppy detecta cada omisión y añade al final cada ajuste que pueda insertar de forma segura, junto con su valor predeterminado y comentarios. Por lo demás, tus propios valores, comentarios y formato se conservan exactamente como los escribiste; al añadir valores predeterminados, el completado puede añadir una coma separadora estructural tras la última entrada anterior. Peppy registra cada ajuste añadido. Una escritura o disposición inusual de JSON5, como una clave de sección escapada que el escáner de texto no puede asociar de forma segura con su bloque, genera una advertencia indicando cada ajuste que no se pudo insertar; el daemon continúa con esos valores predeterminados en memoria. Los campos obligatorios dentro de una variante no predeterminada no se inventan: si seleccionas `honez.external`, debes proporcionar `honez.external.endpoint`.
+- **Archivo malformado.** Si el archivo no se puede analizar o un valor está fuera de rango, Peppy se niega a continuar e informa del error en lugar de recurrir silenciosamente a valores predeterminados. Un archivo que falla al cargarse nunca se modifica.
+
+Por tanto, en una sección escrita normalmente, un ajuste con valor predeterminado que elimines del archivo vuelve a aparecer con su valor predeterminado la próxima vez que Peppy cargue la configuración. Para cambiar uno, edita su valor en lugar de borrarlo. Si Peppy advierte que una escritura o disposición inusual impidió la inserción, añade manualmente el ajuste indicado si deseas que figure en el archivo; el daemon ya utiliza su valor predeterminado en memoria. En cambio, eliminar `honez.external.endpoint` de un bloque externo invalida el archivo y lo deja intacto.
+
+### Sobrescribir con `PEPPY_CONFIG` [#override-with-peppy_config]
+
+Define `PEPPY_CONFIG` para inyectar la configuración completa del daemon al iniciar. Un valor no vacío tiene dos formas: una ruta a un archivo de configuración JSON5 o un documento JSON5 inline. Peppy expande `~` y `~/` en forma de ruta y resuelve rutas relativas desde el directorio de trabajo actual del comando, que corresponde al directorio de trabajo del daemon en `peppy service serve`.
+
+La clasificación siempre intenta interpretar el valor primero como archivo. Si el archivo puede leerse, queda fijada la forma de archivo, de modo que un error posterior de análisis, validación o completitud no retrocede a interpretar el texto de la ruta como JSON5 inline. Solo un fallo al leer el archivo o expandir la ruta activa el análisis inline. Si ambos intentos fallan, el error informa de ambos motivos. Un valor vacío se trata como no definido y utiliza el flujo normal en disco; los espacios en blanco solos no cuentan como vacíos y fallan si no son ni una ruta legible ni JSON5 inline válido.
+
+Una sobrescritura es de solo lectura. Peppy ignora `$PEPPY_HOME/conf/peppy_config.json5` y nunca crea, completa ni reescribe ese archivo ni la fuente de sobrescritura. La sobrescritura debe analizarse correctamente, superar la validación y especificar explícitamente todos los ajustes que define la versión en ejecución. Los ajustes omitidos provocan un error de arranque que indica sus rutas y explica que las fuentes de sobrescritura nunca se completan con valores predeterminados. Esto difiere del flujo normal en disco, que añade valores predeterminados seguros y advierte cuando una escritura inusual impide la inserción.
+
+La sobrescritura se aplica a `peppy service serve` y a todos los comandos `peppy platform`, ya que todos leen la configuración del daemon. `PEPPY_HOME` sigue controlando credenciales, repositorios y todo el resto del estado de Peppy. Las ediciones en una sobrescritura en forma de archivo surten efecto en el siguiente reinicio del daemon, igual que las ediciones en el archivo predeterminado.
+
+Ambos ejemplos siguientes usan el mismo archivo de configuración completo. El segundo pasa todo su contenido inline, incluidos los comentarios JSON5 iniciales:
+
+```sh
+PEPPY_CONFIG=./deploy/peppy_config.json5 peppy service serve
+PEPPY_CONFIG="$(cat ./deploy/peppy_config.json5)" peppy service serve
+```
+
+## El archivo predeterminado [#the-default-file]
+
+```json5
+// Daemon settings are read once at startup, so edits to them take effect only
+// after restart. resource_servers is refreshed by each CLI authentication command.
+{
+  // Fixed name for this daemon's core node, or null to derive a
+  // machine-specific default (cn-...). Names must be unique across all
+  // daemons reachable over the same router/federation: a daemon whose name is
+  // already in use refuses to boot. At most 63 characters from
+  // "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-".
+  // `peppy service serve --core-node-name` overrides this for one run.
+  core_node_name: null,
+
+  // The honez messaging transport. Configure exactly one of two blocks:
+  //   managed:  peppy starts, monitors, restarts, and stops its bundled
+  //             honezd router, and every knob inside `managed` applies.
+  //   external: you run the router and peppy only dials it; peppy never
+  //             starts, reconfigures, restarts, stops, or federates it,
+  //             local nodes always relay through it, and the managed knobs
+  //             do not exist. Spelled, in place of `managed`, as:
+  //               external: { endpoint: "tcp/<host>:<port>" },
+  honez: {
+    // Settings peppy can only honor because it owns the router process. Replace
+    // this whole block with `external` to use your own router.
+    managed: {
+      // How the nodes on this machine exchange data with each other. Traffic to
+      // and from other machines always relays through the local honezd router and
+      // its federation, regardless of this setting (each node seeds gossip from
+      // the local router, so direct peer links form only between co-located nodes).
+      //   "peer"   - Honez peer sessions with gossip: local nodes form direct
+      //              peer-to-peer links and data stops relaying through the router.
+      //              Each session binds a wildcard listener on an ephemeral port,
+      //              reachable from the network.
+      //   "router" - gossip off: all traffic relays through the central honezd
+      //              router, and a session binds no listener of its own.
+      // Container nodes in a separate network namespace (Lima on macOS) always use
+      // the router path regardless of this setting.
+      local_nodes_topology: "peer",
+
+      // Subscriber channel buffer sizes (number of in-flight messages) per QoS
+      // tier, used by local node sessions in both managed topologies. They matter
+      // most in peer mode, where no router relay buffers between a publisher and
+      // a subscriber. Defaults match peppy's built-in behavior; only edit to tune
+      // backpressure.
+      subscriber_buffers: {
+        standard_buffer_size: 128,
+        high_throughput_buffer_size: 1024,
+      },
+
+    },
+  },
+
+  lifecycle: {
+    // Node lifecycle knobs. `daemon_grace_secs` is the grace period a spawned node
+    // waits, after the daemon's heartbeat goes silent, before shutting itself down
+    // to avoid orphaning.
+    daemon_grace_secs: 180,
+
+    // How long a clean shutdown (ctrl+C / `systemctl stop`) and `peppy node
+    // stop` wait for a node to exit cooperatively before force-killing its
+    // process group. Seconds; minimum 1. A robot node uses this window to park
+    // actuators and release hardware before it is killed.
+    shutdown_grace_secs: 5,
+  },
+
+  // Packages base URL of a PyPI mirror, or null. When set, Python node builds
+  // download the PyPI files that their uv.lock pins from this mirror, and a file
+  // the mirror does not have still comes from files.pythonhosted.org. uv checks
+  // every file against the sha256 in the lock. Example:
+  // "https://pypi.tuna.tsinghua.edu.cn/packages/".
+  pypi_mirror: null,
+
+  // The OCI repository that `peppy node publish` and `peppy stack build
+  // --publish` push the .sif of container nodes to, for example
+  // "oci://ghcr.io/acme/peppy-nodes", or null to publish nothing.
+  publish_repository: null,
+
+  // OTLP/HTTP URL of an OpenTelemetry collector or an intake, or null. When set,
+  // the daemon exports the launch, add, build, run and stack logs to
+  // <otlp_endpoint>/v1/logs, or to the URL as written when its path already
+  // ends in /v1/logs. Request headers, such as an API key, go in
+  // ~/.peppy/conf/otlp_headers.json5. Example: "http://localhost:4318".
+  otlp_endpoint: null,
+
+  // Lowest severity the daemon exports, or null to export every line. One of
+  // "trace", "debug", "info", "warn". A line below it stays in its log file
+  // only. A line that prints no level is always exported.
+  otlp_min_severity: null,
+
+  // The certificate of this machine from a CA of the operator of its federation,
+  // or null. The daemons of a federation prove their calls to each other with
+  // it; null uses the platform certificate of an enrolled machine. Absolute
+  // paths, example: { trust_anchor: "/etc/peppy/ca.crt", certificate:
+  // "/etc/peppy/machine.crt", private_key: "/etc/peppy/machine.key" }.
+  machine_certificate: null,
+
+  // Launch variables this daemon gives the instances it runs, by name, from its
+  // own environment at start, or [] for none. An instance gets the value of
+  // each one that it takes and that its launch does not give it, so a node
+  // on a machine other than the coordinator can still get its key. Nothing
+  // else of the daemon's environment reaches a node. Example:
+  // ["GEMINI_API_KEY"].
+  launch_variables_from_environment: [],
+
+  // Backend resource-server URL the `peppy platform` commands talk to. Baked in
+  // at compile time (the dev backend in debug builds, prod in release);
+  // --api-url / PEPPY_API_URL override it at runtime.
+  resource_servers: {
+    api: "https://api.peppy.bot",
+  },
+}
+```
+
+## `core_node_name`: el nombre del core node del daemon [#core_node_name-the-daemons-core-node-name]
+
+`core_node_name` fija el nombre del [core node](/es/reference/concepts/#the-core-node) de este daemon. Si lo dejas en `null` (el valor predeterminado), el daemon deriva un nombre estable específico de la máquina con la forma `cn-{adjective}-{animal}`; indica una cadena para fijar uno explícito.
+
+Los nombres de core node deben ser **únicos entre todos los daemons accesibles a través del mismo router o federación**. Cada daemon anuncia un token efímero de presencia; al arrancar se niega a iniciar si ese nombre ya está activo y, mientras se ejecuta, registra una alarma de colisión con límite de frecuencia si otro daemon reclama el mismo nombre más tarde. Si dos daemons terminan compartiendo nombre, asigna a uno un `core_node_name` único (o pasa `peppy service serve --core-node-name <name>` para una sola ejecución) y reinícialo. Esto suele ser relevante cuando la inscripción federa varias máquinas en un mismo proyecto o cuando clonar una imagen de disco reutiliza el nombre derivado de otra máquina.
+
+El valor no puede estar vacío, debe tener como máximo **63 caracteres** y usar solo el conjunto de caracteres de nombres de nodo (letras, dígitos, `_`, `-`); el nombre literal `self` está reservado y se rechaza. Un valor inválido detiene el daemon al arrancar con un error en lugar de fallar más tarde cuando se inicia el core node. `peppy service serve --core-node-name <name>` sobrescribe la configuración para una sola ejecución (el indicador prevalece sobre el archivo); si faltan ambos, se usa el valor derivado predeterminado.
+
+## `honez`: router gestionado o externo [#honez-managed-or-external-router]
+
+La sección `honez` contiene exactamente uno de los bloques `managed` o `external`. La presencia del bloque selecciona el modo. `managed` es el valor predeterminado: omitir `honez` o escribir `honez: {}` carga todos los valores predeterminados de `managed`, y el completado normal del archivo materializa el bloque `managed` explícito.
+
+Usa `managed` cuando Peppy deba iniciar, supervisar, reiniciar y detener su propio `honezd` integrado:
+
+```json5
+honez: {
+  managed: {
+    local_nodes_topology: "peer",
+    subscriber_buffers: {
+      standard_buffer_size: 128,
+      high_throughput_buffer_size: 1024,
+    },
+  },
+},
+```
+
+El router gestionado escucha en la interfaz de loopback, `127.0.0.1`, en el puerto de `PEPPY_MESSAGING_PORT`. Todos los clientes del router están en su propia máquina: la línea de comandos, los procesos de los nodos, los [contenedores](/es/advanced_guides/containers/) de Linux, que comparten la red del host, y los contenedores de macOS, cuya máquina virtual Lima alcanza la interfaz de loopback del Mac. Los nodos de otra máquina alcanzan esta máquina a través del enlace que el router establece con el router en la nube del proyecto (consulta [Plataforma](/es/advanced_guides/platform/#enrolling)). El transporte Honez no tiene autenticación, por lo que ningún host de la red puede conectarse al router gestionado. Si necesitas un router accesible desde la red, ejecútalo tú mismo y usa `external`.
+
+Usa `external` cuando Peppy deba conectarse a un router administrado por ti:
+
+```json5
+honez: {
+  external: {
+    endpoint: "tcp/127.0.0.1:7448",
+  },
+},
+```
+
+Los ajustes de `managed` solo existen porque Peppy controla ese proceso del router. Con `external`, `local_nodes_topology` y `subscriber_buffers` no forman parte del documento, y escribirlos produce un error. Los nodos locales siempre reenvían el tráfico a través del router externo, las colas locales de suscriptores usan las capacidades predeterminadas integradas de Peppy y la federación del router corresponde enteramente al operador.
+
+## `honez.managed.local_nodes_topology`: topología de mensajería local [#honezmanagedlocal_nodes_topology-local-messaging-topology]
+
+`honez.managed.local_nodes_topology` elige cómo intercambian datos entre sí los nodos **en esta máquina**:
+
+- **`"peer"`** (predeterminado): los nodos ejecutan sesiones peer de Honez con descubrimiento por gossip activado. Tras el descubrimiento, los nodos forman enlaces directos entre pares y los datos dejan de reenviarse por el router central, lo que elimina un salto de red en cada mensaje.
+- **`"router"`**: el gossip se desactiva y todo el tráfico se reenvía a través del router central `honezd`. Usa este modo cuando la conectividad directa entre nodos sea poco fiable o indeseable, o para simplificar la depuración concentrando todo el tráfico en un solo proceso.
+
+El ajuste es local por construcción, motivo por el cual lleva el prefijo `local_nodes_`: cada nodo inicia el descubrimiento gossip desde el router local, de modo que una sesión peer solo descubre y forma enlaces directos con sesiones ubicadas en la misma máquina. El tráfico hacia y desde nodos en otras máquinas siempre se reenvía por el router local y su enlace al router en la nube del proyecto (consulta [Plataforma](/es/advanced_guides/platform/#enrolling)), independientemente de la topología elegida.
+
+En modo `"peer"`, una sesión abre un listener comodín (`0.0.0.0` en un puerto efímero) para que Honez pueda anunciar las direcciones enrutables de la interfaz del host para esos enlaces directos: Honez no anuncia direcciones de loopback a los pares, por lo que un listener limitado a la interfaz de loopback no establece ningún enlace directo. Ese listener resulta por tanto accesible desde la red, no confinado a loopback, y el transporte Honez no tiene autenticación: un host de la red que encuentre el puerto de un nodo puede suscribirse a sus topics y llamar a sus servicios. Las llamadas a un daemon llevan la firma de su remitente, que el daemon verifica, así que un programa en la red no puede llamar a un daemon haciéndose pasar por uno de sus clientes (consulta [Los remitentes de las llamadas a un daemon](/es/advanced_guides/call_senders/)); los topics y las llamadas entre nodos no llevan firma. El modo `"router"` deja las sesiones sin ningún listener, ya que con gossip desactivado nada necesita anunciar una dirección conectable; elígelo para despliegues que no deban aceptar conexiones entrantes desde la red.
+
+Los [nodos contenedor](/es/advanced_guides/containers/) que viven en un espacio de nombres de red separado (como la máquina virtual Lima que Peppy usa en macOS) siempre usan la ruta del router independientemente de este ajuste: el gossip no puede establecer enlaces directos a través de la frontera del espacio de nombres.
+
+## `honez.managed.subscriber_buffers`: tamaños de búfer de suscriptores [#honezmanagedsubscriber_buffers-subscriber-buffer-sizes]
+
+Cada suscriptor de Peppy almacena en búfer los mensajes en vuelo en una cola acotada local al proceso. El bloque `honez.managed.subscriber_buffers` define la capacidad de esa cola (en número de mensajes, no en bytes) por nivel de QoS:
+
+- **`standard_buffer_size`** (predeterminado `128`): la cola local para topics en el nivel de QoS estándar, el que usan la mayoría de los topics. La misma capacidad dimensiona también las colas detrás de las solicitudes y respuestas de servicios.
+- **`high_throughput_buffer_size`** (predeterminado `1024`): la cola local para topics en el nivel de QoS de alto rendimiento, como flujos de datos de sensores, donde son habituales ráfagas cortas muy por encima de la tasa media.
+
+Estos tamaños no se aplican al [feedback de acciones](/es/advanced_guides/actions/#receiving-feedback): el cliente de un objetivo conserva cada mensaje de feedback hasta leerlo, hasta el límite de feedback que pasa a `fire_goal`.
+
+Son capacidades de colas locales de Peppy, no búferes del router Honez, y se aplican en ambas topologías locales gestionadas. Importan sobre todo en la topología peer: al comunicarse los nodos directamente entre sí, no hay un router intermedio entre publicador y suscriptor, por lo que la cola local es todo lo que absorbe una ráfaga.
+
+**Qué ocurre cuando un suscriptor se queda atrás:**
+
+1. Cuando la cola local se llena, la sesión del nodo deja de leer de esa conexión hasta que el suscriptor se pone al día.
+2. Esto pausa todo el tráfico que llega por esa misma conexión (todo el tráfico en modo `router`; el tráfico de ese par o del router en modo `peer`).
+3. Una vez que se llenan los búferes de red del sistema operativo, la contrapresión llega al publicador: los mensajes `standard` y `sensor_data` se descartan en el emisor, mientras que los publicadores `reliable` y `critical` se bloquean esperando espacio (Honez cierra la conexión si una publicación fiable queda bloqueada durante 5 segundos).
+
+**Excepciones:** El [feedback de acciones](/es/advanced_guides/actions/#receiving-feedback) nunca detiene la sesión; superar `feedback_bound` descarta mensajes no leídos y cancela el objetivo si el llamante está leyendo feedback. Las suscripciones del [entorno de pruebas](/es/advanced_guides/testing/#emitted-topics) usan búferes que conservan solo el último valor y tampoco se detienen nunca. Los [topics con retención](/es/advanced_guides/topics/#retaining-the-latest-value) siempre reservan al menos su profundidad de retención.
+
+Aumenta los tamaños de búfer para absorber ráfagas mayores (a costa de memoria y latencia en el peor caso); redúcelos para hacer visible la contrapresión antes. Ambos valores deben ser `> 0`.
+
+## `honez.external`: usar un router administrado por el operador [#honezexternal-use-an-operator-run-router]
+
+Para usar un router que inicias tú mismo, configura `honez.external` con el endpoint de Honez al que debe conectarse Peppy:
+
+```json5
+honez: {
+  external: {
+    endpoint: "tcp/127.0.0.1:7448",
+  },
+},
+```
+
+`endpoint` es una **dirección de conexión saliente**, no una dirección de escucha. Debe usar `tcp/<host>:<port>` con un nombre de host, una dirección IPv4 o una dirección IPv6 entre corchetes, por ejemplo `tcp/router.internal:7448` o `tcp/[::1]:7448`. El puerto es obligatorio y debe estar entre `1` y `65535`. Los comodines de escucha como `0.0.0.0`, `[::]` y `*` se rechazan porque Peppy no puede conectarse a ellos. Los sufijos de metadatos/configuración y los delimitadores reservados (`?`, `#`, `;`, `=`) se rechazan, y `tcp/` es el único transporte admitido.
+
+Peppy propaga este host y puerto a sus sesiones CLI y a los nodos lanzados, por lo que la dirección debe ser accesible desde todos los entornos que ejecuten un nodo. Para contenedores Lima en macOS, Peppy reescribe una dirección local al host como `127.0.0.1` a la puerta de enlace del host de la máquina virtual; un nombre de host o una dirección IP realmente remotos se conservan tal cual.
+
+Inicia el router externo antes que Peppy. Su listener puede vincularse a un comodín aunque el endpoint de conexión de Peppy deba ser conectable. Para un router en la misma máquina, por ejemplo:
+
+```sh
+honezd -l tcp/0.0.0.0:7448
+```
+
+Al arrancar, Peppy exige un router Honez que responda en el endpoint configurado. Que no haya nada escuchando produce un error de arranque; un servicio que no sea Honez en esa dirección produce un error de arranque distinto. Peppy supervisa el estado de un router que responde, pero nunca lo detiene al salir el daemon, ni lo reinicia tras un fallo, ni cambia su configuración para federarlo al router en la nube. El operador controla el ciclo de vida y la federación del router. Si deja de responder mientras el daemon se ejecuta, el monitor de vigilancia registra una advertencia destacada pero no interviene; las sesiones se reconectan automáticamente cuando el operador lo restablece.
+
+`peppy platform enroll` y `unenroll` dejan intacta la federación externa y muestran un aviso en lugar de notificar al daemon. No reinician el daemon; un cambio de inscripción llega a sus sesiones en el siguiente reinicio manual del daemon. `PEPPY_MESSAGING_PORT` configura el listener del router gestionado por Peppy, mientras que el modo externo usa el puerto escrito en `honez.external.endpoint`.
+
+## `machine_certificate`: el certificado de la máquina [#machine_certificate-the-certificate-of-the-machine]
+
+Los daemons federados autentican las llamadas entre sí mediante certificados de máquina (consulta [Máquinas de una federación](/es/advanced_guides/call_senders/#machines-of-a-federation)). Las máquinas inscritas en la plataforma usan automáticamente su certificado de inscripción (`null`). Para federaciones autogestionadas (mediante `honez.external` o una configuración de router fijada), configura tu propia CA y el certificado de máquina en cada daemon:
+
+```json5
+machine_certificate: {
+  trust_anchor: "/etc/peppy/ca.crt",
+  certificate: "/etc/peppy/machine.crt",
+  private_key: "/etc/peppy/machine.key",
+},
+```
+
+Todas las rutas deben ser absolutas:
+- **`trust_anchor`**: certificado PEM de la CA utilizado para verificar los daemons pares.
+- **`certificate`**: cadena de certificados PEM de esta máquina (certificado hoja primero). Su Common Name (`CN`) debe coincidir con el nombre de core node de este daemon y, si incluye Extended Key Usage, debe permitir autenticación de cliente.
+- **`private_key`**: clave privada PEM PKCS#8 (ECDSA P-256, ECDSA P-384, Ed25519 o RSA). Guárdala fuera de las rutas montadas en nodos contenedor.
+
+Los certificados ilegibles o inválidos impiden que el daemon arranque. Dejar `machine_certificate` en `null` usa el certificado de inscripción de la plataforma (un daemon no inscrito con `null` rechaza todas las llamadas remotas de daemons).
+
+## `launch_variables_from_environment`: variables de lanzamiento que conserva este daemon [#launch_variables_from_environment-launch-variables-this-daemon-holds]
+
+Las [variables de lanzamiento](/es/guides/launch_files/#env_from_launch-optional) de un stack permanecen en el coordinador, por lo que una instancia ubicada en un par no recibe ninguna de ellas. En su lugar, un daemon puede conservar sus propios valores: enumera sus nombres aquí y defínelos en el entorno del propio daemon, como el entorno de su servicio o contenedor.
+
+```json5
+launch_variables_from_environment: ["GEMINI_API_KEY"],
+```
+
+El daemon lee cada variable nombrada una sola vez, al iniciar. Cada instancia que ejecuta este daemon recibe el valor de cada variable de lanzamiento que solicita en `env_from_launch` y que su lanzamiento no le proporciona. En el coordinador prevalece el valor del lanzamiento. Nada más del entorno del daemon llega a un nodo: ni una variable omitida en esta lista ni una variable conservada que la instancia no solicite. Los pasos de añadir (`add`) y compilar (`build`) no reciben ninguna.
+
+Cada nombre debe ser un nombre válido de variable de lanzamiento, o el daemon no arrancará. Una variable nombrada que no exista en el entorno del daemon, que esté vacía o que contenga caracteres que un nodo no puede recibir se registra por nombre al arrancar el daemon, y ninguna instancia la recibe de este daemon. Una instancia que exige una variable de lanzamiento sigue ejecutándose únicamente en el coordinador.
+
+## `lifecycle`: períodos de gracia [#lifecycle-grace-periods]
+
+El bloque `lifecycle` ajusta las dos ventanas que Peppy usa para garantizar que ningún nodo sobreviva al daemon. El funcionamiento completo se describe en [Apagado del daemon y prevención de huérfanos](/es/guides/node_stack/#daemon-shutdown-and-orphan-prevention).
+
+- **`daemon_grace_secs`** (predeterminado `180`, mínimo `30`): cada nodo lanzado ejecuta un monitor de vigilancia que escucha el latido periódico del daemon (publicado cada 5 segundos). Si el latido permanece en silencio durante esa cantidad de segundos, el nodo se apaga a sí mismo en lugar de quedar huérfano. Esto solo rige la caída **abrupta** del daemon (bloqueo, OOM, `SIGKILL`); un apagado limpio no espera este plazo. El mínimo existe para que una breve pausa del daemon o un reinicio de su router de mensajería nunca disparen el monitor de todos los nodos. Solo los latidos del propio daemon del nodo reinician este período: cada proceso de daemon genera un identificador de instancia al iniciar y lo escribe en la configuración de ejecución de cada nodo que arranca. Un daemon nuevo no espera este período: un nodo se apaga en el primer latido de otro daemon de su core node en cuanto su propio daemon deja de mantener su token de presencia, porque el daemon nuevo arranca con un stack vacío.
+- **`shutdown_grace_secs`** (predeterminado `5`, mínimo `1`): el presupuesto de limpieza cooperativa del nodo. Un apagado limpio del daemon (`Ctrl+C`, `systemctl stop`), `peppy node stop` y la detención de una instancia en arranque que ya respondió lista esperan esta ventana, más un margen fijo para que el entorno de ejecución del nodo termine de cerrarse (en Rust, el cierre del runtime asíncrono; en Python, la finalización del bucle de eventos y del intérprete), antes de terminar por la fuerza su grupo de procesos. Auméntalo para nodos que necesiten más tiempo para estacionar actuadores o liberar hardware antes de terminar; el límite de terminación forzada aumenta con él.
+
+## `pypi_mirror`: mirror de PyPI para compilaciones Python [#pypi_mirror-pypi-mirror-for-python-builds]
+
+Mirror opcional de paquetes de PyPI para compilaciones de nodos Python (el valor predeterminado es `null`, descargando directamente desde PyPI):
+
+```json5
+pypi_mirror: "https://pypi.tuna.tsinghua.edu.cn/packages/",
+```
+
+Cuando está configurado, las compilaciones Python sin caché obtienen primero desde el mirror los archivos de PyPI fijados en `uv.lock` y recurren a PyPI para los archivos que falten. `uv` sigue verificando el SHA-256 de cada archivo frente a `uv.lock`, por lo que un mirror no puede alterar los paquetes instalados. Consulta [Mirror de PyPI para compilaciones Python](/es/advanced_guides/containers/#pypi-mirror-for-python-builds) para ver detalles y mirrors conocidos.
+
+El valor debe ser una **URL base de paquetes** `https` terminada en `packages/` (replicando `https://files.pythonhosted.org/packages/`, **no** una URL de índice `/simple/`), sin credenciales, consulta ni fragmento. Cualquier valor inválido impide que el daemon arranque.
+
+## `publish_repository`: dónde se publican los nodos [#publish_repository-where-nodes-are-published]
+
+URL opcional de repositorio OCI usada por [`peppy node publish`](/es/advanced_guides/publishing/#publish-a-node) y [`peppy stack build --publish`](/es/advanced_guides/publishing/#publish-the-nodes-of-a-stack) (el valor predeterminado es `null`, que desactiva la publicación):
+
+```json5
+publish_repository: "oci://ghcr.io/acme/peppy-nodes",
+```
+
+Debe usar el formato `oci://<registry host>/<repository path>` sin credenciales, consulta ni fragmento (las credenciales provienen del archivo de autenticación de Apptainer; consulta [Credenciales del registro](/es/advanced_guides/publishing/#registry-credentials)). Los valores inválidos impiden que el daemon arranque. Durante `peppy stack build --publish`, todas las máquinas participantes suben al `publish_repository` del daemon invocador.
+
+Configurar `publish_repository` no descarga automáticamente desde ese repositorio; añádelo con [`peppy repo add`](/es/advanced_guides/repositories/#add-a-repository) para descargar imágenes publicadas.
+
+## `otlp_endpoint`: exportar los archivos de registro [#otlp_endpoint-export-the-log-files]
+
+URL opcional de un endpoint OTLP/HTTP para exportar los registros de lanzamiento, adición, compilación, ejecución y stack como registros de log de OpenTelemetry (el valor predeterminado es `null`, exportación desactivada):
+
+```json5
+otlp_endpoint: "http://localhost:4318",
+```
+
+Peppy envía los datos a `<otlp_endpoint>/v1/logs` (o directamente a la URL si su ruta ya termina en `/v1/logs`). Debe ser una URL `http` o `https` sin credenciales, consulta ni fragmento (los valores inválidos impiden el arranque del daemon). Coloca claves de API o cabeceras de autenticación en `~/.peppy/conf/otlp_headers.json5`. Consulta [Exportación de registros OpenTelemetry](/es/advanced_guides/opentelemetry/).
+
+## `otlp_min_severity`: severidad mínima exportada [#otlp_min_severity-lowest-exported-severity]
+
+Severidad mínima de registro exportada cuando `otlp_endpoint` está configurado: `"trace"`, `"debug"`, `"info"`, `"warn"` o `null` (predeterminado, exportar todo). Las líneas por debajo de este umbral permanecen solo en los archivos de registro locales, mientras que las líneas sin nivel de severidad detectado siempre se exportan. Como `"warn"` es el umbral más alto permitido, las advertencias por descarte en la exportación siempre se exportan. Se ignora cuando `otlp_endpoint` es `null`; los valores inválidos impiden el arranque del daemon. Consulta [Severidad](/es/advanced_guides/opentelemetry/#severity).
+
+## `resource_servers`: URL del backend [#resource_servers-backend-url]
+
+Este bloque guarda la URL base del backend de la plataforma con la que se comunican los comandos CLI de plataforma. El daemon lo ignora; lo leen los comandos `peppy platform`. Consulta [Plataforma](/es/advanced_guides/platform/) para los flujos de inicio de sesión e inscripción.
+
+- **`api`** (predeterminado `https://api.peppy.bot` en compilaciones release, `https://api.dev.peppy.bot` en compilaciones debug): el backend con el que se comunican los comandos de autenticación. No existe selección dev/prod en tiempo de ejecución; el archivo guarda exactamente el backend de la compilación.
+
+La URL se resuelve en este orden de precedencia: `--api-url`, luego `PEPPY_API_URL` y luego `api` aquí. Un bloque vacío recurre al backend predeterminado de la compilación. En compilaciones release, `http` sin cifrar solo se acepta para backends locales (loopback / `*.localhost`) y cualquier otro host debe usar `https`, validado al ejecutar el comando; las compilaciones debug aceptan `http` remoto con una advertencia.
+
+## Referencia [#reference]
+
+| Ajuste | Predeterminado | Restricción | Efecto |
+|---|---|---|---|
+| `core_node_name` | `null` (derivado `cn-...`) | No vacío, ≤ 63 caracteres, conjunto de caracteres de nombre de nodo, `self` reservado | Nombre fijo del core node de este daemon; debe ser único entre todos los daemons del mismo router/federación o el daemon se niega a arrancar. Sobrescribible por ejecución con `--core-node-name`. |
+| `honez.managed.local_nodes_topology` | `"peer"` | `"peer"` o `"router"` | Topología de los nodos de esta máquina: enlaces directos entre pares con gossip, o reenviar todo por el router central. El tráfico entre máquinas siempre pasa por los routers. |
+| `honez.managed.subscriber_buffers.standard_buffer_size` | `128` | `> 0` | Capacidad de la cola local de suscriptores de Peppy (mensajes) para topics de QoS estándar; también dimensiona las colas de solicitud/respuesta de servicios. |
+| `honez.managed.subscriber_buffers.high_throughput_buffer_size` | `1024` | `> 0` | Capacidad de la cola local de suscriptores de Peppy (mensajes) para topics de QoS de alto rendimiento como flujos de datos de sensores. |
+| `honez.external.endpoint` | Sin valor predeterminado | Obligatorio dentro de `external`; `tcp/<dial-host>:<port>`; sin host comodín | Endpoint de red del router administrado por el operador. Peppy se conecta a él sin modificar su federación ni gestionar su ciclo de vida. |
+| `machine_certificate` | `null` (el certificado de plataforma de una máquina inscrita) | `null`, o un bloque con las rutas absolutas `trust_anchor`, `certificate` y `private_key` | Certificado de esta máquina emitido por una CA del operador, que acredita las llamadas de esta máquina ante los daemons de otras máquinas y especifica la CA frente a la cual este daemon verifica sus llamadas. |
+| `launch_variables_from_environment` | `[]` (ninguna) | Lista de nombres de variables de lanzamiento | Variables de lanzamiento que este daemon lee de su propio entorno al iniciar y entrega a cada instancia que ejecuta cuando esta las solicita y su lanzamiento no les asigna un valor. |
+| `lifecycle.daemon_grace_secs` | `180` | `>= 30` | Segundos sin latido del daemon antes de que un nodo lanzado se autodetenga (solo en caída abrupta del daemon). |
+| `lifecycle.shutdown_grace_secs` | `5` | `>= 1` | Segundos que un apagado limpio y `peppy node stop` esperan a una salida cooperativa (más un margen fijo de cierre del runtime) antes de forzar la terminación. |
+| `pypi_mirror` | `null` (PyPI) | `null`, o una URL `https` cuya ruta termine en `packages/`, sin credenciales, consulta ni fragmento | URL base de paquetes del mirror de PyPI del que las compilaciones Python descargan los archivos de PyPI de su `uv.lock`; un archivo que falte en el mirror se descarga de PyPI. |
+| `publish_repository` | `null` (sin publicación) | `null`, o una URL `oci://<registry host>/<repository path>` sin credenciales, consulta ni fragmento | Repositorio OCI al que `peppy node publish` y `peppy stack build --publish` suben el `.sif` de los nodos contenedor. |
+| `otlp_endpoint` | `null` (sin exportación) | `null`, o una URL `http` o `https` sin credenciales, consulta ni fragmento | Endpoint OTLP/HTTP al que el daemon exporta sus archivos de registro como registros de log de OpenTelemetry. |
+| `otlp_min_severity` | `null` (todas las líneas) | `null`, o uno de `"trace"`, `"debug"`, `"info"`, `"warn"` | Severidad mínima que exporta el daemon; una línea sin nivel siempre se exporta. |
+| `resource_servers.api` | `https://api.peppy.bot` (release), `https://api.dev.peppy.bot` (debug) | `https`, o `http` para hosts locales | Backend con el que se comunican los comandos CLI de autenticación. Lo lee la CLI, no el daemon. |
+
+Especificar ambas variantes de Honez a la vez, un valor fuera de su restricción, un `honez.external.endpoint` no admitido, un valor desconocido de `honez.managed.local_nodes_topology`, una clave desconocida dentro de `honez` o de cualquiera de sus variantes, o un error de sintaxis detienen la operación que cargó la configuración con un error que señala el problema. Un valor fuera de rango indica el campo problemático y un error de análisis informa del valor incorrecto o de su posición, de modo que un error tipográfico nunca revierte silenciosamente tu stack a los valores predeterminados. Una clave desconocida en el nivel superior hace fallar la carga con un error que nombra la clave y el archivo.

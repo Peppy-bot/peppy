@@ -1,0 +1,5 @@
+/* Korean faces (Noto Sans KR) loaded only on /ko/ pages via Head.astro. Each
+   Fontsource stylesheet splits glyphs by unicode-range so the browser downloads
+   only the slices rendered on the page. */
+@import '@fontsource/noto-sans-kr/400.css';
+@import '@fontsource/noto-sans-kr/700.css';

@@ -1,0 +1,140 @@
+---
+title: Publicación de nodos
+description: Sube la imagen precompilada de un nodo contenedor a un registro OCI y descárgala en otras máquinas en lugar de compilarla
+sidebar:
+  order: 26
+---
+
+Un nodo contenedor se compila en una única imagen Apptainer `.sif`. Peppy puede subir esa imagen a un registro OCI (GitHub Container Registry, Docker Hub o un registro privado) para que otras máquinas con ese [repositorio `oci`](/es/advanced_guides/repositories/#oci-repositories) puedan descargar la imagen en lugar de compilarla desde el código fuente. Esto ahorra minutos por compilación, especialmente en dispositivos más pequeños como una Raspberry Pi.
+
+Solo se pueden publicar [nodos contenedor](/es/advanced_guides/containers/). Los nodos de proceso (`build_cmd` / `run_cmd`) siempre se compilan localmente.
+
+## Configurar un repositorio [#set-up-a-repository]
+
+1. Elige un repositorio OCI para almacenar tus nodos publicados, como `oci://ghcr.io/acme/peppy-nodes`. Un solo repositorio almacena nodos de todas las versiones de Peppy porque cada artefacto recibe su propia etiqueta (consulta [Estructura del registro](#registry-layout)).
+2. En la máquina de publicación, configura [`publish_repository`](/es/advanced_guides/daemon_config/#publish_repository-where-nodes-are-published) en `~/.peppy/conf/peppy_config.json5` y reinicia el daemon:
+
+   ```json5
+   publish_repository: "oci://ghcr.io/acme/peppy-nodes",
+   ```
+
+3. Inicia sesión en el registro en cada máquina que publique y en cualquier máquina que descargue desde un repositorio privado (consulta [Credenciales del registro](#registry-credentials)).
+4. En las máquinas que deban descargar imágenes precompiladas, añade el repositorio OCI con un `id` menor que el de tus repositorios de código fuente (`--top`) y actualiza:
+
+   ```sh
+   peppy repo add oci://ghcr.io/acme/peppy-nodes --top
+   peppy repo refresh
+   ```
+
+Como los artefactos están ligados a una versión específica de lanzamiento de Peppy, solo las compilaciones de lanzamiento (release) de Peppy pueden publicar o descargar artefactos OCI de nodos. Las compilaciones que no son de lanzamiento rechazan ambas operaciones con una explicación.
+
+## Credenciales del registro [#registry-credentials]
+
+Peppy lee las credenciales del registro siguiendo la cadena de archivos de autenticación de Apptainer: `$APPTAINER_AUTH_FILE` si está definida, en caso contrario `~/.apptainer/docker-config.json` (generado por `apptainer registry login`) si existe, y si no `~/.docker/config.json` (generado por `docker login`). Inicia sesión con cualquiera de las dos herramientas:
+
+```sh
+docker login ghcr.io
+apptainer registry login --username <user> docker://ghcr.io
+```
+
+Para un registro dado, Peppy resuelve las credenciales en este orden:
+
+1. El asistente indicado en `credHelpers` para ese registro.
+2. El asistente predeterminado indicado en `credsStore`.
+3. La entrada del registro en `auths` (usuario/contraseña, token o `identitytoken`).
+
+Los asistentes de credenciales se ejecutan como `docker-credential-<name>` desde el `PATH` del daemon. Sin credenciales, Peppy envía solicitudes sin autenticar (lo cual funciona para descargar de repositorios públicos). El archivo de autenticación se vuelve a leer antes de cada descarga y subida, así que los nuevos inicios de sesión surten efecto sin reiniciar el daemon.
+
+Subir imágenes requiere permiso de escritura (en GitHub Container Registry, un token de acceso personal con el permiso `write:packages`).
+
+## Publicar un nodo [#publish-a-node]
+
+```sh
+peppy node publish <name>:<tag> [--platforms <platform>,...] [--idle-timeout <secs>] [--max-timeout <secs>] [--force]
+```
+
+El nodo ya debe estar añadido al stack (`peppy node add <name>:<tag>`). El daemon compila el nodo para la plataforma del host (igual que `peppy node build`) y sube el archivo `.sif` a `publish_repository` con la etiqueta `<name>.<tag>.<peppy version>.linux-<arch>` (por ejemplo, `camera.v1.v0.32.0.linux-amd64`).
+
+| Indicador | Efecto |
+|------|--------|
+| `--platforms` | Plataformas adicionales separadas por comas para compilar y subir junto con la plataforma del host (`linux/amd64`, `linux/arm64`). Consulta [Compilar para otra arquitectura](#build-for-another-architecture). |
+| `--idle-timeout` | Tiempo máximo de inactividad de compilación por plataforma en segundos (igual que `peppy node build`). |
+| `--max-timeout` | Duración máxima de compilación por plataforma en segundos. Las plataformas se compilan secuencialmente, por lo que el tiempo total llega hasta este valor multiplicado por el número de plataformas. |
+| `--force` | Cancela cualquier compilación en curso del nodo y comienza la publicación. |
+
+### Las comprobaciones [#the-checks]
+
+Antes de compilar nada, `peppy node publish` ejecuta estas comprobaciones previas en orden. El primer fallo detiene el proceso de inmediato con un mensaje de solución:
+
+1. `publish_repository` está configurado en el daemon.
+2. Peppy es una compilación de lanzamiento (release).
+3. El nodo es un nodo contenedor (los nodos de proceso se rechazan con un enlace a la [guía de contenedores](/es/advanced_guides/containers/)).
+4. El nodo no proviene de un repositorio `oci` (no existe código fuente local que compilar).
+5. Cada entrada de `--platforms` es `linux/amd64` o `linux/arm64` (validado localmente por la CLI).
+6. El registro acepta una subida con las credenciales de esta máquina.
+7. Existen los requisitos previos de compilación cruzada para cualquier plataforma distinta a la del host en `--platforms`: el emulador de sistema QEMU y el firmware UEFI están instalados, Peppy cuenta con Lima y Apptainer para esa arquitectura, la imagen base de `apptainer.def` admite esa plataforma y (para nodos Python) Peppy incluye la extensión nativa de `peppylib` para esa plataforma. Las compilaciones de lanzamiento incluyen Lima, Apptainer y `peppylib` para todas las plataformas Linux compatibles.
+8. Cualquier etiqueta ya existente en el registro para una plataforma destino tiene el **mismo resumen de código fuente** que este nodo. Las etiquetas son inmutables y nunca se sobrescriben.
+
+El **resumen de código fuente** (*source digest*) es el SHA-256 del árbol preparado del nodo (excluyendo la copia integrada de `peppylib` en nodos Python), por lo que fuentes idénticas producen el mismo resumen en cualquier máquina y plataforma. El comando lo muestra (por ejemplo, `` Source digest of `camera:v1`: sha256:9c1e... ``).
+
+- **El mismo resumen ya está publicado:** la plataforma se omite y se informa como `already published`.
+- **Un resumen distinto en la misma etiqueta:** la publicación falla y muestra ambos resúmenes. Incrementa la etiqueta del nodo (por ejemplo, `v2`) o publica bajo una nueva versión de Peppy (cada lanzamiento de Peppy usa etiquetas distintas).
+
+### Qué muestra el comando [#what-the-command-prints]
+
+El comando transmite en tiempo real la salida de compilación junto con el progreso de cálculo de hash y subida (cada 1 % y al menos una vez cada 10 segundos durante la transferencia), y luego muestra una línea de resumen por plataforma:
+
+```text
+linux/amd64: pushed camera.v1.v0.32.0.linux-amd64 (sha256:4b7f...)
+linux/arm64: already published as camera.v1.v0.32.0.linux-arm64
+Published node camera:v1
+```
+
+Si alguna plataforma solicitada no se puede publicar, el comando termina con un error indicando cuántas plataformas fallaron.
+
+### Compilar para otra arquitectura [#build-for-another-architecture]
+
+Pasa `--platforms` para compilar para la otra arquitectura Linux junto con la del host (`--platforms linux/arm64` en amd64, o `--platforms linux/amd64` en arm64). Incluir la propia plataforma del host no la compila dos veces.
+
+Las compilaciones de arquitectura cruzada se ejecutan dentro de una máquina virtual persistente de [Lima](https://lima-vm.io/) mediante emulación QEMU (`peppy-aarch64` para `linux/arm64`, `peppy-x86_64` para `linux/amd64`) tanto en Linux como en macOS. Peppy incluye Lima y Apptainer para ambas arquitecturas, pero debes instalar QEMU y el firmware UEFI en el host:
+
+| Sistema operativo | Para `linux/arm64` en una máquina amd64 | Para `linux/amd64` en una máquina arm64 |
+|------------------|---------------------------------------|---------------------------------------|
+| macOS | `brew install qemu` | `brew install qemu` |
+| Debian, Ubuntu | `sudo apt install qemu-system-arm qemu-efi-aarch64` | `sudo apt install qemu-system-x86 ovmf` |
+| Fedora | `sudo dnf install qemu-system-aarch64-core edk2-aarch64` | `sudo dnf install qemu-system-x86-core edk2-ovmf` |
+| Arch Linux | `sudo pacman -S qemu-system-aarch64 edk2-aarch64` | `sudo pacman -S qemu-system-x86 edk2-ovmf` |
+
+Las compilaciones emuladas son considerablemente más lentas que las nativas. Cada plataforma se compila desde su propia copia del árbol preparado con [cachés de compilación](/es/advanced_guides/containers/#build-caches-inside-container-builds) por arquitectura. La imagen base de tu archivo de definición debe admitir la plataforma destino (`ghcr.io/peppy-bot/rust-cargo-base` y `ghcr.io/peppy-bot/python-uv-base` admiten ambas).
+
+## Publicar los nodos de un stack [#publish-the-nodes-of-a-stack]
+
+```sh
+peppy stack build <launcher> --publish [--platforms <platform>,...]
+```
+
+Cada máquina del stack compila sus nodos contenedor asignados y sube sus imágenes `.sif` al `publish_repository` del **daemon invocador**, autenticándose con las credenciales de registro de cada máquina. Pasar `--platforms` (que requiere `--publish`) compila y sube también esas plataformas adicionales en cada máquina.
+
+Antes de que comience cualquier compilación, el daemon invocador ejecuta localmente las [comprobaciones](#the-checks) 1, 2 y 6, y cada otra máquina participante verifica el acceso de escritura al registro durante la reserva. Cualquier fallo en ese punto cancela todo el comando e indica la máquina afectada. Las comprobaciones por nodo y por plataforma no detienen el resto del stack: los elementos omitidos se registran en el informe final mientras los demás nodos continúan:
+
+```text
+Publish report:
+  camera:v1@cn-atlas linux/amd64: pushed camera.v1.v0.32.0.linux-amd64 (sha256:4b7f...)
+  camera:v1@cn-atlas linux/arm64: not published: the base image docker.io/acme/camera-base:1.2 of apptainer.def has no linux/arm64
+  planner:v2@cn-atlas: not published: process node
+  arm_driver:v1@cn-pi: not published: comes from the oci repository oci://ghcr.io/acme/peppy-nodes
+```
+
+Si falla la publicación de cualquier plataforma de un nodo contenedor, el comando termina de mostrar el informe y sale con el código `4` (objetivo fallido). Los nodos de proceso y los nodos procedentes de un repositorio `oci` aparecen en el informe sin causar error.
+
+## Estructura del registro [#registry-layout]
+
+Un solo repositorio OCI contiene todos los nodos publicados. Cada artefacto representa una tupla `(node, Peppy version, platform)`:
+
+- **Etiqueta:** `<node name>.<node tag>.<peppy version>.linux-<arch>` (`amd64` o `arm64`). Los registros limitan las etiquetas a 128 caracteres, por lo que no se pueden publicar nodos cuya etiqueta supere los 128 caracteres.
+- **Manifiesto:** manifiesto de imagen OCI con tipo de artefacto `application/vnd.peppy.node.v1` y configuración vacía `application/vnd.oci.empty.v1+json`.
+- **Capa 1 (imagen `.sif`):** tipo de medio `application/vnd.sylabs.sif.layer.v1.sif`.
+- **Capa 2 (manifiesto `peppy.json5`):** tipo de medio `application/vnd.peppy.node.manifest.v1+json5`. `peppy repo refresh` lee únicamente esta capa sin descargar el `.sif`.
+- **Anotaciones:** `bot.peppy.node.name`, `bot.peppy.node.tag`, `bot.peppy.version`, `bot.peppy.platform` y `bot.peppy.source-digest`. Los nodos procedentes de un repositorio `git` también incluyen `bot.peppy.source.url`, `bot.peppy.source.commit` y `bot.peppy.source.path`.
+
+Peppy nunca elimina ni sobrescribe etiquetas. Elimina las versiones obsoletas de Peppy usando las herramientas propias de tu registro.

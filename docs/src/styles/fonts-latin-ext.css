@@ -1,7 +1,7 @@
 /* Extended Latin faces of IBM Plex Sans and IBM Plex Sans Condensed for French
-   pages only (covering extended Latin characters beyond the Latin-1 subset).
-   Loaded on French routes by Head.astro so English pages carry zero extra
-   font payload. */
+   and Spanish pages (covering extended Latin characters beyond the Latin-1
+   subset). Loaded on French and Spanish routes by Head.astro so English pages
+   carry zero extra font payload. */
 @font-face {
 	font-family: 'IBM Plex Sans Extended';
 	font-style: normal;

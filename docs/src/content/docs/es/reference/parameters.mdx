@@ -1,0 +1,174 @@
+---
+title: Parámetros
+description: Referencia de la sintaxis del esquema de parámetros de nodo declarado en peppy.json5
+sidebar:
+  order: 3
+---
+
+El bloque `parameters` dentro de `execution` declara el esquema de argumentos que un nodo acepta en tiempo de ejecución. Cada entrada asigna un nombre de parámetro a una declaración con tipo.
+
+```json5
+execution: {
+  language: "rust",
+  parameters: {
+    name: "string",
+    fps:  "u16"
+  }
+}
+```
+
+Para un recorrido introductorio, consulta la [guía de parámetros de nodos](/es/guides/parameters/). Esta página es la referencia de la sintaxis del esquema en sí.
+
+---
+
+## Tipos primitivos [#primitive-types]
+
+Cada parámetro hoja declara un tipo primitivo. La forma abreviada es un token de tipo simple:
+
+```json5
+parameters: {
+  fps: "u16"
+}
+```
+
+Los tokens de tipo disponibles (y sus correspondencias en cada lenguaje) están documentados en [Formato de mensajes → Tipos primitivos](/es/reference/message_format/#primitive-types). Ten en cuenta que `bytes` y `time` no pueden tener un `$default` (consulta [Valores predeterminados](#default-values) más abajo).
+
+---
+
+## Primitivo en forma larga [#long-form-primitive]
+
+La forma larga es un objeto con `$type` y opcionalmente `$default`:
+
+```json5
+parameters: {
+  fps: { $type: "u16", $default: 30 }
+}
+```
+
+| Campo      | Requerido | Descripción                                                      |
+|------------|-----------|------------------------------------------------------------------|
+| `$type`    | Sí        | Un token de tipo primitivo (mismo conjunto que en formatos de mensaje) |
+| `$default` | No        | Un valor usado cuando el entorno de ejecución omite este parámetro |
+
+La forma abreviada `"u16"` equivale a `{ $type: "u16" }` sin valor predeterminado.
+
+---
+
+## Valores predeterminados [#default-values]
+
+Un parámetro primitivo puede declarar un `$default` que el entorno de ejecución usa cuando el lanzador omite el valor.
+
+```json5
+parameters: {
+  device: {
+    path: { $type: "string", $default: "/dev/video0" },
+    serial: "string"   // still required (varies per unit)
+  },
+  frame_rate: { $type: "u16", $default: 30 }
+}
+```
+
+### Validación en tiempo de análisis [#parse-time-validation]
+
+`$default` se valida en tipo y rango al cargar `peppy.json5`, de modo que los errores tipográficos y valores fuera de rango aparecen de inmediato en lugar de hacerlo en tiempo de ejecución:
+
+| Declaración                                  | Resultado                                                                |
+|----------------------------------------------|--------------------------------------------------------------------------|
+| `{ $type: "u8", $default: 300 }`             | Rechazado: `300` está fuera del rango de `u8` `[0, 255]`                 |
+| `{ $type: "u16", $default: "thirty" }`       | Rechazado: cadena no asignable a `u16`                                   |
+| `{ $type: "u32", $default: -1 }`             | Rechazado: valor negativo para un tipo sin signo                         |
+| `{ width: "u16", $default: 5 }`              | Rechazado: `$default` no está permitido en un grupo de parámetros        |
+| `{ $type: "string", $optional: true }`       | Rechazado: `$optional` es para formatos de mensaje, no para parámetros   |
+| `{ $type: "bytes", $default: ... }`          | Rechazado: `$default` no es compatible con `bytes`/`time`                |
+
+### Completado de grupos [#group-fill-in]
+
+`$default` solo se permite en primitivos. Si cada hoja alcanzable desde un grupo tiene un valor predeterminado, el grupo completo puede omitirse en tiempo de ejecución y todo el subárbol se completará automáticamente. Lo mismo aplica a grupos proporcionados parcialmente: cualquier campo hijo ausente cuya especificación declare un `$default` se completa, mientras que los hijos declarados sin valor predeterminado siguen produciendo un error `MissingParameters` que indica la ruta exacta de la hoja faltante (por ejemplo, `device.serial`).
+
+Por ejemplo, dado este esquema:
+
+```json5
+parameters: {
+  device: {
+    path:   { $type: "string", $default: "/dev/video0" },
+    serial: "string"
+  },
+  video: {
+    frame_rate: { $type: "u16", $default: 30 },
+    encoding:   "string"
+  }
+}
+```
+
+Un lanzador que proporciona únicamente los campos requeridos:
+
+```json5
+arguments: {
+  device: { serial: "0001A2B3" },
+  video:  { encoding: "yuyv" }
+}
+```
+
+Llega al nodo iniciado como un conjunto completo de argumentos con los valores predeterminados rellenados:
+
+```json5
+{
+  device: { path: "/dev/video0", serial: "0001A2B3" },
+  video:  { frame_rate: 30, encoding: "yuyv" }
+}
+```
+
+:::note
+`$default` es únicamente para **parámetros de nodo**. El modificador similar `$optional` es para [formatos de mensaje de interfaces](/es/reference/message_format/#optional-modifier) y **no** es válido en parámetros; son conceptos distintos.
+:::
+
+---
+
+## Grupos [#groups]
+
+Anida parámetros escribiendo un objeto simple:
+
+```json5
+parameters: {
+  video: {
+    width:  "u16",
+    height: "u16"
+  }
+}
+```
+
+Los grupos también pueden escribirse con un `$type: "object"` explícito, lo cual es equivalente:
+
+```json5
+parameters: {
+  video: {
+    $type: "object",
+    width:  "u16",
+    height: "u16"
+  }
+}
+```
+
+Ambas formas generan la misma estructura anidada (`struct`) en Rust y `dataclass` en Python. Los grupos pueden anidarse a cualquier profundidad, y cada hoja interna es alcanzable mediante una ruta separada por puntos (por ejemplo, `video.width`).
+
+En tiempo de ejecución, `peppy node run` acepta esas rutas con puntos como argumentos finales y reconstruye la estructura anidada: `peppy node run cam:v1 video.width=1280` rellena `video.width` dentro del grupo `video`. Una hoja de tipo cadena también puede referenciarse desde `mount_paths` de un contenedor mediante `${parameters:<path>}`; consulta [Uso de parámetros en rutas de montaje](/es/advanced_guides/containers/#using-parameters-in-mount-paths).
+
+---
+
+## Arreglos [#arrays]
+
+Un parámetro puede declarar un arreglo de elementos:
+
+```json5
+parameters: {
+  flags: { $type: "array", $items: "string" }
+}
+```
+
+| Campo      | Requerido | Descripción                                                        |
+|------------|-----------|--------------------------------------------------------------------|
+| `$type`    | Sí        | Debe ser `"array"`                                                 |
+| `$items`   | Sí        | Un tipo primitivo o un esquema anidado para cada elemento          |
+| `$length`  | No        | Número fijo de elementos; omítelo para arreglos de longitud variable |
+
+Los arreglos no pueden tener `$default`. El esquema anterior se analiza correctamente, pero la generación de interfaces rechaza los parámetros de arreglo tanto en Rust como en Python, por lo que `peppy node sync` y `peppy node add` fallan en un nodo que declare uno; un esquema de parámetros utilizable se construye a partir de primitivos y grupos.

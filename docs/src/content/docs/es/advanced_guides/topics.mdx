@@ -1,0 +1,933 @@
+---
+title: Topics
+description: Cómo usar topics en Peppy
+sidebar:
+  order: 2
+---
+
+import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
+
+import optionalReceiverRustConfig from '../../guides/snippets/rust/optional_receiver/peppy.json5?raw';
+import optionalReceiverRust from '../../guides/snippets/rust/optional_receiver/src/main.rs?raw';
+
+import optionalReceiverPythonConfig from '../../guides/snippets/python/optional_receiver/peppy.json5?raw';
+import optionalReceiverPython from '../../guides/snippets/python/optional_receiver/src/optional_receiver/__main__.py?raw';
+
+Los topics implementan un patrón de comunicación **publicación-suscripción** entre nodos.
+Un nodo *emite* un topic para publicar mensajes, y otros nodos *consumen* ese topic para recibirlos.
+
+Usa topics para flujos de datos continuos y unidireccionales como lecturas de sensores, fotogramas de cámara, actualizaciones de estado o cualquier información que fluye a lo largo del tiempo.
+Varios consumidores pueden escuchar el mismo topic simultáneamente.
+
+Los topics también sirven de base a dos construcciones de mayor nivel: la [implementación de contratos](/es/advanced_guides/contract_implementation/), donde el contrato de un topic reside en un documento de contrato independiente que los productores implementan, y el [emparejamiento](/es/advanced_guides/pairing/), donde dos instancias de nodo intercambian topics 1:1 en ambas direcciones bajo un contrato de dos roles. Para una guía comparativa entre todos los mecanismos, consulta [Elegir un patrón de comunicación](/es/advanced_guides/communication_patterns/).
+
+## Emitir un topic [#emitting-a-topic]
+
+Un nodo que publica mensajes declara sus topics bajo `interfaces.topics.emits` en su `peppy.json5`.
+Cada topic define un `name`, una [`description`](/es/reference/concepts/#descriptions), un `qos_profile` y un `message_format`, y puede declarar una [`retention`](#retaining-the-latest-value) y una tasa [`rate_hz`](#declaring-a-rate):
+
+<Tabs>
+  <TabItem label="Python">
+    ```json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "uvc_camera",
+        tag: "v1",
+        description: ["The driver of a UVC camera: it streams the frames of the camera. It needs a UVC camera on its machine."],
+      },
+      interfaces: {
+        topics: {
+          emits: [
+            {
+              name: "video_stream",
+              description: "Each picture of the camera, with its size and its encoding.",
+              qos_profile: "sensor_data",
+              message_format: {
+                header: {
+                  $type: "object",
+                  frame: "string",
+                  timestamp: "time",
+                  capture_index: "u32"
+                },
+                encoding: "string",
+                width: "u32",
+                height: "u32",
+                data: {
+                  $type: "array",
+                  $items: "u8"
+                }
+              }
+            }
+          ],
+        },
+      },
+      execution: {
+        language: "python",
+        build_cmd: ["uv", "sync"],
+        run_cmd: ["uv", "run", "uvc_camera"]
+      },
+    }
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "uvc_camera",
+        tag: "v1",
+        description: ["The driver of a UVC camera: it streams the frames of the camera. It needs a UVC camera on its machine."],
+      },
+      interfaces: {
+        topics: {
+          emits: [
+            {
+              name: "video_stream",
+              description: "Each picture of the camera, with its size and its encoding.",
+              qos_profile: "sensor_data",
+              message_format: {
+                header: {
+                  $type: "object",
+                  frame: "string",
+                  timestamp: "time",
+                  capture_index: "u32"
+                },
+                encoding: "string",
+                width: "u32",
+                height: "u32",
+                data: {
+                  $type: "array",
+                  $items: "u8"
+                }
+              }
+            }
+          ],
+        },
+      },
+      execution: {
+        language: "rust",
+        build_cmd: ["cargo", "build", "--release"],
+        run_cmd: ["./target/release/uvc_camera"]
+      },
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+`qos_profile` define el comportamiento de entrega del **publicador** para este topic; los consumidores siempre se suscriben con el perfil estándar. Los perfiles disponibles son:
+- **`sensor_data`**: optimizado para datos de alta frecuencia donde son aceptables pérdidas ocasionales.
+- **`standard`**: valores equilibrados adecuados para la mayoría de los casos de uso. Es el valor predeterminado cuando se omite `qos_profile`.
+- **`reliable`**: se bloquea ante congestión en lugar de descartar mensajes, a costa de una mayor latencia.
+- **`critical`**: ofrece la misma garantía de bloqueo ante congestión que `reliable`, despachado con la máxima prioridad de planificación y envío inmediato para obtener la menor latencia en datos críticos para la seguridad.
+
+### Declarar una tasa [#declaring-a-rate]
+
+Un topic que debe llegar a una frecuencia conocida la declara con `rate_hz`, un número de hercios mayor que cero (de `1e-9` a `1e9`), o `"${parameters:<path>}"` para un nodo que recibe su frecuencia como parámetro:
+
+```json5
+{
+  name: "video_stream",
+  description: "Each picture of the camera, with its size and its encoding.",
+  qos_profile: "sensor_data",
+  rate_hz: 30,
+  message_format: { /* ... */ },
+}
+```
+
+La tasa no cambia cómo publica el nodo: el ritmo lo marca el código del nodo. Es el compromiso que el daemon comprueba. Cada nodo cuenta los mensajes de cada topic que publica y recibe, y el daemon señala cualquier topic publicado por debajo del 75 % de su tasa declarada: su instancia aparece como `degraded` en `peppy stack list`. [`peppy stack topics`](/es/advanced_guides/stack_topics/) muestra la tasa, las pérdidas y la latencia de entrega de cada topic, con o sin tasa declarada, y [Topics del stack](/es/advanced_guides/stack_topics/#declaring-the-rate-of-a-topic) explica dónde más se puede declarar una tasa: en un contrato, en un emparejamiento y en un lanzador.
+
+### Retener el último valor [#retaining-the-latest-value]
+
+De forma predeterminada, los topics son **solo en directo**: un suscriptor recibe los mensajes publicados después de suscribirse. Para topics de estado (como el modo del robot o el nivel de batería), define `retention` en el topic emitido para que los suscriptores que se unan tarde reciban inmediatamente los últimos valores en caché antes de seguir las actualizaciones en directo:
+
+```json5
+{
+  name: "robot_mode",
+  description: "The mode of the robot, each time it changes.",
+  qos_profile: "reliable",
+  retention: { latest: 1 },
+  message_format: {
+    mode: "string"
+  }
+}
+```
+
+| `retention` | Entregado a un nuevo suscriptor |
+|---|---|
+| `{ latest: 1 }` | El mensaje más reciente. |
+| `{ latest: 5 }` | Hasta los 5 mensajes más recientes, del más antiguo al más nuevo (máximo `1024`; `{ latest: 0 }` es solo en directo). |
+
+Los contratos declaran `retention` de la misma manera en sus topics para que todo productor que los implemente retenga mensajes de forma coherente:
+
+```json5
+interfaces: {
+  topics: [
+    {
+      name: "robot_mode",
+      description: "The mode of the robot, each time it changes.",
+      retention: { latest: 5 },
+      message_format: {
+        mode: "string"
+      }
+    }
+  ]
+}
+```
+
+Los consumidores no requieren cambios en el manifiesto ni en el código: `peppy node sync` lee la política de retención del productor o del contrato y la incorpora en la función generada `subscribe`. (Vuelve a ejecutar `peppy node sync` en los consumidores si cambia la política de retención del productor.)
+
+Garantías y límites de la retención:
+
+- **Por productor y en memoria**: cada instancia productora retiene sus propios mensajes más recientes mientras su proceso siga ejecutándose (incluso tras liberar el handle del publicador). No se retiene nada antes de la primera publicación ni tras un reinicio; usa el [almacén de datos](/es/advanced_guides/datastore/) para valores que deban sobrevivir al productor.
+- **Ordenación y reconexiones**: los suscriptores tardíos reciben los mensajes retenidos en orden de publicación seguidos de las actualizaciones en directo (si un mensaje en directo en tránsito llega primero, los mensajes retenidos anteriores se omiten; el orden entre máquinas depende de que los relojes coincidan dentro de un margen de 500 ms). Tras una breve desconexión y reconexión, los mensajes perdidos que sigan en el búfer de retención se reproducen sin duplicar los ya leídos. Un productor que vuelve a entrar en un slot dinámico reproduce de nuevo sus mensajes retenidos.
+- **QoS y memoria**: los mensajes retenidos usan el `qos_profile` del topic (`reliable`/`critical` se bloquean ante congestión; `standard`/`sensor_data` pueden descartarse). Mantén el recuento bajo para cargas útiles grandes, ya que tanto el productor como el consumidor almacenan en memoria al menos esa cantidad de mensajes y una nueva suscripción solicita el historial retenido dos veces (al iniciarse y al descubrir el productor). Incluye una marca de tiempo en la carga útil si importa la antigüedad del mensaje.
+- **Dónde no se aplica la retención**: los topics de [emparejamiento](/es/advanced_guides/pairing/), los observadores de emparejamiento, el feedback de [acciones](/es/advanced_guides/actions/) y los [recursos MCP](/es/advanced_guides/mcp/) son siempre solo en directo.
+
+:::caution
+Usa retención para **estado**, no para **eventos ni comandos**. Un comando retenido se vuelve a reproducir a cada suscriptor tardío y a cada consumidor que se reconecte, provocando que se ejecute otra vez.
+:::
+
+### Publicar mensajes [#publishing-messages]
+
+Después de ejecutar `peppy node sync`, el generador de código crea un módulo para cada topic emitido bajo `peppygen.emitted_topics` (Python) / `peppygen::emitted_topics` (Rust).
+Cada módulo expone `declare_publisher(node_runner)`, que devuelve un `TopicPublisher`, y `build_message(...)`, que serializa los campos del mensaje en una carga útil.
+Declara el publicador una sola vez y luego publica cada mensaje en él:
+
+<Tabs>
+  <TabItem label="Python">
+```python
+import asyncio
+
+from peppygen import NodeBuilder, NodeRunner, clock
+from peppygen.parameters import Parameters
+from peppygen.emitted_topics import video_stream
+
+
+async def emit_frames(node_runner: NodeRunner, instance_clock: clock.PeppyClock):
+    # Declare the publisher once; every publish below then reuses it.
+    publisher = await video_stream.declare_publisher(node_runner)
+    # At once on a wall binding; at the first tick on a simulated domain.
+    await instance_clock.started()
+    # A camera's frames step on the machine's clock, 10 per second, and carry
+    # the time of the instance's clock.
+    steps = clock.PeppyClock.wall().steps(0.1)
+    capture_index = 0
+    while True:
+        payload = video_stream.build_message(
+            video_stream.MessageHeader(
+                frame="camera_link",
+                timestamp=instance_clock.now(),
+                capture_index=capture_index,
+            ),
+            "rgb8",
+            640,
+            480,
+            bytes([1, 2, 3]),
+        )
+        await publisher.publish(payload)
+        capture_index = (capture_index + 1) % (2**32)
+        await steps.next_step()
+
+
+async def setup(_params: Parameters, node_runner: NodeRunner) -> list[asyncio.Task]:
+    instance_clock = await clock.init(node_runner)
+    return [asyncio.create_task(emit_frames(node_runner, instance_clock))]
+
+
+def main():
+    NodeBuilder().run(setup)
+
+
+if __name__ == "__main__":
+    main()
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::clock::PeppyClock;
+use peppygen::emitted_topics::video_stream;
+use peppygen::{NodeBuilder, Parameters, Result};
+use std::time::Duration;
+
+fn main() -> Result<()> {
+    NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+        let clock = peppygen::clock::init(&node_runner).await?;
+        let node_runner_clone = node_runner.clone();
+        tokio::spawn(async move {
+            // Declare the publisher once; every publish below is then lock-free.
+            let publisher = video_stream::declare_publisher(&node_runner_clone)
+                .await
+                .expect("failed to declare video_stream publisher");
+            // At once on a wall binding; at the first tick on a simulated domain.
+            clock.started().await;
+            // A camera's frames step on the machine's clock, 10 per second, and
+            // carry the time of the instance's clock.
+            let mut steps = PeppyClock::wall()
+                .steps(Duration::from_millis(100))
+                .expect("a period longer than zero");
+            let mut capture_index = 0u32;
+            loop {
+                if let Ok(payload) = video_stream::build_message(
+                    video_stream::MessageHeader {
+                        frame: "camera_link".to_owned(),
+                        timestamp: clock.now().expect("the clock started"),
+                        capture_index,
+                    },
+                    "rgb8".to_owned(),
+                    640,
+                    480,
+                    vec![1, 2, 3],
+                ) {
+                    let _ = publisher.publish(payload).await;
+                }
+
+                capture_index = capture_index.wrapping_add(1);
+                steps.next_step().await;
+            }
+        });
+
+        Ok(())
+    })
+}
+```
+  </TabItem>
+</Tabs>
+
+`build_message` recibe cada campo de `message_format` en orden (sin argumento `node_runner`) y devuelve la carga útil que envía `publisher.publish`; en Rust devuelve un `Result` que desempaquetas y en Python devuelve la carga útil directamente y lanza una excepción si la entrada es inválida.
+Los objetos anidados se convierten en tipos generados cuyos campos coinciden con la definición del objeto: una estructura en Rust (`video_stream::MessageHeader`) y una dataclass en Python (`video_stream.MessageHeader`).
+
+Un productor publica un **único flujo** sin importar cuántos consumidores escuchen, y nunca conoce las vinculaciones que usan los consumidores para dirigirse a él.
+Iniciar el productor antes que cualquier consumidor (o después) es igualmente válido; los consumidores se conectan cuando aparecen. Un consumidor que se conecta más tarde comienza desde la siguiente publicación, o desde los mensajes retenidos en un topic con [retención](#retaining-the-latest-value).
+
+Para un topic con un formato de mensaje sencillo:
+
+```json5
+{
+  name: "message_stream",
+  description: "Each greeting, as text.",
+  qos_profile: "sensor_data",
+  message_format: {
+    message: "string"
+  }
+}
+```
+
+`build_message` acepta un único argumento de tipo cadena:
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.emitted_topics import message_stream
+
+publisher = await message_stream.declare_publisher(node_runner)
+payload = message_stream.build_message("hello world")
+await publisher.publish(payload)
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::emitted_topics::message_stream;
+
+let publisher = message_stream::declare_publisher(&node_runner).await?;
+let payload = message_stream::build_message("hello world".to_owned())?;
+publisher.publish(payload).await?;
+```
+  </TabItem>
+</Tabs>
+
+## Consumir un topic [#consuming-a-topic]
+
+Un nodo que recibe mensajes declara lo que consume bajo `interfaces.topics.consumes`.
+Las dependencias se declaran en `manifest.depends_on` y se referencian mediante `link_id` en la interfaz:
+
+<Tabs>
+  <TabItem label="Python">
+    ```json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "web_video_stream",
+        tag: "v1",
+        description: ["A web page that shows the video of one UVC camera. It needs no device."],
+        depends_on: {
+          nodes: [
+            { name: "uvc_camera", tag: "v1", link_id: "uvc_camera" },
+          ]
+        },
+      },
+      interfaces: {
+        topics: {
+          consumes: [
+            {
+              link_id: "uvc_camera",  // References depends_on.nodes[].link_id
+              name: "video_stream",         // Topic name on that node
+            },
+          ],
+        },
+      },
+      execution: {
+        language: "python",
+        build_cmd: ["uv", "sync"],
+        run_cmd: ["uv", "run", "web_video_stream"]
+      },
+    }
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "web_video_stream",
+        tag: "v1",
+        description: ["A web page that shows the video of one UVC camera. It needs no device."],
+        depends_on: {
+          nodes: [
+            { name: "uvc_camera", tag: "v1", link_id: "uvc_camera" },
+          ]
+        },
+      },
+      interfaces: {
+        topics: {
+          consumes: [
+            {
+              link_id: "uvc_camera",  // References depends_on.nodes[].link_id
+              name: "video_stream",         // Topic name on that node
+            },
+          ],
+        },
+      },
+      execution: {
+        language: "rust",
+        build_cmd: ["cargo", "build", "--release"],
+        run_cmd: ["./target/release/web_video_stream"]
+      },
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+:::note
+De forma predeterminada, los comandos `node add` y `node sync` requieren que el nodo destino ya esté en el stack de nodos para generar las interfaces adecuadas. La excepción es una dependencia cuyo slot admite un conjunto vinculado vacío (`cardinality: "zero_or_one"` o `"zero_or_more"`): `node add` la resuelve automáticamente mediante la caché de repositorios cuando no está en el stack.
+Si falta el nodo destino, verás un error como:
+```
+Error: `web_video_stream:v1` depends on `uvc_camera:v1`, but it does not exist in the stack
+```
+Pasa `peppy node sync --include-repositories` (`-r`) para permitir que el daemon recurra a la [caché de repositorios](/es/advanced_guides/repositories/#syncing-against-repositories) para las dependencias que no estén en el stack.
+:::
+
+:::tip
+Para depender de un contrato en lugar de un nodo productor concreto, de modo que cualquier nodo que lo implemente pueda llenar el slot al lanzar, declara la dependencia bajo `depends_on.contracts` en lugar de `depends_on.nodes`. Consulta la guía de [Implementación de contratos](/es/advanced_guides/contract_implementation/).
+:::
+
+### Recibir mensajes [#receiving-messages]
+
+El generador de código crea un módulo para cada topic consumido bajo `peppygen.consumed_topics` (Python) / `peppygen::consumed_topics` (Rust).
+Cada módulo respaldado por un slot se ubica en `<category>/<link_id>/<member>`, organizado según el `link_id` del autor.
+Por tanto, el módulo consumido es `consumed_topics/<link_id>/<topic_name>`, importado como `from peppygen.consumed_topics.uvc_camera import video_stream` (Python) / `peppygen::consumed_topics::uvc_camera::video_stream` (Rust); aquí el `link_id` es `uvc_camera` y el topic es `video_stream`.
+Llama a `subscribe` una vez para obtener una `Subscription` persistente y luego espera `next` por cada mensaje:
+
+<Tabs>
+  <TabItem label="Python">
+```python
+import asyncio
+
+from peppygen import NodeBuilder, NodeRunner
+from peppygen.parameters import Parameters
+from peppygen.consumed_topics.uvc_camera import video_stream
+
+
+async def receive_frames(node_runner: NodeRunner):
+    # Same subscribe() as every cardinality: it covers the slot's complete
+    # bound set, which for `one` is exactly one producer. The yielded
+    # ProducerRef is constant here, so the loop ignores it.
+    subscription = await video_stream.subscribe(node_runner)
+
+    async for _producer, frame in subscription:
+        print(f"frame: {frame.width}x{frame.height}")
+
+
+async def setup(_params: Parameters, node_runner: NodeRunner) -> list[asyncio.Task]:
+    return [asyncio.create_task(receive_frames(node_runner))]
+
+
+def main():
+    NodeBuilder().run(setup)
+
+
+if __name__ == "__main__":
+    main()
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::consumed_topics::uvc_camera::video_stream;
+use peppygen::{NodeBuilder, Parameters, Result};
+
+fn main() -> Result<()> {
+    NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+        // Same subscribe() as every cardinality: it covers the slot's complete
+        // bound set, which for `one` is exactly one producer. The yielded
+        // ProducerRef is constant here, so the loop ignores it.
+        let mut subscription = video_stream::subscribe(&node_runner).await?;
+
+        while let Some((_, frame)) = subscription.next().await? {
+            println!("frame: {}x{}", frame.width, frame.height);
+        }
+
+        Ok(())
+    })
+}
+```
+  </TabItem>
+</Tabs>
+
+`subscribe` solo toma `node_runner` (la referencia al ejecutor del nodo) y devuelve una `Subscription` que cubre el **conjunto completo de productores vinculados** del slot: una suscripción en red fijada por productor vinculado, fusionada del lado del cliente detrás de la única API `subscribe()`. La forma es idéntica para todas las [cardinalidades](#dependency-cardinality); solo cambia el tamaño del conjunto vinculado. Esperar `subscription.next()` produce:
+- un par `(producer, message)` por cada mensaje (`Ok(Some((producer, message)))` en Rust), donde `producer` es un `ProducerRef` con la identidad completa en red `(core_node, instance_id)` del publicador para distinguir mensajes de distintos productores vinculados, y `message` es el mensaje deserializado con campos que coinciden con el `message_format` del topic.
+- `None` (`Ok(None)` en Rust) cuando el nodo se está apagando y no quedan mensajes en cola, o cuando se cierra el entorno de ejecución.
+- un error si una carga útil recibida no se puede deserializar: `Err(..)` en Rust o una excepción en Python. El error indica el tipo de mensaje que falló al decodificarse, y no cierra la suscripción ni reduce el conjunto vinculado.
+
+Cada suscripción subyacente mantiene un búfer en orden, así que un mensaje publicado entre llamadas a `next` se conserva sin perderse; itera sobre `next` y nada se perderá entre iteraciones. En un topic con [retención](#retaining-the-latest-value), `next` entrega los mensajes retenidos de un productor antes que los posteriores, aunque un mensaje que ya estaba en tránsito al iniciar la suscripción puede llegar primero, en cuyo caso los retenidos más antiguos no se entregan. El orden de los mensajes se conserva de forma independiente por productor (no se promete un orden total entre distintos productores), y los productores listos se combinan de forma equitativa para que uno muy activo no deje sin atender indefinidamente a otro. `ProducerRef` implementa `Eq + Hash`, así que sirve directamente como clave para estado por productor; para seguir a un solo productor, filtra por el productor devuelto.
+
+No existen argumentos en el punto de llamada para seleccionar productores. Qué productores llegan a un slot se decide enteramente mediante las vinculaciones de la aplicación (consulta [Vinculaciones y enrutamiento](#bindings-and-routing) más abajo): un slot solo recibe mensajes de las instancias productoras vinculadas a él, y cada vinculación resuelta incluye la dirección completa en red `(core_node, instance_id)` del productor, por lo que el slot nunca puede coincidir con un productor que simplemente comparta `instance_id` en otro core node. Los segmentos del productor de una expresión clave nunca llevan comodines: un router federado reenvía tráfico únicamente para los productores vinculados explícitamente, y cada suscriptor permanece completamente fijado (y auditable) en el espacio de administración de honez. Esa misma identidad completa es la que `next` devuelve con cada mensaje, de modo que un consumidor puede pasarla directamente a cualquier llamada dirigida a un productor (un `ProducerRef` obtenido de la propia suscripción del slot pertenece al conjunto vinculado del slot por construcción).
+
+Cada módulo generado de topic, servicio y acción consumidos expone también un descriptor de acceso de productores vinculados para su slot, que devuelve los productores vinculados al slot en el momento de la llamada, en orden del plan. El tipo de retorno codifica exactamente la garantía que la [validación de lanzamiento](#validator-rules) estableció para la [cardinalidad](#dependency-cardinality) del slot:
+
+```rust
+// Generated for every consumed module of a `cardinality: "one"` slot,
+// replacing bound_producers() for that slot.
+pub fn bound_producer(node_runner: &crate::NodeRunner) -> &ProducerRef;
+
+// Generated for every consumed module of a `cardinality: "zero_or_one"` slot:
+// the same singular name returning an Option, `None` wherever the deployment
+// wrote the slot vacant.
+pub fn bound_producer(node_runner: &crate::NodeRunner) -> Option<&ProducerRef>;
+
+// Generated for every consumed module of a `cardinality: "one_or_more"` slot:
+// a never-empty ordered set whose first() is infallible.
+pub fn bound_producers(node_runner: &crate::NodeRunner) -> NonEmptyProducers;
+
+// Generated for every consumed module of a `cardinality: "zero_or_more"` slot:
+// a plain, possibly empty list, so the empty branch is forced by the type
+// and is never dead code.
+pub fn bound_producers(node_runner: &crate::NodeRunner) -> Vec<ProducerRef>;
+
+// Generated beside bound_producers() for every consumed module of a
+// `one_or_more` slot: the same set, each member with the copy its instance
+// belongs to.
+pub fn bound_members(node_runner: &crate::NodeRunner) -> NonEmptyMembers;
+
+// Generated beside bound_producers() for every consumed module of a
+// `zero_or_more` slot.
+pub fn bound_members(node_runner: &crate::NodeRunner) -> Vec<BoundMember>;
+```
+
+Python refleja esta distinción por nombre y anotación de tipos: un slot `one` genera `bound_producer(node_runner) -> peppylib.ProducerRef`, un slot `zero_or_one` genera `bound_producer(node_runner) -> Optional[peppylib.ProducerRef]`, y las cardinalidades múltiples generan `bound_producers(node_runner) -> List[peppylib.ProducerRef]` (documentado como nunca vacío para `one_or_more`) y `bound_members(node_runner) -> List[peppylib.BoundMember]`.
+
+Cada miembro de un slot `one_or_more` o `zero_or_more` es un `BoundMember`: su campo `producer` es el `ProducerRef` con el que la suscripción del slot etiqueta los mensajes, y su campo `copy` es la [copia](/es/guides/launch_files/#copies) a la que pertenece la instancia productora, o `None` para una instancia que el archivo lanzador despliega fuera de cualquier copia. Un objeto `copy` contiene el `name` de la copia y el `instance_id` escrito en el fragmento de la copia, que es el nombre de la instancia dentro de la copia. Un nodo que agrupa miembros de varias copias los organiza por `copy.name` e identifica a cada uno dentro de su copia por `copy.instance_id`; uno que llama a un miembro pasa su `producer` a las llamadas de servicios y acciones del slot. `peppy stack list` imprime la copia junto a cada miembro (`alpha_arm_inst@cn-robot [copy alpha]`).
+
+Un [slot observador](/es/advanced_guides/pairing/#observing-several-pairings-through-one-slot) tipa su propio descriptor de acceso `source()` / `sources()` de las mismas cuatro formas según su cardinalidad.
+
+Todos los módulos que comparten el `link_id` del slot devuelven el mismo conjunto en el mismo orden. El conjunto es el que vincula el despliegue: la desconexión de un productor no lo reduce, no activa descubrimiento ni provoca revinculación automática. En un slot `one_or_more` o `zero_or_more`, el despliegue lo modifica mientras el nodo se ejecuta cuando una [copia se incorpora o se retira](/es/guides/launch_files/#copies), así que el descriptor de acceso devuelve el conjunto tal como está al invocarlo y `subscribe` sigue esos cambios. Por tanto, un cambio de cardinalidad es visible en tiempo de compilación en el nodo consumidor: el tipo del descriptor cambia y cada punto de llamada que dependía de la garantía anterior debe revisarse. Esto es intencionado: un cambio de cardinalidad es un cambio semántico en el nodo.
+
+### Recibir mensajes de forma continua [#receiving-messages-continuously]
+
+Para recibir mensajes de forma continua, suscríbete una vez e itera sobre `next`.
+La suscripción mantenida conserva cada mensaje en orden de llegada, de modo que el bucle nunca pierde un mensaje publicado entre iteraciones.
+Cada mensaje se procesa en una tarea independiente para no bloquear el bucle de recepción:
+
+<Tabs>
+  <TabItem label="Python">
+```python
+import asyncio
+import sys
+
+from peppygen import NodeBuilder, NodeRunner
+from peppygen.parameters import Parameters
+from peppygen.consumed_topics.uvc_camera import video_stream
+
+
+async def process_frame(producer, frame):
+    print(
+        f"got {frame.width}x{frame.height} frame "
+        f"from {producer.core_node}/{producer.instance_id}"
+    )
+
+
+async def receive_frames(node_runner: NodeRunner):
+    try:
+        subscription = await video_stream.subscribe(node_runner)
+    except Exception as e:
+        print(f"Failed to subscribe: {e}", file=sys.stderr)
+        return
+
+    # The subscription is an async iterator; the loop ends when it closes.
+    # Hold a reference to each task until it finishes, otherwise the event
+    # loop may garbage-collect it mid-flight.
+    tasks: set[asyncio.Task] = set()
+    async for producer, frame in subscription:
+        task = asyncio.create_task(process_frame(producer, frame))
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+
+
+async def setup(_params: Parameters, node_runner: NodeRunner) -> list[asyncio.Task]:
+    return [asyncio.create_task(receive_frames(node_runner))]
+
+
+def main():
+    NodeBuilder().run(setup)
+
+
+if __name__ == "__main__":
+    main()
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use std::sync::Arc;
+use peppygen::consumed_topics::uvc_camera::video_stream;
+use peppygen::{NodeBuilder, NodeRunner, Parameters, Result};
+
+fn main() -> Result<()> {
+    NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+        tokio::spawn(receive_frames(node_runner));
+        Ok(())
+    })
+}
+
+async fn receive_frames(node_runner: Arc<NodeRunner>) {
+    let mut subscription = match video_stream::subscribe(&node_runner).await {
+        Ok(subscription) => subscription,
+        Err(e) => {
+            eprintln!("Failed to subscribe: {e}");
+            return;
+        }
+    };
+
+    loop {
+        match subscription.next().await {
+            Ok(Some((producer, frame))) => {
+                tokio::spawn(async move {
+                    println!(
+                        "got {}x{} frame from {}/{}",
+                        frame.width, frame.height, producer.core_node, producer.instance_id
+                    );
+                });
+            }
+            Ok(None) => break,
+            Err(e) => {
+                eprintln!("Error receiving frame: {e}");
+                break;
+            }
+        }
+    }
+}
+```
+  </TabItem>
+</Tabs>
+
+En Python, `Subscription` es también un iterador asíncrono: `async for producer, message in subscription` equivale a iterar sobre `next` y se detiene limpiamente cuando se cierra la suscripción.
+
+### Consumir un conjunto vinculado de cardinalidad múltiple [#consuming-a-multi-cardinality-bound-set]
+
+Nada cambia en el punto de llamada cuando la [cardinalidad](#dependency-cardinality) del slot admite varios productores: la misma llamada única a `subscribe()` cubre a todos los productores vinculados, y el `ProducerRef` devuelto diferencia cada flujo. `ProducerRef` implementa `Eq + Hash`, así que sirve directamente como clave para el estado por productor:
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.consumed_topics.camera import video_stream
+
+
+async def count_frames(node_runner):
+    # One subscription covering every producer bound to the `camera`
+    # slot; the yielded producer tells per-camera streams apart.
+    subscription = await video_stream.subscribe(node_runner)
+
+    frames_per_camera: dict = {}
+    async for producer, frame in subscription:
+        frames_per_camera[producer] = frames_per_camera.get(producer, 0) + 1
+        print(
+            f"frame from {producer.instance_id}@{producer.core_node}: "
+            f"{frame.width}x{frame.height} "
+            f"(total from this camera: {frames_per_camera[producer]})"
+        )
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::consumed_topics::camera::video_stream;
+use peppygen::{NodeBuilder, Parameters, ProducerRef, Result};
+use std::collections::HashMap;
+
+fn main() -> Result<()> {
+    NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+        // One subscription covering every producer bound to the `camera`
+        // slot. The shape is identical for every cardinality; only the
+        // size of the bound set changes.
+        // `one`: the subscription covers exactly one producer.
+        // `one_or_more`: the merged subscription covers at least one producer.
+        // `zero_or_one` written vacant, or `zero_or_more` bound to nothing:
+        // the slot is empty; the subscription then yields nothing until the
+        // node stops.
+        let mut subscription = video_stream::subscribe(&node_runner).await?;
+
+        let mut frames_per_camera: HashMap<ProducerRef, u64> = HashMap::new();
+        while let Some((producer, frame)) = subscription.next().await? {
+            *frames_per_camera.entry(producer.clone()).or_insert(0) += 1;
+            println!(
+                "frame from {}@{}: {}x{} (total from this camera: {})",
+                producer.instance_id,
+                producer.core_node,
+                frame.width,
+                frame.height,
+                frames_per_camera[&producer],
+            );
+        }
+        Ok(())
+    })
+}
+```
+  </TabItem>
+</Tabs>
+
+Para seguir una sola cámara en su lugar, filtra por el productor devuelto (`bound_producers()` enumera los miembros en orden del plan).
+
+## Vinculaciones y enrutamiento [#bindings-and-routing]
+
+El enrutamiento es **totalmente del lado del consumidor**. Los productores publican de forma incondicional y no saben nada de las vinculaciones; solo los slots `depends_on` del consumidor y las vinculaciones de la aplicación que los rellenan deciden qué instancia productora llega a cada slot. (Los topics de [emparejamiento](/es/advanced_guides/pairing/) son la única excepción: un slot de emparejamiento se enruta mediante el propio par, establecido con `--link` al iniciar la instancia, no mediante una vinculación.)
+
+Una vinculación tiene la forma `KEY: VALUE`, donde `KEY` es un `link_id` declarado en `depends_on` del consumidor y `VALUE` selecciona la instancia o instancias productoras destino del slot. Cada destino vinculado crea un canal privado unidireccional desde esa instancia productora hacia el slot del consumidor: un slot de cardinalidad múltiple se expande en N aristas vinculadas independientes seleccionadas por la aplicación que comparten el mismo `link_id`. Cuántos destinos acepta un slot viene dado por su [cardinalidad](#dependency-cardinality) declarada; no existe alternativa comodín ni descubrimiento, solo productores vinculados explícitamente.
+
+En una configuración de lanzador / stack:
+
+```json5
+{
+  source: { name: "consumer:v1" },
+  instances: [{
+    instance_id: "my_consumer",
+    links: { uvc_camera: "my-camera-instance" },
+  }],
+}
+```
+
+o, al lanzar un solo nodo durante el desarrollo:
+
+```sh
+peppy node run --link uvc_camera@my-camera-instance web_video_stream:v1
+```
+
+:::note
+`peppy node run` y `peppy node add --run` rechazan un `--link` cuya instancia destino no tiene proceso activo, es decir, un destino en estado `restarting`, `finished` o `failed`. Espera a que un destino `restarting` pase a `running` para enlazarlo, o detén un destino `finished` o `failed` con `peppy node stop` para limpiarlo y vuelve a iniciarlo tal como se arrancó antes de enlazarlo.
+:::
+
+### Cardinalidad de dependencias [#dependency-cardinality]
+
+Cada entrada de `depends_on.contracts`, `depends_on.nodes`, `depends_on.pairing_observers` y `depends_on.pairings` puede declarar una `cardinality`, que restringe cuántos orígenes puede vincular la aplicación al slot: productores en los dos primeros casos, [emparejamientos observados](/es/advanced_guides/pairing/#observing-several-pairings-through-one-slot) en el tercero y [pares](/es/advanced_guides/pairing/#pairing-with-several-peers-through-one-slot) en el cuarto.
+
+```json5
+depends_on: {
+  contracts: [
+    { name: "uvc_camera", tag: "v1", link_id: "camera", cardinality: "one_or_more" },
+  ],
+}
+```
+
+| Cardinalidad     | Destinos únicos válidos | Tipos de slot donde es válida       | Vinculación omitida | Al incorporar y retirar copias |
+| --------------- | -------------------- | ------------------------------- | --------------- | ------------------ |
+| `one` / omitida | exactamente 1            | productor, observador, participante | error           | sin cambios |
+| `zero_or_one`   | 0 o 1               | productor, observador, participante | error: enlázalo o escríbelo como `{ vacant: "<why>" }` | sin cambios, salvo un slot participante al que se empareje una copia |
+| `one_or_more`   | 1 o más            | productor, observador, participante | error           | crece y se reduce |
+| `zero_or_more`  | 0 o más            | productor, observador, participante | conjunto vacío       | crece y se reduce |
+
+`zero_or_one` es la única cardinalidad en la que una [vacante](/es/guides/launch_files/#links-optional) es legal, tanto en un slot de productor como en un slot observador o participante: su estado vacío se escribe explícitamente en lugar de omitirse, de modo que un slot que nadie mencionó sigue siendo un error y "este equipo deliberadamente no tiene uno" se distingue de "quien escribió este lanzador lo olvidó".
+
+La forma del valor de la vinculación refleja la cardinalidad del slot. Un slot escalar (`one` o `zero_or_one`) acepta únicamente una cadena escalar, igual que arriba. Un slot `one_or_more` o `zero_or_more` acepta un **array** de identificadores de instancia; para `zero_or_more`, el array vacío `[]` es una definición válida equivalente a omitir la vinculación por completo:
+
+```json5
+links: {
+  camera: ["front_camera", "rear_camera"],
+}
+```
+
+Cualquier otra combinación produce un error: un array en un slot escalar (incluidos arrays de un solo elemento), un escalar en un slot múltiple y un array vacío en un slot `one_or_more` (cardinalidad no satisfecha). La CLI refleja la forma de array mediante repetición, que se acumula en un slot múltiple y sigue siendo un error estricto en un slot escalar. El conjunto vacío de un slot `zero_or_more` no tiene indicador dedicado, basta omitirlo; el de un slot `zero_or_one` se indica con `--vacant-link 'SLOT=<why>'`, porque debe declararse explícitamente:
+
+```sh
+peppy node run --link camera@front_camera --link camera@rear_camera web_video_stream:v1
+```
+
+Cómo se comporta la cardinalidad en tiempo de ejecución según el tipo de slot:
+
+- **Slots de productor (`nodes` / `contracts`)**: la cardinalidad restringe el conjunto vinculado *planificado*, no el estado activo en tiempo de ejecución. Un productor que falla nunca reduce el conjunto ni dispara descubrimiento. En slots `one_or_more` / `zero_or_more`, el conjunto cambia solo cuando una [copia se incorpora o se retira](/es/guides/launch_files/#copies) (la retirada rechaza dejar vacío un slot `one_or_more`).
+- **Slots observadores**: el mismo crecimiento y reducción dinámicos al incorporar o retirar copias, más actualizaciones en vivo del estado de cada miembro por parte del daemon.
+- **Slots participantes de emparejamiento**: se cuentan en pares activos; crecen al incorporarse copias y se reducen cuando cualquiera de los extremos se detiene (por lo que las lecturas en ejecución pueden mostrar temporalmente menos pares que el mínimo del lanzamiento).
+
+Los descriptores de acceso generados codifican la cardinalidad directamente en su nombre y tipo de retorno (de modo que cambiar la cardinalidad aparece como cambio de compilación/tipo en cada punto de llamada):
+
+| Cardinalidad | Descriptor de slot productor | Descriptor de slot observador |
+|---|---|---|
+| `one` | `bound_producer()` -> `ProducerRef` | `source()` -> `ObservedSource` |
+| `zero_or_one` | `bound_producer()` -> `Option<ProducerRef>` | `source()` -> `Option<ObservedSource>` |
+| `one_or_more` | `bound_producers()` -> conjunto no vacío (`first()` infalible) | `sources()` -> conjunto no vacío |
+| `zero_or_more` | `bound_producers()` -> lista (posiblemente vacía) | `sources()` -> lista (posiblemente vacía) |
+
+Para un slot vacío (`zero_or_one` vacante o `zero_or_more` sin vincular), `subscribe()` simplemente no emite nada hasta que el nodo se detenga. Para [servicios](/es/advanced_guides/services/) y [acciones](/es/advanced_guides/actions/), los llamantes siempre eligen un destino del conjunto vinculado del slot.
+
+#### Ejemplo práctico: un slot que puede no vincular nada [#worked-example-a-slot-that-may-bind-nothing]
+
+Un receptor cuyo slot `greeter` está declarado como `zero_or_one`: un equipo que incluye un saludador enlaza uno, y un equipo que no lo incluye lo declara explícitamente. El manifiesto es toda la declaración:
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={optionalReceiverPythonConfig} lang="json5" title="peppy.json5" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={optionalReceiverRustConfig} lang="json5" title="peppy.json5" />
+  </TabItem>
+</Tabs>
+
+El descriptor de acceso generado es escalar y responde con los dos casos que admite la cardinalidad, de modo que el nodo lee su propio cableado sin tener que interpretar un conjunto:
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={optionalReceiverPython} lang="python" title="src/optional_receiver/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={optionalReceiverRust} lang="rust" title="src/main.rs" />
+  </TabItem>
+</Tabs>
+
+Ambos estados son despliegues del mismo nodo. Vinculado:
+
+```sh
+peppy node run --link greeter@hello_world_param_1 optional_receiver:v1
+```
+
+Vacío, con el motivo registrado en la instancia:
+
+```sh
+peppy node run --vacant-link 'greeter=this rig ships without a greeter' optional_receiver:v1
+```
+
+Omitir `greeter` por completo al ejecutar sigue siendo un error, lo cual distingue el segundo comando de un lanzador que olvidó el slot.
+
+### Enrutamiento por mensaje [#per-message-routing]
+
+Para cada mensaje que publica un productor, cada instancia consumidora aplica una sola regla en sus propios slots: el mensaje se entrega a todo slot cuyo conjunto vinculado nombre al productor, y a ningún otro slot. Un productor que no aparece en ninguna vinculación es ignorado por completo por el consumidor; no existe alternativa comodín. Suscribirse con comodines y filtrar en el proceso se omite deliberadamente: un comodín expresa interés por todos los productores del contrato en el mismo espacio de nombres, lo que haría que un router federado reenviara por la malla tráfico de productores no vinculados y el conjunto vinculado dejaría de ser auditable en el espacio de administración de honez.
+
+### Ejemplo práctico: `openarm01_backbone` [#worked-example-openarm01_backbone]
+
+Un consumidor que conecta dos cámaras de profundidad específicas a slots dedicados en las muñecas:
+
+```json5
+// openarm01_backbone/peppy.json5
+{
+  manifest: {
+    name: "openarm01_backbone",
+    tag: "v1",
+    description: ["The backbone of an OpenArm with a depth camera on each wrist."],
+    depends_on: {
+      contracts: [
+        { name: "depth_camera", tag: "v1", link_id: "wrist_left_camera" },
+        { name: "depth_camera", tag: "v1", link_id: "wrist_right_camera" },
+      ],
+    },
+  },
+  // ...
+}
+```
+
+Y el lanzador que lo vincula:
+
+```json5
+// peppy_launcher.json5
+{
+  description: ["An OpenArm backbone with a depth camera on each wrist. It needs the arm and the two cameras."],
+  deployments: [
+    { source: { name: "depth_camera:v1" }, instances: [
+      { instance_id: "left_cam" },
+      { instance_id: "right_cam" },
+    ]},
+    { source: { name: "openarm01_backbone:v1" }, instances: [
+      { instance_id: "backbone_inst_1", links: {
+        wrist_left_camera: "left_cam",
+        wrist_right_camera: "right_cam",
+      }},
+    ]},
+  ],
+}
+```
+
+De este manifiesto se desprenden tres garantías contractuales:
+
+1. Un fotograma de `left_cam` llega únicamente al slot `wrist_left_camera`.
+2. Un fotograma de `right_cam` llega únicamente al slot `wrist_right_camera`.
+3. Si se eliminara la línea de vinculación de `wrist_right_camera`, el lanzamiento se rechazaría: todo slot declarado salvo `zero_or_more` debe estar vinculado. Un productor que no aparezca en ninguna vinculación simplemente se ignora, pero un slot declarado `one` o `one_or_more` sin vinculación es un error, no un hueco silencioso.
+
+Tanto los slots dedicados (un `link_id` por cámara, como aquí) como un único slot de cardinalidad múltiple (`cameras: ["left_cam", "right_cam"]`) son diseños válidos. Los slots dedicados dan a cada productor un rol distinto en el código; un slot múltiple trata a los productores como un conjunto de N elementos equivalentes tras una misma API.
+
+### Reglas del validador [#validator-rules]
+
+El validador del lanzador ejecuta estas comprobaciones antes de iniciar el stack:
+
+1. **Cada `KEY` debe nombrar un slot declarado, y cada slot declarado debe resolverse.** Un `--link KEY@VALUE` (o entrada `links:` del lanzador) cuya `KEY` no coincida con ningún `link_id` de `depends_on.{nodes,contracts}` se rechaza; no existen claves libres. En sentido inverso, un slot declarado `one` o `one_or_more` omitido en las vinculaciones hace fallar el lanzamiento con un error por cada slot sin satisfacer; un slot `zero_or_more` sin vinculación se resuelve en el conjunto vacío.
+2. **La forma del valor debe coincidir con la cardinalidad del slot.** Un slot `one` solo acepta un escalar (un array se rechaza, incluidos los de un solo elemento y los vacíos), un slot múltiple solo acepta un array (un escalar se rechaza) y un array vacío solo cumple con `zero_or_more` (en `one_or_more` es un error de cardinalidad no satisfecha). Los indicadores `--link KEY@…` repetidos no tienen estructura de array y se comprueban por recuento: más de una aparición en un slot `one` se rechaza. Los destinos duplicados dentro de un mismo slot se rechazan en lugar de deduplicarse.
+3. **Cada destino debe satisfacer el slot, comprobado por cada instancia vinculada.** Para slots de nodo, el par `(node_name, node_tag)` de cada productor destino debe coincidir con el par declarado en el slot (`BindingTargetMismatch` en caso contrario). Para slots de contrato, `manifest.implements` de cada destino debe incluir el `(name, tag)` del slot (`BindingContractNotImplemented` en caso contrario); consulta [Implementación de contratos](/es/advanced_guides/contract_implementation/) para ver las reglas de implementación.
+4. **Unicidad de `instance_id` en todo el stack.** Cada `instance_id` debe ser único en todo el stack, no solo dentro de un grupo `(node_name, node_tag)`. La sintaxis `--link` nombra productores por `instance_id`, así que reutilizar uno entre dos tipos de nodo distintos haría ambigua la vinculación.
+5. **Las vinculaciones quedan selladas con el `core_node` del productor.** La sintaxis `--link KEY@instance_id` nombra a los productores solo por `instance_id`, pero la red los direcciona por el par completo `(core_node, instance_id)`, ya que `instance_id` solo es único dentro de un stack. El validador sella en la vinculación el `core_node` resuelto de cada instancia productora destino (la máquina donde el lanzador ubica esa instancia, que es el daemon lanzador únicamente en el caso de una sola máquina), de modo que el entorno de ejecución nunca coincide solo por `instance_id`: un slot se suscribe con ambos campos de red fijados. Un productor en otro core node que coincida en `instance_id` nunca puede alimentar un slot vinculado. El orden de los miembros del conjunto vinculado es el orden del plan: el orden del array en el lanzador (o el orden de los indicadores en la CLI), seguido por los miembros que añade cada copia incorporada en el orden en que se incorporaron, conservado literalmente en la configuración de ejecución y en cada conjunto entregado por el daemon.
+
+## Tipos de formato de mensajes [#message-format-types]
+
+El campo `message_format` admite los siguientes tipos de campo (consulta la [referencia de formato de mensajes](/es/reference/message_format/) para el sistema de tipos completo, incluidos modificadores y reglas de anidación):
+
+| Tipo       | Tipo en Rust           | Tipo en Python                   |
+|------------|------------------------|----------------------------------|
+| `"bool"`   | `bool`                 | `bool`                           |
+| `"u8"`     | `u8`                   | `int`                            |
+| `"u16"`    | `u16`                  | `int`                            |
+| `"u32"`    | `u32`                  | `int`                            |
+| `"u64"`    | `u64`                  | `int`                            |
+| `"i8"`     | `i8`                   | `int`                            |
+| `"i16"`    | `i16`                  | `int`                            |
+| `"i32"`    | `i32`                  | `int`                            |
+| `"i64"`    | `i64`                  | `int`                            |
+| `"f32"`    | `f32`                  | `float`                          |
+| `"f64"`    | `f64`                  | `float`                          |
+| `"string"` | `String`               | `str`                            |
+| `"bytes"`  | `Vec<u8>`              | `bytes`                          |
+| `"time"`   | `std::time::SystemTime`| `float` (segundos época Unix)    |
+
+Los campos también pueden usar tipos complejos:
+
+- **Objeto**: una estructura anidada en Rust, una dataclass generada en Python:
+  ```json5
+  header: {
+    $type: "object",
+    frame: "string",
+    timestamp: "time",
+    capture_index: "u32"
+  }
+  ```
+- **Array**: una lista de longitud variable (`Vec<T>` en Rust, `list[T]` en Python; un array de `u8` se corresponde con `Vec<u8>` / `bytes`):
+  ```json5
+  data: {
+    $type: "array",
+    $items: "u8"
+  }
+  ```
+- **Array de longitud fija**: un array con un tamaño conocido (`[T; N]` en Rust, un `list[T]` que debe contener exactamente `N` elementos en Python; el tipo de elemento `u8` es la excepción y llega como `bytes` en Python con independencia de `$length`):
+  ```json5
+  position: {
+    $type: "array",
+    $items: "f32",
+    $length: 3
+  }
+  ```
+- **Opcional**: un campo que puede faltar (`Option<T>` en Rust, `Optional[T]` en Python):
+  ```json5
+  label: {
+    $type: "string",
+    $optional: true
+  }
+  ```

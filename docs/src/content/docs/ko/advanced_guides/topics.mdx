@@ -1,0 +1,933 @@
+---
+title: 토픽
+description: Peppy에서 토픽을 사용하는 방법
+sidebar:
+  order: 2
+---
+
+import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
+
+import optionalReceiverRustConfig from '../../guides/snippets/rust/optional_receiver/peppy.json5?raw';
+import optionalReceiverRust from '../../guides/snippets/rust/optional_receiver/src/main.rs?raw';
+
+import optionalReceiverPythonConfig from '../../guides/snippets/python/optional_receiver/peppy.json5?raw';
+import optionalReceiverPython from '../../guides/snippets/python/optional_receiver/src/optional_receiver/__main__.py?raw';
+
+토픽은 노드 간의 **발행-구독(publish-subscribe)** 통신 패턴을 구현합니다.
+노드는 메시지를 발행하기 위해 토픽을 *송출(emit)*하고, 다른 노드들은 메시지를 수신하기 위해 그 토픽을 *소비(consume)*합니다.
+
+센서 측정값, 카메라 프레임, 상태 업데이트 등 시간의 흐름에 따라 계속 흘러가는 단방향 데이터 스트림에 토픽을 사용하세요.
+여러 컨슈머가 동일한 토픽을 동시에 구독할 수 있습니다.
+
+토픽은 두 가지 상위 개념의 기반이기도 합니다. 프로듀서가 독립적인 컨트랙트 문서에 정의된 토픽 계약을 구현하는 [컨트랙트 구현](/ko/advanced_guides/contract_implementation/)과, 두 노드 인스턴스가 2-역할 계약을 통해 양방향 1:1로 토픽을 주고받는 [페어링](/ko/advanced_guides/pairing/)이 그것입니다. 모든 통신 메커니즘을 나란히 비교한 선택 가이드는 [통신 패턴 선택하기](/ko/advanced_guides/communication_patterns/)를 참고하세요.
+
+## 토픽 송출 [#emitting-a-topic]
+
+메시지를 발행하는 노드는 `peppy.json5`의 `interfaces.topics.emits` 아래에 토픽을 선언합니다.
+각 토픽은 `name`, [`description`](/ko/reference/concepts/#descriptions), `qos_profile`, `message_format`을 정의하며, 선택적으로 [`retention`](#retaining-the-latest-value)과 [`rate_hz`](#declaring-a-rate)도 선언할 수 있습니다.
+
+<Tabs>
+  <TabItem label="Python">
+    ```json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "uvc_camera",
+        tag: "v1",
+        description: ["The driver of a UVC camera: it streams the frames of the camera. It needs a UVC camera on its machine."],
+      },
+      interfaces: {
+        topics: {
+          emits: [
+            {
+              name: "video_stream",
+              description: "Each picture of the camera, with its size and its encoding.",
+              qos_profile: "sensor_data",
+              message_format: {
+                header: {
+                  $type: "object",
+                  frame: "string",
+                  timestamp: "time",
+                  capture_index: "u32"
+                },
+                encoding: "string",
+                width: "u32",
+                height: "u32",
+                data: {
+                  $type: "array",
+                  $items: "u8"
+                }
+              }
+            }
+          ],
+        },
+      },
+      execution: {
+        language: "python",
+        build_cmd: ["uv", "sync"],
+        run_cmd: ["uv", "run", "uvc_camera"]
+      },
+    }
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "uvc_camera",
+        tag: "v1",
+        description: ["The driver of a UVC camera: it streams the frames of the camera. It needs a UVC camera on its machine."],
+      },
+      interfaces: {
+        topics: {
+          emits: [
+            {
+              name: "video_stream",
+              description: "Each picture of the camera, with its size and its encoding.",
+              qos_profile: "sensor_data",
+              message_format: {
+                header: {
+                  $type: "object",
+                  frame: "string",
+                  timestamp: "time",
+                  capture_index: "u32"
+                },
+                encoding: "string",
+                width: "u32",
+                height: "u32",
+                data: {
+                  $type: "array",
+                  $items: "u8"
+                }
+              }
+            }
+          ],
+        },
+      },
+      execution: {
+        language: "rust",
+        build_cmd: ["cargo", "build", "--release"],
+        run_cmd: ["./target/release/uvc_camera"]
+      },
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+`qos_profile`은 이 토픽에 대한 **퍼블리셔의** 전달 동작을 설정합니다. 컨슈머는 항상 표준 프로필로 구독합니다. 사용할 수 있는 프로필은 다음과 같습니다.
+- **`sensor_data`**: 간헐적인 손실이 허용되는 고빈도 데이터에 최적화되어 있습니다.
+- **`standard`**: 대부분의 사례에 적합한 균형 잡힌 기본값입니다. `qos_profile`을 생략했을 때의 기본값입니다.
+- **`reliable`**: 혼잡 시 메시지를 버리지 않고 대기하며, 대신 지연 시간이 늘어날 수 있습니다.
+- **`critical`**: `reliable`과 동일한 혼잡 시 대기 보장을 제공하면서, 안전에 중요한 데이터의 지연을 최소화하기 위해 최고 스케줄링 우선순위와 즉시 전송(express batching)으로 발송합니다.
+
+### 주기 선언 [#declaring-a-rate]
+
+알려진 주기로 도착해야 하는 토픽은 0보다 큰 헤르츠 값(`1e-9`에서 `1e9` 사이)을 `rate_hz`로 선언하거나, 파라미터로 주기를 받는 노드의 경우 `"${parameters:<path>}"`로 선언합니다.
+
+```json5
+{
+  name: "video_stream",
+  description: "Each picture of the camera, with its size and its encoding.",
+  qos_profile: "sensor_data",
+  rate_hz: 30,
+  message_format: { /* ... */ },
+}
+```
+
+이 주기는 노드가 발행하는 방식을 바꾸지 않으며, 실제 발행 속도는 노드 코드가 결정합니다. 이는 데몬이 검사하는 약속입니다. 모든 노드는 자신이 발행하고 수신하는 각 토픽의 메시지 수를 집계하며, 선언된 주기의 75% 미만으로 발행되는 토픽이 있으면 데몬이 이를 표시하여 `peppy stack list`에서 해당 인스턴스가 `degraded`로 나타납니다. [`peppy stack topics`](/ko/advanced_guides/stack_topics/)는 주기 선언 여부와 관계없이 모든 토픽의 주기, 손실, 전달 지연을 보여 주며, 컨트랙트·페어링·런처 등 다른 위치에서 주기를 선언하는 방법은 [스택 토픽](/ko/advanced_guides/stack_topics/#declaring-the-rate-of-a-topic)을 참고하세요.
+
+### 최신 값 보존 [#retaining-the-latest-value]
+
+기본적으로 토픽은 **실시간 전용(live only)**이므로 구독자는 구독 시점 이후에 발행된 메시지만 받습니다. 로봇 모드나 배터리 잔량 같은 상태 토픽에는 송출 토픽에 `retention`을 설정하여, 늦게 합류한 구독자가 실시간 업데이트를 받기 전에 가장 최근에 캐싱된 값을 즉시 전달받도록 할 수 있습니다.
+
+```json5
+{
+  name: "robot_mode",
+  description: "The mode of the robot, each time it changes.",
+  qos_profile: "reliable",
+  retention: { latest: 1 },
+  message_format: {
+    mode: "string"
+  }
+}
+```
+
+| `retention` | 새 구독자에게 전달되는 내용 |
+|---|---|
+| `{ latest: 1 }` | 가장 최근 메시지 1개. |
+| `{ latest: 5 }` | 가장 최근 메시지 최대 5개를 오래된 순서대로 전달(최대 `1024`; `{ latest: 0 }`은 실시간 전용). |
+
+컨트랙트에서도 토픽에 동일한 방식으로 `retention`을 선언하여 모든 구현 프로듀서가 일관되게 보존하도록 할 수 있습니다.
+
+```json5
+interfaces: {
+  topics: [
+    {
+      name: "robot_mode",
+      description: "The mode of the robot, each time it changes.",
+      retention: { latest: 5 },
+      message_format: {
+        mode: "string"
+      }
+    }
+  ]
+}
+```
+
+컨슈머 측에서는 매니페스트나 코드를 수정할 필요가 없습니다. `peppy node sync`가 프로듀서나 컨트랙트에서 보존 정책을 읽어 생성된 `subscribe`에 반영합니다(프로듀서의 보존 정책이 바뀌면 컨슈머에서 `peppy node sync`를 다시 실행하세요).
+
+보존 기능의 보장과 제한 사항은 다음과 같습니다.
+
+- **프로듀서별 메모리 내 저장**: 각 프로듀서 인스턴스는 자신의 프로세스가 살아 있는 동안(퍼블리셔 핸들을 드롭한 뒤에도) 자신의 최신 메시지를 메모리에 유지합니다. 첫 발행 전이나 재시작 이후에는 아무것도 보존되지 않으므로, 프로듀서 수명을 넘어 유지해야 하는 값은 [데이터스토어](/ko/advanced_guides/datastore/)를 사용하세요.
+- **순서 보장 및 재연결**: 늦게 합류한 구독자는 보존된 메시지를 발행 순서대로 받은 뒤 실시간 업데이트를 이어서 받습니다(전송 중이던 실시간 메시지가 먼저 도착하면 그보다 오래된 보존 메시지는 건너뛰며, 머신 간 순서 비교는 클록 오차가 500 ms 이내임에 의존합니다). 짧은 연결 끊김 후 재연결 시 보존 버퍼에 남아 있는 놓친 메시지만 이미 읽은 메시지 중복 없이 재생됩니다. 동적 슬롯에 다시 들어온 프로듀서는 보존된 메시지를 다시 재생합니다.
+- **QoS 및 메모리**: 보존 메시지는 토픽의 `qos_profile`을 따릅니다(`reliable`/`critical`은 혼잡 시 대기, `standard`/`sensor_data`는 드롭 가능). 프로듀서와 구독자 모두 최소 보존 개수만큼 메모리에 버퍼링하고 새 구독은 시작 시점과 프로듀서 탐색 시점에 보존 이력을 두 번 가져오므로, 페이로드가 큰 토픽에서는 보존 개수를 작게 유지하세요. 메시지의 신선도가 중요하다면 페이로드 안에 타임스탬프를 포함하세요.
+- **보존이 적용되지 않는 대상**: [페어링](/ko/advanced_guides/pairing/) 토픽, 페어링 옵저버, [액션](/ko/advanced_guides/actions/) 피드백, [MCP 리소스](/ko/advanced_guides/mcp/)는 항상 실시간 전용입니다.
+
+:::caution
+보존 기능은 **이벤트나 명령**이 아니라 **상태**에만 사용하세요. 보존된 명령은 늦게 합류하는 모든 구독자와 다시 연결되는 컨슈머에게 재전달되어 명령이 중복 실행됩니다.
+:::
+
+### 메시지 발행 [#publishing-messages]
+
+`peppy node sync`를 실행하면 코드 생성기가 송출하는 각 토픽에 대해 `peppygen.emitted_topics`(Python) / `peppygen::emitted_topics`(Rust) 아래에 모듈을 생성합니다.
+각 모듈은 `TopicPublisher`를 반환하는 `declare_publisher(node_runner)`와 메시지 필드를 페이로드로 직렬화하는 `build_message(...)`를 제공합니다.
+퍼블리셔를 한 번 선언한 뒤 각 메시지를 발행하세요.
+
+<Tabs>
+  <TabItem label="Python">
+```python
+import asyncio
+
+from peppygen import NodeBuilder, NodeRunner, clock
+from peppygen.parameters import Parameters
+from peppygen.emitted_topics import video_stream
+
+
+async def emit_frames(node_runner: NodeRunner, instance_clock: clock.PeppyClock):
+    # Declare the publisher once; every publish below then reuses it.
+    publisher = await video_stream.declare_publisher(node_runner)
+    # At once on a wall binding; at the first tick on a simulated domain.
+    await instance_clock.started()
+    # A camera's frames step on the machine's clock, 10 per second, and carry
+    # the time of the instance's clock.
+    steps = clock.PeppyClock.wall().steps(0.1)
+    capture_index = 0
+    while True:
+        payload = video_stream.build_message(
+            video_stream.MessageHeader(
+                frame="camera_link",
+                timestamp=instance_clock.now(),
+                capture_index=capture_index,
+            ),
+            "rgb8",
+            640,
+            480,
+            bytes([1, 2, 3]),
+        )
+        await publisher.publish(payload)
+        capture_index = (capture_index + 1) % (2**32)
+        await steps.next_step()
+
+
+async def setup(_params: Parameters, node_runner: NodeRunner) -> list[asyncio.Task]:
+    instance_clock = await clock.init(node_runner)
+    return [asyncio.create_task(emit_frames(node_runner, instance_clock))]
+
+
+def main():
+    NodeBuilder().run(setup)
+
+
+if __name__ == "__main__":
+    main()
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::clock::PeppyClock;
+use peppygen::emitted_topics::video_stream;
+use peppygen::{NodeBuilder, Parameters, Result};
+use std::time::Duration;
+
+fn main() -> Result<()> {
+    NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+        let clock = peppygen::clock::init(&node_runner).await?;
+        let node_runner_clone = node_runner.clone();
+        tokio::spawn(async move {
+            // Declare the publisher once; every publish below is then lock-free.
+            let publisher = video_stream::declare_publisher(&node_runner_clone)
+                .await
+                .expect("failed to declare video_stream publisher");
+            // At once on a wall binding; at the first tick on a simulated domain.
+            clock.started().await;
+            // A camera's frames step on the machine's clock, 10 per second, and
+            // carry the time of the instance's clock.
+            let mut steps = PeppyClock::wall()
+                .steps(Duration::from_millis(100))
+                .expect("a period longer than zero");
+            let mut capture_index = 0u32;
+            loop {
+                if let Ok(payload) = video_stream::build_message(
+                    video_stream::MessageHeader {
+                        frame: "camera_link".to_owned(),
+                        timestamp: clock.now().expect("the clock started"),
+                        capture_index,
+                    },
+                    "rgb8".to_owned(),
+                    640,
+                    480,
+                    vec![1, 2, 3],
+                ) {
+                    let _ = publisher.publish(payload).await;
+                }
+
+                capture_index = capture_index.wrapping_add(1);
+                steps.next_step().await;
+            }
+        });
+
+        Ok(())
+    })
+}
+```
+  </TabItem>
+</Tabs>
+
+`build_message`는 `message_format`의 각 필드를 순서대로 인자로 받아(`node_runner` 인자 없음) `publisher.publish`로 전송할 페이로드를 반환합니다. Rust에서는 언래핑할 `Result`를 반환하고, Python에서는 페이로드를 직접 반환하며 잘못된 입력 시 예외를 발생시킵니다.
+중첩 객체는 객체 정의와 필드가 일치하는 생성 타입이 됩니다. Rust에서는 구조체(`video_stream::MessageHeader`), Python에서는 dataclass(`video_stream.MessageHeader`)입니다.
+
+프로듀서는 몇 개의 컨슈머가 듣고 있는지와 무관하게 **단일 스트림**을 발행하며, 컨슈머가 자신을 가리키는 데 사용하는 바인딩에 대해 전혀 알지 못합니다.
+프로듀서를 컨슈머보다 먼저 시작하든 나중에 시작하든 동일하게 동작하며, 컨슈머는 나타나는 시점에 붙습니다. 나중에 연결된 컨슈머는 다음 발행 메시지부터, 혹은 [보존](#retaining-the-latest-value)이 설정된 토픽의 경우 보존된 메시지부터 수신합니다.
+
+단순한 메시지 형식을 가진 토픽의 예시입니다.
+
+```json5
+{
+  name: "message_stream",
+  description: "Each greeting, as text.",
+  qos_profile: "sensor_data",
+  message_format: {
+    message: "string"
+  }
+}
+```
+
+이 경우 `build_message`는 문자열 인자 하나만 받습니다.
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.emitted_topics import message_stream
+
+publisher = await message_stream.declare_publisher(node_runner)
+payload = message_stream.build_message("hello world")
+await publisher.publish(payload)
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::emitted_topics::message_stream;
+
+let publisher = message_stream::declare_publisher(&node_runner).await?;
+let payload = message_stream::build_message("hello world".to_owned())?;
+publisher.publish(payload).await?;
+```
+  </TabItem>
+</Tabs>
+
+## 토픽 소비 [#consuming-a-topic]
+
+메시지를 수신하는 노드는 소비할 토픽을 `interfaces.topics.consumes` 아래에 선언합니다.
+의존성은 `manifest.depends_on`에 선언하고 인터페이스에서 `link_id`로 참조합니다.
+
+<Tabs>
+  <TabItem label="Python">
+    ```json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "web_video_stream",
+        tag: "v1",
+        description: ["A web page that shows the video of one UVC camera. It needs no device."],
+        depends_on: {
+          nodes: [
+            { name: "uvc_camera", tag: "v1", link_id: "uvc_camera" },
+          ]
+        },
+      },
+      interfaces: {
+        topics: {
+          consumes: [
+            {
+              link_id: "uvc_camera",  // References depends_on.nodes[].link_id
+              name: "video_stream",         // Topic name on that node
+            },
+          ],
+        },
+      },
+      execution: {
+        language: "python",
+        build_cmd: ["uv", "sync"],
+        run_cmd: ["uv", "run", "web_video_stream"]
+      },
+    }
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "web_video_stream",
+        tag: "v1",
+        description: ["A web page that shows the video of one UVC camera. It needs no device."],
+        depends_on: {
+          nodes: [
+            { name: "uvc_camera", tag: "v1", link_id: "uvc_camera" },
+          ]
+        },
+      },
+      interfaces: {
+        topics: {
+          consumes: [
+            {
+              link_id: "uvc_camera",  // References depends_on.nodes[].link_id
+              name: "video_stream",         // Topic name on that node
+            },
+          ],
+        },
+      },
+      execution: {
+        language: "rust",
+        build_cmd: ["cargo", "build", "--release"],
+        run_cmd: ["./target/release/web_video_stream"]
+      },
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+:::note
+기본적으로 `node add`와 `node sync` 명령은 올바른 인터페이스를 생성할 수 있도록 대상 노드가 이미 노드 스택에 존재할 것을 요구합니다. 단, 빈 바인딩 집합을 허용하는 슬롯(`cardinality: "zero_or_one"` 또는 `"zero_or_more"`)의 의존성은 예외이며, 스택에 없을 때 `node add`가 리포지토리 캐시에서 자동으로 해석합니다.
+대상 노드가 없으면 다음과 같은 오류가 표시됩니다.
+```
+Error: `web_video_stream:v1` depends on `uvc_camera:v1`, but it does not exist in the stack
+```
+스택에 없는 의존성을 [리포지토리 캐시](/ko/advanced_guides/repositories/#syncing-against-repositories)에서 찾도록 하려면 `peppy node sync --include-repositories`(`-r`)를 전달하세요.
+:::
+
+:::tip
+특정 프로듀서 노드 대신 컨트랙트에 의존하여 실행 시점에 해당 컨트랙트를 구현하는 아무 노드나 슬롯에 연결하려면, `depends_on.nodes` 대신 `depends_on.contracts`에 의존성을 선언하세요. 자세한 내용은 [컨트랙트 구현](/ko/advanced_guides/contract_implementation/) 가이드를 참고하세요.
+:::
+
+### 메시지 수신 [#receiving-messages]
+
+코드 생성기는 소비하는 각 토픽에 대해 `peppygen.consumed_topics`(Python) / `peppygen::consumed_topics`(Rust) 아래에 모듈을 생성합니다.
+슬롯 기반의 모든 모듈은 작성자가 지정한 `link_id`를 키로 `<category>/<link_id>/<member>` 경로에 위치합니다.
+따라서 소비 토픽 모듈은 `consumed_topics/<link_id>/<topic_name>`이 되며, Python에서는 `from peppygen.consumed_topics.uvc_camera import video_stream`, Rust에서는 `peppygen::consumed_topics::uvc_camera::video_stream`으로 가져옵니다(여기서는 `link_id`가 `uvc_camera`, 토픽이 `video_stream`입니다).
+`subscribe`를 한 번 호출해 유지되는 `Subscription`을 얻은 다음 각 메시지에 대해 `next`를 대기합니다.
+
+<Tabs>
+  <TabItem label="Python">
+```python
+import asyncio
+
+from peppygen import NodeBuilder, NodeRunner
+from peppygen.parameters import Parameters
+from peppygen.consumed_topics.uvc_camera import video_stream
+
+
+async def receive_frames(node_runner: NodeRunner):
+    # Same subscribe() as every cardinality: it covers the slot's complete
+    # bound set, which for `one` is exactly one producer. The yielded
+    # ProducerRef is constant here, so the loop ignores it.
+    subscription = await video_stream.subscribe(node_runner)
+
+    async for _producer, frame in subscription:
+        print(f"frame: {frame.width}x{frame.height}")
+
+
+async def setup(_params: Parameters, node_runner: NodeRunner) -> list[asyncio.Task]:
+    return [asyncio.create_task(receive_frames(node_runner))]
+
+
+def main():
+    NodeBuilder().run(setup)
+
+
+if __name__ == "__main__":
+    main()
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::consumed_topics::uvc_camera::video_stream;
+use peppygen::{NodeBuilder, Parameters, Result};
+
+fn main() -> Result<()> {
+    NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+        // Same subscribe() as every cardinality: it covers the slot's complete
+        // bound set, which for `one` is exactly one producer. The yielded
+        // ProducerRef is constant here, so the loop ignores it.
+        let mut subscription = video_stream::subscribe(&node_runner).await?;
+
+        while let Some((_, frame)) = subscription.next().await? {
+            println!("frame: {}x{}", frame.width, frame.height);
+        }
+
+        Ok(())
+    })
+}
+```
+  </TabItem>
+</Tabs>
+
+`subscribe`는 `node_runner`(노드 러너 참조) 하나만 받아 해당 슬롯의 **전체 바인딩 프로듀서 집합**을 포괄하는 `Subscription`을 반환합니다. 즉 바인딩된 프로듀서마다 하나씩 프로듀서 고정 와이어 구독을 맺고 단일 `subscribe()` API 뒤에서 클라이언트 측 병합을 수행합니다. 사용 형태는 모든 [카디널리티](#dependency-cardinality)에서 동일하며 바인딩 집합의 크기만 달라집니다. `subscription.next()`를 대기하면 다음 중 하나를 반환합니다.
+- 각 메시지에 대한 `(producer, message)` 쌍(Rust에서는 `Ok(Some((producer, message)))`). 여기서 `producer`는 퍼블리셔의 전체 `(core_node, instance_id)` 와이어 신원을 담은 `ProducerRef`이므로 컨슈머가 서로 다른 바인딩 프로듀서의 메시지를 구분할 수 있으며, `message`는 토픽의 `message_format`과 일치하는 필드를 가진 역직렬화된 메시지입니다.
+- 노드가 종료 중이고 큐에 남은 메시지가 없거나 런타임이 정리되면 `None`(Rust에서는 `Ok(None)`).
+- 수신한 페이로드의 역직렬화에 실패하면 오류(Rust에서는 `Err(..)`, Python에서는 예외 발생). 오류에는 디코딩에 실패한 메시지 타입 이름이 포함되며, 구독을 종료하거나 바인딩 집합을 축소하지 않습니다.
+
+각 하위 구독은 순서 보장 버퍼를 유지하므로 `next` 호출 사이에 발행된 메시지도 드롭되지 않고 보관됩니다. `next` 루프를 돌면 반복 사이 공백에서 메시지가 유실되지 않습니다. [보존](#retaining-the-latest-value) 토픽에서는 `next`가 프로듀서가 보존한 메시지를 이후 메시지보다 먼저 전달하며, 구독 시작 시점에 이미 전송 중이던 메시지가 먼저 도착하면 그보다 오래된 보존 메시지는 전달되지 않습니다. 메시지 순서는 프로듀서별로 독립적으로 유지되며(서로 다른 프로듀서 간 전체 순서는 보장하지 않음), 준비된 프로듀서들은 공정하게 병합되므로 바쁜 프로듀서 하나가 다른 프로듀서를 무기한 굶기지 않습니다. `ProducerRef`는 `Eq + Hash`를 구현하므로 프로듀서별 상태의 키로 바로 쓸 수 있고, 특정 프로듀서 하나만 추적하려면 반환된 `producer`로 필터링하면 됩니다.
+
+호출 위치에서 프로듀서를 지정하는 인자는 전혀 없습니다. 어느 프로듀서가 슬롯에 도달할지는 전적으로 애플리케이션 바인딩이 결정합니다(아래 [바인딩과 라우팅](#bindings-and-routing) 참고). 슬롯은 자신에게 바인딩된 프로듀서 인스턴스로부터만 메시지를 받으며, 해석된 각 바인딩은 프로듀서의 전체 `(core_node, instance_id)` 와이어 주소를 담으므로 다른 코어 노드에서 우연히 같은 `instance_id`를 쓰는 프로듀서와 절대 일치하지 않습니다. 키 표현식(keyexpr)의 프로듀서 세그먼트에는 와일드카드를 절대 사용하지 않으므로 페더레이션 라우터는 명시적으로 바인딩된 프로듀서의 트래픽만 전달하고, 모든 구독자는 Honez 관리 공간에서 완전히 고정되고 감사 가능한 상태를 유지합니다. `next`가 매 메시지와 함께 반환하는 값 역시 이 전체 신원이므로, 컨슈머는 이를 프로듀서를 지정하는 다른 호출에 그대로 넘길 수 있습니다(슬롯 자신의 구독이 반환한 `ProducerRef`는 구조상 해당 슬롯 바인딩 집합의 멤버입니다).
+
+생성된 모든 소비 토픽·서비스·액션 모듈은 호출 시점에 슬롯에 바인딩된 프로듀서들을 계획 순서대로 반환하는 바인딩 프로듀서 접근자도 제공합니다. 접근자의 반환 타입은 [실행 검증](#validator-rules)이 슬롯의 [카디널리티](#dependency-cardinality)에 대해 확립한 보장을 정확히 표현합니다.
+
+```rust
+// Generated for every consumed module of a `cardinality: "one"` slot,
+// replacing bound_producers() for that slot.
+pub fn bound_producer(node_runner: &crate::NodeRunner) -> &ProducerRef;
+
+// Generated for every consumed module of a `cardinality: "zero_or_one"` slot:
+// the same singular name returning an Option, `None` wherever the deployment
+// wrote the slot vacant.
+pub fn bound_producer(node_runner: &crate::NodeRunner) -> Option<&ProducerRef>;
+
+// Generated for every consumed module of a `cardinality: "one_or_more"` slot:
+// a never-empty ordered set whose first() is infallible.
+pub fn bound_producers(node_runner: &crate::NodeRunner) -> NonEmptyProducers;
+
+// Generated for every consumed module of a `cardinality: "zero_or_more"` slot:
+// a plain, possibly empty list, so the empty branch is forced by the type
+// and is never dead code.
+pub fn bound_producers(node_runner: &crate::NodeRunner) -> Vec<ProducerRef>;
+
+// Generated beside bound_producers() for every consumed module of a
+// `one_or_more` slot: the same set, each member with the copy its instance
+// belongs to.
+pub fn bound_members(node_runner: &crate::NodeRunner) -> NonEmptyMembers;
+
+// Generated beside bound_producers() for every consumed module of a
+// `zero_or_more` slot.
+pub fn bound_members(node_runner: &crate::NodeRunner) -> Vec<BoundMember>;
+```
+
+Python도 이름과 타입 어노테이션으로 이 구분을 그대로 따릅니다. `one` 슬롯은 `bound_producer(node_runner) -> peppylib.ProducerRef`, `zero_or_one` 슬롯은 `bound_producer(node_runner) -> Optional[peppylib.ProducerRef]`를 생성하며, 다중 카디널리티는 `bound_producers(node_runner) -> List[peppylib.ProducerRef]`(`one_or_more`에서는 비어 있지 않음이 보장됨)와 `bound_members(node_runner) -> List[peppylib.BoundMember]`를 생성합니다.
+
+`one_or_more` 또는 `zero_or_more` 슬롯의 멤버는 `BoundMember`입니다. `producer`는 슬롯 구독이 메시지에 태그로 붙이는 `ProducerRef`이며, `copy`는 프로듀서 인스턴스가 속한 [복사본](/ko/guides/launch_files/#copies)(복사본 밖에서 런처 파일이 직접 배포한 인스턴스이면 `None`)입니다. `copy`에는 복사본의 `name`과 복사본 프래그먼트에 적힌 `instance_id`(복사본 내부에서의 인스턴스 이름)가 들어 있습니다. 여러 복사본의 멤버를 다루는 노드는 `copy.name`으로 묶고 복사본 내부에서는 `copy.instance_id`로 구분하며, 특정 멤버를 호출할 때는 해당 `producer`를 슬롯의 서비스·액션 호출에 전달합니다. `peppy stack list`는 각 멤버 옆에 복사본을 함께 출력합니다(`alpha_arm_inst@cn-robot [copy alpha]`).
+
+[옵저버 슬롯](/ko/advanced_guides/pairing/#observing-several-pairings-through-one-slot) 역시 자신의 `source()` / `sources()` 접근자에 대해 자체 카디널리티에 따라 동일한 네 가지 타입 구분을 적용합니다.
+
+같은 `link_id`를 공유하는 모든 모듈은 같은 집합을 같은 순서로 반환합니다. 이 집합은 배포가 바인딩한 집합이므로, 프로듀서 연결이 끊겨도 집합이 줄어들거나 탐색이 일어나거나 자동 재바인딩이 발생하지 않습니다. `one_or_more` 또는 `zero_or_more` 슬롯에서는 노드 실행 중 [복사본이 합류하거나 제거될 때](/ko/guides/launch_files/#copies) 배포가 집합을 변경하므로, 접근자는 호출 시점의 현재 집합을 반환하고 `subscribe`도 그 변화를 따라갑니다. 따라서 카디널리티를 변경하면 컨슈머 노드에서 컴파일 타임에 변화가 드러납니다. 접근자의 타입이 바뀌어 기존 보장에 의존하던 모든 호출 지점을 다시 검토하게 되는데, 카디널리티 변경은 노드의 의미론적 변화이므로 이는 의도된 설계입니다.
+
+### 지속적인 메시지 수신 [#receiving-messages-continuously]
+
+메시지를 계속 수신하려면 한 번 구독한 뒤 `next`를 반복 호출합니다.
+유지되는 구독이 모든 메시지를 도착 순서대로 보관하므로 반복 사이에서 발행된 메시지도 놓치지 않습니다.
+수신 루프가 차단되지 않도록 각 메시지는 별도의 태스크에서 처리하세요.
+
+<Tabs>
+  <TabItem label="Python">
+```python
+import asyncio
+import sys
+
+from peppygen import NodeBuilder, NodeRunner
+from peppygen.parameters import Parameters
+from peppygen.consumed_topics.uvc_camera import video_stream
+
+
+async def process_frame(producer, frame):
+    print(
+        f"got {frame.width}x{frame.height} frame "
+        f"from {producer.core_node}/{producer.instance_id}"
+    )
+
+
+async def receive_frames(node_runner: NodeRunner):
+    try:
+        subscription = await video_stream.subscribe(node_runner)
+    except Exception as e:
+        print(f"Failed to subscribe: {e}", file=sys.stderr)
+        return
+
+    # The subscription is an async iterator; the loop ends when it closes.
+    # Hold a reference to each task until it finishes, otherwise the event
+    # loop may garbage-collect it mid-flight.
+    tasks: set[asyncio.Task] = set()
+    async for producer, frame in subscription:
+        task = asyncio.create_task(process_frame(producer, frame))
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+
+
+async def setup(_params: Parameters, node_runner: NodeRunner) -> list[asyncio.Task]:
+    return [asyncio.create_task(receive_frames(node_runner))]
+
+
+def main():
+    NodeBuilder().run(setup)
+
+
+if __name__ == "__main__":
+    main()
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use std::sync::Arc;
+use peppygen::consumed_topics::uvc_camera::video_stream;
+use peppygen::{NodeBuilder, NodeRunner, Parameters, Result};
+
+fn main() -> Result<()> {
+    NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+        tokio::spawn(receive_frames(node_runner));
+        Ok(())
+    })
+}
+
+async fn receive_frames(node_runner: Arc<NodeRunner>) {
+    let mut subscription = match video_stream::subscribe(&node_runner).await {
+        Ok(subscription) => subscription,
+        Err(e) => {
+            eprintln!("Failed to subscribe: {e}");
+            return;
+        }
+    };
+
+    loop {
+        match subscription.next().await {
+            Ok(Some((producer, frame))) => {
+                tokio::spawn(async move {
+                    println!(
+                        "got {}x{} frame from {}/{}",
+                        frame.width, frame.height, producer.core_node, producer.instance_id
+                    );
+                });
+            }
+            Ok(None) => break,
+            Err(e) => {
+                eprintln!("Error receiving frame: {e}");
+                break;
+            }
+        }
+    }
+}
+```
+  </TabItem>
+</Tabs>
+
+Python에서 `Subscription`은 비동기 이터레이터이기도 하므로 `async for producer, message in subscription`은 `next`를 반복 호출하는 것과 동일하며 구독이 닫히면 깔끔하게 종료됩니다.
+
+### 다중 카디널리티 바인딩 집합 소비 [#consuming-a-multi-cardinality-bound-set]
+
+슬롯의 [카디널리티](#dependency-cardinality)가 여러 프로듀서를 허용하더라도 호출부 코드는 바뀌지 않습니다. 동일한 단일 `subscribe()`가 바인딩된 모든 프로듀서를 포괄하며, 반환되는 `ProducerRef`로 각 스트림을 구분합니다. `ProducerRef`는 `Eq + Hash`이므로 프로듀서별 상태의 키로 바로 사용할 수 있습니다.
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.consumed_topics.camera import video_stream
+
+
+async def count_frames(node_runner):
+    # One subscription covering every producer bound to the `camera`
+    # slot; the yielded producer tells per-camera streams apart.
+    subscription = await video_stream.subscribe(node_runner)
+
+    frames_per_camera: dict = {}
+    async for producer, frame in subscription:
+        frames_per_camera[producer] = frames_per_camera.get(producer, 0) + 1
+        print(
+            f"frame from {producer.instance_id}@{producer.core_node}: "
+            f"{frame.width}x{frame.height} "
+            f"(total from this camera: {frames_per_camera[producer]})"
+        )
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::consumed_topics::camera::video_stream;
+use peppygen::{NodeBuilder, Parameters, ProducerRef, Result};
+use std::collections::HashMap;
+
+fn main() -> Result<()> {
+    NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+        // One subscription covering every producer bound to the `camera`
+        // slot. The shape is identical for every cardinality; only the
+        // size of the bound set changes.
+        // `one`: the subscription covers exactly one producer.
+        // `one_or_more`: the merged subscription covers at least one producer.
+        // `zero_or_one` written vacant, or `zero_or_more` bound to nothing:
+        // the slot is empty; the subscription then yields nothing until the
+        // node stops.
+        let mut subscription = video_stream::subscribe(&node_runner).await?;
+
+        let mut frames_per_camera: HashMap<ProducerRef, u64> = HashMap::new();
+        while let Some((producer, frame)) = subscription.next().await? {
+            *frames_per_camera.entry(producer.clone()).or_insert(0) += 1;
+            println!(
+                "frame from {}@{}: {}x{} (total from this camera: {})",
+                producer.instance_id,
+                producer.core_node,
+                frame.width,
+                frame.height,
+                frames_per_camera[&producer],
+            );
+        }
+        Ok(())
+    })
+}
+```
+  </TabItem>
+</Tabs>
+
+특정 카메라 하나만 추적하려면 반환된 `producer`로 필터링하세요(`bound_producers()`가 멤버들을 계획 순서대로 나열합니다).
+
+## 바인딩과 라우팅 [#bindings-and-routing]
+
+라우팅은 **전적으로 컨슈머 측**에서 이루어집니다. 프로듀서는 무조건 발행하며 바인딩을 알지 못합니다. 어떤 프로듀서 인스턴스가 어느 슬롯에 도달할지는 오직 컨슈머의 `depends_on` 슬롯과 이를 채우는 애플리케이션 바인딩이 결정합니다([페어링](/ko/advanced_guides/pairing/) 토픽은 유일한 예외로, 바인딩이 아니라 인스턴스 시작 시 `--link`로 맺어진 페어 자체가 페어링 슬롯을 라우팅합니다).
+
+바인딩은 `KEY: VALUE` 형식이며, 여기서 `KEY`는 컨슈머의 `depends_on`에 선언된 `link_id`이고 `VALUE`는 슬롯의 대상 프로듀서 인스턴스(들)를 선택합니다. 바인딩된 각 대상은 해당 프로듀서 인스턴스에서 컨슈머 슬롯으로 향하는 전용 단방향 채널을 만듭니다. 즉 다중 카디널리티 슬롯은 동일한 `link_id`를 공유하는 N개의 독립적인 애플리케이션 선택 바인딩 간선으로 확장됩니다. 슬롯이 받는 대상 개수는 선언된 [카디널리티](#dependency-cardinality)로 정해지며, 와일드카드 폴백이나 자동 탐색 없이 명시적으로 바인딩된 프로듀서만 연결됩니다.
+
+런처 / 스택 설정에서는 다음과 같이 작성합니다.
+
+```json5
+{
+  source: { name: "consumer:v1" },
+  instances: [{
+    instance_id: "my_consumer",
+    links: { uvc_camera: "my-camera-instance" },
+  }],
+}
+```
+
+또는 개발 중 단일 노드를 실행할 때는 다음과 같이 전달합니다.
+
+```sh
+peppy node run --link uvc_camera@my-camera-instance web_video_stream:v1
+```
+
+:::note
+`peppy node run`과 `peppy node add --run`은 프로세스가 없는 대상 인스턴스, 즉 `restarting`, `finished`, `failed` 상태인 대상에 대한 `--link`를 거부합니다. `restarting` 대상은 `running` 상태가 될 때까지 기다린 뒤 연결하고, `finished`나 `failed` 대상은 `peppy node stop`으로 정리한 다음 이전처럼 다시 시작하고 연결하세요.
+:::
+
+### 의존성 카디널리티 [#dependency-cardinality]
+
+모든 `depends_on.contracts`, `depends_on.nodes`, `depends_on.pairing_observers`, `depends_on.pairings` 항목은 `cardinality`를 선언하여 애플리케이션이 슬롯에 바인딩할 수 있는 소스 개수를 제한할 수 있습니다. 앞의 두 항목은 프로듀서, 세 번째는 [관찰 대상 페어링](/ko/advanced_guides/pairing/#observing-several-pairings-through-one-slot), 네 번째는 [페어](/ko/advanced_guides/pairing/#pairing-with-several-peers-through-one-slot) 개수를 뜻합니다.
+
+```json5
+depends_on: {
+  contracts: [
+    { name: "uvc_camera", tag: "v1", link_id: "camera", cardinality: "one_or_more" },
+  ],
+}
+```
+
+| 카디널리티 | 유효한 고유 타겟 수 | 사용 가능한 슬롯 종류 | 바인딩 생략 시 | 합류(join) 및 제거(remove) 시 |
+| --- | --- | --- | --- | --- |
+| `one` / 생략 | 정확히 1 | 프로듀서, 옵저버, 참여자 | 오류 | 변경 없음 |
+| `zero_or_one` | 0 또는 1 | 프로듀서, 옵저버, 참여자 | 오류: 링크하거나 `{ vacant: "<why>" }`로 작성 | 변경 없음(단, 복사본이 페어링되는 참여자 슬롯은 예외) |
+| `one_or_more` | 1 이상 | 프로듀서, 옵저버, 참여자 | 오류 | 증가 및 감소 |
+| `zero_or_more` | 0 이상 | 프로듀서, 옵저버, 참여자 | 빈 집합 | 증가 및 감소 |
+
+`zero_or_one`은 프로듀서, 옵저버, 참여자 슬롯 모두에서 [비어 있음(vacancy)](/ko/guides/launch_files/#links-optional) 선언이 허용되는 유일한 카디널리티입니다. 빈 상태를 생략하지 않고 명시적으로 적도록 함으로써, 언급되지 않은 슬롯은 오류로 유지하고 "이 장비에는 의도적으로 해당 장치가 없음"과 "런처 작성자가 깜빡 누락함"을 명확히 구분합니다.
+
+바인딩 값의 형태는 슬롯의 카디널리티를 그대로 반영합니다. 스칼라 슬롯(`one` 또는 `zero_or_one`)은 위와 같이 스칼라 문자열만 받습니다. `one_or_more` 또는 `zero_or_more` 슬롯은 인스턴스 ID **배열**을 받으며, `zero_or_more`에서는 빈 배열 `[]`이 바인딩을 완전히 생략한 것과 동일한 유효한 정의입니다.
+
+```json5
+links: {
+  camera: ["front_camera", "rear_camera"],
+}
+```
+
+그 외의 조합은 모두 오류입니다(스칼라 슬롯에 단일 요소 배열을 포함한 배열 전달, 다중 슬롯에 스칼라 전달, `one_or_more` 슬롯에 빈 배열 전달은 카디널리티 미충족). CLI에서는 플래그 반복으로 배열 형태를 표현하며, 다중 슬롯에서는 누적되고 스칼라 슬롯에서는 오류가 됩니다. `zero_or_more` 슬롯의 빈 집합은 별도 플래그 없이 생략으로 표현하고, `zero_or_one` 슬롯의 빈 상태는 명시적 선언이 필요하므로 `--vacant-link 'SLOT=<why>'`를 사용합니다.
+
+```sh
+peppy node run --link camera@front_camera --link camera@rear_camera web_video_stream:v1
+```
+
+런타임에서 슬롯 종류별 카디널리티 동작은 다음과 같습니다.
+
+- **프로듀서 슬롯(`nodes` / `contracts`)**: 카디널리티는 런타임 생존 여부가 아니라 *계획된* 바인딩 집합을 제약합니다. 프로듀서가 크래시해도 집합이 줄어들거나 탐색이 시작되지 않습니다. `one_or_more` / `zero_or_more` 슬롯에서는 [복사본이 합류하거나 제거될 때만](/ko/guides/launch_files/#copies) 집합이 바뀝니다(`one_or_more` 슬롯을 비우게 되는 제거는 거부됩니다).
+- **옵저버 슬롯**: 복사본 합류/제거 시 동일하게 동적으로 증가/감소하며, 데몬으로부터 멤버별 실시간 생존 업데이트도 받습니다.
+- **페어링 참여자 슬롯**: 활성 페어 수를 기준으로 집계하며, 합류 시 늘어나고 양쪽 끝점 중 하나가 중지되면 줄어듭니다(따라서 런타임 조회 시 일시적으로 실행 시 하한보다 적은 페어가 보일 수 있습니다).
+
+생성된 접근자는 이름과 반환 타입에 카디널리티를 직접 인코딩하므로 카디널리티를 바꾸면 모든 호출부에서 컴파일/타입 변경으로 즉시 드러납니다.
+
+| 카디널리티 | 프로듀서 슬롯 접근자 | 옵저버 슬롯 접근자 |
+|---|---|---|
+| `one` | `bound_producer()` -> `ProducerRef` | `source()` -> `ObservedSource` |
+| `zero_or_one` | `bound_producer()` -> `Option<ProducerRef>` | `source()` -> `Option<ObservedSource>` |
+| `one_or_more` | `bound_producers()` -> 비어 있지 않은 집합(`first()` 실패 불가) | `sources()` -> 비어 있지 않은 집합 |
+| `zero_or_more` | `bound_producers()` -> 리스트(비어 있을 수 있음) | `sources()` -> 리스트(비어 있을 수 있음) |
+
+빈 슬롯(비어 있음으로 선언된 `zero_or_one` 또는 바인딩 없는 `zero_or_more`)에서 `subscribe()`는 노드가 중지될 때까지 아무 메시지도 반환하지 않습니다. [서비스](/ko/advanced_guides/services/)와 [액션](/ko/advanced_guides/actions/)에서는 호출자가 항상 슬롯의 바인딩 집합에서 대상 하나를 선택합니다.
+
+#### 실전 예제: 아무것도 바인딩하지 않을 수 있는 슬롯 [#worked-example-a-slot-that-may-bind-nothing]
+
+`greeter` 슬롯을 `zero_or_one`으로 선언한 수신기 예시입니다. greeter가 있는 장비에서는 링크를 연결하고, 없는 장비에서는 비어 있음을 명시합니다. 매니페스트 선언은 다음과 같습니다.
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={optionalReceiverPythonConfig} lang="json5" title="peppy.json5" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={optionalReceiverRustConfig} lang="json5" title="peppy.json5" />
+  </TabItem>
+</Tabs>
+
+생성된 접근자는 스칼라 형태이며 카디널리티가 허용하는 두 가지 경우를 반환하므로, 노드는 집합을 해석할 필요 없이 자신의 배선 상태를 바로 읽을 수 있습니다.
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={optionalReceiverPython} lang="python" title="src/optional_receiver/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={optionalReceiverRust} lang="rust" title="src/main.rs" />
+  </TabItem>
+</Tabs>
+
+두 상태 모두 동일한 노드의 배포입니다. 바인딩된 경우:
+
+```sh
+peppy node run --link greeter@hello_world_param_1 optional_receiver:v1
+```
+
+인스턴스에 사유를 기록하고 비어 둔 경우:
+
+```sh
+peppy node run --vacant-link 'greeter=this rig ships without a greeter' optional_receiver:v1
+```
+
+실행 명령에서 `greeter`를 아예 빠뜨리면 여전히 오류가 발생하므로, 두 번째 명령이 슬롯을 누락한 런처와 명확히 구별됩니다.
+
+### 메시지별 라우팅 [#per-message-routing]
+
+프로듀서가 메시지를 발행할 때마다 각 컨슈머 인스턴스는 자신의 슬롯들에 하나의 규칙을 적용합니다. 메시지는 바인딩 집합에 해당 프로듀서가 포함된 모든 슬롯에만 전달되며 다른 슬롯에는 전달되지 않습니다. 어떤 바인딩에도 이름이 없는 프로듀서는 컨슈머가 완전히 무시하며 와일드카드 폴백은 없습니다. 와일드카드로 구독한 뒤 프로세스 내부에서 필터링하는 방식은 의도적으로 제공하지 않습니다. 와일드카드는 같은 네임스페이스에서 해당 컨트랙트를 구현한 모든 프로듀서에 관심을 표명하므로 페더레이션 라우터가 바인딩되지 않은 프로듀서의 트래픽까지 메시 전체로 전달하게 되고, 바인딩 집합을 Honez 관리 공간에서 감사할 수 없게 되기 때문입니다.
+
+### 실전 예제: `openarm01_backbone` [#worked-example-openarm01_backbone]
+
+두 대의 특정 깊이 카메라를 전용 손목 슬롯에 연결하는 컨슈머 예시입니다.
+
+```json5
+// openarm01_backbone/peppy.json5
+{
+  manifest: {
+    name: "openarm01_backbone",
+    tag: "v1",
+    description: ["The backbone of an OpenArm with a depth camera on each wrist."],
+    depends_on: {
+      contracts: [
+        { name: "depth_camera", tag: "v1", link_id: "wrist_left_camera" },
+        { name: "depth_camera", tag: "v1", link_id: "wrist_right_camera" },
+      ],
+    },
+  },
+  // ...
+}
+```
+
+이를 바인딩하는 런처는 다음과 같습니다.
+
+```json5
+// peppy_launcher.json5
+{
+  description: ["An OpenArm backbone with a depth camera on each wrist. It needs the arm and the two cameras."],
+  deployments: [
+    { source: { name: "depth_camera:v1" }, instances: [
+      { instance_id: "left_cam" },
+      { instance_id: "right_cam" },
+    ]},
+    { source: { name: "openarm01_backbone:v1" }, instances: [
+      { instance_id: "backbone_inst_1", links: {
+        wrist_left_camera: "left_cam",
+        wrist_right_camera: "right_cam",
+      }},
+    ]},
+  ],
+}
+```
+
+이 매니페스트로부터 세 가지 계약이 성립합니다.
+
+1. `left_cam`의 프레임은 `wrist_left_camera` 슬롯에만 도착합니다.
+2. `right_cam`의 프레임은 `wrist_right_camera` 슬롯에만 도착합니다.
+3. `wrist_right_camera` 바인딩 줄을 제거하면 실행이 거부됩니다. `zero_or_more`를 제외한 모든 선언 슬롯은 반드시 바인딩되어야 합니다. 바인딩에 없는 프로듀서는 단순히 무시되지만, 바인딩되지 않은 `one`이나 `one_or_more` 슬롯은 조용한 공백이 아니라 오류입니다.
+
+여기처럼 카메라마다 전용 슬롯(`link_id` 각각 부여)을 두는 설계와 하나의 다중 카디널리티 슬롯(`cameras: ["left_cam", "right_cam"]`)을 두는 설계 모두 유효합니다. 전용 슬롯은 코드에서 각 프로듀서에 고유한 역할을 부여하고, 다중 슬롯은 프로듀서들을 단일 API 뒤의 동종 N개 집합으로 다룹니다.
+
+### 검증기 규칙 [#validator-rules]
+
+런처 검증기는 스택이 시작되기 전에 다음 검사를 실행합니다.
+
+1. **모든 `KEY`는 선언된 슬롯을 가리켜야 하며, 선언된 모든 슬롯이 해석되어야 합니다.** `depends_on.{nodes,contracts}`의 어떤 `link_id`와도 일치하지 않는 `--link KEY@VALUE`(또는 런처 `links:` 항목)는 거부되며 임의 키는 허용되지 않습니다. 반대로 바인딩이 누락된 `one` 또는 `one_or_more` 슬롯이 있으면 충족되지 않은 슬롯마다 하나씩 오류를 내며 실행이 실패합니다. 바인딩이 없는 `zero_or_more` 슬롯은 빈 집합으로 해석됩니다.
+2. **값의 형태가 슬롯의 카디널리티와 일치해야 합니다.** `one` 슬롯은 스칼라만 받으며(단일 요소 배열과 빈 배열을 포함해 배열은 거부됨), 다중 슬롯은 배열만 받고(스칼라는 거부됨), 빈 배열은 `zero_or_more`에서만 허용됩니다(`one_or_more`에서는 카디널리티 미충족 오류). 반복된 `--link KEY@…` 플래그는 형태가 없으므로 개수로 검사하며, `one` 슬롯에 2회 이상 나타나면 거부됩니다. 한 슬롯 내 중복 타겟은 중복 제거하지 않고 거부합니다.
+3. **모든 타겟은 슬롯 조건을 충족해야 하며, 바인딩된 각 인스턴스별로 검사합니다.** 노드 슬롯에서는 각 대상 프로듀서의 `(node_name, node_tag)`가 슬롯에 선언된 쌍과 일치해야 합니다(불일치 시 `BindingTargetMismatch`). 컨트랙트 슬롯에서는 각 대상의 `manifest.implements`에 슬롯의 `(name, tag)`가 포함되어야 합니다(불일치 시 `BindingContractNotImplemented`; 구현 규칙은 [컨트랙트 구현](/ko/advanced_guides/contract_implementation/) 참고).
+4. **스택 전체의 `instance_id` 고유성.** 모든 `instance_id`는 `(node_name, node_tag)` 그룹 내부뿐만 아니라 스택 전체에서 고유해야 합니다. `--link` 문법이 `instance_id`로 프로듀서를 지칭하므로 서로 다른 두 노드 종류에서 같은 이름을 재사용하면 바인딩이 모호해집니다.
+5. **바인딩에 프로듀서의 `core_node`가 각인됩니다.** `--link KEY@instance_id` 문법은 `instance_id`만으로 프로듀서를 지칭하지만, `instance_id`는 한 스택 내에서만 고유하므로 와이어에서는 전체 `(core_node, instance_id)` 쌍으로 프로듀서를 지정합니다. 검증기가 각 대상 프로듀서 인스턴스의 해석된 `core_node`(런처가 해당 인스턴스를 배치하는 머신으로, 단일 머신인 경우에만 실행 데몬과 동일)를 바인딩에 각인하므로, 런타임은 `instance_id`만으로 일치시키지 않고 두 와이어 필드를 모두 지정해 구독합니다. 따라서 다른 코어 노드에서 우연히 같은 `instance_id`를 쓰는 프로듀서가 바인딩된 슬롯에 데이터를 공급할 수 없습니다. 바인딩 집합의 멤버 순서는 계획 순서, 즉 런처 배열 순서(또는 CLI 플래그 순서) 뒤에 합류한 복사본들이 추가한 멤버가 복사본 합류 순서대로 이어지는 순서이며, 런타임 설정과 데몬이 전달하는 모든 집합에 그대로 유지됩니다.
+
+## 메시지 형식 타입 [#message-format-types]
+
+`message_format`은 다음 필드 타입을 지원합니다(별칭과 중첩 규칙을 포함한 전체 타입 시스템은 [메시지 형식 레퍼런스](/ko/reference/message_format/) 참고).
+
+| 타입       | Rust 타입              | Python 타입                      |
+|------------|------------------------|----------------------------------|
+| `"bool"`   | `bool`                 | `bool`                           |
+| `"u8"`     | `u8`                   | `int`                            |
+| `"u16"`    | `u16`                  | `int`                            |
+| `"u32"`    | `u32`                  | `int`                            |
+| `"u64"`    | `u64`                  | `int`                            |
+| `"i8"`     | `i8`                   | `int`                            |
+| `"i16"`    | `i16`                  | `int`                            |
+| `"i32"`    | `i32`                  | `int`                            |
+| `"i64"`    | `i64`                  | `int`                            |
+| `"f32"`    | `f32`                  | `float`                          |
+| `"f64"`    | `f64`                  | `float`                          |
+| `"string"` | `String`               | `str`                            |
+| `"bytes"`  | `Vec<u8>`              | `bytes`                          |
+| `"time"`   | `std::time::SystemTime`| `float` (Unix epoch 초)          |
+
+필드에는 복합 타입도 사용할 수 있습니다.
+
+- **객체**: Rust에서는 중첩 구조체, Python에서는 생성된 dataclass:
+  ```json5
+  header: {
+    $type: "object",
+    frame: "string",
+    timestamp: "time",
+    capture_index: "u32"
+  }
+  ```
+- **배열**: 가변 길이 목록(Rust에서는 `Vec<T>`, Python에서는 `list[T]`; `u8` 배열은 `Vec<u8>` / `bytes`로 매핑):
+  ```json5
+  data: {
+    $type: "array",
+    $items: "u8"
+  }
+  ```
+- **고정 길이 배열**: 크기가 고정된 배열(Rust에서는 `[T; N]`, Python에서는 정확히 `N`개 항목을 담아야 하는 `list[T]`; 단 `u8` 요소 타입은 예외로 Python에서 `$length`와 무관하게 `bytes`로 전달됨):
+  ```json5
+  position: {
+    $type: "array",
+    $items: "f32",
+    $length: 3
+  }
+  ```
+- **선택적 필드**: 생략할 수 있는 필드(Rust에서는 `Option<T>`, Python에서는 `Optional[T]`):
+  ```json5
+  label: {
+    $type: "string",
+    $optional: true
+  }
+  ```

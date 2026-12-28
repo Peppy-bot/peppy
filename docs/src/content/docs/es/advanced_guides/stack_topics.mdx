@@ -1,0 +1,242 @@
+---
+title: Tópicos de la pila
+description: Consulta la frecuencia, las pérdidas y la latencia de entrega de cada tópico de tu pila en ejecución, y declara la frecuencia que un tópico debe mantener
+sidebar:
+  order: 15
+---
+
+`peppy stack topics` muestra lo que hace cada tópico de la pila **en ejecución**: la frecuencia a la que publica su productor, la frecuencia a la que recibe cada suscriptor, los mensajes perdidos por el camino y cuánto tarda en llegar un mensaje. Un tópico que declara una frecuencia y publica por debajo de ella queda marcado, y su instancia aparece como `degraded` en `peppy stack list`.
+
+Úsalo para responder preguntas como «¿este brazo publica su estado articular a los 100 Hz que promete?», «¿el planificador recibe cada fotograma de la cámara?» y «¿qué antigüedad tiene un mensaje cuando su suscriptor lo lee?». La respuesta está disponible en todo momento: cada nodo mide sus tópicos desde que arranca, de modo que un tópico lento se muestra mientras está lento, sin pruebas que ejecutar ni mensajes añadidos a la pila.
+
+## Cómo ejecutarlo [#running-it]
+
+El daemon debe estar en ejecución con una pila (consulta [Pila de nodos](/es/guides/node_stack/)).
+
+```sh
+# Each topic of the stack, with one row for each of its subscribers.
+peppy stack topics
+
+# The same picture as one line of JSON.
+peppy stack topics --json
+```
+
+El comando consulta a cada nodo principal activo de la federación y combina las respuestas: un tópico publicado en una máquina y leído en otra agrupa a su publicador y a su suscriptor en una misma fila. `--core-node <name>` consulta únicamente a ese nodo principal.
+
+## Cómo leer la tabla [#reading-the-table]
+
+```
+┌───────────────────────┬──────────┬───────────┬──────────┬────────────┬──────────┬──────┬─────────┬────────┬────────┬────────┬───────────┐
+│ TOPIC                 │ FROM     │ TO        │ DECLARED │ PUBLISHED  │ RECEIVED │ LOST │ DROPPED │ P50    │ P90    │ MEAN   │ CLOCK     │
+├───────────────────────┼──────────┼───────────┼──────────┼────────────┼──────────┼──────┼─────────┼────────┼────────┼────────┼───────────┤
+│ frames                │ camera_1 │ arm_1     │ -        │ 30 Hz      │ 29.5 Hz  │ 7    │ 3       │ 1.50ms │ 3.00ms │ 1.55ms │ corrected │
+│                       │ @core_b  │ @core_a   │          │            │          │      │         │        │        │        │ ±40µs     │
+│ joint_state           │ arm_1    │ planner_1 │ 100 Hz   │ 31.2 Hz    │ 31.2 Hz  │ 0    │ 0       │ 210µs  │ 420µs  │ 260µs  │ same-host │
+│ (contract arm:v1)     │ @core_a  │ @core_a   │          │ below rate │          │      │         │        │        │        │           │
+│ joint_state           │ arm_1    │ viewer_1  │ 100 Hz   │ 31.2 Hz    │ 31.1 Hz  │ 2    │ 0       │ -      │ -      │ -      │ flagged   │
+│ (contract arm:v1)     │ @core_a  │ @core_b   │          │ below rate │          │      │         │        │        │        │           │
+│ state                 │ arm_1    │ -         │ 250 Hz   │ -          │ -        │ -    │ -       │ -      │ -      │ -      │ -         │
+│ (pairing arm_link:v1) │ @core_a  │           │          │            │          │      │         │        │        │        │           │
+│ to leader_1@core_b    │          │           │          │            │          │      │         │        │        │        │           │
+└───────────────────────┴──────────┴───────────┴──────────┴────────────┴──────────┴──────┴─────────┴────────┴────────┴────────┴───────────┘
+
+flagged: joint_state (contract arm:v1) from arm_1@core_a to viewer_1@core_b: some delivery times are below zero or above 5 s after the correction: the clocks of the producer and of the subscriber are too far apart; synchronize them with PTP or NTP
+```
+
+Un tópico tiene una fila por cada instancia que lo recibe, y una fila con `-` en `TO` cuando ninguna instancia lo recibe. Las filas se muestran ordenadas por nombre de tópico. Un suscriptor conserva los contadores de un productor que se detuvo o que salió de la federación junto con su máquina, pero la tabla no muestra fila para él: una fila requiere un productor que el daemon de su nodo principal siga ejecutando.
+
+- **`TOPIC`**: el nombre del tópico. Un tópico de un [contrato](/es/advanced_guides/contract_implementation/) o de un [emparejamiento](/es/advanced_guides/pairing/) indica su documento en una segunda línea, y un tópico de emparejamiento indica el par al que va dirigido en una tercera línea. El nombre aparece en amarillo mientras el tópico está por debajo de su frecuencia declarada.
+- **`FROM`** / **`TO`**: la instancia que publica el tópico y la instancia que lo recibe, cada una con su nodo principal.
+- **`DECLARED`**: la frecuencia que debe mantener el tópico (consulta [Declarar la frecuencia de un tópico](#declaring-the-rate-of-a-topic)); `-` para un tópico sin frecuencia declarada.
+- **`PUBLISHED`**: la frecuencia a la que publica el productor. `below rate` debajo indica que el tópico está por debajo de su frecuencia declarada.
+- **`RECEIVED`**: la frecuencia a la que recibe este suscriptor durante los últimos 5 segundos. Para un tópico que publica un mensaje por segundo o más, una frecuencia inferior a `PUBLISHED` indica que se pierden mensajes entre ambas instancias.
+- **`LOST`**: los mensajes que publicó el productor y este suscriptor no recibió desde que arrancó el suscriptor. Consulta [Las dos pérdidas](#the-two-losses).
+- **`DROPPED`**: los mensajes que este suscriptor recibió y que su propia cola descartó antes de que el código del nodo los leyera. El recuento corresponde a toda la suscripción, de modo que las filas de un suscriptor que lee varios productores mediante una sola suscripción muestran el mismo número.
+- **`P50`** / **`P90`** / **`MEAN`**: la latencia de entrega de los últimos 128 mensajes: el tiempo transcurrido desde que el productor publicó un mensaje hasta que el suscriptor lo recibió.
+- **`CLOCK`**: hasta qué punto es fiable la latencia de entrega. Consulta [Latencia de entrega y relojes](#delivery-latency-and-clocks).
+
+`PUBLISHED` es el recuento de mensajes en la ventana del tópico: los últimos 5 segundos, o el tiempo de 5 mensajes a la frecuencia declarada cuando ese intervalo es mayor. `RECEIVED` se calcula siempre sobre los últimos 5 segundos, por lo que en un tópico declarado por debajo de 1 Hz oscila entre cero y un valor superior a la frecuencia publicada, y `LOST` es la columna que revela si hubo pérdidas. Una frecuencia muestra `-` hasta que el daemon haya seguido el tópico durante su ventana. Cada frecuencia tiene tres cifras significativas: `31.2 Hz`, `0.051 Hz`.
+
+Debajo de la tabla, una línea explica el motivo de cada latencia `flagged`, otra nombra cada instancia que no entregó mediciones y otra nombra cada nodo principal que no respondió, junto con la razón. Si algún nodo principal no responde, el comando imprime lo que reportaron los demás y termina con un código distinto de cero.
+
+## Declarar la frecuencia de un tópico [#declaring-the-rate-of-a-topic]
+
+Un tópico declara la frecuencia que debe mantener mediante `rate_hz`, un número en hercios mayor que cero, entre `1e-9` y `1e9`. Sin `rate_hz`, el tópico se mide pero nunca se marca.
+
+El nodo la declara en el tópico dentro de `interfaces.topics.emits`:
+
+```json5
+interfaces: {
+  topics: {
+    emits: [
+      {
+        name: "joint_state",
+        description: "The position and the speed of each joint.",
+        qos_profile: "sensor_data",
+        rate_hz: 100,
+        message_format: { positions: { $type: "array", $items: "f64" } },
+      },
+    ],
+  },
+},
+```
+
+Un [contrato](/es/advanced_guides/contract_implementation/#1-the-contract-document) y un [emparejamiento](/es/advanced_guides/pairing/#define-the-pairing) la declaran del mismo modo, en el tópico dentro de su lista `topics`: cada nodo que emite el tópico hereda esa frecuencia.
+
+Cuando la frecuencia depende del dispositivo o del despliegue, tres ubicaciones prevalecen sobre la frecuencia del documento, de menor a mayor prioridad:
+
+1. **El documento de contrato o de emparejamiento**: `rate_hz` en el tópico.
+2. **El nodo**: `rate_hz` en su entrada de `topics.emits`. En una entrada de contrato o emparejamiento, se coloca junto a `link_id` y `name`: `{ link_id: "arm", name: "joint_state", rate_hz: 250 }`.
+3. **El lanzador**: [`framework.topic_rates`](/es/guides/launch_files/#framework-optional) en la instancia.
+
+En una entrada de `topics.emits`, `rate_hz` es un número o una referencia a un parámetro del nodo, `"${parameters:<path>}"`, para nodos que reciben su frecuencia como [parámetro](/es/reference/parameters/):
+
+```json5
+interfaces: {
+  topics: {
+    emits: [{ link_id: "cam", name: "video_stream", rate_hz: "${parameters:video.frame_rate}" }],
+  },
+},
+execution: {
+  parameters: { video: { frame_rate: "u16" } },
+},
+```
+
+El parámetro debe ser numérico en el nodo, lo cual verifica `peppy node add`. Cada instancia obtiene entonces la frecuencia indicada por su propio valor. Para una instancia cuyo valor no representa una frecuencia válida, como `0` para «tan rápido como sea posible», la entrada del nodo no fija ninguna frecuencia: el tópico toma la frecuencia que indique el lanzador, o bien la de su contrato o emparejamiento, y ninguna frecuencia declarada si ninguno de ellos especifica una.
+
+Un lanzador indica la frecuencia de los tópicos de una instancia en el bloque `framework` de esa instancia, con una entrada por tópico: su `name`, el `link_id` de su entrada `topics.emits` si tiene uno, y su `rate_hz` como número.
+
+```json5
+instances: [
+  {
+    instance_id: "arm_inst",
+    framework: {
+      topic_rates: [
+        { name: "wrench", rate_hz: 500 },
+        { link_id: "arm", name: "joint_state", rate_hz: 250 },
+      ],
+    },
+  },
+],
+```
+
+El lanzamiento rechaza una frecuencia para un tópico que el nodo de la instancia no emite, así como dos frecuencias para un mismo tópico.
+
+## Un tópico por debajo de su frecuencia declarada [#a-topic-below-its-declared-rate]
+
+El daemon pide los contadores a cada instancia una vez por segundo y compara la frecuencia publicada de cada tópico con frecuencia declarada frente a dicho valor:
+
+- **Por debajo del 75 %** de la frecuencia declarada, el tópico se marca.
+- **Al 85 % o más**, un tópico marcado se desmarca. La brecha entre ambos umbrales evita que un tópico que oscila cerca de un límite cambie de estado en cada medición.
+- **Al inicio**, un tópico no se evalúa hasta que el daemon lo haya seguido durante una ventana completa: 5 segundos, o el tiempo de 5 mensajes a la frecuencia declarada si es mayor. Un tópico que no publica nada queda entonces en 0 Hz y se marca.
+- **Un tópico de emparejamiento** se evalúa únicamente mientras su ranura tiene un par, de forma independiente por cada par. Sin par, el nodo no tiene a quién publicar. Un tópico marcado cuyo par se desconecta deja de evaluarse y sale de la lista de tópicos marcados de su instancia.
+- **Una instancia que se detiene** deja de evaluarse desde que comienza la detención: un nodo que se apaga deja de publicar. Una instancia sin proceso no tiene tópicos marcados.
+
+Un tópico marcado se muestra en tres lugares:
+
+- `peppy stack topics` pinta su nombre en amarillo y escribe `below rate` debajo de su frecuencia publicada.
+- `peppy stack list` muestra su instancia como `degraded` en la columna [`HEALTH`](/es/guides/node_stack/#instance-health-and-lifecycle) y lista el tópico bajo `Flagged topics`. `peppy node info` muestra lo mismo. Una instancia que no responde a las comprobaciones de estado aparece como `unhealthy`, sin listar tópicos marcados.
+- El registro de la pila añade una línea cuando el tópico cae por debajo de su frecuencia, que la [exportación de registros de OpenTelemetry](/es/advanced_guides/opentelemetry/) envía como advertencia, y una línea informativa cuando se recupera o cuando el par de un tópico de emparejamiento marcado se desconecta:
+
+  ```
+  Instance 'arm_1' of node 'arm_driver:v1' publishes topic `joint_state (contract arm:v1)` at 31.2 Hz, below 75 % of its declared rate of 100 Hz
+  Instance 'arm_1' of node 'arm_driver:v1' publishes topic `joint_state (contract arm:v1)` at 98.7 Hz, back at 85 % or more of its declared rate of 100 Hz
+  Instance 'arm_1' of node 'arm_driver:v1' publishes topic `state (pairing arm_link:v1) to leader_1@core_b` no more: its peer left while the topic was below its declared rate of 250 Hz
+  ```
+
+Un tópico lento no cambia nada más. Las comprobaciones de salud de la instancia permanecen separadas: una instancia `degraded` sigue viva y responde a ellas, y el daemon nunca mata ni reinicia una instancia debido a la frecuencia de un tópico.
+
+## Las dos pérdidas [#the-two-losses]
+
+Un mensaje puede perderse en dos lugares, y la tabla contabiliza cada uno por separado porque tienen causas distintas.
+
+- **`LOST`** cuenta los mensajes que el transporte no entregó. Cada productor numera los mensajes que publica en un tópico, y un suscriptor que detecta un salto en la numeración suma ese salto a su contador. Un mensaje que llega después de otros más recientes rellena su hueco y sale del contador si está dentro de los 64 números anteriores al mensaje más nuevo: llegó tarde, no se perdió. Un tópico con el [perfil de QoS](/es/advanced_guides/topics/#emitting-a-topic) `sensor_data` o `standard` descarta mensajes cuando la red o el suscriptor no dan abasto, así que un contador en aumento indica que la ruta entre ambas instancias es demasiado lenta para la frecuencia y el tamaño de los mensajes.
+- **`DROPPED`** cuenta los mensajes que llegaron pero que la cola de la suscripción descartó porque el código del nodo no los leyó antes de que otros más recientes ocuparan su lugar. Este es el comportamiento normal de una suscripción que solo conserva los mensajes más recientes. Un contador en aumento indica que el suscriptor lee más despacio de lo que publica el productor.
+
+Un suscriptor empieza a contar desde su primer mensaje de cada productor: los mensajes publicados antes de arrancar no cuentan como perdidos. Cuando un productor vuelve a arrancar, su numeración también se reinicia y el suscriptor sigue la nueva secuencia sin contabilizar pérdidas.
+
+## Latencia de entrega y relojes [#delivery-latency-and-clocks]
+
+Cada mensaje lleva la hora del reloj de pared de su productor en el instante de publicación. El suscriptor lee su propio reloj de pared al recibir el mensaje y guarda la diferencia de los últimos 128 mensajes de cada productor. La columna `CLOCK` indica cómo se comparan ambos relojes:
+
+- **`same-host`**: un mismo reloj produjo ambas marcas de tiempo, así que la latencia es exacta. El productor y el suscriptor se ejecutan en el mismo nodo principal y ambos leen el mismo reloj: ambos leen el reloj de la máquina, o ambos se ejecutan en la máquina virtual donde el daemon corre sus contenedores.
+- **`corrected`**: dos relojes distintos produjeron las marcas de tiempo, y el daemon del suscriptor corrige cada tiempo de entrega con el desfase entre ellos. El valor tras `±` indica el margen de error máximo de la corrección: la suma de la mitad del tiempo de ida y vuelta de cada intercambio que midió el desfase.
+- **`flagged`**: los tiempos de entrega no son fiables y la fila no muestra latencia. O bien falta la medición de un desfase necesario para la corrección, o bien un tiempo corregido resulta menor que cero en más que el valor `±` o superior a 5 segundos, lo que indica que los dos relojes están demasiado desfasados: sincroniza las máquinas con PTP o NTP. Con un solo reloj, un tiempo menor que cero o mayor que 5 segundos indica que ese reloj cambió mientras viajaban los mensajes. Una línea debajo de la tabla explica el motivo.
+- **`-`**: el suscriptor no tiene tiempos de entrega para este productor.
+
+El daemon del suscriptor conoce dos relojes de su propio nodo principal:
+
+- **El reloj de la máquina**, que un nodo lee cuando se ejecuta como proceso de la máquina o dentro de un contenedor que comparte el núcleo de la máquina, como ocurre en Linux.
+- **El reloj de la máquina virtual** en la que el daemon ejecuta sus contenedores en macOS. Cada solicitud del daemon para obtener los contadores de un nodo actúa también como un intercambio de reloj, por lo que el daemon mide el reloj de la VM una vez por segundo desde cada nodo dentro de ella y conserva el intercambio con el tiempo de ida y vuelta más corto de los últimos 30 segundos.
+
+Para un productor en otro nodo principal, el daemon del suscriptor mide el desfase entre su reloj y el reloj del daemon del productor mediante 5 intercambios de los que conserva el más rápido, y guarda ese desfase durante 30 segundos. También pregunta a ese daemon cómo se compara el reloj del productor con el suyo propio: el reloj de su máquina o el reloj de su VM, medido por ese daemon. La corrección suma ambos desfases.
+
+Un [tópico con retención](/es/advanced_guides/topics/#retaining-the-latest-value) reproduce sus mensajes más recientes para un suscriptor que arranca más tarde. Como ese mensaje esperó en su productor, cuenta como recibido pero no produce tiempo de entrega. El suscriptor distingue una reproducción por su posición y no lee el reloj para ella: los primeros mensajes que recibe de un productor, tantos como retenga el tópico, no generan tiempo de entrega, ni tampoco un mensaje que llega después de otro más reciente.
+
+## Costo de la medición [#what-the-measurement-costs]
+
+La medición está siempre activa y diseñada para no interferir con los mensajes:
+
+- Cada mensaje lleva un adjunto de 26 bytes: el flujo de su productor, el número de mensaje y el instante en que se publicó. Un mensaje cuyo adjunto tenga otro formato, como el escrito por un nodo compilado con otra versión de Peppy, se entrega igual que los demás y simplemente no se mide.
+- Un productor mantiene un contador por cada tópico, y un suscriptor reserva una cantidad fija de memoria por cada productor del que recibe mensajes: sus contadores y sus últimos 128 tiempos de entrega. Una suscripción mide como máximo 64 productores: si hay más, conserva los últimos de los que recibió mensajes. En cualquier caso entrega los mensajes de todos los productores.
+- Cada mensaje que pasa incrementa un contador y registra un tiempo de entrega. Los percentiles y las frecuencias se calculan únicamente cuando los solicita un comando o el daemon.
+
+La latencia sintética de cada interfaz, medida con sondas que no transportan mensajes reales, es lo que reporta [`peppy stack benchmark`](/es/advanced_guides/stack_benchmark/).
+
+## Salida legible por máquina [#machine-readable-output]
+
+`peppy stack topics --json` imprime una sola línea de JSON, sin nada más en la salida estándar:
+
+```json
+{
+  "topics": [
+    {
+      "topic": "joint_state",
+      "owner": { "kind": "contract", "name": "arm", "tag": "v1" },
+      "key_expr": "*/core_a/*/arm_1/topic/contract/arm/v1/_/joint_state",
+      "from": { "core_node": "core_a", "instance_id": "arm_1" },
+      "publisher": {
+        "core_node": "core_a",
+        "instance_id": "arm_1",
+        "node": "arm_driver:v1",
+        "to_peer": null,
+        "published": 4200,
+        "rate_hz": 31.24,
+        "declared_hz": 100.0,
+        "state": "below-rate",
+        "flagged": true
+      },
+      "subscribers": [
+        {
+          "core_node": "core_a",
+          "instance_id": "planner_1",
+          "node": "planner:v1",
+          "received": 4200,
+          "rate_hz": 31.24,
+          "transport_lost": 0,
+          "queue_dropped": 0,
+          "delivery": {
+            "clock": "same-host",
+            "p50_ns": 210000,
+            "p90_ns": 420000,
+            "mean_ns": 260000,
+            "count": 128,
+            "uncertainty_ns": null,
+            "note": null
+          }
+        }
+      ]
+    }
+  ],
+  "unmeasured": [],
+  "unreachable": []
+}
+```
+
+- **`topics`**: una entrada por cada clave en la que se publica un tópico, con su `publisher` y la lista de sus `subscribers`. `owner.kind` es `node`, `contract` o `pairing`. `publisher` es `null` para un tópico cuyo productor corre en un nodo principal que no respondió o que el comando no consultó, como al usar `--core-node`.
+- **`publisher.state`**: `unchecked` para un tópico sin frecuencia declarada, `pending` para uno que el daemon aún no ha seguido durante una ventana, y después `on-rate` o `below-rate`. `flagged` es `true` para `below-rate`. `published` y `received` son recuentos de mensajes; `rate_hz` es `null` mientras la tabla muestra `-`.
+- **`delivery.clock`**: `no-sample`, `same-host`, `corrected` o `flagged`, como en la columna `CLOCK`. Los tiempos están en nanosegundos y son `null` cuando no hay latencia; `uncertainty_ns` se rellena para `corrected`, y `note` para `flagged`.
+- **`unmeasured`**: las instancias cuyo nodo no entregó mediciones, cada una con su `reason`.
+- **`unreachable`**: los nodos principales que no respondieron, cada uno con su `core_node` y su `reason`.
+
+`peppy stack list --json` proporciona `health` y `flagged_topics` de cada instancia (consulta [Comprobar el estado de los nodos](/es/guides/node_stack/#checking-node-status)).

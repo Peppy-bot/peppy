@@ -1,0 +1,399 @@
+---
+title: Funciones del nodo principal
+description: "Inspecciona una pila Peppy en ejecución desde tu propio código: tiempo de actividad, host, el grafo de nodos activo y las interfaces de daemon de sus destinos de daemon"
+sidebar:
+  order: 12
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+Cada pila Peppy tiene un **nodo principal** (`core node`) que registra qué nodos se han agregado, qué instancias están en ejecución y algunos datos sobre el host en el que corre.
+`peppylib` expone dos funciones auxiliares que permiten a cualquier nodo consultar al nodo principal en tiempo de ejecución:
+
+- `info`: una instantánea tipada del nodo principal (tiempo de actividad, nombre de host, número de nodos, versión de git, entornos de contenedores).
+- `stack.list`: el grafo de nodos activo, con el nombre de host del daemon que responde y el nodo principal propietario, la etapa y las instancias en ejecución de cada nodo.
+
+`info` es una única llamada de nivel superior; `stack.list` y el tipo `StackList` que devuelve viven en el submódulo `stack`. Están disponibles en Rust como `peppylib::info`, `peppylib::stack::list` y `peppylib::stack::StackList`, y en Python como `from peppylib import info` y `from peppylib import stack` (luego `stack.list`, `stack.StackList`). No se reexportan desde `peppygen`; impórtalos directamente desde `peppylib`.
+
+Ambos reciben un `NodeRunner`, el mismo manejador que tu nodo recibe de `NodeBuilder::new().run(...)` (consulta la [guía de servicios](/es/advanced_guides/services/) para ver una configuración típica).
+
+Un nodo también llama a las interfaces de daemon de peppy, como el listado de la flota y las concesiones de `robot_leases:v1`, mediante los [destinos de daemon](#daemon-targets) de su manifiesto, con el cliente que `peppygen` genera para ellos.
+
+## Cuándo usarlas [#when-to-use-these]
+
+- **Introspección de instancias en tiempo de ejecución.** Un nodo puede llamar a `stack.list` para descubrir, en tiempo de ejecución, cuántas instancias de una dependencia determinada están activas y cuáles son sus ID de instancia. Un nodo router o balanceador de carga, por ejemplo, puede iterar sobre `graph.nodes`, buscar la entrada cuyo `name` coincida con su destino y leer `instances` (conservando solo aquellas cuyo `state` sea `"running"`) para decidir adónde despachar trabajo.
+- **Comprobaciones de salud y paneles de control.** `info` devuelve el tiempo de actividad, nombre de host, recuento de nodos, versión de git y versiones de los entornos de contenedores, suficiente para alimentar una página de estado o una sonda de disponibilidad sin analizar archivos de registro.
+- **Inspección de topología.** `stack.list` devuelve nodos y aristas de dependencia como datos estructurados, de modo que las herramientas pueden filtrar, representar o analizar el grafo sin analizar la salida de la CLI.
+- **Pruebas y herramientas.** Las pruebas de integración o utilidades de CLI que necesitan verificar «el nodo X está activo con N instancias» o «la arista A→B existe en el grafo» pueden usar las mismas utilidades que usa el código de producción.
+
+## `info` [#info]
+
+`info` consulta el servicio `info` del nodo principal y devuelve una respuesta tipada.
+
+La respuesta contiene:
+
+- `uptime_secs`: cuánto tiempo lleva activo el nodo principal, en segundos.
+- `core_node_name`, `core_node_instance_id`: identidad del nodo principal.
+- `host_name`: la máquina que aloja el nodo principal.
+- `node_count`: cuántos nodos hay actualmente en la pila.
+- `git_version`: la compilación de Peppy a partir de la cual se compiló el nodo principal.
+- `container_info.apptainer_version`, `container_info.lima_version`: versiones de los entornos de ejecución de contenedores.
+- `messaging_port`: el puerto en el que escucha la capa de mensajería.
+
+El segundo argumento es un tiempo de espera máximo (timeout). Rust acepta cualquier valor que se convierta a `Option<Duration>`; Python acepta un `float` en segundos. Pasa `None` (u omítelo en Python) para usar el valor predeterminado de 10 segundos.
+
+<Tabs>
+  <TabItem label="Python">
+    ```python title="src/my_node/__main__.py"
+    from peppygen import NodeBuilder, NodeRunner
+    from peppygen.parameters import Parameters
+    from peppylib import info
+
+
+    async def setup(_params: Parameters, node_runner: NodeRunner) -> None:
+        response = await info(node_runner, 3.0)
+        print(
+            f"{response.core_node_name} on {response.host_name}: "
+            f"{response.node_count} nodes, up {response.uptime_secs}s"
+        )
+
+
+    def main():
+        NodeBuilder().run(setup)
+
+
+    if __name__ == "__main__":
+        main()
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust title="src/main.rs"
+    use std::time::Duration;
+
+    use peppygen::{NodeBuilder, Parameters, Result};
+    use peppylib::info;
+
+    fn main() -> Result<()> {
+        NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+            let response = info(&node_runner, Duration::from_secs(3)).await?;
+            println!(
+                "{} on {}: {} nodes, up {}s",
+                response.core_node_name,
+                response.host_name,
+                response.node_count,
+                response.uptime_secs,
+            );
+            Ok(())
+        })
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+## `stack.list` [#stacklist]
+
+`stack.list` devuelve un `StackList` con ocho campos:
+
+- `graph`: el grafo de nodos, con los metadatos de cada nodo y sus instancias registradas.
+- `copies`: las copias que ejecuta el daemon que responde.
+- `copy_change`: la incorporación o eliminación de una copia que ocupa actualmente la pila del daemon que responde, con su `action` (`join` o `remove`), el `name` de la copia y su `option`; nulo cuando no hay ningún cambio de ese tipo en curso. Una copia que se incorpora aparece en `copies` solo cuando termina su incorporación.
+- `launch_copies`: las copias que inició el lanzamiento de la pila del daemon que responde, cada una tal como la inició el lanzamiento, con el mismo formato que `copies`. Una incorporación o eliminación no las modifica.
+- `shutdown_grace_secs`: el periodo de gracia de apagado cooperativo del daemon que responde.
+- `core_node`: el nombre de nodo principal del daemon que sirvió esta instantánea de la pila.
+- `instance_id`: el propio ID de instancia de generación del daemon que responde.
+- `host_name`: el nombre de host del daemon que sirvió esta instantánea de la pila.
+
+Cada entrada de nodo incluye `core_node`, `name`, `tag`, `config_path`, `artifact_path` opcional, `stage` (`Added`, `Building`, `Ready` o `Root`) e `instances`.
+
+Cada instancia incluye `instance_id`, `state` (`starting`, `running`, `restarting`, `finished`, `failed`), `healthy`, `slot_bindings`, `pairing_slots` y su [estado de reinicio](/es/guides/launch_files/#restart-policy):
+- `restart` / `restart_origin`: política efectiva (`"on_failure"` o `{ policy, max_restarts }`) y de dónde procede (`instance`, `flag`, `node`, `launcher_root` o `default`).
+- `restart_count`: número de veces que un proceso reiniciado alcanzó el estado `running`.
+- `attempt`: contador actual de intentos consecutivos de reinicio limitado por `max_restarts` (vuelve a 1 tras 2 o más minutos de funcionamiento saludable; vuelve a 0 con `peppy node remove`).
+- `last_exit`: motivo por el que terminó el proceso anterior (`{ code }`, `{ signal: { number, name, core_dumped } }`, `{ health_kill: { unanswered_secs } }`, `{ message }` o `null`).
+- `running_since_ms` / `next_start_ms`: marcas de tiempo Unix en milisegundos (`null` cuando no aplica).
+
+Cada arista en `graph.edges` conecta un nodo dependiente con su dependencia (llevando `via_contract: "<name>:<tag>"` para aristas de [contrato](/es/advanced_guides/contract_implementation/), o `null` para aristas directas de `depends_on.nodes`).
+
+Rust y Python exponen el grafo de manera distinta:
+
+- En Rust, `result.graph` es un `SerializedNodeGraph` tipado con `nodes: Vec<SerializedNode>` y `edges: Vec<SerializedEdge>`. El acceso a campos es directo (`node.name`, `node.instances`), y los campos de reinicio de una instancia residen en su `restart_status` (`instance.restart_status.restart_count`), cuya política se lee mediante `restart.policy()` y `restart.max_restarts()`.
+- En Python, `result.graph` es un `dict` normal con la misma estructura: `{"nodes": [...], "edges": [...]}`. Accede a los campos por clave (`node["name"]`, `node["instances"][0]["state"]`).
+
+El siguiente ejemplo usa `stack.list` para contar las instancias en ejecución de cada nodo e imprimir sus ID, un patrón habitual para un nodo router o balanceador de carga que necesita distribuir trabajo entre instancias de una dependencia.
+
+<Tabs>
+  <TabItem label="Python">
+    ```python title="src/my_node/__main__.py"
+    from peppygen import NodeBuilder, NodeRunner
+    from peppygen.parameters import Parameters
+    from peppylib import stack
+
+
+    async def setup(_params: Parameters, node_runner: NodeRunner) -> None:
+        result = await stack.list(node_runner, 3.0)
+
+        print(f"served by {result.host_name}")
+
+        for node in result.graph["nodes"]:
+            running = [i for i in node["instances"] if i["state"] == "running"]
+            print(
+                f"{node['name']} on {node['core_node']} ({node['stage']}): "
+                f"{len(running)} running instance(s)"
+            )
+            for instance in running:
+                print(f"  - {instance['instance_id']}")
+
+
+    def main():
+        NodeBuilder().run(setup)
+
+
+    if __name__ == "__main__":
+        main()
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust title="src/main.rs"
+    use std::time::Duration;
+
+    use peppygen::{NodeBuilder, Parameters, Result};
+    use peppylib::stack;
+
+    fn main() -> Result<()> {
+        NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+            let result = stack::list(&node_runner, Duration::from_secs(3)).await?;
+
+            println!("served by {}", result.host_name);
+
+            for node in &result.graph.nodes {
+                println!(
+                    "{} on {} ({:?}): {} running instance(s)",
+                    node.name,
+                    node.core_node,
+                    node.stage,
+                    node.running_instance_ids().len(),
+                );
+                for instance_id in node.running_instance_ids() {
+                    println!("  - {instance_id}");
+                }
+            }
+            Ok(())
+        })
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+### Buscar instancias por `(name, tag)` [#looking-up-instances-by-name-tag]
+
+Cuando ya sabes qué dependencia buscas, evita la iteración manual con `running_instance_ids_by_node(name, tag)`, expuesto en el resultado `StackList` en Python y en `result.graph` en Rust. La firma en Rust es `Result<Vec<&str>, NodeNotFound>`; Python lanza `KeyError` para la misma condición. En ambos lenguajes, una lista vacía (no un error) significa que el nodo está presente pero ninguna de sus instancias está en estado `running`: cada una está en `starting`, `restarting`, o bien en `finished` o `failed` de forma definitiva. Un router puede esperar mientras una arranca o se reinicia, y leer los estados en el grafo para distinguir un nodo que volverá de uno que no lo hará.
+
+<Tabs>
+  <TabItem label="Python">
+    ```python title="src/my_node/__main__.py"
+    result = await stack.list(node_runner, 3.0)
+    try:
+        ids = result.running_instance_ids_by_node("router_target", "v1")
+    except KeyError as e:
+        print(e)
+    else:
+        if ids:
+            print(f"dispatch to {ids}")
+        else:
+            print("router_target:v1 is present but none of its instances is running")
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust title="src/main.rs"
+    let result = stack::list(&node_runner, Duration::from_secs(3)).await?;
+    match result.graph.running_instance_ids_by_node("router_target", "v1") {
+        Ok(ids) if !ids.is_empty() => println!("dispatch to {ids:?}"),
+        Ok(_) => println!("router_target:v1 is present but none of its instances is running"),
+        Err(err) => println!("{err}"),
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+:::note
+Tanto `info` como `stack.list` usan un tiempo de espera predeterminado de 10 segundos. Pasa un tiempo de espera explícito al llamarlos desde una ruta sensible a la latencia para que un nodo principal lento o inaccesible no bloquee tu nodo.
+:::
+
+## Destinos de daemon [#daemon-targets]
+
+Un nodo llama a una **interfaz de daemon**, es decir, una interfaz que sirve el daemon de peppy y que ningún nodo implementa, a través de un **destino de daemon** en su manifiesto. Una interfaz de daemon es un documento en el formato de contrato compilado dentro de `peppy`. En [Las interfaces que peppy sirve](/es/advanced_guides/mcp/#the-interfaces-peppy-serves) se enumeran todas. Por ejemplo, `robot_leases:v1` contiene el listado de la flota, las concesiones de los robots y la detención de la pila (consulta [Concesiones de robots y detención](/es/advanced_guides/fleet/)).
+
+### Declarar un destino de daemon [#declaring-a-daemon-target]
+
+`manifest.depends_on.daemon` enumera los destinos de daemon del nodo. Cada entrada indica la interfaz mediante `name` y `tag`, y la ranura del destino mediante `link_id`. El nodo enumera los miembros a los que llama en las listas `consumes` de su sección `interfaces` con ese `link_id`, igual que hace para una [ranura de contrato](/es/advanced_guides/contract_implementation/#3-a-consumer-that-depends-on-the-contract). Este titular de concesiones lista la flota, toma robots y mantiene un objetivo `lease`:
+
+<Tabs>
+  <TabItem label="Python">
+    ```json5 title="lease_holder/peppy.json5"
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "lease_holder",
+        tag: "v1",
+        description: ["A lease holder: it lists the robots of the fleet and leases them, through the daemon. It needs no device."],
+        depends_on: {
+          daemon: [{ name: "robot_leases", tag: "v1", link_id: "fleet" }],
+        },
+      },
+      interfaces: {
+        services: {
+          consumes: [
+            { link_id: "fleet", name: "list" },
+            { link_id: "fleet", name: "take" },
+          ],
+        },
+        actions: {
+          consumes: [{ link_id: "fleet", name: "lease" }],
+        },
+      },
+      execution: {
+        language: "python",
+        build_cmd: ["uv", "sync"],
+        run_cmd: ["uv", "run", "lease_holder"],
+      },
+    }
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```json5 title="lease_holder/peppy.json5"
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "lease_holder",
+        tag: "v1",
+        description: ["A lease holder: it lists the robots of the fleet and leases them, through the daemon. It needs no device."],
+        depends_on: {
+          daemon: [{ name: "robot_leases", tag: "v1", link_id: "fleet" }],
+        },
+      },
+      interfaces: {
+        services: {
+          consumes: [
+            { link_id: "fleet", name: "list" },
+            { link_id: "fleet", name: "take" },
+          ],
+        },
+        actions: {
+          consumes: [{ link_id: "fleet", name: "lease" }],
+        },
+      },
+      execution: {
+        language: "rust",
+        build_cmd: ["cargo", "build", "--release"],
+        run_cmd: ["./target/release/lease_holder"],
+      },
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+- **Nunca fijado:** omite `sha256`. Los esquemas de las interfaces de daemon se compilan directamente dentro de `peppy`, y cada versión sirve una etiqueta por interfaz.
+- **Un único productor integrado:** omite `cardinality` y no agregues entradas `links` para destinos de daemon en un lanzador (el lanzamiento las rechaza). El daemon vincula automáticamente la ranura en cada inicio (`launch`, `join`, `peppy node run` o reinicio) con el daemon coordinador de la pila (o el daemon local fuera de un lanzamiento) usando su nombre de nodo principal y su ID de instancia por arranque. Una instancia en otra máquina conserva ese enlace cuando el daemon coordinador se reinicia, de modo que alcanza al daemon del nuevo arranque en cuanto un lanzamiento reemplaza la pila de su máquina: `peppy stack launch LAUNCHER --join OPTION:NAME@CORE_NODE` para un robot añadido con `peppy stack join`, o `--place NAME@CORE_NODE` para una copia listada por el lanzador.
+- **Como máximo una vez por interfaz:** un nodo puede declarar cada interfaz de daemon una sola vez, porque las llamadas usan ese único alcance.
+- **Espacio de nombres `link_id` compartido:** los valores `link_id` de destinos de daemon comparten el mismo espacio de nombres que las ranuras de `depends_on` e `implements`.
+
+`peppy node add` y `peppy node sync` leen los esquemas de interfaces de daemon directamente desde `peppy` (nunca desde la caché de contratos). Fallan mostrando la lista de interfaces y etiquetas soportadas si el manifiesto solicita una interfaz, etiqueta o nombre de miembro no soportado. `peppy node describe` (mediante `instance_documents`) incluye los esquemas de destinos de daemon después de los esquemas de contratos fijados.
+
+### El cliente de un destino de daemon [#the-client-of-a-daemon-target]
+
+El generador crea el cliente de cada miembro consumido igual que para una ranura de contrato, bajo el `link_id` del destino: `consumed_services/<link_id>/<member>` y `consumed_actions/<link_id>/<member>`. `bound_producer()` devuelve el daemon, y cada llamada se dirige al daemon como proveedor de la interfaz. Cada miembro expone los tipos de fallo propios de la interfaz que lista, además de los de peppy: `take` en `robot_leases:v1` expone `halted` y `leased`.
+
+<Tabs>
+  <TabItem label="Python">
+    ```python title="src/lease_holder/__main__.py"
+    from peppygen.consumed_actions.fleet import lease
+    from peppygen.consumed_services.fleet import list as fleet_list
+    from peppygen.consumed_services.fleet import take
+
+
+    async def hold_leases(node_runner) -> None:
+        daemon = fleet_list.bound_producer(node_runner)
+        fleet = await fleet_list.poll(node_runner, daemon, 5.0)
+        goal = await lease.ActionHandle.fire_goal(node_runner, daemon, 5.0)
+        if goal.refusal is not None:
+            print(f"the lease goal is refused: {goal.refusal.message}")
+            return
+        for robot in fleet.data.robots:
+            try:
+                await take.poll(node_runner, daemon, take.Request(robot=robot.name, name="a run"), 5.0)
+            except take.Failure as failure:
+                if failure.kind not in (take.FailureKind.LEASED, take.FailureKind.HALTED):
+                    raise
+                print(failure.message)
+        feedback = await goal.on_next_feedback_message()
+        print(feedback.event, feedback.robot, feedback.cause)
+        await goal.cancel_goal(5.0)
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust title="src/main.rs"
+    use peppygen::consumed_actions::fleet::lease;
+    use peppygen::consumed_services::fleet::{list, take};
+    use std::time::Duration;
+
+    async fn hold_leases(node_runner: &peppygen::NodeRunner) -> peppygen::Result<()> {
+        let daemon = list::bound_producer(node_runner);
+        let fleet = list::poll(node_runner, daemon, Duration::from_secs(5)).await?;
+        let mut goal = lease::ActionHandle::fire_goal(
+            node_runner,
+            daemon,
+            Duration::from_secs(5),
+            peppygen::DEFAULT_FEEDBACK_BOUND,
+        )
+        .await?;
+        if let Some(refusal) = &goal.refusal {
+            println!("the lease goal is refused: {}", refusal.message);
+            return Ok(());
+        }
+        for robot in &fleet.data.robots {
+            let request = take::Request::new(robot.name.clone(), "a run".to_owned());
+            match take::poll(node_runner, daemon, Duration::from_secs(5), request).await {
+                Ok(()) => println!("leased {}", robot.name),
+                Err(error) => match take::Failure::of(&error) {
+                    Some(take::Failure {
+                        kind: take::FailureKind::Leased | take::FailureKind::Halted,
+                        message,
+                    }) => println!("{message}"),
+                    _ => return Err(error),
+                },
+            }
+        }
+        let feedback = goal.on_next_feedback_message().await?;
+        println!("{} {} {}", feedback.event, feedback.robot, feedback.cause);
+        goal.cancel_goal(Duration::from_secs(5)).await?;
+        Ok(())
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+Un objetivo de larga duración de una interfaz, como `changes` y `lease` de `robot_leases:v1`, se ejecuta hasta que su cliente lo cancela. El manejador del objetivo conserva cada mensaje de retroalimentación hasta que el cliente lo lee, hasta el límite de retroalimentación de `fire_goal`. Un cliente que lee retroalimentación y se retrasa más mensajes que ese límite cancela el objetivo, y su siguiente lectura devuelve la pérdida como un error (consulta [Recibir retroalimentación](/es/advanced_guides/actions/#receiving-feedback)).
+
+### Definir el alcance de un destino de daemon [#scoping-a-daemon-target]
+
+Un lanzador otorga permisos a cada destino de daemon mediante [`daemon_scopes`](/es/guides/launch_files/#daemon_scopes-optional) (indexado por `link_id`) o mediante un ajuste `set_daemon_scopes`. Pasa `{ vacant: "<reason>" }` para dejar el destino sin servicio: el daemon rechazará a su cliente cada llamada que requiera un alcance. Los miembros de `robot_leases:v1` que leen la flota (`list`, `contract`, `check_move` y `changes`) no necesitan alcance: responden a cualquier remitente, por lo que un nodo que sigue `changes` también lee la flota a través de un destino vacante. Para `robot_leases:v1`, `members` enumera uno o más valores únicos de `list`, `contract`, `changes`, `lease`, `check_move`, `halt` y `clear_halt` (`lease` incluye automáticamente `take`, `release`, `offer`, `open` y `close`):
+
+```json5 title="peppy_launcher.json5"
+{
+  peppy_schema: "launcher/v1",
+  description: ["A lease holder that may list the fleet, lease its robots and check a move. It needs no device."],
+  deployments: [
+    {
+      source: { name: "lease_holder", tag: "v1" },
+      instances: [
+        {
+          instance_id: "lease_holder",
+          daemon_scopes: { fleet: { members: ["list", "lease", "check_move"] } },
+        },
+      ],
+    },
+  ],
+}
+```
+
+`launch`, `join` y `peppy stack resolve` validan cada destino de daemon contra las [reglas de alcance de daemon](/es/guides/launch_files/#daemon_scopes-optional) antes de iniciar nada. Una instancia cuyo destino de daemon modifica la pila se ejecuta en el coordinador fuera de las [copias](/es/guides/launch_files/#copies) (no puede definir `core_node` ni desplegarse mediante ejes de copias). Un destino `robot_leases:v1` que solo lee la flota se ejecuta en cualquier máquina, y un nodo que llama únicamente a `list`, `contract`, `check_move` y `changes` a través de él no necesita alcance: el backbone de un robot sigue `changes` sin alcance y recibe cada detención. Iniciar un nodo directamente con `peppy node run` no otorga ningún alcance de daemon; aun así, el nodo lee la flota de su daemon, excepto en una máquina que ejecuta un segmento de un lanzamiento coordinado por otra máquina, cuyo daemon rechaza toda llamada a una interfaz de daemon con `precondition_failed` e indica el nombre del coordinador.

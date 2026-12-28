@@ -1,0 +1,332 @@
+---
+title: Datastore
+description: Comparte valores pequeños entre nodos mediante el almacén clave/valor en memoria del nodo principal
+sidebar:
+  order: 14
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+Los tópicos y los servicios mueven datos entre nodos que están activos al mismo tiempo. A veces, en cambio, necesitas un lugar donde *dejar* un valor para que otro nodo lo recoja más tarde, o para que un nodo vuelva a leer lo que escribió antes de reiniciarse. El **datastore** es ese lugar: un pequeño almacén clave/valor en memoria que vive en el nodo principal y se comparte entre todos los nodos de la pila.
+
+`peppylib::datastore` expone cinco funciones auxiliares:
+
+- `store`: inserta o actualiza un valor bajo una clave.
+- `store_exclusive`: almacena un valor bajo una clave y convierte a la instancia invocadora en su único escritor mientras su proceso se ejecute.
+- `get`: lee el valor guardado, o devuelve `None` cuando la clave no tiene ningún valor.
+- `list`: lista los metadatos de cada clave (codificación y último escritor), sin los bytes del valor.
+- `remove`: elimina una clave e informa si existía.
+
+Cada valor es un par de *bytes sin procesar* y una *etiqueta de codificación* (una cadena corta como `"text/plain"`, `"application/json"` o `"application/octet-stream"`). Esto refleja el modelo de valores `(payload, encoding)` de Honez: el almacén guarda tus bytes tal cual y te devuelve la etiqueta que elegiste, de modo que cualquier tipo de valor realiza un viaje de ida y vuelta fiel. El almacén nunca inspecciona ninguno de los dos campos.
+
+El almacén también registra, para cada clave, el `instance_id` del nodo que la escribió por última vez. Tanto `get` (en el `StoredValue` devuelto) como `list` exponen este dato como `last_modified_by`. Para una clave escrita con `store_exclusive` es el `instance_id` del propietario. `get` y `list` no marcan una clave como poseída; una instancia descubre que una clave tiene propietario por el rechazo de su llamada a `store_exclusive`, `store` o `remove`.
+
+`peppylib::datastore` incluye una utilidad `Encoding` con constantes para las etiquetas habituales: `Encoding::TEXT_PLAIN`, `Encoding::APPLICATION_JSON`, `Encoding::APPLICATION_OCTET_STREAM` en Rust, y los mismos miembros en `Encoding` de Python (un `StrEnum`). Al igual que la codificación propia de Honez, el conjunto es **abierto**: las constantes son una comodidad, pero cualquier cadena es una etiqueta válida, así que nunca estás limitado a las listadas.
+
+Están disponibles en Rust como `peppylib::datastore::{store, store_exclusive, get, list, remove, StoredValue, DatastoreEntry, ExclusiveStore, Encoding}`, y en Python como `from peppylib.datastore import store, store_exclusive, get, list, remove, StoredValue, DatastoreEntry, ExclusiveStore, Encoding`. Al igual que las demás utilidades del nodo principal, no se reexportan desde `peppygen`; impórtalas directamente desde `peppylib::datastore`.
+
+Cada función toma un `NodeRunner`, el mismo manejador que tu nodo recibe de `NodeBuilder().run(...)` en Python o `NodeBuilder::new().run(...)` en Rust (consulta la [guía de servicios](/es/advanced_guides/services/) para una configuración típica), y se comunica con el nodo principal vinculado al nodo.
+
+## Cuándo usarlo [#when-to-use-this]
+
+- **Una pizarra compartida.** Un nodo calcula un valor (un resultado de calibración, un objetivo seleccionado, una bandera de modo) y otro lo lee después. El lector consulta la clave cuando la necesita, incluso después de que el escritor se haya detenido. Un [tópico con retención](/es/advanced_guides/topics/#retaining-the-latest-value) también entrega su último valor a suscriptores tardíos, mientras su productor siga en ejecución.
+- **Traspaso del último valor conocido.** Un nodo que se reinicia puede volver a leer un valor que guardó bajo una clave sin propietario exclusivo, siempre que el nodo principal haya seguido en ejecución.
+- **Estado pequeño entre nodos que no justifica un contrato de servicio.** Cuando definir un servicio de solicitud/respuesta supone más ceremonia de lo que los datos ameritan, una clave conocida suele bastar.
+- **Un escritor a la vez.** Cuando dos instancias nunca deben controlar el mismo elemento a la vez, como el brazo izquierdo, la instancia que lo controla adquiere la propiedad de una clave mediante `store_exclusive` mientras su proceso se ejecute. Otra instancia que lo intente es rechazada y sabe qué instancia posee la clave. Un valor que deba sobrevivir a su escritor, como un resultado de calibración, pertenece a una clave escrita con `store`.
+
+**No** es una base de datos. El almacén reside en memoria y es local al proceso del nodo principal (consulta las notas más abajo), así que recurre a tópicos cuando necesites datos en flujo continuo, a servicios cuando necesites que un nodo *actúe* sobre una solicitud y a una capa de persistencia real cuando necesites durabilidad. El mapa completo de mecanismos está en [Elegir un patrón de comunicación](/es/advanced_guides/communication_patterns/).
+
+## `store` [#store]
+
+`store` escribe `value` (bytes arbitrarios) bajo `key`, etiquetado con `encoding`, en el nodo principal vinculado al nodo. Retorna cuando el nodo principal confirma la escritura. Almacenar una clave que ya existe sobrescribe el valor y la codificación anteriores. Almacenar una clave que posee otra instancia mediante [`store_exclusive`](#store_exclusive) falla con una respuesta de error de tipo `precondition_failed` cuyo mensaje indica el propietario: `PeppyError::ServiceFailed` en Rust, `peppylib.FailureError` en Python.
+
+El último argumento es un tiempo de espera de respuesta. Rust acepta cualquier valor que se convierta a `Option<Duration>`; Python acepta un `float` en segundos. Pasa `None` (u omítelo en Python) para usar el valor predeterminado de 10 segundos.
+
+<Tabs>
+  <TabItem label="Python">
+    ```python title="src/my_node/__main__.py"
+    from peppygen import NodeBuilder, NodeRunner
+    from peppygen.parameters import Parameters
+    from peppylib.datastore import store, Encoding
+
+
+    async def setup(_params: Parameters, node_runner: NodeRunner) -> None:
+        await store(
+            node_runner,
+            "calibration/wrist_offset",
+            b'{"x": 0.1, "y": -0.4}',
+            Encoding.APPLICATION_JSON,
+            3.0,
+        )
+        print("stored wrist offset")
+
+
+    def main():
+        NodeBuilder().run(setup)
+
+
+    if __name__ == "__main__":
+        main()
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust title="src/main.rs"
+    use std::time::Duration;
+
+    use peppygen::{NodeBuilder, Parameters, Result};
+    use peppylib::datastore::{store, Encoding};
+
+    fn main() -> Result<()> {
+        NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+            store(
+                &node_runner,
+                "calibration/wrist_offset",
+                br#"{"x": 0.1, "y": -0.4}"#.to_vec(),
+                Encoding::APPLICATION_JSON,
+                Duration::from_secs(3),
+            )
+            .await?;
+            println!("stored wrist offset");
+            Ok(())
+        })
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+## `store_exclusive` [#store_exclusive]
+
+`store_exclusive` recibe los mismos argumentos que `store`, escribe el valor y convierte al proceso invocador en el **propietario exclusivo** de la clave:
+
+- **Control de propiedad**: cualquier llamada `store` o `remove` de otra instancia sobre esa clave falla con `precondition_failed` indicando el propietario (`PeppyError::ServiceFailed` en Rust, `peppylib.FailureError` en Python). El propio propietario puede actualizar el valor mediante `store` o `store_exclusive` y eliminarlo mediante `remove`.
+- **Limpieza automática al salir el proceso**: siempre que el proceso propietario termina (salida limpia, detención, fallo, señal de terminación o reinicio), el nodo principal elimina automáticamente la clave para que otra instancia pueda reclamarla en su siguiente `store_exclusive`. Los reinicios *no* heredan la propiedad; el proceso reiniciado debe volver a llamar a `store_exclusive`. *(Nota: las solicitudes en vuelo solo llevan `instance_id`, por lo que un `store_exclusive` o `remove` rezagado que llegue justo durante un reinicio rápido puede aplicarse al nuevo proceso.)*
+- **Valor de retorno**: devuelve `ExclusiveStore::Stored` (`ExclusiveStore.Stored()` en Python) en caso de éxito, o `ExclusiveStore::Refused { current }` (`ExclusiveStore.Refused(current)`) cuando otra instancia posee la clave (donde `current.last_modified_by` indica el propietario).
+- **Tipo de clave fijo y propietarios solo locales**: llamar a `store_exclusive` sobre una clave existente sin propietario escrita por `store` falla con `precondition_failed` (elimina la clave o elige otro nombre). Solo las instancias que se ejecutan en el nodo principal local pueden poseer claves exclusivas; los `instance_id` desconocidos y las instancias federadas remotas se rechazan con `precondition_failed`.
+
+<Tabs>
+  <TabItem label="Python">
+    ```python title="src/my_node/__main__.py"
+    from peppygen import NodeBuilder, NodeRunner
+    from peppygen.parameters import Parameters
+    from peppylib.datastore import Encoding, ExclusiveStore, store_exclusive
+
+
+    async def setup(_params: Parameters, node_runner: NodeRunner) -> None:
+        answer = await store_exclusive(
+            node_runner,
+            "arm/left/driver",
+            b'{"mode": "teleop"}',
+            Encoding.APPLICATION_JSON,
+            3.0,
+        )
+        match answer:
+            case ExclusiveStore.Stored():
+                print("this instance drives the left arm")
+            case ExclusiveStore.Refused(current=current):
+                print(f"{current.last_modified_by} drives the left arm")
+
+
+    def main():
+        NodeBuilder().run(setup)
+
+
+    if __name__ == "__main__":
+        main()
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust title="src/main.rs"
+    use std::time::Duration;
+
+    use peppygen::{NodeBuilder, Parameters, Result};
+    use peppylib::datastore::{store_exclusive, Encoding, ExclusiveStore};
+
+    fn main() -> Result<()> {
+        NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+            let answer = store_exclusive(
+                &node_runner,
+                "arm/left/driver",
+                br#"{"mode": "teleop"}"#.to_vec(),
+                Encoding::APPLICATION_JSON,
+                Duration::from_secs(3),
+            )
+            .await?;
+            match answer {
+                ExclusiveStore::Stored => println!("this instance drives the left arm"),
+                ExclusiveStore::Refused { current } => {
+                    println!("{} drives the left arm", current.last_modified_by)
+                }
+            }
+            Ok(())
+        })
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+## `get` [#get]
+
+`get` lee el valor almacenado bajo `key` desde el nodo principal vinculado al nodo. Una clave sin valor (nunca almacenada, eliminada o perteneciente a un proceso que terminó) se lee como `None`: la función traduce la bandera `found` de la respuesta de red a `Option::None` (Rust) / `None` (Python).
+
+Cuando la clave está presente obtienes un `StoredValue` con tres campos:
+
+- `value`: los bytes sin procesar, exactamente como se guardaron (`Vec<u8>` en Rust, `bytes` en Python).
+- `encoding`: la etiqueta de codificación con la que se guardaron.
+- `last_modified_by`: el `instance_id` del nodo que escribió esta clave por última vez.
+
+El segundo argumento es el mismo tiempo de espera de respuesta indicado anteriormente.
+
+<Tabs>
+  <TabItem label="Python">
+    ```python title="src/my_node/__main__.py"
+    from peppygen import NodeBuilder, NodeRunner
+    from peppygen.parameters import Parameters
+    from peppylib.datastore import get
+
+
+    async def setup(_params: Parameters, node_runner: NodeRunner) -> None:
+        stored = await get(node_runner, "calibration/wrist_offset", 3.0)
+        if stored is None:
+            print("no wrist offset stored yet")
+        else:
+            print(f"wrist offset ({stored.encoding}): {stored.value!r}")
+
+
+    def main():
+        NodeBuilder().run(setup)
+
+
+    if __name__ == "__main__":
+        main()
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust title="src/main.rs"
+    use std::time::Duration;
+
+    use peppygen::{NodeBuilder, Parameters, Result};
+    use peppylib::datastore::get;
+
+    fn main() -> Result<()> {
+        NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+            let key = "calibration/wrist_offset";
+            match get(&node_runner, key, Duration::from_secs(3)).await? {
+                Some(stored) => println!("wrist offset ({}): {:?}", stored.encoding, stored.value),
+                None => println!("no wrist offset stored yet"),
+            }
+            Ok(())
+        })
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+## `list` [#list]
+
+`list` devuelve los metadatos de **todas** las claves presentes actualmente en el almacén: una entrada por clave con `key`, su etiqueta `encoding` y `last_modified_by` (el `instance_id` del nodo que la escribió por última vez). Los bytes del valor se excluyen deliberadamente. Listar sigue siendo económico sin importar el tamaño de tus valores; obtén los bytes de una clave concreta con `get`. Las entradas se entregan ordenadas por clave y el resultado es una instantánea puntual (otro nodo puede almacenar o eliminar claves inmediatamente después).
+
+El único argumento es el mismo tiempo de espera de respuesta indicado anteriormente.
+
+<Tabs>
+  <TabItem label="Python">
+    ```python title="src/my_node/__main__.py"
+    from peppygen import NodeBuilder, NodeRunner
+    from peppygen.parameters import Parameters
+    from peppylib.datastore import list
+
+
+    async def setup(_params: Parameters, node_runner: NodeRunner) -> None:
+        entries = await list(node_runner, 3.0)
+        for entry in entries:
+            print(f"{entry.key} ({entry.encoding}) last written by {entry.last_modified_by}")
+
+
+    def main():
+        NodeBuilder().run(setup)
+
+
+    if __name__ == "__main__":
+        main()
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust title="src/main.rs"
+    use std::time::Duration;
+
+    use peppygen::{NodeBuilder, Parameters, Result};
+    use peppylib::datastore::list;
+
+    fn main() -> Result<()> {
+        NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+            for entry in list(&node_runner, Duration::from_secs(3)).await? {
+                println!(
+                    "{} ({}) last written by {}",
+                    entry.key, entry.encoding, entry.last_modified_by
+                );
+            }
+            Ok(())
+        })
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+## `remove` [#remove]
+
+`remove` elimina (borra) `key` del almacén. Devuelve un booleano: `true` si la clave existía y se eliminó, `false` si ya estaba ausente, de modo que eliminar una clave inexistente no produce error. Eliminar una clave que posee otra instancia mediante [`store_exclusive`](#store_exclusive) falla con una respuesta de error de tipo `precondition_failed` cuyo mensaje indica el propietario: `PeppyError::ServiceFailed` en Rust, `peppylib.FailureError` en Python.
+
+El segundo argumento es el mismo tiempo de espera de respuesta indicado anteriormente.
+
+<Tabs>
+  <TabItem label="Python">
+    ```python title="src/my_node/__main__.py"
+    from peppygen import NodeBuilder, NodeRunner
+    from peppygen.parameters import Parameters
+    from peppylib.datastore import remove
+
+
+    async def setup(_params: Parameters, node_runner: NodeRunner) -> None:
+        removed = await remove(node_runner, "calibration/wrist_offset", 3.0)
+        print("removed" if removed else "key was already absent")
+
+
+    def main():
+        NodeBuilder().run(setup)
+
+
+    if __name__ == "__main__":
+        main()
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust title="src/main.rs"
+    use std::time::Duration;
+
+    use peppygen::{NodeBuilder, Parameters, Result};
+    use peppylib::datastore::remove;
+
+    fn main() -> Result<()> {
+        NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+            let key = "calibration/wrist_offset";
+            if remove(&node_runner, key, Duration::from_secs(3)).await? {
+                println!("removed {key}");
+            } else {
+                println!("{key} was already absent");
+            }
+            Ok(())
+        })
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+## Notas de comportamiento [#behavior-notes]
+
+- **En memoria, nunca escrito en disco.** El almacén vive dentro del proceso del nodo principal. Una clave que ninguna instancia posee dura tanto como el nodo principal; reiniciar el nodo principal comienza con un almacén vacío. Trátalo como un espacio de trabajo compartido rápido, no como almacenamiento duradero.
+- **Compartido en toda la pila, sin espacios de nombres.** Todos los nodos vinculados al mismo nodo principal leen y escriben en un único espacio plano de claves. Coordina los nombres de clave (una convención de prefijos como `calibration/...` funciona bien) para que dos nodos no se sobrescriban por accidente.
+- **Las claves son cadenas arbitrarias no vacías.** La clave viaja dentro de la carga útil de la solicitud, no como una expresión de clave (`keyexpr`) de Honez, por lo que se permite cualquier carácter: barras, espacios, `*`, `{}`, cualquiera. `"robot/state**{1}"` es una clave perfectamente válida; solo se rechaza la cadena vacía, antes de enviar ninguna solicitud.
+- **`store` es una inserción o actualización (upsert); gana el último escritor.** Un `store` posterior bajo una clave existente sobrescribe el valor, la codificación y el escritor registrado. El almacén registra el `instance_id` del nodo que guarda en cada escritura y lo expone como `last_modified_by` en `get` y `list`. No existe lectura-modificación-escritura atómica, así que dos nodos que hagan `get` y luego `store` sobre la misma clave pueden entrar en condición de carrera. Cuando una clave deba tener un solo escritor, guárdala con `store_exclusive`.
+- **Una clave poseída tiene un único escritor durante la vida de un proceso.** El nodo principal rechaza `store` y `remove` de cualquier otra instancia sobre ella y elimina la clave cuando el proceso que la guardó termina, sea cual sea el motivo. Si dos instancias llaman a `store_exclusive` sobre la misma clave al mismo tiempo, solo una obtiene la propiedad; la otra es rechazada y recibe el nombre del propietario.
+- **`list` es una instantánea de metadatos.** Devuelve `encoding` y `last_modified_by` de cada clave pero nunca los bytes del valor (obtenlos con `get`), en orden de clave, reflejando el almacén en el instante en que se respondió.
+- **La etiqueta de codificación la interpretas tú.** El almacén la trata como una etiqueta opaca y la devuelve sin cambios. Usa las constantes de `Encoding` para las etiquetas comunes y pasa cualquier cadena para el resto (las etiquetas estilo MIME de Honez son una buena opción predeterminada); luego haz que los lectores ramifiquen según ella cuando almacenes más de un tipo de valor. Una etiqueta leída de `StoredValue.encoding` compara igual con su miembro de `Encoding`, por lo que `stored.encoding == Encoding.APPLICATION_JSON` (Python) y `stored.encoding == Encoding::APPLICATION_JSON` (Rust) funcionan directamente.
+- **El tiempo de espera predeterminado es de 10 segundos.** Pasa un tiempo de espera explícito desde rutas sensibles a la latencia para que un nodo principal lento o inaccesible no bloquee tu nodo.

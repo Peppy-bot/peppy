@@ -1,0 +1,225 @@
+---
+title: Exportación de registros a OpenTelemetry
+description: Exporte los registros de lanzamiento, añadido, compilación, ejecución y stack de un daemon como registros de OpenTelemetry mediante OTLP/HTTP
+sidebar:
+  order: 22
+---
+
+El daemon escribe archivos de registro en su propia máquina: un registro de lanzamiento por cada `peppy stack launch`, `build`, `join` y `remove`, un registro de añadido y uno de compilación por cada nodo, un registro de ejecución por cada instancia y el registro del stack. Cuando `otlp_endpoint` está configurado, el daemon también exporta cada línea que escribe en estos archivos como un registro de [OpenTelemetry](https://opentelemetry.io/) mediante el protocolo estándar OTLP/HTTP, de modo que los registros de todas las máquinas llegan a un único lugar donde pueden filtrarse por nodo y por máquina.
+
+La exportación está desactivada de forma predeterminada. `otlp_endpoint` es el único ajuste que la activa, y los registros van a esa URL y a ningún otro destino: el daemon no lee ninguna variable de entorno `OTEL_*`, no sigue redirecciones y no utiliza ningún proxy de su entorno.
+
+## Cómo activarlo [#turning-it-on]
+
+Establezca `otlp_endpoint` en la [configuración del daemon](/es/advanced_guides/daemon_config/#otlp_endpoint-export-the-log-files) con la URL OTLP/HTTP de un colector OpenTelemetry o de un servidor de ingesta, y reinicie el daemon:
+
+```json5
+otlp_endpoint: "http://localhost:4318",
+```
+
+El valor es la URL base del colector o servidor de ingesta, y el daemon envía las solicitudes POST a `<otlp_endpoint>/v1/logs`. Si la ruta de la URL ya termina en `/v1/logs`, el daemon envía directamente a esa URL, sin barra diagonal final. Las solicitudes llevan un cuerpo protobuf (`Content-Type: application/x-protobuf`).
+
+Cuando la exportación está activada, `peppy service serve` imprime una línea al arrancar, con el mismo prefijo que el resto de su salida:
+
+```
+Exporting the log files to localhost:4318 over OTLP/HTTP
+```
+
+### Un OpenTelemetry Collector en la misma máquina [#an-opentelemetry-collector-on-the-same-machine]
+
+Un colector en el propio robot es el endpoint habitual: recibe los registros por loopback y los reenvía al lugar donde se almacenen. Esta configuración imprime cada registro que recibe, lo que basta para comprobar que la exportación funciona:
+
+```yaml
+# collector.yaml
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 127.0.0.1:4318
+
+exporters:
+  debug:
+    verbosity: detailed
+
+service:
+  pipelines:
+    logs:
+      receivers: [otlp]
+      exporters: [debug]
+```
+
+```sh
+docker run --rm --network host \
+  -v "$PWD/collector.yaml:/etc/otelcol-contrib/config.yaml" \
+  otel/opentelemetry-collector-contrib:latest
+```
+
+Para reenviar los registros, configure en el colector el exportador de su backend. Con la extensión `file_storage`, el colector guarda en disco los registros que aún no ha entregado, de modo que sobreviven a una caída del backend y a un reinicio del colector. Un colector que se ejecute en un contenedor necesita ese directorio montado desde el host:
+
+```yaml
+# collector.yaml
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 127.0.0.1:4318
+
+extensions:
+  file_storage:
+    directory: /var/lib/otelcol/storage
+    create_directory: true
+
+exporters:
+  otlphttp:
+    endpoint: https://otlp.example.com
+    headers:
+      x-api-key: ${env:OTLP_API_KEY}
+    sending_queue:
+      storage: file_storage
+
+service:
+  extensions: [file_storage]
+  pipelines:
+    logs:
+      receivers: [otlp]
+      exporters: [otlphttp]
+```
+
+Un colector es también el lugar adecuado para descartar o muestrear registros, añadir atributos como el nombre del entorno, censurar la salida de nodos antes de que salga de la máquina y alcanzar un backend a través de un proxy.
+
+## Qué se exporta [#what-is-exported]
+
+Cada entrada de un archivo de registro se convierte en un registro de OpenTelemetry. Normalmente una entrada es una sola línea. Cuando un comando falla, la entrada del archivo también cita las últimas líneas de stderr bajo `--- stderr (last lines) ---`; el registro exportado omite esas líneas citadas porque ya se exportan individualmente desde el propio registro del comando.
+
+| Registro | Archivo | Qué contienen sus registros |
+|---|---|---|
+| Lanzamiento | `~/.peppy/logs/launch/` | Pasos, advertencias y errores de `peppy stack launch`, `build`, `join` y `remove` |
+| Añadido | `~/.peppy/logs/add/` | Pasos impresos por `peppy node add`, además de cualquier error de fallo |
+| Compilación | `~/.peppy/logs/build/` | Comandos de compilación y su salida |
+| Ejecución | `~/.peppy/logs/run/` | Comandos de ejecución y salida de la instancia |
+| Stack | `~/.peppy/stack_log.log` | Eventos del ciclo de vida de instancias: salidas inesperadas (`finished` o `failed`), transiciones `healthy`/`unhealthy`, tópicos que caen por debajo de su [tasa declarada](/es/advanced_guides/stack_topics/#a-topic-below-its-declared-rate) o se recuperan, terminaciones por salud (y terminaciones retenidas por una interrupción de mensajería), eventos de reinicio (programado, completado, fallo al iniciar, rechazado o `max_restarts` alcanzado) e informes de descartes en la exportación |
+
+Las salidas intencionales causadas por `peppy node stop`, sobrescritura mediante `peppy node add`, lanzamiento/eliminación/reinicio de stack, apagado del daemon o `peppy node remove` (después de reclamar la instancia) no se escriben en el registro del stack. Una salida que ocurra durante la solicitud de apagado de `peppy node remove` antes de que reclame la instancia sí se registra.
+
+Los archivos de registro locales conservan sus rutas, formato y contenido completo independientemente de la configuración de exportación. Las siguientes líneas permanecen solo en los archivos locales y **no** se exportan:
+
+- **Líneas de nodos repetidas en un registro de lanzamiento:** Un registro de lanzamiento incrusta líneas de añadido/compilación/ejecución de los nodos que inicia. Esas líneas se exportan una sola vez desde el propio registro de cada nodo.
+- **Líneas retransmitidas desde otras máquinas:** En un [lanzamiento federado](/es/advanced_guides/federation/), el registro de lanzamiento del coordinador incluye líneas de daemons remotos. Cada daemon exporta sus propios registros locales si tiene configurado su propio `otlp_endpoint`.
+- **Redibujos de progreso y líneas en blanco:** Fragmentos sobrescritos de barras de progreso y líneas que solo contienen espacios en blanco tras eliminar las secuencias de escape de terminal.
+- **Líneas por debajo de `otlp_min_severity`:** Se filtran cuando `otlp_min_severity` está configurado.
+
+Las muestras repetidas de progreso de transferencia o compilación (como `received 120/480 objects` y `Build progress: 463.6 MB written`) solo aparecen en la terminal y ni se escriben en los archivos de registro ni se exportan. Tampoco se exportan la salida estándar del daemon (`peppy service serve`) ni el registro del router Honez.
+
+## Los campos de un registro [#the-fields-of-a-record]
+
+Cada registro pertenece a un recurso. Todos los registros de un mismo daemon tienen los mismos atributos de recurso excepto `service.name`:
+
+| Atributo de recurso | Valor |
+|---|---|
+| `service.name` | El nombre del nodo al que pertenece la línea, o `peppy` para una línea que no pertenece a ningún nodo |
+| `service.namespace` | El nombre del nodo central del daemon |
+| `host.name` | El nombre de host de la máquina, o `unknown` cuando el daemon no puede leerlo |
+| `peppy.core_node.name` | El nombre del nodo central del daemon |
+| `peppy.version` | La versión de peppy |
+
+Una línea pertenece a un nodo cuando su registro pertenece a él: todas las líneas de un registro de compilación y de un registro de ejecución, cada línea del registro del stack sobre una instancia y las líneas de un registro de añadido una vez que el daemon conoce el nodo. Un añadido desde un directorio, una entrada de repositorio o un lanzador conoce su nodo desde la primera línea, y el registro de añadido de un nodo con dependencias pertenece a ese nodo, incluidas las líneas sobre sus dependencias. Un añadido desde una URL git o HTTP conoce su nodo cuando lee la configuración del nodo: los pasos anteriores llevan `service.name` igual a `peppy`.
+
+| Campo de registro | Valor |
+|---|---|
+| Cuerpo (Body) | El texto de la línea, sin la marca de tiempo ni el marcador del archivo y sin secuencias de escape de terminal. El cuerpo se recorta a 16 KiB |
+| Número de severidad, texto de severidad | Consulte [Severidad](#severity) |
+| Hora observada | El reloj del daemon, en UTC, cuando escribió o leyó la línea |
+| Hora | El mismo instante para una línea escrita por el propio daemon. Sin establecer para salidas de nodos y compilaciones, cuyo propio reloj el daemon desconoce |
+| `peppy.log` | `launch`, `add`, `build`, `run` o `stack` |
+| `peppy.stack.action` | `launch`, `build`, `join` o `remove`, en los registros de un registro de lanzamiento |
+| `peppy.node.name`, `peppy.node.tag` | El nodo al que pertenece el registro, cuando pertenece a uno |
+| `peppy.instance.id` | La instancia, en los registros de un registro de ejecución y en los registros del registro del stack sobre una instancia |
+| `peppy.launch.id` | El lanzamiento para el cual se escribió el registro, cuando exista uno |
+| `log.iostream` | `stdout` o `stderr`, en salidas de nodos y compilaciones |
+| `log.file.path` | El archivo de registro |
+| `peppy.body.truncated` | `true` en un registro cuyo cuerpo haya sido recortado |
+
+### Filtrado por nodo y por máquina [#filtering-by-node-and-by-machine]
+
+`service.name` es el nodo en todos los registros sobre ese nodo: su añadido, su compilación, la salida de sus instancias y lo ocurrido con ellas. `service.namespace` es la máquina. Una consulta sobre un `service.name` en todos los espacios de nombres sigue a un nodo a lo largo de la flota, y un `service.namespace` muestra todo lo que registró una máquina.
+
+### Severidad [#severity]
+
+Las líneas escritas por el propio daemon tienen severidades fijas:
+
+- **`ERROR`**: errores, salidas `failed`, `start failed`, `restart refused` y `` `max_restarts` reached ``.
+- **`WARN`**: advertencias, instancias `unhealthy`, tópicos por debajo de su tasa declarada, eventos `restarting`, terminaciones por salud y terminaciones retenidas por interrupción.
+- **`INFO`**: todas las demás líneas escritas por el daemon.
+
+Para las salidas de nodos y compilaciones, el daemon analiza la primera palabra después de cualquier marca de tiempo opcional:
+
+| Línea | Severidad |
+|---|---|
+| `2026-09-21T23:33:54.318976Z  WARN node::control: scouting delay elapsed` (`tracing` de Rust) | `WARN` |
+| `2026-09-21 16:33:46,774 - ERROR - the arm stopped` (`logging` de Python) | `ERROR` |
+| `WARNING:root:battery low` (`logging` de Python, formato predeterminado) | `WARN` |
+| `error[E0308]: mismatched types` y `warning: unused variable` (cargo) | `ERROR` y `WARN` |
+| `FATAL:   could not open image` (Apptainer) | `FATAL` |
+| `hello world count 3` | ninguna |
+
+Las palabras seguidas de `:` o `[` se reconocen sin distinguir mayúsculas y minúsculas; las palabras seguidas de un espacio o `]` deben estar en mayúsculas para que oraciones normales como `Error handling is on` no se clasifiquen erróneamente. `WARNING` se asigna a `WARN` y `CRITICAL` se asigna a `FATAL`. La palabra impresa originalmente se conserva como `severity_text`; las líneas sin nivel reconocido dejan el número de severidad sin establecer.
+
+## `otlp_min_severity`: la severidad mínima exportada [#otlp_min_severity-the-lowest-severity-exported]
+
+`otlp_min_severity` en la [configuración del daemon](/es/advanced_guides/daemon_config/#otlp_min_severity-lowest-exported-severity) define la severidad mínima que exporta el daemon: uno de `"trace"`, `"debug"`, `"info"`, `"warn"`, o `null` (el valor predeterminado) para exportar todas las líneas.
+
+```json5
+otlp_min_severity: "info",
+```
+
+Una línea por debajo de `otlp_min_severity` permanece únicamente en su archivo de registro, ya sea impresa por un nodo o escrita por el daemon. Una línea que no imprime ningún nivel siempre se exporta. Configúrelo cuando un nodo registre a nivel de depuración en un bucle rápido, de modo que esas líneas dejen espacio a las demás en la cola de exportación.
+
+## Cabeceras de solicitud [#request-headers]
+
+Un servidor de ingesta que requiera una clave de API o un inquilino la recibe como cabecera de solicitud. Las cabeceras se colocan en `~/.peppy/conf/otlp_headers.json5`, un objeto JSON5 que asigna nombres de cabecera a valores:
+
+```json5
+{
+  "x-api-key": "<key>",
+}
+```
+
+Cree el archivo de forma que solo sea legible por su propietario. El daemon lo establece en modo exclusivo para el propietario (`0600`) cada vez que lo lee, igual que `credentials.json5`, y solo lee el archivo cuando `otlp_endpoint` está configurado. Los valores de las cabeceras no aparecen en ningún archivo de registro, en ningún error ni en la salida de `peppy service serve`. Un archivo que no pueda analizarse detiene el daemon al arrancar con un error que indica el archivo y qué está mal en él: la línea y columna de un fallo de sintaxis, un nombre que no es un nombre de cabecera válido, un valor que una cabecera no puede llevar o una misma cabecera nombrada dos veces.
+
+Cuando el endpoint responde `401` o `403`, el daemon vuelve a leer el archivo. Si las cabeceras han cambiado, reenvía la solicitud con las nuevas, de modo que una clave puede rotarse sin reiniciar el daemon: escriba la nueva clave en el archivo, y la primera solicitud rechazada con la clave anterior será la que la adopte.
+
+Envíe las cabeceras mediante `https`. Cuando `otlp_endpoint` usa `http` sin cifrar en otra máquina y el archivo de cabeceras contiene cabeceras, `peppy service serve` imprime una advertencia al arrancar. Usar `http` plano hacia un colector en la misma máquina se mantiene en loopback.
+
+## Cuando el endpoint es inalcanzable [#when-the-endpoint-is-unreachable]
+
+`peppy node add`, `build`, `run` y `peppy stack launch` siguen su curso habitual haga lo que haga el endpoint. Los archivos de registro se escriben primero y nunca esperan a la exportación.
+
+- **Reintentos.** Una solicitud que no obtiene respuesta, o recibe `429`, `502`, `503` o `504`, se reenvía tras una espera. La primera espera es de entre medio segundo y un segundo, y cada espera posterior llega hasta el doble, con un máximo de 30 segundos. Una cabecera `Retry-After` que contenga un número de segundos amplía la espera, hasta 30 segundos. Como una solicitud sin respuesta se reenvía, el colector o servidor de ingesta puede recibir los mismos registros dos veces tras un fallo de red.
+- **La cola.** Los registros aún no enviados esperan en memoria, hasta 16 MiB. El registro del stack dispone además de espacio propio, de modo que la salida de una compilación o de un nodo nunca desplace el registro `failed` de una instancia.
+- **Descartes.** Todo registro que llegue mientras la cola está llena se descarta. También se descartan los registros de una solicitud que el endpoint rechaza definitivamente: un `401` o `403` cuando el archivo de cabeceras no ha cambiado o no puede volver a leerse, y cualquier otra respuesta que no sea exitosa, como `400`, `404` o una redirección. Cuando la siguiente solicitud se entrega o se rechaza, el daemon escribe una línea en el registro del stack y la exporta:
+
+  ```
+  [2026-10-02T14:03:11.209+00:00] Log export discarded 4096 records while the queue was full or the endpoint refused requests
+  ```
+
+  El daemon escribe una línea así como máximo una vez por minuto, y una vez más al detenerse, por todos los registros descartados desde la línea anterior; esa última línea solo llega al archivo de registro del stack. La línea es una advertencia y `otlp_min_severity` llega hasta `"warn"`, de modo que cualquier configuración la exporta.
+- **Detención del daemon.** Cuando el daemon se detiene o se reinicia, envía lo que haya en la cola durante hasta 3 segundos, con un intento por solicitud, y descarta el resto.
+
+Los registros descartados no se exportan más tarde, ni tampoco las líneas escritas mientras la exportación estaba desactivada. Los archivos de registro las conservan.
+
+`peppy service serve` imprime los problemas que encuentra la exportación, una vez por fallo hasta que una solicitud vuelve a entregarse:
+
+```
+OTLP log export to collector.lan:4318: cannot connect (Connection refused (os error 111)); retrying
+OTLP log export to collector.lan:4318 recovered
+OTLP log export to otlp.example.com: the endpoint refused the request (401) and its records are discarded; check /home/ubuntu/.peppy/conf/otlp_headers.json5
+OTLP log export to otlp.example.com: the endpoint refused the request (404) and its records are discarded; set otlp_endpoint to the base URL of the collector, such as http://localhost:4318
+```
+
+## Qué sale de la máquina [#what-leaves-the-machine]
+
+La salida de los nodos y de las compilaciones se exporta tal como se imprime. Un nodo que imprime un secreto lo exporta, y una compilación que imprime un token también lo exporta. Cuando esto importe, censure la salida en un colector en la propia máquina.
+
+Las líneas que escribe el propio daemon no contienen credenciales de una fuente git o HTTP: el daemon escribe esas URL sin su contraseña ni su cadena de consulta, y sin su nombre de usuario a menos que la URL sea `ssh`, tanto en los archivos de registro como en los registros exportados. Los comandos de `build_cmd` y `run_cmd` de un nodo se escriben tal como aparecen en la configuración del nodo.
+
+Un registro de compilación es con diferencia el más voluminoso: una compilación de contenedor imprime decenas de miles de líneas en pocos segundos, y la mayoría no incluyen nivel de severidad. Filtre por `peppy.log` en un colector cuando no merezca la pena almacenar remotamente la salida de compilación.

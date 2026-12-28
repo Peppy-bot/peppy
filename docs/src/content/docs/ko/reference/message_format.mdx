@@ -1,0 +1,364 @@
+---
+title: 메시지 형식
+description: 토픽, 서비스, 액션에서 사용하는 모든 메시지 형식 필드 타입 레퍼런스
+sidebar:
+  order: 2
+---
+
+`message_format`은 [토픽](/ko/advanced_guides/topics/), [서비스](/ko/advanced_guides/services/), [액션](/ko/advanced_guides/actions/)을 통해 노드 간에 주고받는 메시지의 구조를 정의합니다.
+필드 이름과 스키마 타입의 매핑으로 구성됩니다. 고유(native) 인터페이스 항목은 `peppy.json5` 안에 인라인으로 선언하며, 컨트랙트나 페어링 문서의 `link_id`를 참조하는 항목은 해당 문서에서 동일한 문법으로 정의된 형식을 가져옵니다. 이러한 참조 항목에 인라인 `message_format`을 작성하면 파싱 시 거부됩니다. 대신 참조 항목에서는 `refine` 블록을 통해 문서에 가변 길이로 남아 있는 배열의 길이를 고정할 수 있습니다([컨트랙트의 제네릭 배열 구체화](/ko/advanced_guides/contract_implementation/#refining-the-contracts-generic-arrays) 참고).
+
+```json5
+message_format: {
+  temperature: "f32",
+  label: "string",
+}
+```
+
+각 필드 값은 **스키마 타입**이며, 단순 타입 토큰이거나 수정자(modifier)가 포함된 구조화 스키마입니다.
+
+:::note
+선언된 `message_format`에는 최소 한 개 이상의 필드가 있어야 합니다. 페이로드가 없는 엔드포인트는 이 키 자체를 생략하며, 빈 `message_format: {}`는 설정 파싱 시 거부됩니다.
+:::
+
+---
+
+## 원시 타입 [#primitive-types]
+
+단순 타입 문자열은 가장 기본적인 형태이며, 각 언어의 네이티브 타입에 직접 매핑됩니다.
+
+| 타입         | Rust 타입                 | Python 타입   |
+|--------------|---------------------------|---------------|
+| `"bool"`     | `bool`                    | `bool`        |
+| `"u8"`       | `u8`                      | `int`         |
+| `"u16"`      | `u16`                     | `int`         |
+| `"u32"`      | `u32`                     | `int`         |
+| `"u64"`      | `u64`                     | `int`         |
+| `"i8"`       | `i8`                      | `int`         |
+| `"i16"`      | `i16`                     | `int`         |
+| `"i32"`      | `i32`                     | `int`         |
+| `"i64"`      | `i64`                     | `int`         |
+| `"f32"`      | `f32`                     | `float`       |
+| `"f64"`      | `f64`                     | `float`       |
+| `"string"`   | `String`                  | `str`         |
+| `"bytes"`    | `Vec<u8>`                 | `bytes`       |
+| `"time"`     | `std::time::SystemTime`   | `float`       |
+
+필드 이름에서 처음 나오는 ASCII 영문자 또는 숫자는 반드시 영문자여야 합니다. 따라서 `pose`, `_pose`, `Pose2`는 유효한 필드 이름이지만 `1st`, `_1`, 그리고 ASCII 영문자가 전혀 없는 이름은 설정 파싱 시 거부됩니다. 하나의 객체 안에서 각 필드 이름은 한 번만 등장할 수 있으며, 중복된 이름은 파싱 시 거부됩니다. 또한 `a_1`과 `a1` 또는 `A`와 `a`처럼 생성된 코드에서 동일한 이름으로 변환되는 두 필드가 한 객체에 공존하면 `peppy node sync`가 코드를 생성할 때 두 이름을 모두 표시하며 거부합니다.
+
+예약된 필드 이름이 하나 있습니다. `instance_id`는 Peppy의 전송 메타데이터에서 사용하므로 루트와 중첩 위치를 막론하고 `message_format` 어디에서나 거부됩니다.
+
+---
+
+## 선택적 수정자 [#optional-modifier]
+
+`$optional`을 포함한 구조화 형식을 사용하면 모든 타입의 필드를 선택적 필드로 만들 수 있습니다.
+
+```json5
+note: {
+  $type: "string",
+  $optional: true
+}
+```
+
+| 필드        | 필수 여부 | 설명                                   |
+|-------------|----------|----------------------------------------|
+| `$type`     | 예       | [원시 타입](#primitive-types) 중 하나(배열과 객체는 각자의 구조화 형식에서 `$optional`을 지정합니다) |
+| `$optional` | 아니요   | `true`이면 필드가 생략될 수 있습니다. 기본값은 `false`입니다 |
+
+선택적 `bool`, 정수, `f32`, `f64` 필드는 와이어 상에 존재 여부를 별도로 싣기 때문에, 값이 없는 상태와 `0` 또는 `false`가 존재하는 상태는 서로 다른 메시지로 구분됩니다. 예를 들어 다음 필드를 살펴보세요.
+
+```json5
+heading_rad: { $type: "f64", $optional: true }
+```
+
+현재 방향을 유지하는 요청에서는 `heading_rad`를 생략하고, 방향을 0으로 맞추는 요청에서는 `0`을 보냅니다. [MCP 서버](/ko/advanced_guides/mcp/#the-published-schemas), [`peppy node call`](/ko/advanced_guides/calling_instances/#the-message), [코덱 API](/ko/advanced_guides/codec_api/#convert-a-message)의 JSON 표현에서는 값이 없는 필드의 키를 포함하지 않습니다. 즉 `{}`는 현재 방향을 유지하고 `{ "heading_rad": 0 }`은 방향 0을 요청합니다. 선택적 필드 자리에 `null`을 넣으면 거부됩니다. 와이어 상에서 필수 `f64`는 8바이트를 차지하는 반면, 선택적 스칼라는 값이 있을 때 16바이트, 없을 때 8바이트를 차지합니다.
+
+`$optional`은 어느 깊이에서나 사용할 수 있습니다. `message_format` 최상위 필드, 중첩 객체의 필드, 배열이 담고 있는 객체의 필드 모두에 적용됩니다. 각 객체는 자기 필드의 존재 여부를 독립적으로 가지므로, 아래 배열에서는 각 항목이 `orientation`을 포함하거나 생략할 수 있습니다.
+
+```json5
+waypoints: {
+  $type: "array",
+  $items: {
+    $type: "object",
+    position: { $type: "array", $items: "f64", $length: 3 },
+    orientation: { $type: "array", $items: "f64", $length: 4, $optional: true }
+  }
+}
+```
+
+이 필드는 해당 객체의 Rust 구조체에서는 `Option<T>`, Python dataclass에서는 `Optional[T]`가 됩니다. 위의 `heading_rad`는 각각 `Option<f64>`와 `Optional[float]`로 생성됩니다. 배열의 개별 요소에는 `$optional`을 붙일 수 없습니다. 배열의 각 요소는 항상 존재하며, 선택적 배열은 배열 전체가 있거나 없는 형태로 동작합니다.
+
+:::note
+`$optional`은 정말로 선택적인 필드(예: 선택적 요청 타임스탬프나 응답의 부가 메모)에만 사용하세요. 실패를 보고하는 용도로 선택적 필드를 쓰지 마세요. 서비스 오류와 실패·거부된 액션 목표는 이미 페이로드 외부에 구조화된 [실패 유형](/ko/advanced_guides/actions/#how-a-goal-ends)과 메시지를 담아 전달하므로, 반환된 응답이나 결과는 항상 성공을 뜻합니다.
+:::
+
+:::caution
+`$optional`은 메시지 형식에서만 사용합니다. 노드 파라미터에서는 런처가 파라미터를 생략했을 때 대체 값을 제공하는 [`$default`](/ko/reference/parameters/#default-values)를 대신 사용하세요.
+:::
+
+---
+
+## 열거형 수정자 [#enum-modifier]
+
+`string` 필드에 허용되는 문자열 값의 닫힌 집합을 문서화하려면 `$enum`을 사용합니다.
+
+```json5
+mode: {
+  $type: "string",
+  $enum: ["idle", "moving", "holding"]
+}
+```
+
+| 필드        | 필수 여부 | 설명 |
+|-------------|----------|------|
+| `$type`     | 예       | 반드시 `"string"`이어야 합니다. 다른 타입에서는 거부됩니다. |
+| `$enum`     | 예       | 비어 있지 않고 중복이 없는 문자열의 비어 있지 않은 목록이며, 선언된 순서가 유지됩니다. |
+| `$optional` | 아니요   | 일반 `string` 필드와 동일합니다. |
+
+`$enum`은 메타데이터 전용입니다. 와이어 인코딩이나 생성된 Rust/Python 타입을 바꾸지 않으며(필드는 일반 문자열 그대로 유지됨), Peppy가 런타임에 값을 강제하지도 않습니다. 외부 도구와 검증기는 [코덱 API](/ko/advanced_guides/codec_api/)를 통해 허용 값 목록을 읽습니다.
+
+---
+
+## 마크 수정자 [#marks-modifier]
+
+외부 도구와 클라이언트를 위해 필드에 의미론적 태그(예: 항목 ID나 포즈 식별)를 붙이려면 필드의 구조화 형식에 `$marks`를 사용합니다.
+
+```json5
+target: {
+  $type: "object",
+  item: { $type: "string", $marks: ["item_id"] },
+  pose: { $type: "array", $items: "f64", $length: 7, $marks: ["pose"] }
+}
+```
+
+| 필드     | 필수 여부 | 설명 |
+|----------|----------|------|
+| `$marks` | 아니요   | 중복 없는 마크 이름의 비어 있지 않은 목록입니다. 마크가 없으면 생략합니다. 구조화 형식의 원시 타입, 배열, 객체에서 지원됩니다. |
+
+마크 이름은 1자에서 64자 사이의 `snake_case` 형식이어야 합니다(ASCII 소문자와 숫자로 구성되며 각 단어는 영문자로 시작하고 단일 `_`로 구분, 예: `item_id`, `pose2d`).
+
+`$marks`는 메타데이터 전용입니다. 와이어 형식이나 생성된 코드를 변경하지 않으며 Peppy는 필드 마크에 따라 동작하지 않습니다. 클라이언트가 마크의 의미를 정의하고 [코덱 API](/ko/advanced_guides/codec_api/)를 통해 검사합니다. 컨트랙트 멤버 자체에도 [멤버 마크](/ko/advanced_guides/contract_implementation/#marks)를 지정할 수 있습니다.
+
+---
+
+## 설명 수정자 [#description-modifier]
+
+필드가 어떤 값을 담는지 설명하려면 구조화 형식에 `$description`을 사용합니다. 원시 타입, 배열, 객체 모두에서 사용할 수 있습니다.
+
+- **배열**에서는 `$items`와 같은 수준에 `$description`을 배치합니다. 배열 요소 자체에는 `$description`을 넣지 않습니다(컬렉션 전체 설명은 배열의 `$description`에, 객체 요소의 개별 필드 설명은 각 필드의 `$description`에 작성합니다).
+- **객체**에서는 필드 키들과 같은 수준에 `$description`을 배치합니다.
+
+```json5
+message_format: {
+  speed: { $type: "f64", $description: "The speed of the base, in meters per second." },
+  target: {
+    $type: "object",
+    $description: "The point to go to, in the frame of the map.",
+    x: "f64",
+    y: "f64"
+  },
+  path: {
+    $type: "array",
+    $description: "The points on the way to the target, in order.",
+    $items: { $type: "object", x: "f64", y: "f64" }
+  }
+}
+```
+
+| 필드           | 필수 여부 | 설명 |
+|----------------|----------|------|
+| `$description` | 아니요   | 필드를 설명하는 공백이 아닌 문자열입니다. 사용하지 않으면 생략합니다. |
+
+`$description`은 와이어 형식이나 생성된 코드를 바꾸지 않으며 Peppy가 여기에서 어떤 규칙을 해석하지도 않습니다. 대신 [코덱 API](/ko/advanced_guides/codec_api/), [`peppy node describe`](/ko/advanced_guides/calling_instances/#peppy-node-describe), [MCP 서버](/ko/advanced_guides/mcp/#the-published-schemas)(JSON Schema 속성의 `description`)에서 이 설명을 노출합니다. 문서 수준과 멤버 수준의 설명은 필수입니다([설명](/ko/reference/concepts/#descriptions) 참고).
+
+---
+
+## 객체 [#object]
+
+객체는 관련된 필드들을 중첩된 구조로 묶습니다. Rust에서는 중첩 구조체로, Python에서는 dataclass로 생성됩니다.
+
+```json5
+header: {
+  frame: "string",
+  timestamp: "time",
+  capture_index: "u32"
+}
+```
+
+| 필드        | 필수 여부 | 설명                                          |
+|-------------|----------|-----------------------------------------------|
+| `$type`     | 아니요   | 유효한 값은 `"object"`뿐입니다. 파서가 구조에서 추론하므로 생략할 수 있습니다 |
+| `$optional` | 아니요   | `true`이면 객체 전체가 생략될 수 있습니다      |
+| *기타 키*   | 아니요   | 추가된 각 키는 고유한 스키마 타입을 가진 필드입니다 |
+
+객체 필드는 배열이나 또 다른 중첩 객체를 포함해 모든 스키마 타입을 가질 수 있습니다.
+
+```json5
+sensor_reading: {
+  $type: "object",
+  header: {
+    $type: "object",
+    frame: "string",
+    timestamp: "time",
+    capture_index: "u32"
+  },
+  samples: {
+    $type: "array",
+    $items: "f32"
+  }
+}
+```
+
+---
+
+## 배열 [#array]
+
+배열은 동일한 타입을 가진 항목의 목록을 표현합니다.
+
+```json5
+distances: {
+  $type: "array",
+  $items: "f32"
+}
+```
+
+| 필드        | 필수 여부 | 설명                                                |
+|-------------|----------|-----------------------------------------------------|
+| `$type`     | 예       | 반드시 `"array"`여야 합니다                         |
+| `$items`    | 예       | 원시 타입 또는 객체 스키마. 중첩 배열(배열의 배열)은 지원하지 않으며, 요소 자체에는 `$description`을 붙이지 않고 배열에 붙입니다 |
+| `$length`   | 아니요   | 고정 요소 개수. `$items`가 숫자 또는 불리언 원시 타입일 때만 지원합니다(`string`, `bytes`, `time`, 객체 요소에서는 미지원). 가변 길이로 두려면 생략하며, 문서를 구현하거나 소비하는 노드가 해당 항목의 `refine` 블록으로 길이를 고정할 수 있습니다 |
+| `$optional` | 아니요   | `true`이면 배열 전체가 생략될 수 있습니다           |
+
+### 고정 길이 배열 [#fixed-length-array]
+
+`$length`를 지정하면 배열은 정확히 해당 개수의 요소를 가집니다.
+
+```json5
+position: {
+  $type: "array",
+  $items: "f32",
+  $length: 3
+}
+```
+
+이는 Rust에서는 `[f32; 3]`, Python에서는 `list[float]`로 매핑되며, Python에서 지정된 길이와 다른 리스트를 인코딩하거나 디코딩하면 생성된 코드가 `ValueError`를 발생시킵니다.
+
+### 가변 길이 배열 [#variable-length-array]
+
+`$length`를 생략하면 배열은 임의 개수의 요소를 담을 수 있습니다.
+
+```json5
+frame: {
+  $type: "array",
+  $items: "u8"
+}
+```
+
+이는 Rust에서는 `Vec<u8>`로, Python에서는 `u8` 요소의 경우 `bytes`, 그 외 타입의 경우 `list[T]`로 매핑됩니다.
+
+### 객체 배열 [#array-of-objects]
+
+`$items`에 객체를 지정해 구조화된 레코드의 배열을 정의할 수 있습니다.
+
+```json5
+transforms: {
+  $type: "array",
+  $items: {
+    $type: "object",
+    frame: "string",
+    child_frame: "string",
+    position: {
+      $type: "array",
+      $items: "f64",
+      $length: 3
+    },
+    orientation: {
+      $type: "array",
+      $items: "f64",
+      $length: 4
+    }
+  }
+}
+```
+
+이 정의는 다음과 같은 메시지를 허용합니다.
+
+```json
+{
+  "transforms": [
+    { "frame": "base_link", "child_frame": "link1", "position": [0.0, 0.0, 1.0], "orientation": [0.0, 0.0, 0.0, 1.0] },
+    { "frame": "link1", "child_frame": "link2", "position": [0.0, 1.0, 0.0], "orientation": [0.0, 0.0, 0.0, 1.0] }
+  ]
+}
+```
+
+---
+
+## 중첩 규칙 [#nesting-rules]
+
+스키마 타입은 원하는 깊이로 중첩할 수 있습니다.
+
+- **객체 필드**는 원시 타입, 배열, 또는 다른 객체가 될 수 있습니다.
+- **배열 요소**는 원시 타입 또는 객체가 될 수 있습니다(중첩 배열은 지원하지 않습니다).
+
+이를 통해 복잡한 계층적 메시지 구조를 정의할 수 있습니다. 예를 들어 로보틱스 변환 트리(transform tree)는 다음과 같이 작성합니다.
+
+```json5
+message_format: {
+  timestamp: "time",
+  transforms: {
+    $type: "array",
+    $items: {
+      $type: "object",
+      frame: "string",
+      child_frame: "string",
+      position: { $type: "array", $items: "f64", $length: 3 },
+      orientation: { $type: "array", $items: "f64", $length: 4 }
+    }
+  }
+}
+```
+
+---
+
+## 전체 예시 [#complete-example]
+
+여러 스키마 타입을 함께 사용하는 `peppy.json5` 토픽의 전체 예시입니다.
+
+```json5
+{
+  peppy_schema: "node/v1",
+  manifest: {
+    name: "arm_controller",
+    tag: "v1",
+    description: ["The controller of a six-joint arm with a gripper: it publishes the state of the arm."]
+  },
+  execution: {
+    language: "rust",
+    run_cmd: ["./target/release/arm_controller"],
+  },
+  interfaces: {
+    topics: {
+      emits: [
+        {
+          name: "arm_state",
+          description: "The joints and the end effector of the arm, at each control step.",
+          qos_profile: "sensor_data",
+          message_format: {
+            timestamp: { $type: "time", $description: "The time of the measure." },
+            joint_positions: { $type: "array", $items: "f64", $length: 6 },
+            joint_velocities: { $type: "array", $items: "f64", $length: 6 },
+            end_effector: {
+              $type: "object",
+              position: { $type: "array", $items: "f64", $length: 3 },
+              orientation: { $type: "array", $items: "f64", $length: 4 },
+              gripper_open: "bool"
+            }
+          }
+        }
+      ]
+    }
+  }
+}
+```

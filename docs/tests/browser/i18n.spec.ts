@@ -13,7 +13,7 @@ function hasTranslatedSourceFile(route: string): boolean {
 	const trimmed = route.replace(/^\/+|\/+$/g, '');
 	if (!trimmed) return true;
 	const parts = trimmed.split('/');
-	if (!['fr', 'zh-hant', 'zh-hans', 'ja'].includes(parts[0])) return true;
+	if (!['fr', 'es', 'zh-hant', 'zh-hans', 'ja', 'ko'].includes(parts[0])) return true;
 	const rel = parts.length === 1 ? `${parts[0]}/index` : trimmed;
 	return existsSync(join(contentDocsDir, `${rel}.md`)) || existsSync(join(contentDocsDir, `${rel}.mdx`));
 }
@@ -21,6 +21,7 @@ function hasTranslatedSourceFile(route: string): boolean {
 const LOCALES = [
 	{ key: 'root', prefix: '', lang: 'en', label: 'English', shortCode: 'EN', platformUrl: 'https://peppy.bot/' },
 	{ key: 'fr', prefix: '/fr', lang: 'fr', label: 'Français', shortCode: 'FR', platformUrl: 'https://peppy.bot/fr/' },
+	{ key: 'es', prefix: '/es', lang: 'es', label: 'Español', shortCode: 'ES', platformUrl: 'https://peppy.bot/es/' },
 	{
 		key: 'zh-hant',
 		prefix: '/zh-hant',
@@ -38,9 +39,10 @@ const LOCALES = [
 		platformUrl: 'https://peppy.bot/zh-hans/',
 	},
 	{ key: 'ja', prefix: '/ja', lang: 'ja', label: '日本語', shortCode: 'JA', platformUrl: 'https://peppy.bot/ja/' },
+	{ key: 'ko', prefix: '/ko', lang: 'ko', label: '한국어', shortCode: 'KO', platformUrl: 'https://peppy.bot/ko/' },
 ] as const;
 
-const NON_DEFAULT_PREFIXES = ['/fr', '/zh-hant', '/zh-hans', '/ja'] as const;
+const NON_DEFAULT_PREFIXES = ['/fr', '/es', '/zh-hant', '/zh-hans', '/ja', '/ko'] as const;
 const wcag = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
 const acceptedFindings = [
 	{ id: 'label-content-name-mismatch', selector: '.site-title, button[data-open-modal]' },
@@ -215,12 +217,20 @@ test.describe('built site i18n audit', () => {
 	test('HTML links per-language font stylesheets and hreflang alternates accurately', () => {
 		const fontTokens: Record<string, string | null> = {
 			root: null,
-			fr: 'fonts-fr',
+			fr: 'fonts-latin-ext',
+			es: 'fonts-latin-ext',
 			'zh-hant': 'fonts-zh-hant',
 			'zh-hans': 'fonts-zh-hans',
 			ja: 'fonts-ja',
+			ko: 'fonts-ko',
 		};
-		const allFontTokens = ['fonts-fr', 'fonts-zh-hant', 'fonts-zh-hans', 'fonts-ja'];
+		const allFontTokens = [
+			'fonts-latin-ext',
+			'fonts-zh-hant',
+			'fonts-zh-hans',
+			'fonts-ja',
+			'fonts-ko',
+		];
 
 		for (const locale of LOCALES) {
 			const file = resolveDistFile(`${locale.prefix}/quickstart/`);
@@ -285,7 +295,7 @@ test.describe('desktop language picker', () => {
 		expect(panelBox.y).toBeGreaterThanOrEqual(triggerBox.y + triggerBox.height - 1);
 
 		const options = panel.locator('[data-lang-option]');
-		await expect(options).toHaveCount(5);
+		await expect(options).toHaveCount(7);
 		for (let i = 0; i < LOCALES.length; i += 1) {
 			await expect(options.nth(i)).toHaveAttribute('lang', LOCALES[i].lang);
 			await expect(options.nth(i).locator('.lang-picker__option-label')).toHaveText(
@@ -294,11 +304,11 @@ test.describe('desktop language picker', () => {
 		}
 		await expect(panel.locator('[data-lang-option="en"]')).toHaveAttribute('aria-current', 'true');
 
-		await panel.locator('[data-lang-option="ja"]').click();
-		await expect(page).toHaveURL(/\/ja\/quickstart\/#step-2-launch-the-simulated-robot$/);
-		await expect(page.locator('html')).toHaveAttribute('lang', 'ja');
-		await expect(page.locator('header [data-lang-trigger] .lang-picker__code')).toHaveText('JA');
-		expect(await page.evaluate(() => localStorage.getItem('peppy-locale'))).toBe('ja');
+		await panel.locator('[data-lang-option="ko"]').click();
+		await expect(page).toHaveURL(/\/ko\/quickstart\/#step-2-launch-the-simulated-robot$/);
+		await expect(page.locator('html')).toHaveAttribute('lang', 'ko');
+		await expect(page.locator('header [data-lang-trigger] .lang-picker__code')).toHaveText('KO');
+		expect(await page.evaluate(() => localStorage.getItem('peppy-locale'))).toBe('ko');
 		await expect(page.locator('#step-2-launch-the-simulated-robot')).toBeInViewport();
 	});
 
@@ -317,8 +327,11 @@ test.describe('desktop language picker', () => {
 		await page.keyboard.press('ArrowDown');
 		await expect(panel.locator('[data-lang-option="fr"]')).toBeFocused();
 
+		await page.keyboard.press('ArrowDown');
+		await expect(panel.locator('[data-lang-option="es"]')).toBeFocused();
+
 		await page.keyboard.press('End');
-		await expect(panel.locator('[data-lang-option="ja"]')).toBeFocused();
+		await expect(panel.locator('[data-lang-option="ko"]')).toBeFocused();
 
 		await page.keyboard.press('Home');
 		await expect(panel.locator('[data-lang-option="en"]')).toBeFocused();
@@ -333,7 +346,7 @@ test.describe('desktop language picker', () => {
 		await expect(panel).toBeVisible();
 		// aria-expanded flips inside the async toggle handler, proving focus survived it.
 		await expect(trigger).toHaveAttribute('aria-expanded', 'true');
-		await expect(panel.locator('[data-lang-option="ja"]')).toBeFocused();
+		await expect(panel.locator('[data-lang-option="ko"]')).toBeFocused();
 		await page.keyboard.press('Escape');
 		await expect(panel).toBeHidden();
 	});
@@ -430,6 +443,11 @@ test.describe('automatic language matching and persistence', () => {
 	const matchCases: ReadonlyArray<{ languages: string[]; expectedPath: string }> = [
 		{ languages: ['ja-JP', 'en-US'], expectedPath: '/ja/quickstart/' },
 		{ languages: ['fr-CA'], expectedPath: '/fr/quickstart/' },
+		{ languages: ['es-ES'], expectedPath: '/es/quickstart/' },
+		{ languages: ['es-MX'], expectedPath: '/es/quickstart/' },
+		{ languages: ['es-419'], expectedPath: '/es/quickstart/' },
+		{ languages: ['ko-KR', 'en-US'], expectedPath: '/ko/quickstart/' },
+		{ languages: ['de-DE', 'ko'], expectedPath: '/ko/quickstart/' },
 		{ languages: ['de-DE', 'zh-Hant-CN'], expectedPath: '/zh-hant/quickstart/' },
 		{ languages: ['zh-Hans-TW'], expectedPath: '/zh-hans/quickstart/' },
 		{ languages: ['zh-HK'], expectedPath: '/zh-hant/quickstart/' },
@@ -437,7 +455,7 @@ test.describe('automatic language matching and persistence', () => {
 		{ languages: ['zh-SG'], expectedPath: '/zh-hans/quickstart/' },
 		{ languages: ['zh-MY'], expectedPath: '/zh-hans/quickstart/' },
 		{ languages: ['zh'], expectedPath: '/zh-hans/quickstart/' },
-		{ languages: ['de-DE', 'es-ES'], expectedPath: '/quickstart/' },
+		{ languages: ['de-DE', 'pt-BR'], expectedPath: '/quickstart/' },
 	];
 
 	for (const { languages, expectedPath } of matchCases) {
@@ -597,12 +615,46 @@ test.describe('active-language Pagefind search', () => {
 			expect(href.startsWith('/fr/'), `expected /fr/ result, got ${href}`).toBe(true);
 		}
 	});
+
+	test('searching on a Spanish page returns Spanish pages only', async ({ page }) => {
+		await page.goto('/es/quickstart/');
+		await searchReady(page);
+		await page.locator('button[data-open-modal]').click();
+		const input = page.locator('#starlight__search input.pagefind-ui__search-input');
+		await input.fill('nodo');
+		const links = page.locator('#starlight__search .pagefind-ui__result-link');
+		await expect(links.first()).toBeVisible();
+		const hrefs = await links.evaluateAll((els) =>
+			els.map((el) => el.getAttribute('href') ?? '')
+		);
+		expect(hrefs.length).toBeGreaterThan(0);
+		for (const href of hrefs) {
+			expect(href.startsWith('/es/'), `expected /es/ result, got ${href}`).toBe(true);
+		}
+	});
+
+	test('searching on a Korean page returns Korean pages only', async ({ page }) => {
+		await page.goto('/ko/quickstart/');
+		await searchReady(page);
+		await page.locator('button[data-open-modal]').click();
+		const input = page.locator('#starlight__search input.pagefind-ui__search-input');
+		await input.fill('노드');
+		const links = page.locator('#starlight__search .pagefind-ui__result-link');
+		await expect(links.first()).toBeVisible();
+		const hrefs = await links.evaluateAll((els) =>
+			els.map((el) => el.getAttribute('href') ?? '')
+		);
+		expect(hrefs.length).toBeGreaterThan(0);
+		for (const href of hrefs) {
+			expect(href.startsWith('/ko/'), `expected /ko/ result, got ${href}`).toBe(true);
+		}
+	});
 });
 
 test.describe('per-language network font isolation', () => {
 	test.skip(({ browserName }) => browserName !== 'chromium', 'network font audit runs in Chromium');
 
-	test('English loads zero CJK or French-ext font payloads; each locale downloads only its own woff2 font', async ({
+	test('English loads zero CJK or extended Latin font payloads; each locale downloads only its own font', async ({
 		page,
 	}) => {
 		await stubThirdParties(page);
@@ -624,27 +676,43 @@ test.describe('per-language network font isolation', () => {
 
 		const enUrls = await collectFontUrls('/quickstart/');
 		expect(
-			enUrls.some((u) => /noto-sans-(tc|sc|jp)|latin-ext|fonts-(fr|zh|ja)/i.test(u))
+			enUrls.some((u) => /noto-sans-(tc|sc|jp|kr)|latin-ext|fonts-(latin-ext|zh|ja|ko)/i.test(u))
 		).toBe(false);
 
 		const frUrls = await collectFontUrls('/fr/quickstart/');
-		expect(frUrls.some((u) => /fonts-fr/i.test(u))).toBe(true);
-		expect(frUrls.some((u) => /noto-sans-(tc|sc|jp)|fonts-(zh|ja)/i.test(u))).toBe(false);
+		expect(frUrls.some((u) => /fonts-latin-ext/i.test(u))).toBe(true);
+		expect(frUrls.some((u) => /noto-sans-(tc|sc|jp|kr)|fonts-(zh|ja|ko)/i.test(u))).toBe(false);
+
+		const esUrls = await collectFontUrls('/es/quickstart/');
+		expect(esUrls.some((u) => /fonts-latin-ext/i.test(u))).toBe(true);
+		expect(esUrls.some((u) => /noto-sans-(tc|sc|jp|kr)|fonts-(zh|ja|ko)/i.test(u))).toBe(false);
 
 		const jaUrls = await collectFontUrls('/ja/quickstart/');
 		expect(jaUrls.some((u) => /noto-sans-jp.*\.woff2/i.test(u))).toBe(true);
-		expect(jaUrls.some((u) => /noto-sans-(tc|sc)|latin-ext|fonts-(fr|zh)/i.test(u))).toBe(false);
+		expect(jaUrls.some((u) => /noto-sans-(tc|sc|kr)|latin-ext|fonts-(latin-ext|zh|ko)/i.test(u))).toBe(
+			false
+		);
+
+		const koUrls = await collectFontUrls('/ko/quickstart/');
+		expect(koUrls.some((u) => /noto-sans-kr.*\.woff2/i.test(u))).toBe(true);
+		expect(koUrls.some((u) => /noto-sans-(tc|sc|jp)|latin-ext|fonts-(latin-ext|zh|ja)/i.test(u))).toBe(
+			false
+		);
 
 		const zhHantUrls = await collectFontUrls('/zh-hant/quickstart/');
 		expect(zhHantUrls.some((u) => /noto-sans-tc.*\.woff2/i.test(u))).toBe(true);
-		expect(zhHantUrls.some((u) => /noto-sans-(sc|jp)|latin-ext|fonts-(fr|zh-hans|ja)/i.test(u))).toBe(
-			false
-		);
+		expect(
+			zhHantUrls.some((u) =>
+				/noto-sans-(sc|jp|kr)|latin-ext|fonts-(latin-ext|zh-hans|ja|ko)/i.test(u)
+			)
+		).toBe(false);
 
 		const zhHansUrls = await collectFontUrls('/zh-hans/quickstart/');
 		expect(zhHansUrls.some((u) => /noto-sans-sc.*\.woff2/i.test(u))).toBe(true);
-		expect(zhHansUrls.some((u) => /noto-sans-(tc|jp)|latin-ext|fonts-(fr|zh-hant|ja)/i.test(u))).toBe(
-			false
-		);
+		expect(
+			zhHansUrls.some((u) =>
+				/noto-sans-(tc|jp|kr)|latin-ext|fonts-(latin-ext|zh-hant|ja|ko)/i.test(u)
+			)
+		).toBe(false);
 	});
 });

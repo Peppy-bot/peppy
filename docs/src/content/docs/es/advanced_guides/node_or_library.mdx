@@ -1,0 +1,112 @@
+---
+title: Elegir entre un nodo y una biblioteca compartida
+description: Decide si una parte del código del robot debe ejecutarse como un nodo propio o como una biblioteca compartida dentro de los nodos que la llaman
+sidebar:
+  order: 0
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+El código compartido entre varias partes de un robot tiene dos hogares posibles:
+
+- Un [**nodo**](/es/reference/concepts/#node) es un proceso independiente del sistema operativo gestionado por el demonio de Peppy. Otros nodos se comunican con él mediante [topics](/es/advanced_guides/topics/), [servicios](/es/advanced_guides/services/) y [acciones](/es/advanced_guides/actions/).
+- Una **biblioteca compartida** es un crate de Rust o un paquete de Python normal que se compila o importa directamente en cada nodo que la llama.
+
+Usa esta página para decidir cuál encaja mejor. Una vez que te decidas por un nodo, consulta [Elegir un patrón de comunicación](/es/advanced_guides/communication_patterns/).
+
+La decisión se reduce a dos preguntas:
+
+1. **¿Necesita el código su propio ciclo de vida?** Los nodos se inician, se detienen, fallan y se reinician de forma independiente, y Peppy los supervisa. Las bibliotecas comparten el ciclo de vida y el proceso de quien las llama.
+2. **¿Puede permitirse cada llamada la sobrecarga de mensajería?** Llamar a un nodo serializa un mensaje a través de la capa de transporte. Llamar a una biblioteca es una llamada directa a una función dentro del mismo proceso.
+
+## Comparativa [#side-by-side]
+
+| | Nodo | Biblioteca compartida |
+|---|---|---|
+| Ejecución | Proceso dedicado del sistema operativo por instancia | Se ejecuta dentro del proceso de cada nodo que la llama |
+| Interfaz | Declarada en `peppy.json5` (topics, servicios, acciones) | Funciones y tipos nativos del lenguaje |
+| Llamadores | Nodos en Rust o Python en cualquier máquina, `peppy node call` y [MCP](/es/advanced_guides/mcp/) | Nodos escritos en el mismo lenguaje de programación |
+| Datos pasados | [Formatos de mensaje](/es/reference/message_format/) declarados (copiados en el cable) | Cualquier tipo del lenguaje, por valor o por referencia |
+| Coste de llamada | Serialización + salto de mensajería + deserialización | Llamada a función |
+| Aislamiento de fallos | Aislado; regido por su propia [política de reinicio](/es/guides/launch_files/#restart-policy) | Hace caer al nodo que la llama |
+| Observabilidad | Estado, salud, reinicios, registro de ejecución, exportación a OpenTelemetry | Ninguna por separado (forma parte del registro del llamador) |
+| Estado | Un único estado compartido entre los consumidores | Copia separada por cada nodo que la llama |
+| Versionado | Una versión resuelta por lanzamiento | Versión independiente fijada en cada nodo |
+| Distribución | [Repositorio](/es/advanced_guides/repositories/) de Peppy | Gestor de paquetes del lenguaje (`cargo`, `uv`, etc.) |
+
+## Conviértelo en un nodo [#make-it-a-node]
+
+Elige un **nodo** cuando aplique cualquiera de estos casos:
+
+- **Subsistema autónomo del robot**: Los controladores de cámaras, los controladores de brazos y los planificadores de movimiento tienen entradas y salidas claras y pueden ejecutarse de forma independiente. Declararlos en `peppy.json5` permite inspeccionarlos (`peppy node describe`) e invocarlos (`peppy node call`) sin código adicional.
+- **Reutilizable entre pilas**: Los lanzadores configuran las instancias con [parámetros](/es/guides/parameters/) y vinculaciones, y los equipos los obtienen por `name:tag` desde un [repositorio](/es/advanced_guides/repositories/) ([Compartir nodos](/es/guides/sharing_nodes/)).
+- **Necesita grabación, monitorización o benchmarking**: Los grabadores y paneles solo pueden captar datos enviados a través de interfaces de Peppy ([contratos](/es/advanced_guides/contract_implementation/), [observadores](/es/advanced_guides/pairing/#observers-watching-a-pairing-without-joining-it), [`peppy stack topics`](/es/advanced_guides/stack_topics/), [`peppy stack benchmark`](/es/advanced_guides/stack_benchmark/)). Los valores devueltos por una biblioteca en proceso son invisibles para otros nodos.
+- **Llamadores entre distintos lenguajes**: Los nodos en Rust y Python intercambian mensajes sin esfuerzo mediante los enlaces generados de `peppygen`, sin tener que escribir puentes FFI.
+- **Multirrobot o intercambiable**: Un mismo nodo genérico puede dar servicio a varios robots mediante parámetros y [contratos](/es/advanced_guides/contract_implementation/).
+- **Necesita aislamiento de fallos o reinicios automáticos**: Cada instancia tiene su propia [política de reinicio](/es/guides/launch_files/#restart-policy) (retroceso exponencial de 1 s a 60 s) y comprobaciones de salud (3 comprobaciones perdidas = `unhealthy`, 60 s en silencio = terminación y reinicio con `on_failure`/`always`; consulta [Salud y ciclo de vida de una instancia](/es/guides/node_stack/#instance-health-and-lifecycle)). Los consumidores se reconectan automáticamente.
+- **Necesita observabilidad por componente**: Aparece en [`peppy stack list`](/es/guides/node_stack/#checking-node-status), obtiene su propio registro de ejecución y etiqueta los registros de [OpenTelemetry](/es/advanced_guides/opentelemetry/#filtering-by-node-and-by-machine) con `service.name` (nodo) y `service.namespace` (máquina).
+- **Necesita su propio entorno de ejecución o máquina**: Puede ejecutarse dentro de un [contenedor](/es/advanced_guides/containers/) con dependencias de sistema aisladas o ubicarse en una máquina con GPU mediante [federación](/es/advanced_guides/federation/).
+- **Posee un recurso exclusivo**: Los buses de hardware, mapas compartidos o modelos residentes en GPU corresponden a un único nodo propietario que atiende a múltiples consumidores.
+
+## Conviértelo en una biblioteca compartida [#make-it-a-shared-library]
+
+Elige una **biblioteca compartida** cuando aplique cualquiera de estos casos:
+
+- **Dentro de un lazo de control estricto**: Los bucles de alta frecuencia (como cinemática inversa a 1 kHz) no pueden permitirse la latencia de la mensajería. Mide la sobrecarga real de mensajería en tu hardware con [`peppy stack benchmark`](/es/advanced_guides/stack_benchmark/) para comprobarlo.
+- **Tolerancia cero a fallos de transporte**: Las comprobaciones críticas (como los límites de seguridad de motores) deben ejecutarse de forma síncrona dentro del proceso sin riesgo de tiempos de espera agotados ni enlaces caídos.
+- **Cálculo puro sin ciclo de vida**: Utilidades matemáticas, analizadores sintácticos, protocolos de cable y definiciones de cinemática robótica no tienen estado ni flujos independientes.
+- **Tipos complejos en memoria**: Las funciones que pasan referencias a mapas grandes, clausuras o genéricos no encajan en [formatos de mensaje](/es/reference/message_format/) serializados.
+
+Contrapartidas de una biblioteca: cae junto con el nodo que la llama, es invisible para la monitorización de Peppy, pertenece a un único lenguaje (salvo que mantengas enlaces FFI) y cada nodo enlaza su propio estado y su versión fijada.
+
+## Un nodo construido sobre una biblioteca [#a-node-built-on-a-library]
+
+Puedes combinar ambos enfoques: coloca la lógica pura en una biblioteca compartida libre de transporte y envuélvela después en un nodo ligero que gestione las interfaces y parámetros de `peppy.json5`.
+
+- Los nodos de alta frecuencia enlazan la biblioteca directamente, mientras que los consumidores más lentos llaman al nodo envoltorio.
+- Los controladores de hardware y sus gemelos simulados comparten la misma biblioteca e implementan el mismo [contrato](/es/advanced_guides/contract_implementation/).
+- Las pruebas unitarias validan la biblioteca directamente con `cargo test` o `pytest`, mientras que el [entorno de pruebas](/es/advanced_guides/testing/) prueba el nodo envoltorio.
+
+Los hubs de Peppy siguen este patrón: [`public-peppy-libs`](https://github.com/Peppy-bot/public-peppy-libs) contiene bibliotecas de cinemática, geometría de colisión y planificación de movimiento independientes del transporte, mientras que [`nodes-hub`](https://github.com/Peppy-bot/nodes-hub) las envuelve en nodos de brazo y en `motion_planner`.
+
+## Cómo incorpora un nodo una biblioteca compartida [#how-a-node-takes-a-shared-library]
+
+Los nodos incorporan bibliotecas mediante su gestor de paquetes nativo (`cargo` o `uv`):
+
+- **Dentro del directorio del nodo**: Usa una dependencia de ruta local (para código privado utilizado únicamente por ese nodo).
+- **Compartida entre nodos**: Obtén la biblioteca desde un repositorio Git o un registro de paquetes. Dado que [`peppy node add`](/es/guides/node_stack/#adding-hello_world-to-the-stack) solo captura una instantánea del directorio del nodo y nunca sigue enlaces simbólicos, las rutas relativas fuera del directorio del nodo (`../shared`) fallarán al compilar.
+
+Fija un commit exacto de Git (`rev`), no una rama, para que las compilaciones sean reproducibles entre máquinas:
+
+<Tabs>
+  <TabItem label="Python">
+    ```toml title="pyproject.toml"
+    [project]
+    dependencies = ["arm_kinematics"]
+
+    [tool.uv.sources.arm_kinematics]
+    git = "https://github.com/acme/robot-libs"
+    subdirectory = "arm_kinematics"
+    rev = "<commit>"
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```toml title="Cargo.toml"
+    [dependencies]
+    arm_kinematics = { git = "https://github.com/acme/robot-libs", rev = "<commit>" }
+    ```
+  </TabItem>
+</Tabs>
+
+Cuando dos nodos que se comunican entre sí deban coincidir en cálculos compartidos (como conversiones de unidades), fíjalos al mismo commit.
+
+## Ejemplo práctico: un brazo [#worked-example-one-arm]
+
+- **Protocolo de motores (biblioteca)**: Se llama en cada ciclo de control dentro del controlador; no tiene estado compartido.
+- **Controlador de brazo (nodo)**: Posee el bus de motores, se reinicia de forma independiente y publica los estados articulares a controladores, paneles y grabadores.
+- **Cinemática (biblioteca)**: Se invoca dentro del bucle de control a 1 kHz y dentro del planificador de movimiento.
+- **Planificador de movimiento (nodo)**: Tarda ~1 s por solicitud (el coste de la mensajería es despreciable), funciona con cualquier robot que implemente sus contratos y puede ejecutarse en una máquina de cómputo remota.
+- **Descripción del robot (biblioteca)**: Límites articulares y mallas fijados en un único commit para que controlador, simulador y planificador coincidan.
+- **Grabador (nodo)**: Capta las salidas del controlador y de la cámara sin modificar ninguno de los dos nodos.
+
+**Regla general:** el código con su propio ciclo de vida o consumidores externos es un **nodo**; el código que solo realiza cálculos para quien lo llama es una **biblioteca**.

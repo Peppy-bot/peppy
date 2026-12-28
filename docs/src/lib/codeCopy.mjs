@@ -41,6 +41,11 @@ const COPY_LABELS = {
 		excerpt: (e) => `Copier le code : ${e}`,
 		generic: 'Copier le code',
 	},
+	es: {
+		title: (t) => `Copiar ${t}`,
+		excerpt: (e) => `Copiar código: ${e}`,
+		generic: 'Copiar código',
+	},
 	'zh-hant': {
 		title: (t) => `複製 ${t}`,
 		excerpt: (e) => `複製程式碼：${e}`,
@@ -55,6 +60,11 @@ const COPY_LABELS = {
 		title: (t) => `${t} をコピー`,
 		excerpt: (e) => `コードをコピー: ${e}`,
 		generic: 'コードをコピー',
+	},
+	ko: {
+		title: (t) => `${t} 복사`,
+		excerpt: (e) => `코드 복사: ${e}`,
+		generic: '코드 복사',
 	},
 };
 

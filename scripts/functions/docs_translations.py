@@ -4,8 +4,8 @@ Every page under ``docs/src/content/docs/`` is authored in English; regular
 pull requests edit English pages alone without updating translations. During a
 release, ``plan_translation_sync`` compares each English page's SHA-256 against
 ``docs/src/content/i18n/source-hashes.json`` and lists every missing, outdated,
-or orphaned translation across the four non-default locales (``fr``,
-``zh-hant``, ``zh-hans``, ``ja``).
+or orphaned translation across the six non-default locales (``fr``, ``es``,
+``zh-hant``, ``zh-hans``, ``ja``, ``ko``).
 
 ``sync_translations`` removes orphaned translations, asks Claude to translate
 or update each stale target while preserving every code block, shared snippet
@@ -103,6 +103,12 @@ LOCALE_SPECS: tuple[LocaleSpec, ...] = (
         style_note="natural technical French with proper accents and standard French punctuation",
     ),
     LocaleSpec(
+        key="es",
+        bcp47="es",
+        name="Spanish",
+        style_note="natural neutral technical Spanish with proper accents and standard Spanish punctuation",
+    ),
+    LocaleSpec(
         key="zh-hant",
         bcp47="zh-Hant",
         name="Traditional Chinese",
@@ -119,6 +125,12 @@ LOCALE_SPECS: tuple[LocaleSpec, ...] = (
         bcp47="ja",
         name="Japanese",
         style_note="natural polite technical Japanese (desu/masu style)",
+    ),
+    LocaleSpec(
+        key="ko",
+        bcp47="ko",
+        name="Korean",
+        style_note="natural polite technical Korean (hamnida/haeyo style)",
     ),
 )
 

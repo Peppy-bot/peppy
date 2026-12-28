@@ -1,0 +1,117 @@
+---
+title: Compartir nodos
+description: Aprenda a compartir su nodo o a utilizar nodos creados por otras personas
+sidebar:
+  order: 7
+---
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+Una de las características clave de Peppy es la capacidad de compartir nodos con otras personas.
+Como ejemplo, probaremos a obtener el nodo `uvc_camera` desde [este repositorio](https://github.com/Peppy-bot/nodes-hub.git) en otra terminal.
+
+Dado que `nodes-hub` viene configurado como uno de los [repositorios](/es/advanced_guides/repositories/) predeterminados, `uvc_camera` ya está en el índice, por lo que puede añadirlo por `name:tag` sin necesidad de indicar la URL de git:
+
+```sh
+peppy node add uvc_camera:v1
+```
+
+Para encontrar un nodo por lo que hace, busque en los nombres y descripciones de los documentos indexados. La tabla muestra el resumen de cada coincidencia:
+
+```sh
+peppy repo search --text camera
+```
+
+Consulte [Buscar en los repositorios](/es/advanced_guides/repositories/#search-the-repositories).
+
+Un repositorio comparte el código fuente de un nodo, y cada máquina que lo añade lo compila. Para compartir un nodo en contenedor ya compilado, publique su imagen en un registro OCI con `peppy node publish`: cada máquina que lea ese registro como repositorio descargará la imagen en lugar de compilar el nodo. Consulte [Publicación de nodos](/es/advanced_guides/publishing/).
+
+## Añadir un nodo desde un repositorio no indexado [#adding-a-node-from-an-unindexed-repository]
+
+Si el nodo reside en un repositorio que no está registrado en su `repositories.json5`, igualmente puede añadirlo directamente por URL:
+
+```sh
+peppy node add https://github.com/some-user/custom_nodes.git/uvc_camera
+```
+o
+```sh
+peppy node add --ref main https://github.com/some-user/custom_nodes.git/uvc_camera
+```
+
+La URL puede ser HTTPS o una URL SSH (`git@host:owner/repo.git`); una URL SSH accede a un repositorio privado usando la autenticación descrita en [Repositorios git privados sobre SSH](/es/advanced_guides/repositories/#private-git-repositories-over-ssh).
+
+:::note
+Cuando se usa `--ref` durante `peppy node add`, corresponde a la etiqueta/versión o al hash de git del repositorio. Por otro lado, la etiqueta en `peppy node run uvc_camera:v1` corresponde a la etiqueta definida en `peppy.json5`. `--ref` solo se acepta con una URL git completa; para fuentes por `name:tag`, la referencia se fija una sola vez en `repositories.json5` al registrar el repositorio.
+:::
+
+
+Ahora que este nodo está añadido, podemos iniciarlo:
+```sh
+peppy node run uvc_camera:v1 device_path=/dev/video0 video.camera_encoding="mjpeg" video.topic_encoding="rgb8" video.frame_rate=25 video.resolution.width=1280 video.resolution.height=720
+```
+
+e inspeccionar sus registros:
+```
+$ tail /home/ubuntu/.peppy/logs/run/angry-ride-4256_20260125_163851_604Z.log
+[2026-01-25T16:38:51.860+00:00] [stdout] [uvc_camera] Video params: 1280x720 @ 25 fps, encoding: rgb8
+[2026-01-25T16:38:51.860+00:00] [stdout] [uvc_camera] Starting video loop...
+[2026-01-25T16:38:51.860+00:00] [stdout] [uvc_camera] Video file found: /home/ubuntu/.peppy/instances/angry-ride-4256/assets/robot.mp4
+[2026-01-25T16:38:51.860+00:00] [stdout] [uvc_camera] Opening video file for playback...
+[2026-01-25T16:38:54.892+00:00] [stdout] [uvc_camera] Emitted frame 65
+[2026-01-25T16:38:57.913+00:00] [stdout] [uvc_camera] Emitted frame 129
+[2026-01-25T16:39:00.926+00:00] [stdout] [uvc_camera] Emitted frame 194
+```
+
+Vemos que ese nodo está emitiendo fotogramas de vídeo. Podemos obtener un nuevo nodo que dependa de `uvc_camera` para leer esos fotogramas y reconstruir un vídeo corto.
+Obtenga otro nodo del repositorio de ejemplos:
+<Tabs>
+  <TabItem label="Python">
+```sh
+peppy node add https://github.com/Peppy-bot/example_nodes.git/python/fake_video_reconstruction
+```
+  </TabItem>
+  <TabItem label="Rust">
+```sh
+peppy node add https://github.com/Peppy-bot/example_nodes.git/rust/fake_video_reconstruction
+```
+  </TabItem>
+</Tabs>
+
+Inicie el nodo:
+```sh
+peppy node run fake_video_reconstruction:v1 video_duration_seconds=5
+```
+
+Si revisamos los registros del nodo `fake_video_reconstruction` iniciado:
+```text
+[2026-01-26T15:35:25.170+00:00] [stdout] Recording 250 frames (5 seconds at 50 fps)...
+[2026-01-26T15:35:27.408+00:00] [stdout] Recorded 50/250 frames (1 seconds)
+[2026-01-26T15:35:29.526+00:00] [stdout] Recorded 100/250 frames (2 seconds)
+[2026-01-26T15:35:31.811+00:00] [stdout] Recorded 150/250 frames (3 seconds)
+[2026-01-26T15:35:34.106+00:00] [stdout] Recorded 200/250 frames (4 seconds)
+[2026-01-26T15:35:36.423+00:00] [stdout] Recorded 250/250 frames (5 seconds)
+[2026-01-26T15:35:36.423+00:00] [stdout] Recording complete. Encoding video...
+[2026-01-26T15:35:37.222+00:00] [stdout] Video saved to: /tmp/.tmpCJoXVL/reconstructed_video.mp4
+```
+
+El vídeo se guarda en una carpeta temporal. Ábralo para ver el vídeo reconstruido del robot.
+
+Para compartir sus propios nodos:
+
+- **Repositorios Git**: Aloje su nodo en un repositorio Git, escriba un campo `manifest.description` claro (su primer párrafo aparece en `peppy repo search`, así que incluya qué hace y qué hardware o entorno de ejecución necesita; consulte [Descripciones](/es/reference/concepts/#descriptions)), luego ejecute `peppy repo index .` y haga commit de `peppy_repository.json5`.
+- **Archivos comprimidos**: También puede añadir nodos desde archivos tar comprimidos con Zstandard (`.tar.zst`, `.tar.zstd`, `.tzst`). Los archivos pueden contener archivos regulares, directorios y enlaces simbólicos relativos que permanezcan dentro del archivo (sin `..`, enlaces duros, dispositivos ni FIFOs). Límites: 4 GiB de descarga, 16 GiB descomprimidos.
+- **Contenedores precompilados**: Publique los nodos en contenedor en un registro OCI con `peppy node publish` para que otras máquinas descarguen imágenes listas para ejecutar en lugar de compilarlas desde el código fuente ([Publicación de nodos](/es/advanced_guides/publishing/)).
+
+```sh
+peppy repo index .
+peppy repo index . --check   # what CI runs on your pull request
+```
+
+`peppy repo index` garantiza que `name:tag` siga siendo único dentro de un repositorio y rechaza los duplicados indicando ambos archivos. Consulte [el índice del repositorio](/es/advanced_guides/repositories/#the-repository-index).
+
+:::note
+Las descargas de archivos comprimidos por HTTP toleran redes inestables: un fallo transitorio (un error de conexión o una respuesta `5xx`) se reintenta automáticamente hasta tres intentos con una breve espera progresiva. Una discrepancia en la suma de verificación o un error de cliente (`4xx`) fallan de inmediato, sin reintentos.
+:::
+
+:::tip
+Cuando esté iterando sobre un nodo que depende de un nodo del hub y no quiera ejecutar primero `peppy node add` sobre el nodo del hub solo para regenerar peppygen, ejecute en su lugar `peppy node sync -r` (abreviatura de `--include-repositories`). Esta opción permite al daemon resolver las dependencias faltantes directamente a través de la [caché de repositorios](/es/advanced_guides/repositories/#syncing-against-repositories).
+:::

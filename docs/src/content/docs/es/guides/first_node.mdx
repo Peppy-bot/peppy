@@ -1,0 +1,298 @@
+---
+title: Crear su primer nodo
+description: Aprenda a crear y ejecutar su primer nodo de Peppy
+sidebar:
+  order: 3
+---
+
+import { Code, Steps, Tabs, TabItem } from '@astrojs/starlight/components';
+
+import helloWorldPython from '../../guides/snippets/python/hello_world/src/hello_world/__main__.py?raw';
+import helloWorldPythonConfig from '../../guides/snippets/python/hello_world/peppy.json5?raw';
+
+import helloWorldRust from '../../guides/snippets/rust/hello_world/src/main.rs?raw';
+import helloWorldRustConfig from '../../guides/snippets/rust/hello_world/peppy.json5?raw';
+
+Ahora que tiene Peppy instalado, creemos su primer nodo. Un nodo es la unidad fundamental de cómputo en Peppy: representa una aplicación o un servicio ejecutable.
+En esta guía exploraremos cómo funcionan los nodos y cómo se comunican entre sí.
+
+Puede pensar en los nodos como unidades de cómputo dedicadas cada una a una sola tarea. Por ejemplo, un nodo puede:
+ - Emitir fotogramas desde una cámara USB
+ - Mover un único actuador
+ - Actuar como el cerebro de un robot recibiendo entradas de sensores (audio, vídeo, etc.) y emitiendo acciones
+
+El punto clave es que **un nodo es responsable de realizar una única función**. El código que varios nodos comparten y que no tiene una tarea propia va en una biblioteca compartida; consulte [Elegir entre un nodo y una biblioteca compartida](/es/advanced_guides/node_or_library/).
+
+## Estructura del proyecto [#project-structure]
+
+Ejecute:
+
+<Tabs>
+  <TabItem label="Python">
+    <Steps>
+    1. Inicialice el nodo:
+       ```sh
+       peppy node init --toolchain uv hello_world "A node that says hello to the world."
+       ```
+
+    2. Entre en el directorio:
+       ```sh
+       cd hello_world
+       ```
+    </Steps>
+    :::note
+    [`uv`](https://docs.astral.sh/uv/) es la cadena de herramientas de Python predeterminada en Peppy, pero puede usar cualquier herramienta que prefiera ([`pixi`](https://prefix.dev/), [`poetry`](https://python-poetry.org/), [`pip`](https://pip.pypa.io/en/stable), etc.).
+    Para hacerlo, inicialice primero el nodo con `peppy node init --toolchain uv`, luego añada `peppygen = { path = ".peppy/libs/peppygen" }` y `peppylib = { path = ".peppy/libs/peppylib" }` como dependencias en la configuración de su herramienta,
+    y actualice `build_cmd` y `run_cmd` en `peppy.json5` para que coincidan con los comandos de su herramienta. Peppy está diseñado para trabajar con las herramientas que usted prefiera.
+    :::
+  </TabItem>
+  <TabItem label="Rust">
+    <Steps>
+    1. Inicialice el nodo:
+       ```sh
+       peppy node init --toolchain cargo hello_world "A node that says hello to the world."
+       ```
+
+    2. Entre en el directorio:
+       ```sh
+       cd hello_world
+       ```
+    </Steps>
+    :::note
+    [`cargo`](https://doc.rust-lang.org/cargo/) es la cadena de herramientas de Rust predeterminada en Peppy, pero puede usar cualquier sistema de compilación que prefiera.
+    Para hacerlo, inicialice primero el nodo con `peppy node init --toolchain cargo`, luego añada `peppygen = { path = ".peppy/libs/peppygen" }` y `peppylib = { path = ".peppy/libs/peppylib" }` como dependencias en su configuración de compilación,
+    y actualice `build_cmd` y `run_cmd` en `peppy.json5` para que coincidan con los comandos de su sistema de compilación. Peppy está diseñado para trabajar con las herramientas que usted prefiera.
+    `peppylib` requiere Rust 1.100 o posterior.
+    :::
+  </TabItem>
+</Tabs>
+
+El segundo argumento es la descripción del nodo: qué hace y qué necesita para ejecutarse, como una GPU o un dispositivo. El comando se niega a ejecutarse sin ella o si está en blanco. Se convierte en el primer párrafo de `manifest.description` en `peppy.json5`, el resumen que imprime [`peppy repo search`](/es/advanced_guides/repositories/#search-the-repositories) (consulte [Descripciones](/es/reference/concepts/#descriptions)).
+
+En la carpeta del nodo encontrará lo siguiente:
+ - Un archivo `peppy.json5`
+ - Una carpeta `.peppy` local a su nodo
+ - Un archivo `.gitignore` que ya excluye `.peppy` y los artefactos de compilación de la cadena de herramientas
+ - La estructura inicial del proyecto según la cadena de herramientas seleccionada
+
+## Explorar el archivo `peppy.json5` [#exploring-the-peppyjson5-file]
+Este es el punto de entrada y la única fuente de verdad de cada nodo. Todas las interfaces y comunicaciones del nodo se definen en el archivo de configuración `peppy.json5`, independientemente del lenguaje de programación utilizado.
+Un desarrollador que necesite entender o compartir un nodo puede simplemente consultar este archivo de configuración y saber de inmediato cómo funciona sin profundizar en el código.
+Todo en un `peppy.json5` está pensado para compartirse y distribuirse, por lo que no se debe añadir nada local de su sistema a este archivo.
+
+## La carpeta `.peppy` [#the-peppy-folder]
+Es una carpeta de caché que contiene todo lo que el daemon de `peppy` genera automáticamente. Nada aquí debe modificarse a mano, y el `.gitignore` generado ya la mantiene fuera del control de versiones.
+
+## Escribir su primer nodo [#writing-your-first-node]
+Abramos el archivo `peppy.json5` del nodo que acabamos de crear y explorémoslo juntos.
+
+<Tabs>
+  <TabItem label="Python">
+    ```json5 title="peppy.json5"
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "hello_world",
+        tag: "v1",
+        description: ["A node that says hello to the world."],
+      },
+      interfaces: {},
+      execution: {
+        language: "python",
+        build_cmd: [
+          "uv",
+          "sync",
+          "--no-editable"
+        ],
+        run_cmd: [
+          "./.venv/bin/python",
+          "-m",
+          "hello_world"
+        ]
+      }
+    }
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```json5 title="peppy.json5"
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "hello_world",
+        tag: "v1",
+        description: ["A node that says hello to the world."],
+      },
+      interfaces: {},
+      execution: {
+        language: "rust",
+        build_cmd: [
+          "cargo",
+          "build",
+          "--release"
+        ],
+        run_cmd: [
+          "./target/release/hello_world"
+        ]
+      }
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+Repasemos las distintas opciones:
+ - `peppy_schema`: Identifica la estructura del archivo de configuración. Para configuraciones de nodo, establézcalo siempre en `"node/v1"`
+ - `manifest`: Contiene información sobre el nodo. Cada nodo se identifica por su `name` y su `tag`
+   - `description`: Qué hace el nodo y qué necesita para ejecutarse, como una lista de párrafos. Añada párrafos después del primero cuando el lector necesite más detalles (consulte [Descripciones](/es/reference/concepts/#descriptions))
+ - `execution`: Contiene el lenguaje y los comandos de ejecución del nodo
+   - `language`: El lenguaje de programación usado por el nodo (p. ej., `"python"`, `"rust"`)
+   - `build_cmd`: Comando ejecutado durante la fase de compilación del nodo (p. ej., mediante `peppy node build`, `peppy node add --build`, o las abreviaturas combinadas `peppy node add -sb` / `-sr`). Este es el lugar habitual para ejecutar operaciones pesadas como la compilación del código.
+   - `run_cmd`: Comando ejecutado cuando se inicia una instancia del nodo
+   - `endpoints`: Los sockets que el nodo enlaza durante `setup`, cuando sirve algo que un operador abre (consulte [Servir una página o un endpoint MCP](#serving-a-page-or-an-mcp-endpoint))
+   - `setup_timeout_secs`: Opcional. El presupuesto de configuración del nodo: cuánto tiempo espera el daemon a que la función `setup` del nodo retorne, entre 1 y 540 segundos. Si se omite, se aplica el presupuesto de configuración predeterminado de 15 segundos (consulte [Cómo se inicia una instancia](/es/guides/node_stack/#how-an-instance-starts))
+ - `interfaces`: Aquí se definen las interfaces utilizadas para comunicarse con los demás nodos
+
+:::note[Formato de etiqueta]
+Una etiqueta (**tag**) **no** es una versión semver; incrementar una etiqueta significa siempre «incompatible con la anterior». Elija una etiqueta corta que identifique el contrato: `v1`, `v2`, `donut`, `experimental`, etc.
+
+Reglas de validación:
+- Debe comenzar con una letra ASCII (`a-z`, `A-Z`).
+- Puede contener letras, dígitos, `_` y `-` (el mismo conjunto de caracteres que los nombres de nodo).
+- Los puntos (`.`) están prohibidos; `0.1.0` y `v1.2` son rechazados.
+:::
+
+Modifiquemos este archivo de configuración para exponer un tópico que envíe un mensaje «hello world». Un tópico que declara el propio nodo describe lo que transporta en su campo `description`.
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={helloWorldPythonConfig} lang="json5" title="peppy.json5" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={helloWorldRustConfig} lang="json5" title="peppy.json5" />
+  </TabItem>
+</Tabs>
+
+Para aplicar estos cambios, el nodo debe sincronizarse con la caché de la carpeta `.peppy`. Ejecute:
+```sh
+peppy node sync
+```
+
+Este comando generará las interfaces para utilizarlas en nuestro código fuente. Si prefiere sincronizar, añadir y compilar en un solo paso (útil cuando itera con rapidez), use `peppy node add -sb`, o `-sr` para iniciar además una instancia tras la compilación. Ahora podemos modificar el código y acceder a esas interfaces:
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={helloWorldPython} lang="python" title="src/hello_world/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={helloWorldRust} lang="rust" title="src/main.rs" />
+  </TabItem>
+</Tabs>
+
+Como puede ver, la interfaz del tópico ya está generada. No hemos tenido que implementar serialización, codificación ni capas de comunicación; Peppy gestiona todo eso automáticamente. El bucle avanza cada 3 segundos según el [reloj de la instancia](/es/advanced_guides/system_clock/#reading-the-clock-in-a-node), que devuelve `clock.init` (`peppygen::clock::init` en Rust): segundos del reloj de la máquina en un robot, y de tiempo simulado en una simulación.
+
+Además, la etiqueta y el nombre asignados a su nodo proporcionan aislamiento de contrato. Cuando las interfaces del nodo cambian de forma incompatible con los consumidores, puede publicarlo bajo una nueva etiqueta (p. ej., `v2`); los nodos dependientes que apunten a la etiqueta anterior seguirán funcionando hasta que se migren explícitamente.
+
+## Apagado controlado [#graceful-shutdown]
+
+Una instancia de nodo puede detenerse en cualquier momento: mediante [`peppy node stop`](/es/guides/node_stack/#stopping-your-node), cuando `peppy node add` reemplaza el nodo, por un apagado limpio del daemon, por un inicio abortado (un [presupuesto de configuración](/es/guides/node_stack/#how-an-instance-starts) agotado o `peppy stack reset` después de que el nodo haya señalado que está listo) o por `SIGINT`/`SIGTERM`.
+
+Todas estas vías desencadenan el mismo apagado en dos pasos:
+
+1. **Token de cancelación** (`node_runner.cancellation_token()`): se activa primero para indicar a las tareas en segundo plano que *dejen de trabajar* y salgan de sus bucles.
+2. **Hooks de apagado** (`node_runner.on_shutdown(...)`): se ejecutan a continuación hasta completarse mientras la mensajería sigue conectada. Coloque aquí la *limpieza* garantizada (estacionar actuadores, liberar hardware, volcar estado).
+
+Las terminaciones abruptas (`SIGKILL`, abortos, terminaciones por OOM, cortes de energía) nunca ejecutan hooks de apagado. Use hooks solo para el trabajo que el propio proceso del nodo debe realizar. Para bloqueos de exclusividad que deban liberarse incluso tras un fallo grave, confíe en bloqueos de archivo del sistema operativo (para dispositivos) o en [`store_exclusive`](/es/advanced_guides/datastore/#store_exclusive) (para recursos a nivel de Peppy). Consulte la [guía del ciclo de vida de apagado](/es/advanced_guides/shutdown/) para más detalles.
+
+<Tabs>
+  <TabItem label="Python">
+    La función callback del hook puede ser una función normal o un `async def`:
+
+    ```python
+    async def setup(params, node_runner: NodeRunner):
+        async def clear_latest():
+            # runs on the stop paths above, before the node's tasks are torn down
+            await datastore.remove(node_runner, "hello_world_latest", response_timeout_secs=2.0)
+
+        node_runner.on_shutdown(clear_latest)
+    ```
+
+    Una vez terminados los hooks, Peppy cancela las tareas en segundo plano devueltas por `setup` (`asyncio.CancelledError`) y sale en cuanto finalizan. Reserve `try`/`finally` para ajustes menores; coloque la limpieza crítica en `on_shutdown`.
+  </TabItem>
+  <TabItem label="Rust">
+    El nodo `hello_world` anterior sigue el patrón recomendado: las tareas lanzadas hacen `select!` sobre `token.cancelled()` para dejar de trabajar, y la limpieza va en un hook:
+
+    ```rust
+    let runner = node_runner.clone();
+    node_runner.on_shutdown(async move {
+        // runs on the stop paths above, after the token fires, before run() returns
+        if let Err(e) = datastore::remove(&runner, "hello_world_latest", TIMEOUT).await {
+            tracing::warn!("failed to clear the latest message: {e}");
+        }
+    });
+    ```
+
+    **No** ponga tareas de limpieza dentro de una tarea lanzada que vigila el token: una vez que el token se activa, el entorno de ejecución comienza el desmontaje y no se garantiza que las tareas desacopladas terminen.
+  </TabItem>
+</Tabs>
+
+La limpieza dispone de un período de gracia compartido (`lifecycle.shutdown_grace_secs`, 5 segundos de forma predeterminada). Los nodos que salen a tiempo informan de una detención limpia; los que superan el límite son terminados a la fuerza con una advertencia de `peppy node stop`. Consulte la [guía del ciclo de vida de apagado](/es/advanced_guides/shutdown/) para el contrato completo.
+
+## Servir una página o un endpoint MCP [#serving-a-page-or-an-mcp-endpoint]
+
+Los nodos que sirven endpoints HTTP (paneles de operador, visores, servidores MCP) declaran las etiquetas de sus sockets en `execution.endpoints`. Cada entrada define:
+
+- `kind`: `"page"` para una interfaz en navegador, o `"mcp"` para un endpoint MCP.
+- `description`: un resumen no vacío de lo que sirve el endpoint.
+
+El manifiesto declara *qué* se sirve, nunca el puerto. Mantenga el host y el puerto de escucha como parámetros normales para que el nodo pueda elegir el socket real en tiempo de ejecución (incluido recurrir a un puerto asignado por el sistema operativo si el puerto preferido está ocupado) y anunciar el resultado.
+
+```json5 title="peppy.json5"
+{
+  // ...
+  execution: {
+    language: "rust",
+    parameters: {
+      http_host: { $type: "string", $default: "0.0.0.0" },
+      http_port: { $type: "u16", $default: 8765 },
+    },
+    endpoints: {
+      panel: { kind: "page", description: "The operator panel, HTTP and WebSocket." },
+    },
+  },
+}
+```
+
+Dentro de `setup`, anuncie cada etiqueta declarada inmediatamente después de enlazar su socket. Todas las etiquetas declaradas deben anunciarse antes de que `setup` retorne (y ninguna puede anunciarse después); omitir una etiqueta hace fallar el arranque.
+
+<Tabs>
+  <TabItem label="Python">
+    ```python
+    async def setup(params, node_runner: NodeRunner):
+        server = ThreadingHTTPServer((params.http_host, params.http_port), Handler)
+        host, port = server.server_address[:2]
+        node_runner.announce_endpoint("panel", "http", host, port)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return []
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    async fn setup(params: Parameters, node_runner: Arc<NodeRunner>) -> Result<()> {
+        let listener = TcpListener::bind((params.http_host.as_str(), params.http_port)).await?;
+        node_runner.announce_endpoint(
+            "panel",
+            EndpointBinding {
+                scheme: "http".to_string(),
+                address: listener.local_addr()?,
+                path: String::new(),
+            },
+        )?;
+        tokio::spawn(serve(listener));
+        Ok(())
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+En Rust, use `peppylib::runtime::bind_preferred(address)` en lugar de `TcpListener::bind` cuando el puerto sea solo una preferencia. Si el puerto está ocupado, recurre automáticamente a un puerto asignado por el sistema operativo en la misma dirección de host (los demás errores de enlace siguen fallando) e informa si se utilizó un puerto alternativo. Anunciar `listener.local_addr()` comunica entonces el puerto real, permitiendo que varias instancias compartan una misma máquina sin conflictos de puertos.
+
+Una vez que la instancia está saludable, el daemon expande cada socket anunciado a URL accesibles para cada interfaz de red de esa máquina (loopback primero para `0.0.0.0`). Estas URL aparecen en `peppy node run`, `peppy stack launch` (bloques `Web pages:` y `MCP endpoints:`), `peppy stack list` (tabla `Instance endpoints`) y `peppy node info`.

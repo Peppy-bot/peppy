@@ -1,0 +1,564 @@
+---
+title: Plataforma
+description: "Inicia sesión en Peppy Platform con peppy platform login (flujo de dispositivo OAuth), que inscribe esta máquina en el router en la nube de un proyecto, selecciona el espacio de trabajo y el proyecto sobre los que actúan los comandos y comprueba el enlace con peppy platform status"
+sidebar:
+  order: 18
+---
+
+`peppy platform` conecta esta máquina a la plataforma Peppy. **Iniciar sesión**
+proporciona a la CLI una sesión para la API de la plataforma. **Inscribir** une
+esta máquina al router de mensajería en la nube de un proyecto: la CLI genera
+una clave privada y una solicitud de firma de certificado (CSR), la plataforma
+la firma y, desde ese momento, el daemon se conecta a todos los puntos finales
+del router del proyecto usando ese certificado. `peppy platform login` realiza
+ambas acciones una tras otra: inicia tu sesión y luego inscribe esta máquina en
+el proyecto que selecciones, salvo que lo rechaces. `peppy platform enroll`
+inscribe una máquina que ya tiene una sesión activa.
+
+La sesión es tuya; la inscripción pertenece a la máquina. Cerrar sesión no
+anula la inscripción, y el daemon permanece conectado sin sesión mientras su
+certificado sea válido. El daemon necesita la sesión para una sola cosa:
+renovar ese certificado.
+
+Peppy es un cliente OAuth público del proveedor de identidad de la plataforma
+(Zitadel): la CLI obtiene un token portador a través del navegador y lo envía
+al backend, que lo valida. La CLI nunca ve tus credenciales de Google ni tus
+claves de acceso (passkeys). Esas permanecen en el navegador.
+
+## Comandos [#commands]
+
+| Comando | Qué hace |
+|---------|----------|
+| `peppy platform login [--api-url <url>] [--no-browser] [--workspace <id\|name>] [--project <id\|name>] [--no-enroll] [--yes]` | Inicia sesión mediante OAuth 2.0 Device Authorization Grant, guarda los tokens en caché y luego inscribe esta máquina en el proyecto que selecciones. |
+| `peppy platform logout` | Revoca los tokens de la sesión en el proveedor de identidad y los elimina localmente junto con la selección. La inscripción se mantiene. |
+| `peppy platform workspace show [--json]` | Muestra el espacio de trabajo seleccionado. |
+| `peppy platform workspace list [--json]` | Lista los espacios de trabajo a los que perteneces, marcando el seleccionado. |
+| `peppy platform workspace use [<id\|name>]` | Selecciona el espacio de trabajo sobre el que actúan los comandos. |
+| `peppy platform workspace clear` | Elimina el espacio de trabajo seleccionado y su proyecto. |
+| `peppy platform project show [--json]` | Muestra el proyecto seleccionado. |
+| `peppy platform project list [--workspace <id\|name>] [--json]` | Lista los proyectos de un espacio de trabajo, marcando el seleccionado. |
+| `peppy platform project use [<id\|name>] [--workspace <id\|name>]` | Selecciona el proyecto sobre el que actúan los comandos. |
+| `peppy platform project clear` | Elimina el proyecto seleccionado; su espacio de trabajo sigue seleccionado. |
+| `peppy platform whoami [--json]` | Muestra la identidad con sesión iniciada, el backend y la validez del token. |
+| `peppy platform enroll [--workspace <id\|name>] [--project <id\|name>] [--replace] [--yes]` | Inscribe esta máquina como par del router en la nube de un proyecto y reinicia el daemon con la nueva identidad. |
+| `peppy platform unenroll [--local-only] [--yes]` | Elimina el par de esta máquina en la plataforma, borra la inscripción local y reinicia el daemon en modo independiente. |
+| `peppy platform status [--json]` | Muestra la inscripción, si el daemon corre bajo ella con un enlace verificado y lo que informa la plataforma sobre el router y este par. |
+| `peppy platform peers [--workspace <id\|name>] [--project <id\|name>] [--json]` | Lista los pares del router en la nube de un proyecto, por defecto el proyecto de esta máquina. |
+| `peppy platform router restart [--workspace <id\|name>] [--project <id\|name>] [--yes]` | Reinicia el router en la nube de un proyecto, lo que aplica todos los cambios pendientes. |
+| `peppy platform router start [--workspace <id\|name>] [--project <id\|name>]` | Inicia un router detenido. |
+
+`--api-url` reemplaza el backend en cualquier comando. `--yes` (`-y`) omite la
+solicitud de confirmación del comando: el reinicio del daemon descrito en
+[Inscripción](#enrolling), o el reinicio del router descrito en
+[El router del proyecto](#the-project-router).
+
+`login` y `enroll` requieren que el daemon de peppy esté en ejecución en esta
+máquina: la máquina se inscribe bajo el nombre de su nodo principal y el daemon
+es quien se une al router del proyecto. Inícialo con `peppy service serve`, o
+instálalo como servicio en segundo plano con `peppy service install`.
+
+## Iniciar sesión [#signing-in]
+
+```sh
+peppy platform login
+```
+
+En una terminal, esto imprime una URL de verificación y un código de usuario, y
+luego abre tu navegador en esa URL (con el código ya rellenado). Aprueba la
+solicitud en el navegador y la CLI guardará los tokens. Los comandos posteriores
+los reutilizan: inicias sesión una vez y permaneces autenticado hasta que expire
+el token de actualización; los tokens de acceso caducados se renuevan
+automáticamente. Luego `login` inscribe esta máquina; consulta
+[Inscripción al iniciar sesión](#enrolling-at-sign-in).
+
+Por SSH o en cualquier entorno sin navegador, usa `--no-browser`: la CLI imprime
+la URL y el código y espera a que los apruebes en otro dispositivo.
+
+```sh
+peppy platform login --no-browser
+```
+
+### Cómo funciona [#how-it-works]
+
+1. La CLI consulta el punto final público `GET {api_url}/cli/auth-config`, que
+   devuelve el `issuer`, el `client_id` y los `scopes` exactos que debe
+   solicitar.
+2. Ejecuta descubrimiento OIDC contra el `issuer`
+   (`{issuer}/.well-known/openid-configuration`) para encontrar los puntos
+   finales de dispositivo, tokens y revocación.
+3. Inicia el flujo de dispositivo, abre el navegador y consulta periódicamente
+   hasta que apruebes la solicitud.
+4. Guarda los tokens en caché (junto con `issuer`/`client_id`, para que la
+   renovación funcione sin volver a consultar configuración) en
+   `~/.peppy/conf/credentials.json5`.
+
+Cada llamada posterior a la API de la plataforma envía el token de acceso en
+caché como token portador (`Bearer`). Cuando está a punto de expirar o el
+backend responde `401`, la CLI intercambia el token de actualización por uno
+nuevo y guarda la rotación.
+
+### Inscripción al iniciar sesión [#enrolling-at-sign-in]
+
+Después de iniciar sesión, `login` inscribe esta máquina en un proyecto, igual
+que hace [`enroll`](#enrolling):
+
+- `--workspace` y `--project` designan el proyecto, por ID o por nombre exacto.
+- Sin banderas, si solo hay un espacio de trabajo y un único proyecto en él, se
+  seleccionan sin preguntar. Los proyectos archivados no cuentan. Una cuenta con
+  un solo proyecto se inscribe en él de inmediato.
+- Si hay más de uno, un menú pregunta primero por el espacio de trabajo y luego
+  por el proyecto. Muévete con las flechas (o `k` y `j`) y selecciona con
+  Intro. La última entrada de cada menú, **Do not enroll this machine (sign in
+  only)**, rechaza la inscripción, al igual que Esc, `q` y Ctrl-C.
+
+```
+Logged in as alice@example.com (dev)
+✔ Workspace to enroll this machine in: Robotics lab   (team)
+? Project of Robotics lab to enroll this machine in  ↑/↓ to move, enter to select, esc to cancel
+  Lab
+❯ Field
+  Do not enroll this machine (sign in only)
+```
+
+El espacio de trabajo y el proyecto elegidos pasan a ser la
+[selección](#the-selected-workspace-and-project), y la inscripción continúa:
+
+```
+✔ Project of Robotics lab to enroll this machine in: Field
+Enrolling cn-faithful-hare in project Field (ef2288ee-81d8-402e-922b-dbe4a4edbf25) in workspace Robotics lab.
+The platform signed the peer certificate. It expires on 2027-01-01, and the daemon renews it from 2026-12-02, while this machine has a session.
+Router link verified (tls/rtr-a-ef2288ee-81d8-402e-922b-dbe4a4edbf25.us-east-1.robocloud.dev.peppy.bot:7447, tls/rtr-b-ef2288ee-81d8-402e-922b-dbe4a4edbf25.us-east-1.robocloud.dev.peppy.bot:7447).
+```
+
+`--no-enroll` solo inicia sesión. Una máquina que ya está inscrita conserva su
+inscripción, y `login` imprime el proyecto en el que está inscrita; `peppy platform
+enroll --replace` la mueve a otro.
+
+`login` tiene éxito cuando la máquina queda inscrita o cuando rechazaste la
+inscripción. Cualquier otro caso en que la inscripción no ocurra hace fallar el
+comando, con un mensaje que indica que la sesión se conservó y qué comando
+ejecutar a continuación:
+
+- No hay ningún daemon en ejecución. `login` se detiene antes de iniciar el
+  flujo de dispositivo para que nunca apruebes un código en vano. Inicia el
+  daemon o pasa `--no-enroll`.
+- `--workspace` o `--project` en una máquina ya inscrita. `login` se detiene
+  antes de iniciar el flujo de dispositivo: no mueve una máquina ya inscrita.
+- Más de una opción y ninguna terminal donde mostrar un menú. `login` lista las
+  opciones e indica `peppy platform enroll` con la bandera correspondiente.
+- La plataforma rechaza la inscripción. Consulta [Inscripción](#enrolling).
+
+Una selección almacenada de otra identidad o backend se elimina al iniciar
+sesión: sus ID no significan nada para la cuenta nueva.
+
+## El espacio de trabajo y el proyecto seleccionados [#the-selected-workspace-and-project]
+
+La selección es el espacio de trabajo, y el proyecto dentro de ese espacio de
+trabajo, que hayas elegido. Es el destino predeterminado de los comandos de la
+plataforma, para que indiques el proyecto una sola vez y no en cada comando. Se
+guarda en `~/.peppy/conf/platform_selection.json5` y pertenece a un backend y a
+una identidad con sesión iniciada. `login` selecciona el proyecto en el que
+inscribe esta máquina.
+
+### Selección [#selecting]
+
+```sh
+peppy platform workspace use                  # select from a menu
+peppy platform workspace use "Robotics lab"
+peppy platform project use                    # select from a menu
+peppy platform project use Field
+peppy platform project use Arm --workspace "Robotics lab"
+```
+
+Cada comando `use` elige un candidato:
+
+- El argumento lo identifica, por ID o por nombre exacto.
+- Sin argumento, el único candidato se selecciona sin preguntar. Los proyectos
+  archivados no cuentan.
+- Si hay más de uno, aparece un menú en la terminal. Empieza sobre el candidato
+  seleccionado actualmente y Esc lo cancela.
+- Si hay más de uno y no hay terminal, el comando se detiene, lista las opciones
+  e indica el argumento que debes pasar.
+
+`project use` busca el proyecto en el espacio de trabajo indicado por
+`--workspace`, si no en el espacio de trabajo seleccionado, y si no en el único
+disponible; sin ninguno de ellos, pregunta primero por el espacio de trabajo.
+`workspace use` conserva el proyecto seleccionado cuando vuelves a elegir el
+mismo espacio de trabajo al que pertenece. Un espacio de trabajo distinto
+comienza sin proyecto: ejecuta `project use` después.
+
+### Mostrar y limpiar [#showing-and-clearing]
+
+```sh
+peppy platform workspace list
+peppy platform project list
+peppy platform workspace show
+peppy platform project show
+peppy platform project clear
+peppy platform workspace clear
+```
+
+`workspace list` lista tus espacios de trabajo, y `project list` los proyectos
+del espacio de trabajo seleccionado (o del indicado con `--workspace`); un `*`
+marca los seleccionados. `project clear` quita el proyecto seleccionado y
+conserva su espacio de trabajo; `workspace clear` quita ambos.
+
+### Qué proyecto utiliza cada comando [#which-project-a-command-uses]
+
+| Comando | Orden |
+|---------|-------|
+| `login` | Las banderas, luego la única opción disponible, luego el menú. |
+| `enroll`, `project list` | Las banderas, luego la selección, luego la única opción disponible. |
+| `peers`, `router restart`, `router start` | Las banderas, luego el proyecto seleccionado, luego el proyecto en el que está inscrita esta máquina. |
+| `status`, `unenroll` | El proyecto en el que está inscrita esta máquina. |
+
+### Selección e inscripción [#selection-and-enrollment]
+
+La selección es solo para la CLI. Una nueva selección no mueve esta máquina a
+otro proyecto ni reinicia el daemon. Cuando esta máquina está inscrita en un
+proyecto distinto del seleccionado, `project use`, `project show` y `status` lo
+indican. Para mover la máquina, ejecuta `peppy platform enroll
+--replace`.
+
+### Una selección desactualizada [#a-selection-that-is-out-of-date]
+
+La selección guarda los ID y nombres del momento en que la creaste. Después de
+eso, un proyecto puede archivarse o puedes perder acceso a él. La plataforma
+rechaza entonces la llamada y el comando añade que el proyecto seleccionado
+puede estar desactualizado. Ejecuta `peppy platform project use` para volver a
+seleccionar.
+
+## Inscripción [#enrolling]
+
+```sh
+peppy platform enroll
+```
+
+La inscripción une esta máquina al router en la nube de un proyecto: el
+[proyecto seleccionado](#the-selected-workspace-and-project), o el que designen
+`--workspace` y `--project` (por ID o por nombre exacto). `login` ejecuta esta
+misma inscripción tras iniciar sesión.
+
+El daemon debe estar en ejecución. El par adopta el nombre del nodo principal
+del daemon, de modo que la plataforma y las demás máquinas del proyecto conocen
+esta máquina por el nombre que muestra `peppy stack list`. Establece ese nombre
+con [`core_node_name`](/es/advanced_guides/daemon_config/#core_node_name-the-daemons-core-node-name)
+en `~/.peppy/conf/peppy_config.json5`, o con `peppy service serve
+--core-node-name <name>`; cuando no se especifica ninguno, el daemon deriva un
+nombre estable para la máquina. Sin un daemon en ejecución, `enroll` se detiene
+antes de llamar a la plataforma.
+
+Qué sucede:
+
+1. La CLI lee el nombre de nodo principal del daemon en ejecución y resuelve el
+   espacio de trabajo y el proyecto.
+2. Genera un par de claves P-256 y una solicitud de firma de certificado cuyo
+   único sujeto es el nombre del par. La clave privada nunca sale de la máquina.
+3. Envía la solicitud al punto final `router/peers` del proyecto. La plataforma
+   la firma y responde con el certificado, la CA del proyecto, los
+   [puntos finales](#router-endpoints) del router del proyecto, el espacio de
+   nombres de enrutamiento (el ID del proyecto) y la identidad de honez bajo la
+   cual debe ejecutarse el router del daemon.
+4. Escribe el paquete de inscripción en `~/.peppy/conf/peer/`:
+   `enrollment.json5` (el registro), `peer.key` (la clave privada, solo lectura
+   para el propietario), `peer.crt` (únicamente el certificado firmado),
+   `ca.crt` (la CA del proyecto), `chain.crt` (la cadena por encima del
+   certificado, para `openssl verify`) y `honezd.platform.json5` (la
+   configuración del par generada por la plataforma, guardada para inspección).
+   El daemon presenta `peer.crt` y nada por encima de él, de modo que el router
+   en la nube cierra el enlace cuando ese certificado expira.
+5. En modo `honez.managed`, notifica al daemon en ejecución por su socket de
+   control. La identidad de router del daemon y el espacio de nombres de sesión
+   no pueden cambiar en caliente, así que el daemon reinicia su generación con
+   la nueva identidad y la CLI espera a que vuelva. Una segunda notificación
+   verifica entonces el enlace TLS mutuo con un apretón de manos real contra
+   cada punto final del router en la nube. Basta con que valide un punto final,
+   y el comando señala cada uno que no lo haga. Si ninguno valida, el comando
+   falla indicando los motivos y la inscripción se conserva.
+
+El reinicio limpia la pila de nodos en ejecución. Cuando hay un daemon corriendo
+con nodos de usuario en una terminal, el comando pide confirmación primero;
+`--yes` omite el aviso y en un script (sin TTY) nunca se solicita confirmación.
+
+En modo `honez.external`, el daemon no se toca y el comando imprime dónde se
+guardó el material para que lo utilice el router del operador.
+
+Cuando la plataforma rechaza la inscripción, el comando imprime el motivo
+devuelto por la plataforma. Dos rechazos incluyen una solución directa:
+
+- **El router no admite más pares.** Un par eliminado conserva su ranura hasta
+  que el router se reinicie. Cuando la plataforma informa cuántas ranuras
+  liberaría un reinicio, el comando imprime el comando `router restart` si el
+  número es mayor que cero, o te indica eliminar un par primero si es cero. Si
+  la plataforma no lo informa, el comando lista los pares del router: cada uno
+  con estado `pending_restart` representa una ranura que un reinicio liberará.
+- **La plataforma no pudo firmar el certificado a tiempo.** El comando imprime
+  el tiempo de espera que solicita la plataforma. Vuelve a ejecutarlo tras esa
+  espera.
+
+### Puntos finales del router [#router-endpoints]
+
+El router en la nube de un proyecto se ejecuta como dos instancias, cada una con
+su propio punto final (un host y un puerto). `enrollment.json5` guarda ambos y
+el router del daemon mantiene un enlace con cada uno. Si una instancia cae, la
+máquina sigue en la red a través de la otra, y el router reintenta la conexión
+con la instancia ausente hasta que responda. Permite conexiones TCP salientes
+hacia ambos puntos finales en el firewall; `peppy platform status` los enumera.
+
+La renovación del certificado conserva los puntos finales. Si la plataforma
+responde a una renovación con puntos finales distintos, el daemon rechaza la
+respuesta sin escribir nada y el registro indica `peppy platform enroll --replace`.
+
+### El puerto de escucha local [#the-local-listener]
+
+El router gestionado escucha en TCP plano únicamente en la interfaz loopback
+(consulta [`honez`: router gestionado o externo](/es/advanced_guides/daemon_config/#honez-managed-or-external-router)).
+Las demás máquinas del proyecto alcanzan esta máquina a través del enlace que el
+router establece hacia el router en la nube. Así, ninguna máquina de la red
+puede abrir una sesión contra este router y, a través de él, acceder al
+proyecto usando el certificado de este par.
+
+### El certificado [#the-certificate]
+
+El certificado del par es válido durante 90 días y el daemon lo renueva. La
+renovación vence al cumplirse dos tercios de la vigencia del certificado, es
+decir, el día 60 de 90. La vigencia es la indicada en el certificado de
+`peer.crt`, por lo que el calendario sigue al certificado y no al reloj de esta
+máquina. El daemon pide entonces a la plataforma un nuevo certificado para la
+misma clave y sobrescribe `peer.crt`. El par conserva su ID, su identidad de
+honez y su ranura en el router. Ni el daemon ni el router se reinician.
+
+El enlace activo conserva el certificado con el que se abrió. El router en la
+nube cierra ese enlace cuando expira dicho certificado, y el router del daemon
+lo vuelve a abrir de inmediato con el certificado renovado.
+
+La plataforma acepta una renovación únicamente de una persona con sesión
+iniciada, así que el daemon usa la sesión de esta máquina:
+
+| Condición | Resultado |
+|-----------|-----------|
+| Hay una sesión en la máquina y el daemon está en ejecución | El daemon renueva el certificado cuando corresponde la renovación. |
+| No hay sesión (ejecutaste `logout` o el token de actualización expiró) | La renovación falla. El daemon reintenta cada hora. Ejecuta `peppy platform login`. |
+| La sesión pertenece a un backend distinto al de la inscripción | La renovación falla y el registro del daemon indica el backend en el que debes iniciar sesión. |
+| El daemon no está en ejecución | No hay renovación. El daemon renueva al arrancar, incluso si el certificado ya expiró. |
+| La plataforma solicita un tiempo de espera | El daemon reintenta pasado ese tiempo. |
+| La plataforma no puede renovar el par (el par fue eliminado) | El daemon detiene la renovación y el registro indica la solución: `peppy platform enroll --replace`. |
+
+`peppy platform status` muestra la fecha de expiración del certificado, la fecha
+a partir de la cual el daemon lo renueva y lo que el daemon necesita para la
+renovación y no tiene:
+
+```
+  cert      : expires on 2027-01-01 (in 80 days)
+  renewal   : automatic, from 2026-12-02
+              needs a session: run `peppy platform login`
+```
+
+Para emitir un nuevo certificado manualmente, ejecuta:
+
+```sh
+peppy platform enroll --replace
+```
+
+Esto vuelve a inscribir la máquina (una nueva clave, un nuevo par y una nueva
+identidad de honez), reinicia el daemon con ella y elimina el par anterior de
+la plataforma. El par anterior conserva su ranura hasta que el router se
+reinicie; consulta [El router del proyecto](#the-project-router).
+
+### Espacio de nombres [#namespace]
+
+Un daemon inscrito abre su propia sesión, y la de cada nodo que inicia, bajo el
+espacio de nombres de enrutamiento del proyecto. Dos máquinas inscritas en el
+mismo proyecto comparten espacio de nombres y pueden dirigirse una a otra a
+través del router en la nube, lo que sirve de base para ejecutar una sola pila
+entre ambas; consulta [Federación](/es/advanced_guides/federation/). Un daemon
+no inscrito se ejecuta bajo `local`. El espacio de nombres es únicamente
+contexto de enrutamiento. No es prueba de pertenencia al proyecto, frontera de
+aislamiento de inquilinos ni política de autorización: el aislamiento proviene
+de que cada proyecto tiene su propio router y su propia autoridad certificadora.
+
+### Comprobar el enlace [#checking-the-link]
+
+```sh
+peppy platform status
+```
+
+El informe consta de estas partes: la inscripción en disco (proyecto, par,
+puntos finales del router, expiración y renovación del certificado, archivos),
+el daemon (si está en ejecución, bajo la identidad inscrita y si un apretón de
+manos nuevo contra cada punto final del router en la nube valida), la selección
+y, cuando has iniciado sesión, la vista de la plataforma (la fase del router,
+los puntos finales donde responde, los cambios pendientes de reinicio y el
+estado de conexión de este par). `peppy platform peers` lista todos los pares
+del proyecto tal como los ve la plataforma, marcando esta máquina.
+
+Un par aparece como `connected`, `pending_restart` o «not reported by the
+platform». Este último caso no es un fallo: la plataforma no pudo leer las
+sesiones del router, así que no tiene información sobre el par. La sección del
+daemon en `status` responde desde esta máquina: realiza un apretón de manos TLS
+con cada punto final del router. El enlace figura como verificado cuando al
+menos uno valida, y cada uno que falle aparece en su propia línea con el motivo:
+
+```
+  link      : verified (tls/rtr-a-<project-id>.<router-domain>:7447)
+              no link through tls/rtr-b-<project-id>.<router-domain>:7447: <reason>
+```
+
+La sección de la plataforma muestra `does not serve` junto a la fase mientras
+el router no tenga punto final, por ejemplo cuando está detenido.
+
+## Anular la inscripción [#unenrolling]
+
+```sh
+peppy platform unenroll
+```
+
+Esto elimina el par en la plataforma, borra `~/.peppy/conf/peer/` y notifica al
+daemon, que se reinicia en modo independiente bajo `local`. Eliminar el par
+requiere una sesión; una máquina que no pueda iniciar sesión puede borrar solo
+su inscripción local con `--local-only` y eliminar el par desde la aplicación
+web. Se aplican el mismo aviso de reinicio y la misma omisión `--yes` que en
+`enroll`.
+
+Cuando no es posible leer la inscripción de esta máquina, o su archivo tiene un
+formato que esta versión no soporta, el daemon no arranca y tanto `unenroll`
+como `enroll` se detienen, porque ambos leen la inscripción primero. En ese
+caso el error detalla los pasos manuales de `unenroll`: elimina el par de esta
+máquina en la página del router de su proyecto en la aplicación web, borra
+`~/.peppy/conf/peer/` y ejecuta `peppy platform enroll`.
+
+El router en la nube lee sus anclas de confianza al arrancar. Rechaza el par
+eliminado y libera su ranura a partir de su próximo reinicio. La plataforma no
+reinicia un router por sí sola: el comando muestra cada cambio pendiente y el
+comando `router restart` que lo aplica.
+
+## El router del proyecto [#the-project-router]
+
+Un proyecto tiene un único router en la nube, así que el proyecto identifica a
+su router.
+
+```sh
+peppy platform router restart
+peppy platform router start
+```
+
+Sobre qué router actúa un comando:
+
+| Banderas | Proyecto seleccionado | Esta máquina | Router |
+|----------|-----------------------|--------------|--------|
+| `--project`, `--workspace` | definido o no | inscrita o no | El proyecto indicado por las banderas, por ID o nombre exacto. |
+| ninguna | definido | inscrita o no | El proyecto seleccionado. |
+| ninguna | sin definir | inscrita | El proyecto en el que está inscrita esta máquina. |
+| ninguna | sin definir | no inscrita | Ninguno. El comando se detiene y lista tus proyectos. |
+
+El comando muestra el router encontrado, su fase, sus pares y los cambios
+pendientes antes de actuar.
+
+Un reinicio aplica todos los cambios pendientes: un par eliminado, un nuevo
+tamaño. Interrumpe brevemente el enlace de cada par y los pares se reconectan
+solos. El comando pide confirmación en una terminal; `--yes` omite el aviso.
+
+`start` inicia un router que estaba detenido. `peppy platform status` muestra
+la fase del router e indica este comando cuando el router está detenido.
+
+Un router detenido necesita dos comandos para aplicar sus cambios. La plataforma
+rechaza reiniciar un router detenido, y un inicio por sí solo no aplica una
+eliminación. Por eso `router restart` sobre un router detenido se detiene
+indicando los dos comandos a ejecutar en orden: `router start` y luego `router
+restart`. `unenroll` muestra los mismos dos comandos cuando el router está
+detenido.
+
+Ambos comandos requieren permiso para gestionar la infraestructura del proyecto.
+Es un permiso distinto al que necesita una inscripción, por lo que alguien que
+puede inscribir una máquina no siempre puede reiniciar el router.
+
+## Federación fuera de la plataforma Peppy [#federation-outside-the-peppy-platform]
+
+No necesitas la plataforma Peppy para ejecutar nodos entre varias máquinas.
+Apunta cada máquina a un router Honez gestionado por ti con
+[`honez.external`](/es/advanced_guides/daemon_config/#honezexternal-use-an-operator-run-router)
+en `~/.peppy/conf/peppy_config.json5`:
+
+```json5
+honez: {
+  external: {
+    endpoint: "tcp/router.internal:7448",
+  },
+},
+```
+
+`endpoint` es una dirección de conexión saliente, así que inicia primero el
+router (por ejemplo `honezd -l tcp/0.0.0.0:7448`) y asegúrate de que cada
+máquina y cada entorno de nodos en ella puedan alcanzar ese host y puerto. Peppy
+se conecta a este router, lo adopta y nunca lo inicia, reinicia, reconfigura ni
+federa: su ciclo de vida es responsabilidad tuya. No intervienen inicio de
+sesión, backend ni router en la nube.
+
+Toda sesión lleva un espacio de nombres en `honez.external` exactamente igual
+que en `honez.managed`: `local` cuando la máquina no está inscrita, o el espacio
+de nombres del proyecto cuando sí lo está. Un router compartido reenvía tráfico
+entre espacios de nombres sin cruzarlos, por lo que una máquina inscrita y una
+no inscrita no se descubren mutuamente aunque ambas estén conectadas a tu
+router. Mantén todas las máquinas en el mismo espacio de nombres; sin la
+plataforma ese espacio es `local`, así que anula la inscripción de cada máquina
+(`peppy platform unenroll --local-only` si no tiene sesión) y reinicia su
+daemon. El modo externo no tiene socket de control de federación, de modo que
+`enroll` y `unenroll` nunca reinician el daemon: un cambio de espacio de nombres
+llega a las sesiones únicamente cuando lo reinicias manualmente (`peppy service stop` y luego volver a iniciarlo).
+
+## Backend [#backend]
+
+Por defecto, la CLI se comunica con el backend de producción,
+`https://api.peppy.bot`. Esa URL se almacena en el bloque `resource_servers` de
+`~/.peppy/conf/peppy_config.json5` (consulta [Configuración del daemon](/es/advanced_guides/daemon_config/)),
+se inicializa en la primera ejecución y puede editarse directamente. Para
+apuntar a otro backend sin editar el archivo, usa `--api-url` o
+`PEPPY_API_URL`. La URL se resuelve en orden de precedencia: `--api-url`, luego
+`PEPPY_API_URL` y por último `resource_servers.api`. En compilaciones de
+lanzamiento, `http` plano solo se permite para backends locales (loopback /
+`*.localhost`); todo lo demás debe usar `https`. Las compilaciones de
+depuración aceptan `http` plano remoto con una advertencia.
+
+## Almacenamiento de credenciales [#credential-storage]
+
+Los tokens residen en `~/.peppy/conf/credentials.json5`, escritos solo para el
+propietario (`0600`). La selección reside junto a ellos en
+`platform_selection.json5`; contiene ID y nombres, ningún secreto. La
+inscripción reside en `~/.peppy/conf/peer/`, con la clave privada y el registro
+legibles solo por el propietario. La raíz respeta `PEPPY_HOME`.
+
+Los tokens nunca se imprimen y las cabeceras `Authorization` se ocultan en la
+salida detallada.
+
+## Cerrar sesión [#signing-out]
+
+```sh
+peppy platform logout
+```
+
+Esto revoca primero el token de actualización y después el token de acceso en el
+proveedor de identidad, y luego borra la sesión local. El backend comprueba cada
+token portador con el proveedor de identidad, de modo que un token revocado deja
+de funcionar al instante. Solo revoca los tokens almacenados en esta máquina;
+una sesión en otro dispositivo sigue funcionando.
+
+Cerrar sesión elimina la selección junto con la sesión. Deja intacta la
+inscripción: el daemon conserva su certificado y su enlace con el router del
+proyecto. Las llamadas de la CLI a la plataforma requieren un nuevo `peppy platform login`, igual que la renovación del certificado: sin sesión el daemon
+no puede renovarlo y el enlace se detiene cuando el certificado expira. En una
+máquina inscrita, `logout` imprime esa fecha de expiración.
+
+## Variables de entorno [#environment-variables]
+
+| Variable | Propósito |
+|----------|-----------|
+| `PEPPY_API_URL` | Reemplaza la URL base del backend. |
+| `PEPPY_HOME` | Reemplaza la raíz de datos `~/.peppy` (también mueve el archivo de credenciales y la inscripción). |
+| `NO_COLOR` | Desactiva la salida en color. |
+
+## Ejecutar una sola pila entre las máquinas de tu proyecto [#running-one-stack-across-your-projects-machines]
+
+Una vez que dos máquinas están inscritas en el mismo proyecto, comparten espacio
+de nombres y pueden comunicarse entre sí a través del router en la nube del
+proyecto, lo que constituye la base para ejecutar una única pila Peppy entre
+ambas. Consulta [Federación](/es/advanced_guides/federation/).

@@ -1,0 +1,652 @@
+---
+title: Servicios
+description: Cómo usar servicios en Peppy
+sidebar:
+  order: 3
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+Los servicios implementan un patrón de comunicación **solicitud-respuesta** entre nodos.
+Un nodo *expone* un servicio para atender solicitudes entrantes, y otros nodos *consumen* ese servicio para enviar solicitudes y recibir respuestas.
+
+Usa servicios para operaciones que necesitan un resultado, como consultar el estado de un nodo, activar o desactivar una función o lanzar un cálculo puntual.
+Para trabajo de larga duración que requiera feedback de progreso o cancelación, usa una [acción](/es/advanced_guides/actions/) en su lugar; para ver el mapa completo de mecanismos, consulta [Elegir un patrón de comunicación](/es/advanced_guides/communication_patterns/).
+
+## Exponer un servicio [#exposing-a-service]
+
+Un nodo que atiende solicitudes de servicio declara sus servicios bajo `interfaces.services.exposes` en su `peppy.json5`.
+Cada servicio define un `name`, una [`description`](/es/reference/concepts/#descriptions), un `request_message_format` opcional y un `response_message_format` opcional:
+
+<Tabs>
+  <TabItem label="Python">
+    ```json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "uvc_camera",
+        tag: "v1",
+        description: ["The driver of a UVC camera: it turns the camera on and off, and gives its settings. It needs a UVC camera on its machine."],
+      },
+      interfaces: {
+        services: {
+          exposes: [
+            {
+              name: "enable_camera",
+              description: "Turn the camera on or off, and give its state after the change.",
+              request_message_format: {
+                enable: "bool",
+              },
+              response_message_format: {
+                enabled: "bool",
+              },
+            },
+            {
+              // A service without a request body; the caller just needs the response.
+              name: "get_camera_info",
+              description: "The type of the camera card, the size of its frames and the interval between two frames.",
+              response_message_format: {
+                card_type: "string",
+                size: "string",
+                interval: "string"
+              },
+            },
+          ],
+        },
+      },
+      execution: {
+        language: "python",
+        build_cmd: ["uv", "sync"],
+        run_cmd: ["uv", "run", "uvc_camera"]
+      },
+    }
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "uvc_camera",
+        tag: "v1",
+        description: ["The driver of a UVC camera: it turns the camera on and off, and gives its settings. It needs a UVC camera on its machine."],
+      },
+      interfaces: {
+        services: {
+          exposes: [
+            {
+              name: "enable_camera",
+              description: "Turn the camera on or off, and give its state after the change.",
+              request_message_format: {
+                enable: "bool",
+              },
+              response_message_format: {
+                enabled: "bool",
+              },
+            },
+            {
+              // A service without a request body; the caller just needs the response.
+              name: "get_camera_info",
+              description: "The type of the camera card, the size of its frames and the interval between two frames.",
+              response_message_format: {
+                card_type: "string",
+                size: "string",
+                interval: "string"
+              },
+            },
+          ],
+        },
+      },
+      execution: {
+        language: "rust",
+        build_cmd: ["cargo", "build", "--release"],
+        run_cmd: ["./target/release/uvc_camera"]
+      },
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+Tanto `request_message_format` como `response_message_format` son opcionales.
+Un servicio sin cuerpo de solicitud actúa como una consulta simple, y un servicio sin cuerpo de respuesta actúa como un disparador sin datos de retorno.
+
+### Atender solicitudes [#handling-requests]
+
+Después de ejecutar `peppy node sync`, el generador de código crea un módulo para cada servicio expuesto bajo `peppygen.exposed_services` (Python) / `peppygen::exposed_services` (Rust).
+Usa `handle_requests` para servir el servicio: escucha una sola vez y responde a cada solicitud con tu manejador, de modo que el servicio permanece accesible entre una solicitud y otra.
+Ejecútalo en una tarea separada para no bloquear el bloque asíncrono principal:
+
+<Tabs>
+  <TabItem label="Python">
+```python
+import asyncio
+
+from peppygen import NodeBuilder, NodeRunner
+from peppygen.parameters import Parameters
+from peppygen.exposed_services import enable_camera
+
+
+async def serve_requests(node_runner: NodeRunner):
+    def handler(request):
+        print(
+            f"enable_camera request from {request.instance_id}: "
+            f"enable = {request.data.enable}"
+        )
+        return enable_camera.Response(enabled=request.data.enable)
+
+    await enable_camera.handle_requests(node_runner, handler)
+
+
+async def setup(_params: Parameters, node_runner: NodeRunner) -> list[asyncio.Task]:
+    return [asyncio.create_task(serve_requests(node_runner))]
+
+
+def main():
+    NodeBuilder().run(setup)
+
+
+if __name__ == "__main__":
+    main()
+```
+
+    El manejador puede ser una función normal o una función `async def`; un manejador asíncrono se espera con `await` antes de enviar la respuesta.
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::exposed_services::enable_camera;
+use peppygen::{NodeBuilder, Parameters, Result};
+
+fn main() -> Result<()> {
+    NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+        tokio::spawn(async move {
+            enable_camera::handle_requests(
+                &node_runner,
+                |request| -> std::result::Result<enable_camera::Response, enable_camera::Failure> {
+                    println!(
+                        "enable_camera request from {}: enable = {}",
+                        request.instance_id, request.data.enable
+                    );
+                    Ok(enable_camera::Response::new(request.data.enable))
+                },
+            )
+            .await
+        });
+
+        Ok(())
+    })
+}
+```
+  </TabItem>
+</Tabs>
+
+El argumento `request` contiene:
+- `instance_id`: la instancia consumidora que envió la solicitud, leída directamente del contexto de la solicitud. El productor es independiente de las vinculaciones y no sabe a qué slot del consumidor pertenece esta llamada.
+- `core_node`: el core node que aloja esa instancia consumidora, leído del contexto de la solicitud.
+- `data`: la carga útil de la solicitud deserializada (solo presente cuando se define un `request_message_format`).
+
+El manejador responde con su respuesta (éxito) o con un fallo. Un fallo entrega al llamante una **respuesta de error**: un tipo de fallo y un mensaje legible para una persona (consulta [Respuestas de error](#error-replies)).
+
+`handle_requests` atiende una solicitud a la vez: cualquier solicitud que llegue mientras el manejador está ejecutándose espera hasta que termine la anterior.
+Una respuesta que no llega a su llamante, por ejemplo porque el llamante ya desapareció, queda registrada en el log y el servicio pasa a atender la siguiente solicitud.
+Retorna cuando termina el flujo de solicitudes del servicio, y devuelve un error (Rust) o lanza una excepción (Python) si el servicio no puede escuchar.
+
+Para un servicio sin cuerpo de solicitud, el manejador recibe un `Request` únicamente con el contexto de la solicitud (`instance_id` y `core_node`):
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.exposed_services import get_camera_info
+
+
+async def serve_info_requests(node_runner: NodeRunner):
+    def handler(request):
+        print(f"get_camera_info request from {request.instance_id}")
+        return get_camera_info.Response(
+            card_type="UVC Webcam",
+            size="1920x1080",
+            interval="30fps",
+        )
+
+    await get_camera_info.handle_requests(node_runner, handler)
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::exposed_services::get_camera_info;
+
+tokio::spawn(async move {
+    get_camera_info::handle_requests(
+        &node_runner,
+        |request| -> std::result::Result<get_camera_info::Response, get_camera_info::Failure> {
+            println!("get_camera_info request from {}", request.instance_id);
+            Ok(get_camera_info::Response::new(
+                "UVC Webcam".to_owned(),
+                "1920x1080".to_owned(),
+                "30fps".to_owned(),
+            ))
+        },
+    )
+    .await
+});
+```
+  </TabItem>
+</Tabs>
+
+Un productor expone su servicio exactamente una vez y atiende a cualquier consumidor que lo llame. Arrancar el productor antes que cualquier consumidor (o después) es igualmente válido.
+
+### Respuestas de error [#error-replies]
+
+Un servicio responde a cada solicitud con una `Response` normal (éxito) o con una **respuesta de error** que incluye un **tipo de fallo** tipado y un mensaje legible. Nunca incrustes indicadores de error `success: false` dentro de tu esquema de respuesta; deja únicamente campos de datos genuinos en la respuesta (como si una pose es alcanzable).
+
+Los tipos de fallo permitidos forman un conjunto cerrado: los cinco tipos integrados de Peppy (`attempt_failed`, `timeout`, `precondition_failed`, `resource_unavailable`, `rejected`; consulta [Cómo termina un objetivo](/es/advanced_guides/actions/#how-a-goal-ends)) más cualquier tipo personalizado listado para este servicio en su [contrato](/es/advanced_guides/contract_implementation/#failure-kinds). Los servicios nativos utilizan únicamente los tipos integrados de Peppy. La generación de código produce una enumeración tipada `FailureKind` y un tipo `Failure(kind, message)` para que los tipos no declarados fallen en tiempo de compilación (Rust) o lancen `ValueError` (Python).
+
+<Tabs>
+  <TabItem label="Python">
+```python
+def handler(request):
+    if not camera_is_connected():
+        # Raise or return this service's Failure.
+        raise enable_camera.Failure(
+            enable_camera.FailureKind.RESOURCE_UNAVAILABLE, "the camera is unplugged"
+        )
+    return enable_camera.Response(enabled=request.data.enable)
+```
+
+    Lanzar o devolver otro `peppylib.FailureError` conserva su tipo si está declarado por este servicio, o lo degrada a `attempt_failed` (conservando el mensaje). Cualquier otra excepción no controlada se convierte en `attempt_failed` con el texto de la excepción. Pasa `str(error)` como mensaje porque `Failure` lanza `TypeError` si el mensaje no es `str`.
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+|request| -> std::result::Result<enable_camera::Response, enable_camera::Failure> {
+    if !camera_is_connected() {
+        return Err(enable_camera::Failure::new(
+            enable_camera::FailureKind::ResourceUnavailable,
+            "the camera is unplugged",
+        ));
+    }
+    Ok(enable_camera::Response::new(request.data.enable))
+}
+```
+  </TabItem>
+</Tabs>
+
+Las solicitudes que no se pueden decodificar nunca llegan a tu manejador y responden automáticamente con `rejected` más el error de decodificación. Las respuestas que no se pueden serializar responden con `attempt_failed`.
+
+## Consumir un servicio [#consuming-a-service]
+
+Un nodo que llama a un servicio declara lo que consume bajo `interfaces.services.consumes`.
+Las dependencias se declaran en `manifest.depends_on` y se referencian mediante `link_id` en la interfaz:
+
+<Tabs>
+  <TabItem label="Python">
+    ```json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "robot_brain",
+        tag: "v1",
+        description: ["The brain of a robot: it turns its UVC camera on and off. It needs no device."],
+        depends_on: {
+          nodes: [
+            { name: "uvc_camera", tag: "v1", link_id: "uvc_camera" },
+          ]
+        },
+      },
+      interfaces: {
+        services: {
+          consumes: [
+            {
+              link_id: "uvc_camera",  // References depends_on.nodes[].link_id
+              name: "enable_camera",        // Service name on that node
+            },
+          ],
+        },
+      },
+      execution: {
+        language: "python",
+        build_cmd: ["uv", "sync"],
+        run_cmd: ["uv", "run", "robot_brain"]
+      },
+    }
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "robot_brain",
+        tag: "v1",
+        description: ["The brain of a robot: it turns its UVC camera on and off. It needs no device."],
+        depends_on: {
+          nodes: [
+            { name: "uvc_camera", tag: "v1", link_id: "uvc_camera" },
+          ]
+        },
+      },
+      interfaces: {
+        services: {
+          consumes: [
+            {
+              link_id: "uvc_camera",  // References depends_on.nodes[].link_id
+              name: "enable_camera",        // Service name on that node
+            },
+          ],
+        },
+      },
+      execution: {
+        language: "rust",
+        build_cmd: ["cargo", "build", "--release"],
+        run_cmd: ["./target/release/robot_brain"]
+      },
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+:::note
+De forma predeterminada, los comandos `node add` y `node sync` requieren que el nodo destino ya esté en el stack de nodos para poder generar las interfaces adecuadas.
+Si falta el nodo destino, verás un error como:
+```
+Error: `robot_brain:v1` depends on `uvc_camera:v1`, but it does not exist in the stack
+```
+Pasa `peppy node sync --include-repositories` (`-r`) para permitir que el daemon recurra a la [caché de repositorios](/es/advanced_guides/repositories/#syncing-against-repositories) para las dependencias que no estén en el stack.
+:::
+
+### Llamar a un servicio [#calling-a-service]
+
+El generador de código crea un módulo para cada servicio consumido bajo `peppygen.consumed_services` (Python) / `peppygen::consumed_services` (Rust).
+Usa `poll` para enviar una solicitud y esperar la respuesta. El llamante elige qué productor vinculado atiende la llamada pasando un `target` explícito, obtenido del descriptor de acceso tipado según la [cardinalidad](/es/advanced_guides/topics/#dependency-cardinality) del slot: en un slot `one`, `bound_producer()` devuelve directamente el único productor; en un slot `zero_or_one`, devuelve un `Option` sobre el que el llamante ramifica primero (un slot vacante no tiene destino, así que no hay nada que invocar); en un slot `one_or_more`, `bound_producers()` devuelve un conjunto nunca vacío cuyo `first()` no requiere desempaquetado; y en un slot `zero_or_more`, devuelve una lista posiblemente vacía cuyo caso vacío debe manejar el llamante. El parámetro explícito `target` tiene la misma forma en todas las cardinalidades. Los candidatos son el conjunto vinculado del slot en el momento de la llamada, validado por completo por el plan que lo vinculó, de modo que cuando se ejecuta `poll` el conjunto de rutas ya está validado.
+
+<Tabs>
+  <TabItem label="Python">
+```python
+import asyncio
+
+from peppygen import NodeBuilder, NodeRunner
+from peppygen.parameters import Parameters
+from peppygen.consumed_services.uvc_camera import enable_camera
+
+
+async def call_service(node_runner: NodeRunner):
+    # `one`: launch resolved the slot to exactly one producer, so the
+    # accessor is singular and infallible; no emptiness handling exists.
+    # The target is still passed explicitly, same discipline as the
+    # multi cardinalities.
+    camera = enable_camera.bound_producer(node_runner)
+    request = enable_camera.Request(enable=True)
+    response = await enable_camera.poll(
+        node_runner,
+        camera,  # the slot's sole producer
+        request,
+        5.0,  # timeout (seconds)
+    )
+
+    print(
+        f"enable_camera result: instance={response.instance_id} "
+        f"enabled={response.data.enabled}"
+    )
+
+
+async def setup(_params: Parameters, node_runner: NodeRunner) -> list[asyncio.Task]:
+    return [asyncio.create_task(call_service(node_runner))]
+
+
+def main():
+    NodeBuilder().run(setup)
+
+
+if __name__ == "__main__":
+    main()
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::consumed_services::uvc_camera::enable_camera;
+use peppygen::{NodeBuilder, Parameters, Result};
+use std::time::Duration;
+
+fn main() -> Result<()> {
+    NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+        // `one`: launch resolved the slot to exactly one producer, so the
+        // accessor is singular and infallible; no emptiness handling exists.
+        // The target is still passed explicitly, same discipline as the
+        // multi cardinalities.
+        let camera = enable_camera::bound_producer(&node_runner);
+        let request = enable_camera::Request::new(true);
+        let response = enable_camera::poll(
+            &node_runner,
+            camera,                 // the slot's sole producer
+            Duration::from_secs(5), // timeout
+            request,
+        )
+        .await?;
+
+        println!(
+            "enable_camera result: instance={} enabled={}",
+            response.instance_id, response.data.enabled,
+        );
+
+        Ok(())
+    })
+}
+```
+  </TabItem>
+</Tabs>
+
+El `target` debe ser miembro del propio conjunto vinculado del slot, el que devuelve su descriptor de acceso de productores vinculados; un destino fuera del conjunto (incluido un productor vinculado a otro slot del mismo consumidor) falla con `TargetNotBound` (`ValueError` en Python) antes de que nada llegue a la red. Un `ProducerRef` emitido por la suscripción de topic del propio slot es miembro por construcción, de modo que el flujo natural de recibir un fotograma y luego llamar a esa cámara no necesita código defensivo.
+
+La respuesta contiene:
+- `instance_id`: la instancia productora que atendió la solicitud, leída del contexto de la respuesta.
+- `core_node`: el core node que aloja esa instancia productora, leído del contexto de la respuesta.
+- `data`: la carga útil de la respuesta deserializada.
+
+Para un servicio sin cuerpo de solicitud, `poll` simplemente no toma solicitud:
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.consumed_services.uvc_camera import get_camera_info
+
+camera = get_camera_info.bound_producer(node_runner)
+response = await get_camera_info.poll(node_runner, camera, 5.0)
+
+print(f"Camera: {response.data.card_type} {response.data.size}")
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::consumed_services::uvc_camera::get_camera_info;
+
+let camera = get_camera_info::bound_producer(&node_runner);
+let response = get_camera_info::poll(
+    &node_runner,
+    camera,
+    Duration::from_secs(5),
+).await?;
+
+println!("Camera: {} {}", response.data.card_type, response.data.size);
+```
+  </TabItem>
+</Tabs>
+
+### Llamar a cada productor vinculado [#calling-every-bound-producer]
+
+El código generado solo ofrece operaciones dirigidas a un único destino; llamar a cada miembro de un slot de cardinalidad múltiple consiste en un bucle normal en el punto de llamada (un slot `one` no tiene conjunto sobre el que iterar: su `bound_producer()` singular es el único destino). La ejecución secuencial frente a concurrente, la recopilación de resultados parciales y si un fallo cancela las demás llamadas son decisiones de la aplicación; no existe difusión atómica. Aquí el slot `camera` declara `cardinality: "one_or_more"`:
+
+<Tabs>
+  <TabItem label="Python">
+```python
+# Runs once per bound producer, in plan order.
+# `one_or_more`: the list is never empty, so the body runs at least once.
+# `zero_or_more`: an empty list makes the loop a no-op; no request is sent.
+for camera in enable_camera.bound_producers(node_runner):
+    request = enable_camera.Request(enable=True)
+    response = await enable_camera.poll(node_runner, camera, request, 5.0)
+    print(f"{response.instance_id}@{response.core_node}: enabled={response.data.enabled}")
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+// Runs once per bound producer, in plan order.
+// `one_or_more`: the set is never empty, so the body runs at least once.
+// `zero_or_more`: an empty list makes the loop a no-op; no request is sent.
+let cameras = enable_camera::bound_producers(&node_runner);
+for camera in cameras {
+    let request = enable_camera::Request::new(true);
+    let response = enable_camera::poll(
+        &node_runner,
+        &camera,
+        Duration::from_secs(5),
+        request,
+    )
+    .await?;
+    println!(
+        "{}@{}: enabled={}",
+        response.instance_id, response.core_node, response.data.enabled,
+    );
+}
+```
+  </TabItem>
+</Tabs>
+
+Para dirigirte a un solo miembro de un slot múltiple en lugar de a todos, selecciónalo del mismo conjunto; en un slot `one_or_more`, el conjunto nunca está vacío, por lo que seleccionar el primer miembro no requiere desempaquetado:
+
+<Tabs>
+  <TabItem label="Python">
+```python
+camera = enable_camera.bound_producers(node_runner)[0]
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+let cameras = enable_camera::bound_producers(&node_runner);
+let camera = cameras.first();
+```
+  </TabItem>
+</Tabs>
+
+## Vinculaciones y enrutamiento [#bindings-and-routing]
+
+El enrutamiento de servicios sigue el mismo modelo del lado del consumidor que los topics. Una vinculación `KEY: VALUE` crea un canal privado desde la instancia productora `VALUE` hacia uno de los slots declarados del consumidor; el productor en sí no conoce ni necesita saber nada de las vinculaciones.
+
+Un slot de servicio se resuelve mediante sus vinculaciones: la función generada `poll` comprueba el destino seleccionado por el llamante frente al conjunto vinculado del slot y envía la solicitud directamente a él en red, llevando la dirección completa `(core_node, instance_id)` del productor. No interviene ningún descubrimiento. Cuántos productores pueden vincularse al slot depende de su [cardinalidad](/es/advanced_guides/topics/#dependency-cardinality) declarada (`one` cuando se omite); un slot de cardinalidad múltiple acepta un array de identificadores de instancia, y un slot `one` o `one_or_more` sin vinculación se rechaza en la validación de lanzamiento antes de iniciar ningún proceso. Dado que una llamada solicitud-respuesta necesita exactamente un receptor, cada llamada selecciona exactamente un miembro del conjunto vinculado.
+
+En una configuración de lanzador / stack:
+
+```json5
+{
+  source: { name: "consumer:v1" },
+  instances: [{
+    instance_id: "my_consumer",
+    links: { uvc_camera: "my-camera-instance" },
+  }],
+}
+```
+
+o, al lanzar un solo nodo durante el desarrollo:
+
+```sh
+peppy node run --link uvc_camera@my-camera-instance consumer:v1
+```
+
+### Ejemplo práctico: `openarm01_backbone` [#worked-example-openarm01_backbone]
+
+Un consumidor que conecta dos cámaras de profundidad a dos slots dedicados:
+
+```json5
+// openarm01_backbone/peppy.json5
+{
+  manifest: {
+    name: "openarm01_backbone",
+    tag: "v1",
+    description: ["The backbone of an OpenArm with a depth camera on each wrist."],
+    depends_on: {
+      contracts: [
+        { name: "depth_camera", tag: "v1", link_id: "wrist_left_camera" },
+        { name: "depth_camera", tag: "v1", link_id: "wrist_right_camera" },
+      ],
+    },
+  },
+  // ...
+}
+```
+
+```json5
+// peppy_launcher.json5
+{
+  description: ["An OpenArm backbone with a depth camera on each wrist. It needs the arm and the two cameras."],
+  deployments: [
+    { source: { name: "depth_camera:v1" }, instances: [
+      { instance_id: "left_cam" },
+      { instance_id: "right_cam" },
+    ]},
+    { source: { name: "openarm01_backbone:v1" }, instances: [
+      { instance_id: "backbone_inst_1", links: {
+        wrist_left_camera: "left_cam",
+        wrist_right_camera: "right_cam",
+      }},
+    ]},
+  ],
+}
+```
+
+De este manifiesto se desprenden tres garantías contractuales:
+
+1. `poll` sobre el módulo anidado `wrist_left_camera.<service>` (Python) / `wrist_left_camera::<service>` (Rust) llega a `left_cam`.
+2. `poll` sobre el módulo anidado `wrist_right_camera.<service>` (Python) / `wrist_right_camera::<service>` (Rust) llega a `right_cam`.
+3. Si se eliminara la línea de vinculación de `wrist_right_camera`, la validación rechazaría el lanzamiento (todo slot declarado está vinculado o declarado vacante cuando su cardinalidad es `zero_or_one`): una llamada a servicio no tiene alternativa comodín.
+
+### ¿Por qué un único destino explícito? [#why-an-explicit-single-target]
+
+El transporte Honez subyacente difundiría una consulta de servicio sin destino específico a todos los productores coincidentes (`QueryTarget::All`), y el manejador de usuario de cada productor se ejecutaría aunque el consumidor solo consumiera la primera respuesta. Para lecturas idempotentes eso desperdicia trabajo; para servicios que modifican estado puede causar efectos secundarios reales en productores a los que el consumidor nunca quiso dirigirse. Exigir que cada llamada nombre un miembro del conjunto vinculado y validado del slot elimina ese riesgo por construcción: el destino seleccionado lleva la dirección completa en red `(core_node, instance_id)` del productor, de modo que la llamada se dirige exactamente a un productor sin viajes de sondeo ni carreras de descubrimiento, tanto la solicitud como la respuesta permanecen fijadas a él, y un destino fuera del conjunto (que la validación del plan no puede comprobar) se rechaza antes de llegar a la red.
+
+Si el productor seleccionado muere, la llamada devuelve `ServiceUnreachable` (un `ConnectionError` en Python) y el llamante puede reintentar en cuanto el productor vuelva: la caída de un productor nunca modifica el conjunto vinculado. En un slot `one_or_more` o `zero_or_more`, la [incorporación o retirada de una copia](/es/guides/launch_files/#copies) sí lo modifica, así que lee `bound_producers()` en el momento de uso.
+
+### Reglas del validador [#validator-rules]
+
+El validador del lanzador ejecuta estas comprobaciones antes de iniciar el stack:
+
+1. **Cada `KEY` debe nombrar un slot declarado, y cada slot declarado debe resolverse.** Una vinculación cuya `KEY` no coincida con ningún `link_id` de `depends_on` se rechaza; no existen claves libres. Un slot declarado `one`, `zero_or_one` o `one_or_more` sin entrada en `links` hace fallar el lanzamiento antes de arrancar nada; un slot `zero_or_more` sin entrada se resuelve en el conjunto vacío, igual que un slot `zero_or_one` que el despliegue declaró vacante.
+2. **La forma del valor debe coincidir con la cardinalidad del slot.** Un slot escalar (`one` o `zero_or_one`) toma un valor escalar, un slot múltiple toma un array, un array vacío solo cumple con `zero_or_more`, y los destinos duplicados dentro de un mismo slot se rechazan. Repetir indicadores `--link KEY@…` acumula destinos en un slot múltiple y es un error estricto en un slot escalar.
+3. **Cada destino debe satisfacer el slot, comprobado por cada instancia vinculada.** Un `instance_id` destino que despliega un nodo distinto al que espera el slot (o uno que no implementa el contrato solicitado) se rechaza.
+4. **Unicidad de `instance_id` en todo el stack.** Cada `instance_id` debe ser único en todo el stack, no solo dentro de un grupo `(node_name, node_tag)`. La sintaxis `--link` nombra productores por `instance_id`, por lo que un duplicado haría ambigua la vinculación.
+5. **Las vinculaciones quedan selladas con el `core_node` del productor.** La red direcciona a los productores por el par completo `(core_node, instance_id)`; el validador sella el `core_node` resuelto de cada instancia productora destino en la vinculación (que coincide con el daemon lanzador solo en el caso de una única máquina), conservando el orden del plan, de modo que las llamadas generadas se dirigen exactamente al productor elegido y nunca coinciden solo por `instance_id`. El orden del plan es el orden del array en el lanzador, seguido por los miembros que añade cada copia incorporada, en el orden en que se incorporaron las copias (consulta la [regla 5 del validador](/es/advanced_guides/topics/#validator-rules)).
+
+## Gestión de errores [#error-handling]
+
+Las llamadas a servicios pueden fallar con cuatro tipos de error:
+- **TargetNotBound** (`ValueError` en Python): el destino seleccionado no pertenece al conjunto vinculado del slot; se produce antes de enviar nada a la red.
+- **ServiceUnreachable** (`ConnectionError` en Python): ninguna instancia está escuchando ese servicio.
+- **ServiceTimeout** (`TimeoutError` en Python): no se recibió respuesta dentro del tiempo límite.
+- **ServiceFailed** (el `Failure` del servicio en Python): el proveedor devolvió una [respuesta de error](#error-replies), con un tipo de fallo y un mensaje.
+
+La respuesta de error de un manejador llega al llamante tan rápido como una respuesta normal, en lugar de esperar al tiempo límite, y el servicio continúa aceptando nuevas solicitudes.
+
+La función generada `poll` analiza la respuesta de error en el `Failure` de su servicio. En Rust, `Failure::of(&error)` la lee a partir de `Error::ServiceFailed` de la llamada; en Python, `poll` lanza el `Failure` del servicio, que hereda de `peppylib.FailureError`:
+
+<Tabs>
+  <TabItem label="Python">
+```python
+try:
+    response = await enable_camera.poll(node_runner, camera, request, 5.0)
+except enable_camera.Failure as failure:
+    if failure.kind is enable_camera.FailureKind.RESOURCE_UNAVAILABLE:
+        print(f"the camera is gone: {failure.message}")
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+match enable_camera::poll(&node_runner, camera, Duration::from_secs(5), request).await {
+    Ok(response) => println!("enabled={}", response.data.enabled),
+    Err(error) => match enable_camera::Failure::of(&error) {
+        Some(failure) if failure.kind == enable_camera::FailureKind::ResourceUnavailable => {
+            println!("the camera is gone: {}", failure.message)
+        }
+        _ => return Err(error),
+    },
+}
+```
+  </TabItem>
+</Tabs>
+
+Una respuesta de error con un tipo que el servicio no declara incumple el contrato del servicio: la función generada `poll` devuelve un error de deserialización (`ValueError` en Python) en lugar de un fallo de tipo desconocido. El texto del error conserva el mensaje del proveedor.

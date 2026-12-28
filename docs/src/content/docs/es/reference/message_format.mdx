@@ -1,0 +1,364 @@
+---
+title: Formato de mensajes
+description: Referencia de todos los tipos de campo de formato de mensajes usados en topics, servicios y acciones
+sidebar:
+  order: 2
+---
+
+El campo `message_format` define la estructura de los mensajes intercambiados entre nodos a través de [topics](/es/advanced_guides/topics/), [servicios](/es/advanced_guides/services/) y [acciones](/es/advanced_guides/actions/).
+Es un mapa de nombres de campo a tipos de esquema. Una entrada de interfaz nativa lo declara directamente en `peppy.json5`; una entrada que lleva un `link_id` hacia un documento de contrato o de emparejamiento toma su forma de ese documento en su lugar, usando allí la misma sintaxis, y un `message_format` inline en una entrada así se rechaza al analizar la configuración. Dicha entrada puede fijar la longitud de los arrays que el documento deja genéricos mediante un bloque `refine`; consulta [Refinar los arrays genéricos del contrato](/es/advanced_guides/contract_implementation/#refining-the-contracts-generic-arrays).
+
+```json5
+message_format: {
+  temperature: "f32",
+  label: "string",
+}
+```
+
+Cada valor de campo es un **tipo de esquema**: o bien un token de tipo simple, o bien un esquema estructurado con modificadores.
+
+:::note
+Un `message_format` declarado contiene al menos un campo. Un endpoint que no lleva carga útil omite la clave por completo, y un `message_format: {}` vacío se rechaza al analizar la configuración.
+:::
+
+---
+
+## Tipos primitivos [#primitive-types]
+
+Una cadena de tipo simple es la forma más básica. Estos tipos se corresponden directamente con tipos nativos de cada lenguaje.
+
+| Tipo         | Tipo en Rust              | Tipo en Python |
+|--------------|---------------------------|----------------|
+| `"bool"`     | `bool`                    | `bool`         |
+| `"u8"`       | `u8`                      | `int`          |
+| `"u16"`      | `u16`                     | `int`          |
+| `"u32"`      | `u32`                     | `int`          |
+| `"u64"`      | `u64`                     | `int`          |
+| `"i8"`       | `i8`                      | `int`          |
+| `"i16"`      | `i16`                     | `int`          |
+| `"i32"`      | `i32`                     | `int`          |
+| `"i64"`      | `i64`                     | `int`          |
+| `"f32"`      | `f32`                     | `float`        |
+| `"f64"`      | `f64`                     | `float`        |
+| `"string"`   | `String`                  | `str`          |
+| `"bytes"`    | `Vec<u8>`                 | `bytes`        |
+| `"time"`     | `std::time::SystemTime`   | `float`        |
+
+La primera letra o dígito ASCII de un nombre de campo debe ser una letra, así que `pose`, `_pose` y `Pose2` son nombres de campo válidos, mientras que `1st`, `_1` y cualquier nombre sin letra ASCII se rechazan al analizar la configuración. Cada nombre de campo aparece una sola vez en su objeto: un nombre repetido se rechaza al analizar la configuración. Dos campos de un mismo objeto cuyos nombres el código generado escribe igual, como `a_1` y `a1` o `A` y `a`, se rechazan indicando ambos cuando `peppy node sync` genera el código del nodo.
+
+Un nombre de campo está reservado: `instance_id` se rechaza en cualquier lugar de un `message_format`, en la raíz o anidado, porque los metadatos de transporte de peppy lo reservan para sí.
+
+---
+
+## Modificador opcional [#optional-modifier]
+
+Un campo de cualquier tipo puede hacerse opcional usando la forma estructurada con `$optional`:
+
+```json5
+note: {
+  $type: "string",
+  $optional: true
+}
+```
+
+| Campo       | Obligatorio | Descripción                            |
+|-------------|-------------|----------------------------------------|
+| `$type`     | Sí          | Cualquiera de los [tipos primitivos](#primitive-types) (los arrays y objetos aceptan `$optional` en sus propias formas estructuradas) |
+| `$optional` | No          | Cuando es `true`, el campo puede faltar. El valor predeterminado es `false` |
+
+Un `bool`, entero, `f32` o `f64` opcional transporta su presencia en la transmisión, de modo que un campo ausente y uno presente con valor `0` o `false` son mensajes distintos, como en este campo:
+
+```json5
+heading_rad: { $type: "f64", $optional: true }
+```
+
+Una solicitud que mantiene el rumbo actual omite `heading_rad`, y una solicitud para un rumbo de cero envía `0`. En el JSON del [servidor MCP](/es/advanced_guides/mcp/#the-published-schemas), de [`peppy node call`](/es/advanced_guides/calling_instances/#the-message) y de la [API de códec](/es/advanced_guides/codec_api/#convert-a-message), un campo ausente no tiene clave: `{}` mantiene el rumbo y `{ "heading_rad": 0 }` pide un rumbo de cero. Un `null` en lugar de un campo opcional se rechaza. En la transmisión, un escalar opcional presente ocupa 16 bytes del mensaje y uno ausente ocupa 8, mientras que un `f64` obligatorio ocupa 8.
+
+`$optional` se aplica a cualquier profundidad: a un campo de `message_format`, a un campo de un objeto anidado y a un campo de los objetos contenidos en un array. Cada objeto registra la presencia de sus propios campos, así que cada elemento de este array indica su `orientation` o la omite:
+
+```json5
+waypoints: {
+  $type: "array",
+  $items: {
+    $type: "object",
+    position: { $type: "array", $items: "f64", $length: 3 },
+    orientation: { $type: "array", $items: "f64", $length: 4, $optional: true }
+  }
+}
+```
+
+El campo es `Option<T>` en la estructura Rust de su objeto y `Optional[T]` en su dataclass de Python: el `heading_rad` anterior es `Option<f64>` y `Optional[float]`. Los elementos de un array no aceptan `$optional`: cada elemento de un array está siempre presente y un array opcional falta como conjunto completo.
+
+:::note
+Usa `$optional` para campos realmente opcionales (como una marca de tiempo opcional en una solicitud o una nota adicional en una respuesta). Nunca uses campos opcionales para informar de fallos: los errores de servicio y los objetivos de acción fallidos o rechazados ya transportan un [tipo de fallo](/es/advanced_guides/actions/#how-a-goal-ends) estructurado y un mensaje fuera de la carga útil, por lo que una respuesta o resultado devuelto siempre representa éxito.
+:::
+
+:::caution
+`$optional` pertenece únicamente a los formatos de mensajes. Los parámetros de nodo usan [`$default`](/es/reference/parameters/#default-values) en su lugar, que aporta un valor alternativo cuando un lanzador omite el parámetro.
+:::
+
+---
+
+## Modificador enum [#enum-modifier]
+
+Usa `$enum` en un campo `string` para documentar el conjunto cerrado de valores de cadena permitidos:
+
+```json5
+mode: {
+  $type: "string",
+  $enum: ["idle", "moving", "holding"]
+}
+```
+
+| Campo       | Obligatorio | Descripción |
+|-------------|-------------|-------------|
+| `$type`     | Sí          | Debe ser `"string"`. Se rechaza en cualquier otro tipo. |
+| `$enum`     | Sí          | Lista no vacía de cadenas únicas y no vacías, conservadas en el orden declarado. |
+| `$optional` | No          | Igual que en cualquier campo `string`. |
+
+`$enum` es solo metadato: no cambia la codificación en transmisión ni los tipos generados en Rust o Python (el campo sigue siendo una cadena simple), y Peppy no lo impone en tiempo de ejecución. Las herramientas y los validadores externos leen los valores permitidos mediante la [API de códec](/es/advanced_guides/codec_api/).
+
+---
+
+## Modificador marks [#marks-modifier]
+
+Usa `$marks` en la forma estructurada de un campo para adjuntar etiquetas semánticas (como identificar un ID de elemento o una pose) para herramientas y clientes externos:
+
+```json5
+target: {
+  $type: "object",
+  item: { $type: "string", $marks: ["item_id"] },
+  pose: { $type: "array", $items: "f64", $length: 7, $marks: ["pose"] }
+}
+```
+
+| Campo    | Obligatorio | Descripción |
+|----------|-------------|-------------|
+| `$marks` | No          | Lista no vacía de nombres de marca únicos. Omítelo cuando el campo no tenga marcas. Compatible con primitivos, arrays y objetos en forma estructurada. |
+
+Los nombres de marca deben tener entre 1 y 64 caracteres en `snake_case` (letras ASCII minúsculas y dígitos, con cada palabra comenzando por una letra, separadas por un solo `_`, como `item_id` o `pose2d`).
+
+`$marks` es solo metadato: no cambia el formato en transmisión ni el código generado, y Peppy no actúa sobre las marcas de campo. Los clientes las definen e inspeccionan mediante la [API de códec](/es/advanced_guides/codec_api/). Los miembros de contrato también pueden llevar [marcas de miembro](/es/advanced_guides/contract_implementation/#marks).
+
+---
+
+## Modificador description [#description-modifier]
+
+Usa `$description` en la forma estructurada de un campo para explicar qué contiene el campo. Tanto los primitivos como los arrays y los objetos lo aceptan.
+
+- En un **array**, coloca `$description` junto a `$items`. Los elementos del array no aceptan `$description` por sí mismos (usa el `$description` del array para la colección y `$description` por campo dentro de los elementos objeto).
+- En un **objeto**, coloca `$description` junto a las claves de campo.
+
+```json5
+message_format: {
+  speed: { $type: "f64", $description: "The speed of the base, in meters per second." },
+  target: {
+    $type: "object",
+    $description: "The point to go to, in the frame of the map.",
+    x: "f64",
+    y: "f64"
+  },
+  path: {
+    $type: "array",
+    $description: "The points on the way to the target, in order.",
+    $items: { $type: "object", x: "f64", y: "f64" }
+  }
+}
+```
+
+| Campo          | Obligatorio | Descripción |
+|----------------|-------------|-------------|
+| `$description` | No          | Cadena no en blanco que describe el campo. Omítela si no se usa. |
+
+`$description` no cambia el formato en transmisión ni el código generado, y Peppy no extrae reglas de ella. La exponen la [API de códec](/es/advanced_guides/codec_api/), [`peppy node describe`](/es/advanced_guides/calling_instances/#peppy-node-describe) y el [servidor MCP](/es/advanced_guides/mcp/#the-published-schemas) (como la propiedad `description` de JSON Schema). Las descripciones a nivel de documento y de miembro son obligatorias; consulta [Descripciones](/es/reference/concepts/#descriptions).
+
+---
+
+## Objeto [#object]
+
+Un objeto agrupa campos relacionados en una estructura anidada. Genera una estructura anidada (`struct`) en Rust y una dataclass en Python.
+
+```json5
+header: {
+  frame: "string",
+  timestamp: "time",
+  capture_index: "u32"
+}
+```
+
+| Campo          | Obligatorio | Descripción                                   |
+|----------------|-------------|-----------------------------------------------|
+| `$type`        | No          | El único valor válido es `"object"`. Puede omitirse porque el analizador lo infiere de la estructura |
+| `$optional`    | No          | Cuando es `true`, el objeto completo puede faltar  |
+| *otras claves* | No          | Cada clave adicional es un campo con su propio tipo de esquema |
+
+Los campos de un objeto pueden ser de cualquier tipo de esquema, incluidos arrays y objetos anidados:
+
+```json5
+sensor_reading: {
+  $type: "object",
+  header: {
+    $type: "object",
+    frame: "string",
+    timestamp: "time",
+    capture_index: "u32"
+  },
+  samples: {
+    $type: "array",
+    $items: "f32"
+  }
+}
+```
+
+---
+
+## Array [#array]
+
+Un array representa una lista de elementos del mismo tipo.
+
+```json5
+distances: {
+  $type: "array",
+  $items: "f32"
+}
+```
+
+| Campo       | Obligatorio | Descripción                                         |
+|-------------|-------------|-----------------------------------------------------|
+| `$type`     | Sí          | Debe ser `"array"`                                  |
+| `$items`    | Sí          | Un tipo primitivo o un esquema de objeto. No se admiten arrays anidados (arrays de arrays), y los elementos no aceptan `$description`: la lleva el array |
+| `$length`   | No          | Número fijo de elementos. Solo se admite cuando `$items` es un primitivo numérico o booleano (no se admite para `string`, `bytes`, `time` ni objetos). Omítelo para longitud variable; un nodo que implemente o consuma el documento puede fijarla después mediante el bloque `refine` de su entrada |
+| `$optional` | No          | Cuando es `true`, el array completo puede faltar    |
+
+### Array de longitud fija [#fixed-length-array]
+
+Cuando se indica `$length`, el array tiene un número exacto de elementos:
+
+```json5
+position: {
+  $type: "array",
+  $items: "f32",
+  $length: 3
+}
+```
+
+Esto se corresponde con `[f32; 3]` en Rust y `list[float]` en Python, donde el código generado lanza `ValueError` si se codifica o decodifica una lista con cualquier otra longitud.
+
+### Array de longitud variable [#variable-length-array]
+
+Sin `$length`, el array puede contener cualquier número de elementos:
+
+```json5
+frame: {
+  $type: "array",
+  $items: "u8"
+}
+```
+
+Esto se corresponde con `Vec<u8>` en Rust y `bytes` en Python (para elementos `u8`) o `list[T]` para otros tipos.
+
+### Array de objetos [#array-of-objects]
+
+`$items` puede ser un objeto, lo que permite arrays de registros estructurados:
+
+```json5
+transforms: {
+  $type: "array",
+  $items: {
+    $type: "object",
+    frame: "string",
+    child_frame: "string",
+    position: {
+      $type: "array",
+      $items: "f64",
+      $length: 3
+    },
+    orientation: {
+      $type: "array",
+      $items: "f64",
+      $length: 4
+    }
+  }
+}
+```
+
+Esto acepta mensajes como:
+
+```json
+{
+  "transforms": [
+    { "frame": "base_link", "child_frame": "link1", "position": [0.0, 0.0, 1.0], "orientation": [0.0, 0.0, 0.0, 1.0] },
+    { "frame": "link1", "child_frame": "link2", "position": [0.0, 1.0, 0.0], "orientation": [0.0, 0.0, 0.0, 1.0] }
+  ]
+}
+```
+
+---
+
+## Reglas de anidación [#nesting-rules]
+
+Los tipos de esquema pueden anidarse arbitrariamente:
+
+- Los **campos de objeto** pueden ser primitivos, arrays u otros objetos.
+- Los **elementos de array** pueden ser primitivos u objetos (no se admiten arrays anidados).
+
+Esto permite estructuras jerárquicas de mensajes complejas. Por ejemplo, un árbol de transformaciones en robótica:
+
+```json5
+message_format: {
+  timestamp: "time",
+  transforms: {
+    $type: "array",
+    $items: {
+      $type: "object",
+      frame: "string",
+      child_frame: "string",
+      position: { $type: "array", $items: "f64", $length: 3 },
+      orientation: { $type: "array", $items: "f64", $length: 4 }
+    }
+  }
+}
+```
+
+---
+
+## Ejemplo completo [#complete-example]
+
+Un topic completo en `peppy.json5` que usa varios tipos de esquema:
+
+```json5
+{
+  peppy_schema: "node/v1",
+  manifest: {
+    name: "arm_controller",
+    tag: "v1",
+    description: ["The controller of a six-joint arm with a gripper: it publishes the state of the arm."]
+  },
+  execution: {
+    language: "rust",
+    run_cmd: ["./target/release/arm_controller"],
+  },
+  interfaces: {
+    topics: {
+      emits: [
+        {
+          name: "arm_state",
+          description: "The joints and the end effector of the arm, at each control step.",
+          qos_profile: "sensor_data",
+          message_format: {
+            timestamp: { $type: "time", $description: "The time of the measure." },
+            joint_positions: { $type: "array", $items: "f64", $length: 6 },
+            joint_velocities: { $type: "array", $items: "f64", $length: 6 },
+            end_effector: {
+              $type: "object",
+              position: { $type: "array", $items: "f64", $length: 3 },
+              orientation: { $type: "array", $items: "f64", $length: 4 },
+              gripper_open: "bool"
+            }
+          }
+        }
+      ]
+    }
+  }
+}
+```

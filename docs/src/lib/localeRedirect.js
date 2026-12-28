@@ -14,19 +14,16 @@ export function localeRedirectClient() {
 	const locales = {
 		en: { prefix: '', canonical: 'en' },
 		fr: { prefix: '/fr', canonical: 'fr' },
+		es: { prefix: '/es', canonical: 'es' },
 		'zh-hant': { prefix: '/zh-hant', canonical: 'zh-Hant' },
 		'zh-hans': { prefix: '/zh-hans', canonical: 'zh-Hans' },
 		ja: { prefix: '/ja', canonical: 'ja' },
+		ko: { prefix: '/ko', canonical: 'ko' },
 	};
 
 	const path = location.pathname || '/';
 	const firstSegment = (path.split('/')[1] || '').toLowerCase();
-	if (
-		firstSegment === 'fr' ||
-		firstSegment === 'zh-hant' ||
-		firstSegment === 'zh-hans' ||
-		firstSegment === 'ja'
-	) {
+	if (firstSegment && firstSegment !== 'en' && Object.hasOwn(locales, firstSegment)) {
 		return;
 	}
 
@@ -41,7 +38,9 @@ export function localeRedirectClient() {
 		const primary = parts[0];
 		if (primary === 'en') return 'en';
 		if (primary === 'fr') return 'fr';
+		if (primary === 'es') return 'es';
 		if (primary === 'ja') return 'ja';
+		if (primary === 'ko') return 'ko';
 		if (primary !== 'zh') return null;
 
 		let script = null;

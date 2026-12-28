@@ -96,11 +96,13 @@
 }
 
 /* Per-language font stacks: Latin digits and product names stay in IBM Plex,
-   while French extended Latin and each CJK locale resolve to its own script
-   family (loaded exclusively on pages of that locale by Head.astro). On French
-   pages, IBM Plex Sans Extended precedes the metric-matched Arial fallback so
-   extended Latin glyphs resolve to Plex rather than Arial. */
-:root[lang='fr'] {
+   while French and Spanish extended Latin and each CJK locale resolve to its
+   own script family (loaded exclusively on pages of that locale by Head.astro).
+   On French and Spanish pages, IBM Plex Sans Extended precedes the
+   metric-matched Arial fallback so extended Latin glyphs resolve to Plex rather
+   than Arial. */
+:root[lang='fr'],
+:root[lang='es'] {
 	--sl-font: var(--font-plex-sans), 'IBM Plex Sans Extended', 'IBM Plex Sans Fallback', system-ui, sans-serif;
 	--peppy-font-heading: var(--font-plex-condensed), 'IBM Plex Sans Condensed Extended', 'IBM Plex Sans Condensed Fallback', sans-serif;
 }
@@ -115,6 +117,10 @@
 :root[lang='ja'] {
 	--sl-font: var(--font-plex-sans), 'IBM Plex Sans Fallback', 'Noto Sans JP', system-ui, sans-serif;
 	--peppy-font-heading: var(--font-plex-condensed), 'IBM Plex Sans Condensed Fallback', 'Noto Sans JP', sans-serif;
+}
+:root[lang='ko'] {
+	--sl-font: var(--font-plex-sans), 'IBM Plex Sans Fallback', 'Noto Sans KR', system-ui, sans-serif;
+	--peppy-font-heading: var(--font-plex-condensed), 'IBM Plex Sans Condensed Fallback', 'Noto Sans KR', sans-serif;
 }
 
 /* Native controls, such as checkboxes, take the action colour. */

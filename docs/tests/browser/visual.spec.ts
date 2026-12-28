@@ -110,7 +110,7 @@ for (const scheme of ['light', 'dark'] as const) {
 			await page.locator('header [data-lang-trigger]').click();
 			await expect(page.locator('header [data-lang-panel]')).toBeVisible();
 			await expect(page).toHaveScreenshot(`language-picker-desktop-${scheme}.png`, {
-				clip: { x: 880, y: 0, width: 400, height: 340 },
+				clip: { x: 880, y: 0, width: 400, height: 420 },
 			});
 		});
 
@@ -122,7 +122,7 @@ for (const scheme of ['light', 'dark'] as const) {
 			await drawer.locator('.mobile-preferences [data-lang-trigger]').click();
 			await expect(drawer.locator('.mobile-preferences [data-lang-panel]')).toBeVisible();
 			await expect(page).toHaveScreenshot(`language-picker-mobile-${scheme}.png`, {
-				clip: { x: 0, y: 420, width: 390, height: 380 },
+				clip: { x: 0, y: 340, width: 390, height: 460 },
 			});
 		});
 
