@@ -19,6 +19,8 @@ import threading
 import time
 from pathlib import Path
 
+from rich.markup import escape
+
 from .cli import ReleaseError, console
 
 CLAUDE_MODEL = "opus"
@@ -38,7 +40,9 @@ def _heartbeat(activity: str, stop: threading.Event, started: float) -> None:
     """Say every HEARTBEAT_SECONDS that *activity* goes on, until *stop* is set."""
     while not stop.wait(HEARTBEAT_SECONDS):
         minutes = round((time.monotonic() - started) / 60)
-        console.print(f"[dim]Still {activity} ({minutes} min so far)...[/dim]")
+        console.print(
+            f"[dim]Still {escape(activity)} ({minutes} min so far)...[/dim]"
+        )
 
 
 def run_claude(

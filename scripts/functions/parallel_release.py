@@ -59,6 +59,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
+from rich.markup import escape
 
 from .build import (
     BUILD_COMMANDS,
@@ -336,11 +337,11 @@ def _print_drafted_release(draft: DraftedRelease) -> None:
     console.print()
     console.print("[bold]Drafted release[/bold]")
     console.print(f"  [bold]Version:[/bold] {draft.version.tag}")
-    console.print(f"  [bold]Title:[/bold] {content.title}")
-    console.print(f"  [bold]Description:[/bold] {content.description}")
+    console.print(f"  [bold]Title:[/bold] {escape(content.title)}")
+    console.print(f"  [bold]Description:[/bold] {escape(content.description)}")
     console.print("  [bold]Notes:[/bold]")
     for line in content.notes.splitlines():
-        console.print(f"    {line}")
+        console.print(f"    {escape(line)}")
     console.print()
 
 
@@ -756,7 +757,7 @@ def _upload_archives_and_publish(
         except ReleaseError as cleanup_err:
             console.print(
                 f"[red]WARNING: Failed to delete draft release "
-                f"(id={draft.release_id}): {cleanup_err}[/red]\n"
+                f"(id={draft.release_id}): {escape(str(cleanup_err))}[/red]\n"
                 f"[red]Manual cleanup required: "
                 f"https://github.com/{slug.full}/releases[/red]"
             )

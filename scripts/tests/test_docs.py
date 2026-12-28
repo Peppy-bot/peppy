@@ -32,6 +32,7 @@ from functions.docs import (
     RequiredChange,
     UpdateOutcome,
     UpdateResult,
+    check_main,
     em_dash_lines,
     _is_code_path,
     _parse_check_response,
@@ -43,6 +44,7 @@ from functions.docs import (
     split_diff,
     truncate_diff,
     update_docs,
+    update_main,
 )
 
 from .helpers import claude_answer, flag_value, unwrapped
@@ -971,6 +973,79 @@ def test_check_docs_asks_no_second_opinion_on_minor_gaps(tmp_path: Path) -> None
         RequiredChange("docs/a.mdx", "reword", "minor", diff_part=1),
     )
     assert calls.review_prompts == []
+
+
+def test_check_docs_prints_bracketed_text_of_a_reviewed_gap_as_it_is(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    refuted_file = "docs/a.mdx (free A[/SLOT])"
+    confirmed_file = "docs/b.mdx (free B[/SLOT])"
+    calls = _ClaudeByPath(
+        {
+            "crates/a.rs": {
+                "required_changes": [_gap(refuted_file, "say ID[/SLOT]", "blocking")]
+            },
+            "crates/b.rs": {
+                "required_changes": [_gap(confirmed_file, "say b", "blocking")]
+            },
+        },
+        reviews={refuted_file: {"verdict": "refuted", "evidence": "a.rs: ID[/SLOT]"}},
+    )
+    repo, diff, cap, claude = _patched_parts(tmp_path, calls)
+    with repo, diff, cap, claude:
+        check_docs("BASE", "HEAD")
+
+    err = unwrapped(capfd.readouterr().err)
+    assert f"Asking Claude to confirm the gap in {refuted_file}..." in err
+    assert f"{refuted_file}: say ID[/SLOT]" in err
+    assert "a.rs: ID[/SLOT]" in err
+    assert f"Confirmed the gap in {confirmed_file}." in err
+
+
+def test_check_command_prints_bracketed_text_of_claude_as_it_is(
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    changes = (_blocking(file="docs/x.mdx [/x]", change="document ID[/SLOT]"),)
+    with (
+        patch("sys.argv", ["is-doc-up-to-date", "BASE", "HEAD"]),
+        patch("functions.docs.need_cmd"),
+        patch("functions.docs.check_docs", return_value=CheckResult(changes=changes)),
+        pytest.raises(SystemExit) as exc_info,
+    ):
+        check_main()
+
+    assert exc_info.value.code == 1
+    assert "docs/x.mdx [/x]: document ID[/SLOT]" in unwrapped(capfd.readouterr().err)
+
+
+def test_update_command_prints_bracketed_text_of_claude_as_it_is(
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    blocking = _blocking(file="docs/x.mdx [/x]", change="document ID[/SLOT]")
+    minor = _minor(file="docs/y.mdx [/y]", change="reword ID[/SLOT]")
+    update = UpdateResult(
+        results=(
+            UpdateOutcome(
+                file=blocking.file, change=blocking.change, status="implemented"
+            ),
+        ),
+        summary="Added ID[/SLOT] to the page.",
+    )
+    with (
+        patch("sys.argv", ["update-docs", "BASE", "HEAD"]),
+        patch("functions.docs.need_cmd"),
+        patch(
+            "functions.docs.check_docs",
+            return_value=CheckResult(changes=(blocking, minor)),
+        ),
+        patch("functions.docs.update_docs", return_value=update),
+    ):
+        update_main()
+
+    err = unwrapped(capfd.readouterr().err)
+    assert "docs/y.mdx [/y]: reword ID[/SLOT]" in err
+    assert "docs/x.mdx [/x] (implemented): document ID[/SLOT]" in err
+    assert "Added ID[/SLOT] to the page." in err
 
 
 def test_check_docs_confirms_a_gap_reported_twice_once(tmp_path: Path) -> None:

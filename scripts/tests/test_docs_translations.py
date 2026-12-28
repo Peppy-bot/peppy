@@ -28,7 +28,7 @@ from functions.docs_translations import (
     sync_translations,
 )
 
-from .helpers import claude_answer
+from .helpers import claude_answer, unwrapped
 
 
 def _spec(key: str) -> LocaleSpec:
@@ -403,6 +403,55 @@ def test_check_translation_parity_requires_backticks_for_special_heading_ids(
     )
     assert any("expected `[#__init__]`, got [#__init__]" in err for err in errors)
     assert any("expected `[#--detach]`, got missing explicit ID" in err for err in errors)
+
+
+def test_sync_translations_prints_bracketed_text_of_a_failure_as_it_is(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    target = TranslationTarget(
+        page="index.md", locale=_spec("fr"), english_sha256="new", is_new=True
+    )
+    with (
+        patch(
+            "functions.docs_translations._translate_one",
+            side_effect=ReleaseError("the code `ID[/SLOT]` is missing"),
+        ),
+        patch("functions.docs.subprocess.run", return_value=_git_grep_no_match()),
+    ):
+        result = sync_translations(tmp_path, TranslationPlan(stale=(target,)))
+
+    assert [failure.target for failure in result.failed] == [target]
+    assert "the code `ID[/SLOT]` is missing" in unwrapped(capfd.readouterr().err)
+
+
+def test_sync_translations_prints_bracketed_text_of_the_last_checks_as_it_is(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    docs = tmp_path / "docs/src/content/docs"
+    page = "---\ntitle: Home\n---\n\n```sh\npeppy node free ID[/SLOT]\n```\n"
+    _write(docs / "index.md", page)
+    _write(docs / "fr/index.md", page)
+    target = TranslationTarget(
+        page="index.md", locale=_spec("fr"), english_sha256=_sha256(page), is_new=True
+    )
+    with (
+        patch("functions.docs_translations._translate_one", return_value=target),
+        patch(
+            "functions.docs_translations.reword_added_em_dashes",
+            side_effect=ReleaseError("a line holds ID[/SLOT]"),
+        ),
+        patch(
+            "functions.docs_translations.check_translation_parity",
+            return_value=["the code block of FREED[/SLOT] differs"],
+        ),
+        patch("functions.docs.subprocess.run", return_value=_git_grep_no_match()),
+    ):
+        result = sync_translations(tmp_path, TranslationPlan(stale=(target,)))
+
+    assert [failure.target for failure in result.failed] == [target]
+    err = unwrapped(capfd.readouterr().err)
+    assert "a line holds ID[/SLOT]" in err
+    assert "the code block of FREED[/SLOT] differs" in err
 
 
 def test_sync_translations_removes_copied_snippets_dir_without_aborting_other_targets(

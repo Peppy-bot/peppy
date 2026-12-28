@@ -33,6 +33,8 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
+from rich.markup import escape
+
 from .claude import ClaudeTimeoutError, run_claude
 from .cli import ReleaseError, console
 from .docs import (
@@ -936,13 +938,15 @@ def _translate_one_resilient(
         guard.record_claude_failure()
         _restore_file(target_path, locale_root, previous)
         console.print(
-            f"[yellow]Leaving {target.translated_rel} for the next run: {err}[/yellow]"
+            f"[yellow]Leaving {target.translated_rel} for the next run: "
+            f"{escape(str(err))}[/yellow]"
         )
         return TranslationFailure(target=target, reason=str(err))
     except ReleaseError as err:
         _restore_file(target_path, locale_root, previous)
         console.print(
-            f"[yellow]Leaving {target.translated_rel} for the next run: {err}[/yellow]"
+            f"[yellow]Leaving {target.translated_rel} for the next run: "
+            f"{escape(str(err))}[/yellow]"
         )
         return TranslationFailure(target=target, reason=str(err))
 
@@ -1016,7 +1020,8 @@ def sync_translations(
                 )
             except ReleaseError as err:
                 console.print(
-                    f"[yellow]Em-dash cleanup left unresolved lines: {err}[/yellow]"
+                    f"[yellow]Em-dash cleanup left unresolved lines: "
+                    f"{escape(str(err))}[/yellow]"
                 )
 
     for locale_key in TRANSLATION_LOCALE_KEYS:
@@ -1046,7 +1051,8 @@ def sync_translations(
             _restore_file(target_path, locale_root, snapshots[target])
             reason = "failed parity after em-dash cleanup: " + "; ".join(errors)
             console.print(
-                f"[yellow]Leaving {target.translated_rel} for the next run: {reason}[/yellow]"
+                f"[yellow]Leaving {target.translated_rel} for the next run: "
+                f"{escape(reason)}[/yellow]"
             )
             failed.append(TranslationFailure(target=target, reason=reason))
             continue
