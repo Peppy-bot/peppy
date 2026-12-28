@@ -7354,7 +7354,8 @@ async fn the_coordinator_serves_the_fleet_of_a_federated_launch_on_every_machine
     assert_eq!(section["leases"], serde_json::json!([]), "{section}");
     assert_participant_status(&report, cloud);
 
-    let coordinator = ProducerRef::new(robot, section["instance_id"].as_str().unwrap());
+    let coordinator = ProducerRef::new(robot, section["instance_id"].as_str().unwrap())
+        .at(DaemonInterface::RobotLeases.endpoint());
     let reader = fleet_reader(federation.substrate.router.port).await;
     let listed = fleet_listing(&reader, &coordinator).await;
     assert_eq!(
