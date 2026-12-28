@@ -32,12 +32,12 @@ Every call to the daemon is cryptographically signed by its caller; the daemon e
 
 Contracts tag any member that moves a robot or changes physical device state with `marks: ["moves_robot"]` ([Marks](/advanced_guides/contract_implementation/#marks)). Every MCP server, `peppy node call`, and lease holder calls `check_move` before invoking a marked member. Downstream skill or driver nodes do not re-check leases themselves because their caller already did. A node of a robot reads each halt from `changes`.
 
-`check_move` accepts either `instance` (the target instance ID) or `robot` (robot name, for clients streaming directly), is callable by any sender without a scope, as every member that reads the fleet is, and returns the current fleet `revision` plus an optional `refusal`:
+`check_move` accepts either `instance` (the target of the call, written as [a link target](/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint)) or `robot` (robot name, for clients streaming directly), is callable by any sender without a scope, as every member that reads the fleet is, and returns the current fleet `revision` plus an optional `refusal`:
 
 | Fleet state | `check_move` result |
 | --- | --- |
 | Stack is halted | Refused with `halted` (even for instances outside copies). |
-| Instance outside any copy | Allowed. |
+| Instance outside any copy, called at an endpoint that belongs to no copy | Allowed. |
 | Robot lease is `open` | Allowed for any client. |
 | Robot leased by caller | Allowed. |
 | Robot leased by another client | Refused with `leased` (names holder and lease name). |
@@ -50,7 +50,7 @@ Use the `list` service of `robot_leases:v1` or the `fleet.list` MCP tool for the
 - **Stack metadata**: `version` (Peppy release tag or `unknown`), `core_node` (coordinator), `launcher`, `halted`, `halted_by`.
 - **`robots`** (sorted by name): `name`, `option`, `core_node`, `kind` (`simulated` if all instances read a simulation clock, else `physical`), `clock`, `software` (`running` when every instance process across all machines is running, else `stopped`), `robot_commander` (the copy's option on the launcher axis marked `role: "robot_commander"`, which drives its robot outside leases; the robot's backbone holds the robot while the stack is halted), `instances` (fragment `name`, runtime `instance` ID, `core_node`, `node`, `node_tag`), and `contracts` (`name`, `tag`, `sha256`, `instances`).
 - **`leases`** (sorted by robot): `robot`, `holder` + `holder_core_node`, `name`, `open`, optional `giver` + `giver_core_node` (if transferred via `offer`), and optional `receiver` + `receiver_core_node` (pending offer).
-- **`options`, `documents`, `nodes`**: joinable `robot_membership` options/features, pinned contract documents, and all launch nodes/commits across machines. Each node lists its `endpoints`: the `link_id` of each implementation `slot`, with the `contract` and `contract_tag` that it serves. A client that finds an instance in the listing addresses a contract of it at that slot, as [`<instance>/<slot>`](/advanced_guides/contract_implementation/#named-endpoints). A slot that offers named endpoints is not listed, because its endpoints come and go while the instance runs.
+- **`options`, `documents`, `nodes`**: joinable `robot_membership` options/features, pinned contract documents, and all launch nodes/commits across machines. Each node lists its `endpoints`: the `link_id` of each implementation `slot`, with the `contract` and `contract_tag` that it serves. A client that finds an instance in the listing addresses a contract of it at that slot, as [`<instance>/<slot>`](/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint). A slot that offers [named endpoints](/advanced_guides/named_endpoints/) is not listed, because its endpoints come and go while the instance runs.
 
 `contract(name, tag, sha256)` returns the raw pinned contract JSON5 document (refused with `rejected` if unknown), letting clients parse schemas and descriptions via the [codec API](/advanced_guides/codec_api/#parse-a-contract).
 

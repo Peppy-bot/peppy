@@ -1313,7 +1313,7 @@ fn topic_label(emitted: &EmittedStackTopic, watch: &PublishedWatch) -> String {
     let name = &emitted.topic.name;
     match (&watch.endpoint, &watch.to_peer) {
         (Some(endpoint), _) => format!("{name} on {endpoint}"),
-        (None, Some(peer)) => format!("{name} to {}@{}", peer.link_target(), peer.core_node),
+        (None, Some(peer)) => format!("{name} to {peer}"),
         (None, None) => name.to_string(),
     }
 }

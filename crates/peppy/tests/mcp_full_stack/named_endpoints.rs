@@ -141,13 +141,10 @@ async fn health_of(stack: &Stack, instance_id: &str) -> (String, Vec<String>) {
         .unwrap_or_else(|| panic!("`{instance_id}` is not in {listed}"));
     let reasons = instance["unready_links"]
         .as_array()
-        .map(|links| {
-            links
-                .iter()
-                .map(|link| link["reason"].as_str().expect("a reason").to_owned())
-                .collect()
-        })
-        .unwrap_or_default();
+        .expect("the links that wait")
+        .iter()
+        .map(|link| link["reason"].as_str().expect("a reason").to_owned())
+        .collect();
     let health = instance["health"].as_str().expect("a health word");
     (health.to_owned(), reasons)
 }

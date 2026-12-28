@@ -276,7 +276,7 @@ $ peppy node free mobile_base_1
 Freed `velocity_drive:v1` of `mobile_base_1` from `joystick_1/base` on core node `cn-tablet`: it had the write access
 ```
 
-The command removes the writer that has the write access, reachable or not, and each linked writer that no daemon confirms. `mobile_base_1/drive` names one `implements` slot of a device that has several. A writer that still runs behind the cut sends nothing more to the device from then on, and learns it once it is back. An `on_demand` writer can ask again. A `while_linked` one gets the write access back at its next start.
+The command removes the writer that has the write access, reachable or not, and each linked writer that no daemon confirms. `mobile_base_1/drive` names one `implements` slot of a device that has several, and `simulation_inst/bases/alpha.base` one [named endpoint](/advanced_guides/named_endpoints/) of a slot that offers several. A writer that still runs behind the cut sends nothing more to the device from then on, and learns it once it is back. An `on_demand` writer can ask again. A `while_linked` one gets the write access back at its next start.
 
 ## What the write access protects against
 

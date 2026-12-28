@@ -127,8 +127,8 @@ When a node runs under a daemon, the daemon injects the resolved bindings for it
 |---|---|
 | `with_peer_pin(slot, core_node, peer_id, peer_slot)` | Pairs a `depends_on.pairings` slot with a peer instance. |
 | `with_peer_pin_in_copy(slot, core_node, peer_id, peer_slot, copy_name)` | Same as `with_peer_pin`, tagging the peer as belonging to a launcher copy. |
-| `with_bound_producer(slot, core_node, producer_id)` | Binds a `depends_on.nodes` or `depends_on.contracts` slot to a producer instance. |
-| `with_bound_producer_in_copy(slot, core_node, copy_name, fragment_id)` | Same as `with_bound_producer` for a producer inside a copy (resolved as `<copy_name>_<fragment_id>` with copy metadata). |
+| `with_bound_producer(slot, core_node, producer)` | Binds a `depends_on.nodes` slot to a producer instance, or a `depends_on.contracts` slot to an endpoint of one, written as [the target of a link](/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint) with the slot in it: `front_camera/camera_out`. |
+| `with_bound_producer_in_copy(slot, core_node, copy_name, producer)` | Same as `with_bound_producer` for a producer inside a copy, written as the fragment of the copy writes it (the instance is resolved as `<copy_name>_<fragment_id>` with copy metadata). |
 | `with_vacant_producer_slot(slot)` | Marks a `zero_or_one` producer slot intentionally vacant (`{ vacant: "..." }`). |
 | `with_observed_source(slot, core_node, source_id, source_slot)` | Adds a source to a `depends_on.pairing_observers` slot. |
 
@@ -139,7 +139,7 @@ standalone_config = (
     StandaloneConfig()
     .with_parameters(params)
     .with_peer_pin("arm", "core_x", "arm_1", "controller")
-    .with_bound_producer("camera", "core_x", "front_camera")
+    .with_bound_producer("camera", "core_x", "front_camera/camera_out")
     .with_vacant_producer_slot("greeter")
     .with_observed_source("watch", "core_x", "arm_1", "controller")
 )
@@ -150,7 +150,7 @@ standalone_config = (
 let standalone_config = StandaloneConfig::new()
     .with_parameters(&params)
     .with_peer_pin("arm", "core_x", "arm_1", "controller")
-    .with_bound_producer("camera", "core_x", "front_camera")
+    .with_bound_producer("camera", "core_x", "front_camera/camera_out")
     .with_vacant_producer_slot("greeter")
     .with_observed_source("watch", "core_x", "arm_1", "controller");
 ```

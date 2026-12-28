@@ -273,7 +273,7 @@ The `INSTANCES` column summarizes per-instance states (`starting`, `running`, `r
 
 The **`Instance bindings`** table lists one row per instance (for nodes with at least one instance) and shows its resolved `depends_on` bindings:
 
-- **Producer slots** (`depends_on.nodes` / `depends_on.contracts`): shown as `link_id → producer` (multi-cardinality slots list all members in plan order; empty `zero_or_more` or vacant `zero_or_one` slots show `(empty set)`).
+- **Producer slots** (`depends_on.nodes` / `depends_on.contracts`): shown as `link_id → producer`, the producer with its core node and, on a contract slot, its endpoint, as in `camera → front_camera/camera_out@robot-7` (multi-cardinality slots list all members in plan order; empty `zero_or_more` or vacant `zero_or_one` slots show `(empty set)`).
 - **Daemon targets** ([`depends_on.daemon`](/advanced_guides/core_node_functions/#daemon-targets)): bound automatically to the hosting daemon under its per-boot instance ID.
 - **`(none)`**: the instance has no producer bindings (pairing and observer slots appear in the separate `Instance pairings` table).
 
@@ -288,7 +288,7 @@ The `Instance bindings` table tracks four runtime columns for every instance:
   - `running`: started and active.
   - `restarting`: exited and waiting for its [restart policy](/guides/launch_files/#restart-policy) backoff timer. A failed restart returns to `restarting` until `max_restarts` is reached (or the daemon refuses the restart), leaving the instance `failed`.
   - `finished` / `failed`: terminal states after a clean exit (`finished`) or crash/kill (`failed`).
-- **`HEALTH`**: `healthy`, `degraded` or `unhealthy` for `running` instances; `-` when no process is running (`restarting`, `finished`, `failed`). A `degraded` instance answers its health checks and publishes a topic below its declared rate (see [Topic rates](#topic-rates)).
+- **`HEALTH`**: `healthy`, `not_ready`, `degraded` or `unhealthy` for `running` instances; `-` when no process is running (`restarting`, `finished`, `failed`). A `not_ready` instance answers its health checks and is linked to [an endpoint that its device does not offer](/advanced_guides/named_endpoints/#a-link-can-wait-for-its-endpoint): the `Links not ready` section under the table gives each such link with the reason. A `degraded` instance answers its health checks and publishes a topic below its declared rate (see [Topic rates](#topic-rates)).
 - **`RESTARTS`**: number of times a restarted process reached `running`.
 - **`CLOCK`**: `wall`, or a simulated domain (`name@core_node`). See [System clock](/advanced_guides/system_clock/).
 
@@ -315,7 +315,7 @@ Flagged topics
     joint_state (contract arm:v1) at 31.2 Hz, declared 100 Hz
 ```
 
-A `degraded` instance is never killed or restarted for it: the rate of a topic and the health checks are apart, and an instance that answers no health check shows as `unhealthy` whatever its topics do. [`peppy node info`](#inspecting-a-node-with-peppy-node-info) shows the same health, with one `below rate:` line under the instance for each of these topics. `peppy stack list --json` gives each instance its `health` (`healthy`, `degraded` or `unhealthy`, or `null` with no process), beside `healthy`, the result of its health checks alone, and its `flagged_topics`, each with `topic`, `declared_hz` and `measured_hz`.
+A `degraded` instance is never killed or restarted for it: the rate of a topic and the health checks are apart, and an instance that answers no health check shows as `unhealthy` whatever its topics do. [`peppy node info`](#inspecting-a-node-with-peppy-node-info) shows the same health, with one `below rate:` line under the instance for each of these topics. `peppy stack list --json` gives each instance its `health` (`healthy`, `not_ready`, `degraded` or `unhealthy`, or `null` with no process), beside `healthy`, the result of its health checks alone, its `unready_links`, each with `link_id` and `reason`, and its `flagged_topics`, each with `topic`, `declared_hz` and `measured_hz`.
 
 [`peppy stack topics`](/advanced_guides/stack_topics/) shows every topic of the stack with its rates, its losses and its delivery latency, and [Stack topics](/advanced_guides/stack_topics/#a-topic-below-its-declared-rate) gives the rule that flags a topic.
 

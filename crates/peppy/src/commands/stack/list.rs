@@ -1112,8 +1112,8 @@ fn format_instance_bindings(instance: &SerializedInstance, colorize: bool) -> Ve
 }
 
 /// Right-hand side of a `link_id -> …` binding line: the slot's bound
-/// producer set in declaration order, each member rendered as
-/// `instance_id@core_node` (the full wire address every binding carries)
+/// producer set in declaration order, each member rendered as its full address,
+/// `<link target>@<core node>`, so the endpoints of one instance stay apart,
 /// followed by ` [copy NAME]` for a member a copy brought, and joined with
 /// commas. An empty set (a `zero_or_more` slot bound to nothing, or a
 /// `zero_or_one` slot the deployment declared vacant) renders as
@@ -1126,9 +1126,8 @@ fn format_slot_binding(bound: &config::runtime::BoundProducers) -> String {
         .iter()
         .map(|member| {
             format!(
-                "{}@{}{}",
-                member.producer.instance_id,
-                member.producer.core_node,
+                "{}{}",
+                member.producer,
                 copy_label(member.copy.as_ref().map(|copy| &copy.name))
             )
         })
@@ -2301,6 +2300,33 @@ mod tests {
         assert!(
             section.contains("arm → arm-1@core_a"),
             "binding line missing:\n{out}"
+        );
+    }
+
+    /// Two links to one instance are told apart by their endpoints.
+    #[test]
+    fn a_binding_shows_the_endpoint_that_it_names() {
+        let camera = |endpoint: &str| {
+            ProducerRef::new("core_a", "rig-1").at(endpoint.parse().expect("an endpoint"))
+        };
+        let nodes = vec![binding_node(
+            "viewer",
+            vec![(
+                "viewer-1",
+                InstanceState::Running,
+                vec![(
+                    "cameras",
+                    vec![camera("cameras/left"), camera("cameras/alpha.right")],
+                )],
+            )],
+        )];
+
+        let out = format_stack_body(&nodes, &[], false, None);
+
+        assert!(
+            bindings_section(&out)
+                .contains("cameras → rig-1/cameras/left@core_a, rig-1/cameras/alpha.right@core_a"),
+            "{out}"
         );
     }
 

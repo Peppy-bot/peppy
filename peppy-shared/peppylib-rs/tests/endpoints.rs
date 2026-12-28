@@ -479,3 +479,19 @@ async fn a_writer_of_a_robot_that_left_has_its_turn_when_the_robot_is_back() {
     assert_eq!(again.endpoint.writer(), Some(before));
     drop(writer);
 }
+
+/// A node reads an endpoint from a text, and a text that names none gives its
+/// reason through the error of the library.
+#[test]
+fn an_endpoint_is_read_from_a_text() {
+    let address = |endpoint: &str| -> Result<ProducerRef, PeppyError> {
+        Ok(ProducerRef::new(STANDALONE_CORE_NODE, SIMULATION).at(endpoint.parse()?))
+    };
+
+    let camera = address("cameras/alpha.head").expect("an endpoint");
+    assert_eq!(
+        camera.link_target(),
+        format!("{SIMULATION}/cameras/alpha.head")
+    );
+    assert_matches!(address("cameras/"), Err(PeppyError::Parsing(_)));
+}

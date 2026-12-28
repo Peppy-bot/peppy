@@ -1,0 +1,30 @@
+{
+  peppy_schema: "node/v1",
+  manifest: {
+    name: "camera_rig",
+    tag: "v1",
+    description: ["The driver of a rig with several cameras. It renders each camera only while a consumer is linked to it."],
+    implements: [
+      // One slot for all the cameras of the rig. The node gives each one a name
+      // when it runs.
+      { name: "rig_camera", tag: "v1", link_id: "cameras", cardinality: "one_or_more" },
+    ],
+  },
+  interfaces: {
+    topics: {
+      emits: [
+        { link_id: "cameras", name: "frames" },
+      ],
+    },
+    services: {
+      exposes: [
+        { link_id: "cameras", name: "set_exposure" },
+      ],
+    },
+  },
+  execution: {
+    language: "python",
+    build_cmd: ["uv", "sync"],
+    run_cmd: ["uv", "run", "camera_rig"],
+  },
+}

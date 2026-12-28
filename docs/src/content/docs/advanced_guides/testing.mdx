@@ -698,6 +698,74 @@ assert_matches!(
 
 The goal handle carries the decoded admission reply (`accepted`, the `refusal` of a refused goal as the typed `Failure` of the action, and the typed goal-response `data`), streams typed feedback with `on_next_feedback`, and finishes with `get_result`, whose outcome is one of completed, failed, cancelled, abandoned, or expired: the typed result payload on completed and cancelled, the `Failure` on failed, and the reason on cancelled. `cancel_goal(timeout)` requests cancellation, exercising the `cancel_signal` path in your node's goal handler.
 
+### Named endpoints
+
+A node that offers [named endpoints](/advanced_guides/named_endpoints/) has fixtures that take the name of one, after the harness. A subscription also links a mocked reader to that endpoint, so a device that works only while a consumer is linked does its work:
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.fixtures.emitted_topics.cameras import frames
+from peppygen.fixtures.exposed_services.cameras import set_exposure
+
+async with harness.start(setup) as h:
+    left = await frames.subscribe(h, "left")
+    right = await frames.subscribe(h, "right")
+    request = set_exposure.RequestData(seconds=0.02)
+    await set_exposure.poll(h, "left", request, timeout=5.0)
+
+    while (await left.next()).exposure != 0.02:
+        pass
+    assert (await right.next()).exposure == 0.01
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::fixtures::emitted_topics::cameras::frames;
+use peppygen::fixtures::exposed_services::cameras::set_exposure;
+
+let (harness, _mocks) = Harness::start(camera_rig::setup).await?;
+let mut left = frames::subscribe(&harness, "left").await?;
+let mut right = frames::subscribe(&harness, "right").await?;
+let request = set_exposure::RequestData { seconds: 0.02 };
+set_exposure::poll(&harness, "left", &request, Duration::from_secs(5)).await?;
+
+while left.next().await?.expect("a frame").exposure != 0.02 {}
+assert_eq!(right.next().await?.expect("a frame").exposure, 0.01);
+```
+  </TabItem>
+</Tabs>
+
+The name is `<endpoint>`, or `<copy>.<endpoint>` for the part of a robot. A test can subscribe before the node opens the endpoint. `harness.node_endpoint("cameras/left")` gives the full address of an endpoint, which a test compares or passes on.
+
+For a consumer of such endpoints, `<link_id>_targets` starts a mock for each target, in the order of the list. Several targets can name one instance:
+
+<Tabs>
+  <TabItem label="Python">
+```python
+targets = ["rig/cameras/left", "rig/cameras/right"]
+async with harness.start(setup, cameras_targets=targets) as h:
+    left, right = h.mocks.deps.cameras
+    request, responder = await left.set_exposure.next_request(timeout=5.0)
+    assert request.seconds == 0.02
+    await responder.respond()
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+let config = Config {
+    cameras_targets: vec!["rig/cameras/left".to_owned(), "rig/cameras/right".to_owned()],
+    ..Config::default()
+};
+let (harness, mut mocks) = Harness::start_with(config, camera_viewer::setup).await?;
+let left = &mut mocks.deps.cameras[0];
+let (request, responder) = left.set_exposure.next_request(Duration::from_secs(5)).await?;
+assert_eq!(request.seconds, 0.02);
+responder.respond().await?;
+```
+  </TabItem>
+</Tabs>
+
 ## Producer loss, deterministically
 
 Every mock owns one messaging session, so `stop()` is a whole-producer loss: every declaration and the session drop together, releasing the liveliness the node's subscriptions and calls latch on. Live action goals are disarmed first so their teardown emits **no clean close**: the node observes exactly what it would observe if the producer process died mid-goal, and observes it deterministically rather than after an arbitrary timeout.
@@ -805,7 +873,9 @@ let (mut harness, mut mocks) = Harness::start_with(
 - **`clock`** is the clock the node boots on, the test-side spelling of a deployment's `framework.clock` and of the publisher a domain declaration names: `wall` (the default), `consumer` for a node reading a simulated domain the test supplies, or `publisher` for one that supplies the domain itself. See [The clock](#the-clock).
 - **`<link_id>_vacant`** (per `zero_or_one` dependency or observer slot) boots the slot [written vacant](/advanced_guides/topics/#dependency-cardinality): no mock is started (the mock field is `None`), and the node's `bound_producer()` / `source()` accessor answers `None`, the branch this cardinality exists for.
 - **`<link_id>_instances`** (per multi-cardinality dependency or observer slot) sets how many mock instances to start, each under its own instance identity, delivered as a list. The default is 1 for `one_or_more` and 0 for `zero_or_more`.
-- **`<link_id>_instance_ids`** (same slots) names those instances explicitly, overriding the count when set. Reach for it when the node classifies producers by instance name (a health monitor keying reports on `left_arm`/`right_gripper` identities, a recorder naming limbs after its sources), so the mocks wear identities the node's classifier accepts.
+- **`<link_id>_instance_ids`** (per multi-cardinality node or observer slot) names those instances explicitly, overriding the count when set. Reach for it when the node classifies producers by instance name (a health monitor keying reports on `left_arm`/`right_gripper` identities, a recorder naming limbs after its sources), so the mocks wear identities the node's classifier accepts.
+- **`<link_id>_targets`** (per multi-cardinality contract slot) does the same for a contract slot, where a producer is an endpoint of an instance. Each one is written as [the target of a link](/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint): `rig/cameras/left`, or an instance id alone.
+- **`<link_id>_target`** (per contract slot that takes one producer) gives the target of its mock, for a node that reads the name of the endpoint that it is linked to.
 - **`<link_id>_vacant`** (per `zero_or_one` pairing slot) boots the slot unpaired: the peer pin is never seeded, so the node's `paired()` answers `None`, `wait_paired()` pends, and its publishes on the slot are no-ops. The peer mock still starts; its subscriptions simply stay silent (and publishing from it reaches nothing), so a test can assert the slot's silence. A `one` pairing slot offers no such knob.
 - **`<link_id>_instances`** (per multi-cardinality pairing slot) sets how many mock peers to pair into the slot, each under its own instance id and outside any copy, delivered as a list. The default is 1 for `one_or_more` and 0 for `zero_or_more`.
 - **`<link_id>_members`** (same slots) names those peers explicitly with the copy each belongs to, overriding the count when set: a list of `PeerMemberSpec` in Rust, a dict of instance id to copy (or `None`) in Python. Reach for it when the node groups pairs by copy or classifies peers by instance name.

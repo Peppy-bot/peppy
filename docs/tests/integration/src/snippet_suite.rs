@@ -133,3 +133,26 @@ pub fn joystick_drives_a_mobile_base(snippets_root: &str) {
         &["driving mobile_base_1", "let go of mobile_base_1"],
     );
 }
+
+// The rig and the viewer from the "Named endpoints" guide. The viewer sets the
+// exposure of the first camera alone, so its two lines prove that the call
+// reached that camera, and that the frames of the two stay apart.
+
+pub fn camera_viewer_links_two_cameras_of_one_rig(snippets_root: &str) {
+    run_snippet_with_deps_asserting_output(
+        snippets_root,
+        "camera_viewer",
+        &[
+            "--link",
+            "cameras@camera_rig_1/cameras/left",
+            "--link",
+            "cameras@camera_rig_1/cameras/right",
+        ],
+        &[("camera_rig", &[])],
+        Some(CONTRACTS_ROOT),
+        &[
+            "camera_rig_1/cameras/left exposes 0.02 s",
+            "camera_rig_1/cameras/right exposes 0.01 s",
+        ],
+    );
+}

@@ -163,7 +163,7 @@ The first argument names the schema of the format. It seeds the id of the schema
 
 ## Call a member
 
-Each client calls one member of a contract on one producer, a `(core node, instance id)` pair, as the instance of your node. The producer serves the member under the name and the tag of the contract, as each node that implements the contract does.
+Each client calls one member of a contract on one producer, as the instance of your node. The producer is the core node and the instance id of a node that implements the contract, with the [endpoint](/advanced_guides/named_endpoints/) that serves it: the `link_id` of its `implements` entry, such as `motion`, or a named endpoint of a slot that offers several, such as `limbs/alpha.left`.
 
 <Tabs>
 <TabItem label="Rust">
@@ -178,7 +178,7 @@ let caller = ConsumerIdentity {
     core_node: processor.bound_core_node().to_owned(),
     instance_id: processor.bound_instance_id().to_owned(),
 };
-let robot = ProducerRef::new("robot-7", "arm_backbone");
+let robot = ProducerRef::new("robot-7", "arm_backbone").at("motion".parse()?);
 
 // A service.
 let home = ServiceClient::of_contract(&contract, "move_to_home")?;
@@ -206,12 +206,12 @@ let outcome = goal.result(node_runner.messenger(), Duration::from_secs(5)).await
 <TabItem label="Python">
 
 ```python
-from peppylib import ProducerRef
+from peppylib import EndpointRef, ProducerRef
 
 messenger = node_runner.messenger()
 core_node = node_runner.bound_core_node()
 instance_id = node_runner.bound_instance_id()
-robot = ProducerRef("robot-7", "arm_backbone")
+robot = ProducerRef("robot-7", "arm_backbone", EndpointRef("motion"))
 
 # A service.
 home = codec.ServiceClient(contract, "move_to_home")
@@ -244,6 +244,6 @@ The clients keep the rules of the generated clients:
 
 ## Find the instances to call
 
-A generated client calls only the instances that the launcher binds to the slots of its node. The clients of the codec API take any producer. A node that asks for the codec API and has a `robot_leases` [daemon target](/advanced_guides/core_node_functions/#daemon-targets) with `list` in its scope reads the fleet listing (`robot_leases.list`) and calls a member on any instance of the listing, with no link from the launcher. With `contract` in its scope, it reads the pinned document of each contract of the listing (`robot_leases.contract`), from which the codec lays out each message. With `changes` in its scope, it follows the listing, and calls a robot that joins later.
+A generated client calls only the instances that the launcher binds to the slots of its node. The clients of the codec API take any producer. A node that asks for the codec API and has a `robot_leases` [daemon target](/advanced_guides/core_node_functions/#daemon-targets) with `list` in its scope reads the fleet listing (`robot_leases.list`) and calls a member on any instance of the listing, with no link from the launcher. The `endpoints` of each node of the listing give the slot at which an instance of it serves each contract. With `contract` in its scope, it reads the pinned document of each contract of the listing (`robot_leases.contract`), from which the codec lays out each message. With `changes` in its scope, it follows the listing, and calls a robot that joins later.
 
-The fleet listing does not give the right to move a robot. Before each call of a member with the mark `moves_robot`, the node asks `robot_leases.check_move`, and refuses its call when the daemon refuses the move: a lease gives one client the right to move one robot (see [Robot leases and the halt](/advanced_guides/fleet/)).
+The fleet listing does not give the right to move a robot. Before each call of a member with the mark `moves_robot`, the node asks `robot_leases.check_move` about [the target](/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint) of the call, such as `alpha_backbone_inst/motion`, and refuses its call when the daemon refuses the move: a lease gives one client the right to move one robot (see [Robot leases and the halt](/advanced_guides/fleet/)).

@@ -60,6 +60,10 @@ pub enum Error {
     #[error(transparent)]
     Config(#[from] config::ConfigError),
 
+    /// A text that names no endpoint, no slot or no link target.
+    #[error(transparent)]
+    Parsing(#[from] config::ParsingError),
+
     // -- serde
     #[error(transparent)]
     Json5(#[from] json5::Error),

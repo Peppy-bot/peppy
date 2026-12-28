@@ -1,0 +1,30 @@
+{
+  peppy_schema: "node/v1",
+  manifest: {
+    name: "camera_viewer",
+    tag: "v1",
+    description: ["A viewer of any number of cameras, which sets the exposure of the first one."],
+    depends_on: {
+      contracts: [
+        { name: "rig_camera", tag: "v1", link_id: "cameras", cardinality: "one_or_more" },
+      ],
+    },
+  },
+  interfaces: {
+    topics: {
+      consumes: [
+        { link_id: "cameras", name: "frames" },
+      ],
+    },
+    services: {
+      consumes: [
+        { link_id: "cameras", name: "set_exposure" },
+      ],
+    },
+  },
+  execution: {
+    language: "python",
+    build_cmd: ["uv", "sync"],
+    run_cmd: ["uv", "run", "camera_viewer"],
+  },
+}

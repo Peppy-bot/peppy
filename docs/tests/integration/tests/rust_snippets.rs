@@ -46,3 +46,8 @@ fn optional_receiver_declared_vacant() {
 fn joystick_drives_a_mobile_base() {
     snippet_suite::joystick_drives_a_mobile_base(SNIPPETS_ROOT);
 }
+
+#[test]
+fn camera_viewer_links_two_cameras_of_one_rig() {
+    snippet_suite::camera_viewer_links_two_cameras_of_one_rig(SNIPPETS_ROOT);
+}
