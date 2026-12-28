@@ -349,7 +349,7 @@ pub enum CompositionError {
         name: String,
         instance: String,
         slot: String,
-        target: LinkTarget,
+        target: Box<LinkTarget>,
     },
 
     #[error(
@@ -640,7 +640,7 @@ pub enum CompositionError {
         origin: String,
         target: String,
         slot: String,
-        added: LinkTarget,
+        added: Box<LinkTarget>,
     },
 
     #[error("the flattened launcher does not validate: {0}")]

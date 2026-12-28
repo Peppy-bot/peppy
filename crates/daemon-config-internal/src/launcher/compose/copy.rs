@@ -607,7 +607,7 @@ impl Rewrite<'_> {
         let instance_id = &instance.instance_id;
         for value in instance.links.values_mut() {
             rewrite_link(value, |target| self.written(target))
-                .map_err(|reason| self.collision(instance_id.as_str(), reason))?;
+                .map_err(|reason| self.collision(instance_id.as_str(), &reason))?;
         }
         Ok(())
     }
@@ -629,7 +629,7 @@ impl Rewrite<'_> {
                     Some(_) => self.written(target),
                     None => self.held(target),
                 };
-                let collide = |reason: DuplicateLinkTarget| self.collision(&entry.target, reason);
+                let collide = |reason: DuplicateLinkTarget| self.collision(&entry.target, &reason);
                 match &mut entry.change {
                     AppliedChange::Argument { .. }
                     | AppliedChange::Clock { .. }
@@ -653,7 +653,7 @@ impl Rewrite<'_> {
             .collect()
     }
 
-    fn collision(&self, instance: &str, reason: DuplicateLinkTarget) -> CompositionError {
+    fn collision(&self, instance: &str, reason: &DuplicateLinkTarget) -> CompositionError {
         CompositionError::PrefixedLinksCollide {
             copy: self.copy.to_string(),
             instance: instance.to_owned(),
@@ -870,7 +870,7 @@ pub(super) fn attach(
                         name: copy.name.to_string(),
                         instance: entry.instance.clone(),
                         slot: slot.clone(),
-                        target: target.clone(),
+                        target: Box::new(target.clone()),
                     });
                 }
                 apply_write(running, &entry.write, &format!("copy `{}`", copy.name))?;

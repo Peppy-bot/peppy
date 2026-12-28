@@ -21,7 +21,6 @@ use petgraph::algo::toposort;
 use petgraph::stable_graph::{NodeIndex, StableDiGraph};
 
 use crate::error::{Error, Result};
-use crate::service_action_cycle::{CycleCheckNode, find_service_action_cycle};
 
 /// `(name, tag)` identifier used to address a node in the virtual dep tree.
 pub type NodeKey = (String, String);
@@ -115,29 +114,6 @@ impl VirtualDeptree {
             }
         };
 
-        // Contract deps were dropped from the node-dep graph above, so a
-        // service/action cycle routed through contracts survives the toposort.
-        // Reject it explicitly: caller-driven dependencies must stay acyclic.
-        let mut cycle_nodes: Vec<CycleCheckNode<'_>> = infos
-            .values()
-            .map(|info| CycleCheckNode {
-                name: info.config.manifest.name.as_str(),
-                tag: info.config.manifest.tag.as_str(),
-                config: &info.config,
-            })
-            .collect();
-        // `infos` is a `HashMap`, so its iteration order is nondeterministic.
-        // Sort by `(name, tag)` so the node-index order handed to the finder
-        // (and thus which SCC it reports when several exist) is stable.
-        cycle_nodes.sort_by(|a, b| (a.name, a.tag).cmp(&(b.name, b.tag)));
-        if let Some(cycle) = find_service_action_cycle(&cycle_nodes) {
-            return Err(Error::ServiceActionContractCycle {
-                nodes: cycle.nodes,
-                closing_dependency: cycle.closing_dependency,
-                kind: cycle.kind.to_string(),
-            });
-        }
-
         Ok(Self { infos, order })
     }
 
@@ -154,39 +130,37 @@ mod properties;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::service_action_cycle::test_support::NodeSpec;
     use config::node::NodeConfigParser;
-    use std::path::Path;
-    use tempfile::TempDir;
 
-    fn write_node(dir: &Path, name: &str, deps: &[(&str, &str)]) -> NodeConfig {
-        std::fs::create_dir_all(dir).unwrap();
-        let depends_on = if deps.is_empty() {
-            String::new()
-        } else {
-            let entries = deps
-                .iter()
-                .map(|(n, t)| format!(r#"{{ name: "{n}", tag: "{t}", link_id: "{n}" }}"#))
-                .collect::<Vec<_>>()
-                .join(", ");
-            format!("depends_on: {{ nodes: [{entries}] }},")
-        };
-        let json5 = format!(
+    /// The node `name:v1`, which depends on each node of `dependencies`, an
+    /// `(name, tag)` key.
+    pub(super) fn node(name: &str, dependencies: &[(&str, &str)]) -> NodeConfig {
+        let dependencies: String = dependencies
+            .iter()
+            .map(|(n, t)| format!(r#"{{ name: "{n}", tag: "{t}", link_id: "to_{n}_{t}" }},"#))
+            .collect();
+        config_of(
+            name,
+            &format!("depends_on: {{ nodes: [{dependencies}] }},"),
+            "{}",
+        )
+    }
+
+    fn config_of(name: &str, manifest: &str, interfaces: &str) -> NodeConfig {
+        NodeConfigParser::from_content(&format!(
             r#"{{
                 peppy_schema: "node/v1",
                 manifest: {{
                     name: "{name}",
                     tag: "v1",
                     description: ["A test node."],
-                    {depends_on}
+                    {manifest}
                 }},
-                interfaces: {{}},
+                interfaces: {interfaces},
                 execution: {{ language: "rust", run_cmd: ["./bin"] }}
             }}"#
-        );
-        let path = dir.join(config::consts::NODE_CONFIG_FILE);
-        std::fs::write(&path, json5).unwrap();
-        NodeConfigParser::from_path(&path).unwrap()
+        ))
+        .unwrap_or_else(|error| panic!("the manifest of `{name}` parses: {error}"))
     }
 
     fn key_of(info: &VirtualNodeInfo) -> NodeKey {
@@ -201,11 +175,10 @@ mod tests {
 
     #[test]
     fn build_two_independent_nodes_includes_both() {
-        let tmp = TempDir::new().unwrap();
-        let a_dir = tmp.path().join("a");
-        let b_dir = tmp.path().join("b");
-        let a = write_node(&a_dir, "a", &[]);
-        let b = write_node(&b_dir, "b", &[]);
+        let a_dir = PathBuf::from("a");
+        let b_dir = PathBuf::from("b");
+        let a = node("a", &[]);
+        let b = node("b", &[]);
 
         let tree = VirtualDeptree::build(vec![(a_dir, a), (b_dir, b)]).unwrap();
         assert_eq!(tree.topological_order().len(), 2);
@@ -218,13 +191,12 @@ mod tests {
 
     #[test]
     fn build_chain_a_b_c_orders_a_first() {
-        let tmp = TempDir::new().unwrap();
-        let a_dir = tmp.path().join("a");
-        let b_dir = tmp.path().join("b");
-        let c_dir = tmp.path().join("c");
-        let a = write_node(&a_dir, "a", &[]);
-        let b = write_node(&b_dir, "b", &[("a", "v1")]);
-        let c = write_node(&c_dir, "c", &[("b", "v1")]);
+        let a_dir = PathBuf::from("a");
+        let b_dir = PathBuf::from("b");
+        let c_dir = PathBuf::from("c");
+        let a = node("a", &[]);
+        let b = node("b", &[("a", "v1")]);
+        let c = node("c", &[("b", "v1")]);
 
         let tree = VirtualDeptree::build(vec![(c_dir, c), (a_dir, a), (b_dir, b)]).unwrap();
         let order: Vec<String> = tree
@@ -240,17 +212,16 @@ mod tests {
 
     #[test]
     fn build_diamond_orders_root_first_leaf_last() {
-        let tmp = TempDir::new().unwrap();
-        let a = write_node(&tmp.path().join("a"), "a", &[]);
-        let b = write_node(&tmp.path().join("b"), "b", &[("a", "v1")]);
-        let c = write_node(&tmp.path().join("c"), "c", &[("a", "v1")]);
-        let d = write_node(&tmp.path().join("d"), "d", &[("b", "v1"), ("c", "v1")]);
+        let a = node("a", &[]);
+        let b = node("b", &[("a", "v1")]);
+        let c = node("c", &[("a", "v1")]);
+        let d = node("d", &[("b", "v1"), ("c", "v1")]);
 
         let tree = VirtualDeptree::build(vec![
-            (tmp.path().join("d"), d),
-            (tmp.path().join("c"), c),
-            (tmp.path().join("b"), b),
-            (tmp.path().join("a"), a),
+            (PathBuf::from("d"), d),
+            (PathBuf::from("c"), c),
+            (PathBuf::from("b"), b),
+            (PathBuf::from("a"), a),
         ])
         .unwrap();
         let order: Vec<String> = tree
@@ -268,12 +239,10 @@ mod tests {
 
     #[test]
     fn build_detects_two_node_cycle() {
-        let tmp = TempDir::new().unwrap();
-        let a = write_node(&tmp.path().join("a"), "a", &[("b", "v1")]);
-        let b = write_node(&tmp.path().join("b"), "b", &[("a", "v1")]);
+        let a = node("a", &[("b", "v1")]);
+        let b = node("b", &[("a", "v1")]);
 
-        let result =
-            VirtualDeptree::build(vec![(tmp.path().join("a"), a), (tmp.path().join("b"), b)]);
+        let result = VirtualDeptree::build(vec![(PathBuf::from("a"), a), (PathBuf::from("b"), b)]);
         match result {
             Err(Error::VirtualDeptreeCycle { .. }) => {}
             other => panic!("expected VirtualDeptreeCycle, got {other:?}"),
@@ -282,9 +251,8 @@ mod tests {
 
     #[test]
     fn build_ignores_external_dep() {
-        let tmp = TempDir::new().unwrap();
-        let a_dir = tmp.path().join("a");
-        let a = write_node(&a_dir, "a", &[("external_x", "v999")]);
+        let a_dir = PathBuf::from("a");
+        let a = node("a", &[("external_x", "v999")]);
 
         let tree = VirtualDeptree::build(vec![(a_dir, a)]).unwrap();
         assert_eq!(tree.topological_order().len(), 1);
@@ -295,11 +263,10 @@ mod tests {
 
     #[test]
     fn build_rejects_duplicate_name_tag() {
-        let tmp = TempDir::new().unwrap();
-        let first_dir = tmp.path().join("first");
-        let second_dir = tmp.path().join("second");
-        let a1 = write_node(&first_dir, "shared", &[]);
-        let a2 = write_node(&second_dir, "shared", &[]);
+        let first_dir = PathBuf::from("first");
+        let second_dir = PathBuf::from("second");
+        let a1 = node("shared", &[]);
+        let a2 = node("shared", &[]);
 
         let result = VirtualDeptree::build(vec![(first_dir.clone(), a1), (second_dir.clone(), a2)]);
         match result {
@@ -318,100 +285,21 @@ mod tests {
         }
     }
 
+    /// Two nodes can each call the contract that the other implements: whether
+    /// two instances call each other depends on their links.
     #[test]
-    fn build_detects_mutual_service_contract_cycle() {
-        let a = NodeSpec::new("a")
-            .implements("iface_a", "v1")
-            .contract_dep("iface_b", "v1", "to_b")
-            .consumes_service("to_b")
-            .build();
-        let b = NodeSpec::new("b")
-            .implements("iface_b", "v1")
-            .contract_dep("iface_a", "v1", "to_a")
-            .consumes_service("to_a")
-            .build();
-
-        match VirtualDeptree::build(vec![(PathBuf::from("a"), a), (PathBuf::from("b"), b)]) {
-            Err(Error::ServiceActionContractCycle { kind, .. }) => assert_eq!(kind, "service"),
-            other => panic!("expected ServiceActionContractCycle, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn build_detects_mutual_action_contract_cycle() {
-        let a = NodeSpec::new("a")
-            .implements("iface_a", "v1")
-            .contract_dep("iface_b", "v1", "to_b")
-            .consumes_action("to_b")
-            .build();
-        let b = NodeSpec::new("b")
-            .implements("iface_b", "v1")
-            .contract_dep("iface_a", "v1", "to_a")
-            .consumes_action("to_a")
-            .build();
-
-        match VirtualDeptree::build(vec![(PathBuf::from("a"), a), (PathBuf::from("b"), b)]) {
-            Err(Error::ServiceActionContractCycle { kind, .. }) => assert_eq!(kind, "action"),
-            other => panic!("expected ServiceActionContractCycle, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn build_allows_bidirectional_topic_interfaces() {
-        let a = NodeSpec::new("a")
-            .implements("iface_a", "v1")
-            .contract_dep("iface_b", "v1", "to_b")
-            .consumes_topic("to_b", "telemetry")
-            .build();
-        let b = NodeSpec::new("b")
-            .implements("iface_b", "v1")
-            .contract_dep("iface_a", "v1", "to_a")
-            .consumes_topic("to_a", "telemetry")
-            .build();
-
-        let tree = VirtualDeptree::build(vec![(PathBuf::from("a"), a), (PathBuf::from("b"), b)])
-            .expect("mutual topics must stay allowed");
+    fn build_accepts_nodes_that_call_the_contracts_of_each_other() {
+        let node = |name: &str, implements: &str, called: &str| {
+            let manifest = format!(
+                r#"implements: [{{ name: "{implements}", tag: "v1", link_id: "own" }}],
+                   depends_on: {{ contracts: [{{ name: "{called}", tag: "v1", link_id: "peer" }}] }},"#
+            );
+            let interfaces = r#"{ services: { consumes: [{ link_id: "peer", name: "stop" }] } }"#;
+            (PathBuf::from(name), config_of(name, &manifest, interfaces))
+        };
+        let tree =
+            VirtualDeptree::build(vec![node("a", "left", "right"), node("b", "right", "left")])
+                .expect("the two nodes have an order");
         assert_eq!(tree.topological_order().len(), 2);
-    }
-
-    #[test]
-    fn build_allows_one_directional_service_interface() {
-        let a = NodeSpec::new("a")
-            .contract_dep("iface_b", "v1", "to_b")
-            .consumes_service("to_b")
-            .build();
-        let b = NodeSpec::new("b").implements("iface_b", "v1").build();
-
-        let tree = VirtualDeptree::build(vec![(PathBuf::from("a"), a), (PathBuf::from("b"), b)])
-            .expect("one-directional service dep is fine");
-        assert_eq!(tree.topological_order().len(), 2);
-    }
-
-    #[test]
-    fn build_detects_three_node_service_cycle() {
-        let a = NodeSpec::new("a")
-            .implements("iface_a", "v1")
-            .contract_dep("iface_b", "v1", "to_b")
-            .consumes_service("to_b")
-            .build();
-        let b = NodeSpec::new("b")
-            .implements("iface_b", "v1")
-            .contract_dep("iface_c", "v1", "to_c")
-            .consumes_service("to_c")
-            .build();
-        let c = NodeSpec::new("c")
-            .implements("iface_c", "v1")
-            .contract_dep("iface_a", "v1", "to_a")
-            .consumes_service("to_a")
-            .build();
-
-        match VirtualDeptree::build(vec![
-            (PathBuf::from("a"), a),
-            (PathBuf::from("b"), b),
-            (PathBuf::from("c"), c),
-        ]) {
-            Err(Error::ServiceActionContractCycle { nodes, .. }) => assert_eq!(nodes.len(), 3),
-            other => panic!("expected ServiceActionContractCycle, got {other:?}"),
-        }
     }
 }

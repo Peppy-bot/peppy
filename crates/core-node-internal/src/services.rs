@@ -740,6 +740,14 @@ impl CoreNode {
                 Arc::clone(&self.slice_ownership),
             )
             .boxed(),
+            ServiceId::CallLinks => node::listen_for_call_links(
+                &self.messenger,
+                ctx.core_node_name,
+                self.instance_id(),
+                self.node_name(),
+                Arc::clone(&self.node_stack),
+            )
+            .boxed(),
             ServiceId::StackList => stack::listen_for_stack_list(
                 &self.messenger,
                 ctx.core_node_name,

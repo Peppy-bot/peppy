@@ -259,13 +259,22 @@ async fn assert_node_lints(node_dir: &Path) {
     );
 
     let direct = r#"use peppylib::messaging::{ConcurrentAction, SenderTarget, ServiceTarget};
+use peppylib::runtime;
 
 pub async fn bypass(runner: &peppygen::NodeRunner, target: SenderTarget) -> peppygen::Result<()> {
     peppylib::clock::for_node(runner).await?;
     let _ = peppylib::TopicMessenger::declare_publisher;
     let _ = peppylib::runtime::subscribe_bound_set;
-    let _ = peppylib::ServiceMessenger::listen;
-    let _ = ConcurrentAction::expose;
+    let _ = runtime::declare_endpoint_publisher;
+    let _ = runtime::subscribe_commands;
+    let _ = runtime::listen_at_endpoint;
+    let _ = runtime::expose_at_endpoint;
+    let node = target.clone();
+    peppylib::ServiceMessenger::listen(runner.messenger(), "core", "instance", node, "status")
+        .await?;
+    let _ = |node: SenderTarget| {
+        ConcurrentAction::expose(runner.messenger(), "core", "instance", node, "move", false)
+    };
     let _ = peppylib::ActionMessenger::send_goal;
     peppylib::ServiceMessenger::poll(
         runner.messenger(), "core", "instance", target, "status",
@@ -280,6 +289,10 @@ pub async fn bypass(runner: &peppygen::NodeRunner, target: SenderTarget) -> pepp
         &String::from_utf8_lossy(&bypass.stderr),
         &[
             "disallowed_methods",
+            "peppylib::runtime::declare_endpoint_publisher",
+            "peppylib::runtime::subscribe_commands",
+            "peppylib::runtime::listen_at_endpoint",
+            "peppylib::runtime::expose_at_endpoint",
             "peppygen::clock::init",
             "peppygen::emitted_topics",
             "peppygen::consumed_topics",

@@ -135,6 +135,17 @@ methods! {
             response: StackLinksResponse,
             schema: "node.capnp",
         }
+        /// The daemon that starts an instance asks the daemons of the instances
+        /// that it calls, and theirs, so that no instances call each other in a
+        /// circle.
+        CallLinks {
+            name: "call_links",
+            host: CoreNodeDaemon,
+            summary: "List the instances whose services and actions each instance of this daemon calls.",
+            request: CallLinksRequest,
+            response: CallLinksResponse,
+            schema: "node.capnp",
+        }
         StackList {
             name: "stack_list",
             host: CoreNodeDaemon,

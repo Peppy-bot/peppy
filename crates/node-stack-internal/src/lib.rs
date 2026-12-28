@@ -57,7 +57,6 @@ mod instance_tasks;
 mod node_stack;
 mod process_group;
 mod reply_bounds;
-mod service_action_cycle;
 mod time_source;
 mod virtual_deptree;
 

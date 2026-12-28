@@ -56,6 +56,21 @@ struct PairingTopic {
     peer @1 :ObservedPeer;
 }
 
+# ─── call_links: daemon to daemon ────────────────────────────────────────
+
+struct CallLinksRequest {}
+
+struct CallLinksResponse {
+    links @0 :List(CallLink);
+}
+
+struct CallLink {
+    # The instance that calls a service or runs an action, and its slot.
+    caller @0 :InstanceAddress;
+    linkId @1 :Text;
+    callee @2 :InstanceAddress;
+}
+
 # Stack List service
 struct StackListRequest {}
 

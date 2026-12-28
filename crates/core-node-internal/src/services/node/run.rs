@@ -1421,6 +1421,16 @@ async fn process_node_run(
         &stack_daemon,
     );
 
+    if launch_id.is_none() && respawn.is_none() {
+        let instance =
+            config::runtime::ProducerRef::new(&ctx.action.core_node_name, instance_id_str);
+        let bindings = &runtime_config.node_instance.slot_bindings;
+        let calls = super::calls::calls_of(&instance, &node_config, bindings);
+        if let Err((kind, msg)) = super::calls::check_calls(&ctx.action, &instance, calls).await {
+            return refuse(&ctx, kind, msg);
+        }
+    }
+
     // The policy of a new instance, resolved here for every path that starts
     // one: the goal's say against the node's own manifest. A respawn keeps
     // its slot's.

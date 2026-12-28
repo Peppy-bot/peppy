@@ -302,13 +302,13 @@ impl ContractLinkCoordinator {
                 )
             })
             .collect();
-        refused_lines(self.authority.device_up(instance_id, &endpoints).await)
+        refused_lines(&self.authority.device_up(instance_id, &endpoints).await)
     }
 
     /// The process of `instance_id` offers a group of endpoints. A writer that
     /// it does not take loses its link.
     async fn offer(&self, instance_id: &str, offer: EndpointGroupOffer) -> Result<(), String> {
-        for refused in refused_lines(self.authority.offer(instance_id, offer).await) {
+        for refused in refused_lines(&self.authority.offer(instance_id, offer).await) {
             warn!("{refused}");
         }
         if self.processes.is_running(instance_id) {
@@ -911,7 +911,7 @@ fn reason_of(error: &PeppyError) -> String {
     }
 }
 
-fn refused_lines(refused: Vec<RefusedLink>) -> Vec<String> {
+fn refused_lines(refused: &[RefusedLink]) -> Vec<String> {
     refused
         .iter()
         .map(|link| refused_line(&link.writer, &link.endpoint, &link.reason))

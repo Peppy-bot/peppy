@@ -4,6 +4,7 @@ mod archive;
 pub(crate) mod binding;
 mod builder;
 pub(crate) mod cache;
+mod calls;
 pub(crate) mod common;
 mod contract_links;
 mod documents;
@@ -45,6 +46,8 @@ use std::sync::Arc;
 pub(super) use add::listen_for_node_add;
 pub(super) use binding::BindingCoordinator;
 pub(super) use builder::listen_for_node_build;
+pub(super) use calls::listen_for_call_links;
+pub(crate) use calls::{calls_of, find_call_circle};
 pub(super) use contract_links::{
     ContractLinkCoordinator, ContractLinkListener, answer_acquire, answer_consumer_linked,
     answer_free, answer_link, answer_offer, answer_release, answer_state, answer_unlink,

@@ -162,8 +162,7 @@ impl InstanceDocuments {
                     self.offered_endpoints.len(),
                     "offeredEndpoints",
                 )?),
-                &self
-                    .offered_endpoints
+                self.offered_endpoints
                     .iter()
                     .map(EndpointRef::to_string)
                     .collect::<Vec<_>>(),

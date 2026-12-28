@@ -17,11 +17,11 @@ use config::node::NodeConfig;
 use hegel::TestCase;
 use hegel::generators::{self as gs, PrintableGenerator};
 
+use super::tests::node;
 use super::{VirtualDeptree, VirtualNodeInfo};
 use crate::error::Error;
-use crate::service_action_cycle::test_support::NodeSpec;
 
-/// The tag of each node of a batch, the one `NodeSpec` writes.
+/// The tag of each node of a batch, the one [`node`] writes.
 const TAG: &str = "v1";
 
 /// A tag that no node of a batch has: a dependency on a name of the batch at
@@ -72,12 +72,10 @@ impl Batch {
         let outside = self.outside[rank]
             .iter()
             .map(|(name, tag)| (name.as_str(), tag.as_str()));
-        in_batch
-            .chain(outside)
-            .fold(NodeSpec::new(&self.names[rank]), |spec, (name, tag)| {
-                spec.node_dep(name, tag, &format!("to_{name}_{tag}"))
-            })
-            .build()
+        node(
+            &self.names[rank],
+            &in_batch.chain(outside).collect::<Vec<_>>(),
+        )
     }
 
     /// The input of [`VirtualDeptree::build`]: the nodes in `input_order`.

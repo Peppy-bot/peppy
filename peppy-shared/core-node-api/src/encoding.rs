@@ -64,6 +64,7 @@ pub use stack::benchmark::{
     StackBenchmarkFeedback, StackBenchmarkGoal, StackBenchmarkGoalResponse, StackBenchmarkResult,
 };
 pub use stack::budgets::{DEFAULT_IDLE_TIMEOUT_SECS, StackBudgets};
+pub use stack::calls::{CallLink, CallLinksRequest, CallLinksResponse};
 pub use stack::join::{ArgumentOverride, ArgumentOverrideError, GoalClient, StackJoinGoal};
 pub use stack::launch::{
     InstanceEndpoints, LaunchEnvironment, LaunchFeedback, LaunchFeedbackStep, LaunchGoal,

@@ -507,6 +507,6 @@ pub(super) fn append_links(
         origin: origin.to_owned(),
         target: target.to_owned(),
         slot: slot.to_owned(),
-        added: err.target,
+        added: Box::new(err.target),
     })
 }
