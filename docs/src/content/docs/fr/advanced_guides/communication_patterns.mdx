@@ -1,11 +1,11 @@
 ---
 title: Choisir un modèle de communication
-description: Choisir entre topics, services, actions, appairage, implémentation de contrats et datastore grâce à un guide comparatif
+description: Choisir entre topics, services, actions, appairage, contrats et datastore grâce à un guide comparatif
 sidebar:
   order: 1
 ---
 
-Peppy offre aux nœuds cinq moyens d'échanger des données : les [topics](/fr/advanced_guides/topics/), les [services](/fr/advanced_guides/services/), les [actions](/fr/advanced_guides/actions/), l'[appairage (pairing)](/fr/advanced_guides/pairing/) et le [datastore](/fr/advanced_guides/datastore/). En complément des trois premiers, l'[implémentation de contrats](/fr/advanced_guides/contract_implementation/) ne change pas *ce qui* circule, mais *qui* peut se trouver à l'autre extrémité. Chaque mécanisme dispose de son propre guide ; cette page vous aide à choisir le bon avant d'écrire un manifeste. Tous ces mécanismes relient deux nœuds : pour du code qu'un nœud appelle directement comme une fonction, consultez [Choisir entre un nœud et une bibliothèque partagée](/fr/advanced_guides/node_or_library/).
+Peppy offre aux nœuds six moyens d'échanger des données : les [topics](/fr/advanced_guides/topics/), les [services](/fr/advanced_guides/services/), les [actions](/fr/advanced_guides/actions/), les [contrats bidirectionnels](/fr/advanced_guides/two_way_contracts/), l'[appairage (pairing)](/fr/advanced_guides/pairing/) et le [datastore](/fr/advanced_guides/datastore/). En complément des trois premiers, l'[implémentation de contrats](/fr/advanced_guides/contract_implementation/) ne change pas *ce qui* circule, mais *qui* peut se trouver à l'autre extrémité. Chaque mécanisme dispose de son propre guide ; cette page vous aide à choisir le bon avant d'écrire un manifeste. Tous ces mécanismes relient deux nœuds : pour du code qu'un nœud appelle directement comme une fonction, consultez [Choisir entre un nœud et une bibliothèque partagée](/fr/advanced_guides/node_or_library/).
 
 Le choix se résume à deux questions indépendantes :
 
@@ -19,6 +19,7 @@ Le choix se résume à deux questions indépendantes :
 | [Topics](/fr/advanced_guides/topics/) | Flux unidirectionnel d'un producteur vers ses consommateurs | Le producteur, dès qu'il a des données | Continu tant que le producteur fonctionne | Relevés de capteurs, images de caméra, mises à jour d'état |
 | [Services](/fr/advanced_guides/services/) | Une requête, une réponse ou une réponse d'erreur | Le consommateur | Un échange borné par appel | Requêtes ponctuelles, bascules d'état, calculs rapides à la demande |
 | [Actions](/fr/advanced_guides/actions/) | Objectif en entrée, flux de feedback en sortie, résultat à la fin | Le consommateur envoie un objectif ; le producteur le mène à terme | Une tâche discrète avec début, fin et annulation explicites ; s'arrête si son émetteur disparaît | Navigation, mouvements de bras, séquences de calibration |
+| [Contrat bidirectionnel](/fr/advanced_guides/two_way_contracts/) | Les topics de l'implémenteur vers tous les consommateurs, et un flux de commandes provenant d'un seul consommateur à la fois | L'implémenteur pour ses topics ; l'écrivain pour ses commandes | Continu ; l'appareil continue de fonctionner lorsque son écrivain lâche la main ou s'arrête brutalement, et accepte le suivant | Commandes vers un appareil que plusieurs nœuds pilotent à tour de rôle et que d'autres observent |
 | [Appairage](/fr/advanced_guides/pairing/) | Deux flux unidirectionnels indépendants sous un contrat à deux rôles | L'un ou l'autre côté, dès qu'il a des données | Continu tant que les deux instances vivent ; se dissout dès que l'une s'arrête | Boucles de commande internes entre deux instances précises |
 | [Datastore](/fr/advanced_guides/datastore/) | Écrire une petite valeur, la relire plus tard | Écrivain et lecteur, à des moments indépendants | La valeur persiste sur le Core Node jusqu'à écrasement ou suppression ; une clé détenue par une instance via `store_exclusive` est supprimée à la fin de son processus | Résultats de calibration et autres valeurs qui survivent au nœud qui les a écrites |
 
@@ -28,6 +29,7 @@ Les mêmes choix, formulés tels que les besoins s'expriment habituellement :
 - « Le tableau de bord démarre après le robot et affiche tout de même son mode actuel. » Un **topic avec rétention** de sa dernière valeur : un consommateur qui s'abonne plus tard la lit immédiatement. Voir [Conserver la dernière valeur](/fr/advanced_guides/topics/#retaining-the-latest-value).
 - « La pince est-elle ouverte en ce moment ? » Un **service** : vous avez besoin d'une réponse, vous l'attendez brièvement, et l'échange est terminé.
 - « Déplace le bras vers cette pose, diffuse la progression et préviens-moi lorsque c'est terminé. » Une **action** : la tâche a une fin définie, renvoie du feedback en cours de route et peut être annulée en cours d'exécution.
+- « Une personne pilote la base avec un casque, puis la navigation prend le relais, et la base ne redémarre jamais. » Un **contrat bidirectionnel** : un seul écrivain à la fois, et l'appareil survit à chacun d'eux.
 - « Le contrôleur envoie des consignes à 100 Hz et le bras renvoie l'état des articulations à 1 kHz. » Un **appairage** : les deux sens appartiennent à une seule conversation continue entre deux instances précises.
 - « Laisse le résultat de calibration quelque part pour que le planificateur puisse le récupérer au démarrage. » Le **datastore** : le lecteur n'a pas besoin d'être en cours d'exécution ni abonné au moment où la valeur est produite.
 

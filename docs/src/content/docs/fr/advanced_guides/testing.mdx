@@ -20,7 +20,7 @@ Les tests ainsi écrits ne simulent pas la couche de messagerie. Les mocks publi
 
 Après `peppy node sync`, deux arborescences de modules sont générées à côté des liaisons de production, régénérées à chaque synchronisation :
 
-- `peppygen.mock` (Python) / `peppygen::mock` (Rust) fournit un module par emplacement de dépendance, d'appairage et d'observateur, nommé d'après son `link_id` et regroupé par espace de noms : `mock.deps.<link_id>`, `mock.pairings.<link_id>`, `mock.observed.<link_id>`. Chacun contient un `Mock` muni d'une sous-surface typée par interface portée par l'emplacement, nommée d'après l'interface. Une interface dont le nom est déjà utilisé par `Mock` lui-même (`start`, `stop`, `session`, `router`, `instance_id`, `node_instance_id`, `self`, `cls`) est accessible sous `<link_id>_<name>` : le service `stop` d'un emplacement `robot_stop` s'appelle `mocks.deps.robot_stop.robot_stop_stop`, à côté de la méthode `stop()` du mock.
+- `peppygen.mock` (Python) / `peppygen::mock` (Rust) fournit un module par emplacement de dépendance, d'appairage et d'observateur, nommé d'après son `link_id` et regroupé par espace de noms : `mock.deps.<link_id>`, `mock.pairings.<link_id>`, `mock.observed.<link_id>`. Chacun contient un `Mock` muni d'une sous-surface typée par interface portée par l'emplacement, nommée d'après l'interface. Une interface dont le nom est déjà utilisé par `Mock` lui-même (`start`, `stop`, `session`, `router`, `device`, `instance_id`, `node_instance_id`, `self`, `cls`) est accessible sous `<link_id>_<name>` : le service `stop` d'un emplacement `robot_stop` s'appelle `mocks.deps.robot_stop.robot_stop_stop`, à côté de la méthode `stop()` du mock.
 - `peppygen.fixtures` (Python) / `peppygen::fixtures` (Rust) fournit le harnais (`fixtures.harness`), ainsi que l'observation typée de la **propre** surface du nœud : `fixtures.emitted_topics.<topic>`, `fixtures.exposed_services.<service>`, `fixtures.exposed_actions.<action>`.
 
 Aucune des deux arborescences ne peut fuiter dans un build de production :
@@ -346,6 +346,127 @@ active.complete(&plan_motion::ResultResponseData::new(12)).await?;
 </Tabs>
 
 `next_goal` attend que le nœud lance un objectif (dans la limite du délai imparti) et le renvoie avec sa `request` décodée. `refuse(kind, message)` le refuse avec un [type d'échec](/fr/advanced_guides/actions/#how-a-goal-ends) de l'action ; `accept` renvoie le handle de l'objectif actif. À partir de là, `publish_feedback` diffuse des feedbacks typés, et `complete`, `fail(kind, message)` et `complete_cancelled(reason, ...)` concluent l'objectif. Le client généré du nœud lit un refus et un échec sous forme du `Failure` typé de l'action, et un objectif annulé avec son motif. Pour tester le chemin d'annulation de votre nœud, attendez `cancel_signal()` sur l'objectif actif (il se résout lorsque le nœud demande l'annulation ou disparaît), lisez la cause avec `cancel_cause()` (en Python, `cancel_reason()` donne le motif en texte), puis répondez avec `complete_cancelled`. `is_cancelled()` consulte le même état de façon non bloquante.
+
+### Contrats bidirectionnels [#two-way-contracts]
+
+Un [contrat bidirectionnel](/fr/advanced_guides/two_way_contracts/) dispose d'une surface de test de chaque côté. Toutes deux suivent les règles d'un démon : un seul écrivain à la fois, des tours qui prennent fin et des refus qui nomment le détenteur. Les noms ci-dessous sont ceux du contrat `velocity_drive` de ce guide.
+
+**Le nœud testé reçoit les commandes.** Le harnais présente le nœud comme un dispositif, désigné par le `link_id` de son entrée `implements`. `writer_as` lui lie un écrivain, `acquire` démarre un tour, et un éditeur de `fixtures.consumed_topics` envoie des commandes dans un tour, y compris dans un tour déjà terminé :
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.fixtures.consumed_topics.drive import velocity_commands
+from peppylib import WriteAccess, WriteAccessHeld
+
+base = h.devices.drive
+first = await base.writer_as("first", WriteAccess.OnDemand)
+second = await base.writer_as("second", WriteAccess.OnDemand)
+commands = await velocity_commands.Publisher.declare(first)
+
+grant = await first.acquire()
+await commands.publish_in_turn(grant.turn, velocity_commands.Message(velocity=0.5))
+with pytest.raises(WriteAccessHeld):
+    await second.acquire()
+
+# The turn ends, and a command of it that arrives late changes nothing.
+await grant.release()
+await commands.publish_in_turn(grant.turn, velocity_commands.Message(velocity=2.0))
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::fixtures::consumed_topics::drive::velocity_commands;
+use peppygen::{Error, WriteAccess};
+use std::assert_matches;
+
+let base = harness.devices.drive.clone();
+let first = base.writer_as("first", WriteAccess::OnDemand).await?;
+let second = base.writer_as("second", WriteAccess::OnDemand).await?;
+let commands = velocity_commands::Publisher::declare(&first).await?;
+
+let grant = first.acquire().await?;
+let turn = grant.turn();
+commands
+    .publish_in_turn(turn, &velocity_commands::Message { velocity: 0.5 })
+    .await?;
+assert_matches!(second.acquire().await, Err(Error::WriteAccessHeld { .. }));
+
+// The turn ends, and a command of it that arrives late changes nothing.
+grant.release().await;
+commands
+    .publish_in_turn(turn, &velocity_commands::Message { velocity: 2.0 })
+    .await?;
+```
+  </TabItem>
+</Tabs>
+
+`writer_as` échoue avec le motif donné par le nœud lorsque son `admit_writers` refuse l'écrivain.
+
+Un test unitaire de code qui prend un tour n'a pas besoin de harnais. `MockTurns`, du module de test de `peppylib`, démarre et termine des tours sans démon ni messages :
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppylib.testing import MockTurns
+
+turns = MockTurns()
+first = await turns.start("first")
+assert first.is_active()
+
+await turns.start("second")  # one turn at a time: the first one ends
+assert first.try_apply() is None
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppylib::testing::MockTurns;
+
+let turns = MockTurns::default();
+let first = turns.start("first").await;
+assert!(first.is_active());
+
+turns.start("second").await; // one turn at a time: the first one ends
+assert!(first.try_apply().is_none());
+```
+  </TabItem>
+</Tabs>
+
+**Le nœud testé envoie les commandes.** Le mock de l'emplacement est un dispositif. Ses topics de commande fournissent chaque commande avec le tour dans lequel elle est arrivée, et son `device` nomme l'écrivain et lie d'autres écrivains, ce qui permet à un test de détenir le dispositif avant que le nœud ne le demande :
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppylib import WriteAccess
+
+base = h.mocks.deps.base
+turn, command = await base.velocity_commands.next()
+assert command.velocity == 0.5
+assert base.device.turn() == turn
+assert base.device.writer().instance.instance_id == h.instance_id
+
+other = await base.device.writer_as("other", WriteAccess.OnDemand)
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::WriteAccess;
+
+let base = &mut mocks.deps.base;
+let (turn, command) = base
+    .velocity_commands
+    .next()
+    .await?
+    .expect("the subscription should be open");
+assert_eq!(command.velocity, 0.5);
+assert_eq!(base.device.turn(), Some(turn));
+let writer = base.device.writer().expect("the node drives");
+assert_eq!(writer.instance.instance_id, harness.instance_id());
+
+let other = base.device.writer_as("other", WriteAccess::OnDemand).await?;
+```
+  </TabItem>
+</Tabs>
 
 ### Pairs d'appairage [#pairing-peers]
 

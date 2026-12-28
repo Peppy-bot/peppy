@@ -80,6 +80,10 @@ let moves_robot = contract.marks.moves_robot(InterfaceKind::Action, "move_grippe
 let summary = contract.description().summary().as_str();
 let paragraphs = contract.description().paragraphs();
 let about = contract.member_description(InterfaceKind::Action, "move_gripper");
+
+// The topics that the implementer emits, and those that a consumer emits.
+let states = &contract.interfaces.topics;
+let commands = &contract.interfaces.consumer_topics;
 ```
 
 `description()` renvoie le `DocumentDescription` du contrat : `summary()` est son premier paragraphe, et `paragraphs()` renvoie chaque paragraphe. `member_description(kind, name)` renvoie un `Option<&Description>`, soit `None` pour un membre non déclaré par le contrat. `field_description(kind, name, side, path)` renvoie la description d'un champ par son chemin, tout comme `field(...)?.description()` : `None` si le champ n'existe pas dans le format ou n'a pas de `$description`. `peppy_codec::contract` expose également les types d'un format utilisés par l'API, tels que `MessageFormat`, `SchemaType`, `Marks`, `Description` et `DocumentDescription`. `PeppyContractParser::from_path` lit un fichier.
@@ -100,9 +104,12 @@ member_marks = contract.member_marks("action", "move_gripper")
 paragraphs = contract.description
 about = contract.member_description("action", "move_gripper")
 item_about = contract.field_description("action", "move_gripper", "goal", ["target", "item"])
+
+states = contract.topics
+commands = contract.consumer_topics
 ```
 
-`description` est la liste des paragraphes du contrat, dont le premier constitue le résumé. `member_description` renvoie une chaîne `str` et lève `KeyError` pour un membre non déclaré par le contrat. `field_description` renvoie une chaîne `str`, ou `None` pour un champ sans `$description`, et lève `KeyError` pour un champ absent du format. `Contract.from_path` lit un fichier. Un texte qui n'est pas un contrat valide lève `codec.ContractError`, qui nomme la clé refusée par l'analyseur.
+`description` est la liste des paragraphes du contrat, dont le premier constitue le résumé. `member_description` renvoie une chaîne `str` et lève `KeyError` pour un membre non déclaré par le contrat. `field_description` renvoie une chaîne `str`, ou `None` pour un champ sans `$description`, et lève `KeyError` pour un champ absent du format. `topics` donne les noms des topics émis par l'implémenteur, et `consumer_topics` ceux qu'un [consommateur émet](/fr/advanced_guides/two_way_contracts/). `Contract.from_path` lit un fichier. Un texte qui n'est pas un contrat valide lève `codec.ContractError`, qui nomme la clé refusée par l'analyseur.
 
 </TabItem>
 </Tabs>

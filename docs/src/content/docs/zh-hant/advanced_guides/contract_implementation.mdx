@@ -15,7 +15,7 @@ Peppy 節點既可以在自身的 `peppy.json5` 中以原生方式宣告 `topics
 
 ### 1. 契約文件 [#1-the-contract-document]
 
-契約以獨立檔案存放於 Peppy 掃描的版本庫之下（參閱[版本庫](/zh-hant/advanced_guides/repositories/)）。它使用 `peppy_schema: "contract/v1"`，並以與節點相同的結構宣告 `topics` / `services` / `actions`，唯一差異是 `interfaces` 區塊本身就是整份契約，不區分 `emits` 與 `consumes`：
+契約以獨立檔案存放於 Peppy 掃描的版本庫之下（參閱[版本庫](/zh-hant/advanced_guides/repositories/)）。它使用 `peppy_schema: "contract/v1"`，並以與節點相同的結構宣告 `topics` / `services` / `actions`，唯一差異是 `interfaces` 區塊本身就是整份契約。契約不區分 `emits` 與 `consumes`，每個主題皆由實作者發出，除非該主題標明 [`emitted_by: "consumer"`](/zh-hant/advanced_guides/two_way_contracts/)：
 
 ```json5
 // depth_camera/peppy.json5 (inside a registered repo)
@@ -124,7 +124,7 @@ Peppy 節點既可以在自身的 `peppy.json5` 中以原生方式宣告 `topics
 
 ### 2. 實作契約的生產者 [#2-a-producer-that-implements-the-contract]
 
-生產者節點在 `manifest.implements` 中宣告其所實作的契約。每個項目透過 `(name, tag)` 指定契約，並為此插槽定義一個 `link_id`。接著生產者必須在其 `interfaces` 區塊中，透過該 `link_id` 將契約中的**每一個**成員逐一列為明確的契約支援項目：
+生產者節點在 `manifest.implements` 中宣告其所實作的契約。每個項目透過 `(name, tag)` 指定契約，並為此插槽定義一個 `link_id`。接著生產者必須在其 `interfaces` 區塊中，透過該 `link_id` 將契約中的**每一個**成員逐一列為明確的契約支援項目：自身發出的主題列在 `topics.emits` 下，[由消費者發出](/zh-hant/advanced_guides/two_way_contracts/)的主題列在 `topics.consumes` 下，服務與動作則列在 `exposes` 下：
 
 <Tabs>
   <TabItem label="Python">
@@ -201,7 +201,7 @@ Peppy 節點既可以在自身的 `peppy.json5` 中以原生方式宣告 `topics
 
 #### 必須完整實作 [#full-coverage-is-mandatory]
 
-參照某個插槽的契約支援項目集合，必須將該契約的每一個成員不多不少剛好涵蓋一次。不完整的實作在 `node add` / `node sync` 時會被拒絕，並為每個不符規定的插槽一次彙整列出所有缺少、未知、重複與種類錯誤的項目：
+參照某個插槽的契約支援項目集合，必須將該契約的每一個成員不多不少剛好涵蓋一次。不完整的實作在 `node add` / `node sync` 時會被拒絕，並為每個不符規定的插槽一次彙整列出所有缺少、未知、重複與種類錯誤的項目，以及所有列在錯誤方向的主題：
 
 ```
 contract `uvc_camera:v1` (implements slot `cam`) is not fully implemented: every
@@ -216,9 +216,9 @@ referencing link_id `cam`; missing: [video_stream_info (service), set_contrast (
 `implements` 的 `link_id` 與 `depends_on.{nodes,contracts,daemon,pairings,pairing_observers}` 的 `link_id` 共用同一個扁平命名空間，任何名稱衝突在解析時即會遭到拒絕。方向性亦有嚴格區分：
 
 - `services.exposes` 與 `actions.exposes` 只能參照 `manifest.implements` 插槽。
-- `topics.emits` 可參照 `manifest.implements` 插槽或 `depends_on.pairings` 插槽，因為[配對](/zh-hant/advanced_guides/pairing/)角色同時會產出與消費文件中的主題。
+- `topics.emits` 可參照 `manifest.implements` 插槽、`depends_on.pairings` 插槽（因為[配對](/zh-hant/advanced_guides/pairing/)角色同時會產出與消費文件中的主題），或 `depends_on.contracts` 插槽（指定[由契約消費者發出](/zh-hant/advanced_guides/two_way_contracts/)的主題）。
 - `services.consumes` 與 `actions.consumes` 只能參照 `depends_on.{nodes,contracts}` 插槽；配對文件只宣告主題，沒有可供消費的服務或動作。
-- `topics.consumes` 除此之外還可參照 `depends_on.pairings` 插槽（指定對方角色發出的主題），或 `depends_on.pairing_observers` 插槽（指定被觀察角色發出的主題）。
+- `topics.consumes` 除此之外還可參照 `depends_on.pairings` 插槽（指定對方角色發出的主題）、`depends_on.pairing_observers` 插槽（指定被觀察角色發出的主題），或 `manifest.implements` 插槽（指定由契約消費者發出的主題）。
 
 建議為 `implements` 的 `link_id` 挑選簡短且具語意的名稱（如 `cam`、`collision`、`hw_ready`、`moves`），與消費端風格一致，而不必重複抄寫完整契約名稱。
 
@@ -350,6 +350,8 @@ the document already fixes the length at 3
 </Tabs>
 
 消費者從不點名任何特定生產者節點。它只指名契約，由啟動器完成配對繫結。
+
+若消費者也會向生產者傳送命令，則須將契約中由消費者發出的主題列在 `topics.emits` 下：請參閱[雙向契約](/zh-hant/advanced_guides/two_way_contracts/)。
 
 #### 節點相依僅公開原生介面 [#node-dependencies-expose-native-interfaces-only]
 

@@ -15,7 +15,7 @@ Peppy 节点既可以在自身的 `peppy.json5` 中原生声明 `topics`、`serv
 
 ### 1. 契约文档 [#1-the-contract-document]
 
-契约以独立文件的形式存放在 Peppy 扫描的仓库中（参见[仓库](/zh-hans/advanced_guides/repositories/)）。它使用 `peppy_schema: "contract/v1"`，声明与节点中相同结构的 `topics` / `services` / `actions`，只是 `interfaces` 块本身即代表契约，不再区分 `emits` / `consumes`：
+契约以独立文件的形式存放在 Peppy 扫描的仓库中（参见[仓库](/zh-hans/advanced_guides/repositories/)）。它使用 `peppy_schema: "contract/v1"`，声明与节点中相同结构的 `topics` / `services` / `actions`，只是 `interfaces` 块本身即代表契约。它不区分 `emits` / `consumes`：每个话题都由实现方发布，除非该话题标明 [`emitted_by: "consumer"`](/zh-hans/advanced_guides/two_way_contracts/)：
 
 ```json5
 // depth_camera/peppy.json5 (inside a registered repo)
@@ -124,7 +124,7 @@ Peppy 节点既可以在自身的 `peppy.json5` 中原生声明 `topics`、`serv
 
 ### 2. 实现契约的生产者 [#2-a-producer-that-implements-the-contract]
 
-生产者节点在 `manifest.implements` 中声明自己实现某份契约。每条声明通过 `(name, tag)` 指定契约，并为该槽位分配一个 `link_id`。随后，生产者必须在 `interfaces` 部分将契约中的**每一个**成员都显式列为由契约支撑的条目，并通过该 `link_id` 引用对应槽位：
+生产者节点在 `manifest.implements` 中声明自己实现某份契约。每条声明通过 `(name, tag)` 指定契约，并为该槽位分配一个 `link_id`。随后，生产者必须在 `interfaces` 部分将契约中的**每一个**成员都显式列为由契约支撑的条目，并通过该 `link_id` 引用对应槽位：自身发布的话题列在 `topics.emits` 下，由[消费者发布](/zh-hans/advanced_guides/two_way_contracts/)的话题列在 `topics.consumes` 下，服务和动作则列在 `exposes` 下：
 
 <Tabs>
   <TabItem label="Python">
@@ -201,7 +201,7 @@ Peppy 节点既可以在自身的 `peppy.json5` 中原生声明 `topics`、`serv
 
 #### 必须完整覆盖 [#full-coverage-is-mandatory]
 
-引用某个槽位的所有契约支撑条目必须完整覆盖该契约的每一个成员，每个成员出现且仅出现一次，不得多出额外条目。部分实现会在 `node add` / `node sync` 阶段被拒绝，并为每个不完整的槽位一次性汇总输出完整差异，同时列出所有缺失、未知、重复和类型错误的条目：
+引用某个槽位的所有契约支撑条目必须完整覆盖该契约的每一个成员，每个成员出现且仅出现一次，不得多出额外条目。部分实现会在 `node add` / `node sync` 阶段被拒绝，并为每个不完整的槽位一次性汇总输出完整差异，同时列出所有缺失、未知、重复和类型错误的条目，以及所有列在错误一侧的话题：
 
 ```
 contract `uvc_camera:v1` (implements slot `cam`) is not fully implemented: every
@@ -216,9 +216,9 @@ referencing link_id `cam`; missing: [video_stream_info (service), set_contrast (
 `implements` 的 `link_id` 与 `depends_on.{nodes,contracts,daemon,pairings,pairing_observers}` 的 `link_id` 共用同一个扁平命名空间，冲突会在解析时被拒绝。引用方向同样受约束：
 
 - `services.exposes` 和 `actions.exposes` 只能引用 `manifest.implements` 槽位。
-- `topics.emits` 可以引用 `manifest.implements` 槽位或 `depends_on.pairings` 槽位，因为[配对](/zh-hans/advanced_guides/pairing/)角色既会发布文档中定义的话题，也会消费话题。
+- `topics.emits` 可以引用 `manifest.implements` 槽位；可以引用 `depends_on.pairings` 槽位，因为[配对](/zh-hans/advanced_guides/pairing/)角色既会发布文档中定义的话题，也会消费话题；还可以引用 `depends_on.contracts` 槽位，指定由[契约的消费者发布](/zh-hans/advanced_guides/two_way_contracts/)的话题。
 - `services.consumes` 和 `actions.consumes` 只能引用 `depends_on.{nodes,contracts}` 槽位；配对文档仅声明话题，因此不存在可消费的服务或动作。
-- `topics.consumes` 除了上述槽位外，还可以引用 `depends_on.pairings` 槽位（指定对端角色发布的话题）或 `depends_on.pairing_observers` 槽位（指定被观察角色发布的话题）。
+- `topics.consumes` 除了上述槽位外，还可以引用 `depends_on.pairings` 槽位（指定对端角色发布的话题）、`depends_on.pairing_observers` 槽位（指定被观察角色发布的话题）或 `manifest.implements` 槽位（指定由契约的消费者发布的话题）。
 
 请为 `implements` 槽位选择简洁且语义清晰的短名称（如 `cam`、`collision`、`hw_ready`、`moves`），与消费端风格保持一致，不必照抄契约名称。
 
@@ -350,6 +350,8 @@ the document already fixes the length at 3
 </Tabs>
 
 消费者从不指定具体的生产者节点，只声明所需契约，由启动器完成匹配。
+
+如果消费者还需要向生产者发送命令，则应将契约中由消费者发布的话题列在 `topics.emits` 下，参见[双向契约](/zh-hans/advanced_guides/two_way_contracts/)。
 
 #### 节点依赖仅暴露原生接口 [#node-dependencies-expose-native-interfaces-only]
 

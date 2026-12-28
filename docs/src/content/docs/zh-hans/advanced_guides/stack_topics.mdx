@@ -129,6 +129,7 @@ instances: [
 - **低于声明频率的 75 %** 时，该话题被标记为异常。
 - **达到或超过 85 %** 时，已标记的话题恢复正常。两者之间的迟滞区间可以避免频率在阈值附近波动时反复切换状态。
 - **刚启动时**，在守护进程跟踪满一个统计窗口（5 秒，或按声明频率发布 5 条消息所需时间，取较大者）之前，不会对该话题做出判定。若满一个窗口后仍未发布任何消息，则频率为 0 Hz，并会被标记。
+- **[双向契约](/zh-hans/advanced_guides/two_way_contracts/)的指令**会针对写入者槽位所连接的每个设备分别判定。`on_demand` 写入者的指令只测量、不判定：这类写入者在两个轮次之间不会发送任何内容，在轮次内也可能不发送。
 - **配对话题**仅在其槽位绑定了对端时才参与判定，且针对每个对端独立判定。没有对端时，节点无发送对象。当已标记话题的对端离开后，不再对其进行判定，该话题也会从实例的已标记话题列表中移除。
 - **正在停止的实例**从停止流程一开始便不再参与判定：关闭中的节点不会继续发布。没有运行进程的实例不存在已标记话题。
 
@@ -141,7 +142,7 @@ instances: [
   ```
   Instance 'arm_1' of node 'arm_driver:v1' publishes topic `joint_state (contract arm:v1)` at 31.2 Hz, below 75 % of its declared rate of 100 Hz
   Instance 'arm_1' of node 'arm_driver:v1' publishes topic `joint_state (contract arm:v1)` at 98.7 Hz, back at 85 % or more of its declared rate of 100 Hz
-  Instance 'arm_1' of node 'arm_driver:v1' publishes topic `state (pairing arm_link:v1) to leader_1@core_b` no more: its peer left while the topic was below its declared rate of 250 Hz
+  Instance 'arm_1' of node 'arm_driver:v1' publishes topic `state (pairing arm_link:v1) to leader_1@core_b` no more: its recipient left while the topic was below its declared rate of 250 Hz
   ```
 
 话题变慢不会产生其他副作用。实例的健康检查保持独立：`degraded` 状态的实例仍然存活并正常响应健康检查，守护进程绝不会因为话题频率不达标而终止或重启实例。
@@ -177,7 +178,7 @@ instances: [
 
 话题测量始终开启，并被设计为尽量不干扰正常消息传输：
 
-- 每条消息携带 26 字节的附加元数据：生产者流标识、消息序号和发布时间戳。如果某条消息的附加元数据采用其他格式（例如由不同版本的 Peppy 构建的节点写入），消息本身仍会正常投递，仅跳过测量。
+- 每条消息携带 34 字节的附加元数据：生产者流标识、消息序号、发布时间戳，以及[双向契约](/zh-hans/advanced_guides/two_way_contracts/)的写入者发送指令时所处的轮次（其他消息的该字段均为零）。如果某条消息的附加元数据采用其他格式（例如由不同版本的 Peppy 构建的节点写入），消息本身仍会正常投递，仅跳过测量。
 - 生产者为每个话题维护一个计数器，订阅者为每个发送消息的生产者保留固定大小的内存，用于存放计数器和最近 128 条投递耗时。每个订阅最多同时测量 64 个生产者；超出时保留最近活跃的 64 个，但所有生产者的消息都会照常投递。
 - 消息经过时仅递增计数器并写入一次投递耗时。百分位数和频率仅在命令或守护进程查询时才进行计算。
 

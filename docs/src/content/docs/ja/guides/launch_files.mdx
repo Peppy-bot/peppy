@@ -350,7 +350,7 @@ instances: [
 ```
 
 - **`required`**：これらの変数がないとインスタンスを実行できません。起動元のシェルに 1 つでも欠けている場合、何も変更する前に起動が拒否されます。
-- **`optional`**：起動元のシェルに存在する変数だけをインスタンスに渡します。存在しない変数は環境の未設定のままとなり、その扱いはノード側で判断します。
+- **`optional`**：起動元のシェルに存在する変数だけをインスタンスに渡します。存在しない変数はインスタンスの環境で未設定のままとなり、その扱いはノード側で判断します。
 
 どちらのリストも省略できます。このオブジェクト形式が `env_from_launch` の唯一の書式です。
 
@@ -383,10 +383,10 @@ Peppy が検証するのは `required` に挙げられた変数名だけで、�
 #### 起動変数の仕組み [#how-launch-variables-work]
 
 - **スタックの生存期間を通じた単一スナップショット**：`peppy stack launch` は起動元シェルの環境を 1 回だけ送信します。デーモンはランチャーとそのフラグメントが宣言した各変数名の値だけをメモリ上に保持し、他のエントリーはすべて破棄します。スタックが起動するすべてのインスタンス（最初の起動、後の `peppy stack join`、MCP や外部クライアントからの `stack.join`）は、このスナップショットを参照します。
-- **使用できない値がある場合は変数名を報告**：値は空であってはならず、すべてのノードへそのまま渡せるよう英字、数字、および `_ - . / : , = @ + %` のみで構成されている必要があります。`required` 変数にこれ以外の値が入っている場合は起動が拒否されます。`optional` 変数の場合は未設定扱いとなり、その変数名を含む警告が出力されます。
+- **使用できない値がある場合は変数名を報告**：値は空であってはならず、すべてのノードへそのまま渡せるよう英字、数字、および `_ - . / : , = @ + %` のみで構成されている必要があります。`required` 変数にこれ以外の値が入っている場合は起動が拒否されます。`optional` 変数の場合は、インスタンスを実行するデーモンが [`launch_variables_from_environment`](/ja/advanced_guides/daemon_config/#launch_variables_from_environment-launch-variables-this-daemon-holds) でその変数を保持していない限り未設定のままとなり、起動時に変数名を示す警告が出力されます。
 
   ```text
-  launch variables: the shell that launches holds `UPLOAD_URL` empty or with characters that a node cannot receive, so the launch keeps no value of it and no instance gets it. A value must not be empty, and must hold letters, digits and `_ - . / : , = @ + %` only
+  launch variables: the shell that launches holds `UPLOAD_URL` empty or with characters that a node cannot receive, so the launch keeps no value of it and no instance gets it from the launch. A value must not be empty, and must hold letters, digits and `_ - . / : , = @ + %` only
   ```
 - **join では何も追加されない**：join は環境変数を送信しません。別のキーや別のエンドポイントを持つシェル（あるいはキーを持たないシェル）から `peppy stack join` を実行しても、インスタンスが受け取る値は `robot_membership:v1` 経由の `stack.join` と完全に同じ、最初の launch 時の値です。値を変更するにはスタックを起動し直してください。
 - **新しい起動では初期化される**：`peppy stack reset`、スタックを置き換える新しい launch、またはデーモン停止によりスナップショットは破棄されます。新しい launch は自身のシェルの値のみを保持し、前のスタックの値は引き継ぎません。
@@ -408,7 +408,7 @@ Peppy が検証するのは `required` に挙げられた変数名だけで、�
 
 | インスタンスの起動方法 | 受け取る環境変数 |
 |---|---|
-| `peppy stack launch`（コーディネーター） | コーディネーターデーモンのランタイム環境 ＋ launch が保持する `env_from_launch` の値 ＋ `env_vars` ＋ launch 側で未指定かつコーディネーターデーモンが `launch_variables_from_environment` で保持している各 `optional` 起動変数。`required` 変数が欠けている場合は起動を拒否。 |
+| `peppy stack launch`（コーディネーター） | コーディネーターデーモンのランタイム環境 ＋ launch が保持する `env_from_launch` の値 ＋ `env_vars` ＋ launch が値を保持しておらず、コーディネーターデーモンが `launch_variables_from_environment` で保持している各 `optional` 起動変数。`required` 変数が欠けている場合は起動を拒否。 |
 | `peppy stack join`（コーディネーター） | 上と同じく、そのスタックの launch が保持していた値とコーディネーターデーモンが保持する値。join を実行したシェルからは何も渡さない。`required` 変数が欠けている場合は join を拒否。 |
 | `robot_membership:v1` 経由の join（MCP / API） | `peppy stack join` と同じ。 |
 | 任意のリモートピア | ピアデーモンのランタイム環境 ＋ `env_vars` ＋ ピアデーモンが `launch_variables_from_environment` で保持している各 `optional` 起動変数。launch の値は一切渡さない（`required` を持つインスタンスはピアで起動不可、`optional` はピアデーモンにない場合未設定）。 |
@@ -457,7 +457,7 @@ the join needs `TOOL_KEY`, and the launch of the stack did not hold it, or held 
 
 ノードが宣言したすべての `depends_on` スロットを `link_id` をキーとして配線します。
 
-- **プロデューサースロット**（`depends_on.nodes` / `depends_on.contracts`）：接続先プロデューサーのインスタンス ID（`one` / `zero_or_one` ならスカラー、`one_or_more` / `zero_or_more` なら配列）。
+- **プロデューサースロット**（`depends_on.nodes` / `depends_on.contracts`）：接続先プロデューサーのインスタンス ID（`one` / `zero_or_one` ならスカラー、`one_or_more` / `zero_or_more` なら配列）。[プロデューサーへコマンドを送る](/ja/advanced_guides/two_way_contracts/)スロットも同じ方法でリンクします。1 つのプロデューサーに対して互いに両立しない 2 つのライターがある場合、起動は拒否されます。
 - **ペアリング参加者スロット**（`depends_on.pairings`）：ピアインスタンス ID を `"<peer>"` 形式で指定（ピア側に該当スロットが複数ある場合は `"<peer>/<peer_link_id>"`）。カーディナリティに応じてスカラーまたは配列にします。
 - **オブザーバースロット**（`depends_on.pairing_observers`）：観測元インスタンス ID を `"<source>"` または `"<source>/<source_link_id>"` で指定（カーディナリティに応じてスカラーまたは配列、順序は保持されます）。
 
@@ -712,7 +712,7 @@ Linux では、デフォルトのコアノード名は `/var/lib/dbus/machine-id
 その他のタイムアウト詳細：
 
 - **全体の上限時間**：launch または join の総所要時間に上限を設けるには `--max-timeout-secs` を指定します。
-- **クライアントウォッチドッグ**：CLI はデーモンからの出力が `max(アイドル上限) + 60 秒` 途絶えると終了コード `1` で終了し、デーモン側でキャンセルが発動します。MCP の `robot_membership` `join` ツールでは、デーモン側のタイムアウトが先に表面化するよう `progress_timeout_ms` を少なくとも `660000`（660 秒）に設定してください。
+- **クライアントウォッチドッグ**：CLI はデーモンからの出力が `max(idle budgets) + 60 s`（アイドル上限の最大値に 60 秒を加えた時間）途絶えると終了コード `1` で終了し、デーモン側でキャンセルが発動します。MCP の `robot_membership` `join` ツールでは、デーモン側のタイムアウトが先に表面化するよう `progress_timeout_ms` を少なくとも `660000`（660 秒）に設定してください。
 - **Cargo の進捗表示**：遅いクレートのダウンロード中もアイドルタイマーがリセットされ続けるよう、ビルド時は（上書きされない限り）自動的に `CARGO_TERM_PROGRESS_WHEN=always` と `CARGO_TERM_PROGRESS_WIDTH=80` が設定されます。
 - **セットアップタイムアウト**：run フェーズ内では、各ノードの [`setup_timeout_secs`](/ja/guides/node_stack/#how-an-instance-starts)（最大 540 秒）も独立して適用されます。
 - **タイムアウト時のクリーンアップ**：中断された `add` はノードを公開しません（進行中のコード生成はワーカースレッド上で完了した後に一時ディレクトリを削除します）。中断された `build` はビルドプロセスを強制終了し、中断された `run` は起動途中のインスタンスを停止します（準備完了シグナル送信後ならグレースフルに、送信前なら強制終了）。タイムアウトした `launch` はスタックをクリアし、タイムアウトした `join` はそのコピーをロールバックして既存スタックを維持します。
@@ -1119,7 +1119,7 @@ link rules hold: slot keys, vacancies, pairing coverage, observation sources and
 1. **選択結果と調整**：選択されたすべての軸、コピー、適用された調整（旧値 -> 新値と定義元ファイル）、スキップされた調整（満たされなかったガード条件）。
 2. **クロックと再起動ポリシー**：インスタンスごとの有効なクロックドメインおよび再起動ポリシー（設定元を含む）。
 3. **デーモンスコープ**：エクスポージャーおよびキャッシュ済みノードの [`daemon_scopes`](#daemon_scopes-optional) を検証します（キャッシュになくスキップされたノードマニフェストも注記されます）。
-4. **起動変数**：すべての `required` [`env_from_launch`](#env_from_launch-optional) 変数（``launch variables: the launch needs `A` from the shell that launches: ...``）とすべての `optional` 変数（``launch variables: the launch takes `B` from the shell that launches when that shell holds it: ...``）を、`robot_membership` スコープから join 可能なインスタンスも含めて受け取るインスタンスとともに一覧表示します。また、コーディネーター以外に配置された起動変数付きインスタンス（必須変数により起動が拒否されるものと、任意変数なしで起動するもの）も警告します。このコマンドは環境変数を読み取らないため、値が未設定でも失敗しません。
+4. **起動変数**：すべての `required` [`env_from_launch`](#env_from_launch-optional) 変数（``launch variables: the launch needs `A` from the shell that launches: ...``）とすべての `optional` 変数（``launch variables: the launch takes `B` from the shell that launches when that shell holds it: ...``）を、`robot_membership` スコープから join 可能なインスタンスも含めて受け取るインスタンスとともに一覧表示します。また、コーディネーター以外に配置された起動変数付きインスタンスも指摘します。対象は、必須変数があるため起動が拒否されるものと、任意変数のうち配置先マシンのデーモンが [`launch_variables_from_environment`](/ja/advanced_guides/daemon_config/#launch_variables_from_environment-launch-variables-this-daemon-holds) で保持しているものだけを受け取って起動するものです。このコマンドは環境変数もデーモンも参照しないため、値が未設定でも失敗せず、デーモンが保持している変数の名前も表示しません。
 5. **リンクルール**：キャッシュ済みのノードマニフェストを読み込み、スロットキー、空スロット、ペアリング網羅性、オブザーベーション元、クロック一致を検証します（キャッシュにマニフェストがない場合は注記を出してスキップします。キャッシュを埋めるには `peppy repo refresh` を実行してください）。コントラクト実装の一致検証は起動時のみ行われます。
 
 stdout に出力されるのは有効なフラット `launcher/v1` ファイルであるため、ファイルへリダイレクトして手動編集し、そのまま起動できます（ただし `robot_membership` スコープを含むランチャーは動的なコピー軸が必要なため、そのインスタンスを削除しない限りフラット起動はできません）。`@machine` で配置されたコピーの各パーツは、フラットファイル内ではそのコピー用の `core_nodes` リンクへ展開されます。

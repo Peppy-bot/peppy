@@ -20,7 +20,7 @@ import helloReceiverPythonTest from '../../guides/snippets/python/hello_receiver
 
 执行 `peppy node sync` 后，会在生产绑定旁生成两棵模块树，并在每次同步时自动重新生成：
 
-- `peppygen.mock`（Python）或 `peppygen::mock`（Rust）为每个依赖、配对与观察者槽位提供一个模块，按 `link_id` 命名并归入对应命名空间：`mock.deps.<link_id>`、`mock.pairings.<link_id>`、`mock.observed.<link_id>`。每个模块提供一个 `Mock`，其中为槽位承载的每个接口提供按接口命名的强类型子接口。如果某个接口的名称与 `Mock` 自身方法或属性冲突（`start`、`stop`、`session`、`router`、`instance_id`、`node_instance_id`、`self`、`cls`），则以 `<link_id>_<name>` 访问：例如 `robot_stop` 槽位的 `stop` 服务位于 `mocks.deps.robot_stop.robot_stop_stop`，与模拟对象自身的 `stop()` 区分开。
+- `peppygen.mock`（Python）或 `peppygen::mock`（Rust）为每个依赖、配对与观察者槽位提供一个模块，按 `link_id` 命名并归入对应命名空间：`mock.deps.<link_id>`、`mock.pairings.<link_id>`、`mock.observed.<link_id>`。每个模块提供一个 `Mock`，其中为槽位承载的每个接口提供按接口命名的强类型子接口。如果某个接口的名称与 `Mock` 自身方法或属性冲突（`start`、`stop`、`session`、`router`、`device`、`instance_id`、`node_instance_id`、`self`、`cls`），则以 `<link_id>_<name>` 访问：例如 `robot_stop` 槽位的 `stop` 服务位于 `mocks.deps.robot_stop.robot_stop_stop`，与模拟对象自身的 `stop()` 区分开。
 - `peppygen.fixtures`（Python）或 `peppygen::fixtures`（Rust）提供测试框架（`fixtures.harness`），以及用于观察和驱动节点**自身**对外接口的强类型夹具：`fixtures.emitted_topics.<topic>`、`fixtures.exposed_services.<service>`、`fixtures.exposed_actions.<action>`。
 
 两棵模块树都绝不会泄漏到生产构建中：
@@ -346,6 +346,127 @@ active.complete(&plan_motion::ResultResponseData::new(12)).await?;
 </Tabs>
 
 `next_goal` 在超时范围内等待节点发送目标并返回带解码 `request` 的待定目标。`refuse(kind, message)` 以该动作的[失败类型](/zh-hans/advanced_guides/actions/#how-a-goal-ends)拒绝目标；`accept` 返回活跃目标句柄，随后可用 `publish_feedback` 发送强类型反馈，并用 `complete`、`fail(kind, message)` 或 `complete_cancelled(reason, ...)` 结束目标。节点生成的客户端会把拒绝与失败解析为动作的强类型 `Failure`，并能读出取消目标的原因。要测试节点的取消路径，可在活跃目标上等待 `cancel_signal()`（节点请求取消或节点离线时触发），通过 `cancel_cause()` 读取原因（Python 中 `cancel_reason()` 返回文字原因），再调用 `complete_cancelled` 结束目标。`is_cancelled()` 则用于非阻塞轮询取消状态。
+
+### 双向契约 [#two-way-contracts]
+
+[双向契约](/zh-hans/advanced_guides/two_way_contracts/)的两侧各有一套测试接口。两者都遵循守护进程的规则：同一时刻只有一个写入方，轮次会结束，拒绝时会指明当前持有者。下文中的名称均取自该指南的 `velocity_drive` 契约。
+
+**待测节点接收命令**：测试框架将节点作为设备提供，并以其 `implements` 条目的 `link_id` 命名。`writer_as` 将一个写入方链接到该设备，`acquire` 开始一个轮次，来自 `fixtures.consumed_topics` 的发布器则在指定轮次中发送命令，即使该轮次已经结束也可以发送：
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.fixtures.consumed_topics.drive import velocity_commands
+from peppylib import WriteAccess, WriteAccessHeld
+
+base = h.devices.drive
+first = await base.writer_as("first", WriteAccess.OnDemand)
+second = await base.writer_as("second", WriteAccess.OnDemand)
+commands = await velocity_commands.Publisher.declare(first)
+
+grant = await first.acquire()
+await commands.publish_in_turn(grant.turn, velocity_commands.Message(velocity=0.5))
+with pytest.raises(WriteAccessHeld):
+    await second.acquire()
+
+# The turn ends, and a command of it that arrives late changes nothing.
+await grant.release()
+await commands.publish_in_turn(grant.turn, velocity_commands.Message(velocity=2.0))
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::fixtures::consumed_topics::drive::velocity_commands;
+use peppygen::{Error, WriteAccess};
+use std::assert_matches;
+
+let base = harness.devices.drive.clone();
+let first = base.writer_as("first", WriteAccess::OnDemand).await?;
+let second = base.writer_as("second", WriteAccess::OnDemand).await?;
+let commands = velocity_commands::Publisher::declare(&first).await?;
+
+let grant = first.acquire().await?;
+let turn = grant.turn();
+commands
+    .publish_in_turn(turn, &velocity_commands::Message { velocity: 0.5 })
+    .await?;
+assert_matches!(second.acquire().await, Err(Error::WriteAccessHeld { .. }));
+
+// The turn ends, and a command of it that arrives late changes nothing.
+grant.release().await;
+commands
+    .publish_in_turn(turn, &velocity_commands::Message { velocity: 2.0 })
+    .await?;
+```
+  </TabItem>
+</Tabs>
+
+如果节点的 `admit_writers` 拒绝该写入方，`writer_as` 会失败并附带节点给出的原因。
+
+对接收轮次的代码做单元测试时，无需使用测试框架。`peppylib` 测试模块中的 `MockTurns` 可以开始和结束轮次，既不需要守护进程，也不需要任何消息：
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppylib.testing import MockTurns
+
+turns = MockTurns()
+first = await turns.start("first")
+assert first.is_active()
+
+await turns.start("second")  # one turn at a time: the first one ends
+assert first.try_apply() is None
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppylib::testing::MockTurns;
+
+let turns = MockTurns::default();
+let first = turns.start("first").await;
+assert!(first.is_active());
+
+turns.start("second").await; // one turn at a time: the first one ends
+assert!(first.try_apply().is_none());
+```
+  </TabItem>
+</Tabs>
+
+**待测节点发送命令**：该槽位的模拟对象就是一个设备。它的命令主题会返回每条命令及其所属的轮次，它的 `device` 会指明当前写入方，并可链接其他写入方，因此测试可以在节点请求该设备之前就先占用它：
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppylib import WriteAccess
+
+base = h.mocks.deps.base
+turn, command = await base.velocity_commands.next()
+assert command.velocity == 0.5
+assert base.device.turn() == turn
+assert base.device.writer().instance.instance_id == h.instance_id
+
+other = await base.device.writer_as("other", WriteAccess.OnDemand)
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::WriteAccess;
+
+let base = &mut mocks.deps.base;
+let (turn, command) = base
+    .velocity_commands
+    .next()
+    .await?
+    .expect("the subscription should be open");
+assert_eq!(command.velocity, 0.5);
+assert_eq!(base.device.turn(), Some(turn));
+let writer = base.device.writer().expect("the node drives");
+assert_eq!(writer.instance.instance_id, harness.instance_id());
+
+let other = base.device.writer_as("other", WriteAccess::OnDemand).await?;
+```
+  </TabItem>
+</Tabs>
 
 ### 配对对端 [#pairing-peers]
 
@@ -694,7 +815,7 @@ let (mut harness, mut mocks) = Harness::start_with(
 
 测试框架在 `standalone-core` 身份上运行与守护进程完全相同的请求处理器来提供时钟服务，因此[系统时钟](/zh-hans/advanced_guides/system_clock/)中的全部功能都能在测试中工作：`peppylib::clock::synchronize` / `peppylib.clock.synchronize` 可完成 NTP 风格同步（受 `setup` 前的就绪屏障保护，因此 `setup` 内调用同步不会与发现竞态），`subscribe` 可接收节拍，`peppygen::clock::init` 返回的实例时钟也会按启动模式工作。服务端控制入口为 `harness.clock`，通过 `clock` 配置项在三种模式中选择。在全部三种模式下，`clock` 服务都像真实守护进程一样以操作系统时钟应答，因此 `synchronize` 在每种模式下都能正常完成。
 
-**`wall`（默认）**模拟实例读取本机时钟：服务时间戳和 10 Hz 节拍流均来自操作系统时钟。`set_offset_ns` 可以按有符号偏移量平移时钟服务返回的每个时间戳，让你在不修改宿主机时钟的前提下编写“守护进程时钟与本机不一致”的测试并验证节点的偏移处理逻辑：
+**`wall`（默认）** 模拟实例读取本机时钟：服务时间戳和 10 Hz 节拍流均来自操作系统时钟。`set_offset_ns` 可以按有符号偏移量平移时钟服务返回的每个时间戳，让你在不修改宿主机时钟的前提下编写“守护进程时钟与本机不一致”的测试并验证节点的偏移处理逻辑：
 
 <Tabs>
   <TabItem label="Python">

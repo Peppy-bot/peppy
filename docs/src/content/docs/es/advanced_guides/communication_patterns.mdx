@@ -1,11 +1,11 @@
 ---
 title: Elegir un patrón de comunicación
-description: Elige entre topics, servicios, acciones, emparejamiento, implementación de contratos y el almacén de datos con una guía comparativa
+description: Elige entre topics, servicios, acciones, emparejamiento, contratos y el almacén de datos con una guía comparativa
 sidebar:
   order: 1
 ---
 
-Peppy ofrece a los nodos cinco formas de intercambiar datos: [topics](/es/advanced_guides/topics/), [servicios](/es/advanced_guides/services/), [acciones](/es/advanced_guides/actions/), [emparejamiento](/es/advanced_guides/pairing/) y el [almacén de datos](/es/advanced_guides/datastore/). Sobre las tres primeras, la [implementación de contratos](/es/advanced_guides/contract_implementation/) no cambia *qué* fluye, sino *quién* puede estar en el otro extremo. Cada mecanismo tiene su propia guía; esta página sirve como mapa para elegir el adecuado antes de escribir un manifiesto. Todos ellos conectan dos nodos: para código al que un nodo llama directamente como función, consulta [Elegir entre un nodo y una biblioteca compartida](/es/advanced_guides/node_or_library/).
+Peppy ofrece a los nodos seis formas de intercambiar datos: [topics](/es/advanced_guides/topics/), [servicios](/es/advanced_guides/services/), [acciones](/es/advanced_guides/actions/), [contratos bidireccionales](/es/advanced_guides/two_way_contracts/), [emparejamiento](/es/advanced_guides/pairing/) y el [almacén de datos](/es/advanced_guides/datastore/). Sobre las tres primeras, la [implementación de contratos](/es/advanced_guides/contract_implementation/) no cambia *qué* fluye, sino *quién* puede estar en el otro extremo. Cada mecanismo tiene su propia guía; esta página sirve como mapa para elegir el adecuado antes de escribir un manifiesto. Todos ellos conectan dos nodos: para código al que un nodo llama directamente como función, consulta [Elegir entre un nodo y una biblioteca compartida](/es/advanced_guides/node_or_library/).
 
 La decisión se reduce a dos preguntas independientes:
 
@@ -19,6 +19,7 @@ La decisión se reduce a dos preguntas independientes:
 | [Topics](/es/advanced_guides/topics/) | Flujo unidireccional desde un productor hacia sus consumidores | El productor, cada vez que tiene datos | Continuo mientras el productor está en ejecución | Lecturas de sensores, fotogramas de cámara, actualizaciones de estado |
 | [Servicios](/es/advanced_guides/services/) | Una solicitud y una respuesta o una respuesta de error | El consumidor | Un intercambio acotado por llamada | Consultas, interruptores, cálculos puntuales rápidos |
 | [Acciones](/es/advanced_guides/actions/) | Objetivo de entrada, flujo de retroalimentación de salida y resultado al finalizar | El consumidor lanza un objetivo; el productor lo lleva hasta su fin | Una tarea discreta con inicio, fin y cancelación explícitos; finaliza si su emisor desaparece | Navegación, movimientos de brazo, rutinas de calibración |
+| [Contrato bidireccional](/es/advanced_guides/two_way_contracts/) | Los topics del implementador hacia todos los consumidores y un flujo de comandos desde un solo consumidor a la vez | El implementador para sus topics; el escritor para sus comandos | Continuo; el dispositivo sigue en marcha cuando su escritor lo suelta o cae, y acepta al siguiente | Comandos a un dispositivo que varios nodos dirigen por turnos y que otros observan |
 | [Emparejamiento](/es/advanced_guides/pairing/) | Dos flujos unidireccionales independientes bajo un mismo contrato de dos roles | Cualquiera de los lados, cada vez que tiene datos | Continuo mientras ambas instancias viven; se disuelve cuando cualquiera de ellas cae | Lazos de control internos entre dos instancias concretas |
 | [Almacén de datos](/es/advanced_guides/datastore/) | Escribir un valor pequeño y leerlo más tarde | Escritor y lector, en momentos independientes | El valor persiste en el nodo núcleo hasta que se sobrescribe o se elimina; una clave que pertenece a una instancia mediante `store_exclusive` se elimina cuando finaliza su proceso propietario | Resultados de calibración y otros valores que sobreviven al nodo que los escribió |
 
@@ -28,6 +29,7 @@ Las mismas opciones, formuladas tal como suele expresarse el requisito:
 - «El panel se inicia después del robot y aun así muestra su modo actual.» Un **topic que retiene** su último valor: un consumidor que se suscribe más tarde lo lee de inmediato. Consulta [Retener el último valor](/es/advanced_guides/topics/#retaining-the-latest-value).
 - «¿Está abierta la pinza en este momento?» Un **servicio**: necesitas una respuesta, esperas brevemente por ella y el intercambio termina.
 - «Mueve el brazo a esta postura, envía el progreso de forma continua y avísame cuando termine.» Una **acción**: la tarea tiene un fin definido, informa retroalimentación durante el proceso y puede cancelarse a mitad de ejecución.
+- «Una persona conduce la base con un visor, luego la navegación toma el control y la base nunca se reinicia.» Un **contrato bidireccional**: un solo escritor a la vez, y el dispositivo sobrevive a cada uno de ellos.
 - «El controlador envía consignas a 100 Hz y el brazo devuelve los estados articulares a 1 kHz.» Un **emparejamiento (pairing)**: ambas direcciones pertenecen a una única conversación continua entre dos instancias concretas.
 - «Deja el resultado de la calibración en algún lugar donde el planificador pueda recogerlo cuando arranque.» El **almacén de datos (datastore)**: el lector no necesita estar ejecutándose ni suscrito en el momento en que se produce el valor.
 

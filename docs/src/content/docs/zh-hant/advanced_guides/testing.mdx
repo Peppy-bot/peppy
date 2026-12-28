@@ -1,6 +1,6 @@
 ---
 title: 測試
-description: "無須啟動真實相依節點即可測試節點：透過真實網路線運作的產生型別模擬物件與同程序測試框架，具備確定性就緒檢查且不需使用 sleep"
+description: "無須啟動真實相依節點即可測試節點：自動產生的型別化模擬物件與同程序測試框架皆透過真實傳輸層運作，具備確定性就緒檢查且不需使用 sleep"
 sidebar:
   order: 6
 ---
@@ -12,7 +12,7 @@ import helloReceiverRustTest from '../../guides/snippets/rust/hello_receiver/tes
 import helloReceiverPythonMain from '../../guides/snippets/python/hello_receiver/src/hello_receiver/__main__.py?raw';
 import helloReceiverPythonTest from '../../guides/snippets/python/hello_receiver/tests/test_hello.py?raw';
 
-節點很少能單獨接受測試：它通常會對相依節點消費主題、輪詢服務並發起動作，而單元測試不應該需要把那些真實相依節點一一架設起來。因此，`peppy node sync` 會在產生正式環境繫結的同時，一併產生一套**測試介面**：透過真實網路線扮演每個相依插槽的型別化**模擬物件（mocks）**，以及在同一個程序內將你的節點對接這些模擬物件啟動的**測試框架（harness）**。
+節點很少能單獨接受測試：它通常會對相依節點消費主題、輪詢服務並發起動作，而單元測試不應該需要把那些真實相依節點一一架設起來。因此，`peppy node sync` 會在產生正式環境繫結的同時，一併產生一套**測試介面**：透過真實傳輸層扮演每個相依插槽的型別化**模擬物件（mocks）**，以及在同一個程序內將你的節點對接這些模擬物件啟動的**測試框架（harness）**。
 
 這套工具啟用的測試並非假裝出來的訊息層模擬。模擬物件會透過真實（且為每個測試專屬的暫時性）Honez 路由器發布真正的 Cap'n Proto 酬載，節點會以真實產生的繫結執行其真實 `setup`，而服務與動作也都跑在與正式生產者完全相同的引擎上。你省掉的是其他所有麻煩：不需要常駐程式、不需要堆疊、不需要相依節點的執行檔，也不需要寫任何 sleep，因為啟動過程的每一步都以確定性的就緒柵欄（readiness barrier）把關，而非靠計時器碰運氣。
 
@@ -20,7 +20,7 @@ import helloReceiverPythonTest from '../../guides/snippets/python/hello_receiver
 
 執行 `peppy node sync` 後，正式繫結旁邊會多出兩棵模組樹，每次同步都會重新產生：
 
-- `peppygen.mock`（Python）/ `peppygen::mock`（Rust）會為每個相依、配對與觀察者插槽各產生一個模組，以 `link_id` 命名並依命名空間分組：`mock.deps.<link_id>`、`mock.pairings.<link_id>`、`mock.observed.<link_id>`。每個模組包含一個 `Mock`，其下為該插槽攜帶的每個介面提供對應的型別化子介面，名稱與介面相同。若某介面名稱與 `Mock` 自身保留的名稱（`start`、`stop`、`session`、`router`、`instance_id`、`node_instance_id`、`self`、`cls`）撞名，則改由 `<link_id>_<name>` 存取：例如 `robot_stop` 插槽的 `stop` 服務會是 `mocks.deps.robot_stop.robot_stop_stop`，與模擬物件自身的 `stop()` 並存。
+- `peppygen.mock`（Python）/ `peppygen::mock`（Rust）會為每個相依、配對與觀察者插槽各產生一個模組，以 `link_id` 命名並依命名空間分組：`mock.deps.<link_id>`、`mock.pairings.<link_id>`、`mock.observed.<link_id>`。每個模組包含一個 `Mock`，其下為該插槽攜帶的每個介面提供對應的型別化子介面，名稱與介面相同。若某介面名稱與 `Mock` 自身保留的名稱（`start`、`stop`、`session`、`router`、`device`、`instance_id`、`node_instance_id`、`self`、`cls`）撞名，則改由 `<link_id>_<name>` 存取：例如 `robot_stop` 插槽的 `stop` 服務會是 `mocks.deps.robot_stop.robot_stop_stop`，與模擬物件自身的 `stop()` 並存。
 - `peppygen.fixtures`（Python）/ `peppygen::fixtures`（Rust）提供測試框架（`fixtures.harness`），以及針對節點**自身**對外介面的型別化觀測與呼叫工具：`fixtures.emitted_topics.<topic>`、`fixtures.exposed_services.<service>`、`fixtures.exposed_actions.<action>`。
 
 這兩棵模組樹絕不會外洩進正式建置中：
@@ -296,7 +296,7 @@ assert_eq!(requests.len(), 1);
   </TabItem>
 </Tabs>
 
-`respond_failure` 會以[錯誤回覆](/zh-hant/advanced_guides/services/#error-replies)回應，攜帶該服務的失敗類型（Peppy 內建類型，或該插槽合約宣告的類型）與訊息。節點產生的 `poll` 會將其讀取為該服務的型別化 `Failure`，讓測試得以用真實生產者會給出的失敗類型去驅動節點的錯誤處理分支。
+`respond_failure` 會以[錯誤回覆](/zh-hant/advanced_guides/services/#error-replies)回應，攜帶該服務的失敗類型（Peppy 內建類型，或該插槽契約宣告的類型）與訊息。節點產生的 `poll` 會將其讀取為該服務的型別化 `Failure`，讓測試得以用真實生產者會給出的失敗類型去驅動節點的錯誤處理分支。
 
 `captured()` 會依到達順序解碼截至目前收到的所有請求（無論腳本或手動模式），留下完整的稽核軌跡。若模擬物件在結束清理時仍有停等未回覆的請求，或仍有排入卻未被節點消費的腳本回應，系統會在收尾時明確報錯，防止測試忘記回應某個呼叫而蒙混過關。
 
@@ -346,6 +346,127 @@ active.complete(&plan_motion::ResultResponseData::new(12)).await?;
 </Tabs>
 
 `next_goal` 會停等直到節點發起目標（受逾時限制）並回傳附帶解碼 `request` 的待處理目標。`refuse(kind, message)` 可依該動作的[失敗類型](/zh-hant/advanced_guides/actions/#how-a-goal-ends)拒絕它；`accept` 則回傳進行中的目標控制代碼。接著可用 `publish_feedback` 串流型別化回饋，並以 `complete`、`fail(kind, message)` 或 `complete_cancelled(reason, ...)` 結束目標。節點產生的用戶端會把拒絕與失敗讀取為動作的型別化 `Failure`，並讀取已取消目標的取消原因。若要測試節點的取消路徑，可在進行中目標上等待 `cancel_signal()`（會在節點請求取消或節點離線時觸發），透過 `cancel_cause()` 讀取原因（Python 中 `cancel_reason()` 會以文字回傳該原因），再呼叫 `complete_cancelled` 回應。`is_cancelled()` 則以非阻塞方式輪詢相同狀態。
+
+### 雙向契約 [#two-way-contracts]
+
+[雙向契約](/zh-hant/advanced_guides/two_way_contracts/)的兩端各有對應的測試介面，且都遵循與常駐程式相同的規則：同一時間只有一個寫入者、輪次（turn）會結束，而拒絕時會指明目前的持有者。以下名稱皆取自該指南的 `velocity_drive` 契約。
+
+**受測節點接收命令**：測試框架會以節點 `implements` 項目的 `link_id`，將該節點呈現為一個裝置。`writer_as` 會為裝置連結一個寫入者，`acquire` 會開始一個輪次，而 `fixtures.consumed_topics` 提供的發布器可在指定輪次中送出命令，即使該輪次已經結束也可以：
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.fixtures.consumed_topics.drive import velocity_commands
+from peppylib import WriteAccess, WriteAccessHeld
+
+base = h.devices.drive
+first = await base.writer_as("first", WriteAccess.OnDemand)
+second = await base.writer_as("second", WriteAccess.OnDemand)
+commands = await velocity_commands.Publisher.declare(first)
+
+grant = await first.acquire()
+await commands.publish_in_turn(grant.turn, velocity_commands.Message(velocity=0.5))
+with pytest.raises(WriteAccessHeld):
+    await second.acquire()
+
+# The turn ends, and a command of it that arrives late changes nothing.
+await grant.release()
+await commands.publish_in_turn(grant.turn, velocity_commands.Message(velocity=2.0))
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::fixtures::consumed_topics::drive::velocity_commands;
+use peppygen::{Error, WriteAccess};
+use std::assert_matches;
+
+let base = harness.devices.drive.clone();
+let first = base.writer_as("first", WriteAccess::OnDemand).await?;
+let second = base.writer_as("second", WriteAccess::OnDemand).await?;
+let commands = velocity_commands::Publisher::declare(&first).await?;
+
+let grant = first.acquire().await?;
+let turn = grant.turn();
+commands
+    .publish_in_turn(turn, &velocity_commands::Message { velocity: 0.5 })
+    .await?;
+assert_matches!(second.acquire().await, Err(Error::WriteAccessHeld { .. }));
+
+// The turn ends, and a command of it that arrives late changes nothing.
+grant.release().await;
+commands
+    .publish_in_turn(turn, &velocity_commands::Message { velocity: 2.0 })
+    .await?;
+```
+  </TabItem>
+</Tabs>
+
+若節點的 `admit_writers` 拒絕該寫入者，`writer_as` 會失敗，並附上節點給出的原因。
+
+對接收輪次的程式碼進行單元測試時，不需要用到測試框架。`peppylib` 測試模組中的 `MockTurns` 無須常駐程式，也無須任何訊息，就能開始與結束輪次：
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppylib.testing import MockTurns
+
+turns = MockTurns()
+first = await turns.start("first")
+assert first.is_active()
+
+await turns.start("second")  # one turn at a time: the first one ends
+assert first.try_apply() is None
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppylib::testing::MockTurns;
+
+let turns = MockTurns::default();
+let first = turns.start("first").await;
+assert!(first.is_active());
+
+turns.start("second").await; // one turn at a time: the first one ends
+assert!(first.try_apply().is_none());
+```
+  </TabItem>
+</Tabs>
+
+**受測節點送出命令**：該插槽的模擬物件就是一個裝置。它的命令主題會交出每筆命令及其所屬的輪次，而它的 `device` 可指出目前的寫入者，並連結其他寫入者，因此測試可以搶在節點提出請求之前先占用該裝置：
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppylib import WriteAccess
+
+base = h.mocks.deps.base
+turn, command = await base.velocity_commands.next()
+assert command.velocity == 0.5
+assert base.device.turn() == turn
+assert base.device.writer().instance.instance_id == h.instance_id
+
+other = await base.device.writer_as("other", WriteAccess.OnDemand)
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::WriteAccess;
+
+let base = &mut mocks.deps.base;
+let (turn, command) = base
+    .velocity_commands
+    .next()
+    .await?
+    .expect("the subscription should be open");
+assert_eq!(command.velocity, 0.5);
+assert_eq!(base.device.turn(), Some(turn));
+let writer = base.device.writer().expect("the node drives");
+assert_eq!(writer.instance.instance_id, harness.instance_id());
+
+let other = base.device.writer_as("other", WriteAccess::OnDemand).await?;
+```
+  </TabItem>
+</Tabs>
 
 ### 配對的對等節點 [#pairing-peers]
 
@@ -694,7 +815,7 @@ let (mut harness, mut mocks) = Harness::start_with(
 
 測試框架會在 `standalone-core` 身分上透過與常駐程式完全相同的請求處理常式提供時鐘介面，因此[系統時鐘](/zh-hant/advanced_guides/system_clock/)中的所有功能都能在測試下運作：`peppylib::clock::synchronize` / `peppylib.clock.synchronize` 可完成 NTP 風格時間交換（由 `setup` 前的就緒柵欄把關，避免 `setup` 內呼叫時與探索競態）、`subscribe` 可接收刻度，而 `peppygen::clock::init` 回傳的執行個體時鐘也會讀取啟動時選定的時鐘。測試端透過 `harness.clock` 控制，並以 `clock` 設定選項在三種模式間切換。無論在哪種模式下，`clock` 服務都和常駐程式一樣以作業系統時鐘回應，因此 `synchronize` 在三種模式下皆可正常完成。
 
-**`wall`（預設）**模擬讀取自身機器時鐘的執行個體：服務時間戳與 10 Hz 刻度串流皆取自作業系統時鐘。`set_offset_ns` 可對時鐘端服務的所有時間戳加上帶號偏移量，讓測試無須更動主機系統時間就能模擬「常駐程式時鐘與本機不一致」並驗證節點的偏移處理邏輯：
+**`wall`（預設）** 模擬讀取自身機器時鐘的執行個體：服務時間戳與 10 Hz 刻度串流皆取自作業系統時鐘。`set_offset_ns` 可對時鐘端服務的所有時間戳加上帶號偏移量，讓測試無須更動主機系統時間就能模擬「常駐程式時鐘與本機不一致」並驗證節點的偏移處理邏輯：
 
 <Tabs>
   <TabItem label="Python">
@@ -783,7 +904,7 @@ assert!(first.time() >= 1); // 0 is the wire's "no tick yet"
 ## 注意事項 [#caveats]
 
 :::caution
-- **`cargo test` 與 `cargo build` 會以不同設定編譯 peppygen。**測試建置會透過 dev-dependency 啟用 `testing` feature，正式建置則關閉，因此在 `cargo build` 與 `cargo test` 之間切換時每次都會重新編譯 peppygen。這是為了保證測試介面絕不滲入正式執行檔的必要代價，不影響正確性。
+- **`cargo test` 與 `cargo build` 會以不同設定編譯 peppygen。** 測試建置會透過 dev-dependency 啟用 `testing` feature，正式建置則關閉，因此在 `cargo build` 與 `cargo test` 之間切換時每次都會重新編譯 peppygen。這是為了保證測試介面絕不滲入正式執行檔的必要代價，不影響正確性。
 :::
 
 `peppygen::mock` 與 `peppygen::fixtures` 下的所有程式碼都會和 peppygen 其餘部分一樣在每次 `peppy node sync` 時重新產生：在 `peppy.json5` 新增介面並重新同步後，對應的模擬物件與測試夾具就會自動出現。請勿手動編輯產生的檔案；你的測試應與節點程式碼一樣放在 `.peppy/` 之外。

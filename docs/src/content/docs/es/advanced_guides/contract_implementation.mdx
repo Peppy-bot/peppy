@@ -15,7 +15,7 @@ La implementación de contratos es la abstracción adecuada cuando varios nodos 
 
 ### 1. El documento de contrato [#1-the-contract-document]
 
-Un contrato vive en su propio archivo dentro de un repositorio que Peppy analiza (consulta [Repositorios](/es/advanced_guides/repositories/)). Usa `peppy_schema: "contract/v1"` y declara las mismas formas de `topics` / `services` / `actions` que pondrías en un nodo, salvo que el bloque `interfaces` es el contrato en sí, sin separación entre `emits` y `consumes`:
+Un contrato vive en su propio archivo dentro de un repositorio que Peppy analiza (consulta [Repositorios](/es/advanced_guides/repositories/)). Usa `peppy_schema: "contract/v1"` y declara las mismas formas de `topics` / `services` / `actions` que pondrías en un nodo, salvo que el bloque `interfaces` es el contrato en sí. No tiene una división `emits` / `consumes`: el implementador emite cada topic, a menos que el topic indique [`emitted_by: "consumer"`](/es/advanced_guides/two_way_contracts/):
 
 ```json5
 // depth_camera/peppy.json5 (inside a registered repo)
@@ -124,7 +124,7 @@ Tras ejecutar `peppy repo refresh`, los contratos se almacenan en caché por `na
 
 ### 2. Un productor que implementa el contrato [#2-a-producer-that-implements-the-contract]
 
-Un nodo productor declara que implementa un contrato en `manifest.implements`. Cada entrada nombra un contrato por `(name, tag)` y crea un `link_id` para la ranura. A continuación, el productor enumera **todos** los miembros del contrato como entradas explícitas respaldadas por contrato en su sección `interfaces`, referenciando la ranura mediante ese `link_id`:
+Un nodo productor declara que implementa un contrato en `manifest.implements`. Cada entrada nombra un contrato por `(name, tag)` y crea un `link_id` para la ranura. A continuación, el productor enumera **todos** los miembros del contrato como entradas explícitas respaldadas por contrato en su sección `interfaces`, referenciando la ranura mediante ese `link_id`: los topics que emite en `topics.emits`, los topics que [emite un consumidor](/es/advanced_guides/two_way_contracts/) en `topics.consumes`, y los servicios y las acciones en `exposes`:
 
 <Tabs>
   <TabItem label="Python">
@@ -201,7 +201,7 @@ El nodo productor se llama `realsense_d405`, no `depth_camera`. Ambos nombres no
 
 #### La cobertura completa es obligatoria [#full-coverage-is-mandatory]
 
-El conjunto de entradas respaldadas por contrato que referencian una ranura debe cubrir cada miembro de su contrato exactamente una vez, sin extras. Una implementación parcial es rechazada en `node add` / `node sync` con una sola diferencia agregada por ranura defectuosa, enumerando de una vez cada entrada faltante, desconocida, duplicada o del tipo equivocado:
+El conjunto de entradas respaldadas por contrato que referencian una ranura debe cubrir cada miembro de su contrato exactamente una vez, sin extras. Una implementación parcial es rechazada en `node add` / `node sync` con una sola diferencia agregada por ranura defectuosa, enumerando de una vez cada entrada faltante, desconocida, duplicada o del tipo equivocado, así como cada topic declarado en el lado equivocado:
 
 ```
 contract `uvc_camera:v1` (implements slot `cam`) is not fully implemented: every
@@ -216,9 +216,9 @@ Ese es precisamente el propósito del diseño de entradas explícitas: el archiv
 Los `link_id` de `implements` comparten un único espacio de nombres plano con los `link_id` de `depends_on.{nodes,contracts,daemon,pairings,pairing_observers}`; cualquier colisión se rechaza al analizar el archivo. La dirección importa:
 
 - `services.exposes` y `actions.exposes` solo pueden referenciar una ranura de `manifest.implements`.
-- `topics.emits` puede referenciar una ranura de `manifest.implements` o una ranura de `depends_on.pairings`, ya que un rol de [emparejamiento](/es/advanced_guides/pairing/) produce los topics del documento además de consumirlos.
+- `topics.emits` puede referenciar una ranura de `manifest.implements`, una ranura de `depends_on.pairings`, ya que un rol de [emparejamiento](/es/advanced_guides/pairing/) produce los topics del documento además de consumirlos, o una ranura de `depends_on.contracts`, nombrando un topic que [emite un consumidor del contrato](/es/advanced_guides/two_way_contracts/).
 - `services.consumes` y `actions.consumes` solo pueden referenciar una ranura de `depends_on.{nodes,contracts}`; un documento de emparejamiento declara únicamente topics, por lo que no expone ningún servicio ni acción que consumir.
-- `topics.consumes` puede referenciar adicionalmente una ranura de `depends_on.pairings`, nombrando un topic que emite el rol contraparte, o una ranura de `depends_on.pairing_observers`, nombrando un topic que emite el rol observado.
+- `topics.consumes` puede referenciar adicionalmente una ranura de `depends_on.pairings`, nombrando un topic que emite el rol contraparte, una ranura de `depends_on.pairing_observers`, nombrando un topic que emite el rol observado, o una ranura de `manifest.implements`, nombrando un topic que emite un consumidor del contrato.
 
 Elige nombres semánticos breves para los `link_id` de `implements` (`cam`, `collision`, `hw_ready`, `moves`), siguiendo el mismo estilo del lado consumidor en lugar de repetir el nombre del contrato.
 
@@ -350,6 +350,8 @@ Un consumidor referencia un contrato mediante `manifest.depends_on.contracts` en
 </Tabs>
 
 El consumidor nunca nombra un nodo productor. Nombra el contrato, y el lanzador se encarga del emparejamiento entre productor y consumidor.
+
+Un consumidor que también envía comandos al productor enumera los topics del contrato emitidos por el consumidor en `topics.emits`: consulta [Contratos bidireccionales](/es/advanced_guides/two_way_contracts/).
 
 #### Las dependencias de nodo exponen solo interfaces nativas [#node-dependencies-expose-native-interfaces-only]
 

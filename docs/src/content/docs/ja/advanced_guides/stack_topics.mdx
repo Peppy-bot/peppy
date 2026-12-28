@@ -129,6 +129,7 @@ instances: [
 - **宣言レートの75%未満** で、トピックにフラグが立てられます。
 - **85%以上** に戻ると、フラグは解除されます。この2つのしきい値の差（ヒステリシス）により、境界付近を行き来するトピックが計測ごとに状態を切り替えるのを防ぎます。
 - **開始直後** は、デーモンが1ウィンドウ（5秒間、または宣言レートで5メッセージ分の方が長い場合はそちら）追跡し終えるまで判定されません。何もパブリッシュしないトピックはその後 0 Hz としてフラグが立てられます。
+- **[双方向コントラクト](/ja/advanced_guides/two_way_contracts/) のコマンド** は、ライターのスロットに接続されたデバイスごとに判定されます。`on_demand` のライターのコマンドは計測されますが、判定されることはありません。このようなライターはターンとターンの間には何も送信せず、ターン中にも何も送信しないことがあるためです。
 - **ペアリングトピック** は、そのスロットにピアが接続されている間だけ、ピアごとに独立して判定されます。ピアがいない場合、ノードにはパブリッシュ先が存在しないためです。フラグが立っていたトピックのピアが離脱すると判定対象から外れ、インスタンスのフラグ付きトピック一覧からも消えます。
 - **停止中のインスタンス** は、停止処理が始まった時点で判定対象から外れます（シャットダウン中のノードはパブリッシュを止めるため）。プロセスを持たないインスタンスにはフラグ付きトピックはありません。
 
@@ -141,7 +142,7 @@ instances: [
   ```
   Instance 'arm_1' of node 'arm_driver:v1' publishes topic `joint_state (contract arm:v1)` at 31.2 Hz, below 75 % of its declared rate of 100 Hz
   Instance 'arm_1' of node 'arm_driver:v1' publishes topic `joint_state (contract arm:v1)` at 98.7 Hz, back at 85 % or more of its declared rate of 100 Hz
-  Instance 'arm_1' of node 'arm_driver:v1' publishes topic `state (pairing arm_link:v1) to leader_1@core_b` no more: its peer left while the topic was below its declared rate of 250 Hz
+  Instance 'arm_1' of node 'arm_driver:v1' publishes topic `state (pairing arm_link:v1) to leader_1@core_b` no more: its recipient left while the topic was below its declared rate of 250 Hz
   ```
 
 トピックが遅くなっても、それ以外の挙動は変わりません。インスタンスのヘルスチェックとは独立しており、`degraded` なインスタンスも生存してヘルスチェックに応答し続けます。デーモンがトピックのレートを理由にインスタンスを強制終了したり再起動したりすることはありません。
@@ -177,7 +178,7 @@ instances: [
 
 計測は常時有効ですが、メッセージ通信の妨げにならないよう設計されています。
 
-- 各メッセージには26バイトのアタッチメント（プロデューサーのストリーム識別子、メッセージ番号、パブリッシュ時刻）が付与されます。別のPeppyリリースでビルドされたノードが書き込んだ異なるレイアウトのアタッチメントを持つメッセージも通常どおり配信されますが、計測は行われません。
+- 各メッセージには34バイトのアタッチメントが付与されます。内容は、プロデューサーのストリーム識別子、メッセージ番号、パブリッシュ時刻、および [双方向コントラクト](/ja/advanced_guides/two_way_contracts/) のライターがコマンドを送信したときのターンです。ターンは、それ以外のメッセージではすべてゼロになります。別のPeppyリリースでビルドされたノードが書き込んだ異なるレイアウトのアタッチメントを持つメッセージも通常どおり配信されますが、計測は行われません。
 - プロデューサーはトピックごとに1つのカウンターを保持し、サブスクライバーは受信元のプロデューサーごとに固定量のメモリ（カウンターと直近128件の配信時間）を保持します。1つのサブスクリプションが計測対象とするプロデューサーは最大64個で、それを超える場合は直近に受信した64個を保持します。どのプロデューサーからのメッセージも常に配信されます。
 - メッセージ通過時の処理はカウンター加算と配信時間1件の書き込みのみです。パーセンタイルやレートは、コマンドやデーモンが問い合わせたときに初めて計算されます。
 
@@ -235,7 +236,7 @@ instances: [
 
 - **`topics`**：トピックがパブリッシュされているキーごとに1エントリが含まれ、`publisher` と `subscribers` のリストを持ちます。`owner.kind` は `node`、`contract`、または `pairing` です。プロデューサーが応答しなかったコアノード上で動いている場合や、`--core-node` 指定により問い合わせ対象外だった場合、`publisher` は `null` になります。
 - **`publisher.state`**：宣言レートがなければ `unchecked`、デーモンがまだ1ウィンドウ分追跡していなければ `pending`、その後は `on-rate` または `below-rate` になります。`flagged` は `below-rate` のとき `true` です。`published` と `received` はメッセージ数であり、テーブルで `-` が表示される間は `rate_hz` が `null` になります。
-- **`delivery.clock`**：`CLOCK` 列と同じく `no-sample`、`same-host`、`corrected`、`flagged` のいずれかです。時刻の単位はナノ秒で、レイテンシがない場合は `null` になります。`corrected` の場合は `uncertainty_ns` が、`flagged` の場合は `note` が設定されます。
+- **`delivery.clock`**：`CLOCK` 列と同じく `no-sample`、`same-host`、`corrected`、`flagged` のいずれかです。時間の単位はナノ秒で、レイテンシがない場合は `null` になります。`corrected` の場合は `uncertainty_ns` が、`flagged` の場合は `note` が設定されます。
 - **`unmeasured`**：計測値を返さなかったインスタンスのリスト（それぞれ `reason` 付き）。
 - **`unreachable`**：応答しなかったコアノードのリスト（それぞれ `core_node` と `reason` 付き）。
 

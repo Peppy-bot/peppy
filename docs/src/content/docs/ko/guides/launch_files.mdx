@@ -104,7 +104,7 @@ import camerasLauncher from '../../guides/snippets/launchers/cameras.json5?raw';
 ```
 
 :::caution
-`repositories.json5`에 고정된 git ref와 `peppy.json5`에 선언된 노드 `tag`는 서로 독립적인 값이며 형식도 다릅니다. git ref에는 점(예: `v0.1.0`)이 들어갈 수 있지만, 노드 태그는 ASCII 문자로 시작해야 하고 점을 금지합니다(예: `v1`, `donut`). 즉 리포지토리는 git ref `v0.1.0`에 고정되어 있으면서 `peppy.json5`에는 `tag: "v1"`이 적혀 있을 수 있습니다. 특정 git ref 체크아웃이 런처가 기대하는 태그와 일치하도록 맞춰 관리하세요.
+`repositories.json5`에 고정된 git ref와 `peppy.json5`에 선언된 노드 `tag`는 서로 독립적인 값이며 형식도 다릅니다. git ref에는 점(예: `v0.1.0`)이 들어갈 수 있지만, 노드 태그는 ASCII 영문자로 시작해야 하고 점을 금지합니다(예: `v1`, `donut`). 즉 리포지토리는 git ref `v0.1.0`에 고정되어 있으면서 `peppy.json5`에는 `tag: "v1"`이 적혀 있을 수 있습니다. 특정 git ref 체크아웃이 런처가 기대하는 태그와 일치하도록 맞춰 관리하세요.
 :::
 
 클론한 리포지토리 안에서 런처를 실행합니다.
@@ -383,12 +383,12 @@ Peppy는 `required`에 나열된 이름의 존재 여부만 검사합니다. 제
 #### 런치 변수 동작 방식 [#how-launch-variables-work]
 
 - **스택 수명 동안 단일 스냅샷 유지**: `peppy stack launch`는 셸 환경을 한 번 전송합니다. 데몬은 런처와 프래그먼트가 선언한 각 이름의 값만 메모리에 보관하고 나머지 항목은 모두 버립니다. 런치 본문, 이후의 `peppy stack join`, 그리고 MCP나 외부 클라이언트의 `stack.join`으로 시작되는 모든 인스턴스는 이 스냅샷을 읽습니다.
-- **사용할 수 없는 값은 이름을 명시**: 값은 비어 있으면 안 되며 모든 노드가 적힌 그대로 받을 수 있도록 영문자, 숫자 및 `_ - . / : , = @ + %`만 포함해야 합니다. 셸에 다른 형식의 값이 들어 있는 `required` 변수는 런치를 거부합니다. `optional` 변수는 환경에서 제외되고 해당 이름을 경고로 출력합니다.
+- **사용할 수 없는 값은 이름을 명시**: 값은 비어 있으면 안 되며 모든 노드가 적힌 그대로 받을 수 있도록 영문자, 숫자 및 `_ - . / : , = @ + %`만 포함해야 합니다. 셸에 있는 `required` 변수의 값이 이 규칙에 맞지 않으면 런치가 거부됩니다. `optional` 변수는 인스턴스를 실행하는 데몬이 [`launch_variables_from_environment`](/ko/advanced_guides/daemon_config/#launch_variables_from_environment-launch-variables-this-daemon-holds)로 보유하고 있지 않는 한 환경에서 빠진 채로 유지되며, 런치가 해당 변수의 이름을 경고로 출력합니다.
 
   ```text
-  launch variables: the shell that launches holds `UPLOAD_URL` empty or with characters that a node cannot receive, so the launch keeps no value of it and no instance gets it. A value must not be empty, and must hold letters, digits and `_ - . / : , = @ + %` only
+  launch variables: the shell that launches holds `UPLOAD_URL` empty or with characters that a node cannot receive, so the launch keeps no value of it and no instance gets it from the launch. A value must not be empty, and must hold letters, digits and `_ - . / : , = @ + %` only
   ```
-- **합류(join)는 변수를 추가하지 않음**: 합류는 환경을 전송하지 않습니다. 다른 키나 엔드포인트가 설정되었거나 키가 없는 셸에서 `peppy stack join`을 실행해도, 인스턴스에는 `robot_membership:v1`의 `stack.join`과 마찬가지로 원래 런치의 값이 전달됩니다. 값을 바꾸려면 스택을 다시 런치해야 합니다.
+- **합류(join)는 변수를 추가하지 않음**: 합류는 환경을 전송하지 않습니다. 다른 키나 엔드포인트가 설정되었거나 키가 없는 셸에서 `peppy stack join`을 실행해도, 인스턴스는 `robot_membership:v1`을 통한 `stack.join`이 전달하는 것과 정확히 같은 값을 받습니다. 합류를 실행한 셸에서 오는 값은 하나도 없습니다. 값을 바꾸려면 스택을 다시 런치해야 합니다.
 - **새 런치는 새로 시작**: `peppy stack reset`, 스택을 교체하는 런치, 데몬 중지는 스냅샷을 폐기합니다. 새 런치는 자신의 셸 값만 유지하며 이전 스택의 값은 가져오지 않습니다.
 - **선언한 인스턴스로만 격리**: 런치 변수는 이를 이름으로 선언한 인스턴스의 프로세스에만 전달됩니다. 코디네이터에서도 다른 인스턴스나 추가/빌드 단계에는 절대 전달되지 않습니다.
 - **코디네이터 전용**: 런치 변수는 `peppy stack launch`를 실행한 머신 밖으로 나가지 않으므로 원격 피어의 인스턴스는 이 값을 받지 못합니다. `required` 변수가 있는 인스턴스를 피어에 배치하면 거부됩니다. 모든 변수가 `optional`인 인스턴스는 피어 데몬이 [`launch_variables_from_environment`](/ko/advanced_guides/daemon_config/#launch_variables_from_environment-launch-variables-this-daemon-holds)로 보유한 변수만 받은 채(나머지 없이) 피어에서 시작됩니다.
@@ -457,7 +457,7 @@ the join needs `TOOL_KEY`, and the launch of the stack did not hold it, or held 
 
 노드가 선언한 모든 `depends_on` 슬롯을 `link_id`를 키로 하여 연결합니다.
 
-- **프로듀서 슬롯** (`depends_on.nodes` / `depends_on.contracts`): 대상 프로듀서 인스턴스 ID(`one` / `zero_or_one`은 스칼라, `one_or_more` / `zero_or_more`는 배열).
+- **프로듀서 슬롯** (`depends_on.nodes` / `depends_on.contracts`): 대상 프로듀서 인스턴스 ID(`one` / `zero_or_one`은 스칼라, `one_or_more` / `zero_or_more`는 배열). [프로듀서에 명령을 보내는](/ko/advanced_guides/two_way_contracts/) 슬롯도 같은 방식으로 연결하며, 한 프로듀서에 서로 배타적인 두 라이터가 연결되면 런치가 거부됩니다.
 - **페어링 참가자 슬롯** (`depends_on.pairings`): 피어 인스턴스 ID(`"<peer>"`, 피어에 일치하는 슬롯이 여러 개면 `"<peer>/<peer_link_id>"`. 카디널리티에 맞춰 스칼라 또는 배열).
 - **옵저버 슬롯** (`depends_on.pairing_observers`): 소스 인스턴스 ID(`"<source>"` 또는 `"<source>/<source_link_id>"`. 카디널리티에 맞춰 스칼라 또는 배열, 순서 유지).
 
@@ -1098,7 +1098,7 @@ peppy stack remove alpha              # [bravo_backbone_inst]
 ### 카피에서 `stack remove`와 `stack list`가 동작하는 방식 [#how-stack-remove-and-stack-list-work-with-copies]
 
 - **`peppy stack remove NAME`**: 해당 카피가 실행 중인 모든 머신에서 시작의 역순으로 인스턴스를 하나씩 중지하고(각 중지 줄을 출력), 동적 집합에서 멤버를 제거하며, 점유했던 공석 페어링 슬롯을 복원합니다.
-  - 카피를 제거했을 때 `one_or_more` 슬롯이 비게 되거나, `one_or_more` 축의 마지막 카피가 되거나, 다른 카피의 링크가 깨지는 경우 **거부됩니다**.
+  - 카피를 제거하면 `one_or_more` 슬롯이 비게 되거나, `one_or_more` 축의 마지막 카피가 사라지거나, 다른 카피의 링크가 깨지는 경우 **거부됩니다**.
   - **오프라인 또는 초기화된 머신**: 이미 초기화된 머신에서는 아무것도 중지하지 않으며, 오프라인 머신은 건너뛰고 복귀 시 `peppy stack reset`으로 정리할 때까지 어떤 인스턴스가 남는지 경고합니다. 중지에 실패하면 `peppy stack remove`를 재시도할 수 있도록 카피가 목록에 유지됩니다.
   - **실패한 합류**: 시작한 모든 인스턴스를 중지하고 추가한 노드를 제거하며 나머지 스택은 그대로 실행 상태를 유지합니다.
 - **`peppy stack list`**: 활성 카피마다 레시피 한 줄(`:` 뒤 부분을 `peppy stack join`의 `--with`에 그대로 붙여 넣을 수 있음), 소속 인스턴스, `Set members:`를 출력합니다. 또한 원래 런치가 시작한 모든 카피를 보여주는 `Launch copies`(이후 합류/제거로 변하지 않음)와, 합류나 제거가 진행 중인 동안의 `copy_change`도 표시합니다. `--json`을 전달하면 구조화된 `copies`, `launch_copies`, `copy_change`, `set_members`를 얻을 수 있습니다.
@@ -1133,7 +1133,7 @@ link rules hold: slot keys, vacancies, pairing coverage, observation sources and
 1. **선택과 조정**: 선택된 모든 축과 카피, 적용된 조정(이전 값 -> 새 값 및 원본 파일), 건너뛴 조정(충족되지 않은 가드 포함).
 2. **클럭과 재시작 정책**: 인스턴스별 유효 클럭 도메인과 재시작 정책(출처 포함).
 3. **데몬 스코프**: 익스포저와 캐시된 노드의 [`daemon_scopes`](#daemon_scopes-optional) 검증(건너뛴 미캐시 노드 매니페스트 안내).
-4. **런치 변수**: 모든 `required` [`env_from_launch`](#env_from_launch-optional) 변수(``launch variables: the launch needs `A` from the shell that launches: ...``)와 모든 `optional` 변수(``launch variables: the launch takes `B` from the shell that launches when that shell holds it: ...``)를 `robot_membership` 스코프로 합류할 수 있는 인스턴스 포함 각 수신 인스턴스와 함께 나열하고, 코디네이터 밖에 배치된 런치 변수 보유 인스턴스(필수 변수 때문에 런치가 거부되는 인스턴스와 선택 변수 없이 시작되는 인스턴스)를 표시합니다. 이 명령은 환경을 읽지 않으므로 값이 없어도 실패하지 않습니다.
+4. **런치 변수**: 모든 `required` [`env_from_launch`](#env_from_launch-optional) 변수(``launch variables: the launch needs `A` from the shell that launches: ...``)와 모든 `optional` 변수(``launch variables: the launch takes `B` from the shell that launches when that shell holds it: ...``)를 `robot_membership` 스코프로 합류할 수 있는 인스턴스 포함 각 수신 인스턴스와 함께 나열하고, 런치 변수가 있으면서 코디네이터 밖에 배치된 인스턴스를 모두 표시합니다. 여기에는 필수 변수가 있어 런치가 거부하는 인스턴스와, 선택 변수 중 해당 머신의 데몬이 [`launch_variables_from_environment`](/ko/advanced_guides/daemon_config/#launch_variables_from_environment-launch-variables-this-daemon-holds)로 보유한 변수만 받아 그 머신에서 시작되는 인스턴스가 있습니다. 이 명령은 환경도 데몬도 읽지 않으므로, 값이 없다는 이유로 실패하지 않으며 데몬이 보유한 변수의 이름을 출력하지도 않습니다.
 5. **링크 규칙**: 캐시된 노드 매니페스트를 읽어 슬롯 키, 공석, 페어링 커버리지, 옵저베이션 소스, 클럭 일치를 검증합니다(캐시에 매니페스트가 없으면 안내와 함께 건너뜀. `peppy repo refresh`로 채울 수 있음). 컨트랙트 구현 일치 검사는 런치 시점에만 수행됩니다.
 
 표준 출력은 유효한 평탄 `launcher/v1` 파일이므로 리다이렉션해 직접 수정하고 바로 런치할 수 있습니다(단, `robot_membership` 스코프를 포함하는 런처는 동적 카피 축이 필요하므로 해당 인스턴스를 제거하지 않으면 평탄 형태로 실행할 수 없음). `@machine`으로 배치된 카피 구성 요소는 평탄 파일에서 해당 카피의 `core_nodes` 링크로 평탄화됩니다.

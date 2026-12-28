@@ -1,0 +1,289 @@
+---
+title: Contrats bidirectionnels
+description: Laissez les consommateurs d'un contrat envoyer des commandes au nœud qui l'implémente, un seul écrivain à la fois, avec passage de relais, lecteurs et commande d'opérateur
+sidebar:
+  order: 7
+---
+
+import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
+import velocityDrive from '../../guides/snippets/contracts/velocity_drive/peppy.json5?raw';
+import mobileBasePythonConfig from '../../guides/snippets/python/mobile_base/peppy.json5?raw';
+import mobileBaseRustConfig from '../../guides/snippets/rust/mobile_base/peppy.json5?raw';
+import joystickPythonConfig from '../../guides/snippets/python/joystick/peppy.json5?raw';
+import joystickRustConfig from '../../guides/snippets/rust/joystick/peppy.json5?raw';
+import mobileBasePython from '../../guides/snippets/python/mobile_base/src/mobile_base/__main__.py?raw';
+import mobileBaseRust from '../../guides/snippets/rust/mobile_base/src/main.rs?raw';
+import joystickPython from '../../guides/snippets/python/joystick/src/joystick/__main__.py?raw';
+import joystickRust from '../../guides/snippets/rust/joystick/src/main.rs?raw';
+
+Un [contrat](/fr/advanced_guides/contract_implementation/) permet à tout nœud qui l'implémente de remplir l'emplacement d'un consommateur. Ses services et ses actions vont du consommateur vers l'implémenteur, et ses topics vont de l'implémenteur vers chaque consommateur. Un **contrat bidirectionnel** comporte aussi des topics dans l'autre sens : un consommateur les émet, vers l'unique implémenteur auquel il est lié. Les commandes qu'un nœud diffuse en continu, comme la vitesse d'une base ou les consignes d'une pince, ont leur place dans un tel topic.
+
+Deux nœuds qui commanderaient un même dispositif en même temps se le disputeraient. Le dispositif, c'est-à-dire l'instance qui implémente le contrat, n'accepte donc ces topics que d'**un seul écrivain à la fois** :
+
+- Le dispositif fonctionne sans écrivain et fournit ses mesures à chaque consommateur.
+- Le démon du dispositif donne l'**accès en écriture** à un écrivain, et refuse aussitôt le suivant en indiquant le nom de l'écrivain qui le détient.
+- Un écrivain qui lâche la main, s'arrête ou plante laisse la place au suivant. Le dispositif continue de fonctionner.
+- Un nombre quelconque d'autres nœuds lisent les mesures, les commandes et le nom de l'écrivain.
+
+## Le contrat [#the-contract]
+
+`emitted_by` indique le côté qui émet un topic. Sa valeur est `"implementer"` lorsqu'un topic ne la précise pas, et `"consumer"` pour une commande :
+
+<Code code={velocityDrive} lang="json5" title="contracts/velocity_drive/peppy.json5" />
+
+Les topics qu'un consommateur émet sont des commandes, et ils sont uniquement en direct : `retention` est refusé sur l'un d'eux, afin qu'aucun dispositif ne reçoive une commande d'un écrivain précédent.
+
+Écrivez dans la description du contrat ce que fait le dispositif lorsque son écrivain a disparu, comme le fait celui-ci. Les nœuds des deux côtés en dépendent.
+
+## Le dispositif [#the-device]
+
+Le nœud qui implémente le contrat en liste chaque membre, comme l'exige la [couverture complète](/fr/advanced_guides/contract_implementation/#full-coverage-is-mandatory). Les topics de son propre côté se placent sous `emits`, et les topics qu'un consommateur émet se placent sous `consumes`, avec le `link_id` de la même entrée `implements` :
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={mobileBasePythonConfig} lang="json5" title="mobile_base/peppy.json5" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={mobileBaseRustConfig} lang="json5" title="mobile_base/peppy.json5" />
+  </TabItem>
+</Tabs>
+
+L'abonnement à une commande fournit chaque message avec son **tour**. Un tour correspond à un passage d'un écrivain : il commence lorsque l'écrivain obtient l'accès en écriture, et il se termine lorsque l'écrivain lâche la main, s'arrête, plante ou est retiré.
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={mobileBasePython} lang="python" title="src/mobile_base/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={mobileBaseRust} lang="rust" title="src/main.rs" />
+  </TabItem>
+</Tabs>
+
+### Vérifier le tour au moment d'appliquer la commande [#check-the-turn-when-the-command-is-applied]
+
+Le runtime écarte chaque commande d'un écrivain qui n'a pas l'accès en écriture au moment où la commande arrive. Cela ne suffit pas : un nœud peut garder une commande dans une file ou dans une variable pendant que son écrivain change, et l'appliquer après l'arrivée de l'écrivain suivant. Le dispositif vérifie donc le tour une nouvelle fois au moment où il applique la commande :
+
+| Appel | Réponse | Quand l'utiliser |
+| --- | --- | --- |
+| `turn.try_apply()` | Un **permis**, ou `None` une fois le tour terminé | Autour des quelques lignes qui modifient l'état du dispositif : fixer une cible, réarmer un chien de garde, admettre un mouvement |
+| `turn.is_active()` | Indique si le tour est en cours | Pour savoir si une commande déjà appliquée peut encore agir, comme dans une boucle de contrôle |
+| `turn.writer()` en Rust, `turn.writer` en Python | L'écrivain du tour | Pour le nommer dans un journal ou dans un état |
+
+La fin d'un tour attend les permis ouverts. Avant que le démon ne confirme une libération, ou ne donne son tour à l'écrivain suivant, le dispositif a confirmé qu'aucune commande du tour précédent ne peut plus avoir d'effet. Gardez donc un permis peu de temps, et jamais pendant que le nœud attend un message, un service ou un dispositif. En Python, un permis vaut pour un seul bloc `with`.
+
+La fin d'un tour doit aussi ramener le dispositif au repos, car la dernière commande de l'écrivain peut être perdue. La boucle de contrôle de `mobile_base` lit le tour à chaque période : la base est donc au repos dès la première période qui suit la fin du tour, quelle qu'ait été la dernière commande.
+
+### Refuser un écrivain [#refuse-a-writer]
+
+Un dispositif peut refuser un écrivain alors même que personne n'écrit, avec un motif qui lui est propre. `admit_writers` définit la fonction qui en décide :
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.write_access import drive
+
+def admit(writer, access):
+    if low_battery():
+        return "the battery is below 10 %"
+    return None  # the base takes this writer
+
+drive.admit_writers(node_runner, admit)
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::write_access::drive;
+
+drive::admit_writers(&node_runner, |_writer, _access| {
+    if low_battery() {
+        return Err("the battery is below 10 %".to_owned());
+    }
+    Ok(())
+})?;
+```
+  </TabItem>
+</Tabs>
+
+La fonction est appelée lorsqu'un écrivain est lié, et non à chaque tour, et le motif est transmis à l'écrivain. Définissez-la pendant `setup` : tant qu'elle n'est pas définie, tout écrivain est accepté. Le même module nomme l'écrivain du dispositif : `writer()` renvoie celui qui a le tour en ce moment, et `watch_writer()` fournit chaque changement.
+
+## L'écrivain [#the-writer]
+
+Un consommateur du contrat qui liste une commande sous `emits` est un **écrivain**. Son entrée `depends_on.contracts` précise comment il détient l'accès en écriture :
+
+| `write_access` | L'écrivain a l'accès en écriture | Convient à |
+| --- | --- | --- |
+| `"while_linked"` (par défaut) | Dès que son emplacement est lié au dispositif, et jusqu'à son arrêt. Il ne le demande jamais. | Un nœud dont le seul rôle est de commander le dispositif, comme un nœud de navigation |
+| `"on_demand"` | D'un `acquire` jusqu'à son `release`. Il le demande séparément pour chaque dispositif. | Un nœud qu'une personne utilise de temps en temps, comme un joystick ou un casque |
+
+Les deux ne se mélangent jamais sur un même dispositif : il a un seul écrivain `while_linked`, ou un nombre quelconque d'écrivains `on_demand` qui se relaient. `write_access` est réservé à un emplacement qui écrit : un emplacement qui n'émet aucun topic de son contrat est donc refusé s'il le déclare.
+
+`joystick` est un écrivain `on_demand`. Il lit aussi `base_states`, avec ou sans l'accès en écriture :
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={joystickPythonConfig} lang="json5" title="joystick/peppy.json5" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={joystickRustConfig} lang="json5" title="joystick/peppy.json5" />
+  </TabItem>
+</Tabs>
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={joystickPython} lang="python" title="src/joystick/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={joystickRust} lang="rust" title="src/main.rs" />
+  </TabItem>
+</Tabs>
+
+`acquire` répond aussitôt. Il n'attend jamais l'écrivain qui détient le dispositif : il donne l'autorisation, ou l'une de ces deux erreurs.
+
+| Rust | Python | Signification |
+| --- | --- | --- |
+| `Error::WriteAccessHeld { holder, .. }` | `WriteAccessHeld`, avec `holder` | Un autre écrivain a l'accès en écriture. |
+| `Error::WriteAccessRefused { reason, .. }` | `WriteAccessRefused`, avec le motif dans son message | Le dispositif refuse cet écrivain, ne tourne pas, ou n'a pas confirmé la fin du tour précédent. |
+
+L'autorisation conserve l'accès en écriture même lorsque le nœud n'envoie rien : c'est donc le dispositif qui décide lui-même de la durée d'effet d'une commande. Publier sous une autorisation terminée est une erreur. Une autorisation peut aussi se terminer sans libération, lorsque son dispositif s'arrête ou lorsqu'un opérateur [libère le dispositif](#free-a-device-from-a-writer-out-of-reach) : `grant.ended()` attend ce moment, et `grant.is_active()` indique si l'autorisation est en cours.
+
+Un écrivain `while_linked` publie en indiquant le dispositif à la place de l'autorisation. Le dispositif peut démarrer après son écrivain, `wait_linked` attend donc le tour :
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.emitted_topics.base import velocity_commands
+from peppygen.write_access import base as base_access
+
+base = base_access.bound_producer(node_runner)
+commands = await velocity_commands.declare_publisher(node_runner)
+if await base_access.wait_linked(node_runner, base):  # False when the node stops
+    await commands.publish(base, velocity_commands.build_message(0.5))
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::emitted_topics::base::velocity_commands;
+use peppygen::write_access;
+
+let base = write_access::base::bound_producer(&node_runner);
+let commands = velocity_commands::declare_publisher(&node_runner).await?;
+if write_access::base::wait_linked(&node_runner, base).await? { // false when the node stops
+    commands.publish(base, velocity_commands::build_message(0.5)?).await?;
+}
+```
+  </TabItem>
+</Tabs>
+
+`wait_unlinked` attend l'inverse : le dispositif s'est terminé, ou un opérateur [l'a libéré](#free-a-device-from-a-writer-out-of-reach). À partir de là, le dispositif n'accepte plus rien de cet écrivain : mettez donc fin à ce qui le pilote.
+
+L'accès en écriture ne concerne que les topics. Chaque consommateur lié peut appeler les services et les actions du contrat à tout moment, quel que soit celui qui écrit.
+
+## Lier les nœuds [#link-the-nodes]
+
+Un écrivain se lie comme tout autre consommateur : `--link` désigne le dispositif, et le dispositif n'a rien à déclarer au sujet de ses écrivains. Il démarre en premier, sans écrivain :
+
+```sh
+peppy repo refresh
+peppy node add -s ./mobile_base
+peppy node add -s ./joystick
+
+peppy node run --instance-id mobile_base_1 mobile_base:v1
+peppy node run --instance-id joystick_1 --link base@mobile_base_1 joystick:v1
+```
+
+Un écrivain qui commande plusieurs dispositifs déclare `cardinality: "zero_or_more"` ou `"one_or_more"`, et prend une autorisation pour chaque dispositif. Son ensemble s'agrandit et se réduit lorsqu'une [copie](/fr/guides/launch_files/#copies) rejoint ou quitte la stack, et les liens suivent.
+
+Un lancement vérifie les écrivains de chaque dispositif avant de démarrer quoi que ce soit, et nomme les deux liens lorsqu'ils s'excluent mutuellement :
+
+```
+link `base` of instance `navigator_1` writes to `velocity_drive:v1` of `mobile_base_1` with
+`write_access: "while_linked"`, and link `base` of instance `joystick_1` writes to it with
+`write_access: "on_demand"`. An endpoint takes one `while_linked` writer or any number of
+`on_demand` writers: remove one of the two links, or give both nodes `write_access: "on_demand"`
+```
+
+Le démon du dispositif vérifie de nouveau lorsqu'il établit les liens. Un écrivain qu'il refuse ne démarre pas, et un join qui en apporte un est annulé, sans effet sur les autres écrivains.
+
+## Un nœud qui ne fait qu'observer [#a-node-that-only-looks]
+
+Un consommateur qui liste une commande sous `consumes` est un **lecteur**, comme un enregistreur ou un afficheur. Il n'a besoin d'aucun accès en écriture, et il ne bloque aucun écrivain. Son abonnement fournit les commandes de l'écrivain qui a le tour, chacune avec le dispositif qui la reçoit. `watch_writer` donne l'écrivain qui a le tour en ce moment avec `writer()`, puis chaque changement ultérieur avec `changed()`, `None` signifiant l'absence d'écrivain :
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.consumed_topics.base import velocity_commands
+from peppygen.write_access import base as base_access
+
+base = base_access.bound_producer(node_runner)
+
+async def record():
+    async for device, command in await velocity_commands.subscribe(node_runner):
+        print(f"{device.instance_id} is driven at {command.velocity} m/s")
+
+async def name_the_writer():
+    writers = await base_access.watch_writer(node_runner, base)
+    writer = writers.writer()
+    while True:
+        print("nobody drives" if writer is None else f"{writer} drives")
+        writer = await writers.changed()
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::consumed_topics::base::velocity_commands;
+use peppygen::{NodeRunner, Result, write_access};
+
+async fn record(node_runner: &NodeRunner) -> Result<()> {
+    let mut commands = velocity_commands::subscribe(node_runner).await?;
+    while let Some((device, command)) = commands.next().await? {
+        println!("{} is driven at {} m/s", device.instance_id, command.velocity);
+    }
+    Ok(())
+}
+
+async fn name_the_writer(node_runner: &NodeRunner) -> Result<()> {
+    let base = write_access::base::bound_producer(node_runner);
+    let mut writers = write_access::base::watch_writer(node_runner, base).await?;
+    let mut writer = writers.writer();
+    loop {
+        match &writer {
+            Some(writer) => println!("{writer} drives"),
+            None => println!("nobody drives"),
+        }
+        writer = writers.changed().await;
+    }
+}
+```
+  </TabItem>
+</Tabs>
+
+## Lorsqu'un écrivain a disparu [#when-a-writer-is-gone]
+
+Le démon du dispositif gère l'accès en écriture de chacun de ses dispositifs, et le démon de l'écrivain est le seul à savoir si le processus de l'écrivain tourne :
+
+- **L'écrivain s'arrête ou plante.** Son démon le signale, le tour se termine, et le lien disparaît avec lui. Un processus qui redémarre sous le même identifiant d'instance est un nouvel écrivain.
+- **Le dispositif s'arrête ou plante.** Ses tours se terminent. Les liens attendent, et un écrivain `while_linked` obtient un nouveau tour lorsque le dispositif tourne de nouveau.
+- **La machine de l'écrivain est injoignable.** Personne ne peut dire si l'écrivain tourne encore : le dispositif lui reste donc attribué, et l'écrivain suivant est refusé avec ce motif. Une fois la machine de retour, son démon indique si l'écrivain tourne.
+- **L'écrivain redémarre pendant que la machine de son dispositif est injoignable.** Il tourne sans le dispositif, et son journal d'exécution le signale. Son démon redemande le lien une fois cette machine de retour.
+- **Le démon du dispositif redémarre, ou sa tranche de la stack est réinitialisée.** Le dispositif a disparu, ainsi que les liens vers lui. Un nouveau lancement de la stack les rétablit. Si vous ne redémarrez que le dispositif, un écrivain `on_demand` qui tourne encore sur une autre machine est lié à son prochain `acquire`, et un écrivain `while_linked` lorsqu'il redémarre.
+
+### Libérer un dispositif d'un écrivain injoignable [#free-a-device-from-a-writer-out-of-reach]
+
+Un opérateur qui sait que l'écrivain a disparu, ou qui veut récupérer le dispositif quoi que fasse l'écrivain, met fin à son accès en écriture avec `peppy node free`, sur le démon du dispositif :
+
+```sh
+$ peppy node free mobile_base_1
+Freed `velocity_drive:v1` of `mobile_base_1` from `joystick_1/base` on core node `cn-tablet`: it had the write access
+```
+
+La commande retire l'écrivain qui a l'accès en écriture, joignable ou non, ainsi que chaque écrivain lié qu'aucun démon ne confirme. `mobile_base_1/drive` désigne un emplacement `implements` précis d'un dispositif qui en a plusieurs. Un écrivain qui tourne encore de l'autre côté de la coupure n'envoie plus rien au dispositif à partir de là, et l'apprend une fois de retour. Un écrivain `on_demand` peut refaire une demande. Un écrivain `while_linked` récupère l'accès en écriture à son prochain démarrage.
+
+## Ce contre quoi l'accès en écriture protège [#what-the-write-access-protects-against]
+
+L'accès en écriture empêche des nœuds qui coopèrent de commander un même dispositif en même temps. Les appels qui le prennent et le libèrent sont [signés](/fr/advanced_guides/call_senders/), un processus ne peut donc pas les effectuer au nom d'un autre. Les commandes elles-mêmes sont des messages de topic, qui ne portent aucune signature : l'accès en écriture n'est donc pas une défense contre un programme qui atteint le réseau de la stack et les falsifie.
+
+Il ne suffit pas non plus à rendre un dispositif sûr. Un service d'arrêt, une limite de vitesse et un chien de garde restent la responsabilité du dispositif, et fonctionnent avec ou sans écrivain.
+
+## Tester les deux côtés [#test-both-sides]
+
+Le [harnais de test](/fr/advanced_guides/testing/#two-way-contracts) d'un nœud joue l'autre côté du contrat, avec les mêmes règles qu'un démon : plusieurs écrivains qui se relaient sur le dispositif testé, ou un dispositif que commande l'écrivain testé.
