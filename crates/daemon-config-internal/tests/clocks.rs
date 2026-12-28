@@ -76,12 +76,20 @@ fn one_producer_bindings(
     slot: &str,
     producer: &str,
 ) -> BTreeMap<String, SlotBindings> {
+    slot_bindings(consumer, slot, vec![ProducerRef::new(MACHINE, producer)])
+}
+
+/// The slot bindings of one `consumer` whose `slot` reads `producers`.
+fn slot_bindings(
+    consumer: &str,
+    slot: &str,
+    producers: Vec<ProducerRef>,
+) -> BTreeMap<String, SlotBindings> {
     BTreeMap::from([(
         consumer.to_owned(),
         BTreeMap::from([(
             slot.to_owned(),
-            BoundProducers::try_from(vec![ProducerRef::new(MACHINE, producer)])
-                .expect("one producer is a valid set"),
+            BoundProducers::try_from(producers).expect("the producers are a valid set"),
         )]),
     )])
 }
@@ -597,4 +605,28 @@ fn running_instances_bring_their_own_clocks() {
         message.contains(&format!("simulation@{MACHINE}")) && message.contains("wall"),
         "a running publisher keeps its domain: {message}"
     );
+}
+
+/// Two endpoints of one instance read one clock, so the refusal names the
+/// instance once.
+#[test]
+fn a_slot_that_links_two_endpoints_of_one_instance_is_refused_once() {
+    let clocks = resolve(&document(
+        r#"framework: { clocks: { robot: { publisher: "sim_inst" } } },"#,
+        r#"{ instance_id: "sim_inst" }, { instance_id: "viewer_inst" }"#,
+    ))
+    .expect("resolves");
+    let camera = |name: &str| {
+        let endpoint = format!("cameras/{name}").parse().expect("an endpoint");
+        ProducerRef::new(MACHINE, "sim_inst").at(endpoint)
+    };
+
+    let slot_bindings = slot_bindings(
+        "viewer_inst",
+        "camera",
+        vec![camera("alpha.left"), camera("alpha.right")],
+    );
+
+    let errors = validate_clock_connections(&clocks, &slot_bindings, &[], &[]);
+    assert_eq!(errors.len(), 1, "{}", connection_refusals(&errors));
 }

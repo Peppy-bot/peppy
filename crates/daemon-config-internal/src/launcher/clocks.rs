@@ -276,12 +276,12 @@ pub fn validate_clock_connections(
 
     for (consumer, slots) in slot_bindings {
         for (link_id, producers) in slots {
-            for producer in producers.producers() {
-                refuse(
-                    consumer,
-                    &producer.instance_id,
-                    format!("binding `{link_id}`"),
-                );
+            let instances: BTreeSet<&str> = producers
+                .producers()
+                .map(|producer| producer.instance_id.as_str())
+                .collect();
+            for instance in instances {
+                refuse(consumer, instance, format!("binding `{link_id}`"));
             }
         }
     }
