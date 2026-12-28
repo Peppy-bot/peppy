@@ -80,6 +80,10 @@ let moves_robot = contract.marks.moves_robot(InterfaceKind::Action, "move_grippe
 let summary = contract.description().summary().as_str();
 let paragraphs = contract.description().paragraphs();
 let about = contract.member_description(InterfaceKind::Action, "move_gripper");
+
+// The topics that the implementer emits, and those that a consumer emits.
+let states = &contract.interfaces.topics;
+let commands = &contract.interfaces.consumer_topics;
 ```
 
 `description()`은 컨트랙트의 `DocumentDescription`을 반환하며, `summary()`는 첫 번째 문단을, `paragraphs()`는 모든 문단을 반환합니다. `member_description(kind, name)`은 `Option<&Description>`을 반환하고 컨트랙트에 선언되지 않은 멤버에 대해서는 `None`을 돌려줍니다. `field_description(kind, name, side, path)`는 `field(...)?.description()`과 마찬가지로 경로로 필드 설명을 반환하며, 해당 필드가 없거나 `$description`이 없으면 `None`을 반환합니다. `peppy_codec::contract`는 `MessageFormat`, `SchemaType`, `Marks`, `Description`, `DocumentDescription` 등 API가 참조하는 형식 타입도 제공합니다. 파일에서 읽으려면 `PeppyContractParser::from_path`를 사용합니다.
@@ -100,9 +104,12 @@ member_marks = contract.member_marks("action", "move_gripper")
 paragraphs = contract.description
 about = contract.member_description("action", "move_gripper")
 item_about = contract.field_description("action", "move_gripper", "goal", ["target", "item"])
+
+states = contract.topics
+commands = contract.consumer_topics
 ```
 
-`description`은 컨트랙트의 문단 목록이며 첫 번째 항목이 요약입니다. `member_description`은 `str`을 반환하고 컨트랙트에 선언되지 않은 멤버에 대해서는 `KeyError`를 발생시킵니다. `field_description`은 `str` 또는 `$description`이 없는 필드의 경우 `None`을 반환하며, 형식에 존재하지 않는 필드에 대해서는 `KeyError`를 발생시킵니다. 파일에서 읽으려면 `Contract.from_path`를 사용합니다. 올바른 컨트랙트가 아닌 텍스트는 파서가 거부한 키를 포함한 `codec.ContractError`를 발생시킵니다.
+`description`은 컨트랙트의 문단 목록이며 첫 번째 항목이 요약입니다. `member_description`은 `str`을 반환하고 컨트랙트에 선언되지 않은 멤버에 대해서는 `KeyError`를 발생시킵니다. `field_description`은 `str` 또는 `$description`이 없는 필드의 경우 `None`을 반환하며, 형식에 존재하지 않는 필드에 대해서는 `KeyError`를 발생시킵니다. `topics`는 컨트랙트를 구현하는 노드가 발행하는 토픽의 이름을, `consumer_topics`는 [컨슈머가 발행하는](/ko/advanced_guides/two_way_contracts/) 토픽의 이름을 반환합니다. 파일에서 읽으려면 `Contract.from_path`를 사용합니다. 올바른 컨트랙트가 아닌 텍스트는 파서가 거부한 키를 포함한 `codec.ContractError`를 발생시킵니다.
 
 </TabItem>
 </Tabs>
@@ -231,7 +238,7 @@ producer, state = await states.next_message()
 
 - 요청, 목표, 응답, 피드백, 결과에는 정규 JSON 값을 사용합니다. 형식이 없는 메시지는 페이로드를 싣지 않습니다. 클라이언트는 이러한 요청이나 목표에 `{}`만 허용하며, 해당 응답·피드백·결과에 대해서도 `{}`를 반환합니다.
 - 서비스의 오류 응답과 목표의 거부 또는 실패는 [실패 유형](/ko/advanced_guides/actions/#how-a-goal-ends)과 메시지를 함께 반환합니다. Peppy의 기본 유형에도 속하지 않고 해당 멤버의 컨트랙트에도 선언되지 않은 실패 유형은 프로바이더의 오류로 처리됩니다. Rust 클라이언트는 `ConsumerError::UndeclaredFailureKind`를 반환하고 Python 클라이언트는 `codec.UndeclaredFailureKindError`를 발생시킵니다.
-- 목표는 `completed`, `cancelled`, `failed`, `abandoned`(프로듀서가 목표를 드롭함), 또는 `expired`(프로듀서가 더 이상 결과를 보관하지 않음) 상태로 종료됩니다. 취소 요청은 프로바이더의 응답 상태를 그대로 반환합니다(목표가 취소 신호를 수신함, 목표가 이미 종료됨, 또는 프로바이더가 해당 목표를 알지 못함).
+- 목표는 `completed`, `cancelled`, `failed`, `abandoned`(프로듀서가 목표를 드롭함), 또는 `expired`(프로듀서가 더 이상 결과를 보관하지 않음) 상태로 종료됩니다. 취소 요청은 프로듀서의 응답 상태를 그대로 반환합니다(목표가 취소 신호를 수신함, 목표가 이미 종료됨, 또는 프로듀서가 해당 목표를 알지 못함).
 - 목표 핸들은 읽지 않은 피드백 메시지를 제한된 개수까지만 보관합니다. 피드백을 읽는 호출자가 이 한도 이상으로 뒤처지면 스트림을 잃게 되며, 핸들이 목표를 취소하고 다음 읽기에서 이 손실을 오류로 반환합니다. 피드백을 전혀 읽지 않는 호출자는 목표를 그대로 유지합니다.
 - 토픽 구독은 가장 최근의 미읽음 메시지를 유지합니다. 프로듀서보다 느린 수신자는 오래된 미읽음 메시지를 버리며, 프로듀서를 지연시키지 않습니다. 늦게 참여한 구독자를 위해 메시지를 유지하는 토픽(`retention`)은 보존된 메시지를 먼저 전달합니다.
 

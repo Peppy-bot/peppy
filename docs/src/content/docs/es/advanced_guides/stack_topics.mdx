@@ -129,6 +129,7 @@ El daemon pide los contadores a cada instancia una vez por segundo y compara la 
 - **Por debajo del 75 %** de la frecuencia declarada, el tópico se marca.
 - **Al 85 % o más**, un tópico marcado se desmarca. La brecha entre ambos umbrales evita que un tópico que oscila cerca de un límite cambie de estado en cada medición.
 - **Al inicio**, un tópico no se evalúa hasta que el daemon lo haya seguido durante una ventana completa: 5 segundos, o el tiempo de 5 mensajes a la frecuencia declarada si es mayor. Un tópico que no publica nada queda entonces en 0 Hz y se marca.
+- **Un comando de un [contrato bidireccional](/es/advanced_guides/two_way_contracts/)** se evalúa por separado para cada dispositivo de la ranura de su escritor. Los comandos de un escritor `on_demand` se miden y nunca se evalúan: un escritor de este tipo no envía nada entre dos turnos, y es posible que tampoco envíe nada durante uno.
 - **Un tópico de emparejamiento** se evalúa únicamente mientras su ranura tiene un par, de forma independiente por cada par. Sin par, el nodo no tiene a quién publicar. Un tópico marcado cuyo par se desconecta deja de evaluarse y sale de la lista de tópicos marcados de su instancia.
 - **Una instancia que se detiene** deja de evaluarse desde que comienza la detención: un nodo que se apaga deja de publicar. Una instancia sin proceso no tiene tópicos marcados.
 
@@ -141,7 +142,7 @@ Un tópico marcado se muestra en tres lugares:
   ```
   Instance 'arm_1' of node 'arm_driver:v1' publishes topic `joint_state (contract arm:v1)` at 31.2 Hz, below 75 % of its declared rate of 100 Hz
   Instance 'arm_1' of node 'arm_driver:v1' publishes topic `joint_state (contract arm:v1)` at 98.7 Hz, back at 85 % or more of its declared rate of 100 Hz
-  Instance 'arm_1' of node 'arm_driver:v1' publishes topic `state (pairing arm_link:v1) to leader_1@core_b` no more: its peer left while the topic was below its declared rate of 250 Hz
+  Instance 'arm_1' of node 'arm_driver:v1' publishes topic `state (pairing arm_link:v1) to leader_1@core_b` no more: its recipient left while the topic was below its declared rate of 250 Hz
   ```
 
 Un tópico lento no cambia nada más. Las comprobaciones de salud de la instancia permanecen separadas: una instancia `degraded` sigue viva y responde a ellas, y el daemon nunca mata ni reinicia una instancia debido a la frecuencia de un tópico.
@@ -177,7 +178,7 @@ Un [tópico con retención](/es/advanced_guides/topics/#retaining-the-latest-val
 
 La medición está siempre activa y diseñada para no interferir con los mensajes:
 
-- Cada mensaje lleva un adjunto de 26 bytes: el flujo de su productor, el número de mensaje y el instante en que se publicó. Un mensaje cuyo adjunto tenga otro formato, como el escrito por un nodo compilado con otra versión de Peppy, se entrega igual que los demás y simplemente no se mide.
+- Cada mensaje lleva un adjunto de 34 bytes: el flujo de su productor, el número de mensaje, el instante en que se publicó y el turno en el que un escritor de un [contrato bidireccional](/es/advanced_guides/two_way_contracts/) envió un comando, que es cero en todos los demás mensajes. Un mensaje cuyo adjunto tenga otro formato, como el escrito por un nodo compilado con otra versión de Peppy, se entrega igual que los demás y simplemente no se mide.
 - Un productor mantiene un contador por cada tópico, y un suscriptor reserva una cantidad fija de memoria por cada productor del que recibe mensajes: sus contadores y sus últimos 128 tiempos de entrega. Una suscripción mide como máximo 64 productores: si hay más, conserva los últimos de los que recibió mensajes. En cualquier caso entrega los mensajes de todos los productores.
 - Cada mensaje que pasa incrementa un contador y registra un tiempo de entrega. Los percentiles y las frecuencias se calculan únicamente cuando los solicita un comando o el daemon.
 

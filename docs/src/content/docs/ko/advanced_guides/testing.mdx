@@ -20,7 +20,7 @@ import helloReceiverPythonTest from '../../guides/snippets/python/hello_receiver
 
 `peppy node sync`를 실행하면 프로덕션 바인딩 옆에 두 개의 모듈 트리가 생성되며, sync를 실행할 때마다 다시 생성됩니다.
 
-- `peppygen.mock` (Python) / `peppygen::mock` (Rust)는 각 의존성, 페어링, 옵저버 슬롯마다 `link_id`로 이름이 지정되고 네임스페이스별로 묶인 모듈(`mock.deps.<link_id>`, `mock.pairings.<link_id>`, `mock.observed.<link_id>`)을 제공합니다. 각 모듈에는 해당 슬롯이 가진 인터페이스마다 인터페이스 이름의 타입 지정 하위 인터페이스를 제공하는 `Mock`이 들어 있습니다. `Mock` 자체가 사용하는 이름(`start`, `stop`, `session`, `router`, `instance_id`, `node_instance_id`, `self`, `cls`)과 겹치는 인터페이스는 `<link_id>_<name>`으로 접근합니다. 예를 들어 `robot_stop` 슬롯의 `stop` 서비스는 목 자체의 `stop()` 옆에 `mocks.deps.robot_stop.robot_stop_stop`으로 배치됩니다.
+- `peppygen.mock` (Python) / `peppygen::mock` (Rust)는 각 의존성, 페어링, 옵저버 슬롯마다 `link_id`로 이름이 지정되고 네임스페이스별로 묶인 모듈(`mock.deps.<link_id>`, `mock.pairings.<link_id>`, `mock.observed.<link_id>`)을 제공합니다. 각 모듈에는 해당 슬롯이 가진 인터페이스마다 인터페이스 이름의 타입 지정 하위 인터페이스를 제공하는 `Mock`이 들어 있습니다. `Mock` 자체가 사용하는 이름(`start`, `stop`, `session`, `router`, `device`, `instance_id`, `node_instance_id`, `self`, `cls`)과 겹치는 인터페이스는 `<link_id>_<name>`으로 접근합니다. 예를 들어 `robot_stop` 슬롯의 `stop` 서비스는 목 자체의 `stop()` 옆에 `mocks.deps.robot_stop.robot_stop_stop`으로 배치됩니다.
 - `peppygen.fixtures` (Python) / `peppygen::fixtures` (Rust)는 하네스(`fixtures.harness`)와 함께 노드 **자신**의 인터페이스를 타입 안전하게 관찰 및 호출하는 모듈(`fixtures.emitted_topics.<topic>`, `fixtures.exposed_services.<service>`, `fixtures.exposed_actions.<action>`)을 제공합니다.
 
 어느 트리도 프로덕션 빌드로 유입될 수 없습니다.
@@ -346,6 +346,127 @@ active.complete(&plan_motion::ResultResponseData::new(12)).await?;
 </Tabs>
 
 `next_goal`은 노드가 골을 발행할 때까지(타임아웃 내에서) 대기하고 디코딩된 `request`와 함께 골을 반환합니다. `refuse(kind, message)`는 액션의 [실패 종류](/ko/advanced_guides/actions/#how-a-goal-ends)로 골을 거부하며, `accept`는 활성 골 핸들을 반환합니다. 그다음 `publish_feedback`으로 타입 지정 피드백을 스트리밍하고, `complete`, `fail(kind, message)`, `complete_cancelled(reason, ...)`로 골을 마무리합니다. 노드의 생성된 클라이언트는 거부와 실패를 해당 액션의 타입 지정 `Failure`로 읽고, 취소된 골은 취소 사유와 함께 읽습니다. 노드의 취소 경로를 테스트하려면 활성 골에서 `cancel_signal()`을 대기하고(노드가 취소를 요청하거나 노드가 사라질 때 완료됨), `cancel_cause()`로 이유를 읽은 뒤(Python에서는 `cancel_reason()`이 그 원인의 사유를 문자열로 반환함) `complete_cancelled`로 응답하십시오. `is_cancelled()`는 같은 상태를 논블로킹으로 확인합니다.
+
+### 양방향 컨트랙트 [#two-way-contracts]
+
+[양방향 컨트랙트](/ko/advanced_guides/two_way_contracts/)는 양쪽 각각에 테스트 인터페이스가 있습니다. 두 인터페이스 모두 데몬의 규칙을 그대로 따릅니다. 라이터(writer)는 한 번에 하나뿐이고, 턴(turn)에는 끝이 있으며, 거부 응답은 현재 보유자의 이름을 알려 줍니다. 아래에 나오는 이름은 해당 가이드의 `velocity_drive` 컨트랙트에서 가져온 것입니다.
+
+**테스트 대상 노드가 명령을 받는 경우.** 하네스는 노드를 디바이스로 제공하며, 노드의 `implements` 항목에 지정된 `link_id`로 접근합니다. `writer_as`는 디바이스에 라이터를 연결하고, `acquire`는 턴을 시작하며, `fixtures.consumed_topics`의 퍼블리셔는 특정 턴으로 명령을 보냅니다. 이미 끝난 턴으로도 보낼 수 있습니다.
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.fixtures.consumed_topics.drive import velocity_commands
+from peppylib import WriteAccess, WriteAccessHeld
+
+base = h.devices.drive
+first = await base.writer_as("first", WriteAccess.OnDemand)
+second = await base.writer_as("second", WriteAccess.OnDemand)
+commands = await velocity_commands.Publisher.declare(first)
+
+grant = await first.acquire()
+await commands.publish_in_turn(grant.turn, velocity_commands.Message(velocity=0.5))
+with pytest.raises(WriteAccessHeld):
+    await second.acquire()
+
+# The turn ends, and a command of it that arrives late changes nothing.
+await grant.release()
+await commands.publish_in_turn(grant.turn, velocity_commands.Message(velocity=2.0))
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::fixtures::consumed_topics::drive::velocity_commands;
+use peppygen::{Error, WriteAccess};
+use std::assert_matches;
+
+let base = harness.devices.drive.clone();
+let first = base.writer_as("first", WriteAccess::OnDemand).await?;
+let second = base.writer_as("second", WriteAccess::OnDemand).await?;
+let commands = velocity_commands::Publisher::declare(&first).await?;
+
+let grant = first.acquire().await?;
+let turn = grant.turn();
+commands
+    .publish_in_turn(turn, &velocity_commands::Message { velocity: 0.5 })
+    .await?;
+assert_matches!(second.acquire().await, Err(Error::WriteAccessHeld { .. }));
+
+// The turn ends, and a command of it that arrives late changes nothing.
+grant.release().await;
+commands
+    .publish_in_turn(turn, &velocity_commands::Message { velocity: 2.0 })
+    .await?;
+```
+  </TabItem>
+</Tabs>
+
+노드의 `admit_writers`가 라이터를 거부하면 `writer_as`는 노드가 제시한 사유와 함께 실패합니다.
+
+턴을 받아 동작하는 코드의 단위 테스트에는 하네스가 필요 없습니다. `peppylib`의 testing 모듈에 있는 `MockTurns`는 데몬이나 메시지 없이 턴을 시작하고 끝냅니다.
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppylib.testing import MockTurns
+
+turns = MockTurns()
+first = await turns.start("first")
+assert first.is_active()
+
+await turns.start("second")  # one turn at a time: the first one ends
+assert first.try_apply() is None
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppylib::testing::MockTurns;
+
+let turns = MockTurns::default();
+let first = turns.start("first").await;
+assert!(first.is_active());
+
+turns.start("second").await; // one turn at a time: the first one ends
+assert!(first.try_apply().is_none());
+```
+  </TabItem>
+</Tabs>
+
+**테스트 대상 노드가 명령을 보내는 경우.** 슬롯의 목이 디바이스 역할을 합니다. 목의 명령 토픽은 각 명령을 그 명령이 속한 턴과 함께 제공합니다. 목의 `device`는 현재 라이터가 누구인지 알려 주고 다른 라이터도 연결하므로, 노드가 디바이스를 요청하기 전에 테스트가 먼저 점유할 수 있습니다.
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppylib import WriteAccess
+
+base = h.mocks.deps.base
+turn, command = await base.velocity_commands.next()
+assert command.velocity == 0.5
+assert base.device.turn() == turn
+assert base.device.writer().instance.instance_id == h.instance_id
+
+other = await base.device.writer_as("other", WriteAccess.OnDemand)
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::WriteAccess;
+
+let base = &mut mocks.deps.base;
+let (turn, command) = base
+    .velocity_commands
+    .next()
+    .await?
+    .expect("the subscription should be open");
+assert_eq!(command.velocity, 0.5);
+assert_eq!(base.device.turn(), Some(turn));
+let writer = base.device.writer().expect("the node drives");
+assert_eq!(writer.instance.instance_id, harness.instance_id());
+
+let other = base.device.writer_as("other", WriteAccess::OnDemand).await?;
+```
+  </TabItem>
+</Tabs>
 
 ### 페어링 피어 [#pairing-peers]
 

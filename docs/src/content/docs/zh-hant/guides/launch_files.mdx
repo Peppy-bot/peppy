@@ -383,12 +383,12 @@ Peppy 只會檢查 `required` 中的變數名稱，不做其他判斷。它不�
 #### 啟動變數運作方式 [#how-launch-variables-work]
 
 - **整個堆疊生命週期共用同一份快照**：`peppy stack launch` 只傳送一次其 shell 的環境。常駐程式在記憶體中保留啟動檔及其片段所宣告之各變數的值，並捨棄其他所有項目。堆疊後續啟動的每個實例皆讀取這份快照，包括本次啟動、之後的 `peppy stack join`，以及來自 MCP 或外部用戶端的 `stack.join`。
-- **無效的值會明確指出名稱**：值不可為空，且只能包含字母、數字與 `_ - . / : , = @ + %`，確保每個節點都能原封不動收到。若啟動 shell 中的 `required` 變數帶有不合規的值，會直接拒絕啟動；若是 `optional` 變數則保持缺席，並在啟動時印出附帶變數名的警告：
+- **無效的值會明確指出名稱**：值不可為空，且只能包含字母、數字與 `_ - . / : , = @ + %`，確保每個節點都能原封不動收到。若啟動 shell 中的 `required` 變數帶有不合規的值，會直接拒絕啟動；若是 `optional` 變數則保持缺席，除非執行該實例的常駐程式在 [`launch_variables_from_environment`](/zh-hant/advanced_guides/daemon_config/#launch_variables_from_environment-launch-variables-this-daemon-holds) 中持有它，且啟動時會印出附帶變數名的警告：
 
   ```text
-  launch variables: the shell that launches holds `UPLOAD_URL` empty or with characters that a node cannot receive, so the launch keeps no value of it and no instance gets it. A value must not be empty, and must hold letters, digits and `_ - . / : , = @ + %` only
+  launch variables: the shell that launches holds `UPLOAD_URL` empty or with characters that a node cannot receive, so the launch keeps no value of it and no instance gets it from the launch. A value must not be empty, and must hold letters, digits and `_ - . / : , = @ + %` only
   ```
-- **加入（join）不會新增變數**：加入操作不會傳送任何環境變數。從帶有其他金鑰、其他端點或沒有金鑰的 shell 執行 `peppy stack join`，其實例收到的變數會與透過 `robot_membership:v1` 執行 `stack.join` 完全一致，也就是當初啟動時的快照值。若要更換數值，請重新啟動整個堆疊。
+- **加入（join）不會新增變數**：加入操作不會傳送任何環境變數。從帶有其他金鑰、其他端點或沒有金鑰的 shell 執行 `peppy stack join`，其實例收到的值會與透過 `robot_membership:v1` 執行 `stack.join` 完全一致：沒有任何值來自執行加入的 shell。若要更換數值，請重新啟動整個堆疊。
 - **新啟動一律重新建立快照**：`peppy stack reset`、取代堆疊的新啟動，以及停止常駐程式皆會清除快照。新的啟動只會保留自身 shell 的變數，不繼承前一個堆疊的值。
 - **嚴格隔離至宣告該變數的實例**：啟動變數只會送達明確列出它的實例程序。其他實例以及新增與建置步驟（即使在協調節點上）絕不會收到。
 - **僅限協調節點**：啟動變數絕不會離開執行 `peppy stack launch` 的機器，因此位於遠端對等機器的實例不會收到這些值。將帶有 `required` 變數的實例配置在對等機器會遭到拒絕。若實例的所有變數皆為 `optional`，在對等機器上啟動時只會取得該對等常駐程式在 [`launch_variables_from_environment`](/zh-hant/advanced_guides/daemon_config/#launch_variables_from_environment-launch-variables-this-daemon-holds) 中持有的變數，其餘維持缺席。
@@ -457,7 +457,7 @@ the join needs `TOOL_KEY`, and the launch of the stack did not hold it, or held 
 
 依 `link_id` 連接節點宣告的每一個 `depends_on` 插槽：
 
-- **生產者插槽**（`depends_on.nodes` / `depends_on.contracts`）：目標生產者的實例 ID（`one` / `zero_or_one` 用純量，`one_or_more` / `zero_or_more` 用陣列）。
+- **生產者插槽**（`depends_on.nodes` / `depends_on.contracts`）：目標生產者的實例 ID（`one` / `zero_or_one` 用純量，`one_or_more` / `zero_or_more` 用陣列）。會[向其生產者傳送命令](/zh-hant/advanced_guides/two_way_contracts/)的插槽也以相同方式連結；若同一生產者有兩個互斥的寫入者，啟動會遭到拒絕。
 - **配對參與者插槽**（`depends_on.pairings`）：對等實例 ID，格式為 `"<peer>"`，當對等實例有多個相符插槽時則用 `"<peer>/<peer_link_id>"`（純量或陣列須與基數相符）。
 - **觀察者插槽**（`depends_on.pairing_observers`）：來源實例 ID，格式為 `"<source>"` 或 `"<source>/<source_link_id>"`（純量或陣列須與基數相符，並保留順序）。
 
@@ -1119,7 +1119,7 @@ link rules hold: slot keys, vacancies, pairing coverage, observation sources and
 1. **選擇與調整項目**：列出每個選中的軸、副本、已套用的調整項目（舊值 -> 新值與來源檔案），以及略過的調整項目（附未滿足的守衛條件）。
 2. **時脈與重啟原則**：列出每個實例實際生效的時脈網域與重啟原則（含來源層級）。
 3. **常駐程式權限範圍**：驗證公開定義與已快取節點的 [`daemon_scopes`](#daemon_scopes-optional)（並標記略過的未快取節點清單）。
-4. **啟動變數**：列出所有 `required` 的 [`env_from_launch`](#env_from_launch-optional) 變數（``launch variables: the launch needs `A` from the shell that launches: ...``）與所有 `optional` 變數（``launch variables: the launch takes `B` from the shell that launches when that shell holds it: ...``），逐一標明接收該變數的實例（包含 `robot_membership` 權限範圍可加入的實例），並標示被配置於協調節點之外且帶有啟動變數的實例：包含因需要必要變數而會遭啟動拒絕者，以及會在缺少選填變數情況下於該機器啟動者。此指令不讀取環境變數，因此絕不會因缺少數值而失敗。
+4. **啟動變數**：列出所有 `required` 的 [`env_from_launch`](#env_from_launch-optional) 變數（``launch variables: the launch needs `A` from the shell that launches: ...``）與所有 `optional` 變數（``launch variables: the launch takes `B` from the shell that launches when that shell holds it: ...``），逐一標明接收該變數的實例（包含 `robot_membership` 權限範圍可加入的實例），並標示被配置於協調節點之外且帶有啟動變數的實例：包含因需要必要變數而會遭啟動拒絕者，以及在該機器啟動時，僅能取得其選填變數中由該機器常駐程式在 [`launch_variables_from_environment`](/zh-hant/advanced_guides/daemon_config/#launch_variables_from_environment-launch-variables-this-daemon-holds) 中持有之變數者。此指令不讀取環境變數，也不查詢任何常駐程式，因此絕不會因缺少數值而失敗，也不會指出常駐程式持有哪些變數。
 5. **連結規則**：讀取已快取的節點清單以驗證插槽鍵名、空缺宣告、配對涵蓋範圍、觀察來源與時脈一致性（若快取缺少某份清單會顯示提示並略過；請執行 `peppy repo refresh` 補齊快取）。合約實作比對則僅在實際啟動時進行。
 
 由於 stdout 輸出是一份合法的平面 `launcher/v1` 檔案，您可以將其重新導向存檔、手動編輯並直接啟動（唯一例外是包含 `robot_membership` 權限範圍的啟動檔，該功能依賴動態副本軸，除非移除該實例，否則無法以平面檔執行）。以 `@machine` 配置的副本元件在平面檔中會展開至該副本對應的 `core_nodes` 連結。

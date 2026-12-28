@@ -20,7 +20,7 @@ Las pruebas que esto permite no son simulaciones de la capa de mensajería. Los 
 
 Después de `peppy node sync`, junto a los enlaces de producción se sitúan dos árboles de módulos que se regeneran en cada sincronización:
 
-- `peppygen.mock` (Python) / `peppygen::mock` (Rust) ofrece un módulo por cada ranura de dependencia, emparejamiento y observador, nombrado por `link_id` y agrupado por espacio de nombres: `mock.deps.<link_id>`, `mock.pairings.<link_id>`, `mock.observed.<link_id>`. Cada uno contiene un `Mock` con una subsuperficie tipada por cada interfaz que porta la ranura, nombrada según la interfaz. Una interfaz cuyo nombre ya usa el propio `Mock` (`start`, `stop`, `session`, `router`, `instance_id`, `node_instance_id`, `self`, `cls`) se accede como `<link_id>_<name>`: el servicio `stop` de una ranura `robot_stop` es `mocks.deps.robot_stop.robot_stop_stop`, junto al propio `stop()` del mock.
+- `peppygen.mock` (Python) / `peppygen::mock` (Rust) ofrece un módulo por cada ranura de dependencia, emparejamiento y observador, nombrado por `link_id` y agrupado por espacio de nombres: `mock.deps.<link_id>`, `mock.pairings.<link_id>`, `mock.observed.<link_id>`. Cada uno contiene un `Mock` con una subsuperficie tipada por cada interfaz que porta la ranura, nombrada según la interfaz. Una interfaz cuyo nombre ya usa el propio `Mock` (`start`, `stop`, `session`, `router`, `device`, `instance_id`, `node_instance_id`, `self`, `cls`) se accede como `<link_id>_<name>`: el servicio `stop` de una ranura `robot_stop` es `mocks.deps.robot_stop.robot_stop_stop`, junto al propio `stop()` del mock.
 - `peppygen.fixtures` (Python) / `peppygen::fixtures` (Rust) ofrece el arnés (`fixtures.harness`), además de la observación tipada de la **propia** superficie del nodo: `fixtures.emitted_topics.<topic>`, `fixtures.exposed_services.<service>`, `fixtures.exposed_actions.<action>`.
 
 Ninguno de los dos árboles puede filtrarse a una compilación de producción:
@@ -346,6 +346,127 @@ active.complete(&plan_motion::ResultResponseData::new(12)).await?;
 </Tabs>
 
 `next_goal` espera hasta que el nodo envíe un objetivo (acotado por el tiempo límite) y lo devuelve con el `request` decodificado. `refuse(kind, message)` lo rechaza con un [tipo de fallo](/es/advanced_guides/actions/#how-a-goal-ends) de la acción; `accept` devuelve el manejador del objetivo activo. A partir de ahí, `publish_feedback` transmite retroalimentación tipada, y `complete`, `fail(kind, message)` y `complete_cancelled(reason, ...)` finalizan el objetivo. El cliente generado del nodo lee un rechazo y un fallo como el `Failure` tipado de la acción, y un objetivo cancelado con su motivo. Para probar la ruta de cancelación de su nodo, espere `cancel_signal()` en el objetivo activo (se resuelve cuando el nodo solicita la cancelación o cuando el nodo desaparece), consulte por qué con `cancel_cause()` (en Python, `cancel_reason()` ofrece el motivo de esa causa en palabras) y responda luego con `complete_cancelled`. `is_cancelled()` consulta el mismo estado sin bloquearse.
+
+### Contratos bidireccionales [#two-way-contracts]
+
+Un [contrato bidireccional](/es/advanced_guides/two_way_contracts/) tiene una superficie de pruebas en cada lado. Ambas siguen las reglas de un daemon: un solo escritor a la vez, turnos que terminan y rechazos que nombran al titular. Los nombres que aparecen a continuación son los del contrato `velocity_drive` de esa guía.
+
+**El nodo bajo prueba recibe los comandos.** El arnés ofrece el nodo como un dispositivo, según el `link_id` de su entrada `implements`. `writer_as` le enlaza un escritor, `acquire` inicia un turno y un publicador de `fixtures.consumed_topics` envía comandos dentro de un turno, incluso en uno que ya terminó:
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.fixtures.consumed_topics.drive import velocity_commands
+from peppylib import WriteAccess, WriteAccessHeld
+
+base = h.devices.drive
+first = await base.writer_as("first", WriteAccess.OnDemand)
+second = await base.writer_as("second", WriteAccess.OnDemand)
+commands = await velocity_commands.Publisher.declare(first)
+
+grant = await first.acquire()
+await commands.publish_in_turn(grant.turn, velocity_commands.Message(velocity=0.5))
+with pytest.raises(WriteAccessHeld):
+    await second.acquire()
+
+# The turn ends, and a command of it that arrives late changes nothing.
+await grant.release()
+await commands.publish_in_turn(grant.turn, velocity_commands.Message(velocity=2.0))
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::fixtures::consumed_topics::drive::velocity_commands;
+use peppygen::{Error, WriteAccess};
+use std::assert_matches;
+
+let base = harness.devices.drive.clone();
+let first = base.writer_as("first", WriteAccess::OnDemand).await?;
+let second = base.writer_as("second", WriteAccess::OnDemand).await?;
+let commands = velocity_commands::Publisher::declare(&first).await?;
+
+let grant = first.acquire().await?;
+let turn = grant.turn();
+commands
+    .publish_in_turn(turn, &velocity_commands::Message { velocity: 0.5 })
+    .await?;
+assert_matches!(second.acquire().await, Err(Error::WriteAccessHeld { .. }));
+
+// The turn ends, and a command of it that arrives late changes nothing.
+grant.release().await;
+commands
+    .publish_in_turn(turn, &velocity_commands::Message { velocity: 2.0 })
+    .await?;
+```
+  </TabItem>
+</Tabs>
+
+`writer_as` falla con el motivo que da el nodo cuando su `admit_writers` rechaza al escritor.
+
+Una prueba unitaria de código que recibe un turno no necesita arnés. `MockTurns`, del módulo de pruebas de `peppylib`, inicia y termina turnos sin daemon y sin mensajes:
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppylib.testing import MockTurns
+
+turns = MockTurns()
+first = await turns.start("first")
+assert first.is_active()
+
+await turns.start("second")  # one turn at a time: the first one ends
+assert first.try_apply() is None
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppylib::testing::MockTurns;
+
+let turns = MockTurns::default();
+let first = turns.start("first").await;
+assert!(first.is_active());
+
+turns.start("second").await; // one turn at a time: the first one ends
+assert!(first.try_apply().is_none());
+```
+  </TabItem>
+</Tabs>
+
+**El nodo bajo prueba envía los comandos.** El mock de la ranura es un dispositivo. Sus tópicos de comandos entregan cada comando con el turno en el que llegó, y su `device` nombra al escritor y enlaza otros escritores, de modo que una prueba puede ocupar el dispositivo antes de que el nodo lo solicite:
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppylib import WriteAccess
+
+base = h.mocks.deps.base
+turn, command = await base.velocity_commands.next()
+assert command.velocity == 0.5
+assert base.device.turn() == turn
+assert base.device.writer().instance.instance_id == h.instance_id
+
+other = await base.device.writer_as("other", WriteAccess.OnDemand)
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::WriteAccess;
+
+let base = &mut mocks.deps.base;
+let (turn, command) = base
+    .velocity_commands
+    .next()
+    .await?
+    .expect("the subscription should be open");
+assert_eq!(command.velocity, 0.5);
+assert_eq!(base.device.turn(), Some(turn));
+let writer = base.device.writer().expect("the node drives");
+assert_eq!(writer.instance.instance_id, harness.instance_id());
+
+let other = base.device.writer_as("other", WriteAccess::OnDemand).await?;
+```
+  </TabItem>
+</Tabs>
 
 ### Pares de emparejamiento [#pairing-peers]
 
@@ -692,7 +813,7 @@ let (mut harness, mut mocks) = Harness::start_with(
 
 ## El reloj [#the-clock]
 
-El arnés sirve la superficie de reloj del daemon bajo la identidad `standalone-core`, mediante el mismo manejador de solicitudes que ejecuta el daemon, por lo que todo lo descrito en [Reloj del sistema](/es/advanced_guides/system_clock/) funciona bajo él: `peppylib::clock::synchronize` / `peppylib.clock.synchronize` completa su intercambio estilo NTP (protegido por la barrera de disponibilidad previa a `setup`, de modo que una sincronización dentro de `setup` no puede competir con el descubrimiento), `subscribe` recibe ticks y el reloj de la instancia que devuelve `peppygen::clock::init` lee el reloj resuelto en el arranque. El lado servidor es `harness.clock`, y el ajuste `clock` de la configuración elige con cuál de los tres arranca el nodo. El servicio `clock` responde desde el reloj del sistema operativo en los tres modos, igual que un daemon haga lo que lean sus instancias, por lo que `synchronize` se completa en todos los modos.
+El arnés sirve la superficie de reloj del daemon bajo la identidad `standalone-core`, mediante el mismo manejador de solicitudes que ejecuta el daemon, por lo que todo lo descrito en [Reloj del sistema](/es/advanced_guides/system_clock/) funciona bajo él: `peppylib::clock::synchronize` / `peppylib.clock.synchronize` completa su intercambio estilo NTP (protegido por la barrera de disponibilidad previa a `setup`, de modo que una sincronización dentro de `setup` no puede competir con el descubrimiento), `subscribe` recibe ticks y el reloj de la instancia que devuelve `peppygen::clock::init` lee el reloj resuelto en el arranque. El lado servidor es `harness.clock`, y el ajuste `clock` de la configuración elige con cuál de los tres arranca el nodo. El servicio `clock` responde desde el reloj del sistema operativo en los tres modos, igual que lo hace un daemon sea cual sea el reloj que lean sus instancias, por lo que `synchronize` se completa en todos los modos.
 
 **`wall` (el predeterminado)** refleja una instancia que lee el reloj de su propia máquina: las marcas de tiempo del servicio y el flujo de ticks a 10 Hz provienen del reloj del sistema operativo. `set_offset_ns` desplaza cada marca de tiempo servida por el reloj mediante un desfase con signo, lo que permite a una prueba simular «el reloj del daemon discrepa del mío» y comprobar el manejo de desfase del nodo sin tocar el reloj del host:
 

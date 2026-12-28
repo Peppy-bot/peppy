@@ -20,7 +20,7 @@ import helloReceiverPythonTest from '../../guides/snippets/python/hello_receiver
 
 `peppy node sync` を実行すると、本番バインディングの隣に 2 つのモジュールツリーが生成され、sync のたびに再生成されます。
 
-- `peppygen.mock`（Python）/ `peppygen::mock`（Rust）は、各依存スロット、ペアリングスロット、オブザーバースロットごとに `link_id` で名付けられ名前空間別に分類されたモジュール（`mock.deps.<link_id>`、`mock.pairings.<link_id>`、`mock.observed.<link_id>`）を提供します。各モジュールは、そのスロットが持つインターフェースごとにインターフェース名の型付きサブサーフェスを備えた `Mock` を保持します。`Mock` 自身が使用する名前（`start`、`stop`、`session`、`router`、`instance_id`、`node_instance_id`、`self`、`cls`）と衝突するインターフェースは `<link_id>_<name>` で参照します（たとえば `robot_stop` スロットの `stop` サービスはモック自身の `stop()` の隣に `mocks.deps.robot_stop.robot_stop_stop` として配置されます）。
+- `peppygen.mock`（Python）/ `peppygen::mock`（Rust）は、各依存スロット、ペアリングスロット、オブザーバースロットごとに `link_id` で名付けられ名前空間別に分類されたモジュール（`mock.deps.<link_id>`、`mock.pairings.<link_id>`、`mock.observed.<link_id>`）を提供します。各モジュールは、そのスロットが持つインターフェースごとにインターフェース名の型付きサブサーフェスを備えた `Mock` を保持します。`Mock` 自身が使用する名前（`start`、`stop`、`session`、`router`、`device`、`instance_id`、`node_instance_id`、`self`、`cls`）と衝突するインターフェースは `<link_id>_<name>` で参照します（たとえば `robot_stop` スロットの `stop` サービスはモック自身の `stop()` の隣に `mocks.deps.robot_stop.robot_stop_stop` として配置されます）。
 - `peppygen.fixtures`（Python）/ `peppygen::fixtures`（Rust）は、ハーネス（`fixtures.harness`）に加え、ノード**自身**のサーフェスを型付きで観測・駆動するモジュール（`fixtures.emitted_topics.<topic>`、`fixtures.exposed_services.<service>`、`fixtures.exposed_actions.<action>`）を提供します。
 
 どちらのツリーも本番ビルドに混入することはありません。
@@ -346,6 +346,127 @@ active.complete(&plan_motion::ResultResponseData::new(12)).await?;
 </Tabs>
 
 `next_goal` はノードがゴールを発行するまで（タイムアウト付きで）待機し、デコード済みの `request` を持つハンドルを返します。`refuse(kind, message)` はアクションの[失敗種別](/ja/advanced_guides/actions/#how-a-goal-ends)でゴールを拒否し、`accept` はアクティブゴールのハンドルを返します。アクティブゴールからは `publish_feedback` で型付きフィードバックを送信し、`complete`、`fail(kind, message)`、`complete_cancelled(reason, ...)` でゴールを終了させます。ノードの生成済みクライアントは拒否や失敗をアクションの型付き `Failure` として、キャンセルを理由付きのキャンセル結果として受け取ります。ノードのキャンセル経路をテストするには、アクティブゴールの `cancel_signal()` を await し（ノードがキャンセルを要求したとき、またはノードが消滅したときに解決）、`cancel_cause()` で理由を読み取り（Python では `cancel_reason()` でその原因を文字列取得可能）、`complete_cancelled` で応答します。同じ状態を非ブロッキングで確認するには `is_cancelled()` を使います。
+
+### 双方向コントラクト [#two-way-contracts]
+
+[双方向コントラクト](/ja/advanced_guides/two_way_contracts/)には、両側それぞれにテストサーフェスがあります。どちらもデーモンと同じ規則に従います。ライターは一度に 1 つだけで、ターンには終わりがあり、拒否の際には保持者の名前が示されます。以下で使う名前は、同ガイドの `velocity_drive` コントラクトのものです。
+
+**テスト対象ノードがコマンドを受け取る場合**：ハーネスはノードをデバイスとして提供し、その `implements` エントリの `link_id` で参照できるようにします。`writer_as` はデバイスにライターをリンクし、`acquire` はターンを開始します。`fixtures.consumed_topics` のパブリッシャーは指定したターンでコマンドを送信し、すでに終了したターンでも送信できます。
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.fixtures.consumed_topics.drive import velocity_commands
+from peppylib import WriteAccess, WriteAccessHeld
+
+base = h.devices.drive
+first = await base.writer_as("first", WriteAccess.OnDemand)
+second = await base.writer_as("second", WriteAccess.OnDemand)
+commands = await velocity_commands.Publisher.declare(first)
+
+grant = await first.acquire()
+await commands.publish_in_turn(grant.turn, velocity_commands.Message(velocity=0.5))
+with pytest.raises(WriteAccessHeld):
+    await second.acquire()
+
+# The turn ends, and a command of it that arrives late changes nothing.
+await grant.release()
+await commands.publish_in_turn(grant.turn, velocity_commands.Message(velocity=2.0))
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::fixtures::consumed_topics::drive::velocity_commands;
+use peppygen::{Error, WriteAccess};
+use std::assert_matches;
+
+let base = harness.devices.drive.clone();
+let first = base.writer_as("first", WriteAccess::OnDemand).await?;
+let second = base.writer_as("second", WriteAccess::OnDemand).await?;
+let commands = velocity_commands::Publisher::declare(&first).await?;
+
+let grant = first.acquire().await?;
+let turn = grant.turn();
+commands
+    .publish_in_turn(turn, &velocity_commands::Message { velocity: 0.5 })
+    .await?;
+assert_matches!(second.acquire().await, Err(Error::WriteAccessHeld { .. }));
+
+// The turn ends, and a command of it that arrives late changes nothing.
+grant.release().await;
+commands
+    .publish_in_turn(turn, &velocity_commands::Message { velocity: 2.0 })
+    .await?;
+```
+  </TabItem>
+</Tabs>
+
+ノードの `admit_writers` がライターを拒否すると、`writer_as` はノードが示した理由とともに失敗します。
+
+ターンを受け取るコードのユニットテストには、ハーネスは不要です。`peppylib` の testing モジュールにある `MockTurns` は、デーモンもメッセージも使わずにターンを開始および終了します。
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppylib.testing import MockTurns
+
+turns = MockTurns()
+first = await turns.start("first")
+assert first.is_active()
+
+await turns.start("second")  # one turn at a time: the first one ends
+assert first.try_apply() is None
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppylib::testing::MockTurns;
+
+let turns = MockTurns::default();
+let first = turns.start("first").await;
+assert!(first.is_active());
+
+turns.start("second").await; // one turn at a time: the first one ends
+assert!(first.try_apply().is_none());
+```
+  </TabItem>
+</Tabs>
+
+**テスト対象ノードがコマンドを送信する場合**：スロットのモックがデバイスになります。モックのコマンドトピックは、各コマンドをそれが属するターンとともに返します。モックの `device` は現在のライターを示し、ほかのライターをリンクすることもできるため、ノードが要求する前にテスト側でデバイスを保持しておけます。
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppylib import WriteAccess
+
+base = h.mocks.deps.base
+turn, command = await base.velocity_commands.next()
+assert command.velocity == 0.5
+assert base.device.turn() == turn
+assert base.device.writer().instance.instance_id == h.instance_id
+
+other = await base.device.writer_as("other", WriteAccess.OnDemand)
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::WriteAccess;
+
+let base = &mut mocks.deps.base;
+let (turn, command) = base
+    .velocity_commands
+    .next()
+    .await?
+    .expect("the subscription should be open");
+assert_eq!(command.velocity, 0.5);
+assert_eq!(base.device.turn(), Some(turn));
+let writer = base.device.writer().expect("the node drives");
+assert_eq!(writer.instance.instance_id, harness.instance_id());
+
+let other = base.device.writer_as("other", WriteAccess::OnDemand).await?;
+```
+  </TabItem>
+</Tabs>
 
 ### ペアリングのピア [#pairing-peers]
 
@@ -694,7 +815,7 @@ let (mut harness, mut mocks) = Harness::start_with(
 
 ハーネスはデーモンが実行するのと同じリクエストハンドラーを使って `standalone-core` 上にデーモンのクロックサーフェスを提供するため、[システムクロック](/ja/advanced_guides/system_clock/)のすべての機能が動作します。`peppylib::clock::synchronize` / `peppylib.clock.synchronize` は NTP 方式の交換を完了でき（`setup` 前の準備完了バリアでゲートされるため `setup` 内の synchronize がディスカバリと競合しません）、`subscribe` はティックを受信し、`peppygen::clock::init` が返すインスタンスクロックは起動設定で選ばれたクロックを読み取ります。提供側は `harness.clock` であり、`clock` 設定で 3 つのモードから選びます。どのモードでもデーモン同様 `clock` サービスは OS クロックから応答するため、`synchronize` は全モードで動作します。
 
-**`wall`（デフォルト）**は自身のマシンのクロックを読むインスタンスを再現し、サービス時刻も 10 Hz ティックストリームも OS クロックから供給されます。`set_offset_ns` を使うとクロックが返す全タイムスタンプに符号付きオフセットを加算できるため、ホスト時計に触れることなく「デーモンの時計が自分とずれている」状況を作ってノードのオフセット処理を検証できます。
+**`wall`（デフォルト）** は自身のマシンのクロックを読むインスタンスを再現し、サービス時刻も 10 Hz ティックストリームも OS クロックから供給されます。`set_offset_ns` を使うとクロックが返す全タイムスタンプに符号付きオフセットを加算できるため、ホスト時計に触れることなく「デーモンの時計が自分とずれている」状況を作ってノードのオフセット処理を検証できます。
 
 <Tabs>
   <TabItem label="Python">

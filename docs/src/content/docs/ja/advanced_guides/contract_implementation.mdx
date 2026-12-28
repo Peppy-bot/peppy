@@ -15,7 +15,7 @@ Peppyノードは、自身の `peppy.json5` で `topics`、`services`、`actions
 
 ### 1. コントラクトドキュメント [#1-the-contract-document]
 
-コントラクトは、Peppyがスキャンするリポジトリ配下の独立したファイルに置きます（[リポジトリ](/ja/advanced_guides/repositories/) を参照）。`peppy_schema: "contract/v1"` を使用し、ノードに書くのと同じ `topics` / `services` / `actions` の構造を宣言しますが、`interfaces` ブロック自体がコントラクトになるため `emits` / `consumes` の区別はありません。
+コントラクトは、Peppyがスキャンするリポジトリ配下の独立したファイルに置きます（[リポジトリ](/ja/advanced_guides/repositories/) を参照）。`peppy_schema: "contract/v1"` を使用し、ノードに書くのと同じ `topics` / `services` / `actions` の構造を宣言しますが、`interfaces` ブロック自体がコントラクトになります。`emits` / `consumes` の区別はありません。トピックに [`emitted_by: "consumer"`](/ja/advanced_guides/two_way_contracts/) と書かれていない限り、各トピックは実装側が発行します。
 
 ```json5
 // depth_camera/peppy.json5 (inside a registered repo)
@@ -125,7 +125,7 @@ Peppyノードは、自身の `peppy.json5` で `topics`、`services`、`actions
 
 ### 2. コントラクトを実装するプロデューサー [#2-a-producer-that-implements-the-contract]
 
-プロデューサーノードは `manifest.implements` でコントラクトの実装を宣言します。各エントリで `(name, tag)` によりコントラクトを指定し、そのスロット用の `link_id` を定義します。そしてプロデューサーは、コントラクトの **すべて** のメンバーを、その `link_id` を参照するコントラクト裏付けの明示的なエントリとして `interfaces` セクションに列挙します。
+プロデューサーノードは `manifest.implements` でコントラクトの実装を宣言します。各エントリで `(name, tag)` によりコントラクトを指定し、そのスロット用の `link_id` を定義します。そしてプロデューサーは、コントラクトの **すべて** のメンバーを、その `link_id` を参照するコントラクト裏付けの明示的なエントリとして `interfaces` セクションに列挙します。自身が発行するトピックは `topics.emits` に、[コンシューマーが発行する](/ja/advanced_guides/two_way_contracts/) トピックは `topics.consumes` に、サービスとアクションは `exposes` に記述します。
 
 <Tabs>
   <TabItem label="Python">
@@ -202,7 +202,7 @@ Peppyノードは、自身の `peppy.json5` で `topics`、`services`、`actions
 
 #### 完全な網羅が必須 [#full-coverage-is-mandatory]
 
-あるスロットを参照するコントラクト裏付けエントリの集合は、そのコントラクトのすべてのメンバーを過不足なく厳密に1回ずつ網羅する必要があります。部分的な実装は `node add` / `node sync` の時点で拒否され、壊れたスロットごとに欠落・未知・重複・種別不一致のすべてをまとめた1つの差分が出力されます。
+あるスロットを参照するコントラクト裏付けエントリの集合は、そのコントラクトのすべてのメンバーを過不足なく厳密に1回ずつ網羅する必要があります。部分的な実装は `node add` / `node sync` の時点で拒否され、壊れたスロットごとに、欠落・未知・重複・種別不一致のすべてのエントリと、誤った側に記載されたすべてのトピックをまとめた1つの差分が出力されます。
 
 ```
 contract `uvc_camera:v1` (implements slot `cam`) is not fully implemented: every
@@ -217,9 +217,9 @@ referencing link_id `cam`; missing: [video_stream_info (service), set_contrast (
 `implements` の `link_id` は `depends_on.{nodes,contracts,daemon,pairings,pairing_observers}` の `link_id` と1つのフラットな名前空間を共有しており、衝突はパース時に拒否されます。また方向も厳密に区別されます。
 
 - `services.exposes` と `actions.exposes` は `manifest.implements` スロットのみを参照できます。
-- `topics.emits` は `manifest.implements` スロットまたは `depends_on.pairings` スロットを参照できます（[ペアリング](/ja/advanced_guides/pairing/) のロールはドキュメントのトピックを消費するだけでなく発行もするため）。
+- `topics.emits` は、`manifest.implements` スロット、`depends_on.pairings` スロット（[ペアリング](/ja/advanced_guides/pairing/) のロールはドキュメントのトピックを消費するだけでなく発行もするため）、または [コントラクトのコンシューマーが発行する](/ja/advanced_guides/two_way_contracts/) トピックを指定して `depends_on.contracts` スロットを参照できます。
 - `services.consumes` と `actions.consumes` は `depends_on.{nodes,contracts}` スロットのみを参照できます（ペアリングドキュメントはトピックのみを宣言するため、消費対象のサービスやアクションは存在しません）。
-- `topics.consumes` は上記に加え、相手ロールが発行するトピックを指定して `depends_on.pairings` スロットを、また監視対象ロールが発行するトピックを指定して `depends_on.pairing_observers` スロットを参照できます。
+- `topics.consumes` は上記に加え、相手ロールが発行するトピックを指定して `depends_on.pairings` スロットを、監視対象ロールが発行するトピックを指定して `depends_on.pairing_observers` スロットを、またコントラクトのコンシューマーが発行するトピックを指定して `manifest.implements` スロットを参照できます。
 
 `implements` の `link_id` には、コントラクト名をそのまま繰り返すのではなく、コンシューマー側と揃えて意味を表す短い名前（`cam`、`collision`、`hw_ready`、`moves` など）を付けてください。
 
@@ -351,6 +351,8 @@ the document already fixes the length at 3
 </Tabs>
 
 コンシューマーがプロデューサーノードの名前を記述することはありません。コンシューマーはコントラクトだけを指定し、ランチャーが両者の結び付けを行います。
+
+プロデューサーへコマンドも送信するコンシューマーは、コントラクトのうちコンシューマーが発行するトピックを `topics.emits` に列挙します。詳しくは [双方向コントラクト](/ja/advanced_guides/two_way_contracts/) を参照してください。
 
 #### ノード依存はネイティブインターフェースのみを公開する [#node-dependencies-expose-native-interfaces-only]
 

@@ -15,7 +15,7 @@ L'implémentation de contrat est l'abstraction adaptée lorsque plusieurs nœuds
 
 ### 1. Le document de contrat [#1-the-contract-document]
 
-Un contrat réside dans son propre fichier au sein d'un dépôt analysé par Peppy (voir [Dépôts](/fr/advanced_guides/repositories/)). Il utilise `peppy_schema: "contract/v1"` et déclare les mêmes formes de `topics` / `services` / `actions` que sur un nœud, à ceci près que le bloc `interfaces` constitue le contrat lui-même, sans séparation `emits` / `consumes` :
+Un contrat réside dans son propre fichier au sein d'un dépôt analysé par Peppy (voir [Dépôts](/fr/advanced_guides/repositories/)). Il utilise `peppy_schema: "contract/v1"` et déclare les mêmes formes de `topics` / `services` / `actions` que sur un nœud, à ceci près que le bloc `interfaces` constitue le contrat lui-même. Il n'a pas de séparation `emits` / `consumes` : l'implémenteur émet chaque topic, sauf si le topic indique [`emitted_by: "consumer"`](/fr/advanced_guides/two_way_contracts/) :
 
 ```json5
 // depth_camera/peppy.json5 (inside a registered repo)
@@ -124,7 +124,7 @@ Après `peppy repo refresh`, les contrats sont mis en cache par `name:tag` quel 
 
 ### 2. Un producteur qui implémente le contrat [#2-a-producer-that-implements-the-contract]
 
-Un nœud producteur revendique un contrat dans `manifest.implements`. Chaque entrée nomme un contrat par `(name, tag)` et définit un `link_id` pour l'emplacement. Le producteur liste ensuite **chaque** membre du contrat comme entrée explicite adossée au contrat dans sa section `interfaces`, en référençant l'emplacement via ce `link_id` :
+Un nœud producteur revendique un contrat dans `manifest.implements`. Chaque entrée nomme un contrat par `(name, tag)` et définit un `link_id` pour l'emplacement. Le producteur liste ensuite **chaque** membre du contrat comme entrée explicite adossée au contrat dans sa section `interfaces`, en référençant l'emplacement via ce `link_id` : les topics qu'il émet sous `topics.emits`, les topics qu'un [consommateur émet](/fr/advanced_guides/two_way_contracts/) sous `topics.consumes`, et les services et actions sous `exposes` :
 
 <Tabs>
   <TabItem label="Python">
@@ -201,7 +201,7 @@ Le nœud producteur s'appelle `realsense_d405`, et non `depth_camera`. Les deux 
 
 #### La couverture complète est obligatoire [#full-coverage-is-mandatory]
 
-L'ensemble des entrées adossées à un contrat référençant un emplacement doit couvrir chaque membre de son contrat exactement une fois, sans entrée supplémentaire. Une implémentation partielle est rejetée lors de `node add` / `node sync` avec un seul différentiel agrégé par emplacement incomplet, listant en une fois chaque entrée manquante, inconnue, dupliquée ou de mauvais type :
+L'ensemble des entrées adossées à un contrat référençant un emplacement doit couvrir chaque membre de son contrat exactement une fois, sans entrée supplémentaire. Une implémentation partielle est rejetée lors de `node add` / `node sync` avec un seul différentiel agrégé par emplacement incomplet, listant en une fois chaque entrée manquante, inconnue, dupliquée ou de mauvais type, ainsi que chaque topic listé du mauvais côté :
 
 ```
 contract `uvc_camera:v1` (implements slot `cam`) is not fully implemented: every
@@ -216,9 +216,9 @@ C'est tout le sens de la conception par entrées explicites : le `peppy.json5` d
 Les `link_id` de `implements` partagent un unique espace de noms plat avec ceux de `depends_on.{nodes,contracts,daemon,pairings,pairing_observers}` ; toute collision est rejetée à l'analyse. Le sens de la relation compte :
 
 - `services.exposes` et `actions.exposes` ne peuvent référencer qu'un emplacement `manifest.implements`.
-- `topics.emits` peut référencer un emplacement `manifest.implements` ou un emplacement `depends_on.pairings`, car un rôle d'[appairage](/fr/advanced_guides/pairing/) produit les topics du document tout autant qu'il en consomme.
+- `topics.emits` peut référencer un emplacement `manifest.implements`, un emplacement `depends_on.pairings`, car un rôle d'[appairage](/fr/advanced_guides/pairing/) produit les topics du document tout autant qu'il en consomme, ou un emplacement `depends_on.contracts`, en nommant un topic qu'un [consommateur du contrat émet](/fr/advanced_guides/two_way_contracts/).
 - `services.consumes` et `actions.consumes` ne peuvent référencer qu'un emplacement `depends_on.{nodes,contracts}` ; un document d'appairage ne déclare que des topics, il n'expose donc ni service ni action à consommer.
-- `topics.consumes` peut également référencer un emplacement `depends_on.pairings`, en nommant un topic émis par le rôle symétrique, ou un emplacement `depends_on.pairing_observers`, en nommant un topic émis par le rôle observé.
+- `topics.consumes` peut également référencer un emplacement `depends_on.pairings`, en nommant un topic émis par le rôle symétrique, un emplacement `depends_on.pairing_observers`, en nommant un topic émis par le rôle observé, ou un emplacement `manifest.implements`, en nommant un topic émis par un consommateur du contrat.
 
 Choisissez des noms courts et sémantiques pour les `link_id` de `implements` (`cam`, `collision`, `hw_ready`, `moves`), dans le même esprit que côté consommateur, plutôt que de répéter le nom du contrat.
 
@@ -350,6 +350,8 @@ Un consommateur référence un contrat via `manifest.depends_on.contracts` plut�
 </Tabs>
 
 Le consommateur ne nomme jamais un nœud producteur. Il nomme le contrat, et le lanceur assure la mise en relation.
+
+Un consommateur qui envoie aussi des commandes au producteur liste sous `topics.emits` les topics du contrat émis par le consommateur : voir [Contrats bidirectionnels](/fr/advanced_guides/two_way_contracts/).
 
 #### Les dépendances de nœud n'exposent que les interfaces natives [#node-dependencies-expose-native-interfaces-only]
 

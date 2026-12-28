@@ -80,6 +80,10 @@ let moves_robot = contract.marks.moves_robot(InterfaceKind::Action, "move_grippe
 let summary = contract.description().summary().as_str();
 let paragraphs = contract.description().paragraphs();
 let about = contract.member_description(InterfaceKind::Action, "move_gripper");
+
+// The topics that the implementer emits, and those that a consumer emits.
+let states = &contract.interfaces.topics;
+let commands = &contract.interfaces.consumer_topics;
 ```
 
 `description()` はコントラクトの `DocumentDescription` を返します。`summary()` が最初の段落で、`paragraphs()` がすべての段落を返します。`member_description(kind, name)` は `Option<&Description>` を返し、コントラクトが宣言していないメンバーに対しては `None` を返します。`field_description(kind, name, side, path)` は `field(...)?.description()` と同様にパスでフィールドの説明を取得し、そのフィールドが存在しないか `$description` を持たない場合は `None` を返します。`peppy_codec::contract` は `MessageFormat`、`SchemaType`、`Marks`、`Description`、`DocumentDescription` といったフォーマット関連の型も提供します。ファイルから読み込むには `PeppyContractParser::from_path` を使用します。
@@ -100,9 +104,12 @@ member_marks = contract.member_marks("action", "move_gripper")
 paragraphs = contract.description
 about = contract.member_description("action", "move_gripper")
 item_about = contract.field_description("action", "move_gripper", "goal", ["target", "item"])
+
+states = contract.topics
+commands = contract.consumer_topics
 ```
 
-`description` はコントラクトの段落リストで、最初の要素が要約です。`member_description` は `str` を返し、コントラクトが宣言していないメンバーに対しては `KeyError` を送出します。`field_description` は `str`（`$description` がない場合は `None`）を返し、フォーマットに存在しないフィールドに対しては `KeyError` を送出します。ファイルから読み込むには `Contract.from_path` を使用します。コントラクトではないテキストを渡すと、パーサーが拒否したキー名を含む `codec.ContractError` が送出されます。
+`description` はコントラクトの段落リストで、最初の要素が要約です。`member_description` は `str` を返し、コントラクトが宣言していないメンバーに対しては `KeyError` を送出します。`field_description` は `str`（`$description` がない場合は `None`）を返し、フォーマットに存在しないフィールドに対しては `KeyError` を送出します。`topics` はコントラクトを実装する側が発行するトピックの名前を返し、`consumer_topics` は [コンシューマーが発行する](/ja/advanced_guides/two_way_contracts/) トピックの名前を返します。ファイルから読み込むには `Contract.from_path` を使用します。コントラクトではないテキストを渡すと、パーサーが拒否したキー名を含む `codec.ContractError` が送出されます。
 
 </TabItem>
 </Tabs>

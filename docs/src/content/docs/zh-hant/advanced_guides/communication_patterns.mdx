@@ -1,11 +1,11 @@
 ---
 title: 選擇通訊模式
-description: 透過並列決策指南，在主題、服務、動作、配對、合約實作與資料存放區之間做出選擇
+description: 透過並列決策指南，在主題、服務、動作、配對、合約與資料存放區之間做出選擇
 sidebar:
   order: 1
 ---
 
-Peppy 提供五種節點間交換資料的方式：[主題](/zh-hant/advanced_guides/topics/)、[服務](/zh-hant/advanced_guides/services/)、[動作](/zh-hant/advanced_guides/actions/)、[配對](/zh-hant/advanced_guides/pairing/)與[資料存放區](/zh-hant/advanced_guides/datastore/)。在前三者之上，[合約實作](/zh-hant/advanced_guides/contract_implementation/)改變的不是流動的*內容*，而是另一端可以是*誰*。每種機制皆有專屬指南；本頁則提供總覽地圖，協助您在撰寫資訊清單前選出合適的模式。這些機制皆用於連接兩個節點；若程式碼是供節點作為函式直接呼叫，請參閱[在節點與共用函式庫之間做選擇](/zh-hant/advanced_guides/node_or_library/)。
+Peppy 提供六種節點間交換資料的方式：[主題](/zh-hant/advanced_guides/topics/)、[服務](/zh-hant/advanced_guides/services/)、[動作](/zh-hant/advanced_guides/actions/)、[雙向合約](/zh-hant/advanced_guides/two_way_contracts/)、[配對](/zh-hant/advanced_guides/pairing/)與[資料存放區](/zh-hant/advanced_guides/datastore/)。在前三者之上，[合約實作](/zh-hant/advanced_guides/contract_implementation/)改變的不是流動的*內容*，而是另一端可以是*誰*。每種機制皆有專屬指南；本頁則提供總覽地圖，協助您在撰寫資訊清單前選出合適的模式。這些機制皆用於連接兩個節點；若程式碼是供節點作為函式直接呼叫，請參閱[在節點與共用函式庫之間做選擇](/zh-hant/advanced_guides/node_or_library/)。
 
 決策可拆解為兩個彼此獨立的問題：
 
@@ -19,6 +19,7 @@ Peppy 提供五種節點間交換資料的方式：[主題](/zh-hant/advanced_gu
 | [主題](/zh-hant/advanced_guides/topics/) | 由生產者流向消費者的單向串流 | 生產者，只要有資料即可發送 | 生產者運作期間持續存在 | 感測器讀值、攝影機影格、狀態更新 |
 | [服務](/zh-hant/advanced_guides/services/) | 一筆請求對應一筆回應或錯誤回覆 | 消費者 | 每次呼叫為一次有界限的交換 | 狀態查詢、開關切換、快速單次運算 |
 | [動作](/zh-hant/advanced_guides/actions/) | 送入目標、持續傳出回饋串流、完成時回傳結果 | 消費者發起目標；生產者驅動其執行至結束 | 具備明確開始、結束與取消機制的獨立工作；發送端消失時隨之結束 | 導航、機械手臂移動、校正流程 |
+| [雙向合約](/zh-hant/advanced_guides/two_way_contracts/) | 實作端的主題傳送給每個消費者，另有一條指令串流，同一時間僅由一個消費者送出 | 主題由實作端發起；指令由寫入端發起 | 持續存在；寫入端釋出寫入權或終止時，裝置仍繼續運作，並接受下一個寫入端 | 對裝置下達指令，且該裝置由多個節點輪流控制，並有其他節點監看 |
 | [配對](/zh-hant/advanced_guides/pairing/) | 單一雙角色合約下的兩條獨立單向串流 | 任一方，只要有資料即可發送 | 雙方實例皆存活期間持續存在；任一方終止即解除 | 兩個特定實例之間的內層控制迴圈 |
 | [資料存放區](/zh-hant/advanced_guides/datastore/) | 寫入小型數值，稍後再讀回 | 寫入端與讀取端，時間完全獨立 | 數值保存於核心節點上，直到被覆寫或移除；由實例透過 `store_exclusive` 擁有的鍵值，會在擁有者程序結束時自動移除 | 校正結果與其他需要比寫入節點更長壽的數值 |
 
@@ -28,6 +29,7 @@ Peppy 提供五種節點間交換資料的方式：[主題](/zh-hant/advanced_gu
 - 「儀表板在機器人之後才啟動，但仍要立刻顯示機器人目前的模式。」選用**會保留最新值的主題**：較晚訂閱的消費者能立刻讀到最新狀態。請參閱[保留最新值](/zh-hant/advanced_guides/topics/#retaining-the-latest-value)。
 - 「夾爪現在是打開的嗎？」選用**服務**：需要一個答案，短暫等待後整次交換便結束。
 - 「將手臂移至這個姿態、串流進度，並在完成後通知我。」選用**動作**：工作有明確終點、過程中會回報回饋，且可在途中取消。
+- 「先由人員透過頭戴裝置操控底盤，再由導航接手，而底盤全程不必重新啟動。」選用**雙向合約**：同一時間只有一個寫入端，且裝置的存活時間比任何一個寫入端都長。
 - 「控制器以 100 Hz 串流目標值，手臂以 1 kHz 回傳關節狀態。」選用**配對**：雙向資料流屬於兩個特定實例間的同一段持續對話。
 - 「將校正結果留在某個地方，讓規劃器啟動時能自行讀取。」選用**資料存放區**：產生數值當下，讀取端不必正在執行或已訂閱。
 

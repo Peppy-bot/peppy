@@ -80,6 +80,10 @@ let moves_robot = contract.marks.moves_robot(InterfaceKind::Action, "move_grippe
 let summary = contract.description().summary().as_str();
 let paragraphs = contract.description().paragraphs();
 let about = contract.member_description(InterfaceKind::Action, "move_gripper");
+
+// The topics that the implementer emits, and those that a consumer emits.
+let states = &contract.interfaces.topics;
+let commands = &contract.interfaces.consumer_topics;
 ```
 
 `description()` devuelve el `DocumentDescription` del contrato: `summary()` es su primer párrafo y `paragraphs()` devuelve todos los párrafos. `member_description(kind, name)` devuelve `Option<&Description>`, siendo `None` para un miembro que el contrato no declara. `field_description(kind, name, side, path)` devuelve la descripción de un campo por su ruta, igual que `field(...)?.description()`: `None` si el campo no existe en el formato o no tiene `$description`. `peppy_codec::contract` también ofrece los tipos de un formato que nombra la API, como `MessageFormat`, `SchemaType`, `Marks`, `Description` y `DocumentDescription`. `PeppyContractParser::from_path` lee un archivo.
@@ -100,9 +104,12 @@ member_marks = contract.member_marks("action", "move_gripper")
 paragraphs = contract.description
 about = contract.member_description("action", "move_gripper")
 item_about = contract.field_description("action", "move_gripper", "goal", ["target", "item"])
+
+states = contract.topics
+commands = contract.consumer_topics
 ```
 
-`description` es la lista de párrafos del contrato, siendo el primero su resumen. `member_description` devuelve `str` y lanza `KeyError` para un miembro que el contrato no declara. `field_description` devuelve `str`, o `None` para un campo sin `$description`, y lanza `KeyError` para un campo que no existe en el formato. `Contract.from_path` lee un archivo. Un texto que no sea un contrato lanza `codec.ContractError`, que indica la clave rechazada por el analizador.
+`description` es la lista de párrafos del contrato, siendo el primero su resumen. `member_description` devuelve `str` y lanza `KeyError` para un miembro que el contrato no declara. `field_description` devuelve `str`, o `None` para un campo sin `$description`, y lanza `KeyError` para un campo que no existe en el formato. `topics` devuelve los nombres de los topics que emite el implementador, y `consumer_topics` los de aquellos que [emite un consumidor](/es/advanced_guides/two_way_contracts/). `Contract.from_path` lee un archivo. Un texto que no sea un contrato lanza `codec.ContractError`, que indica la clave rechazada por el analizador.
 
 </TabItem>
 </Tabs>
@@ -230,7 +237,7 @@ producer, state = await states.next_message()
 Los clientes conservan las mismas reglas que los clientes generados:
 
 - Las solicitudes, objetivos, respuestas, mensajes de feedback y resultados usan valores JSON canónicos. Un mensaje sin formato no lleva carga útil. Los clientes solo aceptan `{}` para esa solicitud u objetivo y devuelven `{}` para esa respuesta, mensaje de feedback o resultado.
-- Una respuesta de error de un servicio, así como un rechazo o fallo de un objetivo, devuelven un [tipo de fallo](/es/advanced_guides/actions/#how-a-goal-ends) y un mensaje. Un tipo que no sea ni un tipo propio de peppy ni un tipo declarado por el contrato del miembro es un error del proveedor: los clientes en Rust devuelven `ConsumerError::UndeclaredFailureKind`, y los clientes en Python lanzan `codec.UndeclaredFailureKindError`.
+- Una respuesta de error de un servicio, así como un rechazo o fallo de un objetivo, devuelven un [tipo de fallo](/es/advanced_guides/actions/#how-a-goal-ends) y un mensaje. Un tipo que no sea ni un tipo propio de peppy ni un tipo del contrato que el miembro enumere es un error del proveedor: los clientes en Rust devuelven `ConsumerError::UndeclaredFailureKind`, y los clientes en Python lanzan `codec.UndeclaredFailureKindError`.
 - Un objetivo termina como `completed`, `cancelled`, `failed`, `abandoned` (el productor descartó el objetivo) o `expired` (el productor ya no conserva su resultado). Una cancelación devuelve lo que el productor confirma: que el objetivo recibió la señal de cancelación, que el objetivo ya había terminado o que el productor no conoce tal objetivo.
 - El identificador (handle) de un objetivo mantiene un número acotado de mensajes de feedback sin leer. Un llamante que lee el feedback y se retrasa más allá de ese límite pierde el flujo: el handle cancela el objetivo y la siguiente lectura devuelve la pérdida como error. Un llamante que nunca lee el feedback conserva su objetivo.
 - Una suscripción a un topic conserva los mensajes sin leer más recientes: un lector más lento que el productor pierde los mensajes sin leer más antiguos y nunca retiene al productor. Un topic que conserva mensajes para suscriptores tardíos (`retention`) entrega esos primero.
@@ -239,4 +246,4 @@ Los clientes conservan las mismas reglas que los clientes generados:
 
 Un cliente generado llama únicamente a las instancias que el lanzador vincula a los slots de su nodo. Los clientes de la API de códec aceptan cualquier productor. Un nodo que solicita la API de códec y dispone de un [destino de daemon](/es/advanced_guides/core_node_functions/#daemon-targets) `robot_leases` con `list` en su alcance lee el listado de la flota (`robot_leases.list`) y llama a un miembro en cualquier instancia del listado, sin ningún enlace del lanzador. Con `contract` en su alcance, lee el documento fijado de cada contrato del listado (`robot_leases.contract`), a partir del cual el códec compone cada mensaje. Con `changes` en su alcance, sigue los cambios del listado y llama a un robot que se incorpore más tarde.
 
-El listado de la flota no otorga el derecho a mover un robot. Antes de cada llamada a un miembro con la marca `moves_robot`, el nodo consulta `robot_leases.check_move` y rechaza su llamada cuando el daemon rechaza el movimiento: una concesión (`lease`) otorga a un cliente el derecho de mover un robot (consulta [Concesiones de robot y la detención](/es/advanced_guides/fleet/)).
+El listado de la flota no otorga el derecho a mover un robot. Antes de cada llamada a un miembro con la marca `moves_robot`, el nodo consulta `robot_leases.check_move` y rechaza su llamada cuando el daemon rechaza el movimiento: una concesión (*lease*) otorga a un cliente el derecho de mover un robot (consulta [Concesiones de robot y la detención](/es/advanced_guides/fleet/)).

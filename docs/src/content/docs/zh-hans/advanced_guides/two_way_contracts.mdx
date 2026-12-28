@@ -1,0 +1,289 @@
+---
+title: 双向契约
+description: 让契约的消费者向实现该契约的节点发送命令，同一时刻只有一个写入方，并支持接管、读取方和运维命令
+sidebar:
+  order: 7
+---
+
+import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
+import velocityDrive from '../../guides/snippets/contracts/velocity_drive/peppy.json5?raw';
+import mobileBasePythonConfig from '../../guides/snippets/python/mobile_base/peppy.json5?raw';
+import mobileBaseRustConfig from '../../guides/snippets/rust/mobile_base/peppy.json5?raw';
+import joystickPythonConfig from '../../guides/snippets/python/joystick/peppy.json5?raw';
+import joystickRustConfig from '../../guides/snippets/rust/joystick/peppy.json5?raw';
+import mobileBasePython from '../../guides/snippets/python/mobile_base/src/mobile_base/__main__.py?raw';
+import mobileBaseRust from '../../guides/snippets/rust/mobile_base/src/main.rs?raw';
+import joystickPython from '../../guides/snippets/python/joystick/src/joystick/__main__.py?raw';
+import joystickRust from '../../guides/snippets/rust/joystick/src/main.rs?raw';
+
+[契约](/zh-hans/advanced_guides/contract_implementation/)让任何实现了它的节点都能填入消费者的槽位。它的服务和动作从消费者发往实现方，它的主题则从实现方发往每个消费者。**双向契约**还包含反方向的主题：由消费者发布，发往它所链接的那一个实现方。节点以数据流形式持续发送的命令，例如底盘的速度或夹爪的设定点，就应放在这类主题中。
+
+如果两个节点同时向同一个设备发送命令，它们就会争夺控制权。因此，设备（即实现该契约的实例）同一时刻只接收**一个写入方**发布的这类主题：
+
+- 设备在没有写入方时照常运行，并向每个消费者提供测量数据。
+- 设备所属的守护进程将**写入权**授予一个写入方，并立即拒绝下一个写入方，同时告知当前持有写入权的写入方名称。
+- 写入方释放写入权、停止或崩溃后，就会为下一个写入方腾出位置。设备始终保持运行。
+- 任意数量的其他节点都可以读取测量数据、命令以及写入方的名称。
+
+## 契约 [#the-contract]
+
+`emitted_by` 指明由哪一侧发布主题。主题未写明时为 `"implementer"`，命令则为 `"consumer"`：
+
+<Code code={velocityDrive} lang="json5" title="contracts/velocity_drive/peppy.json5" />
+
+由消费者发布的主题都是命令，且仅限实时传输：在这类主题上声明 `retention` 会被拒绝，从而确保任何设备都不会收到先前写入方的命令。
+
+请像本例一样，在契约的描述中写明写入方离开后设备会做什么。两侧的节点都依赖这一约定。
+
+## 设备 [#the-device]
+
+实现该契约的节点要按照[完整覆盖](/zh-hans/advanced_guides/contract_implementation/#full-coverage-is-mandatory)的要求列出契约的每个成员。自身一侧的主题列在 `emits` 下，由消费者发布的主题列在 `consumes` 下，并使用同一个 `implements` 条目的 `link_id`：
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={mobileBasePythonConfig} lang="json5" title="mobile_base/peppy.json5" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={mobileBaseRustConfig} lang="json5" title="mobile_base/peppy.json5" />
+  </TabItem>
+</Tabs>
+
+对命令的订阅会随每条消息一并给出其所属的**轮次**（turn）。一个轮次就是一个写入方的一次持续占用：从写入方获得写入权时开始，到写入方释放写入权、停止、崩溃或被移除时结束。
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={mobileBasePython} lang="python" title="src/mobile_base/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={mobileBaseRust} lang="rust" title="src/main.rs" />
+  </TabItem>
+</Tabs>
+
+### 在应用命令时检查轮次 [#check-the-turn-when-the-command-is-applied]
+
+如果命令到达时其写入方并未持有写入权，运行时会丢弃该命令。但这还不够：节点可能把命令暂存在队列或变量中，而在此期间写入方已经更换，结果在下一个写入方开始之后才应用该命令。因此，设备会在应用命令的那一刻再次检查轮次：
+
+| 调用 | 返回值 | 用途 |
+| --- | --- | --- |
+| `turn.try_apply()` | 一个**许可**（permit），轮次结束后则为 `None` | 包住改变设备状态的那几行代码：设置目标值、重启看门狗、接纳一次运动 |
+| `turn.is_active()` | 轮次是否仍在进行 | 判断已应用的命令是否仍可继续生效，例如在控制循环中 |
+| Rust 中为 `turn.writer()`，Python 中为 `turn.writer` | 该轮次的写入方 | 在日志或状态中标明写入方 |
+
+轮次结束时会等待尚未归还的许可。在守护进程确认释放或将轮次交给下一个写入方之前，设备已经确认先前轮次的任何命令都不会再产生效果。因此，持有许可的时间应尽量短，绝不要在节点等待消息、服务或设备时持有许可。在 Python 中，一个许可仅对一个 `with` 块有效。
+
+轮次结束时还必须让设备停下来，因为写入方的最后一条命令可能丢失。`mobile_base` 的控制循环在每个周期都会读取轮次，因此无论最后一条命令是什么，底盘都会在轮次结束后的第一个周期停下。
+
+### 拒绝写入方 [#refuse-a-writer]
+
+即使当前没有任何节点在写入，设备也可以基于自身的理由拒绝某个写入方。`admit_writers` 用于设置做出该决定的函数：
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.write_access import drive
+
+def admit(writer, access):
+    if low_battery():
+        return "the battery is below 10 %"
+    return None  # the base takes this writer
+
+drive.admit_writers(node_runner, admit)
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::write_access::drive;
+
+drive::admit_writers(&node_runner, |_writer, _access| {
+    if low_battery() {
+        return Err("the battery is below 10 %".to_owned());
+    }
+    Ok(())
+})?;
+```
+  </TabItem>
+</Tabs>
+
+该函数在链接写入方时调用，而不是在每个轮次都调用，拒绝原因会发送给写入方。请在 `setup` 期间设置它：在设置之前，所有写入方都会被接受。同一模块还会给出设备的写入方：`writer()` 返回当前拥有轮次的写入方，`watch_writer()` 则给出每次变更。
+
+## 写入方 [#the-writer]
+
+在 `emits` 下列出命令的契约消费者就是**写入方**。它的 `depends_on.contracts` 条目说明其持有写入权的方式：
+
+| `write_access` | 写入方何时持有写入权 | 适用场景 |
+| --- | --- | --- |
+| `"while_linked"`（默认） | 从其槽位链接到设备的那一刻起，直到它停止。它从不主动请求。 | 唯一职责就是向设备发送命令的节点，例如导航节点 |
+| `"on_demand"` | 从调用 `acquire` 开始，直到调用 `release`。它为每个设备分别请求。 | 由人不时使用的节点，例如手柄或头显 |
+
+同一个设备上绝不会混用这两种方式：要么只有一个 `while_linked` 写入方，要么有任意数量轮流写入的 `on_demand` 写入方。`write_access` 只属于执行写入的槽位，因此，如果某个槽位不发布其契约中的任何主题却声明了它，就会被拒绝。
+
+`joystick` 是一个 `on_demand` 写入方。无论是否持有写入权，它都会读取 `base_states`：
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={joystickPythonConfig} lang="json5" title="joystick/peppy.json5" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={joystickRustConfig} lang="json5" title="joystick/peppy.json5" />
+  </TabItem>
+</Tabs>
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={joystickPython} lang="python" title="src/joystick/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={joystickRust} lang="rust" title="src/main.rs" />
+  </TabItem>
+</Tabs>
+
+`acquire` 会立即返回。它从不等待当前占用设备的写入方：要么返回授权（grant），要么返回以下两种错误之一。
+
+| Rust | Python | 含义 |
+| --- | --- | --- |
+| `Error::WriteAccessHeld { holder, .. }` | `WriteAccessHeld`，附带 `holder` | 另一个写入方持有写入权。 |
+| `Error::WriteAccessRefused { reason, .. }` | `WriteAccessRefused`，消息中包含原因 | 设备拒绝该写入方、设备未运行，或设备未确认先前轮次已经结束。 |
+
+即使节点不发送任何内容，授权也会一直保有写入权，因此一条命令的有效时长由设备自行决定。在已结束的授权下发布消息会报错。授权也可能在未经释放的情况下结束，例如其设备停止，或运维人员[释放了该设备](#free-a-device-from-a-writer-out-of-reach)：`grant.ended()` 会等待这一情况发生，`grant.is_active()` 则返回授权是否仍然有效。
+
+`while_linked` 写入方发布消息时，在原本传入授权的位置传入设备。设备可能晚于写入方启动，因此用 `wait_linked` 等待轮次：
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.emitted_topics.base import velocity_commands
+from peppygen.write_access import base as base_access
+
+base = base_access.bound_producer(node_runner)
+commands = await velocity_commands.declare_publisher(node_runner)
+if await base_access.wait_linked(node_runner, base):  # False when the node stops
+    await commands.publish(base, velocity_commands.build_message(0.5))
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::emitted_topics::base::velocity_commands;
+use peppygen::write_access;
+
+let base = write_access::base::bound_producer(&node_runner);
+let commands = velocity_commands::declare_publisher(&node_runner).await?;
+if write_access::base::wait_linked(&node_runner, base).await? { // false when the node stops
+    commands.publish(base, velocity_commands::build_message(0.5)?).await?;
+}
+```
+  </TabItem>
+</Tabs>
+
+`wait_unlinked` 等待相反的情况：设备已结束，或运维人员[释放了它](#free-a-device-from-a-writer-out-of-reach)。此后设备不再接收该写入方的任何内容，因此请结束驱动该设备的逻辑。
+
+写入权只涵盖主题。无论当前由谁写入，每个已链接的消费者都可以随时调用契约的服务和动作。
+
+## 链接节点 [#link-the-nodes]
+
+写入方的链接方式与其他消费者相同：由 `--link` 指定设备，而设备无需声明任何有关其写入方的信息。设备先启动，此时没有写入方：
+
+```sh
+peppy repo refresh
+peppy node add -s ./mobile_base
+peppy node add -s ./joystick
+
+peppy node run --instance-id mobile_base_1 mobile_base:v1
+peppy node run --instance-id joystick_1 --link base@mobile_base_1 joystick:v1
+```
+
+向多个设备发送命令的写入方应声明 `cardinality: "zero_or_more"` 或 `"one_or_more"`，并为每个设备分别获取授权。当[副本](/zh-hans/guides/launch_files/#copies)加入或离开时，其设备集合会随之增减，链接也会相应更新。
+
+启动流程会在启动任何实例之前检查每个设备的写入方；如果两条链接互斥，会同时指出这两条链接：
+
+```
+link `base` of instance `navigator_1` writes to `velocity_drive:v1` of `mobile_base_1` with
+`write_access: "while_linked"`, and link `base` of instance `joystick_1` writes to it with
+`write_access: "on_demand"`. An endpoint takes one `while_linked` writer or any number of
+`on_demand` writers: remove one of the two links, or give both nodes `write_access: "on_demand"`
+```
+
+设备所属的守护进程在建立链接时会再次检查。被它拒绝的写入方不会启动，引入此类写入方的加入操作（join）会被回滚，且不影响其他写入方。
+
+## 只观察的节点 [#a-node-that-only-looks]
+
+在 `consumes` 下列出命令的消费者是**读取方**，例如录制器或显示界面。它不需要写入权，也不会阻碍任何写入方。它的订阅会给出当前拥有轮次的写入方所发的命令，每条命令都附带接收它的设备。`watch_writer` 通过 `writer()` 给出当前拥有轮次的写入方，通过 `changed()` 给出此后的每次变更，没有写入方时为 `None`：
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.consumed_topics.base import velocity_commands
+from peppygen.write_access import base as base_access
+
+base = base_access.bound_producer(node_runner)
+
+async def record():
+    async for device, command in await velocity_commands.subscribe(node_runner):
+        print(f"{device.instance_id} is driven at {command.velocity} m/s")
+
+async def name_the_writer():
+    writers = await base_access.watch_writer(node_runner, base)
+    writer = writers.writer()
+    while True:
+        print("nobody drives" if writer is None else f"{writer} drives")
+        writer = await writers.changed()
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::consumed_topics::base::velocity_commands;
+use peppygen::{NodeRunner, Result, write_access};
+
+async fn record(node_runner: &NodeRunner) -> Result<()> {
+    let mut commands = velocity_commands::subscribe(node_runner).await?;
+    while let Some((device, command)) = commands.next().await? {
+        println!("{} is driven at {} m/s", device.instance_id, command.velocity);
+    }
+    Ok(())
+}
+
+async fn name_the_writer(node_runner: &NodeRunner) -> Result<()> {
+    let base = write_access::base::bound_producer(node_runner);
+    let mut writers = write_access::base::watch_writer(node_runner, base).await?;
+    let mut writer = writers.writer();
+    loop {
+        match &writer {
+            Some(writer) => println!("{writer} drives"),
+            None => println!("nobody drives"),
+        }
+        writer = writers.changed().await;
+    }
+}
+```
+  </TabItem>
+</Tabs>
+
+## 写入方离开时 [#when-a-writer-is-gone]
+
+设备所属的守护进程管理其每个设备的写入权，而只有写入方所属的守护进程才知道写入方的进程是否仍在运行：
+
+- **写入方停止或崩溃**：其守护进程会通报这一情况，轮次结束，链接也随之移除。以相同实例 ID 再次启动的进程是一个新的写入方。
+- **设备停止或崩溃**：其轮次随之结束。链接会保持等待，设备再次运行时，`while_linked` 写入方会获得新的轮次。
+- **写入方所在的机器无法访问**：没有人能判断写入方是否仍在运行，因此设备仍归该写入方占用，下一个写入方会被拒绝，并附带这一原因。该机器恢复后，其守护进程会说明写入方是否仍在运行。
+- **写入方重启时，其设备所在的机器无法访问**：写入方会在没有设备的情况下运行，其运行日志会说明这一点。待该机器恢复后，写入方的守护进程会再次请求建立链接。
+- **设备所属的守护进程重启，或其节点栈分片被重置**：设备已不复存在，指向它的链接也一并消失。对节点栈执行一次新的启动会重新建立它们。如果只重新启动设备，仍在另一台机器上运行的 `on_demand` 写入方会在下次调用 `acquire` 时建立链接，`while_linked` 写入方则在重启时建立链接。
+
+### 从无法访问的写入方手中释放设备 [#free-a-device-from-a-writer-out-of-reach]
+
+如果运维人员确知写入方已经离开，或者无论写入方在做什么都要收回设备，可以在设备所属的守护进程上使用 `peppy node free` 结束其写入权：
+
+```sh
+$ peppy node free mobile_base_1
+Freed `velocity_drive:v1` of `mobile_base_1` from `joystick_1/base` on core node `cn-tablet`: it had the write access
+```
+
+该命令会移除持有写入权的写入方（无论能否访问），以及每个没有任何守护进程确认的已链接写入方。如果设备有多个 `implements` 槽位，可以用 `mobile_base_1/drive` 指定其中一个。在网络中断的另一侧仍在运行的写入方，此后不会再向设备发送任何内容，并会在恢复连接后得知这一情况。`on_demand` 写入方可以再次请求，`while_linked` 写入方则会在下次启动时重新获得写入权。
+
+## 写入权能防范什么 [#what-the-write-access-protects-against]
+
+写入权可防止协同工作的节点同时向同一个设备发送命令。获取和释放写入权的调用都经过[签名](/zh-hans/advanced_guides/call_senders/)，因此一个进程无法以另一个进程的名义发起这些调用。命令本身是主题消息，不带签名，因此写入权无法防范能够访问节点栈网络并伪造命令的程序。
+
+写入权也不能保证设备安全。提供停止服务、限制速度和运行看门狗仍是设备自身的职责，无论有无写入方都照常生效。
+
+## 测试两侧 [#test-both-sides]
+
+节点的[测试框架](/zh-hans/advanced_guides/testing/#two-way-contracts)会扮演契约的另一侧，并遵循与守护进程相同的规则：可以是轮流使用待测设备的多个写入方，也可以是由待测写入方发送命令的设备。

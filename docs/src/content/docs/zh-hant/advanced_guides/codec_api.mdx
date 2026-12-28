@@ -80,6 +80,10 @@ let moves_robot = contract.marks.moves_robot(InterfaceKind::Action, "move_grippe
 let summary = contract.description().summary().as_str();
 let paragraphs = contract.description().paragraphs();
 let about = contract.member_description(InterfaceKind::Action, "move_gripper");
+
+// The topics that the implementer emits, and those that a consumer emits.
+let states = &contract.interfaces.topics;
+let commands = &contract.interfaces.consumer_topics;
 ```
 
 `description()` 回傳契約的 `DocumentDescription`：`summary()` 為其第一段，而 `paragraphs()` 回傳所有段落。`member_description(kind, name)` 回傳 `Option<&Description>`，若該成員未在契約中宣告則為 `None`。`field_description(kind, name, side, path)` 依路徑回傳欄位說明，等同於 `field(...)?.description()`：若格式中無此欄位或未填寫 `$description`，則回傳 `None`。`peppy_codec::contract` 亦匯出 API 所提及的格式相關型別，例如 `MessageFormat`、`SchemaType`、`Marks`、`Description` 與 `DocumentDescription`。`PeppyContractParser::from_path` 則可從檔案讀取。
@@ -100,9 +104,12 @@ member_marks = contract.member_marks("action", "move_gripper")
 paragraphs = contract.description
 about = contract.member_description("action", "move_gripper")
 item_about = contract.field_description("action", "move_gripper", "goal", ["target", "item"])
+
+states = contract.topics
+commands = contract.consumer_topics
 ```
 
-`description` 是契約所有段落組成的清單，其中第一段為摘要。`member_description` 回傳 `str`，若契約未宣告該成員則拋出 `KeyError`。`field_description` 回傳 `str`，若欄位無 `$description` 則回傳 `None`，若格式中沒有該欄位則拋出 `KeyError`。`Contract.from_path` 可從檔案讀取。若文字不是合法契約，則拋出 `codec.ContractError` 並指出解析器拒絕的鍵名。
+`description` 是契約所有段落組成的清單，其中第一段為摘要。`member_description` 回傳 `str`，若契約未宣告該成員則拋出 `KeyError`。`field_description` 回傳 `str`，若欄位無 `$description` 則回傳 `None`，若格式中沒有該欄位則拋出 `KeyError`。`topics` 回傳由實作者發出的主題名稱，`consumer_topics` 則回傳由[消費者發出](/zh-hant/advanced_guides/two_way_contracts/)的主題名稱。`Contract.from_path` 可從檔案讀取。若文字不是合法契約，則拋出 `codec.ContractError` 並指出解析器拒絕的鍵名。
 
 </TabItem>
 </Tabs>

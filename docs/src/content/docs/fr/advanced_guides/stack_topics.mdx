@@ -129,6 +129,7 @@ Le démon interroge chaque instance une fois par seconde pour obtenir ses compte
 - **En dessous de 75 %** de la fréquence déclarée, le topic est signalé.
 - **À 85 % ou plus**, le signalement est levé. L'écart entre les deux seuils empêche un topic qui oscille près d'une limite de changer d'état à chaque mesure.
 - **Au démarrage**, un topic n'est évalué qu'une fois que le démon l'a observé pendant une fenêtre complète : 5 secondes, ou la durée de 5 messages à la fréquence déclarée si elle est plus longue. Un topic qui ne publie rien est alors à 0 Hz et est signalé.
+- **Une commande d'un [contrat bidirectionnel](/fr/advanced_guides/two_way_contracts/)** est évaluée pour chaque appareil de l'emplacement de son écrivain. Les commandes d'un écrivain `on_demand` sont mesurées et jamais évaluées : un tel écrivain n'envoie rien entre deux tours, et peut ne rien envoyer pendant un tour.
 - **Un topic d'appairage** n'est évalué que tant que son emplacement contient un pair, séparément pour chaque pair. Sans pair, son nœud n'a personne vers qui publier. Un topic signalé dont le pair part cesse d'être évalué et disparaît des topics signalés de son instance.
 - **Une instance qui s'arrête** cesse d'être évaluée dès le début de l'arrêt : un nœud en cours d'extinction ne publie plus. Une instance sans processus n'a aucun topic signalé.
 
@@ -141,7 +142,7 @@ Un topic signalé apparaît à trois endroits :
   ```
   Instance 'arm_1' of node 'arm_driver:v1' publishes topic `joint_state (contract arm:v1)` at 31.2 Hz, below 75 % of its declared rate of 100 Hz
   Instance 'arm_1' of node 'arm_driver:v1' publishes topic `joint_state (contract arm:v1)` at 98.7 Hz, back at 85 % or more of its declared rate of 100 Hz
-  Instance 'arm_1' of node 'arm_driver:v1' publishes topic `state (pairing arm_link:v1) to leader_1@core_b` no more: its peer left while the topic was below its declared rate of 250 Hz
+  Instance 'arm_1' of node 'arm_driver:v1' publishes topic `state (pairing arm_link:v1) to leader_1@core_b` no more: its recipient left while the topic was below its declared rate of 250 Hz
   ```
 
 Un topic lent ne modifie rien d'autre. Les vérifications d'état de l'instance restent distinctes : une instance `degraded` est vivante et y répond, et le démon ne tue ni ne redémarre jamais une instance en raison de la fréquence d'un topic.
@@ -177,7 +178,7 @@ Un [topic avec rétention](/fr/advanced_guides/topics/#retaining-the-latest-valu
 
 La mesure est toujours active et conçue pour ne pas gêner la circulation des messages :
 
-- Chaque message transporte une pièce jointe de 26 octets : le flux de son producteur, le numéro du message et son instant de publication. Un message dont la pièce jointe suit un autre format (comme celui écrit par un nœud compilé avec une autre version de Peppy) est livré normalement mais n'est pas mesuré.
+- Chaque message transporte une pièce jointe de 34 octets : le flux de son producteur, le numéro du message, son instant de publication et le tour au titre duquel un écrivain d'un [contrat bidirectionnel](/fr/advanced_guides/two_way_contracts/) a envoyé une commande, qui vaut zéro sur tous les autres messages. Un message dont la pièce jointe suit un autre format (comme celui écrit par un nœud compilé avec une autre version de Peppy) est livré normalement mais n'est pas mesuré.
 - Un producteur conserve un compteur par topic, et un abonné conserve une quantité fixe de mémoire par producteur reçu : ses compteurs et ses 128 derniers temps de livraison. Un abonnement mesure au plus 64 producteurs : au-delà, il conserve ceux dont il a reçu des messages le plus récemment. Les messages de tous les producteurs restent livrés dans tous les cas.
 - Le passage d'un message incrémente un compteur et enregistre un temps de livraison. Les percentiles et les fréquences sont calculés uniquement lorsqu'une commande ou le démon les demande.
 

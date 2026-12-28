@@ -383,12 +383,12 @@ Peppy 只检查 `required` 列表中的变量名，不做其他判断。它不�
 #### 启动变量的工作原理 [#how-launch-variables-work]
 
 - **整个节点栈生命周期共享同一份快照**：`peppy stack launch` 只发送一次其所在 Shell 的环境。守护进程仅在内存中保留启动器及其片段所声明的变量值，丢弃其他所有条目。此后节点栈启动的每个实例都从该快照读取，无论是初始 launch、后续的 `peppy stack join`，还是通过 MCP 或外部客户端触发的 `stack.join`。
-- **不可用的取值会被明确指出**：变量值不能为空，且只能包含字母、数字和 `_ - . / : , = @ + %`，以确保每个节点收到的内容与原文一致。如果 Shell 中的某个 `required` 变量不符合要求，启动会被拒绝；如果是 `optional` 变量不符合要求，则会视为缺失，并在启动时输出包含变量名的警告：
+- **不可用的取值会被明确指出**：变量值不能为空，且只能包含字母、数字和 `_ - . / : , = @ + %`，以确保每个节点收到的内容与原文一致。如果 Shell 中的某个 `required` 变量不符合要求，启动会被拒绝；如果是 `optional` 变量不符合要求，则该变量保持缺失（除非运行该实例的守护进程在 [`launch_variables_from_environment`](/zh-hans/advanced_guides/daemon_config/#launch_variables_from_environment-launch-variables-this-daemon-holds) 中持有它），并且启动时会输出包含变量名的警告：
 
   ```text
-  launch variables: the shell that launches holds `UPLOAD_URL` empty or with characters that a node cannot receive, so the launch keeps no value of it and no instance gets it. A value must not be empty, and must hold letters, digits and `_ - . / : , = @ + %` only
+  launch variables: the shell that launches holds `UPLOAD_URL` empty or with characters that a node cannot receive, so the launch keeps no value of it and no instance gets it from the launch. A value must not be empty, and must hold letters, digits and `_ - . / : , = @ + %` only
   ```
-- **加入操作（join）不会引入新变量**：join 不发送环境。即使在包含不同密钥、不同端点或未设置密钥的 Shell 中运行 `peppy stack join`，新加入的实例拿到的值也与通过 `robot_membership:v1` 调用 `stack.join` 完全相同，即最初启动时的快照值。如需更改变量值，请重新启动节点栈。
+- **加入操作（join）不会引入新变量**：join 不发送环境。即使在包含不同密钥、不同端点或未设置密钥的 Shell 中运行 `peppy stack join`，新加入的实例拿到的值也与通过 `robot_membership:v1` 调用 `stack.join` 时完全相同：没有任何值来自执行 join 的 Shell。如需更改变量值，请重新启动节点栈。
 - **新启动重新采集**：`peppy stack reset`、替换节点栈的新一次 launch 以及守护进程停止都会丢弃旧快照。新的 launch 只保留本次 Shell 的值，不继承先前节点栈的任何值。
 - **仅对声明了它的实例可见**：启动变量只会传入显式声明了该变量的实例进程。其他实例以及添加、构建步骤永远不会收到它们，即便都在协调器上运行也是如此。
 - **仅限协调器**：启动变量绝不会离开你运行 `peppy stack launch` 的机器，因此运行在远程对端机器上的实例不会收到其中的任何值。将包含 `required` 变量的实例部署到对端机器会被直接拒绝。只包含 `optional` 变量的实例可以在对端机器上启动，但只会收到该对端守护进程在 [`launch_variables_from_environment`](/zh-hans/advanced_guides/daemon_config/#launch_variables_from_environment-launch-variables-this-daemon-holds) 中持有的变量，其余变量保持缺失。
@@ -457,7 +457,7 @@ the join needs `TOOL_KEY`, and the launch of the stack did not hold it, or held 
 
 连接节点声明的所有 `depends_on` 槽位，以 `link_id` 为键：
 
-- **生产者槽位**（`depends_on.nodes` / `depends_on.contracts`）：目标生产者实例 ID（`one` / `zero_or_one` 为单个字符串，`one_or_more` / `zero_or_more` 为数组）。
+- **生产者槽位**（`depends_on.nodes` / `depends_on.contracts`）：目标生产者实例 ID（`one` / `zero_or_one` 为单个字符串，`one_or_more` / `zero_or_more` 为数组）。[向生产者发送命令](/zh-hans/advanced_guides/two_way_contracts/)的槽位采用相同的链接方式；如果同一个生产者的两个写入方互斥，启动会被拒绝。
 - **配对参与者槽位**（`depends_on.pairings`）：对端实例 ID，写作 `"<peer>"`，当对端存在多个匹配槽位时写作 `"<peer>/<peer_link_id>"`（单值或数组，须与基数匹配）。
 - **观察者槽位**（`depends_on.pairing_observers`）：源实例 ID，写作 `"<source>"` 或 `"<source>/<source_link_id>"`（单值或数组，须与基数匹配，保留顺序）。
 
@@ -1119,7 +1119,7 @@ link rules hold: slot keys, vacancies, pairing coverage, observation sources and
 1. **选择结果与调整项**：每一个选中的轴、副本、已应用的调整项（旧值 -> 新值及来源文件）以及被跳过的调整项（附带未满足的守卫条件）。
 2. **时钟与重启策略**：每个实例生效的时钟域和重启策略（含来源层级）。
 3. **守护进程权限范围**：校验暴露部署项及已缓存节点的 [`daemon_scopes`](#daemon_scopes-optional)（注明被跳过的未缓存节点清单）。
-4. **启动变量**：列出每一个必填的 [`env_from_launch`](#env_from_launch-optional) 变量（``launch variables: the launch needs `A` from the shell that launches: ...``）与每一个可选变量（``launch variables: the launch takes `B` from the shell that launches when that shell holds it: ...``），同时标出接收各变量的全部实例（包括 `robot_membership` 作用域允许加入的副本），并标示任何带有启动变量却被部署在非协调器机器上的实例（包含必填变量会被启动拒绝；只包含可选变量则在目标机器启动但不带这些变量）。该命令不读取当前环境变量，因此绝不会因缺少变量值而报错。
+4. **启动变量**：列出每一个必填的 [`env_from_launch`](#env_from_launch-optional) 变量（``launch variables: the launch needs `A` from the shell that launches: ...``）与每一个可选变量（``launch variables: the launch takes `B` from the shell that launches when that shell holds it: ...``），同时标出接收各变量的全部实例（包括 `robot_membership` 作用域允许加入的副本），并标示任何带有启动变量却被部署在非协调器机器上的实例：包含必填变量的实例会被启动拒绝；只包含可选变量的实例会在目标机器上启动，但只会收到该机器的守护进程在 [`launch_variables_from_environment`](/zh-hans/advanced_guides/daemon_config/#launch_variables_from_environment-launch-variables-this-daemon-holds) 中持有的那些可选变量。该命令既不读取环境变量，也不访问任何守护进程，因此绝不会因缺少变量值而报错，也不会列出守护进程所持有的变量。
 5. **连线规则**：读取已缓存的节点清单，校验槽位键、留空声明、配对覆盖度、观察源与时钟一致性（如果缓存中缺少某个清单会跳过并提示；运行 `peppy repo refresh` 可填充缓存）。契约实现匹配仍仅在真正启动时检查。
 
 由于 stdout 输出的是合法的扁平 `launcher/v1` 文件，你可以将其重定向保存、手动修改并直接启动（包含 `robot_membership` 作用域的启动器除外，这类启动器依赖动态副本轴，除非移除该实例，否则无法以扁平形式运行）。通过 `@machine` 部署的副本子组件会在扁平文件中展开到其副本对应的 `core_nodes` 链接上。

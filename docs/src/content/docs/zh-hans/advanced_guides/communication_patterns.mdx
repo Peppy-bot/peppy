@@ -1,11 +1,11 @@
 ---
 title: 选择通信模式
-description: 通过横向决策指南，在主题、服务、动作、配对、契约实现与数据存储之间做出选择
+description: 通过横向决策指南，在主题、服务、动作、配对、契约与数据存储之间做出选择
 sidebar:
   order: 1
 ---
 
-Peppy 为节点提供了五种交换数据的方式：[主题（Topic）](/zh-hans/advanced_guides/topics/)、[服务（Service）](/zh-hans/advanced_guides/services/)、[动作（Action）](/zh-hans/advanced_guides/actions/)、[配对（Pairing）](/zh-hans/advanced_guides/pairing/)和[数据存储（Datastore）](/zh-hans/advanced_guides/datastore/)。在前三种机制之上，[契约实现](/zh-hans/advanced_guides/contract_implementation/)改变的不是传输*什么*，而是*谁*可以站在通信的另一端。每种机制都有各自独立的指南，本页则是一张决策地图，帮你在编写清单之前选对方案。上述机制都用于连接两个节点；如果只需要在节点内以函数方式调用代码，请参见[在节点与共享库之间做选择](/zh-hans/advanced_guides/node_or_library/)。
+Peppy 为节点提供了六种交换数据的方式：[主题（Topic）](/zh-hans/advanced_guides/topics/)、[服务（Service）](/zh-hans/advanced_guides/services/)、[动作（Action）](/zh-hans/advanced_guides/actions/)、[双向契约（Two-way contract）](/zh-hans/advanced_guides/two_way_contracts/)、[配对（Pairing）](/zh-hans/advanced_guides/pairing/)和[数据存储（Datastore）](/zh-hans/advanced_guides/datastore/)。在前三种机制之上，[契约实现](/zh-hans/advanced_guides/contract_implementation/)改变的不是传输*什么*，而是*谁*可以站在通信的另一端。每种机制都有各自独立的指南，本页则是一张决策地图，帮你在编写清单之前选对方案。上述机制都用于连接两个节点；如果只需要在节点内以函数方式调用代码，请参见[在节点与共享库之间做选择](/zh-hans/advanced_guides/node_or_library/)。
 
 做出选择归根结底取决于两个相互独立的问题：
 
@@ -19,6 +19,7 @@ Peppy 为节点提供了五种交换数据的方式：[主题（Topic）](/zh-ha
 | [主题（Topics）](/zh-hans/advanced_guides/topics/) | 从生产者到消费者的单向数据流 | 生产者（只要有新数据即可发布） | 生产者运行期间持续存在 | 传感器读数、相机视频帧、状态更新 |
 | [服务（Services）](/zh-hans/advanced_guides/services/) | 一次请求，返回一次响应或一次错误回复 | 消费者 | 每次调用对应一次有界交互 | 状态查询、开关切换、快速单次计算 |
 | [动作（Actions）](/zh-hans/advanced_guides/actions/) | 发送目标、持续输出反馈流、完成后返回结果 | 消费者发起目标，生产者推动其执行直至结束 | 具有明确开始、结束和取消的离散任务；发送方退出时任务也会终止 | 导航、机械臂运动、标定流程 |
+| [双向契约（Two-way contract）](/zh-hans/advanced_guides/two_way_contracts/) | 实现方的主题发往每个消费者，同时接收命令流，且同一时刻只有一个消费者可以发送命令 | 主题由实现方发起，命令由写入方发起 | 持续存在；写入方释放写入权或退出后，设备继续运行，并接受下一个写入方 | 向设备发送命令，由多个节点轮流控制，同时供其他节点观察 |
 | [配对（Pairing）](/zh-hans/advanced_guides/pairing/) | 同一双角色契约下的两条独立单向数据流 | 任意一方（只要有数据即可发送） | 双方实例均存活期间持续存在；任一方退出即解除 | 两个特定实例之间的底层控制闭环 |
 | [数据存储（Datastore）](/zh-hans/advanced_guides/datastore/) | 写入小体积数据，稍后再读出 | 写入方和读取方各自在独立时间点操作 | 数据保留在核心节点内存中，直到被覆盖或删除；实例通过 `store_exclusive` 拥有的键会在该进程退出时自动清除 | 标定结果等需要比写入节点存活更久的值 |
 
@@ -28,6 +29,7 @@ Peppy 为节点提供了五种交换数据的方式：[主题（Topic）](/zh-ha
 - “仪表盘在机器人启动之后才打开，但仍需要立刻显示机器人当前模式。”选**带保留策略的主题**：后加入的订阅者会立即收到最新值，详见[保留最新值](/zh-hans/advanced_guides/topics/#retaining-the-latest-value)。
 - “夹爪现在处于张开状态吗？”选**服务**：你需要一个答复，短暂等待后拿到结果，交互即结束。
 - “把机械臂移动到这个位姿，沿途汇报进度，完成后通知我。”选**动作**：任务有明确的终点，过程中汇报反馈，且支持中途取消。
+- “先由人戴着头显操控底盘，再由导航接管，而底盘始终无需重启。”选**双向契约**：同一时刻只有一个写入方，且设备的运行时间比每个写入方都长。
 - “控制器以 100 Hz 发送设定点，机械臂以 1 kHz 回传关节状态。”选**配对**：两个方向同属两个特定实例之间的一场持续会话。
 - “把标定结果存下来，等规划器启动后再取走。”选**数据存储**：值产出时，读取方无需处于运行或订阅状态。
 
@@ -54,7 +56,7 @@ Peppy 为节点提供了五种交换数据的方式：[主题（Topic）](/zh-ha
 :::
 
 - 当只存在唯一实现且无需替换时，使用**直接节点依赖**。这是最简单的连接方式，也是默认选择。
-- 当多个节点实现同一契约（例如硬件驱动与仿真孪生体，或不同厂商的相机），或需要多个生产者向同一消费者供数（如遥测、监控，按每个生产者声明一个槽位或使用多基数槽位）时，使用**契约**。消费者只声明契约名，启动器负责为每个槽位挑选具体生产者。另一侧的边界对比请见[配对与契约的对比](/zh-hans/advanced_guides/pairing/#pairing-vs-contracts)。
+- 当多个节点实现同一契约（例如硬件驱动与仿真孪生体，或不同厂商的相机），或需要多个生产者向同一消费者供数（如遥测、监控，为每个生产者声明一个槽位）时，使用**契约**。消费者只声明契约名，启动器负责为每个槽位挑选具体生产者。另一侧的边界对比请见[配对与契约的对比](/zh-hans/advanced_guides/pairing/#pairing-vs-contracts)。
 - 当两个特定实例天然成对且双向通信构成同一场会话（例如控制器和*它所控制的*机械臂）时，使用**配对**。配对在启动时显式建立，存续期间保持排他，并在任一方退出时自动解除。
 - 当第三个节点只想旁听配对的其中一侧（例如录制器记录机械臂状态）时，使用**观察者槽位**。它会接入被观察角色发出的主题，跟随该源实例而非绑定到某次具体配对，且永远不会反向发送消息。
 
