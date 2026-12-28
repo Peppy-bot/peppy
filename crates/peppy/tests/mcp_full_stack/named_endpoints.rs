@@ -23,16 +23,14 @@ const NODES: [&str; 4] = [
 /// the hub of `stack`.
 fn stage_limb_nodes(stack: &Stack) {
     let hub = stack.hub.path();
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/named_endpoints");
-    for documents in ["contracts", "exposures"] {
-        for document in fs::read_dir(fixture.join(documents)).expect("the fixture documents") {
-            let document = document.expect("a fixture document");
-            fs::copy(
-                document.path(),
-                hub.join(documents).join(document.file_name()),
-            )
-            .expect("copy a fixture document");
-        }
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let fixture = fixtures.join("named_endpoints");
+    for (source, document) in [
+        (fixtures.join("hub"), "contracts/limb_motion.json5"),
+        (fixtures.join("hub"), "contracts/robot_attachment.json5"),
+        (fixture.clone(), "exposures/limb_controls.json5"),
+    ] {
+        fs::copy(source.join(document), hub.join(document)).expect("copy a fixture document");
     }
     let node_dirs = NODES.map(|node| {
         let (source, node_dir) = (

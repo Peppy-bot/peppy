@@ -16,6 +16,16 @@
         path: "nodes/halt_watcher/peppy.json5"
       }
     },
+    hosted_rig: {
+      v1: {
+        path: "nodes/hosted_rig/peppy.json5"
+      }
+    },
+    hosting_simulator: {
+      v1: {
+        path: "nodes/hosting_simulator/peppy.json5"
+      }
+    },
     isolation_arm: {
       v1: {
         path: "nodes/isolation_arm/peppy.json5"
@@ -51,6 +61,11 @@
         path: "nodes/reactive_policy/peppy.json5"
       }
     },
+    relay_station: {
+      v1: {
+        path: "nodes/relay_station/peppy.json5"
+      }
+    },
     set_watch: {
       v1: {
         path: "nodes/set_watch/peppy.json5"
@@ -78,9 +93,24 @@
     }
   },
   contracts: {
+    limb_motion: {
+      v1: {
+        path: "contracts/limb_motion.json5"
+      }
+    },
+    relay: {
+      v1: {
+        path: "contracts/relay.json5"
+      }
+    },
     rgb_camera: {
       v1: {
         path: "contracts/rgb_camera.json5"
+      }
+    },
+    robot_attachment: {
+      v1: {
+        path: "contracts/robot_attachment.json5"
       }
     }
   },

@@ -1,5 +1,8 @@
 #![cfg(feature = "multi_daemon_e2e")]
 
+#[path = "multi_daemon_e2e/named_endpoints.rs"]
+mod named_endpoints;
+
 use std::assert_matches;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -2324,6 +2327,18 @@ impl Substrate {
                 fully_placed_clock_launcher(),
             ),
             (UNKNOWN_CLOCK_LAUNCHER_FILE, unknown_clock_launcher()),
+            (
+                named_endpoints::HOSTED_RIGS_LAUNCHER_FILE,
+                named_endpoints::HOSTED_RIGS_LAUNCHER.to_owned(),
+            ),
+            (
+                named_endpoints::RELAY_CIRCLE_LAUNCHER_FILE,
+                named_endpoints::relay_launcher("\"near_inst/right\""),
+            ),
+            (
+                named_endpoints::RELAY_LINE_LAUNCHER_FILE,
+                named_endpoints::relay_launcher(""),
+            ),
         ] {
             std::fs::write(launcher_dir.path().join(file_name), launcher).unwrap_or_else(|error| {
                 panic!("writing {file_name} into the launcher mount: {error}")

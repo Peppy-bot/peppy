@@ -1,0 +1,28 @@
+{
+  peppy_schema: "node/v1",
+  manifest: {
+    name: "hosting_simulator",
+    tag: "v1",
+    description: ["A test node."],
+    implements: [
+      { name: "robot_attachment", tag: "v1", link_id: "robots" },
+      { name: "limb_motion", tag: "v1", link_id: "limbs", cardinality: "zero_or_more" }
+    ],
+    labels: ["simulator"]
+  },
+  execution: {
+    language: "python",
+    build_cmd: ["uv", "sync", "--no-editable"],
+    run_cmd: ["./.venv/bin/python", "-m", "hosting_simulator"]
+  },
+  interfaces: {
+    topics: { emits: [{ link_id: "limbs", name: "limb_state" }] },
+    services: { exposes: [{ link_id: "limbs", name: "nudge" }] },
+    actions: {
+      exposes: [
+        { link_id: "robots", name: "attach" },
+        { link_id: "limbs", name: "move_to" }
+      ]
+    }
+  }
+}

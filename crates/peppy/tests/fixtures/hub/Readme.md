@@ -33,7 +33,13 @@ it runnable unmodified.
 | node | `isolation_commander:v1` | the consumer of all of them, driving its own copy's arm round by round, holding one goal per round for the gate, and logging who answered |
 | node | `isolation_gate:v1` | the test's hand on the held goals: run with `verb=cancel` or `verb=release` and linked to commanders, it moves each one's held goal on |
 | node | `halt_watcher:v1` | a node of a robot that follows `changes` of `robot_leases:v1` with no scope, logging each change with the halt, each lost feed, and each follow that its daemon does not answer |
+| node | `hosting_simulator:v1` | one instance that offers a limb of each robot that attaches at a named endpoint, publishing while the limb has a reader and logging when it works, when it rests and who moves it |
+| node | `hosted_rig:v1` | a robot of that simulator, on any machine: attaches, then reads and moves its own limb, logging the limb behind every answer |
+| node | `relay_station:v1` | one contract offered in two slots and consumed by the same node, whose service calls a launch may chain across machines but not close into a circle |
 | contract | `rgb_camera:v1` | the camera role two nodes consume by contract |
+| contract | `robot_attachment:v1` | the goal that hosts a robot while it runs |
+| contract | `limb_motion:v1` | the topic, the service and the action of one limb |
+| contract | `relay:v1` | the service that the relay stations answer and call |
 | pairing | `deliberation:v1` | the bidirectional planner/executor relationship |
 
 Every node is a mock. None of them controls hardware, runs a model, or writes a

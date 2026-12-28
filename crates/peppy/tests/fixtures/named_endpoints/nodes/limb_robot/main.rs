@@ -1,6 +1,5 @@
-//! Attaches its robot to the simulator, and takes it out when the node stops.
-//! The robot is named by the copy of the instance, `alpha` for the instance
-//! `alpha_robot_inst`.
+//! Attaches its robot to the simulator under the name of its copy, and takes it
+//! out when the node stops.
 
 use peppygen::consumed_actions::simulation::attach;
 use peppygen::{DEFAULT_FEEDBACK_BOUND, NodeBuilder, Result};
@@ -13,11 +12,7 @@ fn main() -> Result<()> {
     NodeBuilder::new().run(
         |_parameters: peppygen::Parameters, node_runner| async move {
             let request = attach::GoalRequest {
-                robot: node_runner
-                    .processor()
-                    .bound_instance_id()
-                    .strip_suffix("_robot_inst")
-                    .map(str::to_owned),
+                robot: node_runner.copy().map(str::to_owned),
                 limbs: vec!["arm".to_owned()],
             };
             let simulator = attach::bound_producer(&node_runner);
