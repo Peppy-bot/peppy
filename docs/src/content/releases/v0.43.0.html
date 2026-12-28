@@ -1,0 +1,42 @@
+<entry>
+  <title>v0.43.0</title>
+  <id>https://docs.peppy.bot/releases/v0-43-0/</id>
+  <updated>2026-12-28T00:00:00Z</updated>
+
+  <summary>Contracts can now carry commands to a device from one writer at a time, and the docs come in more languages.</summary>
+
+  <content type="html">&lt;article&gt;
+  &lt;header&gt;
+    &lt;h1&gt;v0.43.0&lt;/h1&gt;
+    &lt;p&gt;&lt;em&gt;Contracts can now carry commands to a device from one writer at a time, and the docs come in more languages.&lt;/em&gt;&lt;/p&gt;
+    &lt;p&gt;&lt;small&gt;
+      Released on December 28, 2026
+    &lt;/small&gt;&lt;/p&gt;
+  &lt;/header&gt;
+&lt;h3&gt;Breaking changes&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;Generated test mocks now reserve the name &lt;code&gt;device&lt;/code&gt;: in your tests, reach a mocked interface named &lt;code&gt;device&lt;/code&gt; as &lt;code&gt;&amp;lt;link_id&amp;gt;_device&lt;/code&gt;.&lt;/li&gt;
+&lt;li&gt;Messages between nodes built with an earlier release and nodes built with this one are delivered but not measured: rebuild all your nodes to keep their delivery statistics.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h3&gt;Two-way contracts&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;Mark a contract topic &lt;code&gt;emitted_by: "consumer"&lt;/code&gt; to let the nodes that depend on the contract send commands to the node that implements it, one writer at a time.&lt;/li&gt;
+&lt;li&gt;Set &lt;code&gt;write_access&lt;/code&gt; on a &lt;code&gt;depends_on.contracts&lt;/code&gt; entry to choose whether a writer holds the device while it is linked (&lt;code&gt;while_linked&lt;/code&gt;, the default) or acquires and releases it (&lt;code&gt;on_demand&lt;/code&gt;).&lt;/li&gt;
+&lt;li&gt;A device receives each command with its writer's turn, and &lt;code&gt;turn.try_apply()&lt;/code&gt; keeps late commands of an earlier writer from taking effect.&lt;/li&gt;
+&lt;li&gt;A device can refuse a writer with its own reason through &lt;code&gt;admit_writers&lt;/code&gt;.&lt;/li&gt;
+&lt;li&gt;Any other node can read the commands sent to a device and follow who writes to it with &lt;code&gt;watch_writer&lt;/code&gt;, without holding up the writer.&lt;/li&gt;
+&lt;li&gt;A launch is refused before anything starts when two writers of the same device exclude each other, and the error names both links.&lt;/li&gt;
+&lt;li&gt;The new &lt;code&gt;peppy node free INSTANCE_ID[/SLOT]&lt;/code&gt; command takes a device back from its current writer, even when the writer's machine is out of reach.&lt;/li&gt;
+&lt;li&gt;The generated test harness can play either side of a two-way contract, and &lt;code&gt;MockTurns&lt;/code&gt; lets you unit test turn handling without a daemon.&lt;/li&gt;
+&lt;li&gt;Command rates are measured for each device, and the commands of &lt;code&gt;on_demand&lt;/code&gt; writers are never flagged as too slow.&lt;/li&gt;
+&lt;li&gt;The codec API lists the topics that consumers emit separately, as &lt;code&gt;consumer_topics&lt;/code&gt;.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h3&gt;Other improvements&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;Generated Rust nodes write each message straight into its wire buffer, which avoids an extra copy of the message.&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;peppy stack resolve&lt;/code&gt; and launch warnings now make clear that an instance can still get launch variables held by the daemon of its own machine.&lt;/li&gt;
+&lt;li&gt;The documentation site is available in several languages, including Korean and Spanish, with a language picker.&lt;/li&gt;
+&lt;li&gt;A new two-way contracts guide walks through a mobile base driven by a joystick, in Python and Rust.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;/article&gt;</content>
+</entry>
