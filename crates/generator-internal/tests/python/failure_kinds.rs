@@ -358,6 +358,7 @@ fn arm_impl_origin() -> ContractOrigin {
         link_id: "arm_impl".to_string(),
         contract_name: "arm_actions".to_string(),
         contract_tag: "v1".to_string(),
+        cardinality: Cardinality::One,
         failure_kinds: failure_kinds(
             &[
                 ("arm_reserved", "The arm of the goal is reserved"),

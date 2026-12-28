@@ -36,8 +36,8 @@ use futures::future::select_all;
 use node_stack::NodeStack;
 use peppylib::MessengerHandle;
 use peppylib::messaging::{
-    ConcurrentAction, Failure, PendingGoal, SenderTarget, ServiceAnswer, ServiceRequestContext,
-    VerifiedCaller,
+    ConcurrentAction, Failure, PendingGoal, SenderTarget, ServedTarget, ServiceAnswer,
+    ServiceRequestContext, VerifiedCaller,
 };
 use peppylib::types::Payload;
 use peppylib::{CoreNodePresenceMessenger, ServiceMessenger};
@@ -202,9 +202,10 @@ pub(crate) async fn serve(ctx: InterfaceContext) -> crate::Result<JoinHandle<cra
     }))
 }
 
-/// The identity a member of `interface` is served under.
-fn target_of(interface: DaemonInterface) -> crate::Result<SenderTarget> {
-    Ok(SenderTarget::contract(interface.name(), interface.tag())?)
+/// The endpoint that `interface` is served at.
+fn target_of(interface: DaemonInterface) -> crate::Result<ServedTarget> {
+    let contract = SenderTarget::contract(interface.name(), interface.tag())?;
+    Ok(contract.at(interface.endpoint()))
 }
 
 async fn serve_service(

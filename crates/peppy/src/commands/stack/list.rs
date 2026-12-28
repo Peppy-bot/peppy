@@ -339,9 +339,10 @@ fn sort_graph(nodes: &mut [SerializedNode], edges: &mut [SerializedEdge]) {
 }
 
 /// The nodes as the daemon serialized them, each instance with one more key:
-/// `health`, the word the HEALTH column shows for it (`healthy`, `degraded` or
-/// `unhealthy`), or `null` for an instance with no process. The instance
-/// keeps `healthy`, the result of its health checks alone, and
+/// `health`, the word the HEALTH column shows for it (`healthy`, `not_ready`,
+/// `degraded` or `unhealthy`), or `null` for an instance with no process. The
+/// instance keeps `healthy`, the result of its health checks alone,
+/// `unready_links`, the links whose endpoint no device offers, and
 /// `flagged_topics`, the topics the daemon judges below their declared rate.
 fn nodes_json(nodes: &[SerializedNode]) -> serde_json::Value {
     let nodes: Vec<serde_json::Value> = nodes
@@ -673,6 +674,11 @@ fn format_stack_body(
         render_bindings_table(&mut out, &binding_nodes, colorize, max_width);
     }
 
+    // The links that make an instance `not_ready`. Only rendered when some
+    // instance has one: one line per link under its instance, with what it
+    // waits for or the part that its device does not have.
+    write_unready_links(&mut out, nodes, colorize);
+
     // The topics that make an instance `degraded`. Only rendered when some
     // instance publishes a topic below its declared rate: one line per topic
     // under its instance, with the measured and the declared rate.
@@ -738,39 +744,55 @@ fn format_stack_body(
 /// `Flagged topics` heading: nothing when no instance has one. `peppy stack
 /// topics` shows every topic with its rates.
 fn write_flagged_topics(out: &mut String, nodes: &[SerializedNode], colorize: bool) {
+    write_faults(out, "Flagged topics", nodes, colorize, |instance| {
+        crate::commands::shown_flagged_topics(instance.health(), &instance.flagged_topics)
+            .iter()
+            .map(crate::commands::flagged_topic_line)
+            .collect()
+    });
+}
+
+/// The links of each live instance whose endpoint no device offers, under a
+/// `Links not ready` heading: nothing when every link is ready.
+fn write_unready_links(out: &mut String, nodes: &[SerializedNode], colorize: bool) {
+    write_faults(out, "Links not ready", nodes, colorize, |instance| {
+        crate::commands::shown_unready_links(instance.health(), &instance.unready_links)
+            .iter()
+            .map(crate::commands::unready_link_line)
+            .collect()
+    });
+}
+
+/// The lines that `faults` gives for each instance, under the instance and one
+/// `heading`: nothing when no instance has one.
+fn write_faults(
+    out: &mut String,
+    heading: &str,
+    nodes: &[SerializedNode],
+    colorize: bool,
+    faults: impl Fn(&SerializedInstance) -> Vec<String>,
+) {
     use std::fmt::Write as _;
 
-    let degraded: Vec<(&SerializedInstance, &[FlaggedTopic])> = nodes
+    let faulty: Vec<(&SerializedInstance, Vec<String>)> = nodes
         .iter()
         .flat_map(|node| &node.instances)
-        .map(|instance| {
-            let shown =
-                crate::commands::shown_flagged_topics(instance.health(), &instance.flagged_topics);
-            (instance, shown)
-        })
-        .filter(|(_, shown)| !shown.is_empty())
+        .map(|instance| (instance, faults(instance)))
+        .filter(|(_, lines)| !lines.is_empty())
         .collect();
-    if degraded.is_empty() {
+    if faulty.is_empty() {
         return;
     }
-    let _ = writeln!(out, "Flagged topics");
+    let _ = writeln!(out, "{heading}");
     let _ = writeln!(out);
-    for (instance, shown) in degraded {
+    for (instance, lines) in faulty {
         let _ = writeln!(
             out,
             "  {}",
             paint(colorize, INSTANCE_COLOR, &instance.instance_id)
         );
-        for flagged in shown {
-            let _ = writeln!(
-                out,
-                "    {}",
-                paint(
-                    colorize,
-                    HEALTH_DEGRADED_COLOR,
-                    &crate::commands::flagged_topic_line(flagged)
-                )
-            );
+        for line in lines {
+            let _ = writeln!(out, "    {}", paint(colorize, HEALTH_DEGRADED_COLOR, &line));
         }
     }
     let _ = writeln!(out);
@@ -1043,6 +1065,7 @@ fn format_instance_status(instance: &SerializedInstance, colorize: bool) -> Stri
 
 /// The instance's health for the HEALTH column, as
 /// [`SerializedInstance::health`] gives it: green for `healthy`, yellow for
+/// `not_ready` (a device does not offer what it is linked to) and for
 /// `degraded` (it publishes a topic below its declared rate), red for
 /// `unhealthy` (it answers no health check), so an instance with a fault
 /// stands out. An instance without a process (restarting/finished/failed) has
@@ -1055,7 +1078,7 @@ fn format_instance_health(instance: &SerializedInstance, colorize: bool) -> Stri
     };
     let color = match health {
         InstanceHealth::Healthy => HEALTH_HEALTHY_COLOR,
-        InstanceHealth::Degraded => HEALTH_DEGRADED_COLOR,
+        InstanceHealth::NotReady | InstanceHealth::Degraded => HEALTH_DEGRADED_COLOR,
         InstanceHealth::Unhealthy => HEALTH_UNHEALTHY_COLOR,
     };
     paint(colorize, color, label)
@@ -2542,6 +2565,38 @@ mod tests {
                 "    wrench at 0 Hz, declared 100 Hz",
             ]
         );
+    }
+
+    #[test]
+    fn an_instance_whose_link_waits_is_not_ready_with_the_reason() {
+        let mut node = node_with_a_degraded_instance();
+        for instance in &mut node.instances {
+            instance.unready_links = vec![core_node_api::UnreadyLink {
+                link_id: "source".to_string(),
+                reason: "`simulation` offers no `wrist` at `cameras`: it offers `head`".to_string(),
+            }];
+        }
+        node.instances.retain(|instance| instance.instance_id != "steady-1");
+        let out = format_stack_body(std::slice::from_ref(&node), &[], false, None);
+        assert_eq!(health_cell(&out, "slow-1"), "not_ready");
+        assert_eq!(health_cell(&out, "down-1"), "unhealthy");
+        assert!(!out.contains("Flagged topics"), "{out}");
+        let listed: Vec<&str> = out
+            .lines()
+            .skip_while(|line| *line != "Links not ready")
+            .skip(2)
+            .take_while(|line| !line.is_empty())
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                "  slow-1",
+                "    source: `simulation` offers no `wrist` at `cameras`: it offers `head`",
+            ]
+        );
+        let json = nodes_json(&[node]);
+        assert_eq!(json[0]["instances"][0]["health"], "not_ready");
+        assert_eq!(json[0]["instances"][0]["unready_links"][0]["link_id"], "source");
     }
 
     #[test]

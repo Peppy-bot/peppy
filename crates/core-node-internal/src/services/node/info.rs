@@ -1,9 +1,11 @@
+use super::ContractLinkCoordinator;
 use crate::Result;
 use crate::services::response::failure;
 use config::failure_kind::PeppyFailureKind;
 use core_node_api::ServiceId;
 use core_node_api::encoding::{NodeInfo, NodeInfoRequest, NodeInfoResponse, NodeInstanceInfo};
 use core_node_api::names;
+use futures::future::join_all;
 use node_stack::NodeStack;
 use peppylib::messaging::SenderTarget;
 use peppylib::messaging::ServiceAnswer;
@@ -20,6 +22,7 @@ pub(crate) async fn listen_for_node_info(
     instance_id: &str,
     node_name: &str,
     node_stack: Arc<NodeStack>,
+    contract_links: Arc<ContractLinkCoordinator>,
     timeout: Duration,
 ) -> Result<JoinHandle<Result<()>>> {
     let mut endpoint = ServiceMessenger::listen(
@@ -34,7 +37,12 @@ pub(crate) async fn listen_for_node_info(
     let handle = tokio::spawn(async move {
         endpoint
             .handle_requests(|context| {
-                handle_node_info_request(context, Arc::clone(&node_stack), timeout)
+                handle_node_info_request(
+                    context,
+                    Arc::clone(&node_stack),
+                    Arc::clone(&contract_links),
+                    timeout,
+                )
             })
             .await
             .map_err(Into::into)
@@ -49,11 +57,12 @@ pub(crate) async fn listen_for_node_info(
 async fn handle_node_info_request(
     context: ServiceRequestContext,
     node_stack: Arc<NodeStack>,
+    contract_links: Arc<ContractLinkCoordinator>,
     timeout: Duration,
 ) -> ServiceAnswer {
     tokio::time::timeout(
         timeout,
-        handle_node_info_request_inner(&context, node_stack),
+        handle_node_info_request_inner(&context, node_stack, &contract_links),
     )
     .await
     .unwrap_or_else(|_| {
@@ -67,13 +76,10 @@ async fn handle_node_info_request(
     })
 }
 
-#[expect(
-    clippy::unused_async,
-    reason = "the caller awaits the lookup under a time limit"
-)]
 async fn handle_node_info_request_inner(
     context: &ServiceRequestContext,
     node_stack: Arc<NodeStack>,
+    contract_links: &ContractLinkCoordinator,
 ) -> ServiceAnswer {
     let sender_instance_id = context.message().instance_id();
     let payload = context.message().payload_bytes();
@@ -110,7 +116,7 @@ async fn handle_node_info_request_inner(
         .as_str()
         .to_owned();
 
-    let (node_config, stage, instances, run_log_paths) = {
+    let (node_config, stage, mut instances, run_log_paths) = {
         let guard = entity.read();
         let stage = guard.stage().to_serialized();
         let node_config = guard.config().clone();
@@ -138,6 +144,7 @@ async fn handle_node_info_request_inner(
                 ),
                 endpoints: instance.endpoints().to_vec(),
                 flagged_topics: instance.flagged_topics(),
+                unready_links: Vec::new(),
                 restart_status: instance.restart_status(),
             });
             run_log_paths.push(
@@ -148,6 +155,11 @@ async fn handle_node_info_request_inner(
         }
         (node_config, stage, instances, run_log_paths)
     };
+
+    join_all(instances.iter_mut().map(async |instance| {
+        instance.unready_links = contract_links.unready_links(&instance.instance_id).await;
+    }))
+    .await;
 
     let add_log_path = node_stack.add_log_path(&request.node_name, &request.node_tag);
 

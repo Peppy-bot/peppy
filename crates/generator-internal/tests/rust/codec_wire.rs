@@ -488,6 +488,7 @@ async fn the_runtime_codec_exchanges_every_message_shape_with_a_generated_node()
         link_id: LINK_ID.to_string(),
         contract_name: CONTRACT_NAME.to_string(),
         contract_tag: CONTRACT_TAG.to_string(),
+        cardinality: Cardinality::One,
         failure_kinds: contract.failure_kinds.clone(),
     };
     let member_kinds = |section, name| contract.failure_kinds.of(section, name);

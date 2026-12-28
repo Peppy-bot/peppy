@@ -803,6 +803,7 @@ fn stage_provider(
         link_id: link_id.to_string(),
         contract_name: contract.manifest.name.to_string(),
         contract_tag: contract.manifest.tag.clone(),
+        cardinality: Cardinality::One,
         failure_kinds: contract.failure_kinds.clone(),
     };
     let mut generator = generator::RustGenerator::default();

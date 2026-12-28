@@ -234,7 +234,8 @@ impl<'a> TopicsReport<'a> {
                 topics.push(KeyedTopic {
                     keyexpr: &publisher.keyexpr,
                     name: &publisher.name,
-                    from: ProducerRef::new(&answer.core_node, &publisher.instance_id),
+                    from: ProducerRef::new(&answer.core_node, &publisher.instance_id)
+                        .with_endpoint(publisher.endpoint.clone()),
                     publisher: Some(publisher),
                     subscribers: subscribers
                         .remove(publisher.keyexpr.as_str())
@@ -413,9 +414,10 @@ fn is_published_no_more(source: &TopicSource, published_by: &HashMap<&str, HashS
         .is_some_and(|keys| !keys.contains(source.keyexpr.as_str()))
 }
 
-/// An instance with its core node, as a cell and a note name it.
+/// An instance, or an endpoint of it, with its core node, as a cell and a note
+/// name it.
 fn instance_label(instance: &ProducerRef) -> String {
-    format!("{}@{}", instance.instance_id, instance.core_node)
+    format!("{}@{}", instance.link_target(), instance.core_node)
 }
 
 /// The cell of an instance: its id, then its core node on a line of its own
@@ -429,8 +431,8 @@ fn instance_cell(instance: &ProducerRef, colorize: bool) -> String {
 }
 
 /// The cell of a topic: its name, then the contract or the pairing it
-/// belongs to, then the peer a pairing topic is published to, each on a line
-/// of its own. A topic below its declared rate is painted as a degraded
+/// belongs to, then the endpoint of its publisher, then the peer or the device
+/// it is published to, each on a line of its own. A topic below its declared rate is painted as a degraded
 /// instance is.
 fn topic_cell(topic: &KeyedTopic<'_>, colorize: bool) -> String {
     let name_color = if topic.is_below_rate() {
@@ -447,6 +449,9 @@ fn topic_cell(topic: &KeyedTopic<'_>, colorize: bool) -> String {
             topic.name.owner_name,
             topic.name.owner_tag
         )),
+    }
+    if let Some(endpoint) = &topic.from.endpoint {
+        lines.push(format!("on {endpoint}"));
     }
     if let Some(peer) = topic
         .publisher
@@ -560,10 +565,7 @@ fn topic_json(topic: &KeyedTopic<'_>) -> serde_json::Value {
             "core_node": topic.from.core_node,
             "instance_id": publisher.instance_id,
             "node": format!("{}:{}", publisher.node_name, publisher.node_tag),
-            "to_peer": publisher.to_peer.as_ref().map(|peer| serde_json::json!({
-                "core_node": peer.core_node,
-                "instance_id": peer.instance_id,
-            })),
+            "to_peer": publisher.to_peer.as_ref().map(address_json),
             "published": publisher.published,
             "rate_hz": publisher.rate_hz,
             "declared_hz": publisher.check.declared(),
@@ -598,12 +600,18 @@ fn topic_json(topic: &KeyedTopic<'_>) -> serde_json::Value {
             "tag": topic.name.owner_tag,
         },
         "key_expr": topic.keyexpr,
-        "from": {
-            "core_node": topic.from.core_node,
-            "instance_id": topic.from.instance_id,
-        },
+        "from": address_json(&topic.from),
         "publisher": publisher,
         "subscribers": subscribers,
+    })
+}
+
+/// The address of an instance: `endpoint` is `null` for a topic of no contract.
+fn address_json(instance: &ProducerRef) -> serde_json::Value {
+    serde_json::json!({
+        "core_node": instance.core_node,
+        "instance_id": instance.instance_id,
+        "endpoint": instance.endpoint.as_ref().map(ToString::to_string),
     })
 }
 

@@ -10,7 +10,7 @@ use config::runtime::{ClockBinding, SlotBindings};
 
 use crate::graph::{
     ExitCause, FlaggedTopic, InstanceEndpoint, InstanceHealth, InstanceState, NodeStage,
-    RestartStatus, SerializedPairingSlot,
+    RestartStatus, SerializedPairingSlot, UnreadyLink,
 };
 use crate::node_capnp;
 use crate::{Payload, Result};
@@ -93,6 +93,9 @@ pub struct NodeInstanceInfo {
     /// [`crate::graph::SerializedInstance::flagged_topics`]. Empty for an
     /// instance with no such topic.
     pub flagged_topics: Vec<FlaggedTopic>,
+    /// The contract links of the instance that no device offers, mirroring
+    /// [`crate::graph::SerializedInstance::unready_links`].
+    pub unready_links: Vec<UnreadyLink>,
     /// The instance's restart policy and how its restarts went.
     pub restart_status: RestartStatus,
 }
@@ -101,7 +104,12 @@ impl NodeInstanceInfo {
     /// The health of the instance as `peppy node info` shows it, the same
     /// way `peppy stack list` does: `None` when it has no process to check.
     pub fn health(&self) -> Option<InstanceHealth> {
-        InstanceHealth::of(self.state, self.healthy, &self.flagged_topics)
+        InstanceHealth::of(
+            self.state,
+            self.healthy,
+            &self.unready_links,
+            &self.flagged_topics,
+        )
     }
 }
 
@@ -289,6 +297,11 @@ fn write_node_instance(
         "flagged_topics",
         instance_id,
     )?);
+    entry.set_unready_links_json(&serialize_instance_field(
+        &instance.unready_links,
+        "unready_links",
+        instance_id,
+    )?);
     Ok(())
 }
 
@@ -305,6 +318,8 @@ fn read_node_instance(
     let clock = deserialize_instance_field(entry.get_clock_json()?.to_str()?, "clock")?;
     let flagged_topics =
         deserialize_instance_field(entry.get_flagged_topics_json()?.to_str()?, "flagged_topics")?;
+    let unready_links =
+        deserialize_instance_field(entry.get_unready_links_json()?.to_str()?, "unready_links")?;
     let restart =
         read_restart_declaration(entry.get_restart()?.to_str()?, entry.get_max_restarts())?;
     let restart_origin = read_restart_origin(entry.get_restart_origin()?.to_str()?)?;
@@ -317,6 +332,7 @@ fn read_node_instance(
         clock,
         endpoints: read_node_endpoints(entry.get_endpoints()?)?,
         flagged_topics,
+        unready_links,
         restart_status: RestartStatus {
             restart,
             restart_origin,
@@ -541,6 +557,10 @@ mod tests {
         ]
         .into_iter()
         .collect();
+        let unready_links_a = vec![UnreadyLink {
+            link_id: "source".to_string(),
+            reason: "`alpha` is not attached to `simulation` yet".to_string(),
+        }];
         let info = NodeInfo {
             config: sample_config_for_roundtrip(),
             config_integrity: "0".repeat(64),
@@ -566,6 +586,7 @@ mod tests {
                         declared_hz: config::rate::RateHz::new(100.0).unwrap(),
                         measured_hz: config::rate::MeasuredHz::new(31.5).unwrap(),
                     }],
+                    unready_links: unready_links_a.clone(),
                     restart_status: RestartStatus {
                         restart: RestartDeclaration::new(
                             RestartPolicy::OnFailure,
@@ -589,6 +610,7 @@ mod tests {
                     clock: ClockBinding::Wall,
                     endpoints: Vec::new(),
                     flagged_topics: Vec::new(),
+                    unready_links: Vec::new(),
                     restart_status: RestartStatus::default(),
                 },
             ],
@@ -646,6 +668,8 @@ mod tests {
                     info.instances[1].flagged_topics.is_empty(),
                     "an instance with no flagged topic round-trips the empty list"
                 );
+                assert_eq!(info.instances[0].unready_links, unready_links_a);
+                assert!(info.instances[1].unready_links.is_empty());
                 assert!(
                     info.instances[0].healthy,
                     "healthy=true should round-trip for the first instance"
@@ -678,6 +702,7 @@ mod tests {
                 clock,
                 endpoints: Vec::new(),
                 flagged_topics: Vec::new(),
+                unready_links: Vec::new(),
                 restart_status: RestartStatus::default(),
             };
         let info = NodeInfo {
@@ -831,6 +856,7 @@ mod tests {
             clock: ClockBinding::Wall,
             endpoints: Vec::new(),
             flagged_topics: Vec::new(),
+            unready_links: Vec::new(),
             restart_status: RestartStatus {
                 restart: RestartDeclaration::new(RestartPolicy::Always, NonZeroU32::new(3))
                     .unwrap(),
@@ -910,6 +936,7 @@ mod tests {
             clock: ClockBinding::Wall,
             endpoints: Vec::new(),
             flagged_topics: Vec::new(),
+            unready_links: Vec::new(),
             restart_status: RestartStatus {
                 restart: RestartDeclaration::policy_only(RestartPolicy::Always),
                 restart_origin: RestartOrigin::Instance,

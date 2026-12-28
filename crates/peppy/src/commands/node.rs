@@ -223,38 +223,6 @@ pub(crate) fn parse_key_at_target(
     Ok((key.to_owned(), value.to_owned()))
 }
 
-/// The implementation slots that an `INSTANCE_ID[/SLOT]` argument names: the
-/// one of `link_id`, or each slot of the instance.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ImplementationSlots {
-    pub instance_id: Name,
-    pub link_id: Option<String>,
-}
-
-impl std::fmt::Display for ImplementationSlots {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match &self.link_id {
-            Some(link_id) => write!(f, "{}/{link_id}", self.instance_id),
-            None => write!(f, "{}", self.instance_id),
-        }
-    }
-}
-
-fn parse_implementation_slots(raw: &str) -> Result<ImplementationSlots, String> {
-    let (instance_id, link_id) = match raw.split_once('/') {
-        Some((instance_id, link_id)) => (instance_id, Some(link_id)),
-        None => (raw, None),
-    };
-    if let Some(link_id) = link_id {
-        pmi::Segment::try_from(link_id).map_err(|e| format!("invalid SLOT '{link_id}': {e}"))?;
-    }
-    Ok(ImplementationSlots {
-        instance_id: Name::new(instance_id)
-            .map_err(|e| format!("invalid INSTANCE_ID '{instance_id}': {e}"))?,
-        link_id: link_id.map(str::to_owned),
-    })
-}
-
 /// Parses a `--vacant-link SLOT=<why>` argument: a slot the node's manifest
 /// declares `cardinality: "zero_or_one"`, left unresolved at launch on purpose,
 /// plus the reason the operator gives for it. Splits on the first `=` via
@@ -645,11 +613,13 @@ pub enum NodeCommands {
     /// when it needs it can ask again, and one that has it for as long as it is
     /// linked gets it back at its next start.
     Free {
-        /// The instance that takes the commands, and one of its
-        /// `manifest.implements` slots. Without a slot, every slot of the
-        /// instance
-        #[arg(value_name = "INSTANCE_ID[/SLOT]", value_parser = parse_implementation_slots)]
-        slots: ImplementationSlots,
+        /// The instance that takes the commands, one of its
+        /// `manifest.implements` slots, and one endpoint of a slot that offers
+        /// several, such as `simulation_inst/arms/alpha.left`. Without an
+        /// endpoint, every endpoint of the slot, and without a slot, every one
+        /// of the instance
+        #[arg(value_name = "INSTANCE_ID[/SLOT[/ENDPOINT]]")]
+        target: LinkTarget,
     },
     /// Remove a node from the node stack
     Remove {
@@ -929,7 +899,7 @@ impl Command for NodeCommand {
                 info!("Stopping node instance {}...", instance_id);
                 stop::stop_node(ctx, instance_id)
             }
-            NodeCommands::Free { slots } => free::free(ctx, &slots),
+            NodeCommands::Free { target } => free::free(ctx, &target),
             NodeCommands::Remove {
                 node_ref: (node_name, tag),
                 stop_instances,
@@ -996,6 +966,7 @@ mod tests {
             pairing_slots: BTreeMap::new(),
             endpoints: Vec::new(),
             flagged_topics: Vec::new(),
+            unready_links: Vec::new(),
             restart_status: core_node_api::RestartStatus::default(),
         };
         let states = [
@@ -1019,23 +990,22 @@ mod tests {
     }
 
     #[test]
-    fn free_takes_an_instance_and_optionally_one_of_its_slots() {
-        for (raw, link_id) in [
-            ("backbone_inst", None),
-            ("backbone_inst/drive", Some("drive")),
+    fn free_takes_an_instance_a_slot_and_an_endpoint() {
+        for raw in [
+            "backbone_inst",
+            "backbone_inst/drive",
+            "simulation_inst/arms/alpha.left",
         ] {
-            let NodeCommands::Free { slots } = parse("free", &[raw]) else {
+            let NodeCommands::Free { target } = parse("free", &[raw]) else {
                 panic!("expected NodeCommands::Free");
             };
-            assert_eq!(slots.instance_id.as_str(), "backbone_inst");
-            assert_eq!(slots.link_id.as_deref(), link_id);
-            assert_eq!(slots.to_string(), raw);
+            assert_eq!(target, raw.parse().expect("a target"));
         }
         for raw in [
             "",
             "/drive",
             "backbone_inst/",
-            "backbone_inst/a/b",
+            "backbone_inst/a/b/c",
             "backbone_inst/*",
         ] {
             assert!(try_parse("free", &[raw]).is_err(), "{raw}");

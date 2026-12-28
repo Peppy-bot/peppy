@@ -242,6 +242,21 @@ impl WriteBook {
             .is_some_and(|entry| entry.link_of(consumer).is_some())
     }
 
+    pub(super) fn is_reader(&self, endpoint: &ContractEndpoint, consumer: &ConsumerRef) -> bool {
+        self.get(endpoint)
+            .and_then(|entry| entry.link_of(consumer))
+            .is_some_and(|link| link.access == LinkAccess::Read)
+    }
+
+    pub(super) fn has_writer(&self, endpoint: &ContractEndpoint) -> bool {
+        self.get(endpoint).is_some_and(|entry| {
+            entry
+                .links
+                .iter()
+                .any(|link| link.access != LinkAccess::Read)
+        })
+    }
+
     /// The link of another slot that excludes a link of `consumer` with
     /// `access`.
     pub(super) fn blocker(

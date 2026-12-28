@@ -528,9 +528,10 @@ async fn a_device_hears_of_its_first_consumer_and_of_the_loss_of_the_last_one() 
             .await
             .unwrap();
         authority.unlink(&base(), &writer("first")).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         assert!(!linked.has_changed().unwrap(), "one consumer is left");
         authority.unlink(&base(), &writer("second")).await.unwrap();
-        assert!(!*linked.borrow());
+        linked.wait_for(|linked| !*linked).await.unwrap();
     }
 }
 
@@ -1012,8 +1013,8 @@ async fn the_followers_hear_of_each_change_with_no_writer_between_two() {
     let name = |name: &str| Some(name.to_owned());
     assert_eq!(
         world.told_writers(),
-        [None, None, name("headset"), None, name("console"), None],
-        "the second change is the first link"
+        [None, name("headset"), None, name("console"), None],
+        "the first change is the first link"
     );
     let sequences: Vec<_> = world
         .told

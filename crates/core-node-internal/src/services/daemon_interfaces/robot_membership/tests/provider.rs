@@ -9,7 +9,7 @@
 
 use super::super::{JOIN_BUSY_REASON, undo_unaccepted};
 use crate::services::credentials::testing::{KnownKeys, client_key};
-use crate::services::daemon_interfaces::{InterfaceContext, serve, target_of};
+use crate::services::daemon_interfaces::{InterfaceContext, serve};
 use crate::services::federation::SliceOwnership;
 use crate::services::stack::ActiveLaunch;
 use crate::services::stack::fixtures::{active_launch_with_daemon_targets, with_launched_copies};
@@ -90,7 +90,13 @@ fn provider() -> ProducerRef {
 }
 
 fn robot_membership() -> SenderTarget {
-    target_of(DaemonInterface::RobotMembership).expect("a contract identity")
+    let interface = DaemonInterface::RobotMembership;
+    SenderTarget::contract(interface.name(), interface.tag()).expect("a contract identity")
+}
+
+/// The endpoint of the daemon that serves [`robot_membership`].
+fn membership() -> ProducerRef {
+    provider().at(DaemonInterface::RobotMembership.endpoint())
 }
 
 async fn mesh() -> Mesh {
@@ -184,7 +190,7 @@ async fn mesh_of(active: ActiveLaunch) -> Mesh {
             MANAGER,
             robot_membership(),
             action,
-            &provider(),
+            &membership(),
             READINESS_TIMEOUT,
         )
         .await
@@ -196,7 +202,7 @@ async fn mesh_of(active: ActiveLaunch) -> Mesh {
         MANAGER,
         robot_membership(),
         "list",
-        &provider(),
+        &membership(),
         READINESS_TIMEOUT,
     )
     .await
@@ -231,7 +237,7 @@ async fn send_as(
                 instance_id: instance_id.to_owned(),
             },
             &MemberBinding::of_contract(document, member).expect("a binding"),
-            &provider(),
+            &membership(),
             &goal,
             DEFAULT_FEEDBACK_BOUND,
             READINESS_TIMEOUT,
@@ -252,7 +258,7 @@ async fn list(mesh: &Mesh) -> Value {
                 instance_id: MANAGER.to_owned(),
             },
             &MemberBinding::of_contract(document, "list").expect("a binding"),
-            &provider(),
+            &membership(),
             &json!({}),
             READINESS_TIMEOUT,
         )

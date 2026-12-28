@@ -241,6 +241,7 @@ pub(crate) fn contract_origin(link_id: &str) -> ContractOrigin {
         link_id: link_id.to_string(),
         contract_name: "camera_feed".to_string(),
         contract_tag: "v1".to_string(),
+        cardinality: Cardinality::One,
         failure_kinds: failure_kinds(
             &[("lens_covered", "The lens of the camera is covered")],
             &[
@@ -465,6 +466,7 @@ pub(crate) fn register_command_slots(generator: &mut impl LanguageGenerator) {
                 link_id: "drive".to_string(),
                 contract_name: "drive_link".to_string(),
                 contract_tag: "v1".to_string(),
+                cardinality: Cardinality::One,
                 failure_kinds: ContractKinds::default(),
             },
             commands: vec![drive_command("drive_setpoints")],

@@ -75,7 +75,9 @@ impl From<&NativeExposedAction> for ConsumedActionMessage {
 /// the generated module nesting (`emitted_topics::{link_id}::{topic}`).
 /// `(contract_name, contract_tag)` drive the two extra Honez segments on the
 /// wire path and the scoped schema key, both of which stay keyed on contract
-/// identity. `failure_kinds` are the kinds of the contract and the kinds
+/// identity. `cardinality` is the one of the slot: an implements slot that is
+/// not scalar offers named endpoints, and its generated functions take the
+/// endpoint. `failure_kinds` are the kinds of the contract and the kinds
 /// that each of its members lists: with the kinds of peppy, the closed set
 /// of kinds a member can give.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,6 +85,7 @@ pub struct ContractOrigin {
     pub link_id: String,
     pub contract_name: String,
     pub contract_tag: String,
+    pub cardinality: Cardinality,
     pub failure_kinds: ContractKinds,
 }
 
@@ -348,6 +351,7 @@ impl DependencyContext {
                 link_id: link_id.clone(),
                 contract_name,
                 contract_tag,
+                cardinality,
                 failure_kinds,
             }),
             link_id,
@@ -1401,6 +1405,7 @@ mod tests {
                 link_id: "cam_left".to_string(),
                 contract_name: "camera_contract".to_string(),
                 contract_tag: "v2".to_string(),
+                cardinality: Cardinality::One,
                 failure_kinds: lens_failure_kinds(),
             })
         );
@@ -1465,6 +1470,7 @@ mod tests {
             link_id: "cam_left".to_string(),
             contract_name: "depth_camera".to_string(),
             contract_tag: "v1".to_string(),
+            cardinality: Cardinality::One,
             failure_kinds: ContractKinds::default(),
         };
         // The generated module path is keyed on the slot's link_id.

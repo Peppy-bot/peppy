@@ -549,6 +549,9 @@ pub struct PublishedTopic {
     pub instance_id: String,
     pub node_name: String,
     pub node_tag: String,
+    /// The endpoint of the instance that the topic is published at. `None` for a
+    /// topic of a node, of a pairing or to a device.
+    pub endpoint: Option<EndpointRef>,
     /// The one instance the topic is published to: the peer of a pairing
     /// topic, or the device of a topic that the consumers of a contract emit.
     /// `None` for a topic that every subscriber gets.
@@ -750,6 +753,7 @@ impl StackTopicsResponse {
                     entry.set_instance_id(&topic.instance_id);
                     entry.set_node_name(&topic.node_name);
                     entry.set_node_tag(&topic.node_tag);
+                    entry.set_endpoint(EndpointRef::to_wire(topic.endpoint.as_ref()));
                     if let Some(peer) = &topic.to_peer {
                         entry.set_to_core_node(&peer.core_node);
                         entry.set_to_instance_id(&peer.instance_id);
@@ -815,6 +819,10 @@ impl StackTopicsResponse {
                 )?,
                 node_name: required_text(entry.get_node_name()?.to_str()?, "published.node_name")?,
                 node_tag: required_text(entry.get_node_tag()?.to_str()?, "published.node_tag")?,
+                endpoint: read_optional_endpoint(
+                    entry.get_endpoint()?.to_str()?,
+                    "published.endpoint",
+                )?,
                 to_peer: read_optional_instance(
                     entry.get_to_core_node()?.to_str()?,
                     entry.get_to_instance_id()?.to_str()?,
@@ -949,6 +957,7 @@ mod tests {
             instance_id: "camera_1".to_string(),
             node_name: "uvc_camera".to_string(),
             node_tag: "v1".to_string(),
+            endpoint: None,
             to_peer: None,
             published: 4_200,
             rate_hz,
@@ -1141,6 +1150,14 @@ mod tests {
             let sent = response(Vec::new(), vec![source(delivery.clone())]);
             assert_eq!(round_trip(&sent), sent, "{delivery:?}");
         }
+    }
+
+    #[test]
+    fn a_contract_topic_round_trips_with_the_endpoint_it_is_published_at() {
+        let mut topic = published(RateCheck::OnRate(rate(30.0)), Some(measured(30.0)));
+        topic.endpoint = Some("rgb_cameras/alpha.wrist_left".parse().unwrap());
+        let sent = response(vec![topic], Vec::new());
+        assert_eq!(round_trip(&sent), sent);
     }
 
     #[test]

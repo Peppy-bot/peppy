@@ -183,6 +183,9 @@ struct PublishedTopic {
     toInstanceId @6 :Text;
     # The endpoint of the device, or empty for the peer of a pairing topic.
     toEndpoint @11 :Text;
+    # The endpoint of the publishing instance that the topic is published at, or
+    # empty for a topic of a node, of a pairing or to a device.
+    endpoint @12 :Text;
     # The messages the node put on the wire since it declared the publisher.
     published @7 :UInt64;
     # The rate over the window of the topic: 5 seconds, or 5 periods of the

@@ -22,6 +22,7 @@
 //! instance that no monitor judges has no flagged topic.
 
 use super::common::unanswered;
+use super::contract_links::ContractLinkCoordinator;
 use super::stack_log::{StackLog, StackLogEvent};
 use super::topic_watch::{
     ClockExchange, InstanceWatch, RateEdge, SlotLinks, TopicRateChange, TopicWatches,
@@ -199,6 +200,9 @@ pub(crate) struct TopicMonitorParams {
     /// The pairing slots of the node, whose peers decide the keys the
     /// instance publishes its pairing topics on.
     pub(crate) pairing_slots: Vec<PairingParticipantDependency>,
+    /// The links to the endpoints of the instance, which decide the ones it
+    /// publishes at.
+    pub(crate) contract_links: Arc<ContractLinkCoordinator>,
     pub(crate) shutdown_token: CancellationToken,
     /// Cancelled by the instance's exit watcher once its process exits on its
     /// own, so the monitor stops the moment the process is gone.
@@ -235,6 +239,7 @@ pub(crate) fn spawn_topic_monitor(p: TopicMonitorParams) {
             },
         watch,
         pairing_slots,
+        contract_links,
         shutdown_token,
         instance_done,
     } = p;
@@ -291,6 +296,7 @@ pub(crate) fn spawn_topic_monitor(p: TopicMonitorParams) {
                 slot_bindings: node_stack
                     .find_by_instance_id(&node.instance_id)
                     .map_or_default(|current| current.slot_bindings().clone()),
+                linked_members: contract_links.linked_members_of(node.instance_id.as_str()),
             };
             // A stop that claimed the instance while its node answered: the
             // counts of a node that shuts down say nothing of its topics.
@@ -421,9 +427,16 @@ mod tests {
         node_tag: &str,
         instance_done: &CancellationToken,
     ) -> TopicMonitorParams {
+        let messenger = started_mock_messenger().await;
         TopicMonitorParams {
+            contract_links: Arc::new(ContractLinkCoordinator::new(
+                Arc::clone(node_stack),
+                messenger.clone(),
+                ProducerRef::new(CORE_NODE, "core_root_inst"),
+                CancellationToken::new(),
+            )),
             node: MeasuredNode {
-                messenger: started_mock_messenger().await,
+                messenger,
                 core_node_name: CORE_NODE.to_owned(),
                 caller_instance_id: "core_root_inst".to_owned(),
                 node_name: "arm".to_owned(),

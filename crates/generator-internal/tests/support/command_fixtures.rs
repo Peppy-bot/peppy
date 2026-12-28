@@ -100,6 +100,7 @@ pub(crate) fn register_command_node(generator: &mut impl LanguageGenerator) {
                 link_id: "drive".to_string(),
                 contract_name: "drive_link".to_string(),
                 contract_tag: "v1".to_string(),
+                cardinality: Cardinality::One,
                 failure_kinds: ContractKinds::default(),
             },
             commands: drive_setpoints(),

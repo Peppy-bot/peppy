@@ -989,7 +989,7 @@ fn bind_daemon_targets(
     for target in manifest.depends_on.iter().flat_map(|deps| &deps.daemon) {
         slot_bindings.insert(
             target.link_id.clone(),
-            config::runtime::BoundProducers::from(daemon.clone()),
+            config::runtime::BoundProducers::from(daemon.clone().at(target.endpoint())),
         );
     }
 }
@@ -1712,7 +1712,7 @@ async fn process_node_run(
     let process = ctx
         .action
         .relationships
-        .write_access()
+        .contract_links()
         .count_process(&node_config);
     launch_config.node_instance.process = process;
 
@@ -1810,7 +1810,7 @@ async fn process_node_run(
         }
     };
 
-    ctx.action.relationships.write_access().process_started(
+    ctx.action.relationships.contract_links().process_started(
         instance_id_str,
         process,
         &node_config,
@@ -1904,11 +1904,11 @@ async fn process_node_run(
     let linked = tokio::select! {
         biased;
         () = cancel_token.cancelled() => Err(StartFailure::cancelled("the links of its writer slots")),
-        refused = ctx.action.relationships.write_access().link_process(
+        refused = ctx.action.relationships.contract_links().link_writers(
             instance_id_str,
             &runtime_config.node_instance.slot_bindings,
             needs_all_links,
-        ) => write_access_outcome(&ctx, refused, needs_all_links),
+        ) => writer_links_outcome(&ctx, refused, needs_all_links),
     };
     if let Err(failure) = linked {
         return abandon
@@ -1974,10 +1974,10 @@ async fn process_node_run(
     let taken = tokio::select! {
         biased;
         () = cancel_token.cancelled() => Err(StartFailure::cancelled("the links of its writers")),
-        refused = ctx.action.relationships.write_access().device_running(
+        refused = ctx.action.relationships.contract_links().device_running(
             instance_id_str,
             &node_config,
-        ) => write_access_outcome(&ctx, refused, respawn.is_none() && launch_id.is_some()),
+        ) => writer_links_outcome(&ctx, refused, respawn.is_none() && launch_id.is_some()),
     };
     if let Err(failure) = taken {
         return abandon
@@ -2094,6 +2094,7 @@ async fn process_node_run(
                     .depends_on
                     .as_ref()
                     .map_or_default(|depends_on| depends_on.pairings.clone()),
+                contract_links: Arc::clone(ctx.action.relationships.contract_links()),
                 shutdown_token: ctx.action.shutdown_token.clone(),
                 instance_done: instance_done.clone(),
             });
@@ -2231,7 +2232,7 @@ enum StartFailure<'a> {
 
 /// What the links that were `refused` do to a start: they fail it when it
 /// `needs_them`, and are warnings of its run log otherwise.
-fn write_access_outcome(
+fn writer_links_outcome(
     ctx: &ProcessNodeRunContext,
     refused: Vec<String>,
     needs_them: bool,
@@ -2840,7 +2841,7 @@ impl StartAbandon<'_> {
             .dissolve_for_instance(instance_id)
             .await;
         relationships
-            .write_access()
+            .contract_links()
             .process_ended(instance_id)
             .await;
     }
@@ -3239,13 +3240,16 @@ mod tests {
 
         bind_daemon_targets(&mut slot_bindings, &manifest, &daemon);
 
-        let bound_to_the_daemon = config::runtime::BoundProducers::from(daemon);
+        let bound_to_the_daemon = |interface: &str| {
+            let endpoint = interface.parse().expect("an endpoint");
+            config::runtime::BoundProducers::from(daemon.clone().at(endpoint))
+        };
         assert_eq!(
             slot_bindings,
             config::runtime::SlotBindings::from([
                 ("arm".to_owned(), arm),
-                ("copies".to_owned(), bound_to_the_daemon.clone()),
-                ("fleet".to_owned(), bound_to_the_daemon),
+                ("copies".to_owned(), bound_to_the_daemon("robot_membership")),
+                ("fleet".to_owned(), bound_to_the_daemon("robot_leases")),
             ])
         );
     }

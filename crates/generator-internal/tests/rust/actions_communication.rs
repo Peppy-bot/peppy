@@ -1960,6 +1960,7 @@ fn main() -> Result<()> {
                         link_id: "arm_impl".to_string(),
                         contract_name: ARM_CONTRACT_NAME.to_string(),
                         contract_tag: "v1".to_string(),
+                        cardinality: Cardinality::One,
                         failure_kinds: failure_kinds(
                             ARM_CONTRACT_FAILURE_KINDS,
                             &[(MemberSection::Action, "move_arm")],
@@ -2275,6 +2276,7 @@ fn main() -> Result<()> {
                         link_id: "arm_impl".to_string(),
                         contract_name: JOINTS_CONTRACT_NAME.to_string(),
                         contract_tag: "v1".to_string(),
+                        cardinality: Cardinality::One,
                         failure_kinds: Default::default(),
                     }),
                 )

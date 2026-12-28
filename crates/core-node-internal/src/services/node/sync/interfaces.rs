@@ -692,7 +692,7 @@ fn resolve_implements(
 
     // Resolve each slot's contract document once, keeping the slot alongside
     // so entry resolution recovers both with one lookup. Parse-time validation
-    // already rejected duplicate link_ids and duplicate (name, tag) pairs.
+    // already rejected duplicate link_ids.
     let mut docs: HashMap<&str, (&config::node::ImplementsEntry, PeppyContract)> = HashMap::new();
     for slot in &manifest.implements {
         let parsed = resolve_contract_doc(
@@ -718,9 +718,10 @@ fn resolve_implements(
             .map(|contract| contract.link_id.as_str()),
     );
     let origin_of = |slot: &config::node::ImplementsEntry, doc: &PeppyContract| ContractOrigin {
-        link_id: slot.link_id.clone(),
+        link_id: slot.link_id.to_string(),
         contract_name: slot.name.as_str().to_string(),
         contract_tag: slot.tag.clone(),
+        cardinality: slot.cardinality,
         failure_kinds: doc.failure_kinds.clone(),
     };
 
@@ -780,7 +781,7 @@ fn resolve_implements(
                     Ok(interface) => out.push(interface),
                     Err(problems) => inadmissible.push(RefinementMismatch::for_contract(
                         (slot.name.as_str(), &slot.tag),
-                        &slot.link_id,
+                        slot.link_id.as_str(),
                         name,
                         problems,
                     )),
@@ -819,7 +820,7 @@ fn resolve_implements(
                 .push(command_topic(contract, topic)?),
             Err(problems) => inadmissible.push(RefinementMismatch::for_contract(
                 contract,
-                &slot.link_id,
+                slot.link_id.as_str(),
                 name,
                 problems,
             )),
@@ -876,7 +877,7 @@ fn resolve_implements(
         broken.push(ContractCoverageMismatch {
             contract_name: slot.name.as_str().to_string(),
             contract_tag: slot.tag.clone(),
-            link_id: slot.link_id.clone(),
+            link_id: slot.link_id.to_string(),
             missing,
             unknown: slot_coverage.unknown.clone(),
             duplicated,

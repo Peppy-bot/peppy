@@ -11,7 +11,7 @@
 
 use super::book::{EndpointGroupOffer, Link, WriteBook, turn_ended};
 use config::node::WriteAccess;
-use config::runtime::Name;
+use config::runtime::{EndpointRef, Name};
 use config::write_access::{
     ConsumerRef, ContractEndpoint, EndpointState, LinkAccess, Standing, WriterRef,
 };
@@ -162,18 +162,29 @@ impl<P: WritePorts> WriteAuthority<P> {
     ) -> Result<(), String> {
         match access {
             LinkAccess::Read => {
-                {
-                    let mut book = self.book();
-                    if book.has_link(endpoint, consumer) {
-                        return Ok(());
-                    }
-                    book.link(endpoint, consumer, access);
-                }
-                self.unsettled.add([endpoint.clone()]);
+                self.link_reader(endpoint, consumer);
                 Ok(())
             }
             LinkAccess::Write(access) => self.link_writer(endpoint, consumer, access).await,
         }
+    }
+
+    /// Links a reader, which [`Self::link`] does for one too.
+    pub fn link_reader(&self, endpoint: &ContractEndpoint, reader: &ConsumerRef) {
+        {
+            let mut book = self.book();
+            if book.has_link(endpoint, reader) {
+                return;
+            }
+            book.link(endpoint, reader, LinkAccess::Read);
+        }
+        self.unsettled.add([endpoint.clone()]);
+    }
+
+    /// Removes the link of a reader, which [`Self::unlink`] does for one too.
+    pub fn unlink_reader(&self, endpoint: &ContractEndpoint, reader: &ConsumerRef) {
+        self.book().unlink(endpoint, reader);
+        self.unsettled.add([endpoint.clone()]);
     }
 
     async fn link_writer(
@@ -215,12 +226,17 @@ impl<P: WritePorts> WriteAuthority<P> {
 
     /// Removes the link of `consumer` and ends its turn. The error says why the
     /// device did not confirm the end; the link is gone either way, and no
-    /// writer gets a turn before the device confirms.
+    /// writer gets a turn before the device confirms. The end of a reader waits
+    /// for no device.
     pub async fn unlink(
         &self,
         endpoint: &ContractEndpoint,
         consumer: &ConsumerRef,
     ) -> Result<(), String> {
+        if self.book().is_reader(endpoint, consumer) {
+            self.unlink_reader(endpoint, consumer);
+            return Ok(());
+        }
         self.book().unlink(endpoint, consumer);
         let progress = self.progress_of(endpoint);
         let mut progress = progress.lock().await;
@@ -370,8 +386,13 @@ impl<P: WritePorts> WriteAuthority<P> {
         refused.into_iter().flatten().collect()
     }
 
-    /// Makes each link that waited for `endpoint`, once its device offers it.
+    /// Makes each link that waited for `endpoint`, once its device offers it. An
+    /// endpoint with no writer holds nothing up.
     async fn make_waiting(&self, endpoint: &ContractEndpoint) -> Vec<RefusedLink> {
+        if !self.book().has_writer(endpoint) {
+            self.unsettled.add([endpoint.clone()]);
+            return Vec::new();
+        }
         let mut refused = Vec::new();
         let progress = self.progress_of(endpoint);
         let mut progress = progress.lock().await;
@@ -536,6 +557,18 @@ impl<P: WritePorts> WriteAuthority<P> {
     /// The endpoints of an instance that a link or a start named.
     pub fn endpoints_of(&self, instance_id: &str) -> Vec<ContractEndpoint> {
         self.book().endpoints_of(instance_id)
+    }
+
+    /// The named endpoints that an instance offers and that something is linked
+    /// to.
+    pub fn linked_members_of(&self, instance_id: &str) -> Vec<EndpointRef> {
+        let book = self.book();
+        book.endpoints_of(instance_id)
+            .into_iter()
+            .filter(|endpoint| endpoint.name().member().is_some())
+            .filter(|endpoint| book.is_offered(endpoint) && book.state(endpoint).linked)
+            .map(|endpoint| endpoint.name().clone())
+            .collect()
     }
 
     pub fn ports(&self) -> &P {

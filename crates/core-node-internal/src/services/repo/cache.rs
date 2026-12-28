@@ -131,7 +131,7 @@ impl From<&config::node::Manifest> for DeclaredLinks {
                 .map(|claim| ImplementsClaim {
                     name: claim.name.clone(),
                     tag: claim.tag.clone(),
-                    link_id: claim.link_id.clone(),
+                    link_id: claim.link_id.to_string(),
                     sha256: claim.sha256.clone(),
                 })
                 .collect(),

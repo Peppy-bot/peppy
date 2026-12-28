@@ -5,6 +5,7 @@ pub(crate) mod binding;
 mod builder;
 pub(crate) mod cache;
 pub(crate) mod common;
+mod contract_links;
 mod documents;
 pub(super) mod endpoints;
 mod env;
@@ -32,7 +33,6 @@ pub(crate) mod test_git_daemon;
 pub(crate) mod topic_monitor;
 pub(crate) mod topic_watch;
 mod transfer_progress;
-mod write_access;
 
 use config::node::NodeConfig;
 use core_node_api::encoding::InstanceEnd;
@@ -45,6 +45,11 @@ use std::sync::Arc;
 pub(super) use add::listen_for_node_add;
 pub(super) use binding::BindingCoordinator;
 pub(super) use builder::listen_for_node_build;
+pub(super) use contract_links::{
+    ContractLinkCoordinator, ContractLinkListener, answer_acquire, answer_consumer_linked,
+    answer_free, answer_link, answer_offer, answer_release, answer_state, answer_unlink,
+    answer_withdraw,
+};
 pub(super) use documents::listen_for_instance_documents;
 pub use health_monitor::HealthMonitorPolicy;
 pub(super) use info::listen_for_node_info;
@@ -67,10 +72,6 @@ pub(crate) use stop::{
 pub(super) use sync::listen_for_node_sync;
 pub use topic_monitor::TopicMonitorPolicy;
 pub(crate) use topic_monitor::TopicMonitoring;
-pub(super) use write_access::{
-    WriteAccessCoordinator, WriteAccessListener, answer_acquire, answer_free, answer_link,
-    answer_release, answer_state, answer_unlink, answer_writer_linked,
-};
 
 pub(crate) use add::{NodeAddActionContext, create_add_log, dispatch_node_add, record_add_failure};
 pub(crate) use builder::{NodeBuildActionContext, run_node_build_for_entity};
@@ -148,7 +149,7 @@ pub(crate) struct RelationshipCoordinators {
     pairing: Arc<PairingCoordinator>,
     observation: Arc<ObservationCoordinator>,
     binding: Arc<BindingCoordinator>,
-    write_access: Arc<WriteAccessCoordinator>,
+    contract_links: Arc<ContractLinkCoordinator>,
     notifier: Arc<RelationshipNotifier>,
 }
 
@@ -158,7 +159,7 @@ impl RelationshipCoordinators {
         pairing: Arc<PairingCoordinator>,
         observation: Arc<ObservationCoordinator>,
         binding: Arc<BindingCoordinator>,
-        write_access: Arc<WriteAccessCoordinator>,
+        contract_links: Arc<ContractLinkCoordinator>,
         notifier: Arc<RelationshipNotifier>,
     ) -> Self {
         Self {
@@ -166,7 +167,7 @@ impl RelationshipCoordinators {
             pairing,
             observation,
             binding,
-            write_access,
+            contract_links,
             notifier,
         }
     }
@@ -179,8 +180,8 @@ impl RelationshipCoordinators {
         &self.observation
     }
 
-    pub(crate) fn write_access(&self) -> &Arc<WriteAccessCoordinator> {
-        &self.write_access
+    pub(crate) fn contract_links(&self) -> &Arc<ContractLinkCoordinator> {
+        &self.contract_links
     }
 
     pub(crate) fn notifier(&self) -> &Arc<RelationshipNotifier> {
@@ -225,7 +226,7 @@ impl RelationshipCoordinators {
     /// its observers told the source went down. The end is announced first
     /// because its recipients include the peers of the pairs the dissolution
     /// removes; pairs are dissolved before the source announcement, so a peer
-    /// hears of its slot first. The write access of the process ends beside
+    /// hears of its slot first. The contract links of the process end beside
     /// them: another writer can take a device from the moment its writer is
     /// gone.
     pub(crate) async fn announce_down(
@@ -239,14 +240,14 @@ impl RelationshipCoordinators {
             self.pairing.dissolve_for_instance(instance_id).await;
             self.observation.announce_source_down(instance_id).await;
         };
-        futures::join!(announced, self.write_access.process_ended(instance_id));
+        futures::join!(announced, self.contract_links.process_ended(instance_id));
     }
 
     /// Forgets what the registries hold about the instances of a stack that was
-    /// emptied: the observers, and the links of the writers.
+    /// emptied: the observers, and the contract links.
     pub(crate) async fn clear(&self) {
         self.observation.clear();
-        self.write_access.clear().await;
+        self.contract_links.clear().await;
     }
 
     /// Forgets, on every local instance, the pairs held with the instance

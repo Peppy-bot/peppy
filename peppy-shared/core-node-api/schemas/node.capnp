@@ -767,6 +767,10 @@ struct NodeInstanceInfo {
     # `SerializedInstance.flagged_topics`: the topics the instance publishes
     # below their declared rate. Empty string when it has none.
     flaggedTopicsJson @15 :Text;
+    # JSON-encoded `Vec<UnreadyLink>` mirroring
+    # `SerializedInstance.unready_links`: the contract links of the instance
+    # that no device offers. Empty string when it has none.
+    unreadyLinksJson @16 :Text;
 }
 
 # Why the last start of an instance ended: its process's exit, or a start
