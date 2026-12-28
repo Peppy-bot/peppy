@@ -625,6 +625,25 @@ def test_docs_gate_prints_bracketed_text_of_claude_as_it_is(
     assert "added [/SLOT] to the page" in err
 
 
+def test_docs_gate_prints_bracketed_text_of_a_blocking_gap_as_it_is(
+    gate: GateCollaborators, capfd: pytest.CaptureFixture[str]
+) -> None:
+    change = RequiredChange("docs/x.mdx [/x]", "document `ID[/SLOT]`", "blocking")
+    gate.check.return_value = CheckResult(changes=(change,))
+    gate.update.side_effect = _editing(
+        gate.tree,
+        DOCS_PAGE,
+        _update_result("implemented", change, summary="added [/SLOT] to the page"),
+    )
+
+    with pytest.raises(SystemExit):
+        _docs_gate()
+
+    err = unwrapped(capfd.readouterr().err)
+    assert "docs/x.mdx [/x]: document `ID[/SLOT]`" in err
+    assert "added [/SLOT] to the page" in err
+
+
 def test_docs_gate_opens_the_optional_polish_pr_and_continues(
     gate: GateCollaborators, capfd: pytest.CaptureFixture[str]
 ) -> None:

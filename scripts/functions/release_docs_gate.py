@@ -688,7 +688,9 @@ def _close_blocking_docs_gaps(
     """
     console.print(f"[yellow]'{DOCS_DIR}/' is out of date:[/yellow]")
     for change in blocking:
-        console.print(f"  [bold]{change.file}[/bold]: {escape(change.change)}")
+        console.print(
+            f"  [bold]{escape(change.file)}[/bold]: {escape(change.change)}"
+        )
 
     _stop_on_open_docs_pr(client, slug, branch)
 
