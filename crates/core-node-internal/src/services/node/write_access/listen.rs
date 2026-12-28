@@ -77,7 +77,7 @@ pub(crate) async fn answer_link(
     let request = WriteLinkRequest::decode(&context.message().payload_bytes()).map_err(refused)?;
     from_daemon_of(&context, &request.writer)?;
     access.owned(&request.endpoint)?;
-    access.watch_daemon_of(&request.writer.instance.core_node);
+    access.watch_writers_of(&request.writer.instance.core_node);
     access
         .authority()
         .link(&request.endpoint, &request.writer, request.access)
@@ -111,7 +111,7 @@ pub(crate) async fn answer_acquire(
         WriteAcquireRequest::decode(&context.message().payload_bytes()).map_err(refused)?;
     from_writer(&context, &request.writer)?;
     access.owned(&request.endpoint)?;
-    access.watch_daemon_of(&request.writer.instance.core_node);
+    access.watch_writers_of(&request.writer.instance.core_node);
     let answer = access
         .authority()
         .acquire(&request.endpoint, &request.writer, request.attempt)

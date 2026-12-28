@@ -316,6 +316,26 @@ async fn a_restarted_writer_takes_the_place_of_its_earlier_process() {
     assert_eq!(state.turn.expect("a turn").writer, second);
 }
 
+/// The daemon of a writer asks again for a link whose answer was lost.
+#[tokio::test]
+async fn a_link_that_is_asked_for_twice_keeps_its_turn() {
+    let base = base();
+    for access in [WhileLinked, OnDemand] {
+        let (world, authority) = running_robot().await;
+        let navigator = writer("navigator");
+        authority.link(&base, &navigator, access).await.unwrap();
+        if access == OnDemand {
+            granted(&authority.acquire(&base, &navigator, 1).await);
+        }
+        let state = authority.state(&base).await;
+        assert!(state.turn.is_some());
+
+        authority.link(&base, &navigator, access).await.unwrap();
+        assert_eq!(authority.state(&base).await, state);
+        assert!(world.gate(&base).take(state.turn_id()).is_some());
+    }
+}
+
 #[tokio::test]
 async fn a_writer_that_ends_while_the_device_is_asked_about_it_keeps_no_link() {
     for access in [WhileLinked, OnDemand] {

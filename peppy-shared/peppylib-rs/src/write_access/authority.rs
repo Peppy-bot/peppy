@@ -109,8 +109,9 @@ impl<P: WritePorts> WriteAuthority<P> {
     }
 
     /// Links `writer` to `endpoint`, and gives a `while_linked` writer its
-    /// turn. A link to a device that does not run waits for it. The error is
-    /// the reason of the refusal, and leaves the endpoint as it was.
+    /// turn. A link to a device that does not run waits for it, and one that
+    /// the writer has already stays as it is. The error is the reason of the
+    /// refusal, and leaves the endpoint as it was.
     pub async fn link(
         &self,
         endpoint: &WriteEndpoint,
@@ -130,6 +131,9 @@ impl<P: WritePorts> WriteAuthority<P> {
         }
         let progress = self.progress_of(endpoint);
         let mut progress = progress.lock().await;
+        if self.book().is_linked(endpoint, writer) {
+            return Ok(());
+        }
         if let Some(blocker) = self.book().blocker(endpoint, writer, access) {
             return Err(exclusion(endpoint, &blocker.writer, blocker.access, access));
         }

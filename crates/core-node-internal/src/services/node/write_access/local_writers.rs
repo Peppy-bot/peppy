@@ -4,7 +4,7 @@ use super::WriterLink;
 use config::node::{NodeConfig, WriteAccess, writer_slots};
 use config::write_access::{ContractKey, ProcessId, WriteEndpoint, WriterRef};
 use parking_lot::Mutex;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 /// One writer slot of a node.
 #[derive(Debug, Clone)]
@@ -36,8 +36,16 @@ pub(super) fn slots_of(node: &NodeConfig) -> BTreeMap<String, Slot> {
 struct Process {
     id: ProcessId,
     slots: BTreeMap<String, Slot>,
-    /// The links that were made, and those that are going to be made.
-    links: BTreeSet<WriterLink>,
+    links: BTreeMap<WriterLink, LinkProgress>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LinkProgress {
+    /// The daemon of the device was asked for the link, or is going to be.
+    Asked,
+    /// The daemon of the device did not answer, and is asked again once it is
+    /// reachable.
+    Unanswered,
 }
 
 /// The running processes with a writer slot, by instance id.
@@ -52,7 +60,7 @@ impl LocalWriters {
         let process = Process {
             id,
             slots,
-            links: BTreeSet::new(),
+            links: BTreeMap::new(),
         };
         self.0.lock().insert(instance_id.to_owned(), process);
     }
@@ -62,14 +70,14 @@ impl LocalWriters {
         self.0
             .lock()
             .remove(instance_id)
-            .map_or_default(|process| process.links.into_iter().collect())
+            .map_or_default(|process| process.links.into_keys().collect())
     }
 
     /// Forgets every process and answers their links.
     pub(super) fn end_all(&self) -> Vec<WriterLink> {
         std::mem::take(&mut *self.0.lock())
             .into_values()
-            .flat_map(|process| process.links)
+            .flat_map(|process| process.links.into_keys())
             .collect()
     }
 
@@ -84,7 +92,7 @@ impl LocalWriters {
             .lock()
             .get(instance_id)
             .into_iter()
-            .flat_map(|process| &process.links)
+            .flat_map(|process| process.links.keys())
             .filter(|link| link.writer.link_id == link_id)
             .cloned()
             .collect()
@@ -94,7 +102,9 @@ impl LocalWriters {
     /// process of the writer ended.
     pub(super) fn link(&self, writer: &WriterRef, endpoint: &WriteEndpoint) -> bool {
         self.edit(writer, |process| {
-            process.links.insert(link_of(writer, endpoint));
+            process
+                .links
+                .insert(link_of(writer, endpoint), LinkProgress::Asked);
         })
         .is_some()
     }
@@ -109,9 +119,41 @@ impl LocalWriters {
     /// going to be linked to it.
     pub(super) fn is_linked(&self, writer: &WriterRef, endpoint: &WriteEndpoint) -> bool {
         self.edit(writer, |process| {
-            process.links.contains(&link_of(writer, endpoint))
+            process.links.contains_key(&link_of(writer, endpoint))
         })
         .unwrap_or(false)
+    }
+
+    /// Records that the daemon of the device did not answer about `link`.
+    /// Nothing changes when the link was removed meanwhile.
+    pub(super) fn keep_unanswered(&self, link: &WriterLink) {
+        self.edit(&link.writer, |process| {
+            if let Some(progress) = process.links.get_mut(link) {
+                *progress = LinkProgress::Unanswered;
+            }
+        });
+    }
+
+    /// The links that the daemon of `core_node` did not answer about, which the
+    /// caller asks it for again.
+    pub(super) fn take_unanswered(&self, core_node: &str) -> Vec<(WriterLink, WriteAccess)> {
+        let mut processes = self.0.lock();
+        let mut unanswered = Vec::new();
+        for process in processes.values_mut() {
+            for (link, progress) in &mut process.links {
+                if *progress != LinkProgress::Unanswered
+                    || link.endpoint.device.core_node != core_node
+                {
+                    continue;
+                }
+                let Some(slot) = process.slots.get(&link.writer.link_id) else {
+                    continue;
+                };
+                *progress = LinkProgress::Asked;
+                unanswered.push((link.clone(), slot.access));
+            }
+        }
+        unanswered
     }
 
     fn edit<T>(&self, writer: &WriterRef, edit: impl FnOnce(&mut Process) -> T) -> Option<T> {

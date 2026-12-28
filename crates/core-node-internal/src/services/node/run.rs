@@ -1900,13 +1900,15 @@ async fn process_node_run(
     // A writer is linked to its devices before its setup returns, so a device
     // that excludes it fails the start. A restart keeps the process: a device
     // may have another writer since, and the other slots of the node work.
+    let needs_all_links = respawn.is_none();
     let linked = tokio::select! {
         biased;
         () = cancel_token.cancelled() => Err(StartFailure::cancelled("the links of its writer slots")),
         refused = ctx.action.relationships.write_access().link_process(
             instance_id_str,
             &runtime_config.node_instance.slot_bindings,
-        ) => write_access_outcome(&ctx, refused, respawn.is_none()),
+            needs_all_links,
+        ) => write_access_outcome(&ctx, refused, needs_all_links),
     };
     if let Err(failure) = linked {
         return abandon

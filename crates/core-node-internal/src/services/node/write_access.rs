@@ -9,9 +9,13 @@
 //! - It knows the processes of its writers, the instances that emit such a
 //!   topic, and the devices each of them is bound to: it links each of them
 //!   to its devices after its ready signal and at each live change, and
-//!   removes the links once the process ended. It alone
-//!   can say whether a process of its own still runs, so the daemon of a device
-//!   takes a writer on another machine for gone only when this daemon says so.
+//!   removes the links once the process ended. It alone can say whether a
+//!   process of its own still runs, so the daemon of a device takes a writer on
+//!   another machine for gone only when this daemon says so.
+//!
+//! Each part watches the daemons that it deals with on other machines: one that
+//! is reachable again says which of its writers are gone, and is asked for the
+//! links that it did not answer about.
 
 mod listen;
 mod local_writers;
@@ -35,11 +39,13 @@ use peppylib::write_access::{
     DeviceCalls, Freed, ProcessCounter, RefusedLink, TurnNews, WriteAuthority, WritePorts,
     WriterStanding,
 };
-use peppylib::{CoreNodePresenceMessenger, LivelinessEvent, MessengerHandle, PeppyError};
-use std::collections::BTreeSet;
+use peppylib::{
+    CoreNodePresence, CoreNodePresenceMessenger, LivelinessEvent, MessengerHandle, PeppyError,
+};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::OnceCell;
+use tokio::sync::{Notify, OnceCell};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 
@@ -55,8 +61,8 @@ const LINK_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long the daemon of a device may take to end the turn of a writer.
 const UNLINK_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// The wait before the daemon of a writer that is reachable again and did not
-/// answer is asked again: it is reachable before it answers.
+/// The wait before a daemon that is reachable again and did not answer is asked
+/// again: it is reachable before it answers.
 const ASK_AGAIN: Duration = Duration::from_secs(1);
 
 /// One link of a writer slot of an instance of this daemon.
@@ -64,6 +70,43 @@ const ASK_AGAIN: Duration = Duration::from_secs(1);
 pub(crate) struct WriterLink {
     endpoint: WriteEndpoint,
     writer: WriterRef,
+}
+
+/// Why a link was not made.
+enum LinkFailure {
+    /// The device does not take the writer, or the writer does not have the link
+    /// any more.
+    Refused(String),
+    /// The daemon of the device did not answer, so the link may exist.
+    Unanswered(String),
+}
+
+/// What a watched daemon has to be asked, and whether it can be asked now.
+#[derive(Debug, Default)]
+struct Questions {
+    /// The starts of the daemon that are reachable: a new one can appear before
+    /// the one that it replaces is gone.
+    present: BTreeSet<String>,
+    /// Whether an answer is missing.
+    open: bool,
+}
+
+impl Questions {
+    fn hear(&mut self, event: LivelinessEvent<CoreNodePresence>) {
+        match event {
+            LivelinessEvent::Alive(daemon) => {
+                self.present.insert(daemon.instance_id);
+                self.open = true;
+            }
+            LivelinessEvent::Gone(daemon) => {
+                self.present.remove(&daemon.instance_id);
+            }
+        }
+    }
+
+    fn are_due(&self) -> bool {
+        self.open && !self.present.is_empty()
+    }
 }
 
 /// See the module documentation.
@@ -77,8 +120,9 @@ pub(crate) struct WriteAccessCoordinator {
     writers: Arc<LocalWriters>,
     processes: ProcessCounter,
     /// The machines whose daemons are watched, because a writer of theirs is
-    /// linked to a device of this one.
-    watched: Mutex<BTreeSet<String>>,
+    /// linked to a device of this one, or because they left a link of a writer of
+    /// this one unanswered. The watch is told to ask again through the value.
+    watched: Mutex<BTreeMap<String, Arc<Notify>>>,
     shutdown_token: CancellationToken,
 }
 
@@ -147,23 +191,38 @@ impl WriteAccessCoordinator {
     }
 
     /// Links each writer slot of the process of `instance_id` to each device
-    /// that `bindings` gives it. Answers one line per link that was refused.
+    /// that `bindings` gives it. Answers one line per link that was not made. A
+    /// process that does not `need_all` its links runs on without them, so a link
+    /// that the daemon of the device left unanswered is asked for again.
     pub(crate) async fn link_process(
-        &self,
+        self: &Arc<Self>,
         instance_id: &str,
         bindings: &SlotBindings,
+        needs_all: bool,
     ) -> Vec<String> {
         let links = self.links_of(instance_id, bindings);
         join_all(links.map(async |(link, access)| {
-            self.link(&link, access)
-                .await
-                .err()
-                .map(|reason| refused_line(&link.writer, &link.endpoint, &reason))
+            let reason = match self.link(&link, access).await.err()? {
+                LinkFailure::Unanswered(reason) if !needs_all => {
+                    self.ask_again_for(&link);
+                    format!("{reason}. The link is made once the daemon of the device answers")
+                }
+                failure => self.give_up(&link, failure).await,
+            };
+            Some(refused_line(&link.writer, &link.endpoint, &reason))
         }))
         .await
         .into_iter()
         .flatten()
         .collect()
+    }
+
+    /// Keeps `link`, which the daemon of its device left unanswered, until that
+    /// daemon answers.
+    fn ask_again_for(self: &Arc<Self>, link: &WriterLink) {
+        self.writers.keep_unanswered(link);
+        self.watch_daemon_of(&link.endpoint.device.core_node)
+            .notify_one();
     }
 
     /// The process of `instance_id`, an instance of `node`, finished its setup:
@@ -212,7 +271,8 @@ impl WriteAccessCoordinator {
             .collect();
         let mut made = Vec::new();
         for (link, access) in gained {
-            if let Err(reason) = self.link(&link, access).await {
+            if let Err(failure) = self.link(&link, access).await {
+                let reason = self.give_up(&link, failure).await;
                 self.unlink_each(made).await;
                 return Err(refused_line(&link.writer, &link.endpoint, &reason));
             }
@@ -306,27 +366,41 @@ impl WriteAccessCoordinator {
         self.writers.is_linked(writer, endpoint)
     }
 
-    /// Watches the daemon of `core_node`, whose writers are linked to a device
-    /// of this one: once it is reachable again, it says which of them are gone.
-    pub(super) fn watch_daemon_of(self: &Arc<Self>, core_node: &str) {
-        if core_node == self.daemon.core_node || !self.watched.lock().insert(core_node.to_owned()) {
-            return;
+    /// Watches the daemon of `core_node`, a writer of which is linked to a device
+    /// of this one.
+    pub(super) fn watch_writers_of(self: &Arc<Self>, core_node: &str) {
+        if core_node != self.daemon.core_node {
+            self.watch_daemon_of(core_node);
         }
+    }
+
+    /// Watches the daemon of `core_node`, another machine, and asks it what this
+    /// one waits for each time that it is reachable again: which of its writers
+    /// are gone, and the links that it left unanswered. Answers what makes the
+    /// watch ask a daemon that is reachable already.
+    fn watch_daemon_of(self: &Arc<Self>, core_node: &str) -> Arc<Notify> {
+        let mut watched = self.watched.lock();
+        if let Some(ask) = watched.get(core_node) {
+            return Arc::clone(ask);
+        }
+        let ask = Arc::<Notify>::default();
+        watched.insert(core_node.to_owned(), Arc::clone(&ask));
         let this = Arc::clone(self);
-        let core_node = core_node.to_owned();
+        let (core_node, asked) = (core_node.to_owned(), Arc::clone(&ask));
         tokio::spawn(async move {
             let shutdown_token = this.shutdown_token.clone();
             tokio::select! {
                 () = shutdown_token.cancelled() => {}
-                () = this.ask_after_writers_of(&core_node) => {
+                () = this.ask_daemon_of(&core_node, &asked) => {
                     this.watched.lock().remove(&core_node);
                 }
             }
         });
+        ask
     }
 
     /// Runs until the presence of `core_node` cannot be watched any more.
-    async fn ask_after_writers_of(&self, core_node: &str) {
+    async fn ask_daemon_of(&self, core_node: &str, asked: &Notify) {
         let watch = match CoreNodePresenceMessenger::watch(&self.messenger, core_node).await {
             Ok(watch) => watch,
             Err(error) => {
@@ -334,20 +408,45 @@ impl WriteAccessCoordinator {
                 return;
             }
         };
-        let mut ask = false;
+        let mut questions = Questions::default();
         loop {
             tokio::select! {
                 event = watch.rx.recv_async() => match event {
-                    Ok(LivelinessEvent::Alive(_)) => ask = true,
-                    Ok(LivelinessEvent::Gone(_)) => ask = false,
+                    Ok(event) => questions.hear(event),
                     Err(_) => return,
                 },
-                () = tokio::time::sleep(ASK_AGAIN), if ask => {}
+                () = asked.notified() => questions.open = true,
+                () = tokio::time::sleep(ASK_AGAIN), if questions.are_due() => {}
             }
-            if ask {
-                ask = !self.authority.writers_returned(core_node).await;
+            if questions.are_due() {
+                let (all_known, all_linked) = futures::join!(
+                    self.authority.writers_returned(core_node),
+                    self.link_unanswered(core_node),
+                );
+                questions.open = !(all_known && all_linked);
             }
         }
+    }
+
+    /// Asks the daemon of `core_node` again for each link that it left
+    /// unanswered. Answers whether it answered all of them.
+    async fn link_unanswered(&self, core_node: &str) -> bool {
+        let links = self.writers.take_unanswered(core_node);
+        let answered = join_all(links.iter().map(async |(link, access)| {
+            match self.make(link, *access).await {
+                Ok(()) => debug!("{} is linked to {}", link.writer, link.endpoint),
+                Err(LinkFailure::Refused(reason)) => {
+                    warn!("{}", refused_line(&link.writer, &link.endpoint, &reason));
+                }
+                Err(LinkFailure::Unanswered(_)) => {
+                    self.writers.keep_unanswered(link);
+                    return false;
+                }
+            }
+            true
+        }))
+        .await;
+        answered.into_iter().all(|answered| answered)
     }
 
     fn runs_here(&self, device: &ProducerRef) -> bool {
@@ -411,49 +510,61 @@ impl WriteAccessCoordinator {
             .collect()
     }
 
-    /// Makes `link` at the daemon of its device. It is recorded here first, so
-    /// that the daemon of the device can ask about it while it makes it.
-    async fn link(&self, link: &WriterLink, access: WriteAccess) -> Result<(), String> {
-        let WriterLink { endpoint, writer } = link;
-        if !self.writers.link(writer, endpoint) {
-            return Err(format!("`{}` ended", writer.instance.instance_id));
+    /// Records `link` and makes it at the daemon of its device. It is recorded
+    /// first, so that the daemon of the device can ask about it while it makes it.
+    async fn link(&self, link: &WriterLink, access: WriteAccess) -> Result<(), LinkFailure> {
+        if !self.writers.link(&link.writer, &link.endpoint) {
+            let ended = format!("`{}` ended", link.writer.instance.instance_id);
+            return Err(LinkFailure::Refused(ended));
         }
-        self.link_at_device(link, access).await?;
+        self.make(link, access).await
+    }
+
+    /// Makes the recorded `link` at the daemon of its device. A link that is
+    /// refused is recorded no more.
+    async fn make(&self, link: &WriterLink, access: WriteAccess) -> Result<(), LinkFailure> {
+        let WriterLink { endpoint, writer } = link;
+        let made = if self.runs_here(&endpoint.device) {
+            let linked = self.authority.link(endpoint, writer, access).await;
+            linked.map_err(LinkFailure::Refused)
+        } else {
+            let request = WriteLinkRequest {
+                endpoint: endpoint.clone(),
+                writer: writer.clone(),
+                access,
+            };
+            self.call(&request, &endpoint.device.core_node, LINK_TIMEOUT)
+                .await
+                .map(|_| ())
+                .map_err(|error| match error.failure() {
+                    Some(_) => LinkFailure::Refused(reason_of(&error)),
+                    None => LinkFailure::Unanswered(reason_of(&error)),
+                })
+        };
+        if let Err(failure) = made {
+            if matches!(failure, LinkFailure::Refused(_)) {
+                self.writers.unlink(writer, endpoint);
+            }
+            return Err(failure);
+        }
         if self.writers.is_linked(writer, endpoint) {
             return Ok(());
         }
         // The end of the link can have reached the device before the link did.
         self.unlink(link).await;
-        Err("the link was removed while it was made".to_owned())
+        let removed = "the link was removed while it was made".to_owned();
+        Err(LinkFailure::Refused(removed))
     }
 
-    async fn link_at_device(&self, link: &WriterLink, access: WriteAccess) -> Result<(), String> {
-        let WriterLink { endpoint, writer } = link;
-        if self.runs_here(&endpoint.device) {
-            let linked = self.authority.link(endpoint, writer, access).await;
-            if linked.is_err() {
-                self.writers.unlink(writer, endpoint);
+    /// Answers the reason of `failure`, after which nothing is left of `link`.
+    async fn give_up(&self, link: &WriterLink, failure: LinkFailure) -> String {
+        match failure {
+            LinkFailure::Refused(reason) => reason,
+            LinkFailure::Unanswered(reason) => {
+                self.unlink(link).await;
+                reason
             }
-            return linked;
         }
-        let request = WriteLinkRequest {
-            endpoint: endpoint.clone(),
-            writer: writer.clone(),
-            access,
-        };
-        let Err(error) = self
-            .call(&request, &endpoint.device.core_node, LINK_TIMEOUT)
-            .await
-        else {
-            return Ok(());
-        };
-        if error.failure().is_some() {
-            self.writers.unlink(writer, endpoint);
-        } else {
-            // Nobody answered, so the link may exist.
-            self.unlink(link).await;
-        }
-        Err(reason_of(&error))
     }
 
     async fn unlink(&self, WriterLink { endpoint, writer }: &WriterLink) {
@@ -593,4 +704,33 @@ fn reason_of(error: &PeppyError) -> String {
 
 fn refused_line(writer: &WriterRef, endpoint: &WriteEndpoint, reason: &str) -> String {
     format!("{writer} cannot write to {endpoint}: {reason}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn boot(instance_id: &str) -> CoreNodePresence {
+        CoreNodePresence::new("cloud", instance_id)
+    }
+
+    #[test]
+    fn a_daemon_is_asked_while_one_of_its_starts_is_reachable() {
+        let mut questions = Questions {
+            open: true,
+            ..Questions::default()
+        };
+        assert!(!questions.are_due(), "nobody is reachable");
+
+        questions.hear(LivelinessEvent::Alive(boot("first")));
+        assert!(questions.are_due());
+        questions.open = false;
+        assert!(!questions.are_due(), "it answered everything");
+
+        questions.hear(LivelinessEvent::Alive(boot("second")));
+        questions.hear(LivelinessEvent::Gone(boot("first")));
+        assert!(questions.are_due(), "the start that replaced it is asked");
+        questions.hear(LivelinessEvent::Gone(boot("second")));
+        assert!(!questions.are_due());
+    }
 }

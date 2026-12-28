@@ -917,6 +917,91 @@ async fn a_daemon_that_returns_is_asked_about_its_writers() {
     assert_eq!(base.takes(), None);
 }
 
+/// A writer that restarts while the daemon of its device is out of reach runs on
+/// without the device, and is linked once that daemon answers: after its machine
+/// was gone, and after a silence in which it stayed present.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_writer_that_restarts_beside_a_silent_daemon_is_linked_once_it_answers() {
+    let (started, _dirs) = daemon().await;
+    let cloud = Cloud::serve(&started).await;
+    let remote_base = WriteEndpoint {
+        device: ProducerRef::new(CLOUD, BASE_ID),
+        contract: ContractKey::new("drive_link", "v1"),
+    };
+    let (linked, mut links) = tokio::sync::mpsc::unbounded_channel();
+    // The first `unreadable` answers say nothing, as no answer does.
+    let answer_links = async |unreadable: usize| {
+        let linked = linked.clone();
+        let mut left = unreadable;
+        peer_daemon_service(&started, CLOUD, ServiceId::WriteLink, move |context| {
+            let request =
+                WriteLinkRequest::decode(&context.message().payload_bytes()).expect("a link");
+            linked.send(request).expect("the test runs");
+            let answer = if left > 0 {
+                left -= 1;
+                Ok(peppylib::types::Payload::from(vec![u8::MAX]))
+            } else {
+                WriteAck.encode().map_err(attempt_failed)
+            };
+            std::future::ready(answer)
+        })
+        .await
+    };
+    let _driver = Process::of(&started, DRIVER, "driver").await;
+    let answering = answer_links(0).await;
+    let mut pid = start(
+        &started,
+        DRIVER,
+        "driver",
+        &[&remote_base.device],
+        on_failure(),
+    )
+    .await;
+    let mut last = links.recv().await.expect("the first process is linked");
+
+    let mut answering = Some(answering);
+    let mut presence = None;
+    for _ in ["its machine was gone", "it was silent"] {
+        drop(answering.take());
+        signal_process(pid, "-KILL");
+        pid = common::poll_until(WAIT, "the driver runs again", || {
+            let (driver, _) = started
+                .node_stack
+                .find_instance_and_entity_any_state(&name("driver"))?;
+            driver.pid().filter(|next| {
+                *next != pid && state_of(&started, "driver") == Some(InstanceState::Running)
+            })
+        })
+        .await;
+        assert!(links.try_recv().is_err(), "nobody answers a link");
+        let restarted = WriterRef {
+            process: ProcessId(last.writer.process.0 + 1),
+            ..last.writer.clone()
+        };
+        let question = WriterLinkedRequest {
+            endpoint: remote_base.clone(),
+            writer: restarted.clone(),
+        };
+        let answer = cloud.ask(&started, &question).await.expect("an answer");
+        assert!(answer.linked, "its acquire makes the link");
+
+        answering = Some(answer_links(1).await);
+        if presence.is_none() {
+            let declared = CoreNodePresenceMessenger::declare(&cloud.handle, CLOUD, &cloud.boot);
+            presence = Some(declared.await.expect("the daemon is present"));
+        }
+        for _ in ["an unreadable answer", "the answer"] {
+            last = tokio::time::timeout(WAIT, links.recv())
+                .await
+                .expect("the daemon is asked for the link again")
+                .expect("the test runs");
+            assert_eq!(last.endpoint, remote_base);
+            assert_eq!(last.access, WriteAccess::WhileLinked);
+            assert_eq!(last.writer, restarted);
+        }
+    }
+}
+
 /// An operator frees a base whose writer nobody can reach. The old writer gets
 /// nothing back by itself.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
