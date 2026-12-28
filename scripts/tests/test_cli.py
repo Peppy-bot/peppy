@@ -98,6 +98,18 @@ def test_run_with_error_handling_catches_release_error() -> None:
     assert exc_info.value.code == 1
 
 
+def test_run_with_error_handling_prints_bracketed_text_as_it_is(
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    def failing() -> None:
+        raise ReleaseError("no docs for INSTANCE_ID[/SLOT] or [bold]")
+
+    with pytest.raises(SystemExit) as exc_info:
+        run_with_error_handling(failing)
+    assert exc_info.value.code == 1
+    assert "error: no docs for INSTANCE_ID[/SLOT] or [bold]" in capfd.readouterr().err
+
+
 def test_run_with_error_handling_catches_keyboard_interrupt() -> None:
     def interrupted() -> None:
         raise KeyboardInterrupt

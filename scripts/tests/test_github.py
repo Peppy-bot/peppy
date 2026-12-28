@@ -251,6 +251,7 @@ def test_upload_progress_summary_reports_the_average_rate() -> None:
             httpx.RemoteProtocolError("server disconnected without sending a response"),
             id="server-hung-up",
         ),
+        pytest.param(httpx.ReadError("reset by [/peer]"), id="bracketed-text"),
         # A server-side status.
         pytest.param(httpx.Response(500, text="server error"), id="http-500"),
         pytest.param(httpx.Response(502, text="server error"), id="http-502"),

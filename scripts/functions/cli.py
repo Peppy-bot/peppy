@@ -9,6 +9,7 @@ import sys
 from collections.abc import Callable, Sequence
 
 from rich.console import Console
+from rich.markup import escape
 from rich.prompt import Confirm, Prompt
 
 console = Console(stderr=True)
@@ -93,7 +94,7 @@ def run_with_error_handling(fn: Callable[[], None]) -> None:
     try:
         fn()
     except ReleaseError as e:
-        console.print(f"[red]error:[/red] {e}")
+        console.print(f"[red]error:[/red] {escape(str(e))}")
         sys.exit(1)
     except KeyboardInterrupt:
         console.print("\n[dim]Aborted.[/dim]")

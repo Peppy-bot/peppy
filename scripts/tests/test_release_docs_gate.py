@@ -606,6 +606,25 @@ def test_docs_gate_passes_on_minor_only_suggestions_left_alone(
     assert "up to date" in err
 
 
+def test_docs_gate_prints_bracketed_text_of_claude_as_it_is(
+    gate: GateCollaborators, capfd: pytest.CaptureFixture[str]
+) -> None:
+    change = RequiredChange(DOCS_PAGE, "document `INSTANCE_ID[/SLOT]`", "minor")
+    gate.check.return_value = CheckResult(changes=(change,))
+    gate.update.side_effect = _editing(
+        gate.tree,
+        DOCS_PAGE,
+        _update_result("implemented", change, summary="added [/SLOT] to the page"),
+    )
+    gate.open_pr.return_value = PULL
+
+    _docs_gate(open_minor_docs_pr=True)
+
+    err = unwrapped(capfd.readouterr().err)
+    assert change.change in err
+    assert "added [/SLOT] to the page" in err
+
+
 def test_docs_gate_opens_the_optional_polish_pr_and_continues(
     gate: GateCollaborators, capfd: pytest.CaptureFixture[str]
 ) -> None:
@@ -955,6 +974,33 @@ def test_docs_gate_continues_when_the_changed_sections_leave_the_video_correct(
     assert "launchers (still correct): The video does not show this flag." in err
     assert "leave the concepts video correct" in err
     assert "up to date" in err
+
+
+def test_docs_gate_prints_bracketed_text_of_the_video_check_as_it_is(
+    gate: GateCollaborators, capfd: pytest.CaptureFixture[str]
+) -> None:
+    segment = SegmentFindings(
+        segment_id="stack",
+        changed_sections=(
+            ChangedSection(page="cli.mdx", section="Free ID[/SLOT]", diff="-a\n+b"),
+        ),
+        missing_sections=(),
+        missing_names=(MissingName(where="sentence `free`", name="NAME[/SLOT]"),),
+    )
+    gate.check_video.side_effect = [_video_check(segment), _video_check()]
+    gate.update_video.side_effect = _editing(
+        gate.tree,
+        TRANSCRIPT,
+        _video_update((segment, "changed", "The argument is now NEW[/SLOT].")),
+    )
+
+    with pytest.raises(SystemExit):
+        _docs_gate()
+
+    err = unwrapped(capfd.readouterr().err)
+    assert "'Free ID[/SLOT]' of cli.mdx changed." in err
+    assert "holds `NAME[/SLOT]`" in err
+    assert "stack (changed): The argument is now NEW[/SLOT]." in err
 
 
 def test_docs_gate_stops_when_the_video_names_what_the_docs_do_not_hold(

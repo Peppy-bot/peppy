@@ -50,6 +50,8 @@ from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import TypeVar
 
+from rich.markup import escape
+
 from .claude import run_claude
 from .cli import ReleaseError, console, need_cmd, run_with_error_handling
 from .repo import get_repo_root, run_git
@@ -928,8 +930,8 @@ def _confirm_blocking(
         refuted.add(change)
         console.print(
             f"[yellow]Dropped a gap the code does not confirm:[/yellow]\n"
-            f"  [bold]{change.file}[/bold]: {change.change}\n"
-            f"  [dim]{review.evidence}[/dim]"
+            f"  [bold]{change.file}[/bold]: {escape(change.change)}\n"
+            f"  [dim]{escape(review.evidence)}[/dim]"
         )
     return tuple(change for change in changes if change not in refuted)
 
@@ -1019,7 +1021,7 @@ def print_minor_changes(minor: tuple[RequiredChange, ...]) -> None:
         f"[dim]{len(minor)} minor doc suggestion(s) noted (never block anything):[/dim]"
     )
     for change in minor:
-        console.print(f"  [dim]{change.file}: {change.change}[/dim]")
+        console.print(f"  [dim]{change.file}: {escape(change.change)}[/dim]")
 
 
 def _parse_args(prog: str) -> argparse.Namespace:
@@ -1040,7 +1042,7 @@ def _run_check() -> None:
         return
     console.print("[red]docs are out of date, blocking changes:[/red]")
     for change in result.blocking:
-        console.print(f"  [bold]{change.file}[/bold]: {change.change}")
+        console.print(f"  [bold]{change.file}[/bold]: {escape(change.change)}")
     sys.exit(1)
 
 
@@ -1056,9 +1058,10 @@ def _run_update() -> None:
     update = update_docs(args.base, args.head, check.blocking)
     for outcome in update.results:
         console.print(
-            f"  [bold]{outcome.file}[/bold] ({outcome.status}): {outcome.change}"
+            f"  [bold]{outcome.file}[/bold] ({outcome.status}): "
+            f"{escape(outcome.change)}"
         )
-    console.print(update.summary)
+    console.print(escape(update.summary))
 
 
 def check_main() -> None:
