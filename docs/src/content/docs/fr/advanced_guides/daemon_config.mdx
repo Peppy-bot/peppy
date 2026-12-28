@@ -1,0 +1,358 @@
+---
+title: Configuration du démon
+description: Configurez un routeur Honez géré par Peppy ou exploité par l'opérateur, le comportement de la messagerie, les délais de grâce du cycle de vie des nœuds, le miroir PyPI pour les compilations Python, le dépôt OCI de publication des nœuds et l'export des journaux OpenTelemetry via peppy_config.json5
+sidebar:
+  order: 11
+---
+
+Par défaut, le démon Peppy lit un unique fichier de configuration global, `~/.peppy/conf/peppy_config.json5`. Il fixe le nom du nœud central du démon, choisit entre un routeur Honez géré par Peppy ou exploité par l'opérateur, contrôle le comportement de la messagerie du routeur géré, définit les délais de grâce qui régissent le cycle de vie des nœuds, peut désigner un miroir PyPI pour les compilations Python, le dépôt OCI vers lequel les nœuds en conteneur sont publiés, un point de terminaison OpenTelemetry vers lequel le démon exporte ses fichiers journaux, ainsi que les variables de lancement que le démon transmet à ses nœuds depuis son propre environnement. Le démon applique cette configuration à sa propre session de nœud central et à chaque nœud qu'il démarre. Le même fichier enregistre aussi l'URL du serveur de ressources backend avec lequel communiquent les commandes `peppy platform` ; ce bloc est lu par la CLI, pas par le démon. [`PEPPY_CONFIG`](#override-with-peppy_config) permet de fournir une source alternative en lecture seule.
+
+:::note
+Le démon lit ses paramètres (`core_node_name`, `honez`, `lifecycle`, `pypi_mirror`, `publish_repository`, `otlp_endpoint`, `otlp_min_severity`, `launch_variables_from_environment`, ainsi que les valeurs des variables qu'il nomme) depuis la source active **une seule fois, au démarrage du démon**. Les modifier n'a aucun effet sur une stack en cours d'exécution ; redémarrez le démon (`peppy service serve`, ou `systemctl restart` pour votre service) afin d'appliquer les changements. Le bloc `resource_servers` de la source active est relu à chaque commande `peppy platform`, de sorte qu'une modification y prend effet dès l'exécution suivante sans redémarrer le démon.
+:::
+
+## Gestion du fichier [#how-the-file-is-managed]
+
+Dans le fonctionnement normal sur disque, vous n'avez jamais besoin de créer ni de migrer ce fichier à la main :
+
+- **Premier chargement.** Si le fichier n'existe pas, Peppy le crée avec chaque paramètre à sa valeur par défaut, accompagné de commentaires explicatifs.
+- **Paramètres manquants.** Si le fichier existe mais omet des paramètres définis par cette version, Peppy détecte chaque omission et ajoute chaque paramètre qu'il peut insérer en toute sécurité, avec sa valeur par défaut et ses commentaires. Vos propres valeurs, commentaires et mises en forme sont conservés exactement tels que vous les avez écrits ; lors de l'ajout de valeurs par défaut, la complétion peut insérer une virgule séparatrice après la dernière entrée existante. Peppy journalise chaque paramètre ajouté. Une syntaxe ou une mise en page JSON5 inhabituelle, comme une clé de section échappée que l'analyseur de texte ne peut pas associer de façon sûre à son bloc, émet un avertissement nommant chaque paramètre qui n'a pas pu être inséré ; le démon poursuit avec ces valeurs par défaut en mémoire. Les champs obligatoires d'une variante non par défaut ne sont pas inventés : si vous choisissez `honez.external`, vous devez fournir `honez.external.endpoint`.
+- **Fichier mal formé.** Si le fichier ne peut pas être analysé ou si une valeur est hors plage, Peppy refuse de continuer et signale l'erreur au lieu de retomber silencieusement sur des valeurs par défaut. Un fichier qui échoue au chargement n'est jamais modifié.
+
+Dans une section écrite normalement, un paramètre doté d'une valeur par défaut que vous supprimez du fichier réapparaît donc avec sa valeur par défaut au chargement suivant. Pour le modifier, éditez sa valeur plutôt que de le supprimer. Si Peppy avertit qu'une syntaxe ou mise en page inhabituelle a empêché l'insertion, ajoutez manuellement le paramètre nommé si vous souhaitez le voir écrit ; le démon utilise déjà sa valeur par défaut en mémoire. Supprimer `honez.external.endpoint` d'un bloc externe rend en revanche le fichier invalide et le laisse intact.
+
+### Surcharger avec `PEPPY_CONFIG` [#override-with-peppy_config]
+
+Définissez `PEPPY_CONFIG` pour injecter la configuration complète du démon au lancement. Une valeur non vide prend deux formes : un chemin vers un fichier de configuration JSON5, ou un document JSON5 en ligne. Peppy développe `~` et `~/` sous forme de chemin et résout les chemins relatifs à partir du répertoire de travail courant de la commande, c'est-à-dire le répertoire de travail du démon pour `peppy service serve`.
+
+La classification essaie toujours d'abord la valeur comme chemin de fichier. Si le fichier peut être lu, le mode fichier est retenu définitivement : une erreur ultérieure d'analyse, de validation ou d'incomplétude ne se rabat pas sur une interprétation du texte du chemin comme JSON5 en ligne. Seul un échec de lecture du fichier ou d'expansion du chemin déclenche l'analyse en ligne. Si les deux tentatives échouent, l'erreur rapporte les deux causes. Une valeur vide est traitée comme absente et utilise le fichier normal ; une chaîne composée uniquement d'espaces n'est pas vide et échoue si elle n'est ni un chemin lisible ni du JSON5 en ligne valide.
+
+Une surcharge est en lecture seule. Peppy ignore `$PEPPY_HOME/conf/peppy_config.json5` et ne crée, ne complète ni ne réécrit jamais ce fichier ni la source de surcharge. La surcharge doit être analysable, passer la validation et déclarer explicitement chaque paramètre défini par la version en cours d'exécution. Tout paramètre manquant provoque une erreur de démarrage qui nomme les chemins concernés et explique que les sources de surcharge ne sont jamais complétées par des valeurs par défaut. Cela diffère du mode fichier normal sur disque, qui ajoute les valeurs par défaut sûres et émet un avertissement lorsqu'une écriture inhabituelle empêche l'insertion.
+
+La surcharge s'applique à `peppy service serve` et à chaque commande `peppy platform`, qui lisent toutes la configuration du démon. `PEPPY_HOME` continue de régir les identifiants, les dépôts et tout le reste de l'état Peppy. Les modifications apportées à une surcharge sous forme de fichier prennent effet au prochain redémarrage du démon, comme pour le fichier par défaut.
+
+Les deux exemples ci-dessous utilisent le même fichier de configuration complet. Le second passe l'intégralité de son contenu en ligne, y compris les éventuels commentaires JSON5 en tête :
+
+```sh
+PEPPY_CONFIG=./deploy/peppy_config.json5 peppy service serve
+PEPPY_CONFIG="$(cat ./deploy/peppy_config.json5)" peppy service serve
+```
+
+## Le fichier par défaut [#the-default-file]
+
+```json5
+// Daemon settings are read once at startup, so edits to them take effect only
+// after restart. resource_servers is refreshed by each CLI authentication command.
+{
+  // Fixed name for this daemon's core node, or null to derive a
+  // machine-specific default (cn-...). Names must be unique across all
+  // daemons reachable over the same router/federation: a daemon whose name is
+  // already in use refuses to boot. At most 63 characters from
+  // "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-".
+  // `peppy service serve --core-node-name` overrides this for one run.
+  core_node_name: null,
+
+  // The honez messaging transport. Configure exactly one of two blocks:
+  //   managed:  peppy starts, monitors, restarts, and stops its bundled
+  //             honezd router, and every knob inside `managed` applies.
+  //   external: you run the router and peppy only dials it; peppy never
+  //             starts, reconfigures, restarts, stops, or federates it,
+  //             local nodes always relay through it, and the managed knobs
+  //             do not exist. Spelled, in place of `managed`, as:
+  //               external: { endpoint: "tcp/<host>:<port>" },
+  honez: {
+    // Settings peppy can only honor because it owns the router process. Replace
+    // this whole block with `external` to use your own router.
+    managed: {
+      // How the nodes on this machine exchange data with each other. Traffic to
+      // and from other machines always relays through the local honezd router and
+      // its federation, regardless of this setting (each node seeds gossip from
+      // the local router, so direct peer links form only between co-located nodes).
+      //   "peer"   - Honez peer sessions with gossip: local nodes form direct
+      //              peer-to-peer links and data stops relaying through the router.
+      //              Each session binds a wildcard listener on an ephemeral port,
+      //              reachable from the network.
+      //   "router" - gossip off: all traffic relays through the central honezd
+      //              router, and a session binds no listener of its own.
+      // Container nodes in a separate network namespace (Lima on macOS) always use
+      // the router path regardless of this setting.
+      local_nodes_topology: "peer",
+
+      // Subscriber channel buffer sizes (number of in-flight messages) per QoS
+      // tier, used by local node sessions in both managed topologies. They matter
+      // most in peer mode, where no router relay buffers between a publisher and
+      // a subscriber. Defaults match peppy's built-in behavior; only edit to tune
+      // backpressure.
+      subscriber_buffers: {
+        standard_buffer_size: 128,
+        high_throughput_buffer_size: 1024,
+      },
+
+    },
+  },
+
+  lifecycle: {
+    // Node lifecycle knobs. `daemon_grace_secs` is the grace period a spawned node
+    // waits, after the daemon's heartbeat goes silent, before shutting itself down
+    // to avoid orphaning.
+    daemon_grace_secs: 180,
+
+    // How long a clean shutdown (ctrl+C / `systemctl stop`) and `peppy node
+    // stop` wait for a node to exit cooperatively before force-killing its
+    // process group. Seconds; minimum 1. A robot node uses this window to park
+    // actuators and release hardware before it is killed.
+    shutdown_grace_secs: 5,
+  },
+
+  // Packages base URL of a PyPI mirror, or null. When set, Python node builds
+  // download the PyPI files that their uv.lock pins from this mirror, and a file
+  // the mirror does not have still comes from files.pythonhosted.org. uv checks
+  // every file against the sha256 in the lock. Example:
+  // "https://pypi.tuna.tsinghua.edu.cn/packages/".
+  pypi_mirror: null,
+
+  // The OCI repository that `peppy node publish` and `peppy stack build
+  // --publish` push the .sif of container nodes to, for example
+  // "oci://ghcr.io/acme/peppy-nodes", or null to publish nothing.
+  publish_repository: null,
+
+  // OTLP/HTTP URL of an OpenTelemetry collector or an intake, or null. When set,
+  // the daemon exports the launch, add, build, run and stack logs to
+  // <otlp_endpoint>/v1/logs, or to the URL as written when its path already
+  // ends in /v1/logs. Request headers, such as an API key, go in
+  // ~/.peppy/conf/otlp_headers.json5. Example: "http://localhost:4318".
+  otlp_endpoint: null,
+
+  // Lowest severity the daemon exports, or null to export every line. One of
+  // "trace", "debug", "info", "warn". A line below it stays in its log file
+  // only. A line that prints no level is always exported.
+  otlp_min_severity: null,
+
+  // The certificate of this machine from a CA of the operator of its federation,
+  // or null. The daemons of a federation prove their calls to each other with
+  // it; null uses the platform certificate of an enrolled machine. Absolute
+  // paths, example: { trust_anchor: "/etc/peppy/ca.crt", certificate:
+  // "/etc/peppy/machine.crt", private_key: "/etc/peppy/machine.key" }.
+  machine_certificate: null,
+
+  // Launch variables this daemon gives the instances it runs, by name, from its
+  // own environment at start, or [] for none. An instance gets the value of
+  // each one that it takes and that its launch does not give it, so a node
+  // on a machine other than the coordinator can still get its key. Nothing
+  // else of the daemon's environment reaches a node. Example:
+  // ["GEMINI_API_KEY"].
+  launch_variables_from_environment: [],
+
+  // Backend resource-server URL the `peppy platform` commands talk to. Baked in
+  // at compile time (the dev backend in debug builds, prod in release);
+  // --api-url / PEPPY_API_URL override it at runtime.
+  resource_servers: {
+    api: "https://api.peppy.bot",
+  },
+}
+```
+
+## `core_node_name` : le nom de nœud central du démon [#core_node_name-the-daemons-core-node-name]
+
+`core_node_name` fixe le nom du [nœud central](/fr/reference/concepts/#the-core-node) de ce démon. Laissez-le à `null` (valeur par défaut) pour que le démon dérive un nom stable propre à la machine de la forme `cn-{adjective}-{animal}` ; indiquez une chaîne pour imposer un nom explicite.
+
+Les noms de nœuds centraux doivent être **uniques parmi tous les démons joignables via le même routeur ou la même fédération**. Chaque démon annonce un jeton de présence éphémère : au démarrage, il refuse de se lancer si ce nom est déjà actif, et en cours d'exécution, il journalise une alerte de collision à fréquence limitée si un autre démon revendique ultérieurement le même nom. Si deux démons partagent le même nom, attribuez à l'un d'eux un `core_node_name` unique (ou passez `peppy service serve --core-node-name <name>` pour une exécution ponctuelle) et redémarrez-le. Ce cas survient surtout lorsque l'enrôlement fédère plusieurs machines dans un même projet, ou lorsqu'une image disque clonée réutilise le nom dérivé d'une autre machine.
+
+La valeur doit être non vide, comporter au plus **63 caractères** et n'utiliser que le jeu de caractères autorisé pour les noms de nœuds (lettres, chiffres, `_`, `-`) ; le nom littéral `self` est réservé et rejeté. Une valeur invalide arrête le démon dès le démarrage avec une erreur au lieu d'échouer plus tard au lancement du nœud central. `peppy service serve --core-node-name <name>` surcharge le fichier pour une exécution (le drapeau prime sur le fichier) ; si les deux sont absents, le nom dérivé par défaut est utilisé.
+
+## `honez` : routeur géré ou externe [#honez-managed-or-external-router]
+
+La section `honez` contient exactement l'un des deux blocs `managed` ou `external`. La présence du bloc sélectionne le mode. `managed` est le mode par défaut : omettre `honez` ou écrire `honez: {}` charge toutes les valeurs par défaut du mode géré, et la complétion normale du fichier matérialise le bloc `managed` explicite.
+
+Utilisez `managed` lorsque Peppy doit démarrer, superviser, redémarrer et arrêter son `honezd` intégré :
+
+```json5
+honez: {
+  managed: {
+    local_nodes_topology: "peer",
+    subscriber_buffers: {
+      standard_buffer_size: 128,
+      high_throughput_buffer_size: 1024,
+    },
+  },
+},
+```
+
+Le routeur géré écoute sur l'interface de bouclage (`loopback`), `127.0.0.1`, sur le port de `PEPPY_MESSAGING_PORT`. Chaque client du routeur se trouve sur sa machine : la ligne de commande, les processus des nœuds, les [conteneurs](/fr/advanced_guides/containers/) Linux (qui partagent le réseau de l'hôte) et les conteneurs macOS (dont la VM Lima accède à l'interface de bouclage du Mac). Les nœuds d'une autre machine atteignent celle-ci via le lien que le routeur établit vers le routeur cloud du projet (voir [Plateforme](/fr/advanced_guides/platform/#enrolling)). Le transport Honez ne comporte aucune authentification, de sorte qu'aucun hôte du réseau ne peut se connecter au routeur géré. Pour disposer d'un routeur joignable sur le réseau, exécutez-le vous-même et utilisez `external`.
+
+Utilisez `external` lorsque Peppy doit se connecter à un routeur que vous gérez vous-même :
+
+```json5
+honez: {
+  external: {
+    endpoint: "tcp/127.0.0.1:7448",
+  },
+},
+```
+
+Les réglages du mode géré n'existent que parce que Peppy contrôle le processus du routeur. Sous `external`, `local_nodes_topology` et `subscriber_buffers` ne font pas partie du document et les y écrire provoque une erreur. Les nœuds locaux transitent toujours par le routeur externe, les files locales des abonnés utilisent les capacités intégrées par défaut de Peppy, et la fédération du routeur relève entièrement de l'opérateur.
+
+## `honez.managed.local_nodes_topology` : topologie de messagerie locale [#honezmanagedlocal_nodes_topology-local-messaging-topology]
+
+`honez.managed.local_nodes_topology` définit la manière dont les nœuds **sur cette machine** échangent des données entre eux :
+
+- **`"peer"`** (par défaut) : les nœuds ouvrent des sessions pair-à-pair Honez avec découverte par gossip activée. Après la découverte, les nœuds établissent des liaisons directes pair-à-pair et les données ne transitent plus par le routeur central, supprimant un saut réseau pour chaque message.
+- **`"router"`** : le gossip est désactivé et tout le trafic passe par le routeur central `honezd`. Utilisez ce mode lorsque la connectivité directe entre nœuds est peu fiable ou indésirable, ou pour simplifier le débogage en faisant passer tout le trafic par un seul processus.
+
+Ce réglage est local par construction, d'où le préfixe `local_nodes_` : chaque nœud amorce la découverte gossip auprès du routeur local, si bien qu'une session pair ne découvre et ne se lie directement qu'à des sessions colocalisées sur la même machine. Le trafic à destination ou en provenance de nœuds situés sur d'autres machines transite toujours par le routeur local et son lien vers le routeur cloud du projet (voir [Plateforme](/fr/advanced_guides/platform/#enrolling)), quelle que soit la topologie choisie.
+
+En mode `"peer"`, une session ouvre un écouteur générique (`0.0.0.0` sur un port éphémère) afin que Honez puisse annoncer les adresses d'interfaces routables de l'hôte pour ces liens directs : Honez n'annonce pas d'adresse de bouclage aux pairs, de sorte qu'un écouteur uniquement sur loopback ne permet aucun lien direct. Cet écouteur est donc accessible depuis le réseau et non confiné à loopback, et le transport Honez n'a pas d'authentification : un hôte du réseau qui découvre le port d'un nœud peut s'abonner aux topics de ce nœud et appeler ses services. Les appels adressés à un démon portent la signature de leur émetteur, que le démon vérifie, de sorte qu'un programme sur le réseau ne peut pas appeler un démon en se faisant passer pour l'un de ses clients (voir [Les émetteurs des appels à un démon](/fr/advanced_guides/call_senders/)) ; en revanche, les topics et les appels entre nœuds ne portent pas de signature. Le mode `"router"` ne laisse aucun écouteur sur les sessions, car sans gossip rien n'a besoin d'annoncer une adresse joignable ; privilégiez-le pour un déploiement qui ne doit accepter aucune connexion entrante depuis le réseau.
+
+Les [nœuds en conteneur](/fr/advanced_guides/containers/) vivant dans un espace de noms réseau distinct (comme la VM Lima utilisée par Peppy sur macOS) empruntent toujours le chemin du routeur, quel que soit ce réglage : le gossip ne peut pas établir de liens directs à travers la frontière d'espace de noms.
+
+## `honez.managed.subscriber_buffers` : taille des tampons d'abonnés [#honezmanagedsubscriber_buffers-subscriber-buffer-sizes]
+
+Chaque abonné Peppy met en tampon les messages en vol dans une file locale bornée propre à son processus. Le bloc `honez.managed.subscriber_buffers` fixe la capacité de cette file (en nombre de messages, pas en octets) par niveau de QoS :
+
+- **`standard_buffer_size`** (par défaut `128`) : la file locale des topics de niveau QoS standard, utilisés par la majorité des topics. La même capacité dimensionne également les files des requêtes et réponses de services.
+- **`high_throughput_buffer_size`** (par défaut `1024`) : la file locale des topics de niveau QoS haut débit, tels que les flux de données capteurs, où de courtes rafales bien au-dessus de la fréquence moyenne sont courantes.
+
+Ces tailles ne s'appliquent pas aux [retours d'action](/fr/advanced_guides/actions/#receiving-feedback) : le client d'un objectif conserve chaque message de retour jusqu'à ce qu'il le lise, jusqu'à la borne passée à `fire_goal`.
+
+Il s'agit de capacités de files locales Peppy et non de tampons du routeur Honez, et elles s'appliquent aux deux topologies locales gérées. Elles comptent surtout en topologie pair-à-pair : lorsque les nœuds communiquent directement, aucun routeur relais ne tamponne entre éditeur et abonné, la file locale absorbe donc à elle seule les rafales.
+
+**Ce qui se passe lorsqu'un abonné prend du retard :**
+
+1. Lorsque la file locale se remplit, la session du nœud cesse de lire sur cette connexion jusqu'à ce que l'abonné rattrape son retard.
+2. Cela met en pause tout le trafic arrivant sur cette même connexion (tout le trafic en mode `router` ; le trafic de ce pair ou du routeur en mode `peer`).
+3. Une fois les tampons réseau du système d'exploitation saturés, la contre-pression atteint l'éditeur : les messages `standard` et `sensor_data` sont abandonnés côté émetteur, tandis que les éditeurs `reliable` et `critical` se bloquent en attendant de la place (Honez ferme la connexion si une publication fiable reste bloquée 5 secondes).
+
+**Exceptions :** les [retours d'action](/fr/advanced_guides/actions/#receiving-feedback) ne bloquent jamais la session ; dépasser `feedback_bound` abandonne les messages non lus et annule l'objectif si l'appelant lit les retours. Les abonnements du [harnais de test](/fr/advanced_guides/testing/#emitted-topics) utilisent des tampons « garder le dernier » et ne bloquent pas non plus. Les [topics avec rétention](/fr/advanced_guides/topics/#retaining-the-latest-value) allouent toujours au moins leur profondeur de rétention.
+
+Augmentez la taille des tampons pour absorber de plus grosses rafales (au prix d'une consommation mémoire et d'une latence pire cas accrues) ; réduisez-les pour faire remonter la contre-pression plus tôt. Les deux valeurs doivent être `> 0`.
+
+## `honez.external` : utiliser un routeur exploité par l'opérateur [#honezexternal-use-an-operator-run-router]
+
+Pour utiliser un routeur que vous démarrez vous-même, configurez `honez.external` avec le point de terminaison Honez auquel Peppy doit se connecter :
+
+```json5
+honez: {
+  external: {
+    endpoint: "tcp/127.0.0.1:7448",
+  },
+},
+```
+
+`endpoint` est une **adresse de connexion**, pas une adresse d'écoute. Elle doit respecter le format `tcp/<host>:<port>` avec un nom d'hôte, une adresse IPv4 ou une adresse IPv6 entre crochets, par exemple `tcp/router.internal:7448` ou `tcp/[::1]:7448`. Le port est obligatoire et doit être compris entre `1` et `65535`. Les jokers d'écoute tels que `0.0.0.0`, `[::]` et `*` sont refusés car Peppy ne peut pas s'y connecter. Les suffixes de métadonnées/configuration et délimiteurs réservés (`?`, `#`, `;`, `=`) sont rejetés, et `tcp/` est le seul transport pris en charge.
+
+Peppy propage cet hôte et ce port à ses sessions CLI et aux nœuds lancés ; l'adresse doit donc être joignable depuis chaque environnement exécutant un nœud. Pour les conteneurs Lima sur macOS, Peppy réécrit une adresse locale à l'hôte telle que `127.0.0.1` vers la passerelle hôte de la VM ; un nom d'hôte ou une adresse IP véritablement distante est conservé tel quel.
+
+Démarrez le routeur externe avant Peppy. Son écouteur peut se lier à un joker même si le point de terminaison de connexion dans Peppy doit être joignable. Pour un routeur sur la même machine, par exemple :
+
+```sh
+honezd -l tcp/0.0.0.0:7448
+```
+
+Au démarrage, Peppy exige un routeur Honez réactif au point de terminaison configuré. L'absence de service à l'écoute provoque une erreur de démarrage ; un service non Honez à cette adresse provoque une erreur de démarrage distincte. Peppy observe la santé du routeur mais ne l'arrête jamais à la fermeture du démon, ne le redémarre pas après une panne et ne modifie jamais sa configuration pour le fédérer au routeur cloud. L'opérateur contrôle intégralement le cycle de vie et la fédération du routeur. S'il cesse de répondre pendant que le démon tourne, le chien de garde journalise un avertissement visible mais le laisse intact ; les sessions se reconnectent automatiquement dès que l'opérateur le rétablit.
+
+`peppy platform enroll` et `unenroll` ne touchent pas à la fédération externe et affichent une note au lieu de solliciter le démon. Ces commandes ne redémarrent pas le démon ; un changement d'enrôlement atteint ses sessions lors du prochain redémarrage manuel du démon. `PEPPY_MESSAGING_PORT` configure l'écouteur du routeur géré par Peppy, tandis que le mode externe utilise le port inscrit dans `honez.external.endpoint`.
+
+## `machine_certificate` : le certificat de la machine [#machine_certificate-the-certificate-of-the-machine]
+
+Les démons fédérés authentifient leurs appels mutuels à l'aide de certificats machine (voir [Machines d'une fédération](/fr/advanced_guides/call_senders/#machines-of-a-federation)). Les machines enrôlées sur la plateforme utilisent automatiquement leur certificat d'enrôlement (`null`). Pour les fédérations autogérées (via `honez.external` ou une configuration de routeur dédiée), configurez votre propre autorité de certification (CA) et certificat machine sur chaque démon :
+
+```json5
+machine_certificate: {
+  trust_anchor: "/etc/peppy/ca.crt",
+  certificate: "/etc/peppy/machine.crt",
+  private_key: "/etc/peppy/machine.key",
+},
+```
+
+Tous les chemins doivent être absolus :
+- **`trust_anchor`** : certificat CA PEM utilisé pour vérifier les démons pairs.
+- **`certificate`** : chaîne de certificats PEM de cette machine (certificat feuille en premier). Son nom commun (`CN`) doit correspondre au nom de nœud central de ce démon et, s'il comporte une extension Extended Key Usage, celle-ci doit autoriser l'authentification client.
+- **`private_key`** : clé privée PEM au format PKCS#8 (ECDSA P-256, ECDSA P-384, Ed25519 ou RSA). Stockez-la en dehors des chemins montés dans les nœuds en conteneur.
+
+Des certificats illisibles ou invalides empêchent le démon de démarrer. Laisser `machine_certificate` à `null` utilise le certificat d'enrôlement de la plateforme (un démon non enrôlé avec `null` refuse tous les appels de démons distants).
+
+## `launch_variables_from_environment` : variables de lancement détenues par ce démon [#launch_variables_from_environment-launch-variables-this-daemon-holds]
+
+Les [variables de lancement](/fr/guides/launch_files/#env_from_launch-optional) d'une stack restent sur le coordinateur, si bien qu'une instance placée sur un pair n'en reçoit aucune. Un démon peut à la place détenir ses propres valeurs : listez leurs noms ici et définissez-les dans l'environnement du démon lui-même, par exemple celui de son service ou de son conteneur.
+
+```json5
+launch_variables_from_environment: ["GEMINI_API_KEY"],
+```
+
+Le démon lit chaque variable nommée une seule fois, au démarrage. Une instance exécutée par ce démon reçoit la valeur de chaque variable de lancement qu'elle demande dans `env_from_launch` et que son lancement ne lui fournit pas. Une valeur fournie par le lancement prévaut sur le coordinateur. Rien d'autre de l'environnement du démon n'atteint un nœud : ni les variables absentes de cette liste, ni une variable détenue que l'instance ne nomme pas. Les étapes d'ajout et de compilation n'en reçoivent aucune.
+
+Chaque nom doit être un nom de variable de lancement valide, sinon le démon ne démarre pas. Une variable nommée absente de l'environnement du démon, vide, ou contenant des caractères qu'un nœud ne peut pas recevoir est journalisée par son nom au démarrage du démon, et aucune instance ne la reçoit de ce démon. Une instance qui exige une variable de lancement continue de s'exécuter uniquement sur le coordinateur.
+
+## `lifecycle` : délais de grâce [#lifecycle-grace-periods]
+
+Le bloc `lifecycle` règle les deux fenêtres que Peppy utilise pour garantir qu'aucun nœud ne survive au démon. Le fonctionnement détaillé est décrit dans [Arrêt du démon et prévention des orphelins](/fr/guides/node_stack/#daemon-shutdown-and-orphan-prevention).
+
+- **`daemon_grace_secs`** (par défaut `180`, minimum `30`) : chaque nœud démarré exécute un chien de garde qui écoute le signal de vie périodique du démon (publié toutes les 5 secondes). Si ce signal reste silencieux pendant autant de secondes, le nœud s'arrête de lui-même plutôt que de rester orphelin. Ce paramètre ne concerne qu'un arrêt **brutal** du démon (plantage, OOM, `SIGKILL`) ; un arrêt propre n'attend pas ce délai. Le minimum garantit qu'un bref blocage du démon ou un redémarrage de son routeur de messagerie ne déclenche jamais le chien de garde de tous les nœuds. Seuls les signaux de vie du propre démon du nœud réinitialisent cette période : chaque processus démon tire un identifiant d'instance au démarrage et l'inscrit dans la configuration d'exécution de chaque nœud qu'il lance. Un nouveau démon n'attend pas cette période : un nœud s'arrête dès le premier signal de vie d'un autre démon de son nœud central une fois que son propre démon ne détient plus son jeton de présence, car le nouveau démon démarre avec une stack vide.
+- **`shutdown_grace_secs`** (par défaut `5`, minimum `1`) : le budget de nettoyage coopératif du nœud. Un arrêt propre du démon (`Ctrl+C`, `systemctl stop`), `peppy node stop` et l'arrêt d'une instance en cours de démarrage ayant déjà répondu prête attendent cette durée, majorée d'une marge fixe permettant au moteur d'exécution du nœud de se fermer proprement (en Rust, la destruction du runtime asynchrone ; en Python, la fin de la boucle d'événements et la finalisation de l'interpréteur), avant de tuer de force son groupe de processus. Augmentez cette valeur pour les nœuds qui ont besoin de plus de temps pour garer des actionneurs ou libérer du matériel avant de s'arrêter ; l'échéance d'arrêt forcé augmente d'autant.
+
+## `pypi_mirror` : miroir PyPI pour les compilations Python [#pypi_mirror-pypi-mirror-for-python-builds]
+
+Miroir de paquets PyPI optionnel pour les compilations de nœuds Python (par défaut `null`, téléchargement direct depuis PyPI) :
+
+```json5
+pypi_mirror: "https://pypi.tuna.tsinghua.edu.cn/packages/",
+```
+
+Lorsqu'il est défini, les compilations Python hors cache téléchargent d'abord les fichiers PyPI épinglés par `uv.lock` depuis ce miroir et se rabattent sur PyPI pour les fichiers absents. `uv` continue de vérifier le SHA-256 de chaque fichier par rapport à `uv.lock`, de sorte qu'un miroir ne peut pas altérer les paquets installés. Voir [Miroir PyPI pour les compilations Python](/fr/advanced_guides/containers/#pypi-mirror-for-python-builds) pour les détails et les miroirs connus.
+
+La valeur doit être une **URL de base de paquets** `https` se terminant par `packages/` (miroir de `https://files.pythonhosted.org/packages/`, et **non** une URL d'index `/simple/`), sans identifiants, chaîne de requête ni fragment. Toute valeur invalide empêche le démon de démarrer.
+
+## `publish_repository` : destination de publication des nœuds [#publish_repository-where-nodes-are-published]
+
+URL optionnelle de dépôt OCI utilisée par [`peppy node publish`](/fr/advanced_guides/publishing/#publish-a-node) et [`peppy stack build --publish`](/fr/advanced_guides/publishing/#publish-the-nodes-of-a-stack) (par défaut `null`, publication désactivée) :
+
+```json5
+publish_repository: "oci://ghcr.io/acme/peppy-nodes",
+```
+
+Doit respecter le format `oci://<registry host>/<repository path>` sans identifiants, chaîne de requête ni fragment (les identifiants proviennent du fichier d'authentification Apptainer ; voir [Identifiants de registre](/fr/advanced_guides/publishing/#registry-credentials)). Les valeurs invalides empêchent le démon de démarrer. Lors d'un `peppy stack build --publish`, toutes les machines participantes poussent vers le `publish_repository` du démon appelant.
+
+Définir `publish_repository` ne récupère pas automatiquement depuis ce dépôt ; ajoutez-le via [`peppy repo add`](/fr/advanced_guides/repositories/#add-a-repository) pour télécharger les images publiées.
+
+## `otlp_endpoint` : exporter les fichiers journaux [#otlp_endpoint-export-the-log-files]
+
+URL optionnelle d'un point de terminaison OTLP/HTTP pour exporter les journaux de lancement, d'ajout, de compilation, d'exécution et de stack en tant qu'enregistrements de journaux OpenTelemetry (par défaut `null`, export désactivé) :
+
+```json5
+otlp_endpoint: "http://localhost:4318",
+```
+
+Peppy envoie ses requêtes POST vers `<otlp_endpoint>/v1/logs` (ou directement vers l'URL si son chemin se termine déjà par `/v1/logs`). Il doit s'agir d'une URL `http` ou `https` sans identifiants, chaîne de requête ni fragment (les valeurs invalides empêchent le démon de démarrer). Placez les clés API ou en-têtes d'authentification dans `~/.peppy/conf/otlp_headers.json5`. Voir [Export de journaux OpenTelemetry](/fr/advanced_guides/opentelemetry/).
+
+## `otlp_min_severity` : sévérité minimale exportée [#otlp_min_severity-lowest-exported-severity]
+
+Sévérité minimale des journaux exportés lorsque `otlp_endpoint` est défini : `"trace"`, `"debug"`, `"info"`, `"warn"` ou `null` (par défaut, tout exporter). Les lignes situées sous ce seuil restent uniquement dans les fichiers journaux locaux, tandis que les lignes sans niveau de sévérité détecté sont toujours exportées. Comme `"warn"` est le seuil maximal autorisé, les avertissements d'abandon d'export sont toujours exportés. Ignoré lorsque `otlp_endpoint` vaut `null` ; les valeurs invalides empêchent le démon de démarrer. Voir [Sévérité](/fr/advanced_guides/opentelemetry/#severity).
+
+## `resource_servers` : URL du backend [#resource_servers-backend-url]
+
+Ce bloc stocke l'URL de base du backend de la plateforme avec lequel dialoguent les commandes CLI `platform`. Le démon l'ignore ; les commandes `peppy platform` le lisent. Voir [Plateforme](/fr/advanced_guides/platform/) pour les parcours de connexion et d'enrôlement.
+
+- **`api`** (par défaut `https://api.peppy.bot` dans les compilations release, `https://api.dev.peppy.bot` en debug) : le backend utilisé par les commandes d'authentification. Il n'y a pas de sélection dev/prod à l'exécution ; le fichier stocke exactement le backend de la compilation.
+
+L'URL est résolue par ordre de priorité : `--api-url`, puis `PEPPY_API_URL`, puis le champ `api` ici. Un bloc vide revient au backend par défaut de la compilation. En compilation release, `http` en clair n'est accepté que pour les backends locaux (loopback / `*.localhost`) et tout autre hôte doit utiliser `https`, vérifié lors de l'exécution de la commande ; les compilations debug acceptent `http` distant avec un avertissement.
+
+## Référence [#reference]
+
+| Paramètre | Défaut | Contrainte | Effet |
+|---|---|---|---|
+| `core_node_name` | `null` (dérivé `cn-...`) | Non vide, ≤ 63 car., jeu de caractères de nom de nœud, `self` réservé | Nom fixe du nœud central de ce démon ; doit être unique parmi tous les démons sur le même routeur ou la même fédération, sinon le démon refuse de démarrer. Surchargeable par exécution avec `--core-node-name`. |
+| `honez.managed.local_nodes_topology` | `"peer"` | `"peer"` ou `"router"` | Topologie des nœuds de cette machine : liens directs pair-à-pair avec gossip, ou tout relayer par le routeur central. Le trafic inter-machines passe toujours par les routeurs. |
+| `honez.managed.subscriber_buffers.standard_buffer_size` | `128` | `> 0` | Capacité de la file locale d'abonné Peppy (en messages) pour les topics de QoS standard ; dimensionne aussi les files de requêtes et réponses de services. |
+| `honez.managed.subscriber_buffers.high_throughput_buffer_size` | `1024` | `> 0` | Capacité de la file locale d'abonné Peppy (en messages) pour les topics de QoS haut débit, comme les flux de données capteurs. |
+| `honez.external.endpoint` | Aucun défaut | Obligatoire dans `external` ; `tcp/<dial-host>:<port>` ; pas d'hôte joker | Point de terminaison réseau du routeur exploité par l'opérateur. Peppy s'y connecte sans modifier sa fédération ni gérer son cycle de vie. |
+| `machine_certificate` | `null` (le certificat plateforme d'une machine enrôlée) | `null`, ou un bloc contenant les chemins absolus `trust_anchor`, `certificate` et `private_key` | Certificat de cette machine issu d'une CA de l'opérateur, qui authentifie ses appels vers les démons des autres machines et fournit la CA servant à vérifier leurs appels. |
+| `launch_variables_from_environment` | `[]` (aucune) | Liste de noms de variables de lancement | Variables de lancement lues par ce démon dans son propre environnement au démarrage et transmises à chaque instance qu'il exécute qui en demande une sans la recevoir de son lancement. |
+| `lifecycle.daemon_grace_secs` | `180` | `>= 30` | Secondes sans signal de vie du démon avant qu'un nœud démarré ne s'arrête de lui-même (arrêt brutal du démon uniquement). |
+| `lifecycle.shutdown_grace_secs` | `5` | `>= 1` | Secondes pendant lesquelles un arrêt propre et `peppy node stop` attendent une sortie coopérative (plus une marge fixe de fermeture du runtime) avant l'arrêt forcé. |
+| `pypi_mirror` | `null` (PyPI) | `null`, ou URL `https` dont le chemin se termine par `packages/`, sans identifiants, requête ni fragment | URL de base des paquets du miroir PyPI depuis lequel les compilations Python téléchargent les fichiers PyPI de leur `uv.lock` ; tout fichier absent du miroir provient de PyPI. |
+| `publish_repository` | `null` (aucune publication) | `null`, ou URL `oci://<registry host>/<repository path>` sans identifiants, requête ni fragment | Dépôt OCI vers lequel `peppy node publish` et `peppy stack build --publish` poussent les `.sif` des nœuds en conteneur. |
+| `otlp_endpoint` | `null` (aucun export) | `null`, ou URL `http` ou `https` sans identifiants, requête ni fragment | Point de terminaison OTLP/HTTP vers lequel le démon exporte ses fichiers journaux en tant qu'enregistrements OpenTelemetry. |
+| `otlp_min_severity` | `null` (chaque ligne) | `null`, ou l'une des valeurs `"trace"`, `"debug"`, `"info"`, `"warn"` | Sévérité minimale exportée par le démon ; toute ligne sans niveau est toujours exportée. |
+| `resource_servers.api` | `https://api.peppy.bot` (release), `https://api.dev.peppy.bot` (debug) | `https`, ou `http` pour les hôtes locaux | Backend avec lequel dialoguent les commandes CLI d'authentification. Lu par la CLI, pas par le démon. |
+
+Déclarer les deux variantes Honez simultanément, sortir d'une contrainte de valeur, utiliser un `honez.external.endpoint` non pris en charge, une valeur `honez.managed.local_nodes_topology` inconnue, une clé inconnue dans `honez` ou l'une de ses variantes, ou commettre une erreur de syntaxe arrête immédiatement l'opération qui a chargé la configuration avec une erreur pointant sur le problème. Une valeur hors plage nomme le champ fautif, et une erreur d'analyse signale la mauvaise valeur ou sa position, afin qu'une faute de frappe ne puisse jamais rabattre silencieusement votre stack sur les valeurs par défaut. Une clé inconnue au premier niveau fait échouer le chargement avec une erreur nommant la clé et le fichier.

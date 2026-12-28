@@ -1,0 +1,140 @@
+---
+title: Publier des nœuds
+description: Pousser l'image précompilée d'un nœud conteneur vers un registre OCI et la récupérer sur d'autres machines au lieu de la compiler
+sidebar:
+  order: 26
+---
+
+Un nœud conteneur se compile en une unique image Apptainer `.sif`. Peppy peut pousser cette image vers un registre OCI (GitHub Container Registry, Docker Hub ou un registre privé) afin que d'autres machines configurées avec ce [dépôt `oci`](/fr/advanced_guides/repositories/#oci-repositories) puissent télécharger l'image au lieu de la recompiler depuis les sources. Cela fait gagner plusieurs minutes par compilation, en particulier sur des appareils plus modestes comme un Raspberry Pi.
+
+Seuls les [nœuds conteneurs](/fr/advanced_guides/containers/) peuvent être publiés. Les nœuds processus (`build_cmd` / `run_cmd`) se compilent toujours localement.
+
+## Configurer un dépôt [#set-up-a-repository]
+
+1. Choisissez un dépôt OCI pour stocker vos nœuds publiés, par exemple `oci://ghcr.io/acme/peppy-nodes`. Un seul dépôt peut contenir les nœuds de toutes les versions de Peppy car chaque artefact reçoit son propre tag (voir [Structure du registre](#registry-layout)).
+2. Sur la machine de publication, définissez [`publish_repository`](/fr/advanced_guides/daemon_config/#publish_repository-where-nodes-are-published) dans `~/.peppy/conf/peppy_config.json5` et redémarrez le démon :
+
+   ```json5
+   publish_repository: "oci://ghcr.io/acme/peppy-nodes",
+   ```
+
+3. Connectez-vous au registre sur chaque machine qui publie ainsi que sur toute machine qui télécharge depuis un dépôt privé (voir [Identifiants de registre](#registry-credentials)).
+4. Sur les machines devant télécharger des images précompilées, ajoutez le dépôt OCI avec un `id` inférieur à celui de vos dépôts sources (`--top`), puis rafraîchissez l'index :
+
+   ```sh
+   peppy repo add oci://ghcr.io/acme/peppy-nodes --top
+   peppy repo refresh
+   ```
+
+Comme les artefacts sont liés à une version de publication (release) spécifique de Peppy, seules les versions publiées (release builds) de Peppy peuvent publier ou télécharger des artefacts de nœuds OCI. Les builds hors release rejettent les deux opérations avec une explication.
+
+## Identifiants de registre [#registry-credentials]
+
+Peppy lit les identifiants de registre en suivant la chaîne de fichiers d'authentification d'Apptainer : `$APPTAINER_AUTH_FILE` s'il est défini, sinon `~/.apptainer/docker-config.json` (issu de `apptainer registry login`) s'il existe, sinon `~/.docker/config.json` (issu de `docker login`). Connectez-vous avec l'un ou l'autre outil :
+
+```sh
+docker login ghcr.io
+apptainer registry login --username <user> docker://ghcr.io
+```
+
+Pour un registre donné, Peppy résout les identifiants dans cet ordre :
+
+1. L'assistant indiqué dans `credHelpers` pour ce registre.
+2. L'assistant par défaut indiqué dans `credsStore`.
+3. L'entrée du registre sous `auths` (nom d'utilisateur/mot de passe, jeton ou `identitytoken`).
+
+Les assistants d'identifiants s'exécutent en tant que `docker-credential-<name>` sur le `PATH` du démon. Sans identifiants, Peppy envoie des requêtes non authentifiées (ce qui fonctionne pour télécharger depuis des dépôts publics). Le fichier d'authentification est relu avant chaque téléchargement et chaque envoi, de sorte que les nouvelles connexions prennent effet sans redémarrer le démon.
+
+La publication nécessite une permission d'écriture (pour GitHub Container Registry, un jeton d'accès personnel disposant de la portée `write:packages`).
+
+## Publier un nœud [#publish-a-node]
+
+```sh
+peppy node publish <name>:<tag> [--platforms <platform>,...] [--idle-timeout <secs>] [--max-timeout <secs>] [--force]
+```
+
+Le nœud doit déjà être ajouté à la stack (`peppy node add <name>:<tag>`). Le démon compile le nœud pour la plateforme de l'hôte (exactement comme `peppy node build`) et pousse le fichier `.sif` vers `publish_repository` sous le tag `<name>.<tag>.<peppy version>.linux-<arch>` (par exemple, `camera.v1.v0.32.0.linux-amd64`).
+
+| Option | Effet |
+|------|--------|
+| `--platforms` | Plateformes supplémentaires, séparées par des virgules, à compiler et publier en plus de la plateforme de l'hôte (`linux/amd64`, `linux/arm64`). Voir [Compiler pour une autre architecture](#build-for-another-architecture). |
+| `--idle-timeout` | Délai d'inactivité de compilation par plateforme en secondes (identique à `peppy node build`). |
+| `--max-timeout` | Durée maximale de compilation par plateforme en secondes. Les plateformes étant compilées séquentiellement, le temps total peut atteindre cette valeur multipliée par le nombre de plateformes. |
+| `--force` | Annule toute compilation en cours du nœud et démarre la publication. |
+
+### Les vérifications [#the-checks]
+
+Avant de compiler quoi que ce soit, `peppy node publish` exécute ces vérifications préalables dans l'ordre. Le premier échec interrompt immédiatement la commande avec un message indiquant la marche à suivre :
+
+1. `publish_repository` est configuré sur le démon.
+2. Peppy est un build de release.
+3. Le nœud est un nœud conteneur (les nœuds processus sont refusés avec un lien vers le [guide des conteneurs](/fr/advanced_guides/containers/)).
+4. Le nœud ne provient pas d'un dépôt `oci` (aucune source locale n'existe pour le compiler).
+5. Chaque entrée de `--platforms` est `linux/amd64` ou `linux/arm64` (validé localement par la CLI).
+6. Le registre accepte un envoi avec les identifiants de cette machine.
+7. Les prérequis de compilation croisée sont présents pour toute plateforme différente de l'hôte dans `--platforms` : l'émulateur système QEMU et le micrologiciel UEFI sont installés, Peppy dispose de Lima et Apptainer pour cette architecture, l'image de base de `apptainer.def` prend en charge cette plateforme et (pour les nœuds Python) Peppy inclut l'extension native `peppylib` pour cette plateforme. Les builds de release embarquent Lima, Apptainer et `peppylib` pour toutes les plateformes Linux prises en charge.
+8. Tout tag déjà existant dans le registre pour une plateforme cible possède le **même condensat source (source digest)** que ce nœud. Les tags sont immuables et ne sont jamais écrasés.
+
+Le **condensat source** est le SHA-256 de l'arborescence préparée du nœud (à l'exclusion de `peppylib` embarqué pour les nœuds Python), afin que des sources identiques produisent le même condensat sur chaque machine et chaque plateforme. La commande l'affiche (par exemple, `` Source digest of `camera:v1`: sha256:9c1e... ``).
+
+- **Même condensat déjà publié :** la plateforme est ignorée et signalée comme `already published`.
+- **Condensat différent sur le même tag :** la publication échoue et affiche les deux condensats. Incrémentez le tag du nœud (par exemple `v2`) ou publiez sous une nouvelle version de Peppy (chaque release de Peppy utilise des tags distincts).
+
+### Ce qu'affiche la commande [#what-the-command-prints]
+
+La commande affiche en continu la sortie de compilation ainsi que la progression du hachage et de l'envoi (chaque 1 % et au moins une fois toutes les 10 secondes pendant le transfert), puis affiche une ligne de synthèse par plateforme :
+
+```text
+linux/amd64: pushed camera.v1.v0.32.0.linux-amd64 (sha256:4b7f...)
+linux/arm64: already published as camera.v1.v0.32.0.linux-arm64
+Published node camera:v1
+```
+
+Si la publication échoue pour au moins une plateforme demandée, la commande quitte avec une erreur indiquant combien de plateformes ont échoué.
+
+### Compiler pour une autre architecture [#build-for-another-architecture]
+
+Passez `--platforms` pour compiler pour l'autre architecture Linux en plus de celle de l'hôte (`--platforms linux/arm64` sur amd64, ou `--platforms linux/amd64` sur arm64). Inclure la plateforme de l'hôte lui-même ne provoque pas une double compilation.
+
+Les compilations croisées s'exécutent dans une machine virtuelle [Lima](https://lima-vm.io/) persistante utilisant l'émulation QEMU (`peppy-aarch64` pour `linux/arm64`, `peppy-x86_64` pour `linux/amd64`) sous Linux comme sous macOS. Peppy embarque Lima et Apptainer pour les deux architectures, mais vous devez installer QEMU et le micrologiciel UEFI sur l'hôte :
+
+| Système d'exploitation | Pour `linux/arm64` sur une machine amd64 | Pour `linux/amd64` sur une machine arm64 |
+|------------------|---------------------------------------|---------------------------------------|
+| macOS | `brew install qemu` | `brew install qemu` |
+| Debian, Ubuntu | `sudo apt install qemu-system-arm qemu-efi-aarch64` | `sudo apt install qemu-system-x86 ovmf` |
+| Fedora | `sudo dnf install qemu-system-aarch64-core edk2-aarch64` | `sudo dnf install qemu-system-x86-core edk2-ovmf` |
+| Arch Linux | `sudo pacman -S qemu-system-aarch64 edk2-aarch64` | `sudo pacman -S qemu-system-x86 edk2-ovmf` |
+
+Les compilations émulées sont nettement plus lentes que les compilations natives. Chaque plateforme se compile depuis sa propre copie de l'arborescence préparée avec des [caches de compilation](/fr/advanced_guides/containers/#build-caches-inside-container-builds) dédiés par architecture. L'image de base de votre fichier de définition doit prendre en charge la plateforme cible (`ghcr.io/peppy-bot/rust-cargo-base` et `ghcr.io/peppy-bot/python-uv-base` prennent en charge les deux).
+
+## Publier les nœuds d'une stack [#publish-the-nodes-of-a-stack]
+
+```sh
+peppy stack build <launcher> --publish [--platforms <platform>,...]
+```
+
+Chaque machine de la stack compile les nœuds conteneurs qui lui sont attribués et pousse leurs images `.sif` vers le `publish_repository` du **démon appelant**, en s'authentifiant avec les propres identifiants de registre de chaque machine. Passer `--platforms` (qui requiert `--publish`) compile et publie également ces plateformes supplémentaires sur chaque machine.
+
+Avant le démarrage de toute compilation, le démon appelant exécute localement les [vérifications](#the-checks) 1, 2 et 6, et chaque autre machine participante vérifie l'accès en écriture au registre lors de la réservation. Tout échec à ce stade interrompt l'ensemble de la commande en nommant la machine concernée. Les vérifications par nœud ou par plateforme n'interrompent pas le reste de la stack : les éléments ignorés figurent dans le rapport final pendant que les autres nœuds poursuivent :
+
+```text
+Publish report:
+  camera:v1@cn-atlas linux/amd64: pushed camera.v1.v0.32.0.linux-amd64 (sha256:4b7f...)
+  camera:v1@cn-atlas linux/arm64: not published: the base image docker.io/acme/camera-base:1.2 of apptainer.def has no linux/arm64
+  planner:v2@cn-atlas: not published: process node
+  arm_driver:v1@cn-pi: not published: comes from the oci repository oci://ghcr.io/acme/peppy-nodes
+```
+
+Si la publication échoue pour la plateforme d'un nœud conteneur, la commande termine l'affichage du rapport et quitte avec le code `4` (objectif en échec). Les nœuds processus et les nœuds provenant d'un dépôt `oci` apparaissent dans le rapport sans provoquer d'erreur.
+
+## Structure du registre [#registry-layout]
+
+Un seul dépôt OCI héberge tous les nœuds publiés. Chaque artefact représente un triplet `(nœud, version Peppy, plateforme)` :
+
+- **Tag :** `<node name>.<node tag>.<peppy version>.linux-<arch>` (`amd64` ou `arm64`). Les registres limitent les tags à 128 caractères ; un nœud dont le tag dépasse 128 caractères ne peut donc pas être publié.
+- **Manifeste :** manifeste d'image OCI de type d'artefact `application/vnd.peppy.node.v1` avec une configuration vide `application/vnd.oci.empty.v1+json`.
+- **Couche 1 (image `.sif`) :** type de média `application/vnd.sylabs.sif.layer.v1.sif`.
+- **Couche 2 (manifeste `peppy.json5`) :** type de média `application/vnd.peppy.node.manifest.v1+json5`. `peppy repo refresh` lit cette couche seule sans télécharger le fichier `.sif`.
+- **Annotations :** `bot.peppy.node.name`, `bot.peppy.node.tag`, `bot.peppy.version`, `bot.peppy.platform` et `bot.peppy.source-digest`. Les nœuds provenant d'un dépôt `git` incluent également `bot.peppy.source.url`, `bot.peppy.source.commit` et `bot.peppy.source.path`.
+
+Peppy ne supprime ni n'écrase jamais les tags. Supprimez les versions obsolètes de Peppy à l'aide des outils propres à votre registre.

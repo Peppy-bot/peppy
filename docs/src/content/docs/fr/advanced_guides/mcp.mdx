@@ -1,0 +1,835 @@
+---
+title: Exposition MCP
+description: Publier des parties choisies d'une stack Peppy à des clients MCP en tant que ressources, outils et tâches via le serveur intégré dans peppy
+sidebar:
+  order: 21
+---
+
+import { Code } from '@astrojs/starlight/components';
+import cameraAndRecordingExposure from '../../guides/snippets/exposures/camera_and_recording.json5?raw';
+import mcpLauncher from '../../guides/snippets/launchers/mcp_camera_and_recording.json5?raw';
+import frameworkControlsExposure from '../../guides/snippets/exposures/framework_controls.json5?raw';
+import frameworkControlsLauncher from '../../guides/snippets/launchers/mcp_framework_controls.json5?raw';
+
+Une **exposition MCP** rend certaines parties choisies d'une stack Peppy en cours d'exécution accessibles aux clients [Model Context Protocol](https://modelcontextprotocol.io). Un client peut consulter des images de caméra, regarder à travers une caméra, appeler des services et lancer des actions longues via un unique point de terminaison HTTP. Le client n'a besoin ni d'une session Peppy, ni d'accès à la couche de messagerie, ni même de savoir que le système utilise Peppy.
+
+Une exposition fonctionne sur liste d'autorisation. Dans un seul document, vous choisissez les membres de contrat à publier et attribuez à chacun un nom public stable, une description et des politiques d'exploitation. Un lanceur indique les expositions à servir, et le démon exécute le serveur MCP intégré dans le binaire `peppy` pour les desservir : un seul processus, un seul port sur la boucle locale, un point de terminaison par exposition. Rien n'est généré ni compilé. **Tout ce que vous ne nommez pas reste inaccessible via le point de terminaison.** Cela reste vrai même si un client devine un nom ou connaît le nom interne. Un client ne voit que les membres sélectionnés, même lorsque la stack sous-jacente en comporte bien davantage.
+
+Vous n'écrivez pas à la main les schémas publics de requête et de réponse. Peppy les dérive des contrats référencés et des [interfaces du démon](#daemon-targets), lors de la vérification puis de nouveau au démarrage du serveur, afin que les schémas publiés ne puissent jamais diverger des définitions sous-jacentes.
+
+## Ce que publie une exposition [#what-an-exposure-publishes]
+
+Une exposition s'appuie sur les [contrats](/fr/advanced_guides/contract_implementation/) implémentés par des instances de nœuds, ainsi que sur les [interfaces du démon](#daemon-targets) servies par peppy. Chaque type de communication Peppy possède son équivalent MCP :
+
+| Membre de contrat | Publié en tant que | Ce qu'un client peut faire |
+| --- | --- | --- |
+| [Topic](/fr/advanced_guides/topics/) | **Ressource** | Lire le dernier instantané conforme aux politiques et s'abonner aux mises à jour |
+| [Topic](/fr/advanced_guides/topics/) avec [`picture`](#picture-tools) | **Outil image**, à côté de la ressource | L'appeler et obtenir la dernière image au format image, accompagnée du reste du message |
+| [Service](/fr/advanced_guides/services/) | **Outil** | L'appeler et recevoir la réponse dans la même requête ; avec une [`representation`](#service-policies), l'image de la réponse au format image |
+| [Action](/fr/advanced_guides/actions/) | **Outil adossé à une action** | Exécuter l'objectif directement dans l'appel ou en tant que tâche MCP : obtenir un handle de tâche, suivre la progression, confirmer, annuler et se reconnecter |
+
+Une exposition qui déclare un [`call_record`](#the-call-record) publie également un outil qui lui est propre : les derniers appels de tous les outils qui ne sont pas en lecture seule, avec le client qui a effectué chacun d'eux et son issue.
+
+Le serveur prend en charge la révision MCP `2026-07-28` sur Streamable HTTP. Il inclut l'extension des tâches (SEP-2663), qu'un client active requête par requête ; un outil adossé à une action s'exécute comme une tâche pour un client qui déclare cette extension, et directement dans l'appel pour un client qui ne la déclare pas.
+
+## Le document d'exposition [#the-exposure-document]
+
+Une exposition est un document JSON5 autonome portant `peppy_schema: "mcp_exposure/v1"`. Son nom de fichier n'a aucune importance. Le couple `name:tag` de son manifeste l'identifie, [`peppy repo index`](/fr/advanced_guides/repositories/#index-a-repository) le découvre par son contenu, et un lanceur le cite par ce `name:tag`. Le manifeste peut aussi porter `labels`, une liste de chaînes libres destinées à faciliter la navigation dans le dépôt.
+
+Voici un exemple complet comportant deux cibles. La caméra fournit une ressource d'image, l'outil image qui montre son aperçu et deux outils. L'enregistreur fournit un outil `record_episode` qui crée une tâche et exige une confirmation.
+
+<Code code={cameraAndRecordingExposure} lang="json5" title="exposures/camera_and_recording.json5" />
+
+Elle pioche dans ces deux contrats :
+
+```json5
+// contracts/rgb_camera.json5
+{
+  peppy_schema: "contract/v1",
+  manifest: {
+    name: "rgb_camera",
+    tag: "v1",
+    description: ["A color camera: its pictures, the settings of its stream and its brightness."],
+  },
+  interfaces: {
+    topics: [
+      {
+        name: "video_stream",
+        description: "Each picture of the camera, with its size and its encoding.",
+        qos_profile: "sensor_data",
+        message_format: {
+          data: { $type: "array", $items: "u8", $description: "The pixels of the picture, in its encoding." },
+          encoding: "string",
+          width: "u32",
+          height: "u32",
+        },
+      },
+    ],
+    services: [
+      {
+        name: "video_stream_info",
+        description: "The size, the frame rate and the encoding of the stream.",
+        response_message_format: {
+          width: "u32",
+          height: "u32",
+          frames_per_second: "u8",
+          encoding: "string",
+        },
+      },
+      {
+        name: "set_brightness",
+        description: "Set the brightness of the camera, and give the brightness that it applied.",
+        request_message_format: { value: "i8" },
+        response_message_format: { applied: "i8" },
+      },
+    ],
+  },
+}
+```
+
+```json5
+// contracts/episode_recording.json5
+{
+  peppy_schema: "contract/v1",
+  manifest: {
+    name: "episode_recording",
+    tag: "v1",
+    description: ["A recorder of episodes: it records one episode for each goal, and counts the episodes of its session."],
+  },
+  interfaces: {
+    actions: [
+      {
+        name: "record_episode",
+        description: "Record an episode. The goal gives the name of the episode, each feedback gives the last frame that the recorder wrote, and the result gives the number of frames of the episode.",
+        goal_service: { request_message_format: { episode_name: "string" } },
+        feedback_topic: { message_format: { frame: "u32" } },
+        result_service: { response_message_format: { frames: "u32" } },
+      },
+    ],
+    services: [
+      {
+        name: "finish_session",
+        description: "End the session, and give the number of episodes that it recorded.",
+        response_message_format: { episodes_recorded: "u32" },
+      },
+    ],
+  },
+}
+```
+
+`finish_session` est actif sur l'enregistreur en cours d'exécution mais absent de l'exposition. Il demeure privé.
+
+### Les cibles sont logiques, pas des instances [#targets-are-logical-not-instances]
+
+Chaque clé sous `targets` nomme un **rôle**, et non un nœud en cours d'exécution. Une cible désigne exactement une source : `contract` pour les membres d'un contrat, ou `daemon` pour les membres d'une [interface du démon](#daemon-targets). Le manifeste du serveur déclare un emplacement `depends_on.contracts` par cible de contrat, avec le nom de la cible comme `link_id`, et le lanceur relie cet emplacement à une instance active au [déploiement](#deploy-it). La même exposition fonctionne donc sans modification avec une caméra simulée comme avec une caméra réelle. Le nom d'une cible obéit aux règles d'un nom de nœud, puisqu'il devient le `link_id` d'un emplacement.
+
+Une cible doit sélectionner au moins un membre, et une exposition doit déclarer au moins une cible.
+
+### Les contrats sont référencés par identité et, facultativement, par contenu [#contracts-are-referenced-by-identity-and-optionally-by-content]
+
+Le champ `contract` d'une cible nomme le contrat par `name:tag` et sélectionne des membres du contrat résolu sous cette identité. Un contrat peut évoluer sous son tag : les champs d'un message ou les [types d'échec](#refused-and-failed-calls) qu'il déclare. Le champ `sha256` est facultatif. Il s'agit d'un [épinglage d'auteur](/fr/advanced_guides/lockfiles/#author-pins-what-a-manifest-may-state) ayant le même sens partout dans Peppy :
+
+- **Présent :** le contrat résolu pour l'exposition doit présenter exactement cette empreinte. Un lancement ou une vérification de dépôt qui résout des octets différents refuse, en nommant l'empreinte épinglée et l'empreinte résolue.
+- **Absent :** le lancement épingle les octets du contrat qu'il résout, et l'exposition est validée par rapport à ceux-ci. L'exposition suit l'évolution du contrat dans son dépôt.
+
+La valeur correspond au hachage SHA-256 des octets exacts du document de contrat : `sha256sum contracts/rgb_camera.json5`. Épinglez lorsque les schémas publiés à vos clients ne doivent pas changer sans une republication délibérée de l'exposition.
+
+### Cibles du démon [#daemon-targets]
+
+Une **cible du démon** utilise `daemon: { name, tag }` au lieu de `contract` pour exposer des opérations intégrées du démon Peppy (telles que l'ajout ou le retrait de robots dans la stack). Les interfaces du démon sont compilées dans `peppy` au format de contrat et servies directement par le démon coordinateur.
+
+<Code code={frameworkControlsExposure} lang="json5" title="exposures/framework_controls.json5" />
+
+Règles principales des cibles du démon :
+
+- **Pas d'épinglage `sha256`** : chaque version de Peppy sert exactement un tag par interface du démon.
+- **Même syntaxe d'exposition** : les noms publics, descriptions et politiques fonctionnent exactement comme pour les cibles de contrat.
+- **Surfaces fixes uniquement** : ne peut pas figurer sur une [surface par robot](#per-robot-surfaces) (celles-ci routent chaque outil par `robot`).
+- **Portée (scope) plutôt que lien** : le démon relie l'emplacement automatiquement au démarrage ; le lanceur fournit donc [`daemon_scopes`](/fr/guides/launch_files/#daemon_scopes-optional) au lieu de `links`.
+- **Coordinateur pour les modifications** : une cible qui modifie la stack (`robot_membership`, ou une portée `robot_leases` nommant `lease`, `halt` ou `clear_halt`) s'exécute sur le démon coordinateur (pas de `core_node`, pas à l'intérieur d'une copie). Une cible `robot_leases` dont la portée ne nomme que `list`, `contract`, `check_move` et `changes` peut s'exécuter sur n'importe quelle machine.
+
+Les nœuds peuvent également appeler les interfaces du démon directement via `depends_on.daemon` ([Cibles du démon](/fr/advanced_guides/core_node_functions/#daemon-targets)).
+
+#### Les interfaces servies par peppy [#the-interfaces-peppy-serves]
+
+| Interface | Membres | Rôle |
+| --- | --- | --- |
+| `robot_membership:v1` | `list` (service), `join` / `remove` (actions) | Lister, ajouter et retirer des [copies](/fr/guides/launch_files/#copies) de robots dans les limites des options et fonctionnalités autorisées sur les machines fédérées. |
+| `robot_leases:v1` | `list`, `contract`, `take`, `release`, `offer`, `open`, `close`, `check_move`, `halt`, `clear_halt` (services) ; `changes`, `lease` (actions) | Inspecter la flotte, gérer les baux de robots, vérifier les autorisations de mouvement et déclencher l'arrêt global de la stack ([Baux de robots et arrêt global](/fr/advanced_guides/fleet/)). |
+
+Chaque serveur MCP reçoit automatiquement un emplacement `robot_leases:v1` (nommé `fleet`, sauf si l'exposition en déclare déjà un, raison pour laquelle `fleet` est réservé à cette interface) afin d'appliquer les règles [`moves_robot`](#members-that-move-a-robot). Tous les appels au démon sont autorisés selon l'expéditeur signé vérifié ([Les expéditeurs des appels vers un démon](/fr/advanced_guides/call_senders/)).
+
+**Membres de `robot_membership:v1` :**
+
+- **`list` (service, sans requête)** : renvoie `options` (la liste des `{ option, model, description, features, kind, capabilities_json }` autorisés, où `capabilities_json` est le texte JSON compact des `capabilities` déclarées par une option et n'est présent que lorsque l'option en déclare), `core_nodes` (tous les démons fédérés actifs), `this_core_node`, les `copies` actives (`{ name, option, core_node, features, running }`), `max_copies`, le `change` en cours (`{ action, name, option }` lorsqu'un ajout ou un retrait est en cours), `launcher` et `launch_copies` (les copies initiales démarrées par le lancement).
+- **`join` (action)** : requête `{ name, option, core_node, features: [{ feature, core_node }] }`. Diffuse un feedback `{ step, line }` (`launch`, `add`, `build`, `run`) et se termine par un résultat vide (ou échoue avec un type d'échec, un motif et les chemins des journaux). Équivalent à `peppy stack join OPTION:NAME@CORE_NODE --with ...`.
+- **`remove` (action)** : requête `{ name }`. Diffuse un feedback `{ step, line }` au fur et à mesure de l'arrêt des instances et se termine par un résultat vide. Équivalent à `peppy stack remove NAME`.
+
+En plus des cinq types d'échec intégrés de Peppy, `robot_membership:v1` définit `busy` (une autre opération de stack ou de nœud est en cours), `halted` (la stack est en arrêt global) et `leased` (un autre client détient un bail sur le robot ; voir [Baux](/fr/advanced_guides/fleet/#leases)).
+
+#### Portées [#scopes]
+
+Le lanceur configure les permissions de chaque cible du démon dans [`daemon_scopes`](/fr/guides/launch_files/#daemon_scopes-optional) (ou `set_daemon_scopes`). Pour `robot_membership:v1` :
+
+<Code code={frameworkControlsLauncher} lang="json5" title="launchers/mcp_framework_controls.json5" />
+
+- **`options`** : liste non vide d'options uniques d'axe de copie, chacune comportant `model` (identifiant de modèle, par exemple `openarm_v2`), `description` (200 caractères maximum), un champ `features` facultatif (de 1 à 6 éléments ; `features: []` est refusé ; noms uniques et axes uniques par option ; chaque entrée associe `feature` à `{ axis, option, description }`), et un champ `capabilities` facultatif (un objet JSON non vide de métadonnées de capacité, d'au plus 16 Ko sérialisé et imbriqué sur 8 niveaux au maximum).
+- **`max_copies`** : entier de `1` à `65535` plafonnant le nombre de copies simultanées de ces options.
+
+Au lancement et lors de [`peppy stack resolve`](/fr/guides/launch_files/#auditing-a-composed-launch), Peppy valide la portée en trois étapes successives :
+1. Chaque `option` appartient à un axe de copie (`zero_or_more` / `one_or_more`).
+2. Chaque `feature` sélectionne un axe propre valide et une option non vide sur cette option de robot.
+3. Chaque combinaison de fonctionnalités se compose proprement en tant que `join` au-dessus de la stack de base, et la copie de base (sans fonctionnalité) n'inclut déjà aucune fonctionnalité listée. Tous les nœuds de ces combinaisons sont précompilés sur le coordinateur en tant que [nœuds joignables](/fr/guides/launch_files/#building-the-nodes-a-join-brings).
+
+**Restriction des schémas :** le serveur MCP en cours d'exécution restreint ses schémas JSON publiés à la portée active (`join.option` limité aux options de la portée ; `features` limité aux fonctionnalités de la portée ou `[]` ; noms validés comme noms de nœuds principaux à l'exclusion de `self` ; `robot_leases` n'expose que les outils des membres de la portée ainsi que `check_move`, inclus dans toute portée). Les appels hors portée sont rejetés avant d'atteindre le démon et enregistrés comme `refused` dans le [journal des appels](#the-call-record). (`peppy mcp catalog` affiche les schémas non restreints puisque les portées sont définies par instance.)
+
+#### Ce que font les outils de `robot_membership` [#what-the-tools-of-robot_membership-do]
+
+- **`list`** : lit l'état courant de la stack et la présence dans la fédération à chaque appel (de sorte que les machines passant en ligne ou hors ligne apparaissent immédiatement). Renvoie `change` tant qu'un ajout ou un retrait d'une option de la portée est en cours, ainsi que `launch_copies` pour les copies démarrées par le lancement d'origine (chaque élément constitue une entrée valide pour `join`).
+- **`join`** : valide l'option, les fonctionnalités, l'unicité du nom et `max_copies` ; vérifie la disponibilité de la machine cible ; exécute le `join` avec les délais CLI par défaut et fournit à chaque instance ses `env_vars` ainsi que les valeurs [`env_from_launch`](/fr/guides/launch_files/#env_from_launch-optional) conservées lors du lancement de la stack, exactement comme `peppy stack join`. Les ajouts locaux sur le coordinateur réutilisent les artefacts précompilés en quelques secondes ; les parties distantes ou les lancements avec `--no-prebuild` compilent à la demande. Un seul `join` de `robot_membership` s'exécute à la fois (les appels concurrents renvoient `busy`). Les ajouts en échec reviennent en arrière (rollback) et indiquent les chemins des journaux.
+- **`remove`** : refuse les noms hors portée (`rejected`), arrête les instances sur les machines dans l'ordre inverse de démarrage, et renvoie `precondition_failed` si les règles de la stack interdisent le retrait (comme un plancher `one_or_more` ou un éditeur d'horloge actif) ou `busy` si une autre opération est en cours.
+- **Annulation et délais d'expiration** : annuler via `tasks/cancel`, fermer un appel direct ou dépasser `progress_timeout_ms` (qui compte ici sur l'horloge machine) annule l'objectif côté démon (`join` annule ses changements ; `remove` interrompt les arrêts suivants). Attendez que `list.change` se vide avant de lancer une autre modification.
+
+| Issue d'appel dans le [journal des appels](#the-call-record) | `outcome` | `failure_kind` |
+| --- | --- | --- |
+| Hors du schéma restreint | `refused` | |
+| Fonctionnalité invalide, copie inconnue ou expéditeur non autorisé | `refused` | `rejected` |
+| Nom de copie dupliqué ou limite `max_copies` atteinte | `refused` | `precondition_failed` |
+| `join` concurrent ou autre opération stack/nœud en cours | `refused` | `busy` |
+| Bloqué par un bail ou un arrêt global | `refused` | `leased` ou `halted` |
+| Terminé | `completed` | |
+| Échoué (y compris machine hors ligne) | `failed` | Type d'échec du démon |
+| Annulé par le client | `cancelled` | |
+| Démon silencieux ou objectif abandonné | `failed` | |
+
+### Noms publics [#public-names]
+
+`resource`, `tool` et `picture.tool` définissent les noms visibles par les clients. Vous choisissez ces noms librement ; ils n'ont pas à correspondre aux noms internes des membres. Tous les noms publics partagent **un seul espace de noms sur l'ensemble de l'exposition**. Une ressource et un outil ne peuvent pas porter le même nom, même entre cibles différentes. Les noms doivent compter entre 1 et 128 caractères et n'utiliser que des lettres ASCII, des chiffres, `_`, `-` ou `.`. Un `.` ne peut être ni le premier ni le dernier caractère, ni se trouver à côté d'un autre `.`.
+
+L'URI d'une ressource dérive de son nom sous la forme `peppy://resource/<name>`.
+
+Chaque exposition dispose de son propre point de terminaison et de son propre catalogue : deux expositions servies par un même processus peuvent donc réutiliser un même nom public sans conflit.
+
+## Politiques [#policies]
+
+Les politiques encadrent la manière dont chaque membre publié peut être utilisé. Vous les déclarez pour chaque membre, et le serveur en cours d'exécution les applique.
+
+### Politiques de topic [#topic-policies]
+
+| Champ | Obligatoire | Rôle |
+| --- | --- | --- |
+| `freshness.max_age_ms` | oui | Considère un instantané plus ancien que cette durée, sur l'[horloge de l'instance du serveur](#which-clock-a-field-counts-on), comme périmé au lieu de le renvoyer comme actuel |
+| `update.max_hz` | oui | Limite la fréquence de rafraîchissement de l'instantané et de notification des abonnés, sur l'horloge de l'instance du serveur. Les messages plus rapides sont écartés **avant** tout décodage ou transcodage |
+| `representation` | non | Interprète le message comme une image et publie son visuel dans un codec donné, en tant que blob séparé du reste du message (voir ci-dessous) |
+| `max_result_bytes` | conditionnel | Plafond sur le contenu de l'instantané après application de la représentation : le document sérialisé plus, avec une représentation, le texte base64 du blob |
+| `on_oversize` | conditionnel | Comportement lorsque le contenu dépasse ce plafond : `downscale` (ré-encoder assez petit pour tenir) ou `reject` (signaler la lecture en échec) |
+| `picture` | non | Publie également l'image via un [outil image](#picture-tools). Requiert une représentation `jpeg` |
+
+Le format du message détermine si la politique de taille est obligatoire :
+
+- Une charge utile ayant une **taille maximale statique** ne contient que des scalaires de taille fixe, des tableaux de longueur fixe ou des objets imbriqués composés de ces types. `max_result_bytes` est facultatif. Si vous le définissez, il doit être au moins égal à la taille maximale possible. Ne définissez pas `on_oversize`, car la charge utile ne peut pas dépasser cette limite.
+- Une charge utile **sans taille maximale statique** contient un `string`, un `bytes` ou un tableau de longueur variable, comme une image de caméra. Vous devez définir à la fois `max_result_bytes` et `on_oversize` pour borner ce qu'une lecture peut renvoyer.
+
+Une `representation` d'image associe les membres du propre format de message du topic par rôle :
+
+```json5
+representation: {
+  image: "jpeg",     // `png16` for a 16-bit single-channel picture, `png` for a grid of cells (see below), or `raw`, which passes the picture bytes through untouched
+  quality: 80,       // `jpeg` only; `png16` is lossless and `raw` has no encode step
+  fields: {
+    data: "data",         // `bytes` or an array of `u8`
+    encoding: "encoding", // `string`
+    width: "width",       // `u8`, `u16`, or `u32`
+    height: "height",     // `u8`, `u16`, or `u32`
+  },
+  depth_range: { near: 100, far: 10000 },  // `jpeg` only; how a `z16` depth picture renders
+}
+```
+
+Les quatre champs, ainsi que les quatre d'une [image de grille](#grid-pictures), doivent désigner des membres racine obligatoires (non `$optional`) du bon type. Le runtime a besoin des quatre valeurs pour interpréter une image. `jpeg` transcode les images `rgb8` et `bgr8`, ainsi que les images de profondeur `z16` accompagnées d'un `depth_range` ; `png16` transcode les images à un échantillon non signé 16 bits petit-boutiste par pixel, étiquetées `z16`, `mono16` ou `16UC1` (comme une carte de profondeur), et écrit l'image en PNG 16 bits sous l'encodage `png`. Une image déjà étiquetée `jpeg` ou `mjpeg` sous `jpeg` passe sans modification ; une image `png` sous `png16` passe telle quelle une fois vérifié qu'elle se décode en monocanal 16 bits, tout autre PNG étant refusé. Une image 16 bits conserve un échantillon source par pixel de sortie.
+
+Une représentation `jpeg` restitue les images `rgb8` et `bgr8` en couleur, et les images de profondeur 16 bits étiquetées `z16`, `mono16` ou `16UC1` (une mesure `u16` petit-boutiste par pixel, 0 indiquant l'absence de mesure) en niveaux de gris. `depth_range` fixe la plage de mesures couverte par l'image, dans les propres unités de l'image de profondeur, afin qu'une nuance corresponde toujours à la même distance sur chaque image lue par un client : une mesure à `near` ou plus proche s'affiche en blanc, une mesure à `far` ou plus lointaine en noir, les valeurs intermédiaires selon une proportion linéaire, et 0 en noir. `near` doit être strictement supérieur à 0 et strictement inférieur à `far`. Une image `z16` reçue sur une représentation sans `depth_range` est refusée, et déclarer `depth_range` sur une représentation `raw` est une erreur d'analyse.
+
+Un instantané avec représentation comporte deux parties, servies chacune comme un contenu distinct lors d'une lecture :
+
+- Le **document** est le message au format JSON, sans le membre nommé par `fields.data`. Après un transcodage, il porte le libellé d'encodage et les dimensions de l'image publiée ; sous `png`, le nombre de colonnes, de lignes et la taille de cellule de la grille dessinée.
+- Le **blob** est l'image dans le codec de la représentation, sous le type MIME correspondant :
+
+| `representation.image` | Type MIME du blob |
+| --- | --- |
+| `jpeg` | `image/jpeg` |
+| `png` | `image/png` |
+| `png16` | `image/png` |
+| `raw` | `application/octet-stream` |
+
+Un instantané d'un topic sans représentation se résume au seul document : l'ensemble du message en JSON.
+
+Une cible peut sélectionner un même membre topic plusieurs fois, chaque entrée ayant son propre nom de `resource`, sa propre représentation et ses propres politiques, et conservant son propre instantané : une image de profondeur peut ainsi se lire en `jpeg` pour qu'un modèle estime les distances, et en `png16` sans perte pour qu'un programme la décode.
+
+#### Images de grille [#grid-pictures]
+
+Une représentation `png` dessine une grille de cellules, telle qu'une carte ou une carte de coûts (costmap), sous forme d'image sans perte lisible par un modèle, et requiert le champ `grid` précisant la signification des cellules :
+
+```json5
+representation: {
+  image: "png",
+  grid: "occupancy",   // or `costs`
+  fields: {
+    data: "cells",              // `bytes` or an array of `u8`: one byte per cell
+    width: "columns",           // `u8`, `u16`, or `u32`
+    height: "rows",             // `u8`, `u16`, or `u32`
+    cell_size: "cell_size_m",   // `f32` or `f64`: the side of a cell
+  },
+}
+```
+
+`data` contient les cellules ligne par ligne à partir du plus petit y, chaque ligne à partir du plus petit x, et `fields` ne nomme aucun `encoding`. L'image comporte un pixel par cellule avec le y le plus élevé en haut. `grid: "occupancy"` lit les cellules comme des données `nav_msgs/OccupancyGrid` (de 0 à 100, et 255 pour inconnu) et les dessine dans les couleurs de carte RViz : 0 blanc jusqu'à 100 noir, inconnu gris-vert, et les valeurs 101 à 254 (non définies par le message) dans les tons verts puis rouge vers jaune de RViz. `grid: "costs"` lit les coûts Nav2, les projette sur 0 à 100 et inconnu (255) sur -1 comme le fait l'éditeur de costmap de Nav2, puis les dessine dans les couleurs de costmap RViz : bleu vers rouge, inscrit (253) cyan, létal (254) violet, inconnu (255) gris-vert, et libre (0) blanc (que RViz rend transparent par-dessus la carte).
+
+Une réduction de résolution (`downscale`) divise la grille par deux en blocs de 2 × 2 cellules à partir des plus petits x et y, comme le fait le sous-échantillonneur de costmap de Nav2, et retient une cellule par bloc : sous `costs`, le coût le plus élevé, si bien que l'inconnu l'emporte sur le létal comme dans Nav2 ; sous `occupancy`, une cellule occupée (65 à 100), puis une cellule inconnue (au-dessus de 100), puis la valeur la plus élevée, de sorte qu'un mur épais d'une cellule survit à chaque division par deux. À chaque division, les membres du document nommés par `width` et `height` prennent les comptes divisés par deux arrondis au supérieur, et celui nommé par `cell_size` double. Le pixel en bas à gauche de l'image représente la cellule aux plus petits x et y ; après division d'une dimension impaire, l'image déborde donc au plus d'une cellule source au-delà du x ou du y maximal. Une grille sans aucune cellule est renvoyée sous forme du document seul, sans le membre nommé par `fields.data`, sur un topic comme sur un service.
+
+#### Outils image [#picture-tools]
+
+`picture` publie l'image d'un topic via un outil, en complément de la ressource, pour un modèle qui consulte lui-même la caméra : l'image d'un résultat d'outil est le format dans lequel un client transmet une image au modèle.
+
+```json5
+picture: {
+  tool: "front_camera.look",  // a public name, in the one namespace of the exposure
+  description: "Look through the front-facing camera: its latest picture.",
+}
+```
+
+Le topic doit porter `representation.image: "jpeg"`, le format visuel destiné au modèle. Un topic sous `png16`, `raw` ou `png` sert son image uniquement via sa ressource : une image `png16` ou `raw` est destinée à un programme, et une grille `png` vide se réduit au seul document sans image à renvoyer par l'outil. Retirez `picture` d'un tel topic et lisez son image depuis sa ressource. L'outil répond directement dans l'appel, à partir de l'instantané renvoyé par une lecture de la ressource du topic et selon la même politique de fraîcheur. Il n'envoie rien sur le graphe Peppy. Sur une surface fixe, il ne prend aucun argument ; sur une [surface par robot](#per-robot-surfaces), il prend les arguments de routage de sa cible.
+
+### Politiques de service [#service-policies]
+
+| Champ | Obligatoire | Rôle |
+| --- | --- | --- |
+| `operation` | oui | `read_only` ou `mutating`, annoncé au client. Un travail long relève d'une action ; il n'existe donc pas de troisième valeur |
+| `deadline_ms` | oui | Temps d'attente maximal de l'appel, sur l'horloge machine, avant de retourner une erreur d'outil |
+| `restrict` | non | Bornes inclusives `min`/`max` restreignant des champs numériques de la requête |
+| `representation` | non | Interprète la réponse comme une image et renvoie son visuel au format image, séparément du reste de la réponse (voir ci-dessous) |
+| `max_result_bytes` | non | Plafond sur le résultat d'outil sérialisé : le document sérialisé plus, avec une représentation, le texte base64 de l'image. Une réponse plus grande produit une erreur d'outil |
+| `on_oversize` | non | Comportement si le résultat dépasse ce plafond : `downscale` (ré-encoder l'image assez petite pour tenir ; requiert une représentation `jpeg`, `png` ou `png16`) ou `reject` (erreur d'outil). Requiert `max_result_bytes` |
+
+La `representation` d'un service est identique à la [`representation` d'un topic](#topic-policies), appliquée aux membres de la réponse du service : `fields.data` nomme le membre de réponse portant l'image, et les trois autres son libellé d'encodage et ses dimensions, ou les colonnes, lignes et taille de cellule d'une grille, avec les mêmes types que pour un topic. L'outil répond d'abord avec l'image, puis avec le reste de la réponse en tant que texte et contenu structuré. Une image `jpeg`, `png` ou `png16` est renvoyée comme bloc image dans le codec de la représentation, comme le fait un [outil image](#picture-tools). Une image `raw` est destinée à un programme : une ressource intégrée de type `application/octet-stream` à l'URI `peppy://tool/<tool>/frame`, qu'un client ne transmet pas comme image à son modèle. Son schéma de sortie publié est celui de ce document : la réponse sans le membre dont provient l'image. Une réponse dont l'image est vide est renvoyée sous forme du document seul. Un service qui ne peut pas répondre renvoie une réponse d'erreur, qui parvient au client sous la forme de l'erreur d'outil d'un [appel en échec](#refused-and-failed-calls). Une image impossible à décoder produit une erreur d'outil.
+
+```json5
+{
+  member: "render_view",
+  tool: "scene.look",
+  description: "Look at the simulated world from a free viewpoint.",
+  operation: "read_only",
+  deadline_ms: 10000,
+  representation: {
+    image: "jpeg",
+    quality: 80,
+    fields: { data: "data", encoding: "encoding", width: "width", height: "height" },
+  },
+  max_result_bytes: 524288,
+  on_oversize: "downscale",
+}
+```
+
+`restrict` resserre un intervalle numérique sans changer le type déclaré dans le contrat. Chaque clé nomme un **membre racine du format de requête**. Peppy ajoute ces bornes dans le schéma d'entrée publié sous forme de `minimum` et `maximum`, afin que les clients connaissent l'intervalle autorisé. Le point de terminaison rejette les valeurs hors plage avant de rien envoyer au graphe Peppy.
+
+Chaque borne doit convenir au type du membre. Par exemple, la validation rejette `min: -200` pour un `i8`. Vous ne pouvez pas restreindre un membre `u64` ou `i64`, car son schéma public utilise une chaîne décimale plutôt qu'un nombre JSON. Utilisez un type plus étroit dans le contrat si vous avez besoin de bornes numériques.
+
+### Politiques d'action [#action-policies]
+
+| Champ | Obligatoire | Rôle |
+| --- | --- | --- |
+| `operation` | oui | `long_running`, seule valeur possible ; les actions sont longues par définition |
+| `deadline_ms` | l'un des deux | Échéance globale de l'objectif : durée maximale d'exécution de l'objectif, sur l'[horloge de l'instance du serveur](#which-clock-a-field-counts-on) |
+| `progress_timeout_ms` | l'un des deux | Durée maximale pendant laquelle l'objectif peut rester sans signe de progression, sur l'horloge de l'instance du serveur. L'objectif peut tourner tant qu'il progresse, jusqu'à un jour sous forme de tâche. L'action doit déclarer un `feedback_topic` |
+| `safety_sensitive` | non | Annonce que l'appel modifie le monde physique. Vaut `false` par défaut |
+| `confirmation_required` | non | La tâche attend à l'état `input_required` et n'envoie aucun objectif tant que le client n'a pas confirmé via `tasks/update`, dans le délai `deadline_ms` mesuré sur l'horloge machine. Un client dépourvu de l'extension des tâches ne peut pas appeler l'outil. Incompatible avec `progress_timeout_ms`. Vaut `false` par défaut |
+
+Une action doit déclarer exactement l'un de `deadline_ms` ou `progress_timeout_ms` :
+
+- **`deadline_ms`** plafonne la durée totale d'exécution. Le feedback ne prolonge pas cette limite. Lorsque le temps s'écoule, l'appel ou la tâche échoue avec un message d'échéance et le point de terminaison annule l'objectif sur le fournisseur.
+- **`progress_timeout_ms`** plafonne le silence entre signes de progression (utile lorsque la durée dépend de facteurs externes comme un téléchargement lent). Chacun des événements suivants réinitialise la fenêtre : l'admission de l'objectif, chaque message de feedback (y compris ceux qui échouent au décodage, qui sont journalisés et masqués au client) et la fin du flux de feedback. La lecture du résultat final après la fin du flux bénéficie d'une fenêtre sur l'horloge machine. Lorsqu'une fenêtre expire en silence, l'appel ou la tâche échoue avec `no progress within <N> ms; the endpoint stopped following the goal and cancelled it` et annule l'objectif.
+
+Ces deux limites bornent également l'attente initiale d'admission de l'objectif par le fournisseur (`deadline_ms` ou une fenêtre `progress_timeout_ms` sur l'horloge machine). Si cette attente expire, l'appel échoue ; le point de terminaison n'envoie d'annulation que si le fournisseur a déjà accusé réception de l'objectif.
+
+**Annulation sous `progress_timeout_ms` :** lorsque le client annule l'objectif, le point de terminaison transmet l'annulation et continue de suivre l'objectif sous la même fenêtre de progression :
+
+- Si l'objectif aboutit, il renvoie le résultat normalement.
+- S'il se termine annulé, il renvoie le résultat du fournisseur en tant qu'[objectif annulé](#cancelled-goals).
+- S'il reste silencieux pendant une fenêtre complète, il échoue avec `no progress within <N> ms; a cancel was sent and the provider did not answer it`.
+- Si le fournisseur répond que l'objectif est déjà terminé, le point de terminaison récupère immédiatement le résultat (ou échoue avec `the goal ended, but its result is no longer readable` s'il a expiré).
+- Si le fournisseur ne reconnaît pas l'objectif, il échoue avec `a cancel was sent and the provider does not know the goal`.
+- Si l'envoi de l'annulation échoue ou expire, il échoue avec `a cancel was sent and failed: <error>` et journalise un avertissement (l'objectif peut encore être en cours).
+
+`progress_timeout_ms` suppose que le fournisseur n'émet de feedback que lorsqu'un progrès réel survient (un feedback périodique sur minuterie masquerait un objectif bloqué). L'attente d'une confirmation utilisateur ne produisant aucun progrès, `progress_timeout_ms` ne peut pas être combiné avec `confirmation_required`.
+
+Les outils des [cibles du démon](#daemon-targets) suivent les mêmes règles (voir [Ce que font les outils de `robot_membership`](#what-the-tools-of-robot_membership-do)). La seule exception concerne un [membre qui déplace un robot](#members-that-move-a-robot) : après une fenêtre de silence, l'appel échoue avec `no progress within <N> ms; the goal moves a robot, so the endpoint follows it on until it ends, and cancels it at a halt of the stack`, sans annuler l'objectif.
+
+### Sur quelle horloge compte chaque champ [#which-clock-a-field-counts-on]
+
+Le serveur est une instance de la stack, dotée de sa propre [horloge](/fr/advanced_guides/system_clock/) : celle de la machine, ou le domaine simulé nommé par son `framework.clock`.
+
+| Champ | Horloge |
+| --- | --- |
+| `deadline_ms` et `progress_timeout_ms` d'une action | L'horloge de l'instance. Sur une [cible du démon](#daemon-targets), l'horloge machine : le travail du démon, comme compiler les nœuds d'un robot qui rejoint la stack, prend du temps machine |
+| `freshness.max_age_ms`, `update.max_hz` | L'horloge de l'instance |
+| `deadline_ms` d'un service | L'horloge machine |
+
+Dans une simulation, un objectif bénéficie ainsi de sa limite dans le temps où évolue son robot. Une simulation en pause suspend cette limite avec le robot, et une simulation à demi-vitesse accorde deux fois la durée en temps machine. Le client peut annuler l'objectif à tout moment, y compris pendant une pause de la simulation : l'annulation parvient au fournisseur et l'objectif se termine selon la réponse du fournisseur. Un fournisseur qui disparaît termine l'objectif comme abandonné.
+
+Une simulation en pause maintient également l'instantané d'une ressource aussi frais qu'au début de la pause. Une simulation qui réinitialise son temps met fin aux instantanés antérieurs à la réinitialisation : une lecture est refusée, comme pour une ressource n'ayant pas encore d'instantané, jusqu'à l'arrivée du message suivant. Le point de terminaison admet immédiatement ce message, quel que soit `update.max_hz`.
+
+Les attentes d'une réponse unique comptent sur l'horloge machine : l'admission d'un objectif, la réponse à une annulation, le résultat d'un objectif dont le feedback est terminé, la confirmation d'une tâche et une lecture de ressource en attente du prochain message. Il en va de même pour le TTL d'une tâche (voir [Ce que voit un client](#what-a-client-sees)).
+
+### Membres qui déplacent un robot [#members-that-move-a-robot]
+
+Les contrats marquent les membres provoquant un mouvement physique ou modifiant un équipement avec `moves_robot` (voir [Marques](/fr/advanced_guides/contract_implementation/#marks)). Pour tout outil adossé à un membre `moves_robot`, le serveur MCP applique les [règles de sûreté de la flotte](/fr/advanced_guides/fleet/) de la stack :
+
+- **Vérification avant appel :** avant de transmettre l'appel, le serveur appelle `check_move` sur le démon coordinateur pour l'instance cible. En cas de refus, l'appel n'atteint jamais le fournisseur ; il échoue avec `the stack refused the move: <kind>: <message>` (où `<kind>` vaut `halted`, `leased` ou `not_leased`), renseigne `outcome: "refused"`, `failure_kind` et `message` dans `structuredContent` (ou l'erreur de la tâche), et enregistre `refused` dans le [journal des appels](#the-call-record). Si le démon ne répond pas, l'appel est également refusé (`"the daemon did not answer the move check of <instance>: ..."`).
+- **Suivi des arrêts globaux :** pendant qu'un objectif `moves_robot` s'exécute, le serveur s'abonne aux `changes` de la flotte. Tout arrêt global (halt) à une révision plus récente que la vérification de mouvement de l'objectif annule immédiatement l'objectif et attend le résultat final du fournisseur (les arrêts antérieurs à la vérification sont ignorés).
+- **Sécurité positive (fail-closed) en cas de perte du flux d'arrêt :** si l'abonnement à `changes` s'interrompt de façon inattendue (refus du démon, déconnexion ou redémarrage du routeur), le serveur annule immédiatement tous les objectifs `moves_robot` actifs et se réabonne lors de l'objectif suivant.
+- **Pas d'annulation automatique sur dépassement de délai :** si le client cesse d'attendre à cause de `deadline_ms`, `progress_timeout_ms` ou du TTL de la tâche, le serveur n'annule **pas** un objectif `moves_robot`. Il continue de le suivre jusqu'à son terme (en réessayant les lectures de résultat tant que le fournisseur est vivant) et l'annule toujours en cas d'arrêt global de la stack. Une annulation explicite du client (`tasks/cancel` ou fermeture de l'appel) annule l'objectif normalement.
+- **Aucun bail détenu :** le serveur MCP ne prend jamais de bail lui-même. Les appels visant un robot loué par un autre client sont refusés avec `leased` jusqu'à ce que le détenteur ouvre ou libère ce bail.
+
+### Le journal des appels [#the-call-record]
+
+Une exposition peut tenir un journal des appels modifiant l'état reçus par son point de terminaison, et le publier au moyen d'un outil :
+
+```json5
+// Beside `server` and `targets`.
+call_record: {
+  tool: "robot.recent_calls",  // a public name, in the one namespace of the exposure
+  description: "The last state-changing calls of this endpoint, newest first, each with how it ended: its outcome, and the failure kind and message of a refused or failed call.",
+  keep: 200,  // how many calls the endpoint keeps, 1 to 1000
+},
+```
+
+Le point de terminaison enregistre chaque appel d'un outil qui n'est pas en lecture seule (tout service `mutating` et toute action, qu'elle s'exécute dans l'appel ou en tant que tâche) et conserve les `keep` derniers en mémoire pendant la durée de vie du processus. L'outil ne prend aucun argument, est annoncé en lecture seule, n'enregistre aucune entrée pour ses propres appels et renvoie `{ calls: [...] }`, du plus récent au plus ancien. Chaque entrée comporte :
+
+| Champ | Signification |
+| --- | --- |
+| `started_at` | Instant de début de l'appel, au format RFC 3339 sur l'horloge temps réel de l'hôte, même sur un point de terminaison dont la fraîcheur repose sur le temps simulé |
+| `client` | Le `name` et la `version` déclarés par le client comme son implémentation, ou `null` si sa requête n'en mentionnait aucun |
+| `tool` | L'outil appelé |
+| `arguments` | Les arguments tels qu'envoyés, lorsque leur JSON mesure 1024 octets ou moins ; `null` sinon |
+| `arguments_bytes` | La taille en octets du JSON des arguments |
+| `outcome` | `running`, `completed`, `failed`, `cancelled` ou `refused` |
+| `failure_kind` | Le [type d'échec](#refused-and-failed-calls) renvoyé par le fournisseur pour un appel refusé ou échoué, sinon `null` |
+| `message` | Ce qui a mis fin à un appel non terminé avec succès : le message du fournisseur pour un appel refusé ou échoué, le motif d'un appel annulé, ou le message du point de terminaison ; `null` pour un appel en cours ou terminé avec succès |
+| `duration_ms` | Durée d'exécution de l'appel, une fois terminé |
+
+L'entrée ne conserve rien du résultat : un objectif abouti et une réponse réussie valent succès. L'entrée d'une tâche reste à `running` jusqu'à sa fin, tout comme celle d'un appel fermé par son client jusqu'à ce que le fournisseur termine l'objectif annulé. Un appel se conclut par :
+
+- `completed` lorsque l'objectif aboutit ou que le service renvoie sa réponse.
+- `refused` lorsque le fournisseur refuse l'objectif, avec le type d'échec qu'il fournit ; ou lorsque l'appel n'a jamais atteint le fournisseur (arguments non conformes au schéma publié, robot ou membre inexistant, absence de l'extension des tâches requise ou aucun fournisseur lié). Seul un refus du fournisseur porte un `failure_kind`.
+- `failed` lorsque l'objectif échoue ou que le service renvoie une réponse d'erreur, avec le type d'échec du fournisseur ; ou lorsque l'appel n'a pas atteint une issue fournie par le fournisseur (échéance dépassée, confirmation non reçue à temps, fenêtre de progression sans signe de progrès, erreur de transport, objectif abandonné par le fournisseur, type d'échec non déclaré par le membre, débordement du tampon de feedback, ou TTL de tâche expiré avant la fin de l'objectif, `the task expired before its goal ended; the endpoint cancelled the goal`, ou avant son démarrage, `the task expired before its goal started`). Seul un échec du fournisseur porte un `failure_kind`.
+- `cancelled` lorsque l'objectif se termine annulé, avec son motif, par exemple parce que son client a annulé la tâche ou fermé l'appel ; ou lorsque la tâche s'est terminée avant le démarrage de son objectif (confirmation refusée ou annulation par le client pendant l'attente de confirmation).
+
+Le journal consigne uniquement les appels des clients MCP sur ce point de terminaison. Un mouvement commandé par téléopération ou par un autre nœud de la stack n'y figure pas. Lorsqu'un client découvre le robot dans un état qu'il n'a pas commandé, le journal permet de savoir si un autre client du point de terminaison en est à l'origine et, lorsqu'aucune entrée ne l'explique, qu'aucun client ne l'a fait.
+
+## Les schémas publiés [#the-published-schemas]
+
+Vous ne définissez pas les structures de requête et de réponse dans l'exposition. Peppy les dérive des déclarations [`message_format`](/fr/reference/message_format/) du contrat. Le catalogue enregistre la version de la table de correspondance utilisée pour produire les schémas. Le schéma d'une ressource munie d'une représentation est le schéma de son document : le message sans le membre transporté dans le blob. Il sert aussi de schéma de sortie à l'outil image du topic, et un service muni d'une représentation publie de la même manière le schéma de son document.
+
+La plupart des types correspondent directement à JSON. Voici les règles importantes de correspondance, notamment pour les types que JSON ne peut pas représenter directement :
+
+| `message_format` | Schéma JSON publié | Raison |
+| --- | --- | --- |
+| `bool`, `string`, `f32`, `f64` | `boolean`, `string`, `number` | Direct |
+| `u8`…`u32`, `i8`…`i32` | `integer` avec `minimum`/`maximum` | La plage propre du type est publiée |
+| `u64`, `i64` | `string` avec un `pattern` décimal canonique | Les nombres JSON perdent en précision au-delà de 2<sup>53</sup> |
+| `time` | `string`, `format: "date-time"` | RFC 3339, secondes fractionnaires conservant toute la précision à la nanoseconde |
+| `bytes`, tableau de `u8` | `string`, `contentEncoding: "base64"` | Identiques sur le réseau, ils partagent donc un rendu unique. Une longueur fixe en octets fixe exactement la longueur base64 |
+| Autres tableaux | `array` avec `items` ; une longueur fixe définit `minItems`/`maxItems` | Direct |
+| Objets imbriqués | `object` avec une propriété par champ | Direct |
+| Champ `$optional`, à toute profondeur | Omis du `required` de son objet | Direct |
+| [`$description`](/fr/reference/message_format/#description-modifier) d'un champ | `description` de sa propriété | Direct |
+
+Les schémas d'entrée et de sortie de chaque outil, ressource et tâche reprennent le `$description` de chaque champ, et une [portée](#scopes) qui restreint une propriété conserve sa description. La description d'un outil, d'une ressource ou d'une tâche est celle que lui donne l'exposition.
+
+Les noms de propriétés publics suivent l'orthographe `snake_case` du DSL. L'encodage réseau interne utilise `lowerCamelCase` à la place. Chaque schéma d'objet dérivé définit `additionalProperties: false`.
+
+## Vérification [#check-it]
+
+Une exposition est vérifiée là où elle est publiée, par le contrôle du dépôt, puis de nouveau par chaque lancement qui la sert. Les deux lisent les contrats via les caches de dépôts locaux (exécutez donc d'abord [`peppy repo refresh`](/fr/advanced_guides/repositories/#refresh-the-index) sur la machine) et lisent les interfaces du démon directement dans le binaire `peppy` qui les exécute. Aucune de ces vérifications ne nécessite un démon actif.
+
+```sh
+peppy repo index . --check --validate-mcp-exposures   # the index, then every exposure against its contracts
+peppy mcp catalog camera_and_recording:v1             # the catalog an endpoint for the exposure advertises
+```
+
+`peppy repo index --check --validate-mcp-exposures` valide chaque exposition listée dans l'index du dépôt par rapport aux contrats et aux interfaces du démon qu'elle référence et signale **toutes** les violations de **toutes** les expositions en une seule fois, afin de corriger un document en une passe. Un contrat impossible à résoudre dans les caches produit une erreur nommant ce contrat, jamais un succès. Un fichier déclarant le schéma d'exposition mais impossible à analyser (par exemple un document revendiquant deux fois le même nom public) ne figure dans aucun index ; la vérification le signale donc par son chemin au lieu de le laisser passer inaperçu. Exécutez cette vérification dans la CI du dépôt, comme le fait [mcp-hub](https://github.com/Peppy-bot/mcp-hub) : un hub ne pourra ainsi jamais fusionner une exposition qu'un lancement refuserait.
+
+```text
+2 exposures do not validate:
+  - mcp_exposure `camera_and_recording:v1` (exposures/camera_and_recording.json5):
+    - target `front_camera` selects service member `set_brightnes`, but contract `rgb_camera:v1` declares no such service (declared services: `video_stream_info`, `set_brightness`)
+  - mcp_exposure `recording_only:v1` (exposures/recording_only.json5):
+    - contract `episode_recording:v1` not in contract cache; run `peppy repo refresh`
+```
+
+`peppy mcp catalog <name:tag>` affiche le catalogue que le serveur dérive pour une exposition : chaque ressource, outil, tâche et outil image avec son nom public, sa description, ses politiques et ses schémas JSON dérivés, le journal des appels si l'exposition en déclare un, ainsi que l'identité annoncée par le point de terminaison, les emplacements de contrat créés par ses cibles de contrat (`contracts`) et l'interface nommée par chaque cible du démon (`daemon_targets`). C'est exactement ce qu'un point de terminaison actif renvoie via la découverte et les méthodes de listage ; c'est donc le document à consulter pour voir ce que verra un client. Pour une cible du démon, il affiche les schémas de l'interface sans la restriction d'une [portée](#scopes) : un point de terminaison actif les restreint avec la portée fournie par son lanceur, qui appartient à l'instance et non à l'exposition. Le catalogue est dérivé à la demande et n'est jamais versionné.
+
+```json
+{
+  "bundle_format": 1,
+  "schema_mapping_version": 1,
+  "exposure": { "name": "camera_and_recording", "tag": "v1" },
+  "server": {
+    "title": "OpenArm camera and recording",
+    "instructions": "Observe the front camera and record teleoperation episodes."
+  },
+  "contracts": [
+    { "name": "rgb_camera", "tag": "v1", "sha256": "44527ab0…fb736ab", "link_id": "front_camera" },
+    { "name": "episode_recording", "tag": "v1", "sha256": "a4cfd6ec…f177c0d2", "link_id": "recorder" }
+  ],
+  "resources": [ { "name": "front_camera.latest_frame", "uri": "peppy://resource/front_camera.latest_frame", "…": "…" } ],
+  "tools": [ { "name": "front_camera.info", "…": "…" }, { "name": "front_camera.set_brightness", "…": "…" } ],
+  "tasks": [ { "name": "recorder.record_episode", "…": "…" } ],
+  "pictures": [ { "name": "front_camera.look", "resource": "front_camera.latest_frame", "…": "…" } ]
+}
+```
+
+## Déploiement [#deploy-it]
+
+Un lanceur déploie des expositions via `source: { exposures: [...] }`, en listant chacune sous la forme `"<name>:<tag>"`. Le déploiement accepte un argument, `port`, et une entrée `links` par cible de contrat de chaque exposition listée. Chaque lien connecte un rôle logique à une instance en cours d'exécution. Une [surface par robot](#per-robot-surfaces) ne prend aucun `links` : ce sont les `adjustments` du lanceur sous l'option de chaque robot qui remplissent ses cibles. Une [cible du démon](#daemon-targets) ne prend pas de lien non plus : elle prend une portée.
+
+<Code code={mcpLauncher} lang="json5" title="launchers/mcp_camera_and_recording.json5" />
+
+```sh
+peppy stack launch mcp_camera_and_recording
+```
+
+Le démon résout chaque exposition via les [caches de dépôts](/fr/advanced_guides/repositories/) de la machine, puis chaque contrat référencé par ces expositions, valide chaque exposition par rapport à ces contrats et aux interfaces du démon qu'il sert, et dérive le nœud du serveur à partir du résultat : son identité, son manifeste (un emplacement de contrat par cible de contrat, consommant exactement les membres sélectionnés) et le catalogue de chaque point de terminaison. Rien n'est ajouté ni compilé. Le nœud arrive dans la stack prêt à tourner, avec le binaire `peppy` installé comme artefact, et son instance exécute `peppy mcp serve`. Vous n'exécutez jamais cette commande vous-même : le démon lui transmet les documents épinglés via l'environnement et, lancée à la main, elle refuse en nommant `PEPPY_MCP_SERVE_SPEC`. Le manifeste dérivé et les documents lus par le serveur sont écrits dans `~/.peppy/built_in/<node name>/`. Sous Linux, remplacer le binaire `peppy` sur disque pendant que le démon tourne (mise à jour, recompilation) ne le bloque pas : le démon continue de servir les nœuds intégrés depuis sa propre image en mémoire, journalise un avertissement dans le journal d'ajout indiquant que le fichier a été remplacé, et adopte le nouveau binaire au redémarrage suivant.
+
+L'identité du nœud est dérivée des expositions qu'il sert, de sorte qu'un relancement, un pair et un lecteur de `peppy stack list` le nomment tous de la même façon : `mcp` suivi de `_<name>_<tag>` pour chaque exposition triée par nom puis tag, avec le tag `builtin`. Le lanceur ci-dessus enregistre `mcp_camera_and_recording_v1:builtin`.
+
+L'instance préfère `127.0.0.1:<port>` (`8900` par défaut) et sert chaque exposition sur son propre chemin :
+
+```text
+http://127.0.0.1:8900/<exposure name>/<exposure tag>/mcp
+```
+
+Tout autre chemin renvoie 404, y compris `/mcp` seul. Faites pointer un client vers `http://127.0.0.1:8900/camera_and_recording/v1/mcp`.
+
+Le déploiement d'une exposition comportant une cible du démon attribue sa portée à cette cible, indexée par le nom de la cible, comme dans le lanceur présenté dans [Portées](#scopes).
+
+La portée parvient au serveur dans la configuration d'exécution de son instance, et le serveur l'analyse au démarrage. Un lancement et un `join` vérifient chaque portée avant de démarrer le serveur. Un serveur démarrant sans portée pour l'une de ses cibles du démon, avec une portée invalide ou avec une clé de portée ne correspondant à aucune cible du démon (par exemple via un `peppy node run` direct sur son nœud) ne sert rien et s'arrête. Son journal d'exécution nomme chaque cible du démon dépourvue de portée et indique comment la fournir : dans `daemon_scopes` de l'instance ou via un ajustement `set_daemon_scopes` sur l'instance.
+
+`port` est une préférence. Si le port est libre, le serveur le prend. S'il est occupé par un autre processus, le serveur prend un port attribué par le système d'exploitation sur la même adresse de boucle locale, le signale dans son journal d'exécution par un avertissement mentionnant les deux ports et annonce le port effectivement retenu. Seul un port déjà occupé bascule ainsi : tout autre échec de liaison arrête le processus, son journal d'exécution indique `cannot bind 127.0.0.1:<port>`, et le lancement échoue en nommant cette instance. L'URL finale du serveur n'est jamais à deviner : le lancement ou le `join` qui l'a démarré l'affiche sous `MCP endpoints:`, et [`peppy stack list`](#seeing-what-is-served) la présente tant que l'instance tourne.
+
+Le serveur ne répond qu'aux clients tournant sur sa machine qui ne sont pas des pages web. Il refuse toute requête dont l'en-tête `Host` n'est pas un nom ou une adresse de boucle locale, ainsi que toute requête portant un en-tête `Origin`, qu'un navigateur ajoute aux requêtes issues d'une page : une page d'un autre site ouverte par l'utilisateur ne peut donc pas appeler un point de terminaison (y compris par DNS rebinding).
+
+Le manifeste dérivé déclare une entrée sous `execution.endpoints` par exposition, étiquetée `<name>_<tag>` (le tag orthographié comme dans le code généré, `-` devenant `_`), de type `mcp`, décrite par le titre de l'exposition. Le serveur annonce chacune d'elles dès qu'il ouvre son port, et le démon rapporte l'URL sous cette étiquette. Le lancement s'achève en les affichant sous `MCP endpoints:` ; comme le serveur n'écoute que sur la boucle locale, chaque exposition possède exactement une URL :
+
+```text
+MCP endpoints:
+  mcp_server (mcp_camera_and_recording_v1:builtin) @cn-sweet-edison
+    camera_and_recording_v1  http://127.0.0.1:8900/camera_and_recording/v1/mcp
+Launch completed successfully
+```
+
+### Surfaces par robot [#per-robot-surfaces]
+
+Une exposition qui déclare `robots` est une **surface par robot** : un point de terminaison unique pour tous les robots de la stack, quels que soient leurs modèles, où chaque appel nomme son robot. Ses cibles sont les contrats qu'un robot peut apporter, et chaque robot de la stack remplit les cibles implémentées par ses propres instances.
+
+```json5
+{
+  peppy_schema: "mcp_exposure/v1",
+  manifest: { name: "robot_control", tag: "v1" },
+  server: { title: "Robots", instructions: "Call robot.list first; every other tool names a robot it lists." },
+  robots: {
+    list: { tool: "robot.list", description: "The robots of the stack, with what each one fills." },
+    describe: {
+      identity: { target: "identity", service: "get_identity" },
+      limbs: { target: "limb_state", service: "get_limbs" },
+    },
+  },
+  targets: {
+    identity: {
+      contract: { name: "robot_identity", tag: "v1" },
+      services: [
+        { member: "get_identity", tool: "robot.get_identity", description: "Who the robot is.", operation: "read_only", deadline_ms: 2000 },
+      ],
+    },
+    limb_state: {
+      contract: { name: "limb_state", tag: "v1" },
+      topics: [
+        { member: "limb_states", resource: "robot.limb_state", description: "The robot's limbs.", freshness: { max_age_ms: 2000 }, update: { max_hz: 2 }, max_result_bytes: 65536, on_oversize: "reject" },
+      ],
+      services: [
+        { member: "get_limbs", tool: "robot.get_limbs", description: "The robot's arms and grippers, by name.", operation: "read_only", deadline_ms: 2000 },
+      ],
+    },
+    camera: {
+      contract: { name: "rgb_camera", tag: "v1" },
+      argument: "camera",
+      topics: [
+        { member: "video_stream", resource: "camera.latest_frame", description: "The camera's latest picture, JPEG encoded.", freshness: { max_age_ms: 2000 }, update: { max_hz: 2 }, representation: { image: "jpeg", fields: { data: "data", encoding: "encoding", width: "width", height: "height" } }, max_result_bytes: 524288, on_oversize: "downscale", picture: { tool: "camera.look", description: "Look through one of the robot's cameras." } },
+      ],
+    },
+  },
+}
+```
+
+**Fonctionnement du routage et du câblage :**
+
+- **Argument `robot` obligatoire** : chaque outil d'une surface par robot exige un argument `robot` (correspondant au nom de copie renvoyé par `robots.list`).
+- **Cibles à membre unique ou multi-membres** : une cible sans `argument` peut détenir au plus une instance par robot (par exemple `limb_state`). Une cible *avec* `argument` (comme `argument: "camera"`, jamais `"robot"`) peut détenir plusieurs instances par robot, et chaque appel requiert cet argument de routage (l'identifiant d'instance du fragment sans préfixe). Les champs de requête du contrat ne peuvent pas entrer en collision avec les arguments de routage.
+- **Enrichissement du listage (`robots.describe`)** : associe des champs de sortie supplémentaires sur chaque entrée robot à des services de lecture sans paramètre sur des cibles à membre unique (sans pouvoir masquer les clés réservées `robot`, `tools`, `resources`, `members`, `notes`).
+- **Câblage dynamique par lanceur** : chaque cible devient un emplacement de contrat `zero_or_more`. Ne mettez pas `links` sur l'instance du serveur ; utilisez plutôt `add_links` sous chaque option de robot afin que les robots puissent rejoindre et quitter dynamiquement la stack via les [copies](/fr/guides/launch_files/#copies) sans redémarrer le serveur. Seules des instances de copie peuvent remplir les cibles par robot (vérifié par `launch`, `join` et `resolve`).
+
+```json5
+{
+  source: { exposures: ["robot_control:v1"] },
+  instances: [{ instance_id: "robot_control_inst", arguments: { port: 8900 } }],
+}
+```
+
+```json5
+// In the launcher, under the option that selects the robot: the robot's own
+// instances fill the targets.
+options: {
+  openarm: {
+    fragments: ["openarm/fragments/openarm.json5"],
+    adjustments: [
+      { target: "robot_control_inst",
+        add_links: { identity: ["init_inst"], limb_state: ["backbone_inst"] } },
+      { target: "robot_control_inst", when: { camera_rig: "cameras" },
+        add_links: { camera: ["wrist_left", "wrist_right"] } },
+    ],
+  },
+}
+```
+
+Ce que voit un client sur une surface par robot :
+
+- **Outil de listage (`robot.list`)** : ne prend aucun argument et renvoie `{ robots: [...] }` contenant, pour chaque robot, son nom `robot`, la liste triée `tools`, la liste triée `resources`, la table `members` par cible (pour les cibles dotées d'`argument`), `notes` (éventuelles erreurs de lecture) et chaque champ `describe` (`null` en cas d'erreur). Se met à jour immédiatement lorsque des robots arrivent ou partent.
+- **Outils** : union statique de tous les outils des cibles (y compris les outils image). Appeler un robot inconnu, une cible non remplie ou un membre absent est rejeté avant d'atteindre Peppy et liste les alternatives valides (en signalant même si ce nom de membre appartient à une autre cible, par exemple `depth_camera` au lieu de `camera`).
+- **Ressources** : qualifiées par robot et par membre (`peppy://resource/alpha/robot.limb_state`, ou `peppy://resource/alpha/wrist_left/camera.latest_frame`). `resources/list` se met à jour en direct et émet `notifications/resources/list_changed` lors de chaque ajout ou retrait.
+
+### Plusieurs expositions sur un même point de terminaison [#several-exposures-on-one-endpoint]
+
+Un même déploiement peut lister plusieurs expositions, y compris deux tags d'une même exposition. Elles partagent un seul processus et un seul port, et rien d'autre : chaque point de terminaison conserve son propre catalogue, ses instantanés, ses abonnements et ses handles de tâches, si bien qu'un nom public, un abonnement ou un handle de tâche d'un point de terminaison reste inconnu des autres.
+
+Les cibles portant le même nom dans plusieurs expositions listées **partagent un même emplacement** lorsqu'elles nomment le même contrat, et le manifeste consomme l'union des membres qu'elles sélectionnent. Une seule entrée `links` remplit alors l'emplacement pour toutes les expositions qui l'utilisent. Les cibles du démon portant le même nom partagent une même portée lorsqu'elles nomment la même interface. Associer le même nom de cible à des sources différentes (deux contrats, un contrat et une interface du démon, ou deux interfaces du démon) est refusé en nommant les deux expositions et les deux sources : deux expositions partageant un nom de cible doivent désigner la même source.
+
+```json5
+{
+  source: { exposures: ["camera_and_recording:v1", "camera_only:v2"] },
+  instances: [
+    {
+      instance_id: "mcp_server",
+      arguments: { port: 8900 },
+      // `front_camera` is a target of both exposures, bound to `rgb_camera:v1`
+      // in each, so one link fills it for both endpoints.
+      links: { front_camera: "front_cam_inst", recorder: "recorder_inst" },
+    },
+  ],
+}
+```
+
+Le lancement refuse, avant de rien démarrer, lorsque :
+
+- une exposition ou un contrat qu'elle référence est absent des caches, ou une exposition ne peut pas être analysée ;
+- une exposition nomme une interface du démon, ou un tag d'interface, que ce peppy ne sert pas (le refus indique le tag servi par ce peppy) ;
+- une exposition échoue la validation par rapport à ses contrats et interfaces du démon (le rapport énumère en une fois toutes les violations de toutes les expositions listées) ;
+- le `sha256` d'une exposition diffère des octets du contrat résolu par le lancement, ou deux expositions listées épinglent un même contrat à des octets différents (un déploiement transporte un seul contenu par contrat) ;
+- une exposition est listée deux fois dans un même déploiement ;
+- deux déploiements listent le même ensemble d'expositions : ils dériveraient la même identité de nœud, si bien que l'erreur nomme l'ensemble et indique le remède (pour servir un même ensemble sur plusieurs hôtes, déclarez un seul déploiement avec une instance par hôte) ;
+- un déploiement mêle une surface par robot et une surface fixe, ou deux surfaces partageant une cible nomment son membre par des arguments différents ;
+- une entrée `links` ne correspond à aucune cible des expositions listées, ou une cible de contrat reste sans lien, comme pour n'importe quel emplacement de nœud ;
+- une cible du démon n'a pas de portée, une portée ne correspond pas au type de son interface ou n'est pas valide pour le lanceur, ou une portée ou un lien figure sur la mauvaise instance ou la mauvaise cible (voir [les vérifications de `daemon_scopes`](/fr/guides/launch_files/#daemon_scopes-optional)) ;
+- sur une [surface par robot](#per-robot-surfaces), un robot remplit deux fois une cible sans `argument`, ou une instance déployée par le lanceur hors de toute copie remplit une cible (`peppy stack join` refuse les deux mêmes cas avant de démarrer la copie).
+
+Un nombre quelconque d'instances peuvent tourner sur une même machine, quel que soit le port préféré par chacune. La première qui atteint un port le conserve et les autres en prennent un autre : un lanceur ayant besoin d'une URL connue pour chaque serveur indique donc un `port` différent pour chacun, et une copie ajoutée reçoit le sien via `--set-arguments <instance>.port=<n>`. Deux serveurs démarrant simultanément avec le même port préféré déterminent entre eux lequel le garde. Consultez le journal d'exécution d'un serveur avec [`peppy node info`](/fr/guides/node_stack/#inspecting-a-node-with-peppy-node-info) sur l'identité du nœud.
+
+### Voir ce qui est servi [#seeing-what-is-served]
+
+`peppy stack list` ajoute un tableau **`Instance endpoints`** dès qu'une instance sert un point de terminaison : une ligne par URL de point de terminaison, sous le nœud et l'instance qui le servent, avec le type et l'étiquette du point de terminaison.
+
+```text
+Instance endpoints
+
+┌──────────────────────────────────────┬────────────┬──────┬─────────────────────────┬───────────────────────────────────────────────────┐
+│ NODE                                 │ INSTANCE   │ KIND │ LABEL                   │ ENDPOINT                                          │
+├──────────────────────────────────────┼────────────┼──────┼─────────────────────────┼───────────────────────────────────────────────────┤
+│ mcp_camera_and_recording_v1:builtin  │ mcp_server │ mcp  │ camera_and_recording_v1 │ http://127.0.0.1:8900/camera_and_recording/v1/mcp │
+└──────────────────────────────────────┴────────────┴──────┴─────────────────────────┴───────────────────────────────────────────────────┘
+```
+
+`peppy node info mcp_camera_and_recording_v1:builtin` affiche le même point de terminaison sous l'instance sous la forme `camera_and_recording_v1 (mcp)  http://127.0.0.1:8900/camera_and_recording/v1/mcp`.
+
+`peppy stack resolve` dérive le même nœud à partir des mêmes caches et vérifie les `links` du déploiement par rapport à ses emplacements, ce qui permet de contrôler un lanceur avant de l'exécuter. Voir [Auditer un lancement composé](/fr/guides/launch_files/#auditing-a-composed-launch).
+
+### Placement [#placement]
+
+Un déploiement d'exposition se place comme n'importe quel autre : `core_node` sur l'instance indique la machine qui l'exécute, et le coordinateur transfère les documents d'exposition épinglés ainsi que les contrats référencés, à partir desquels l'autre machine dérive le même serveur. Une instance servant une [cible du démon](#daemon-targets) qui modifie la stack fait exception : elle tourne sur le coordinateur, ne déclare donc pas de `core_node` et n'appartient à aucune copie. Les [limites de la fédération](/fr/advanced_guides/federation/#limits) s'appliquent : une exposition ou un contrat résolu depuis un dépôt système de fichiers ne peut pas alimenter une instance placée sur une autre machine. Le serveur lisant la couche de messagerie comme n'importe quel nœud, une exposition très chargée en topics a avantage à tourner sur la machine qui produit le topic.
+
+## Ce que voit un client [#what-a-client-sees]
+
+**Découverte.** `server/discover` renvoie le `title` et les `instructions` de l'exposition, l'identité d'implémentation (le nom de l'exposition avec son tag) et `2026-07-28` comme seule révision prise en charge. La découverte et `tools/list` incluent des indications de cache privé avec un TTL d'une heure, tout comme `resources/list` sur une surface fixe ; sur une [surface par robot](#per-robot-surfaces), la liste des ressources évolue avec les robots et ne porte aucune indication de cache. Les outils ne changent pas pendant l'exécution du serveur. Pour les modifier, éditez le document d'exposition, rafraîchissez les dépôts et relancez.
+
+**Ressources.** Une lecture renvoie un instantané ayant satisfait aux politiques, sous forme de contenus typés associés à l'URI de la ressource : le document en texte `application/json` suivi, pour une ressource avec représentation, du blob sous le type MIME de son codec. `resources/list` attribue à une ressource avec représentation le type MIME de son blob, et `application/json` à toutes les autres ressources. La valeur `ttlMs` d'une lecture indique combien de temps l'instantané demeure frais. La ressource est indisponible tant que la première valeur publiée n'est pas arrivée. Une ressource ne lit que les messages en direct, même sur un topic qui [conserve la dernière valeur](/fr/advanced_guides/topics/#retaining-the-latest-value). Une fois que la valeur stockée dépasse l'âge `freshness.max_age_ms`, les lectures la signalent comme périmée au lieu de renvoyer des données anciennes comme actuelles. Si la politique de taille rejette un nouvel instantané, le serveur conserve le précédent jusqu'à ce qu'il périme.
+
+Une lecture répond avec le premier message reçu par le point de terminaison après l'arrivée de la lecture, indépendamment de la cadence `update.max_hz` : un client qui modifie un paramètre puis lit immédiatement voit ainsi un message postérieur à sa modification, et non l'instantané stocké lors du dernier intervalle. Cette attente est bornée par `freshness.max_age_ms` en temps réel ; un topic silencieux aussi longtemps répond par l'instantané stocké s'il est encore frais, ou par le refus pour péremption sinon. Les lecteurs attendant ensemble reçoivent le même message, de sorte que le coût reste d'au plus un décodage par message. Les abonnés conservent leur cadence : un message admis uniquement pour un lecteur en attente n'émet pas de `notifications/resources/updated`, tandis que chaque message admis par l'intervalle en émet une. L'unique exception est le rattrapage d'un abonnement qui prend du retard (voir ci-dessous), envoyé sans égard à l'intervalle. Un abonnement débute dès réception de sa requête `subscriptions/listen`, et non lorsque le client reçoit l'accusé de réception : il est notifié des mises à jour de ressources et des changements de liste de ressources survenant après la requête, y compris avant l'accusé de réception, et d'aucun événement antérieur à la requête.
+
+Cette garantie porte sur l'instant où le point de terminaison a reçu le message, et non sur celui où la source l'a capturé. Un message transporte l'horodatage de sa source, sur l'horloge de cette source (temps simulé en simulation), et une image capturée par la source avant une modification mais livrée après l'arrivée de la lecture reflète encore l'ancien état. Un client ayant besoin d'une image postérieure à une modification vérifie son horodatage.
+
+Le point de terminaison conserve ses 256 derniers événements, toutes ressources confondues : les mises à jour des ressources absentes du filtre d'un abonnement comptent aussi. Un abonnement dont le client consomme ses notifications moins vite que le point de terminaison ne publie ses événements prend du retard et perd les événements plus anciens. Le point de terminaison lui envoie alors un rattrapage à la place de tous les événements jusqu'à cet instant : un `notifications/resources/list_changed` sur une surface par robot si son filtre inclut les changements de la liste de ressources, suivi d'un `notifications/resources/updated` pour chaque ressource de son filtre qui publie à ce moment. Une ressource qui publie correspond à une ressource de surface fixe, ou à une ressource de surface par robot dont le robot est dans la stack et dont le membre l'alimente. Le rattrapage nomme chaque ressource une seule fois, même si le filtre la mentionne plusieurs fois. L'abonnement reprend ensuite le fil des événements suivants. Un client qui relit une ressource à chaque notification dispose ainsi toujours du dernier instantané, même après avoir pris du retard.
+
+Un rattrapage comporte au plus 64 notifications, soit le nombre que le client rmcp conserve par défaut pour un abonnement. À la place d'un rattrapage plus long, le point de terminaison ferme l'abonnement avec une erreur : le client se réabonne alors puis lit chaque ressource de son filtre.
+
+**Outils.** Le point de terminaison valide les entrées selon le schéma publié, y compris les bornes `restrict`, avant de rien envoyer au graphe Peppy. Il rejette les entrées invalides et les noms d'outils inconnus. Si un service ne répond pas dans `deadline_ms`, le client reçoit une erreur d'outil lisible. Un service qui renvoie une réponse d'erreur conclut l'appel avec l'erreur d'outil d'un [appel en échec](#refused-and-failed-calls). Un service doté d'une [`representation`](#service-policies) répond avec son image (en bloc image, ou en ressource intégrée pour `raw`), suivie du reste de la réponse en texte et en contenu structuré, ou du document seul lorsque la réponse ne contient pas d'image.
+
+**Outils image.** Un outil image est annoncé en lecture seule (`readOnlyHint: true`, `destructiveHint: false`) et répond directement dans l'appel pour tous les clients : il ne devient jamais une tâche. Son résultat transporte l'instantané renvoyé par une lecture de sa ressource à cet instant :
+
+```json
+{
+  "content": [
+    { "type": "image", "data": "<base64>", "mimeType": "image/jpeg" },
+    { "type": "text", "text": "{\"encoding\":\"mjpeg\",\"width\":1280,\"height\":720}" }
+  ],
+  "structuredContent": { "encoding": "mjpeg", "width": 1280, "height": 720 },
+  "isError": false
+}
+```
+
+Tant que la ressource n'a pas d'instantané ou ne détient qu'un instantané périmé, l'outil renvoie une erreur d'outil dont le texte reprend le message d'une lecture de la ressource dans cet état. Il attend le message suivant exactement comme une lecture.
+
+**Actions.** Un outil adossé à une action exécute son objectif selon le mode que sait piloter le client appelant. Les capacités déclarées dans la requête du client décident, appel par appel.
+
+Pour un client qui déclare l'extension des tâches (`io.modelcontextprotocol/tasks` dans ses `extensions`), l'appel renvoie un handle de tâche et suit cette séquence :
+
+1. Si `confirmation_required` est actif, la tâche attend à l'état `input_required` jusqu'à ce que le client confirme via `tasks/update`. Aucun objectif n'est envoyé avant.
+2. Le serveur envoie l'objectif. Le feedback de l'action met à jour le message d'état de la tâche.
+3. `tasks/cancel` transmet une requête au chemin d'annulation coopérative de l'action. C'est l'unique moyen pour un client d'annuler une tâche. Une confirmation refusée, ou une annulation avant la confirmation du client, termine la tâche à l'état `cancelled`, et aucun objectif n'est envoyé.
+4. Un objectif qui aboutit termine la tâche avec le résultat structuré. Un objectif qui se termine annulé termine la tâche à l'état `cancelled`, avec le motif dans son message d'état comme décrit dans [Objectifs annulés](#cancelled-goals). Un objectif refusé ou en échec côté fournisseur termine la tâche à l'état `failed`, avec le détail dans son erreur comme décrit dans [Appels refusés et en échec](#refused-and-failed-calls). Un objectif abandonné, expiré ou hors délai termine la tâche à l'état `failed` avec un message précisant l'événement survenu.
+
+Les handles de tâches survivent aux déconnexions, mais pas à l'arrêt du processus. Un client qui se déconnecte pendant l'exécution de son objectif n'annule rien : l'objectif poursuit son exécution, et un client qui se reconnecte peut continuer à observer la même tâche. Arrêter la stack met fin à toutes les tâches exécutées par le point de terminaison (voir [Objectifs et connexions](#goals-and-connections)).
+
+Le TTL d'une tâche compte sur l'horloge machine, depuis le début de la tâche. Une tâche sous `deadline_ms` annonce un TTL égal à l'échéance plus une heure : cette heure représente le temps machine supplémentaire que peut demander une simulation au-delà de l'échéance. Une tâche sous `progress_timeout_ms` annonce un TTL d'un jour (86400000 ms), durée maximale pendant laquelle un objectif qui continue de progresser peut tourner comme tâche. La limite propre de l'objectif fait échouer la tâche d'un objectif trop long ou silencieux. Une tâche dont la confirmation n'arrive pas dans `deadline_ms` échoue avec `the confirmation did not come within <N> ms: the goal never ran`. À l'expiration du TTL, la tâche échoue sur une expiration générique, le point de terminaison envoie une annulation au fournisseur et le [journal des appels](#the-call-record) consigne la tâche comme `failed`. Chaque tâche reste lisible pendant un TTL supplémentaire après sa fin.
+
+Pour un client dépourvu de cette extension, l'objectif s'exécute directement dans l'appel :
+
+1. Le serveur envoie l'objectif et l'appel reste ouvert jusqu'à ce que l'objectif se termine ou échoue sur sa limite. Sous `progress_timeout_ms`, le point de terminaison ne fixe aucune limite sur la durée totale de l'appel : un objectif qui progresse continue jusqu'à son issue ou jusqu'à ce que le client ferme l'appel.
+2. Le feedback de l'action est envoyé sous forme de `notifications/progress` avec le jeton de progression de l'appel, dans l'ordre, avant le résultat. La première notification ouvre également la réponse : le point de terminaison envoie alors les en-têtes HTTP de réponse. Le point de terminaison ne retient qu'une notification à la fois pour le client : tant que le client ne l'a pas lue, le point de terminaison ne lit plus le feedback de l'objectif, et les nouveaux feedbacks patientent dans le tampon de feedback de l'objectif (voir ci-dessous). Un appel sans jeton de progression ne reçoit aucun feedback et rien n'y parvient, pas même les en-têtes de réponse, tant que l'objectif n'est pas terminé.
+3. Fermer l'appel transmet immédiatement une demande au chemin d'annulation coopérative de l'action, même lorsqu'une notification attend encore d'être lue par le client (voir [Objectifs et connexions](#goals-and-connections)). Le point de terminaison suit l'objectif jusqu'à l'issue renvoyée par le fournisseur après annulation, et le [journal des appels](#the-call-record) consigne cette issue (`cancelled` si le fournisseur honore l'annulation).
+4. Un objectif qui aboutit renvoie le résultat structuré. Un objectif qui se termine annulé renvoie l'erreur d'outil d'un [objectif annulé](#cancelled-goals). Un objectif refusé ou en échec côté fournisseur renvoie l'erreur d'outil d'un [appel refusé ou en échec](#refused-and-failed-calls). Un objectif abandonné, expiré ou hors délai renvoie une erreur d'outil lisible précisant l'événement survenu.
+
+Dans les deux modes, chaque message de feedback d'un objectif patiente dans le [tampon de feedback](/fr/advanced_guides/actions/#receiving-feedback) de l'objectif jusqu'à ce que le point de terminaison le transmette, jusqu'à 1024 messages non lus (limite par défaut du tampon). Sur une tâche, le point de terminaison transmet chaque message dès son arrivée. Sur un appel, il transmet le message suivant une fois que le client a consommé le précédent, si bien qu'un client lent accumule les messages dans le tampon. Un objectif dont les feedbacks non lus dépassent la limite perd le flux : le tampon écarte les messages non lus et annule l'objectif, et l'appel ou la tâche échoue avec `the action failed: the endpoint fell behind the feedback of the goal by more than 1024 unread messages, so it cancelled the goal`.
+
+Un outil avec `confirmation_required` ne peut pas s'exécuter dans un appel direct : la confirmation est une demande d'entrée que seule une tâche peut porter. Le point de terminaison le refuse avec l'erreur `-32021` (Missing Required Client Capability), en nommant l'outil et l'extension dans le message et la capacité dans les données d'erreur.
+
+### Objectifs et connexions [#goals-and-connections]
+
+Le serveur MCP est l'expéditeur des objectifs de ses outils : le fournisseur voit le nœud du serveur, jamais le client MCP. Un objectif se termine lorsque son fournisseur le termine, lorsque le client l'annule, lorsque le point de terminaison cesse de le suivre ou lorsque le serveur s'arrête. Lorsque le processus du serveur s'arrête, ses fournisseurs constatent la disparition de leur expéditeur et annulent ses objectifs à l'expiration de leur délai de grâce expéditeur.
+
+La manière dont un client annule un objectif dépend du mode utilisé :
+
+- Une tâche survit à la connexion qui l'a lancée. Un client qui se déconnecte pendant l'exécution de son objectif n'annule rien : l'objectif continue, et un client qui se reconnecte retrouve la même tâche. `tasks/cancel` est le seul moyen d'annuler une tâche.
+- Un objectif exécuté dans un appel est annulé lorsque son appel est fermé. En Streamable HTTP, un client annule un appel en le fermant, et une déconnexion le ferme également : le point de terminaison ne pouvant pas distinguer les deux, il traite les deux comme une annulation. Fermer l'appel envoie une annulation au fournisseur, afin qu'un client qui cesse d'attendre (par exemple lorsque son utilisateur l'interrompt) arrête le robot qu'il déplace. Un client qui doit laisser un objectif se poursuivre après son départ déclare l'extension des tâches.
+
+Le point de terminaison annule un objectif pour son client lorsque celui-ci annule sa tâche ou ferme son appel. Il annule également un objectif qu'il cesse de suivre avant son terme : à l'échéance (`deadline_ms`), après une fenêtre `progress_timeout_ms` sans signe de progression, à l'expiration du TTL d'une tâche, ou lorsque les feedbacks non lus de l'objectif dépassent leur limite (voir [Ce que voit un client](#what-a-client-sees)). L'appel ou la tâche échoue alors, afin qu'aucun objectif ne continue à tourner sans personne pour le suivre. Un objectif portant sur un [membre qui déplace un robot](#members-that-move-a-robot) fait exception : le point de terminaison continue de le suivre jusqu'à sa fin et l'annule lors d'un arrêt global. Le point de terminaison envoie au plus une annulation par objectif.
+
+### Appels refusés et en échec [#refused-and-failed-calls]
+
+Un fournisseur qui refuse un objectif, fait échouer un objectif ou renvoie une réponse d'erreur de service fournit un **type d'échec** (`failure_kind`) et un message. Ce type est soit un type intégré de peppy, utilisable par tout fournisseur, soit un type déclaré par le contrat du membre, tel que `unreachable` pour `move_arm`. Une [interface du démon](#the-interfaces-peppy-serves) déclare ses types de la même manière, comme `busy` pour `robot_membership:v1` :
+
+| Type peppy | Signification |
+| --- | --- |
+| `attempt_failed` | La tentative n'a donné aucun résultat |
+| `timeout` | La limite du fournisseur a été dépassée |
+| `precondition_failed` | Une précondition a échoué |
+| `resource_unavailable` | Un robot, un membre ou un hôte a disparu |
+| `rejected` | Le fournisseur a refusé l'objectif, sans qu'un autre type précise pourquoi |
+
+Dans un appel, le point de terminaison renvoie une erreur d'outil :
+
+- `isError` vaut `true`.
+- L'unique texte explique ce qui s'est passé, avec le type et le message : `the provider refused the goal: <kind>: <message>`, `the provider failed the goal: <kind>: <message>` ou `the provider gave an error reply: <kind>: <message>`.
+- `structuredContent` contient `outcome` (`refused` pour un objectif refusé, qui n'a jamais démarré ; `failed` pour un objectif en échec ou une réponse d'erreur), `failure_kind` et `message`. Cet objet ne figure pas dans le schéma de sortie de l'outil, qui décrit un résultat normal : lisez `isError` en premier.
+
+```json
+{
+  "content": [
+    { "type": "text", "text": "the provider refused the goal: unreachable: no plan reaches the pose" }
+  ],
+  "structuredContent": {
+    "outcome": "refused",
+    "failure_kind": "unreachable",
+    "message": "no plan reaches the pose"
+  },
+  "isError": true
+}
+```
+
+Dans une tâche, la tâche se termine en `failed`. Son objet `error` porte ce même texte dans `message` et ce même objet dans `data` :
+
+```json
+{
+  "code": -32603,
+  "message": "the provider failed the goal: unreachable: no plan reaches the pose",
+  "data": { "outcome": "failed", "failure_kind": "unreachable", "message": "no plan reaches the pose" }
+}
+```
+
+Un objectif en échec ne fournit aucun résultat. Le [journal des appels](#the-call-record) consigne l'issue, le type et le message de l'appel.
+
+Un fournisseur ne peut renvoyer qu'un type de peppy ou un type du contrat du membre. Un type déclaré par aucun des deux constitue une faute du fournisseur : l'appel échoue avec une erreur d'outil lisible nommant le membre et le type, par exemple ``the action failed: the provider of `move_arm` gave the failure kind `melted`, which neither peppy nor the contract of the member declares``, et sans contenu structuré.
+
+### Objectifs annulés [#cancelled-goals]
+
+Un objectif se termine annulé lorsque le client annule sa tâche ou ferme son appel, ou lorsque le fournisseur l'annule pour une raison qui lui est propre, par exemple parce qu'un nouvel objectif l'a remplacé ou qu'un autre client a arrêté le robot. Dans chaque cas, le fournisseur conclut l'objectif par un résultat et un motif.
+
+Dans un appel encore ouvert, le point de terminaison renvoie le résultat sous forme d'erreur d'outil :
+
+- `isError` vaut `true`, quel que soit le contenu du résultat : l'objectif n'est pas allé jusqu'à son terme.
+- Le premier texte indique que l'objectif a été annulé et pourquoi : `the action was cancelled: <reason>`, avec le motif du fournisseur.
+- `structuredContent` contient le résultat du fournisseur, conforme au schéma de sortie de l'outil, et le second texte contient ce même résultat en JSON.
+
+Dans une tâche, la tâche se termine à l'état `cancelled`, qui ne transporte pas de résultat. Son message d'état contient le même premier texte, suivi de `: ` et du résultat du fournisseur en JSON.
+
+Le [journal des appels](#the-call-record) enregistre le motif dans le champ `message` de l'appel.
+
+## Ce que la validation refuse [#what-validation-refuses]
+
+La validation signale **toutes** les violations en une fois, afin que vous puissiez corriger le document en un seul passage. Elle rejette une exposition lorsque :
+
+- Un membre sélectionné n'existe pas dans son contrat ou existe sous un autre type. L'erreur liste les membres du contrat et renvoie à la bonne section si le nom existe ailleurs.
+- Une définition de message ne peut pas être convertie en schéma public.
+- Un rôle de représentation nomme un membre absent, `$optional` ou de mauvais type, dans le message d'un topic ou la réponse d'un service.
+- Une borne `restrict` ne correspond pas au type de son membre, nomme un membre non numérique ou cible un `u64`/`i64`.
+- Un `max_result_bytes` est inférieur au maximum statique d'une charge utile, ou un topic à charge utile non bornée omet la politique de taille.
+- Une action dotée de `progress_timeout_ms` ne possède aucun `feedback_topic` dans son contrat.
+- Un `sha256` de contrat ne correspond pas aux octets du document résolu.
+- Une cible du démon nomme une interface, ou un tag d'interface, que ce peppy ne sert pas. L'erreur indique le tag servi par ce peppy, ou la liste des interfaces servies pour un nom inconnu.
+
+L'analyse syntaxique détecte les erreurs au niveau du document avant ces vérifications. Exemples :
+
+- Une exposition sans cibles ou une cible qui ne sélectionne aucun membre.
+- Une cible qui nomme à la fois `contract` et `daemon`, ou aucun des deux.
+- Une cible du démon portant un `sha256` : une interface du démon est compilée dans peppy et n'est jamais épinglée.
+- Une cible du démon sur un document comportant `robots` : chaque outil d'une surface par robot est routé par `robot`.
+- Un nom public revendiqué deux fois n'importe où dans le document, y compris les noms des outils image et de l'outil du journal des appels, ou un membre service ou action sélectionné deux fois par une même cible.
+- Un champ `argument` de cible sur un document sans `robots`, un `argument` de cible valant `robot`, une entrée `describe` nommant une cible que le robot remplit un nombre arbitraire de fois ou un service que sa cible ne sélectionne pas comme outil, ou un nom d'argument qui n'est pas en `snake_case`.
+- Une valeur `title`, `instructions` ou `description` vide.
+- Une action déclarant à la fois `deadline_ms` et `progress_timeout_ms`, ou aucun des deux, ou déclarant `progress_timeout_ms` conjointement avec `confirmation_required`.
+- Un `deadline_ms` ou `progress_timeout_ms` égal à zéro, ou une valeur `max_hz` qui n'est ni strictement positive ni finie.
+- Une valeur `quality` sur une représentation `raw`, `png` ou `png16`.
+- Un `depth_range` sur une représentation `raw`, `png` ou `png16`, ou dont `near` vaut 0 ou n'est pas strictement inférieur à `far`.
+- Une représentation `png` sans `grid`, ou un `grid` sur une autre représentation.
+- Une représentation `png` dont `fields` nomme `encoding` ou omet `cell_size`, ou une autre représentation dont `fields` nomme `cell_size` ou omet `encoding`.
+- `on_oversize` sans `max_result_bytes`, sur un topic ou un service.
+- `downscale` sans représentation `jpeg`, `png` ou `png16`, sur un topic ou un service.
+- Un `call_record` dont `keep` vaut 0 ou dépasse 1000.
+- Un `picture` sur un topic dont la représentation est `png`, `png16` ou `raw`, ou qui n'a pas de représentation.
+- Une entrée `restrict` sans aucune borne, ou dont `min` est supérieur à `max`.
+
+## Ce qui reste privé [#what-stays-private]
+
+Une exposition garde tout le reste privé :
+
+- Le point de terminaison MCP n'est **pas** un pont vers la couche de messagerie. Il ne peut ni relayer des messages arbitraires ni accéder à un membre interne que l'exposition n'a pas sélectionné. Par exemple, la stack active inclut `finish_session`, mais l'exposition ne le publie pas.
+- Le catalogue contient exactement les membres sélectionnés. `tools/list` et `resources/list` ne renvoient que ce qui figure dans le catalogue. Le point de terminaison rejette les noms inconnus.
+- Les points de terminaison servis par un même processus sont isolés les uns des autres. Un nom, un abonnement ou un handle de tâche appartient exclusivement au point de terminaison sur lequel il a été créé.
+- Le point de terminaison écoute sur `127.0.0.1`. Il n'est accessible depuis une autre machine que si vous configurez délibérément un accès réseau.

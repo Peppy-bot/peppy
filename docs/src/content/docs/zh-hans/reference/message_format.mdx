@@ -1,0 +1,364 @@
+---
+title: 消息格式
+description: 主题、服务和动作中使用的全部消息格式字段类型参考
+sidebar:
+  order: 2
+---
+
+`message_format` 定义了节点之间通过[主题](/zh-hans/advanced_guides/topics/)、[服务](/zh-hans/advanced_guides/services/)和[动作](/zh-hans/advanced_guides/actions/)交换的消息结构。
+它是一个将字段名映射到模式类型的键值对。节点原生接口条目在 `peppy.json5` 中直接内联声明 `message_format`；而通过 `link_id` 关联到契约或配对文档的条目，则直接沿用目标文档中采用相同语法定义的结构，在这类条目上内联书写 `message_format` 会在解析期被拒绝。不过，这类条目可以通过 `refine` 块固定文档中保留为泛型的数组长度，详见[细化契约中的泛型数组](/zh-hans/advanced_guides/contract_implementation/#refining-the-contracts-generic-arrays)。
+
+```json5
+message_format: {
+  temperature: "f32",
+  label: "string",
+}
+```
+
+每个字段值都是一个**模式类型**：既可以是裸类型标记，也可以是带有修饰符的结构化模式。
+
+:::note
+已声明的 `message_format` 至少必须包含一个字段。不携带载荷的端点应直接省略 `message_format` 键，空的 `message_format: {}` 在解析配置时会被拒绝。
+:::
+
+---
+
+## 基本类型 [#primitive-types]
+
+裸类型字符串是最简洁的写法，它们直接映射到各语言的原生类型。
+
+| 类型 | Rust 类型 | Python 类型 |
+|--------------|---------------------------|---------------|
+| `"bool"` | `bool` | `bool` |
+| `"u8"` | `u8` | `int` |
+| `"u16"` | `u16` | `int` |
+| `"u32"` | `u32` | `int` |
+| `"u64"` | `u64` | `int` |
+| `"i8"` | `i8` | `int` |
+| `"i16"` | `i16` | `int` |
+| `"i32"` | `i32` | `int` |
+| `"i64"` | `i64` | `int` |
+| `"f32"` | `f32` | `float` |
+| `"f64"` | `f64` | `float` |
+| `"string"` | `String` | `str` |
+| `"bytes"` | `Vec<u8>` | `bytes` |
+| `"time"` | `std::time::SystemTime` | `float` |
+
+字段名中首个出现的 ASCII 字母或数字必须是字母，因此 `pose`、`_pose` 和 `Pose2` 都是合法字段名，而 `1st`、`_1` 或不含任何 ASCII 字母的名称在解析配置时会被拒绝。同一对象内每个字段名只能出现一次，重复书写同一名称会在解析时报错。如果同一对象中的两个字段在生成代码后会产生相同标识（例如 `a_1` 与 `a1`，或 `A` 与 `a`），`peppy node sync` 在生成节点代码时会拒绝并同时列出这两个字段名。
+
+有一个保留字段名：`instance_id`。无论在顶层还是嵌套对象中，只要 `message_format` 出现 `instance_id` 都会被拒绝，因为 peppy 的传输元数据占用了该名称。
+
+---
+
+## 可选修饰符 [#optional-modifier]
+
+任意类型的字段都可以通过结构化写法加上 `$optional` 变为可选字段：
+
+```json5
+note: {
+  $type: "string",
+  $optional: true
+}
+```
+
+| 字段 | 是否必填 | 说明 |
+|-------------|----------|----------------------------------------|
+| `$type` | 是 | 任意[基本类型](#primitive-types)（数组和对象在其各自的结构化写法中同样支持 `$optional`） |
+| `$optional` | 否 | 为 `true` 时该字段可以缺省，默认为 `false` |
+
+可选的 `bool`、整数、`f32` 或 `f64` 会在网络传输中显式携带存在标志，因此缺省字段与值为 `0` 或 `false` 的字段属于不同消息，例如：
+
+```json5
+heading_rad: { $type: "f64", $optional: true }
+```
+
+希望保持当前朝向的请求可以省略 `heading_rad`，而希望将朝向设为零的请求则发送 `0`。在 [MCP 服务器](/zh-hans/advanced_guides/mcp/#the-published-schemas)、[`peppy node call`](/zh-hans/advanced_guides/calling_instances/#the-message) 以及 [Codec API](/zh-hans/advanced_guides/codec_api/#convert-a-message) 的 JSON 表示中，缺省字段不包含该键：`{}` 表示保持朝向，`{ "heading_rad": 0 }` 表示请求将朝向设为零。用 `null` 代替可选字段会被拒绝。在传输编码上，存在值的可选标量占 16 字节，缺省时占 8 字节，而必填 `f64` 占 8 字节。
+
+`$optional` 适用于任意嵌套层级：可用于 `message_format` 顶层字段、嵌套对象字段，以及数组元素对象的字段。每个对象独立记录自身各字段的存在状态，因此下面数组中的每个元素都可以各自选择是否提供 `orientation`：
+
+```json5
+waypoints: {
+  $type: "array",
+  $items: {
+    $type: "object",
+    position: { $type: "array", $items: "f64", $length: 3 },
+    orientation: { $type: "array", $items: "f64", $length: 4, $optional: true }
+  }
+}
+```
+
+该字段在 Rust 结构体中映射为 `Option<T>`，在 Python dataclass 中映射为 `Optional[T]`：例如上面的 `heading_rad` 分别对应 `Option<f64>` 和 `Optional[float]`。数组元素本身不接受 `$optional`：数组中的每个元素必然存在，而可选数组则是作为一个整体缺省。
+
+:::note
+请仅将 `$optional` 用于真正可选的业务字段（例如可选的请求时间戳或响应附注）。切勿用可选字段来报告失败：服务错误以及失败或被拒的动作目标本身就会在载荷之外携带结构化的[失败类型](/zh-hans/advanced_guides/actions/#how-a-goal-ends)和消息，因此正常返回的响应或结果始终表示成功。
+:::
+
+:::caution
+`$optional` 仅属于消息格式。节点参数应使用 [`$default`](/zh-hans/reference/parameters/#default-values)，它在启动器省略参数时提供回退默认值。
+:::
+
+---
+
+## 枚举修饰符 [#enum-modifier]
+
+在 `string` 字段上使用 `$enum`，可以声明允许取值的封闭字符串集合：
+
+```json5
+mode: {
+  $type: "string",
+  $enum: ["idle", "moving", "holding"]
+}
+```
+
+| 字段 | 是否必填 | 说明 |
+|-------------|----------|-------------|
+| `$type` | 是 | 必须为 `"string"`，用于其他任何类型都会被拒绝。 |
+| `$enum` | 是 | 非空列表，包含互不重复的非空字符串，并保留声明顺序。 |
+| `$optional` | 否 | 与普通 `string` 字段行为一致。 |
+
+`$enum` 仅作为元数据：它不会改变传输编码或生成的 Rust/Python 类型（字段依然是普通字符串），Peppy 也不会在运行时强制校验。外部工具和校验器可以通过 [Codec API](/zh-hans/advanced_guides/codec_api/) 读取允许的值列表。
+
+---
+
+## 标记修饰符 [#marks-modifier]
+
+在字段的结构化写法中使用 `$marks`，可以为外部工具和客户端附加语义标记（例如标识某个物品 ID 或位姿）：
+
+```json5
+target: {
+  $type: "object",
+  item: { $type: "string", $marks: ["item_id"] },
+  pose: { $type: "array", $items: "f64", $length: 7, $marks: ["pose"] }
+}
+```
+
+| 字段 | 是否必填 | 说明 |
+|----------|----------|-------------|
+| `$marks` | 否 | 非空列表，包含互不重复的标记名称；无标记时省略。支持用于结构化写法的基本类型、数组和对象。 |
+
+标记名称长度必须为 1 至 64 个字符，且采用 `snake_case` 格式（小写 ASCII 字母和数字，每个单词以字母开头，单词间以单个 `_` 分隔，例如 `item_id` 或 `pose2d`）。
+
+`$marks` 仅作为元数据：它不会改变传输格式或生成代码，Peppy 本身也不对字段标记执行任何行为。客户端通过 [Codec API](/zh-hans/advanced_guides/codec_api/) 定义和读取这些标记。契约成员本身也可以携带[成员标记](/zh-hans/advanced_guides/contract_implementation/#marks)。
+
+---
+
+## 描述修饰符 [#description-modifier]
+
+在字段的结构化写法中使用 `$description` 来说明该字段的含义。基本类型、数组和对象都支持该修饰符。
+
+- 在**数组**上，将 `$description` 写在 `$items` 旁边。数组元素本身不接受 `$description`（请用数组的 `$description` 描述整个集合，如果元素是对象，则在对象内部各字段上分别写 `$description`）。
+- 在**对象**上，将 `$description` 写在各字段键旁边。
+
+```json5
+message_format: {
+  speed: { $type: "f64", $description: "The speed of the base, in meters per second." },
+  target: {
+    $type: "object",
+    $description: "The point to go to, in the frame of the map.",
+    x: "f64",
+    y: "f64"
+  },
+  path: {
+    $type: "array",
+    $description: "The points on the way to the target, in order.",
+    $items: { $type: "object", x: "f64", y: "f64" }
+  }
+}
+```
+
+| 字段 | 是否必填 | 说明 |
+|----------------|----------|-------------|
+| `$description` | 否 | 描述该字段的非空字符串；不使用时省略。 |
+
+`$description` 不会改变传输格式或生成代码，Peppy 也不会从中解析任何规则。它会通过 [Codec API](/zh-hans/advanced_guides/codec_api/)、[`peppy node describe`](/zh-hans/advanced_guides/calling_instances/#peppy-node-describe) 以及 [MCP 服务器](/zh-hans/advanced_guides/mcp/#the-published-schemas)（映射为 JSON Schema 的属性 `description`）向外呈现。文档级和成员级描述为必填项，详见[描述](/zh-hans/reference/concepts/#descriptions)。
+
+---
+
+## 对象 [#object]
+
+对象将相关字段组合为嵌套结构，在 Rust 中生成嵌套结构体，在 Python 中生成 dataclass。
+
+```json5
+header: {
+  frame: "string",
+  timestamp: "time",
+  capture_index: "u32"
+}
+```
+
+| 字段 | 是否必填 | 说明 |
+|-------------|----------|-----------------------------------------------|
+| `$type` | 否 | 唯一有效值为 `"object"`；由于解析器可根据结构自动推断，可以省略 |
+| `$optional` | 否 | 为 `true` 时整个对象可以缺省 |
+| *其他键* | 否 | 每个额外的键代表一个字段，拥有各自的模式类型 |
+
+对象字段可以是任意模式类型，包括数组和嵌套对象：
+
+```json5
+sensor_reading: {
+  $type: "object",
+  header: {
+    $type: "object",
+    frame: "string",
+    timestamp: "time",
+    capture_index: "u32"
+  },
+  samples: {
+    $type: "array",
+    $items: "f32"
+  }
+}
+```
+
+---
+
+## 数组 [#array]
+
+数组表示一组相同类型的元素列表。
+
+```json5
+distances: {
+  $type: "array",
+  $items: "f32"
+}
+```
+
+| 字段 | 是否必填 | 说明 |
+|-------------|----------|-----------------------------------------------------|
+| `$type` | 是 | 必须为 `"array"` |
+| `$items` | 是 | 基本类型或对象模式。不支持嵌套数组（数组的数组），且元素本身不接受 `$description`（描述写在数组上） |
+| `$length` | 否 | 固定元素个数。仅当 `$items` 为数值或布尔基本类型时支持（不支持 `string`、`bytes`、`time` 或对象元素）。省略则表示变长数组；实现或消费该文档的节点后续可在其条目的 `refine` 块中固定长度 |
+| `$optional` | 否 | 为 `true` 时整个数组可以缺省 |
+
+### 定长数组 [#fixed-length-array]
+
+提供 `$length` 时，数组具有精确的固定元素数量：
+
+```json5
+position: {
+  $type: "array",
+  $items: "f32",
+  $length: 3
+}
+```
+
+该定义在 Rust 中映射为 `[f32; 3]`，在 Python 中映射为 `list[float]`；当 Python 代码尝试编解码长度不符的列表时，生成代码会抛出 `ValueError`。
+
+### 变长数组 [#variable-length-array]
+
+不指定 `$length` 时，数组可以包含任意数量的元素：
+
+```json5
+frame: {
+  $type: "array",
+  $items: "u8"
+}
+```
+
+该定义在 Rust 中映射为 `Vec<u8>`，在 Python 中当元素类型为 `u8` 时映射为 `bytes`，其他类型则映射为 `list[T]`。
+
+### 对象数组 [#array-of-objects]
+
+`$items` 可以是一个对象，从而表示结构化记录的数组：
+
+```json5
+transforms: {
+  $type: "array",
+  $items: {
+    $type: "object",
+    frame: "string",
+    child_frame: "string",
+    position: {
+      $type: "array",
+      $items: "f64",
+      $length: 3
+    },
+    orientation: {
+      $type: "array",
+      $items: "f64",
+      $length: 4
+    }
+  }
+}
+```
+
+它接受如下格式的消息：
+
+```json
+{
+  "transforms": [
+    { "frame": "base_link", "child_frame": "link1", "position": [0.0, 0.0, 1.0], "orientation": [0.0, 0.0, 0.0, 1.0] },
+    { "frame": "link1", "child_frame": "link2", "position": [0.0, 1.0, 0.0], "orientation": [0.0, 0.0, 0.0, 1.0] }
+  ]
+}
+```
+
+---
+
+## 嵌套规则 [#nesting-rules]
+
+模式类型可以任意层级嵌套：
+
+- **对象字段**可以是基本类型、数组或其他对象
+- **数组元素**可以是基本类型或对象（不支持嵌套数组）
+
+借此可以表达复杂的层级化消息结构，例如机器人坐标变换树：
+
+```json5
+message_format: {
+  timestamp: "time",
+  transforms: {
+    $type: "array",
+    $items: {
+      $type: "object",
+      frame: "string",
+      child_frame: "string",
+      position: { $type: "array", $items: "f64", $length: 3 },
+      orientation: { $type: "array", $items: "f64", $length: 4 }
+    }
+  }
+}
+```
+
+---
+
+## 完整示例 [#complete-example]
+
+下面是一个使用多种模式类型的完整 `peppy.json5` 主题定义：
+
+```json5
+{
+  peppy_schema: "node/v1",
+  manifest: {
+    name: "arm_controller",
+    tag: "v1",
+    description: ["The controller of a six-joint arm with a gripper: it publishes the state of the arm."]
+  },
+  execution: {
+    language: "rust",
+    run_cmd: ["./target/release/arm_controller"],
+  },
+  interfaces: {
+    topics: {
+      emits: [
+        {
+          name: "arm_state",
+          description: "The joints and the end effector of the arm, at each control step.",
+          qos_profile: "sensor_data",
+          message_format: {
+            timestamp: { $type: "time", $description: "The time of the measure." },
+            joint_positions: { $type: "array", $items: "f64", $length: 6 },
+            joint_velocities: { $type: "array", $items: "f64", $length: 6 },
+            end_effector: {
+              $type: "object",
+              position: { $type: "array", $items: "f64", $length: 3 },
+              orientation: { $type: "array", $items: "f64", $length: 4 },
+              gripper_open: "bool"
+            }
+          }
+        }
+      ]
+    }
+  }
+}
+```

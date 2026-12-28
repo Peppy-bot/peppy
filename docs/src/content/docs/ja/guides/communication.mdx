@@ -1,0 +1,318 @@
+---
+title: ノード間通信
+description: ノード同士でメッセージを送受信する方法を学びます
+sidebar:
+  order: 6
+---
+
+import { Code, Steps, Tabs, TabItem } from '@astrojs/starlight/components';
+
+import helloReceiverRust from '../../guides/snippets/rust/hello_receiver/src/lib.rs?raw';
+import helloReceiverRustNodeConfig from '../../guides/snippets/rust/hello_receiver/peppy.json5?raw';
+
+import helloReceiverPython from '../../guides/snippets/python/hello_receiver/src/hello_receiver/__main__.py?raw';
+import helloReceiverPythonConfig from '../../guides/snippets/python/hello_receiver/peppy.json5?raw';
+
+ノードは、ノードスタック内の他のノードと通信できなければ単体ではあまり役に立ちません。
+各ノードは、自身の `peppy.json5` 設定ファイルに定義された、自分が公開するインターフェースと自分がコンシュームするインターフェースだけを認識します。例を示します。
+
+<Tabs>
+  <TabItem label="Python">
+    ```json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "controller",
+        tag: "v1",
+        description: ["A controller that declares no topic, service or action yet."],
+      },
+      interfaces: {
+        topics: {
+          emits: [],
+          consumes: [],
+        },
+        services: {
+          exposes: [],
+          consumes: [],
+        },
+        actions: {
+          exposes: [],
+          consumes: [],
+        },
+      },
+      execution: {
+        language: "python",
+        build_cmd: ["uv", "sync", "--no-editable"],
+        run_cmd: ["uv", "run", "controller"]
+      },
+    }
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "controller",
+        tag: "v1",
+        description: ["A controller that declares no topic, service or action yet."],
+      },
+      interfaces: {
+        topics: {
+          emits: [],
+          consumes: [],
+        },
+        services: {
+          exposes: [],
+          consumes: [],
+        },
+        actions: {
+          exposes: [],
+          consumes: [],
+        },
+      },
+      execution: {
+        language: "rust",
+        build_cmd: ["cargo", "build", "--release"],
+        run_cmd: ["./target/release/controller"]
+      },
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+ここでは、`interfaces` が種別ごと（`topics`、`services`、`actions`）に整理されています。トピックには `emits` と `consumes` のリストを、サービスとアクションには `exposes` と `consumes` のリストを使用します。ノード自身が宣言する `emits` と `exposes` の各エントリーには、そのメンバーの [`description`](/ja/reference/concepts/#descriptions) を記述します。`interfaces` はノードが何を生成し何を消費するかを宣言し、`manifest.depends_on` ブロックはそれらの `consumes` エントリーが `link_id` を通じてバインドする依存スロットを宣言します。
+
+## トピック、サービス、アクション [#topics-services-and-actions]
+
+Peppy では、ノード間でデータをやり取りするための 3 つの主要な通信パターンを提供しています。
+
+- **トピック**（Topics）は、継続的かつ単方向のデータストリームに使用します。
+  あるノードがトピックにメッセージを*パブリッシュ*すると、任意の数のノードがそれを*サブスクライブ*して受信できます。
+  センサーデータや状態更新など、継続的に流れる情報（カメラ画像、オドメトリなど）に最適です。
+
+- **サービス**（Services）は、リクエスト・レスポンス型のパターンを実装します。あるノードが別のノードに接続し、応答を待ちます。
+  ノード状態の照会や 1 回限りの計算の実行など、結果が必要な短時間の処理に使用します。
+
+- **アクション**（Actions）は、進捗フィードバックやキャンセル対応が必要な長時間タスク向けです。
+  クライアントがアクションノードにゴールを送信すると、実行中の定期的なフィードバックと完了時の最終結果が返されます。
+  アクションは内部的にトピックとサービスの上に構築されています。
+  ナビゲーションやアームの移動といったタスクに使用します。
+  1 つのノードで同じアクションに対する複数のゴールを並行処理することもでき、対象のアームがすでに動作中である場合などに新しいゴールを受け入れるか拒否するかをゴールハンドラーが判断します。
+
+この 3 つがすべてではありません。2 つのインスタンス間の排他的な双方向通信には[ペアリング](/ja/advanced_guides/pairing/)があり、コンシューマーのスロットを任意の実装プロデューサーで埋められる[コントラクト実装](/ja/advanced_guides/contract_implementation/)もあります。これらを比較して選ぶには、[通信パターンの選び方](/ja/advanced_guides/communication_patterns/)を参照してください。
+
+## コンシュームするインターフェース [#consumed-interfaces]
+
+先ほどの `hello_world_param` ノードではすでにトピックを配信しています。このトピックを別のノードと通信させてみましょう。
+
+まず、新しいフォルダーで `hello_receiver` ノードを初期化します。
+
+<Steps>
+1. ノードを初期化します。
+   <Tabs>
+     <TabItem label="Python">
+       ```sh
+       peppy node init --toolchain uv hello_receiver "A node that receives the greetings of one hello_world_param instance and prints them."
+       ```
+     </TabItem>
+     <TabItem label="Rust">
+       ```sh
+       peppy node init --toolchain cargo hello_receiver "A node that receives the greetings of one hello_world_param instance and prints them."
+       ```
+     </TabItem>
+   </Tabs>
+
+2. ディレクトリに移動します。
+   ```sh
+   cd hello_receiver
+   ```
+</Steps>
+
+`peppy.json5` は次のように設定します。
+<Tabs>
+  <TabItem label="Python">
+    <Code code={helloReceiverPythonConfig} lang="json5" title="peppy.json5" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={helloReceiverRustNodeConfig} lang="json5" title="peppy.json5" />
+  </TabItem>
+</Tabs>
+
+ソースファイルは次のとおりです。
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={helloReceiverPython} lang="python" title="src/hello_receiver/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={helloReceiverRust} lang="rust" title="src/lib.rs" />
+  </TabItem>
+</Tabs>
+
+Rust では、`peppy node init` はノードのロジックを `src/lib.rs` に配置し、`src/main.rs` からはそこに委譲するだけ（`peppygen::NodeBuilder::new().run(hello_receiver::setup)`）の雛形を生成します。この分割により `setup` をインポートできるようになり、[自動生成テストハーネス](/ja/advanced_guides/testing/)が同じノードをインプロセスで起動できます。
+
+最後に、この新しいノードをスタックに追加します。
+
+<Steps>
+1. ノードのインターフェースを同期します。
+   ```sh
+   peppy node sync
+   ```
+
+2. ノードをスタックに追加します。
+   ```sh
+   peppy node add .
+   ```
+</Steps>
+
+:::tip
+`peppy node add . --sync`（または `-s`）を使うと、両方の手順を 1 つのコマンドにまとめられます。さらに `-b`/`-r` を追加すると、同じコマンド内でビルドや実行までまとめて行えます（例：`peppy node add . -sb`）。
+:::
+
+:::note
+あらかじめ `hello_world_param` がノードスタックに追加されていることを確認してください。追加されていない場合、次のようなエラーが発生します。
+```text
+Error: `hello_receiver:v1` depends on `hello_world_param:v1`, but it does not exist in the stack
+```
+`node add` コマンドと `node sync` コマンドはいずれも、対象プログラミング言語向けの正しいインターフェースを生成するために、コンシューム先のノードがノードスタック上に存在することを要求します（代わりに `peppy node sync -r` を使うと、不足している依存関係を設定済みリポジトリから解決できます。[リポジトリを参照して同期する](/ja/advanced_guides/repositories/#syncing-against-repositories)を参照してください）。
+:::
+
+## ノードの起動 [#starting-the-nodes]
+
+次に、ノードが起動されている状態にします。現在のノードスタックを確認しましょう。
+```
+$ peppy stack list
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ Core node: cn-sweet-buffalo (host: robot-host)                                                                                    │
+├───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ Node stack                                                                                                                        │
+│                                                                                                                                   │
+│ ┌──────────────────────────────────────┬───────┬───────────┬────────────────────────────────────────────────────────────────────┐ │
+│ │ NODE                                 │ STAGE │ INSTANCES │ PATH                                                               │ │
+│ ├──────────────────────────────────────┼───────┼───────────┼────────────────────────────────────────────────────────────────────┤ │
+│ │ cn-sweet-buffalo:v0.10.0             │ Root  │ 1 running │ ~/workspace/peppy                                                  │ │
+│ │ hello_receiver:v1                    │ Ready │ 0         │ ~/.peppy/built_nodes/hello_receiver_v1/a0c3e8f51b72d946.tar.zst    │ │
+│ │ hello_world_param:v1                 │ Ready │ 0         │ ~/.peppy/built_nodes/hello_world_param_v1/4e7b2d19c6a8f053.tar.zst │ │
+│ └──────────────────────────────────────┴───────┴───────────┴────────────────────────────────────────────────────────────────────┘ │
+│                                                                                                                                   │
+│ Instance bindings                                                                                                                 │
+│                                                                                                                                   │
+│ ┌──────────────────────────────────────┬──────────────────────────────┬─────────┬─────────┬──────────┬───────┬──────────┐         │
+│ │ NODE                                 │ INSTANCE                     │ STATUS  │ HEALTH  │ RESTARTS │ CLOCK │ BINDINGS │         │
+│ ├──────────────────────────────────────┼──────────────────────────────┼─────────┼─────────┼──────────┼───────┼──────────┤         │
+│ │ cn-sweet-buffalo:v0.10.0             │ cn-sweet-buffalo             │ running │ healthy │ 0        │ wall  │ (none)   │         │
+│ └──────────────────────────────────────┴──────────────────────────────┴─────────┴─────────┴──────────┴───────┴──────────┘         │
+│                                                                                                                                   │
+│ Dependencies                                                                                                                      │
+│   hello_receiver:v1 ➔ hello_world_param:v1                                                                                        │
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+`hello_receiver:v1` と `hello_world_param:v1` のそれぞれについて、少なくとも 1 つのインスタンスを起動する必要があります。
+起動順序自体はメッセージ配送に影響しません。後から起動したサブスクライバーでも、バインド後にパブリッシュされたすべてのメッセージに加え、[最新値を保持する](/ja/advanced_guides/topics/#retaining-the-latest-value)トピックの保持済みメッセージも受信します。ただし `--link` には制約があります。フラグに指定するプロデューサーインスタンスはあらかじめ存在している必要があるため、プロデューサーを先に起動します。
+まず `hello_world_param:v1` のインスタンスを起動しましょう。
+```
+$ peppy node run hello_world_param:v1 name=planet
+Running node hello_world_param:v1...
+Starting node hello_world_param:v1 with instance_id 'gifted-moser-9365' and 1 argument(s)...
+Calling node_run for hello_world_param:v1 (instance_id=gifted-moser-9365)...
+Log file: /home/ubuntu/.peppy/logs/run/gifted-moser-9365_20260124_100215_412Z.log
+Started node instance 'gifted-moser-9365' (pid: 76981)
+```
+
+このノードには `name` が必須であるため、起動時の引数として渡しています。出力に含まれるプロデューサーのインスタンス ID（ここでは `gifted-moser-9365`）を控えておいてください。コンシューマーは自分のスロットに明示的にバインドされたプロデューサーからのメッセージのみを受信するため、レシーバーを起動する際にこの ID が必要になります。
+次に、`--link LINK_ID@INSTANCE_ID` を使って `hello_world_param` スロットをプロデューサーインスタンスにバインドし、`hello_receiver` ノードを起動します。
+```
+$ peppy node run hello_receiver:v1 --link hello_world_param@gifted-moser-9365
+Running node hello_receiver:v1...
+Starting node hello_receiver:v1 with instance_id 'vigorous-buck-8117' and 0 argument(s)...
+Calling node_run for hello_receiver:v1 (instance_id=vigorous-buck-8117)...
+Log file: /home/ubuntu/.peppy/logs/run/vigorous-buck-8117_20260124_100243_907Z.log
+Started node instance 'vigorous-buck-8117' (pid: 77190)
+```
+
+プロデューサースロットに `--link` を指定しない場合はエラーになります。宣言されたすべてのプロデューサースロットはバインドされる必要があり（カーディナリティが `zero_or_more` の場合を除く）、ノードが起動される前に実行が拒否されます。マニフェストで `cardinality: "zero_or_one"` と宣言されているスロットは、代わりに `--vacant-link 'SLOT=<why>'` を指定して空のまま起動する理由を明示できます（ペアリングスロットやオブザーバースロットも同様で、`zero_or_one` の参加者スロットやオブザーバースロットは同じフラグを受け取り、`zero_or_more` スロットはいずれもリンク不要です）。
+
+ノードを起動するとログファイルのパスが表示されます。ここでは `/home/ubuntu/.peppy/logs/run/vigorous-buck-8117_20260124_100243_907Z.log` です。インスタンスの各プロセスは、インスタンス名と起動時の UTC 時刻に基づいた独自のログファイルに出力します。
+ログファイルを開いてみましょう。
+```
+[2026-01-24T10:02:47.630+00:00] [stderr]     Finished `release` profile [optimized] target(s) in 0.21s
+[2026-01-24T10:02:47.635+00:00] [stderr]      Running `target/release/hello_receiver`
+[2026-01-24T10:02:51.243+00:00] [stdout] Received from gifted-moser-9365: hello planet count 7
+[2026-01-24T10:02:54.243+00:00] [stdout] Received from gifted-moser-9365: hello planet count 8
+[2026-01-24T10:02:57.244+00:00] [stdout] Received from gifted-moser-9365: hello planet count 9
+```
+
+`hello_world_param:v1` インスタンスからメッセージを受信できていることが分かります。
+
+## 異なるパラメーターで 2 つ目のインスタンスを起動する [#starting-a-second-instance-with-different-parameters]
+
+もう少し発展させてみましょう。異なるパラメーターを持つ 2 つ目のインスタンスが必要になったとします。次のように起動できます。
+```
+$ peppy node run hello_world_param:v1 name=you
+Running node hello_world_param:v1...
+Starting node hello_world_param:v1 with instance_id 'admiring-black-0614' and 1 argument(s)...
+Calling node_run for hello_world_param:v1 (instance_id=admiring-black-0614)...
+Log file: /home/ubuntu/.peppy/logs/run/admiring-black-0614_20260124_100412_118Z.log
+Started node instance 'admiring-black-0614' (pid: 78063)
+```
+
+稼働中のレシーバーは依然として `gifted-moser-9365` のみにバインドされているため、新しいプロデューサーからのメッセージは受信しません。このスロットのカーディナリティはデフォルトの `one` であるため、厳密に 1 つのプロデューサーにバインドされ、そのバインドされたプロデューサーからのデータしか届きません。代わりに新しいインスタンスを受信するには、レシーバーをそちらにバインドし直して再起動します。
+```
+$ peppy node stop vigorous-buck-8117
+$ peppy node run hello_receiver:v1 -i vigorous-buck-8117 \
+    --link hello_world_param@admiring-black-0614
+Running node hello_receiver:v1...
+Starting node hello_receiver:v1 with instance_id 'vigorous-buck-8117' and 0 argument(s)...
+```
+新しい実行のログを確認しましょう。
+```
+$ tail /home/ubuntu/.peppy/logs/run/vigorous-buck-8117_20260124_100441_052Z.log
+[2026-01-24T10:04:47.085+00:00] [stdout] Received from admiring-black-0614: hello you count 1
+[2026-01-24T10:04:50.085+00:00] [stdout] Received from admiring-black-0614: hello you count 2
+[2026-01-24T10:04:53.086+00:00] [stdout] Received from admiring-black-0614: hello you count 3
+[2026-01-24T10:04:56.085+00:00] [stdout] Received from admiring-black-0614: hello you count 4
+```
+これでレシーバーは `admiring-black-0614` のみを購読するようになりました。`gifted-moser-9365` も引き続きパブリッシュしていますが、どのバインディングからも参照されていないため、そのメッセージはどのスロットにも届きません（両方のプロデューサーを同時にコンシュームしたい場合は、スロットのカーディナリティを `one_or_more` と宣言してプロデューサーごとに `--link` を複数回指定するか、プロデューサーごとに 1 つずつ `link_id` を持つ 2 つの `one` スロットを宣言してください。詳細は[バインディングとルーティング](/ja/advanced_guides/topics/#bindings-and-routing)を参照してください）。
+
+```
+$ peppy stack list
+┌────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ Core node: cn-sweet-buffalo (host: robot-host)                                                                                             │
+├────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ Node stack                                                                                                                                 │
+│                                                                                                                                            │
+│ ┌──────────────────────────────────────┬───────┬───────────┬────────────────────────────────────────────────────────────────────┐          │
+│ │ NODE                                 │ STAGE │ INSTANCES │ PATH                                                               │          │
+│ ├──────────────────────────────────────┼───────┼───────────┼────────────────────────────────────────────────────────────────────┤          │
+│ │ cn-sweet-buffalo:v0.10.0             │ Root  │ 1 running │ ~/workspace/peppy                                                  │          │
+│ │ hello_receiver:v1                    │ Ready │ 1 running │ ~/.peppy/built_nodes/hello_receiver_v1/a0c3e8f51b72d946.tar.zst    │          │
+│ │ hello_world_param:v1                 │ Ready │ 2 running │ ~/.peppy/built_nodes/hello_world_param_v1/4e7b2d19c6a8f053.tar.zst │          │
+│ └──────────────────────────────────────┴───────┴───────────┴────────────────────────────────────────────────────────────────────┘          │
+│                                                                                                                                            │
+│ Instance bindings                                                                                                                          │
+│                                                                                                                                            │
+│ ┌──────────────────────────────────────┬──────────────────────────────┬─────────┬─────────┬──────────┬───────┬───────────────────────────┐ │
+│ │ NODE                                 │ INSTANCE                     │ STATUS  │ HEALTH  │ RESTARTS │ CLOCK │ BINDINGS                  │ │
+│ ├──────────────────────────────────────┼──────────────────────────────┼─────────┼─────────┼──────────┼───────┼───────────────────────────┤ │
+│ │ cn-sweet-buffalo:v0.10.0             │ cn-sweet-buffalo             │ running │ healthy │ 0        │ wall  │ (none)                    │ │
+│ ├──────────────────────────────────────┼──────────────────────────────┼─────────┼─────────┼──────────┼───────┼───────────────────────────┤ │
+│ │ hello_receiver:v1                    │ vigorous-buck-8117           │ running │ healthy │ 0        │ wall  │ hello_world_param →       │ │
+│ │                                      │                              │         │         │          │       │ admiring-black-0614@cn-sw │ │
+│ │                                      │                              │         │         │          │       │ eet-buffalo               │ │
+│ ├──────────────────────────────────────┼──────────────────────────────┼─────────┼─────────┼──────────┼───────┼───────────────────────────┤ │
+│ │ hello_world_param:v1                 │ gifted-moser-9365            │ running │ healthy │ 0        │ wall  │ (none)                    │ │
+│ │                                      │ admiring-black-0614          │ running │ healthy │ 0        │ wall  │ (none)                    │ │
+│ └──────────────────────────────────────┴──────────────────────────────┴─────────┴─────────┴──────────┴───────┴───────────────────────────┘ │
+│                                                                                                                                            │
+│ Dependencies                                                                                                                               │
+│   hello_receiver:v1 ➔ hello_world_param:v1                                                                                                 │
+└────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+`Instance bindings` テーブルではルーティングが明示的に表示されます。`hello_receiver` のインスタンスは `hello_world_param` スロットを先ほどバインドした 1 つのプロデューサーへと解決しており、`instance_id@core_node`（完全なワイヤーアドレス）の形式で表示されています。スロットが受信するのは自身にバインドされたプロデューサーからのメッセージのみであるため、上で `vigorous-buck-8117` が `admiring-black-0614` のメッセージだけを出力し、`gifted-moser-9365` のメッセージを一切出力しなかった理由がここにあります。
+
+---
+[サービス](/ja/advanced_guides/services/)と[アクション](/ja/advanced_guides/actions/)については応用ガイドで詳しく解説しますが、基本的な仕組みは同じです。
+トピック・サービス・アクションのさらに詳しい実例については、[こちらのリポジトリ](https://github.com/Peppy-bot/nodes-hub.git)内のノードを参照してください。

@@ -1,0 +1,35 @@
+---
+title: Épinglage de contenu
+description: Comment un manifeste épingle le document exact de contrat ou d'appairage avec lequel il a été écrit, et comment cela se compose avec l'épinglage au lancement
+sidebar:
+  order: 9
+---
+
+Deux mécanismes fixent les octets exacts à partir desquels les interfaces d'un nœud sont générées, et ils répondent à deux questions différentes : ce qu'un auteur exige, et ce qu'un lancement décide.
+
+## Épinglages d'auteur : ce qu'un manifeste peut déclarer [#author-pins-what-a-manifest-may-state]
+
+Chaque endroit où un manifeste référence un document de contrat ou d'appairage par `name:tag` accepte un champ optionnel `sha256`, l'empreinte du fichier document exact avec lequel l'auteur a écrit le nœud :
+
+```json5
+depends_on: {
+  contracts: [
+    { link_id: "cam", name: "rgb_camera", tag: "v1",
+      sha256: "3f9c0e21ab7e5f6d8a4b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e0f" }
+  ],
+}
+```
+
+Une référence non épinglée se résout vers le contenu présent dans les caches de dépôts pour ce `name:tag` ; une référence épinglée ne se résout que vers le contenu exact déclaré. Lorsque les caches contiennent des octets différents, `node add` et `node sync` listent chaque copie en cache de ce `name:tag`, avec son empreinte et sa provenance, et conseillent d'exécuter `peppy repo refresh`, puis de modifier l'épinglage ou d'enregistrer le dépôt servant ces octets ; un lancement refuse la résolution en nommant les deux empreintes. Épinglez lorsque le bon fonctionnement d'un nœud dépend d'une révision précise d'un document qu'un tag seul ne suffit pas à identifier ; laissez sans épinglage pour suivre le document au fil des évolutions de son dépôt.
+
+Un épinglage d'auteur est une déclaration liée à la rédaction du nœud : il voyage avec le manifeste, de sorte que chaque machine qui ajoute ce nœud le fait respecter.
+
+Un nœud utilise un seul contenu pour chaque document nommé dans son manifeste. Deux références au même `name:tag` d'un contrat ou d'un appairage avec deux valeurs `sha256` différentes rendent le manifeste invalide : `node sync` et `node add` le refusent en indiquant les deux valeurs. Une référence sans `sha256` est résolue lors de l'ajout du nœud : un ajout dont les références se résolvent vers deux contenus différents d'un même document est refusé, avec mention des deux empreintes.
+
+Les références de contrats d'une [exposition MCP](/fr/advanced_guides/mcp/#contracts-are-referenced-by-identity-and-optionally-by-content) acceptent le même `sha256` optionnel avec la même signification : un lancement servant l'exposition résout le contrat via l'épinglage et échoue en nommant les deux empreintes si les caches contiennent d'autres octets.
+
+## Épinglages de lancement : ce qu'un lancement décide [#launch-pins-what-a-launch-decides]
+
+Un lancement épingle tout, que les manifestes le fassent ou non. La machine à laquelle le lancement est soumis résout une seule fois chaque nœud, chaque dépendance transitive et chaque document de contrat et d'appairage, et toutes les machines du lancement exécutent exactement le contenu ainsi résolu ; voir [Fédération](/fr/advanced_guides/federation/#what-crosses-a-daemon-boundary). Un épinglage de lancement existe pour la durée d'un seul lancement et est créé à partir de l'état des caches de la machine soumettante à cet instant précis.
+
+Les deux mécanismes se composent plutôt qu'ils ne s'opposent. Lorsqu'un manifeste porte un épinglage d'auteur, le lancement résout la référence au travers de celui-ci, de sorte que l'épinglage de lancement et l'épinglage d'auteur désignent les mêmes octets. Un lancement dont la clôture nécessiterait un même document sous deux contenus différents est refusé d'emblée, en nommant les deux empreintes, car un même lancement n'exécute qu'une seule version pour chaque identité.

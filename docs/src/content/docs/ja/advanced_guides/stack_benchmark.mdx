@@ -1,0 +1,125 @@
+---
+title: スタックベンチマーク
+description: 実行中のスタック内にあるすべてのインターフェースのメッセージング遅延を測定します
+sidebar:
+  order: 16
+---
+
+`peppy stack benchmark` は、**すでに実行中の**スタックを対象に、各ノードとその依存先をつなぐトピック、サービス、アクションの**遅延（レイテンシ）**を報告します。メッセージスキーマに基づくサイズのペイロードを用いたハンドラー非実行の往復計測である**合成プローブ**（synthetic probes）の 1 つのテーブルとして、インターフェースごとの p50 / p90 / mean を表示します。これは、すべてのトピック、サービス、アクションについて、エッジ単位でのメッセージング基盤の固定コストを示します。
+
+トピックの実際のライブメッセージはここには含まれません。フルペイロードを含めた実メッセージのレート、損失、配送遅延は [`peppy stack topics`](/ja/advanced_guides/stack_topics/) で常時確認できます。数メガバイトのフレームを流すカメラトピックが基盤コストの 30 倍の配送時間を要するのは自然なことであり、その差はオーバーヘッドではなくペイロードによるものです。
+
+このコマンドは、ノードが別のノードに依存する **2 つ**の方式の両方を対象にします。
+
+- **直接**依存（`depends_on.nodes`）：細い矢印 `→` で表示されます。
+- **コントラクト実装**によって解決された依存（プロデューサーの `manifest.implements` と一致する `depends_on.contracts`）：太い矢印 `➔` で表示されます。[コントラクト実装](/ja/advanced_guides/contract_implementation/)を参照してください。
+
+[ペアリングスロットまたはオブザーバースロット](/ja/advanced_guides/pairing/)（`depends_on.pairings` / `depends_on.pairing_observers`）に基づくトピックはベンチマーク対象外であり、これらのエッジの行は生成されません。
+
+レポートは 1 つのデーモンが担当するスタックの範囲を対象とします。ベンチマークのゴールは単一のデーモンに送られ、そのデーモン自身のノードスタックのみを列挙します。フェデレーション起動では、グローバルの `--core-node <name>` フラグで各参加マシンを指定して個別にベンチマークを実行してください。
+
+「このサービスの往復は期待どおりの速さか」「直前の変更でホットパスが遅くなっていないか」といった疑問に答えるために活用できます（各実行結果は同一マシン上の前回実行と比較されます）。
+
+## 実行方法 [#running-it]
+
+デーモンが稼働しており、スタックが起動済みである必要があります（[コアノード関数](/ja/advanced_guides/core_node_functions/)を参照）。
+
+```sh
+# Benchmark every dependency edge with the defaults (200 samples, 20 warmup).
+peppy stack benchmark
+
+# Tune the sample counts and per-sample timeout.
+peppy stack benchmark --samples 500 --warmup 50 --per-sample-timeout-ms 1000
+```
+
+| フラグ | デフォルト | 意味 |
+| --- | --- | --- |
+| `--samples` | `200` | ウォームアップ後にインターフェースごとに計測するサンプル数。 |
+| `--warmup` | `20` | 計測前に破棄する、インターフェースごとのウォームアップサンプル数。 |
+| `--per-sample-timeout-ms` | `2000` | 1 サンプルあたりのプローブタイムアウト（ミリ秒）。 |
+
+レポートの冒頭にはホスト CPU を要約する `env:` 行が表示され、前回実行との `Δp50` 比較の文脈を把握できます。ターボブーストや共有ホストの負荷により実行ごとの絶対遅延が変動しやすい場合は警告も併記されます。実行中のスタックにインターフェースエッジが存在しない場合は `No interface edges found in the running stack; nothing to benchmark.` と表示されます。ベンチマーク実行中に 2 つ目のベンチマークを開始すると、失敗種別 `busy` で拒否されます。
+
+Ctrl+C を押すとデーモンへキャンセルが送られます。進行中の計測が停止し、新たな計測は開始されず、`Benchmark was cancelled by its caller.` と表示して終了コード 5（キャンセルされたゴールの終了ステータス）で終了します。ベンチマークはスタックの状態を一切変更しないため、次のベンチマークをすぐ実行できます。キャンセルがデーモンに届いた後に 2 回目の Ctrl+C を押すと完了待ちを打ち切って終了コード 130 で終了し、3 回目でコマンドを即座に終了します。
+
+## テーブルの見方 [#reading-the-table]
+
+**消費されているアーティファクトごと**（コンシューマーが配線している各トピック、サービス、アクションごと）に 1 行が出力されるため、同じプロデューサーからトピックとサービスの両方を消費しているノードにはそれぞれ 1 行ずつ表示されます。複数の行が同じプロデューサーを共有していても、`edge` 列と `binding` 列の組み合わせで区別できます。
+
+すべての行は、単一クロックで計測され、メッセージスキーマに基づくペイロードサイズを持つハンドラー非実行の往復プローブであるため、行同士を直接比較できます。
+
+```
+Synthetic probes: handler-free round-trips, schema-sized payloads (200 samples/interface)
+┌──────────────────┬──────────┬────────────┬────────┬────────┬────────┬─────┬──────┬────────────────────┐
+│ edge             │ binding  │ measure    │ p50    │ p90    │ mean   │ n   │ Δp50 │ note               │
+├──────────────────┼──────────┼────────────┼────────┼────────┼────────┼─────┼──────┼────────────────────┤
+│ brain:v1         │ left_arm │ act-probe  │ 240µs  │ 310µs  │ 255µs  │ 200 │ -    │ payload 32B → 16B  │
+│ → arm:v1         │          │            │        │        │        │     │      │                    │
+│   /move_arm      │          │            │        │        │        │     │      │                    │
+│ brain:v1         │ camera   │ node-probe │ 195µs  │ 250µs  │ 207µs  │ 200 │ -    │ camera:v1; payload │
+│ ➔ camera_mock:v1 │          │            │        │        │        │     │      │ 0B → ≥56B          │
+│   /frames        │          │            │        │        │        │     │      │                    │
+│ brain:v1         │ camera   │ svc-probe  │ 180µs  │ 220µs  │ 191µs  │ 200 │ -    │ camera:v1; payload │
+│ ➔ camera_mock:v1 │          │            │        │        │        │     │      │ 0B → ≥32B          │
+│   /frame_info    │          │            │        │        │        │     │      │                    │
+└──────────────────┴──────────┴────────────┴────────┴────────┴────────┴─────┴──────┴────────────────────┘
+```
+
+- **edge**：依存関係を 3 行で表示します。**コンシューマー**、種別矢印と**プロデューサー**、消費対象の `/interface`（トピック、サービス、アクション名）の順です。`→` は直接の `depends_on.nodes` エッジ、`➔` はコントラクト実装で解決されたエッジです（`note` にコントラクト名が記載されます）。
+- **binding**：このエッジを計測した依存バインディング（`link_id`）。1 つのノードが同じプロデューサーの同じインターフェースを複数のバインディング経由で消費する場合、この列で行を識別します。
+- **measure**：プローブの計測方式。端末上では素早く見分けられるよう色分けされます：**svc-probe**（サービス往復、青）、**act-probe**（アクション往復、マゼンタ）、**node-probe**（トピックエッジのプロデューサーノード往復、シアン）。それぞれの詳細は後述します。
+- **p50 / p90 / mean**：ns / µs / ms 単位の遅延分布。
+- **n**：収集されたサンプル数（到達不能なエッジは `0`）。
+- **Δp50**：**このマシン上の**前回実行に対する中央値の変化（ベースラインはマシンローカルに保存されるため、異なるマシン間で数値が比較されることはありません）。
+- **note**：`➔` 行の解決元コントラクト名、計測したペイロードサイズ（[ペイロードサイズ](#payload-sizing)を参照）、および診断情報。
+
+テーブルの下にも、これらをまとめた凡例が表示されます。
+
+```
+Legend:
+  edge       →  direct dependency (depends_on.nodes)
+             ➔  resolved through contract implementation (the note names the contract)
+  synthetic  round-trips on a single clock; the producer's framework replies and
+             handlers never run, with payloads sized from the message schema
+             svc-probe   round-trip to the service
+             act-probe   round-trip to the action's goal service (no goal is created)
+             node-probe  topic edge: round-trip to the producer node's framework,
+                         reply sized from the topic schema (the topic itself is
+                         never published; topic QoS does not apply)
+  binding    the dependency binding this edge was measured through; a node can
+             consume the same interface from one producer via several bindings
+  note       the contract (➔ edges) and, for probe rows, the measured payload
+             sizes (request → response; `≥` = schema lower bound)
+  Δp50       median vs the previous run on this machine
+
+Benchmarking never triggers a real handler, never publishes onto a real topic,
+and never creates a goal. `peppy stack topics` shows the rate, the losses and
+the delivery latency of the live messages of each topic.
+```
+
+## 各指標が示すもの（そして示さないもの） [#what-each-metric-means-and-what-it-does-not]
+
+- **`svc-probe` / `act-probe`（サービスおよびアクション）**：エンドポイントに対するフレームワーク**プローブ**の往復時間（呼び出し元 → ルーター → プロデューサー → フレームワーク応答 → 呼び出し元）です。プローブは**実ペイロード相当のサイズ**のリクエストを運び、プロデューサーにも実ペイロード相当のボディで応答するよう求めるため、往復時間には実際のシリアライズとトランスポートのコストが反映されます。ただしフレームワークがあなたのハンドラーを実行する**前**に応答するため、**ハンドラー自身の実行時間は除外されます**（また、アクションのゴールサービスへのプローブで**ゴールが作成されることはありません**）。単一クロックでの往復計測なので、ホスト構成やクロック同期に依存せず信頼できます。
+- **`node-probe`（トピックエッジ）**：トピックはワイヤー上でファイアアンドフォーゲット型であるため、実際のトラフィックをパブリッシュせずにトピック経路上でプローブへ応答させることはできません。その代わり、トピックエッジの行ではトピックと同じセッションとリンク上で**プロデューサーノードの常時稼働フレームワークサービス**（`node_health`）にプローブを送り、**トピックのメッセージスキーマ**に合わせたサイズの応答を要求します。他のプローブと同じくクロック非依存であり、ハンドラーも実行されません。注意点が 2 つあります。クエリ経路を通るためトピックの QoS（優先度・輻輳制御・express）は適用されないこと、そして可変長フィールドを含むスキーマではペイロードサイズが下限値になるため、`≥56B` のプローブでは実際の 6MB フレーム転送コストは測れないことです。そのコストは [`peppy stack topics`](/ja/advanced_guides/stack_topics/#delivery-latency-and-clocks) の配送遅延に現れます。
+
+プローブは基盤（プラミング）のコストを示し、`peppy stack topics` の配送遅延はペイロードのコストを示します。1 つのトピックについて両者を比較することで、*どこに時間がかかっているか*（固定のメッセージングコストか、ペイロード転送か）を切り分けられます。
+
+サービスとアクションをプローブのみで計測しているのは**意図的な設計**です。実際のサービス呼び出しを受動的に計測するには実呼び出し元が必要であり、ベンチマーク側から実呼び出しを行えばあなたのハンドラーを実行してしまうためです（[安全性：ベンチマークはハンドラーを一切起動しません](#safety-benchmarking-never-triggers-your-handlers)を参照）。
+
+### ペイロードサイズ [#payload-sizing]
+
+プローブ行では、インターフェースのメッセージスキーマから算出した計測ペイロードサイズを `payload request → response` 形式で記載します（例：`payload 32B → 16B`）。`node-probe` 行のレスポンス側は**トピックの**メッセージスキーマから算出されます（トピックにはリクエスト方向がないため、リクエスト側は `0B` と表示されます）。
+
+- `≥` プレフィックス（例：`≥32B`）は**スキーマ下限値**を表します。フォーマットに可変長フィールド（string、bytes、上限なし配列）が含まれるため、実際のメッセージは少なくともそのサイズ以上になります。
+- `payload 0B → …` はリクエスト側にスキーマフィールドがないことを意味します（ワイヤー上では小さなフレーミングヘッダーが送信されます）。
+
+行に **`(rebuild producer for sized replies)`** と付記された場合、プロデューサーノードのフレームワークがサイズ指定プローブ応答に対応していないため要求サイズの応答を返せておらず、レスポンス側は実質的に計測されていません。そのプロデューサーノードを再ビルドして再実行してください（ここで関係するのはデーモンや CLI のバージョンではなく、*プロデューサーノード側*のフレームワークバージョンです）。
+
+## 安全性：ベンチマークはハンドラーを一切起動しません [#safety-benchmarking-never-triggers-your-handlers]
+
+構造上、ベンチマークのメッセージがトピック、サービス、アクションのいずれの実ハンドラーを実行することも**決してありません**。
+
+- サービスおよびアクションの計測にはフレームワークの**プローブ**クエリのみを使用し、フレームワークが自動応答します。そのためサービスハンドラーは呼ばれず、アクションのゴールサービスへのプローブでも**ゴールが作成されたりアクションエンジンが起動されたりしません**。プローブが実ペイロード相当のボディを運ぶのはトランスポートに適切な負荷をかけるためだけであり、フレームワークは応答サイズを決める小さなサイズヘッダーのみを読み取り、ボディをリクエストとしてデコードしたりハンドラーに渡したりしません。
+- トピックエッジの **node-probe** は、プロデューサーノード内蔵の `node_health` フレームワークサービスへ同じ自動応答プローブクエリを送ります。**トピックへパブリッシュすることは一切ない**ため、サブスクライバーが合成メッセージを受け取ることはなく、プロデューサー側でユーザーコードが実行されることもありません。
+
+そのため、本番稼働中のスタックでも副作用なしに安全にベンチマークを実行できます。

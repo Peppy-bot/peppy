@@ -1,0 +1,298 @@
+---
+title: Créer votre premier nœud
+description: Apprenez à créer et exécuter votre premier nœud Peppy
+sidebar:
+  order: 3
+---
+
+import { Code, Steps, Tabs, TabItem } from '@astrojs/starlight/components';
+
+import helloWorldPython from '../../guides/snippets/python/hello_world/src/hello_world/__main__.py?raw';
+import helloWorldPythonConfig from '../../guides/snippets/python/hello_world/peppy.json5?raw';
+
+import helloWorldRust from '../../guides/snippets/rust/hello_world/src/main.rs?raw';
+import helloWorldRustConfig from '../../guides/snippets/rust/hello_world/peppy.json5?raw';
+
+Maintenant que Peppy est installé, créons votre premier nœud. Un nœud est l'unité fondamentale de calcul dans Peppy : il représente une application ou un service exécutable.
+Dans ce guide, nous verrons comment fonctionnent les nœuds et comment ils communiquent entre eux.
+
+Vous pouvez voir les nœuds comme des unités de calcul chacune dédiée à une tâche précise. Par exemple, un nœud peut :
+ - Émettre des images provenant d'une caméra USB
+ - Piloter un seul actionneur
+ - Agir comme le cerveau d'un robot en recevant des données de capteurs (audio, vidéo, etc.) et en émettant des actions
+
+Le point essentiel est qu'**un nœud est responsable d'une seule fonction**. Le code partagé par plusieurs nœuds et qui n'a pas de rôle propre va dans une bibliothèque partagée ; voir [Choisir entre un nœud et une bibliothèque partagée](/fr/advanced_guides/node_or_library/).
+
+## Structure du projet [#project-structure]
+
+Exécutez :
+
+<Tabs>
+  <TabItem label="Python">
+    <Steps>
+    1. Initialisez le nœud :
+       ```sh
+       peppy node init --toolchain uv hello_world "A node that says hello to the world."
+       ```
+
+    2. Ouvrez le répertoire :
+       ```sh
+       cd hello_world
+       ```
+    </Steps>
+    :::note
+    [`uv`](https://docs.astral.sh/uv/) est la chaîne d'outils Python par défaut dans Peppy, mais vous pouvez utiliser celle de votre choix ([`pixi`](https://prefix.dev/), [`poetry`](https://python-poetry.org/), [`pip`](https://pip.pypa.io/en/stable), etc.). 
+    Pour cela, initialisez d'abord le nœud avec `peppy node init --toolchain uv`, puis ajoutez `peppygen = { path = ".peppy/libs/peppygen" }` et `peppylib = { path = ".peppy/libs/peppylib" }` comme dépendances dans la configuration de votre chaîne d'outils, 
+    et mettez à jour `build_cmd` et `run_cmd` dans `peppy.json5` pour correspondre aux commandes de votre chaîne d'outils. Peppy est conçu pour s'adapter aux outils que vous préférez.
+    :::
+  </TabItem>
+  <TabItem label="Rust">
+    <Steps>
+    1. Initialisez le nœud :
+       ```sh
+       peppy node init --toolchain cargo hello_world "A node that says hello to the world."
+       ```
+
+    2. Ouvrez le répertoire :
+       ```sh
+       cd hello_world
+       ```
+    </Steps>
+    :::note
+    [`cargo`](https://doc.rust-lang.org/cargo/) est la chaîne d'outils Rust par défaut dans Peppy, mais vous pouvez utiliser le système de compilation de votre choix.
+    Pour cela, initialisez d'abord le nœud avec `peppy node init --toolchain cargo`, puis ajoutez `peppygen = { path = ".peppy/libs/peppygen" }` et `peppylib = { path = ".peppy/libs/peppylib" }` comme dépendances dans votre configuration de compilation,
+    et mettez à jour `build_cmd` et `run_cmd` dans `peppy.json5` pour correspondre aux commandes de votre système de compilation. Peppy est conçu pour s'adapter aux outils que vous préférez.
+    `peppylib` nécessite Rust 1.100 ou version ultérieure.
+    :::
+  </TabItem>
+</Tabs>
+
+Le second argument est la description du nœud : ce qu'il fait et ce dont il a besoin pour tourner, comme un GPU ou un périphérique. La commande refuse de s'exécuter s'il est absent ou vide. Ce texte devient le premier paragraphe de `manifest.description` dans `peppy.json5`, le résumé qu'affiche [`peppy repo search`](/fr/advanced_guides/repositories/#search-the-repositories) (voir [Descriptions](/fr/reference/concepts/#descriptions)).
+
+Dans le dossier du nœud, vous trouverez les éléments suivants :
+ - Un fichier `peppy.json5`
+ - Un dossier `.peppy` local à votre nœud
+ - Un fichier `.gitignore` qui exclut déjà `.peppy` et les artefacts de compilation de la chaîne d'outils
+ - L'arborescence initiale de votre projet selon la chaîne d'outils sélectionnée
+
+## Explorer le fichier `peppy.json5` [#exploring-the-peppyjson5-file]
+C'est le point d'entrée et la source unique de vérité de chaque nœud. Toutes les interfaces et communications du nœud sont définies dans le fichier de configuration `peppy.json5`, quel que soit le langage de programmation utilisé.
+Un développeur qui souhaite comprendre ou partager un nœud peut simplement consulter ce fichier de configuration et savoir immédiatement comment il fonctionne sans parcourir le code.
+Tout ce qui figure dans `peppy.json5` est destiné à être partagé et distribué : aucun élément local à votre machine ne doit y être ajouté.
+
+## Le dossier `.peppy` [#the-peppy-folder]
+Il s'agit d'un dossier de cache contenant tout ce qui est généré automatiquement par le démon `peppy`. Rien dans ce dossier ne doit être modifié manuellement, et le `.gitignore` généré l'exclut déjà du contrôle de version.
+
+## Écrire votre premier nœud [#writing-your-first-node]
+Ouvrons le fichier `peppy.json5` du nœud que nous venons de créer et examinons-le ensemble.
+
+<Tabs>
+  <TabItem label="Python">
+    ```json5 title="peppy.json5"
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "hello_world",
+        tag: "v1",
+        description: ["A node that says hello to the world."],
+      },
+      interfaces: {},
+      execution: {
+        language: "python",
+        build_cmd: [
+          "uv",
+          "sync",
+          "--no-editable"
+        ],
+        run_cmd: [
+          "./.venv/bin/python",
+          "-m",
+          "hello_world"
+        ]
+      }
+    }
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```json5 title="peppy.json5"
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "hello_world",
+        tag: "v1",
+        description: ["A node that says hello to the world."],
+      },
+      interfaces: {},
+      execution: {
+        language: "rust",
+        build_cmd: [
+          "cargo",
+          "build",
+          "--release"
+        ],
+        run_cmd: [
+          "./target/release/hello_world"
+        ]
+      }
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+Passons en revue les différentes options :
+ - `peppy_schema` : identifie la structure du fichier de configuration. Pour les configurations de nœuds, définissez toujours cette valeur sur `"node/v1"`
+ - `manifest` : contient les informations relatives au nœud. Chaque nœud est identifié par son `name` et son `tag`
+   - `description` : ce que fait le nœud et ce dont il a besoin pour tourner, sous forme de liste de paragraphes. Ajoutez d'autres paragraphes après le premier lorsqu'un lecteur a besoin de plus de détails (voir [Descriptions](/fr/reference/concepts/#descriptions))
+ - `execution` : contient le langage et les commandes d'exécution du nœud
+   - `language` : le langage de programmation utilisé par le nœud (par ex. `"python"`, `"rust"`)
+   - `build_cmd` : commande exécutée lors de la phase de compilation du nœud (par ex. via `peppy node build`, `peppy node add --build`, ou les raccourcis combinés `peppy node add -sb` / `-sr`). C'est généralement ici que vous lancez les opérations lourdes comme la compilation du code.
+   - `run_cmd` : commande exécutée lors du démarrage d'une instance du nœud
+   - `endpoints` : les sockets sur lesquels le nœud écoute pendant l'initialisation lorsqu'il sert une interface qu'un opérateur ouvre (voir [Servir une page ou un point de terminaison MCP](#serving-a-page-or-an-mcp-endpoint))
+   - `setup_timeout_secs` : facultatif. Le budget d'initialisation du nœud : combien de temps le démon attend que la fonction `setup` du nœud retourne, de 1 à 540 secondes. Sans cette valeur, le délai par défaut de 15 secondes s'applique (voir [Comment une instance démarre](/fr/guides/node_stack/#how-an-instance-starts))
+ - `interfaces` : c'est ici que sont définies les interfaces utilisées pour communiquer avec les autres nœuds
+
+:::note[Format des tags]
+Un tag n'est **pas** une version semver ; incrémenter un tag signifie toujours « incompatible avec le précédent ». Choisissez une étiquette courte qui identifie le contrat : `v1`, `v2`, `donut`, `experimental`, etc.
+
+Règles de validation :
+- Doit commencer par une lettre ASCII (`a-z`, `A-Z`).
+- Peut contenir des lettres, des chiffres, `_` et `-` (même jeu de caractères que les noms de nœuds).
+- Les points (`.`) sont interdits ; `0.1.0` et `v1.2` sont refusés.
+:::
+
+Modifions ce fichier de configuration pour exposer un topic qui envoie un message « hello world ». Un topic que le nœud déclare lui-même précise ce qu'il transporte dans son champ `description`.
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={helloWorldPythonConfig} lang="json5" title="peppy.json5" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={helloWorldRustConfig} lang="json5" title="peppy.json5" />
+  </TabItem>
+</Tabs>
+
+Pour appliquer ces modifications, le nœud doit se synchroniser avec le cache du dossier `.peppy`. Exécutez :
+```sh
+peppy node sync
+```
+
+Cette commande génère les interfaces à utiliser dans notre code source. Si vous préférez synchroniser, ajouter et compiler en une seule étape (pratique pour itérer rapidement), utilisez `peppy node add -sb`, ou `-sr` pour démarrer également une instance après la compilation. Nous pouvons maintenant modifier le code et accéder à ces interfaces :
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={helloWorldPython} lang="python" title="src/hello_world/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={helloWorldRust} lang="rust" title="src/main.rs" />
+  </TabItem>
+</Tabs>
+
+Comme vous pouvez le voir, l'interface du topic a déjà été générée. Nous n'avons pas eu besoin d'implémenter la sérialisation, l'encodage ni les couches de communication ; Peppy gère tout automatiquement. La boucle avance toutes les 3 secondes sur l'[horloge de l'instance](/fr/advanced_guides/system_clock/#reading-the-clock-in-a-node), renvoyée par `clock.init` (`peppygen::clock::init` en Rust) : secondes de l'horloge machine sur un robot, et temps simulé dans une simulation.
+
+De plus, le tag et le nom attribués à votre nœud assurent une isolation de contrat. Lorsque les interfaces du nœud évoluent d'une manière incompatible avec ses consommateurs, vous publiez sous un nouveau tag (par ex. `v2`) ; les nœuds dépendants qui épinglent l'ancien tag continuent de fonctionner jusqu'à leur migration explicite.
+
+## Arrêt propre [#graceful-shutdown]
+
+Une instance de nœud peut être arrêtée à tout moment : par [`peppy node stop`](/fr/guides/node_stack/#stopping-your-node), par `peppy node add` qui remplace le nœud, par un arrêt propre du démon, par un démarrage interrompu (dépassement du [budget d'initialisation](/fr/guides/node_stack/#how-an-instance-starts) ou `peppy stack reset` après que le nœud a signalé qu'il était prêt), ou par `SIGINT`/`SIGTERM`.
+
+Tous ces chemins déclenchent le même arrêt en deux étapes :
+
+1. **Jeton d'annulation** (`node_runner.cancellation_token()`) : se déclenche en premier pour indiquer aux tâches d'arrière-plan d'*arrêter leur travail* et de quitter leurs boucles.
+2. **Hooks d'arrêt** (`node_runner.on_shutdown(...)`) : s'exécutent ensuite jusqu'à leur terme tant que la messagerie reste connectée. Placez ici le *nettoyage* garanti (mise en position de sécurité des actionneurs, libération du matériel, vidage de l'état).
+
+Les arrêts brutaux (`SIGKILL`, aborts, OOM kills, coupures de courant) n'exécutent jamais les hooks d'arrêt. Utilisez les hooks uniquement pour les opérations que le processus du nœud lui-même doit effectuer. Pour les verrous d'exclusivité devant se libérer même après un crash, appuyez-vous sur les verrous de fichiers du système d'exploitation (pour les périphériques) ou sur [`store_exclusive`](/fr/advanced_guides/datastore/#store_exclusive) (pour les ressources au niveau Peppy). Consultez le [guide du cycle de vie d'arrêt](/fr/advanced_guides/shutdown/) pour plus de détails.
+
+<Tabs>
+  <TabItem label="Python">
+    La fonction de rappel du hook peut être une fonction ordinaire ou un `async def` :
+
+    ```python
+    async def setup(params, node_runner: NodeRunner):
+        async def clear_latest():
+            # runs on the stop paths above, before the node's tasks are torn down
+            await datastore.remove(node_runner, "hello_world_latest", response_timeout_secs=2.0)
+
+        node_runner.on_shutdown(clear_latest)
+    ```
+
+    Une fois les hooks terminés, Peppy annule les tâches d'arrière-plan retournées par `setup` (`asyncio.CancelledError`) et quitte dès qu'elles ont fini. Réservez `try`/`finally` au rangement mineur ; placez le nettoyage critique dans `on_shutdown`.
+  </TabItem>
+  <TabItem label="Rust">
+    Le nœud `hello_world` ci-dessus suit le modèle recommandé : les tâches lancées utilisent `select!` sur `token.cancelled()` pour arrêter leur travail, et le nettoyage se fait dans un hook :
+
+    ```rust
+    let runner = node_runner.clone();
+    node_runner.on_shutdown(async move {
+        // runs on the stop paths above, after the token fires, before run() returns
+        if let Err(e) = datastore::remove(&runner, "hello_world_latest", TIMEOUT).await {
+            tracing::warn!("failed to clear the latest message: {e}");
+        }
+    });
+    ```
+
+    Ne placez **pas** le nettoyage dans une tâche détachée qui surveille le jeton : dès que le jeton se déclenche, l'environnement d'exécution s'arrête et rien ne garantit que les tâches détachées iront jusqu'au bout.
+  </TabItem>
+</Tabs>
+
+Le nettoyage dispose d'un délai de grâce partagé (`lifecycle.shutdown_grace_secs`, 5 secondes par défaut). Les nœuds qui se terminent dans les temps signalent un arrêt propre ; ceux qui dépassent l'échéance sont tués de force avec un avertissement de `peppy node stop`. Consultez le [guide du cycle de vie d'arrêt](/fr/advanced_guides/shutdown/) pour le contrat complet.
+
+## Servir une page ou un point de terminaison MCP [#serving-a-page-or-an-mcp-endpoint]
+
+Les nœuds qui servent des points de terminaison HTTP (panneaux opérateur, visualiseurs, serveurs MCP) déclarent leurs étiquettes de socket sous `execution.endpoints`. Chaque entrée définit :
+
+- `kind` : `"page"` pour une interface navigateur, ou `"mcp"` pour un point de terminaison MCP.
+- `description` : un résumé non vide de ce que sert le point de terminaison.
+
+Le manifeste déclare *ce qui* est servi, jamais le port. Conservez l'hôte d'écoute et le port comme des paramètres ordinaires afin que le nœud puisse choisir le socket réel à l'exécution (y compris basculer vers un port attribué par le système d'exploitation si le port préféré est occupé) puis annoncer le résultat.
+
+```json5 title="peppy.json5"
+{
+  // ...
+  execution: {
+    language: "rust",
+    parameters: {
+      http_host: { $type: "string", $default: "0.0.0.0" },
+      http_port: { $type: "u16", $default: 8765 },
+    },
+    endpoints: {
+      panel: { kind: "page", description: "The operator panel, HTTP and WebSocket." },
+    },
+  },
+}
+```
+
+Dans `setup`, annoncez chaque étiquette déclarée immédiatement après avoir ouvert son socket. Chaque étiquette déclarée doit être annoncée avant que `setup` ne retourne (et aucune ne peut l'être ensuite) ; oublier une étiquette fait échouer le démarrage.
+
+<Tabs>
+  <TabItem label="Python">
+    ```python
+    async def setup(params, node_runner: NodeRunner):
+        server = ThreadingHTTPServer((params.http_host, params.http_port), Handler)
+        host, port = server.server_address[:2]
+        node_runner.announce_endpoint("panel", "http", host, port)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return []
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    async fn setup(params: Parameters, node_runner: Arc<NodeRunner>) -> Result<()> {
+        let listener = TcpListener::bind((params.http_host.as_str(), params.http_port)).await?;
+        node_runner.announce_endpoint(
+            "panel",
+            EndpointBinding {
+                scheme: "http".to_string(),
+                address: listener.local_addr()?,
+                path: String::new(),
+            },
+        )?;
+        tokio::spawn(serve(listener));
+        Ok(())
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+En Rust, utilisez `peppylib::runtime::bind_preferred(address)` à la place de `TcpListener::bind` lorsque le port n'est qu'une préférence. Si le port est occupé, cette fonction bascule vers un port attribué par le système sur la même adresse d'hôte (les autres erreurs de liaison échouent normalement) et indique si le repli a eu lieu. Annoncer `listener.local_addr()` communique alors le port réel, ce qui permet à plusieurs instances de partager une même machine sans conflit de port.
+
+Une fois l'instance saine, le démon développe chaque socket annoncé en URL accessibles pour chaque interface réseau de cette machine (boucle locale en premier pour `0.0.0.0`). Ces URL apparaissent dans `peppy node run`, `peppy stack launch` (blocs `Web pages:` et `MCP endpoints:`), `peppy stack list` (tableau `Instance endpoints`) et `peppy node info`.

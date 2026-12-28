@@ -1,0 +1,198 @@
+---
+title: 调用运行中的实例
+description: 无需编写任何新代码，直接从命令行调用运行中实例的服务或动作、打印主题消息以及查看其全部接口
+sidebar:
+  order: 20
+---
+
+有三条 CLI 命令可以让你直接在终端或脚本中检查并与任意运行中的节点实例交互，无需编写额外代码：
+
+- `peppy node describe <instance>`：打印该实例的所有接口、描述和消息格式。
+- `peppy node call <instance> <member>`：调用服务或动作，输出 JSON 结果并返回结构化退出码。
+- `peppy node echo <instance> <topic>`：按行流式输出主题的 JSON 消息，直到按下 Ctrl+C。
+
+传入 `--core-node <name>` 可指定远程守护进程，而非本地守护进程。
+
+## 这些命令读取的数据来源 [#what-the-commands-read]
+
+这三条命令读取的是添加节点时守护进程保存的**锁定文档**（绝不直接读取磁盘上的源文件）：
+
+- 节点的 `peppy.json5` 清单（包含所有 `refine` 数组长度覆盖）。
+- 该清单引用的每一份契约和配对文档，严格使用代码生成时的原始字节（包含 `name`、`tag` 与 `sha256`）。修改文档后需要重新添加节点才会生效。
+
+由此即可访问该实例暴露的全部接口：已实现的契约成员（`manifest.implements`）、节点原生接口成员（无 `link_id`），以及通过[配对](/zh-hans/advanced_guides/pairing/)槽位发布的主题。
+
+## 指定成员名称 [#naming-a-member]
+
+| 成员来源 | 完整名称 | 示例 |
+| --- | --- | --- |
+| 实现的契约 | `<slot>.<member>` | `motion.move_arm` |
+| 发布的配对主题 | `<slot>.<topic>` | `controller.joint_states` |
+| 节点原生接口成员 | `<member>` | `set_depth_gain` |
+
+只要短名称在对应类别内没有歧义（`call` 在服务和动作中查找，`echo` 在主题中查找），就可以省略 `<slot>.` 前缀。如果某个服务和某个动作拥有相同的完整名称，可通过 `--kind service` 或 `--kind action` 消歧。
+
+## `peppy node describe` [#peppy-node-describe]
+
+```sh
+peppy node describe arm_inst
+```
+
+```text
+Instance arm_inst of arm:v1 on core node robot-7
+Manifest sha256: 3629…a5a7
+  An arm with three joints on a bench. It needs the arm on a USB port of its machine.
+
+Contract limb_motion:v1 through slot `motion` (sha256: d2d4…e307)
+  The motions of the arms and the grippers of a robot.
+
+  Each joint position is in radians.
+
+  service motion.check_move
+    Check that the arm can reach the joint positions, with no motion.
+    request: {
+      joints: {
+        $type: "array",
+        $items: "f64",
+        $description: "The target position of each joint."
+      }
+    }
+    response: {
+      reachable: "bool"
+    }
+    failure kind unreachable: No plan to the target
+  action motion.move_to
+    Move the arm to the joint positions. The goal gives the positions, each feedback gives the progress from 0 to 1, and the result says if the arm reached them.
+    goal: {
+      joints: {
+        $type: "array",
+        $items: "f64",
+        $length: 3
+      }
+    }
+    goal_response: none
+    feedback: {
+      progress: "f64"
+    }
+    result: {
+      reached: "bool"
+    }
+    failure kind unreachable: No plan to the target
+
+Own members of arm:v1
+  service set_gain
+    Set the gain of the joint controllers, and give the gain that the arm applied.
+    request: {
+      value: "i32"
+    }
+    response: {
+      current_value: "i32"
+    }
+
+Pairing arm_link:v1 through slot `controller`, role `arm` (sha256: dbfa…d07c)
+  The link between one controller and one arm: the controller commands the joints of the arm, and the arm gives back the state of its joints.
+
+  topic controller.joint_states (qos: SensorData)
+    The measured position of each joint of the arm.
+    message: {
+      positions: {
+        $type: "array",
+        $items: "f64"
+      }
+    }
+```
+
+节点的[描述](/zh-hans/reference/concepts/#descriptions)紧跟在开头几行之后，每个契约和配对的描述则按段落依次显示在各自标题下方。每个成员都会列出供 `call` 和 `echo` 使用的完整名称、成员描述、附带字段 `$description` 的消息格式，以及其契约声明的[失败类型](/zh-hans/advanced_guides/actions/#how-a-goal-ends)。所有成员默认也都能返回 peppy 内置的失败类型，输出中不再重复列出。描述文本会根据终端宽度自动换行。传入 `--json` 会将同样内容打印为单个 JSON 文档供程序解析：节点及每个契约和配对均包含段落列表字段 `description`，每个成员也带有 `description` 字段。
+
+## `peppy node call` [#peppy-node-call]
+
+```sh
+peppy node call arm_inst move_to --set 'joints=[0.1, 0.2, 0.3]'
+```
+
+### 构造请求消息 [#the-message]
+
+可通过以下三个选项构造服务请求或动作目标：
+
+- `--args <file.json5>`：从 JSON5 文件加载基础消息。
+- `--set <field>=<value>`：按点分路径设置单个字段（例如 `--set pose.position.x=0.2`）。在 JSON 中以字符串编码的类型（`string`、`bytes`、`time`、`i64`/`u64`）按字面量读取 `<value>`，其余类型将 `<value>` 按 JSON5 解析。
+- `--file <field>=@<path>`：从磁盘读取内容填充字段（`string` 按 UTF-8 文本读取，`bytes` 按原始字节读取）。传入 `@<directory>` 时，会按相对路径排序生成 `{ path, content }` 对象列表，填充符合该模式的字段。
+
+`--set` 和 `--file` 会叠加合并在 `--args` 之上，重复设置同一字段（或父子路径重叠）会被拒绝。编码规则与 MCP JSON Schema 保持一致：64 位整数以十进制字符串表示（`--set count=18446744073709551615`），字节串使用 base64 编码，时间戳采用 RFC 3339 格式（`--set stamp=2026-10-25T10:00:00Z`）。对于用 JSON5 编码字符串表示映射表的契约字段，`--set` 同样按字面量读取（例如 `--set roles='{ arm: "openarm" }'`）。
+
+CLI 会在发送前对照锁定清单校验消息。在 `--args` 和 `--set` 中，每个对象字段以及对象数组的每个元素都必须使用 JSON 对象。任意层级出现未知键都会中止调用，报错信息会指明出错路径（如 `poses[1].heding`）并列出该处允许使用的字段。对于不需要输入消息的成员，省略全部三个选项即可。
+
+### 命令输出 [#the-output]
+
+该命令以 CLI 进程自身的发送方身份直接发起调用，将按行分隔的 JSON 输出到标准输出（stdout），诊断信息输出到标准错误（stderr）：
+
+- 每收到一条动作反馈，输出一行 `{"feedback": ...}`。
+- 最后输出一行终态结果：
+
+| `outcome` | 字段 | 退出状态码 |
+| --- | --- | --- |
+| `completed` | `response`（服务）或 `result`（动作） | 0 |
+| `refused` | `failure_kind`、`message` | 3 |
+| `failed` | `failure_kind`、`message` | 4 |
+| `cancelled` | `reason`、`result` | 5 |
+| `abandoned` | `message` | 6 |
+| `expired` | `message` | 7 |
+
+```text
+{"feedback":{"progress":0.5}}
+{"feedback":{"progress":1.0}}
+{"outcome":"completed","result":{"reached":true}}
+```
+
+- 服务的错误回复会映射为 `outcome: "refused"`（退出码 `3`）。而正常响应即便其载荷中碰巧包含错误列表（例如校验器节点），退出码依然为 `0`。
+- 如果提供方返回了未声明的 `failure_kind`，CLI 会在 stderr 打印警告，同时仍打印结果并返回对应退出码。
+- 本地命令错误（未知实例或成员、无效消息）不会向 stdout 输出任何内容，退出码为 `1`。CLI 语法错误退出码为 `2`。
+
+### Ctrl+C [#ctrlc]
+
+- **动作（第 1 次 Ctrl+C）**：向提供方发送取消请求并等待终态结果。若目标成功取消，打印 `cancelled` 并返回退出码 `5`（这也涵盖像 `record_episode` 这类以取消作为正常结束并保存手段的动作）。若在取消到达前目标已经结束，则保留原结果。
+- **动作（第 2 次 Ctrl+C 或进程退出）**：立即以退出码 `130` 退出。由于发送方进程已退出，提供方会自动取消该目标。
+- **服务（Ctrl+C）**：服务无法取消，按下 Ctrl+C 会立即以退出码 `130` 退出。
+
+### 驱动机器人的成员 [#members-that-move-a-robot]
+
+对于带有 `moves_robot` 标记的成员（详见[标记](/zh-hans/advanced_guides/contract_implementation/#marks)），`peppy node call` 会执行与 MCP 服务器相同的[机群安全规则](/zh-hans/advanced_guides/fleet/)（以调用方自身身份执行，不受作用域限制）：
+
+- 发送前，CLI 会先调用栈协调器上的 `check_move`（使用 `--core-node` 时通过目标守护进程的栈列表发现协调器）。如果被拒绝，则不会向提供方发送任何请求，直接打印 `refused` 行（`halted`、`leased` 或 `not_leased`）并以退出码 `3` 退出。
+- 在执行 `moves_robot` 动作期间，CLI 会监听机群的 `changes` 流，一旦整个栈进入停机状态（halt），便立即取消该目标并等待提供方返回终态结果。
+
+## `peppy node echo` [#peppy-node-echo]
+
+```sh
+peppy node echo arm_inst limb_states
+```
+
+```text
+{"joints":[0.1,0.2,0.3]}
+{"joints":[0.11,0.2,0.3]}
+```
+
+将发布的每条主题消息打印为一行 JSON，直到按下 Ctrl+C（退出码 `0`）。该命令直接按主题键订阅，无需在启动器中配置槽位：
+
+- **契约主题或节点原生主题**：直接接收该实例的数据流（如果主题配置了 `retention`，会先回放保留的消息）。
+- **配对主题**：观察该槽位上的所有活跃配对（在实例建立配对之前不会输出任何内容）。
+
+未通过模式校验的消息会在 stderr 打印警告。关闭标准输出（例如 `| head -n 5`）会以退出码 `0` 正常退出。终端输出缓慢或下游管道阻塞绝不会拖慢发布者，缓冲区会丢弃最旧的未读消息以跟上实时流。
+
+## 其他命令的退出状态码 [#exit-statuses-of-the-other-commands]
+
+向守护进程发起目标的 CLI 命令（`peppy stack launch`、`build`、`join`、`remove`、`benchmark`；`peppy node add`、`build`、`run`；`peppy repo refresh`）采用同一套退出码规范：
+
+| 退出状态码 | 含义 |
+| --- | --- |
+| 0 | 目标成功完成 |
+| 1 | 本地 CLI 错误（例如命令超时） |
+| 2 | 无效的命令行参数 |
+| 3 | 守护进程拒绝目标或返回服务错误回复（例如因 `leased` 阻止了 join/remove） |
+| 4 | 目标执行失败 |
+| 5 | 目标被取消 |
+| 6 | 守护进程放弃了目标 |
+| 7 | 在 CLI 读取之前，目标结果已过期 |
+| 130 | 等待期间被第 2 次 Ctrl+C 中断，或在多步骤目标之间被 Ctrl+C 中断（例如 `peppy node add --run`） |
+
+每个目标类命令都会在第 1 次按下 Ctrl+C 时请求取消，并按最终结果返回对应的退出码（详见[使用 Ctrl+C 停止栈命令](/zh-hans/guides/launch_files/#stopping-a-stack-command-with-ctrlc)）。纯请求类命令（`peppy node stop`、`remove`、`init`、`sync`；`peppy repo add`、`list`、`exclude`、`remove`）在收到守护进程错误回复时以 `3` 退出。

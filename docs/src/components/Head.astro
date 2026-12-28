@@ -1,16 +1,46 @@
 ---
 /**
- * Overrides Starlight's Head to add the self-hosted IBM Plex faces from the
- * Astro Fonts API (see `fonts` in astro.config.mjs). Only the faces that paint
- * above the fold are preloaded: body text and the page title.
+ * Overrides Starlight's Head to:
+ * 1. Add self-hosted IBM Plex faces from the Astro Fonts API (Latin only on
+ *    English pages).
+ * 2. Load per-language font stylesheets ONLY on pages of those languages
+ *    (French extended Latin, Traditional Chinese, Simplified Chinese, Japanese)
+ *    so English pages never download CJK or French-ext font payload.
+ * 3. Omit nonexistent localized hreflang links on English-only routes
+ *    (`/releases/...` and `404`).
+ * 4. Run the inline language-matching redirect script ONLY on unprefixed
+ *    localizable English documentation pages.
  */
-import Default from '@astrojs/starlight/components/Head.astro';
 import { Font } from 'astro:assets';
+import { isNonLocalizedPathname } from '../lib/locale.ts';
+import { localeRedirectClient } from '../lib/localeRedirect.js';
+import fontsFrHref from '../styles/fonts-fr.css?url&no-inline';
+import fontsJaHref from '../styles/fonts-ja.css?url&no-inline';
+import fontsZhHansHref from '../styles/fonts-zh-hans.css?url&no-inline';
+import fontsZhHantHref from '../styles/fonts-zh-hant.css?url&no-inline';
+
+const { head, lang, locale, id } = Astro.locals.starlightRoute;
+const pathname = Astro.url.pathname;
+const nonLocalized = id === '404' || id.endsWith('/404') || isNonLocalizedPathname(pathname);
+
+const filteredHead = nonLocalized
+	? head.filter((entry) => !(entry.tag === 'link' && entry.attrs?.rel === 'alternate' && entry.attrs?.hreflang))
+	: head;
+
+const localeFontHrefByLang: Record<string, string> = {
+	fr: fontsFrHref,
+	'zh-Hant': fontsZhHantHref,
+	'zh-Hans': fontsZhHansHref,
+	ja: fontsJaHref,
+};
+const localeFontHref = localeFontHrefByLang[lang];
+
+const shouldEmitRedirect = !locale && !nonLocalized;
+const redirectScript = shouldEmitRedirect ? `(${localeRedirectClient.toString()})();` : null;
 ---
 
-<Default />
+{filteredHead.map(({ tag: Tag, attrs, content }) => <Tag {...attrs} set:html={content} />)}
+{redirectScript && <script is:inline set:html={redirectScript} />}
 <Font cssVariable="--font-plex-sans" preload={[{ weight: '400', style: 'normal' }]} />
-<Font
-	cssVariable="--font-plex-condensed"
-	preload={[{ weight: '700', style: 'normal' }]}
-/>
+<Font cssVariable="--font-plex-condensed" preload={[{ weight: '700', style: 'normal' }]} />
+{localeFontHref && <link rel="stylesheet" href={localeFontHref} />}

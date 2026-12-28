@@ -1,0 +1,105 @@
+---
+title: 常見問題
+description: 關於 Peppy 的常見問題與解答
+---
+
+<details>
+<summary>Peppy 支援哪些程式語言？</summary>
+
+Peppy 支援 Rust 與 Python。常駐程式與工具鏈是以 Rust 建置；無論使用哪種語言撰寫節點，皆透過產生的 `peppygen` 程式碼與 `peppylib` 執行階段共用相同的 `peppy.json5` 介面定義。
+
+</details>
+
+<details>
+<summary>底層使用了哪些技術？</summary>
+
+Peppy 是以 [Rust](https://rust-lang.org/) 撰寫。節點之間透過 [honez](https://github.com/Peppy-bot/honez)（Peppy 基於 [Zenoh](https://zenoh.io/) 維護的分支）進行通訊，訊息使用 [Cap'n Proto](https://capnproto.org/) 編碼，容器節點則執行於 [Apptainer](https://apptainer.org/) 之上（在 macOS 上則透過 Lima 提供 Linux 虛擬機器）。
+
+</details>
+
+<details>
+<summary>不同機器上的 Peppy 實例可以互相通訊嗎？</summary>
+
+可以。核心節點可透過[聯邦架構](/zh-hant/advanced_guides/federation/)連線組成單一網路：每個核心節點管理自身所在的機器，單一次啟動即可將節點配置至多台機器，由協調器統一解析所有部署，其餘機器則完全依照解析結果執行。各機器只需使用 [`peppy platform enroll`](/zh-hant/advanced_guides/platform/) 註冊至同一個專案，即可加入同一網路。
+</details>
+
+<details>
+<summary>Peppy 會維持向下相容性嗎？</summary>
+
+在 1.0 版本之前不會。由於 Peppy 目前仍處於 alpha/beta 階段，維持向下相容性會增加額外複雜度，並分散核心開發的資源。
+
+</details>
+
+<details>
+<summary>有計畫支援 Windows 嗎？</summary>
+
+沒有。官方支援僅限於 Linux（x86_64 與 ARM64）以及 macOS（Apple Silicon）。
+</details>
+
+<details>
+<summary>Peppy 可以免費使用嗎？</summary>
+
+可以。Peppy 以 [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0) 授權開源，與 ROS 2 採用相同授權。您可以免費使用、修改及散布，包含用於商業產品或服務。
+除了開源程式碼外，[Peppy 平台](/zh-hant/advanced_guides/platform/)亦支援透過 `peppy platform login` 登入並將機器註冊至專案，並透過 `peppy platform peers`（查看專案雲端路由器的對等節點）與 `peppy platform status`（查看本機註冊狀態與路由器連線狀態）監控您的機器。
+
+</details>
+
+<details>
+<summary>啟動失敗並出現看似與我的修改無關的錯誤，該從哪裡開始排查？</summary>
+
+請先在提交啟動指令的機器上執行 `peppy repo list`。
+
+- **預設儲存庫**會釘選至您所安裝的 Peppy 版本（`peppy-release/<version>`），因此其內容只會在您升級或降級 Peppy 時變動。
+- **追蹤分支的儲存庫**會在每次執行 `peppy repo refresh` 時更新，因此上游合併可能會在未升級 Peppy 的情況下改變您的啟動內容。
+- **聯邦啟動**一律從提交指令的機器快取進行解析，並將釘選後的位元組推送至其他機器。遠端機器上過時或不一致的快取永遠不會影響實際執行的內容。
+- **同一個儲存庫內的重複身分**會在發佈階段即被攔截：`peppy repo index` 會拒絕重複的 `name:tag` 項目，並列出兩個衝突的資訊清單。
+
+詳細資訊請參閱[當儲存庫發生錯誤時](/zh-hant/advanced_guides/repositories/#when-a-repository-fails)。
+
+</details>
+
+<details>
+<summary>為什麼 <code>peppy repo refresh</code> 回報有儲存庫無法更新？我還可以繼續工作嗎？</summary>
+
+多數情況下您仍可以繼續工作。更新失敗會被隔離在出錯的儲存庫內：
+
+- 所有其他儲存庫都會正常更新。
+- 失敗的儲存庫會**保留最後一次有效的項目**，因此既有的啟動流程仍可繼續運作。
+- 指令本身仍會成功完成，將所有失敗的儲存庫整理於一份摘要中，並提示您重新執行 `peppy repo refresh`。
+
+請檢查輸出中的失敗原因：
+
+- **`unreachable`**：Peppy 無法讀取該儲存庫（網路中斷、無效的參照、未掛載的路徑，或缺少已提交的 `peppy_repository.json5`）。若缺少索引檔，請在該儲存庫內執行 `peppy repo index` 並提交該檔案。
+- **`conflict`**：Peppy 雖成功讀取儲存庫，但已提交的索引檔無效，或與目錄樹中的檔案內容不符。錯誤訊息會指出需要修正的檔案。
+
+`peppy repo list` 會將保留的項目加上 `[retained, last read <date>]` 標記。請留意該日期，避免不知不覺中持續執行數週前的舊內容。
+
+若機器從未成功讀取過該儲存庫，便沒有可回退的快取項目。排除該儲存庫會暫時移除它所提供的所有項目，直到儲存庫修復為止。
+
+</details>
+
+<details>
+<summary>當 <code>peppy</code> 指令正在等待常駐程式回應時，按下 Ctrl+C 會發生什麼事？</summary>
+
+長時間執行的 CLI 指令（`peppy stack launch`、`build`、`join`、`remove`、`benchmark`；`peppy node add`、`build`、`run`；`peppy repo refresh`）各自會在常駐程式上追蹤一個目標。
+
+| 按壓次數 | 發生行為 | 結束代碼 |
+| --- | --- | --- |
+| **第 1 次 Ctrl+C** | 向常駐程式送出取消請求。常駐程式會在目前步驟停止並進行清理（取消的啟動會清除堆疊；取消的加入操作會回滾）。CLI 會等待清理完成（僅受限於其最大逾時時間）並回報結果。 | `5`（已取消）、`0`（已完成）或 `4`（已失敗）。串接執行的指令（如 `peppy node add --run`）一律回傳 `130` 並略過後續步驟。 |
+| **第 2 次 Ctrl+C** | 在取消請求送達常駐程式後，停止等待清理完成（清理作業會繼續在背景執行）。 | `130` |
+| **第 3 次 Ctrl+C** | 立即終止 CLI 程序。 | `130` |
+
+關閉終端機或強制終止 CLI 程序同樣會觸發常駐程式端的取消機制。
+
+**逾時機制：** 每個指令都會執行用戶端看門狗（watchdog）。若常駐程式超過看門狗時間視窗未傳回任何輸出，CLI 會以代碼 `1` 結束，進而使常駐程式取消該目標。堆疊指令亦會傳遞各階段的閒置逾時預算給常駐程式（例如 `--node-add-idle-timeout-secs`）；超過任一預算時，目標會以 `timeout` 失敗類型結束。
+
+另請參閱[使用 Ctrl+C 停止堆疊指令](/zh-hant/guides/launch_files/#stopping-a-stack-command-with-ctrlc)、[當節點指令提前結束時](/zh-hant/guides/node_stack/#when-a-node-command-ends-early)以及[其他指令的結束狀態碼](/zh-hant/advanced_guides/calling_instances/#exit-statuses-of-the-other-commands)。
+
+</details>
+
+<details>
+<summary>有適合 LLM 閱讀的文件版本嗎？</summary>
+
+有的！針對 LLM 最佳化的文件版本可於 [`/llms.txt`](/llms.txt)（含連結的索引）與 [`/llms-full.txt`](/llms-full.txt)（完整內容）取得，且皆與最新版文件保持即時同步。
+
+</details>

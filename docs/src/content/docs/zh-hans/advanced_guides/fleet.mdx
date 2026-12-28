@@ -1,0 +1,119 @@
+---
+title: 机器人租约与停机
+description: 节点栈的机群、赋予单个客户端移动单台机器人权限的租约、移动校验、停机与变更事件流，均由守护进程通过 robot_leases:v1 提供
+sidebar:
+  order: 24
+---
+
+**机群（fleet）**是指由节点栈协调器守护进程管理的一组机器人。启动中的每一个[副本](/zh-hans/guides/launch_files/#copies)计作一台机器人（也包括智能家电或工装夹具等可控设备）；副本之外的独立实例不属于机群。
+
+协调器守护进程通过内置的 `robot_leases:v1` 守护进程接口提供机群管理能力：
+- **机群列表**（`list`、`contract`）：发现运行中的机器人、它们的实例以及它们固定的契约。
+- **租约**（`lease`、`take`、`release`、`offer`、`open`、`close`）：授予单个客户端独占移动某台机器人的权限。
+- **移动校验**（`check_move`）：验证调用方当前是否获准执行运动指令。
+- **停机**（`halt`、`clear_halt`）：立即吊销所有租约，并在全栈范围内拦截运动调用。
+- **变更事件流**（`changes`）：按序推送机群状态转换的实时事件流。
+
+| 客户端 | 如何使用 `robot_leases:v1` |
+| --- | --- |
+| 内置 MCP 服务器 | 在调用任何带有 `moves_robot` 标记的工具前调用 `check_move`，并监听 `changes` 以便在停机时取消活跃目标（参见[会移动机器人的成员](/zh-hans/advanced_guides/mcp/#members-that-move-a-robot)）。 |
+| `peppy node call` | 与 MCP 采用相同的移动校验和停机跟踪逻辑，代表运维人员直接发起调用（参见[调用运行中的实例](/zh-hans/advanced_guides/calling_instances/)）。 |
+| 租约持有者节点（`depends_on.daemon`） | 在启动器授予的作用域内调用 `lease`、`take`/`release`/`offer`/`open`/`close`，并调用 `changes` 和 `check_move`（参见[守护进程目标](/zh-hans/advanced_guides/core_node_functions/#daemon-targets)）。 |
+| 机器人自身节点（副本内节点上的 `depends_on.daemon`，例如主干节点） | 无需作用域即可在机器人本机跟踪 `changes`，读取每次 `halt_start` 和 `halt_end`（参见 [`daemon_scopes`](/zh-hans/guides/launch_files/#daemon_scopes-optional)）。Peppy 不会对机器人强加具体停机动作，由节点自行决定停机期间机器人的行为。在非协调器机器上，节点跟踪的是启动它那次引导的协调器守护进程：该守护进程重启后，需通过 `peppy stack launch LAUNCHER --join OPTION:NAME@CORE_NODE`（或对启动器列出的副本使用 `--place NAME@CORE_NODE`）替换该机器的节点栈后，节点才会重新恢复跟踪。 |
+| `peppy stack` CLI | 列出副本与租约、触发节点栈停机以及解除停机（参见[命令行](#the-command-line)）。 |
+
+:::caution
+租约和停机是**协同性质的软件协调工具**，用于防止多个软件客户端争抢同一台机器人。它们**不是**安全系统，物理急停按钮与经认证的安全层依然承担最终安全责任。
+:::
+
+发往守护进程的每一次调用都由调用方进行密码学签名，守护进程会基于验签后的发送方身份强制执行作用域与租约所有权校验（参见[守护进程调用的发送方](/zh-hans/advanced_guides/call_senders/)）。
+
+## 会移动机器人的成员 [#members-that-move-a-robot]
+
+契约通过 `marks: ["moves_robot"]` 标记所有会移动机器人或改变物理设备状态的成员（参见[标记](/zh-hans/advanced_guides/contract_implementation/#marks)）。每个 MCP 服务器、`peppy node call` 以及租约持有者在调用带有该标记的成员之前，都会先调用 `check_move`。下游的技能节点或驱动节点本身不会重复校验租约，因为上游调用方已经完成校验；机器人自身节点则从 `changes` 中读取每次停机事件。
+
+`check_move` 接受 `instance`（目标实例 ID）或 `robot`（机器人名称，供直接流式控制的客户端使用），与所有读取机群信息的成员一样，任意发送方无需作用域均可调用。它返回当前的机群 `revision` 以及可选的 `refusal`：
+
+| 机群状态 | `check_move` 结果 |
+| --- | --- |
+| 节点栈处于停机状态 | 以 `halted` 拒绝（即使目标实例不在任何副本内）。 |
+| 实例不在任何副本内 | 允许。 |
+| 机器人租约处于 `open` 状态 | 允许任意客户端。 |
+| 机器人正由当前调用方租用 | 允许。 |
+| 机器人正由其他客户端租用 | 以 `leased` 拒绝（列出持有者与租约名称）。 |
+| 机器人当前无租约 | 允许非租约持有者（MCP、CLI）；以 `not_leased` 拒绝活跃的租约持有者（必须先调用 `take`）。 |
+
+## 机群列表 [#the-fleet-listing]
+
+调用 `robot_leases:v1` 的 `list` 服务或 `fleet.list` MCP 工具即可获取完整机群列表，两者返回相同的字段：
+
+- **节点栈元数据**：`version`（Peppy 发行标签或 `unknown`）、`core_node`（协调器）、`launcher`、`halted`、`halted_by`。
+- **`robots`**（按名称排序）：`name`、`option`、`core_node`、`kind`（全部实例读取仿真时钟时为 `simulated`，否则为 `physical`）、`clock`、`software`（跨所有机器的每个实例进程均在运行时为 `running`，否则为 `stopped`）、`robot_commander`（副本在带有 `role: "robot_commander"` 标记的启动器轴上所选的选项，它绕过租约直接驱动机器人；节点栈停机期间由机器人主干节点保持机器人静止）、`instances`（片段 `name`、运行时 `instance` ID、`core_node`、`node`、`node_tag`）以及 `contracts`（`name`、`tag`、`sha256`、`instances`）。
+- **`leases`**（按机器人排序）：`robot`、`holder` + `holder_core_node`、`name`、`open`、可选的 `giver` + `giver_core_node`（经由 `offer` 转交时存在）以及可选的 `receiver` + `receiver_core_node`（存在待接受的转交提议时存在）。
+- **`options`、`documents`、`nodes`**：可通过 `robot_membership` 加入的选项/特性、固定的契约文档，以及跨所有机器的全部启动节点与提交信息。
+
+`contract(name, tag, sha256)` 返回固定的原始契约 JSON5 文档（未知时以 `rejected` 拒绝），方便客户端借助[编解码器 API](/zh-hans/advanced_guides/codec_api/#parse-a-contract)解析模式和描述。
+
+## 租约 [#leases]
+
+只有在 `robot_leases` 作用域中被授予 `lease` 的节点才能持有租约（MCP 服务器和 CLI 绝不持有租约）：
+
+- **`lease`（长运行动作）**：建立一个 `lease` 目标即可使进程成为活跃租约持有者（每个进程最多一个；重启后的进程发起的新目标会替代旧目标）。其反馈流会推送 `offer`、`offer_end`、`lease_end` 和 `lease_back` 事件，附带 `robot`、`giver` 和 `cause`。
+- **`take(robot, name)`**：以显示名称 `name` 认领 `robot` 的独占租约。可能返回 `leased`（除非该租约已向你提议转交）、`precondition_failed`（无活跃 `lease` 目标，或机器人正在被移除）、`rejected`（未知机器人）或 `halted`。
+- **`release(robot)`**：释放你的租约。若该租约是通过 `offer` 接收的，所有权会自动归还给原始 `giver`。
+- **`offer(robots, receiver)`**：将你自己获取的租约提议转交给本次启动中的另一个实例（接收来的租约不能二次转交）。`receiver` 调用 `take` 即可原子性地接管所有权。在对方接管、释放、改向其他接收方提议或任一侧断开连接时，提议会自动结束。
+- **`open(robot)` / `close(robot)`**：在保留租约所有权的同时，临时允许任意客户端移动你所租用的机器人（`close` 恢复独占）。
+
+**租约生命周期：** 租约会在 `release`、`halt`、进程退出、`lease` 目标结束、新启动或 `peppy stack reset` 时终止（若原始 `giver` 仍存活，转交出去的租约会归还给 `giver`）。进程重启不会延续租约。如果机器人被移出节点栈，其租约仍会*保留*直至被主动释放。
+
+**对 `join` 与 `remove` 的影响：** 使用已被租用的机器人名称加入副本，或移除被其他客户端租用的机器人，均会被以 `leased` 拒绝（只有租约持有者或转交租约的原始 `giver` 才能移除该机器人）。租约持有者通过 `robot_membership:v1` 加入一台机器人时会自动获得其租约（且在停机期间不能加入）。
+
+## 停机 [#the-halt]
+
+`halt`（或 `peppy stack halt`）会立即停止整个节点栈的协同运动：
+
+1. 吊销全部租约（转交租约不会归还给原 `giver`）并取消所有转交提议。
+2. 将停机标记持久化写入守护进程的数据根目录，使其在**守护进程重启后依然生效**（若写入失败，例如磁盘已满，内存中的停机状态在重启前仍然有效，但该次调用会返回 `attempt_failed`）。
+3. 禁止获取任何新租约，并使 `check_move` 以 `halted` 拒绝所有 `moves_robot` 调用。
+4. 所有 MCP 服务器、`peppy node call` 和租约持有者会立即取消正在执行的 `moves_robot` 目标并停止发送运动指令（遥操作流发送方可发送短暂的当前测量位姿保持指令，交由机器人自身安全层接管）。非运动目标以及 `lease`/`changes` 事件流保持打开。
+
+运行 `clear_halt`（或 `peppy stack clear-halt`）解除停机。解除后各客户端必须重新申请租约。
+
+## 变更事件流 [#changes]
+
+`changes` 是一个长运行动作：启动后首先推送一次完整机群列表（`change: "listing"`），随后针对每次机群事件按序推送一条更新（`join`、`removal`、`software_stop`、`software_start`、`lease_start`、`lease_end`、`lease_open`、`lease_close`、`offer_start`、`offer_end`、`holder_change`、`halt_start`、`halt_end`），每条更新均附带单调递增的 **`revision`**。
+
+客户端会对比 `check_move` 与 `changes` 返回的 `revision` 编号，确保只有版本号*晚于*某目标移动校验时刻的停机事件才会取消该目标。
+
+任何发送方无论是否拥有作用域都可以跟踪 `changes`。同一进程同时只能跟踪一次机群变更：同一进程发起新的 `changes` 目标时会取消并结束前一个目标，与新 `lease` 目标替代旧目标的行为一致（参见[租约](#leases)）。目标会一直运行，直到客户端主动取消或离线。
+
+## 作用域与原始调用 [#scopes-and-raw-calls]
+
+守护进程基于每次调用验签后的发送方身份强制执行访问控制：
+
+- **CLI**：对所有 `robot_leases:v1` 成员以及所有原始守护进程服务均拥有无限制访问权限。
+- **向所有发送方开放的只读接口**：`list`、`contract`、`check_move` 和 `changes` 对任意调用方开放，无论是否配置作用域（包括副本中的节点、MCP 服务器以及通过 `peppy node run` 启动的节点）。因此每个发送方都能读取完整机群列表（含启动作用域所提供的选项和特性的固定契约 `documents`），并能通过 `contract` 读取守护进程节点栈中任一节点固定的契约文档。
+- **需作用域授权的写接口**：启动实例只能在 [`daemon_scopes`](/zh-hans/advanced_guides/core_node_functions/#scoping-a-daemon-target) 授予的范围内调用 `lease`（含 `take`、`release`、`offer`、`open` 和 `close`）、`halt` 与 `clear_halt`（远端实例还要求确实由本次启动部署在该机器上）。副本内的实例不允许被授予这类作用域。
+- **禁止节点调用原始变更接口**：节点实例不能调用守护进程的原始变更动作或服务（launch、join、remove、build、run、reset、stop、仓库编辑），这类调用均会被以 `rejected` 拒绝。节点仅保留对只读和运行时服务（clock、datastore、health、info、stack list、node info、instance documents、repo list）的访问权限。
+
+## 联邦 [#federation]
+
+在[联邦](/zh-hans/advanced_guides/federation/)启动中，由**协调器**统一为整个机群提供 `robot_leases:v1` 和 `robot_membership:v1`：
+
+- 每个参与方守护进程都会向协调器上报实例的启动与停止，并以 `precondition_failed` 拒绝直接发往自身的 `robot_leases:v1`/`robot_membership:v1` 调用（报错中指明协调器名称）。
+- 运行在任意机器上的实例所声明的守护进程目标都会自动绑定到协调器。
+- 即便通过 `--core-node` 指定了某个参与方，`peppy stack halt` 和 `peppy stack clear-halt` 依然会路由到协调器；`peppy node call` 中的移动校验同样访问同一协调器。
+
+## 命令行 [#the-command-line]
+
+| 命令 | 作用 |
+| --- | --- |
+| `peppy stack list [--json]` | 显示每个核心节点上的节点、副本、活跃租约及停机状态。 |
+| `peppy stack halt` | 触发节点栈停机。 |
+| `peppy stack clear-halt` | 解除停机状态。不会自动重启任何内容。 |
+
+在任意机器上运行 `peppy stack list` 均可查看所有在线核心节点。处于停机状态的协调器或独立守护进程会在其节点栈上方显示 **HALTED**，并在报告末尾附带提示。每个活跃租约会显示在对应副本下方，已移除副本上保留的租约则会单独列出。
+
+在 `peppy stack list --json` 的输出中，`core_nodes` 的每条记录都包含 `halted`、`halted_by` 和 `leases`。协调器为整个节点栈提供这些字段，独立守护进程即便尚未执行启动也会报告它们；每条租约包含的字段与[机群列表](#the-fleet-listing)一致。参与方对这三个字段均报告 `null`。使用 `--core-node` 指定某个参与方时只显示该分片。如果租约查询失败，这三个字段为 `null` 且 `lease_error` 会说明原因，节点栈图及其自身的 `error` 仍会正常显示；只要两项查询中有任一失败，命令即以非零状态码退出。
+
+每当租约或停机状态拒绝操作时，`peppy node call`、`peppy stack join` 和 `peppy stack remove` 均以退出码 `3` 退出。

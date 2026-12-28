@@ -1,0 +1,140 @@
+---
+title: 發佈節點
+description: 將容器節點的預先建置映像檔推送至 OCI 登錄庫，讓其他機器直接拉取而無須重新建置
+sidebar:
+  order: 26
+---
+
+容器節點會建置成單一個 Apptainer `.sif` 映像檔。Peppy 可以將該映像檔推送至 OCI 登錄庫（GitHub Container Registry、Docker Hub 或私有登錄庫），讓設定了該 [`oci` 儲存庫](/zh-hant/advanced_guides/repositories/#oci-repositories) 的其他機器直接下載映像檔，不必從原始碼重新建置。這能為每次建置省下數分鐘的時間，在 Raspberry Pi 等運算資源較小的裝置上尤其顯著。
+
+只有[容器節點](/zh-hant/advanced_guides/containers/)可以發佈。處理程序節點（`build_cmd` / `run_cmd`）一律在本機建置。
+
+## 設定儲存庫 [#set-up-a-repository]
+
+1. 選擇一個用來存放已發佈節點的 OCI 儲存庫，例如 `oci://ghcr.io/acme/peppy-nodes`。由於每個成品（artifact）都有自己的標籤（請參閱[登錄庫配置結構](#registry-layout)），單一儲存庫即可容納所有 Peppy 版本的節點。
+2. 在負責發佈的機器上，於 `~/.peppy/conf/peppy_config.json5` 設定 [`publish_repository`](/zh-hant/advanced_guides/daemon_config/#publish_repository-where-nodes-are-published) 並重新啟動常駐程式：
+
+   ```json5
+   publish_repository: "oci://ghcr.io/acme/peppy-nodes",
+   ```
+
+3. 在每一台會發佈節點的機器，以及任何需要從私有儲存庫拉取映像檔的機器上登入登錄庫（請參閱[登錄庫認證資訊](#registry-credentials)）。
+4. 在需要拉取預先建置映像檔的機器上，以低於原始碼儲存庫的 `id`（`--top`）加入此 OCI 儲存庫並重新整理索引：
+
+   ```sh
+   peppy repo add oci://ghcr.io/acme/peppy-nodes --top
+   peppy repo refresh
+   ```
+
+由於成品與特定的 Peppy 發行版本綁定，只有 Peppy 的發行版建置（release build）才能發佈或拉取 OCI 節點成品。非發行版建置會拒絕這兩項操作並說明原因。
+
+## 登錄庫認證資訊 [#registry-credentials]
+
+Peppy 會依循 Apptainer 的認證檔案鏈讀取登錄庫認證資訊：若設定了 `$APPTAINER_AUTH_FILE` 則優先讀取，其次是 `~/.apptainer/docker-config.json`（由 `apptainer registry login` 產生，若存在），最後是 `~/.docker/config.json`（由 `docker login` 產生）。使用任一工具登入皆可：
+
+```sh
+docker login ghcr.io
+apptainer registry login --username <user> docker://ghcr.io
+```
+
+針對特定登錄庫，Peppy 依以下順序解析認證資訊：
+
+1. `credHelpers` 中為該登錄庫指定的輔助程式。
+2. `credsStore` 中指定的預設輔助程式。
+3. `auths` 下該登錄庫的項目（使用者名稱/密碼、token 或 `identitytoken`）。
+
+認證輔助程式會在常駐程式的 `PATH` 中以 `docker-credential-<name>` 執行。若無認證資訊，Peppy 會送出未驗證的請求（適用於從公開儲存庫拉取）。每次拉取與推送前都會重新讀取認證檔案，因此新登入的認證無須重啟常駐程式即可生效。
+
+推送需要寫入權限（若使用 GitHub Container Registry，個人存取權杖須具備 `write:packages` 範圍）。
+
+## 發佈單一節點 [#publish-a-node]
+
+```sh
+peppy node publish <name>:<tag> [--platforms <platform>,...] [--idle-timeout <secs>] [--max-timeout <secs>] [--force]
+```
+
+節點必須已先加入堆疊（`peppy node add <name>:<tag>`）。常駐程式會為主機平台建置該節點（與 `peppy node build` 相同），並將 `.sif` 推送至 `publish_repository`，使用標籤 `<name>.<tag>.<peppy version>.linux-<arch>`（例如 `camera.v1.v0.32.0.linux-amd64`）。
+
+| 旗標 | 作用 |
+|------|--------|
+| `--platforms` | 除了主機平台之外，額外要建置並推送的平台清單，以逗號分隔（`linux/amd64`、`linux/arm64`）。請參閱[為其他架構建置](#build-for-another-architecture)。 |
+| `--idle-timeout` | 單一平台的建置閒置逾時秒數（與 `peppy node build` 相同）。 |
+| `--max-timeout` | 單一平台的最長建置時間秒數。各平台採循序建置，因此總時間最長為此值乘以平台數量。 |
+| `--force` | 取消該節點正在進行的任何建置並開始發佈。 |
+
+### 前置檢查 [#the-checks]
+
+在開始任何建置之前，`peppy node publish` 會依序執行以下前置檢查。遇到第一項失敗即立刻中止並顯示修正方式：
+
+1. 常駐程式已設定 `publish_repository`。
+2. Peppy 為發行版建置。
+3. 該節點為容器節點（處理程序節點會遭拒絕，並附上[容器指南](/zh-hant/advanced_guides/containers/)連結）。
+4. 該節點並非來自 `oci` 儲存庫（否則本機沒有可建置的原始碼）。
+5. `--platforms` 的每個項目都是 `linux/amd64` 或 `linux/arm64`（由 CLI 在本機驗證）。
+6. 登錄庫接受使用本機認證資訊進行推送。
+7. 若 `--platforms` 包含非主機平台，已具備跨架構建置的前置需求：已安裝 QEMU 系統模擬器與 UEFI 韌體、Peppy 具備該架構的 Lima 與 Apptainer、`apptainer.def` 的基底映像檔支援該平台，且（針對 Python 節點）Peppy 內含該平台的 `peppylib` 原生擴充模組。發行版建置已內建所有支援之 Linux 平台的 Lima、Apptainer 與 `peppylib`。
+8. 若登錄庫中目標平台已存在相同標籤，其**原始碼摘要（source digest）**必須與此節點相同。標籤為不可變，絕不會被覆寫。
+
+**原始碼摘要**是節點暫存樹（Python 節點會排除內嵌的 `peppylib`）的 SHA-256 雜湊值，因此相同原始碼在任何機器與平台上都會算出一致的摘要。指令會印出此摘要（例如 `` Source digest of `camera:v1`: sha256:9c1e... ``）。
+
+- **相同摘要已發佈**：略過該平台並回報 `already published`。
+- **相同標籤對應不同摘要**：發佈失敗並印出兩個摘要。請遞增節點標籤（例如 `v2`），或改在新的 Peppy 版本下發佈（每個 Peppy 發行版本都使用獨立標籤）。
+
+### 指令輸出內容 [#what-the-command-prints]
+
+指令會即時串流建置輸出與雜湊/推送進度（傳輸期間每 1% 且至少每 10 秒回報一次），最後為每個平台印出一行摘要：
+
+```text
+linux/amd64: pushed camera.v1.v0.32.0.linux-amd64 (sha256:4b7f...)
+linux/arm64: already published as camera.v1.v0.32.0.linux-arm64
+Published node camera:v1
+```
+
+如果任何指定平台發佈失敗，指令會以錯誤結束並回報失敗的平台數量。
+
+### 為其他架構建置 [#build-for-another-architecture]
+
+傳入 `--platforms` 即可在建置主機平台的同時，一併為另一種 Linux 架構建置（在 amd64 上傳入 `--platforms linux/arm64`，或在 arm64 上傳入 `--platforms linux/amd64`）。若在清單中重複列出主機本身平台，並不會建置兩次。
+
+在 Linux 與 macOS 上，跨架構建置皆透過 QEMU 模擬在常駐的 [Lima](https://lima-vm.io/) 虛擬機器中執行（`linux/arm64` 使用 `peppy-aarch64`，`linux/amd64` 使用 `peppy-x86_64`）。Peppy 已內建兩種架構的 Lima 與 Apptainer，但你必須在主機上安裝 QEMU 與 UEFI 韌體：
+
+| 作業系統 | 在 amd64 機器上建置 `linux/arm64` | 在 arm64 機器上建置 `linux/amd64` |
+|------------------|---------------------------------------|---------------------------------------|
+| macOS | `brew install qemu` | `brew install qemu` |
+| Debian、Ubuntu | `sudo apt install qemu-system-arm qemu-efi-aarch64` | `sudo apt install qemu-system-x86 ovmf` |
+| Fedora | `sudo dnf install qemu-system-aarch64-core edk2-aarch64` | `sudo dnf install qemu-system-x86-core edk2-ovmf` |
+| Arch Linux | `sudo pacman -S qemu-system-aarch64 edk2-aarch64` | `sudo pacman -S qemu-system-x86 edk2-ovmf` |
+
+模擬建置的速度會明顯慢於原生建置。每個平台都會使用各自的暫存樹複本，並搭配按架構區分的[建置快取](/zh-hant/advanced_guides/containers/#build-caches-inside-container-builds)。定義檔中的基底映像檔也必須支援目標平台（`ghcr.io/peppy-bot/rust-cargo-base` 與 `ghcr.io/peppy-bot/python-uv-base` 兩者皆支援雙平台）。
+
+## 發佈堆疊中的所有節點 [#publish-the-nodes-of-a-stack]
+
+```sh
+peppy stack build <launcher> --publish [--platforms <platform>,...]
+```
+
+堆疊中的每台機器都會建置分配給它的容器節點，並使用各自機器的登錄庫認證資訊，將 `.sif` 映像檔推送至**呼叫端常駐程式**的 `publish_repository`。傳入 `--platforms`（須搭配 `--publish`）也會讓每台機器一併建置並推送那些額外平台。
+
+在開始任何建置之前，呼叫端常駐程式會在本機執行[前置檢查](#the-checks)的第 1、2、6 項，而其他所有參與機器會在保留資源階段驗證登錄庫推送權限。此階段若有任一項失敗，整條指令會立刻中止並指明出錯的機器。單一節點或單一平台的檢查失敗不會中止堆疊其餘部分：略過的項目會列在最終報告中，其他節點則繼續進行：
+
+```text
+Publish report:
+  camera:v1@cn-atlas linux/amd64: pushed camera.v1.v0.32.0.linux-amd64 (sha256:4b7f...)
+  camera:v1@cn-atlas linux/arm64: not published: the base image docker.io/acme/camera-base:1.2 of apptainer.def has no linux/arm64
+  planner:v2@cn-atlas: not published: process node
+  arm_driver:v1@cn-pi: not published: comes from the oci repository oci://ghcr.io/acme/peppy-nodes
+```
+
+如果有任何容器節點平台發佈失敗，指令會在印出完整報告後以結束碼 `4`（目標失敗）結束。處理程序節點與來自 `oci` 儲存庫的節點會出現在報告中，但不會導致錯誤。
+
+## 登錄庫配置結構 [#registry-layout]
+
+單一 OCI 儲存庫可保存所有已發佈的節點。每份成品對應一組 `(節點, Peppy 版本, 平台)`：
+
+- **標籤（Tag）**：`<node name>.<node tag>.<peppy version>.linux-<arch>`（`amd64` 或 `arm64`）。登錄庫將標籤長度限制在 128 個字元以內，因此組合後的標籤超過 128 個字元的節點無法發佈。
+- **清單（Manifest）**：OCI 映像檔清單，成品類型為 `application/vnd.peppy.node.v1`，並附帶空的設定層 `application/vnd.oci.empty.v1+json`。
+- **第 1 層（`.sif` 映像檔）**：媒體類型為 `application/vnd.sylabs.sif.layer.v1.sif`。
+- **第 2 層（`peppy.json5` 資訊清單）**：媒體類型為 `application/vnd.peppy.node.manifest.v1+json5`。`peppy repo refresh` 只會讀取這一層，不會下載 `.sif`。
+- **註記（Annotations）**：`bot.peppy.node.name`、`bot.peppy.node.tag`、`bot.peppy.version`、`bot.peppy.platform` 與 `bot.peppy.source-digest`。源自 `git` 儲存庫的節點還會額外包含 `bot.peppy.source.url`、`bot.peppy.source.commit` 與 `bot.peppy.source.path`。
+
+Peppy 絕不會刪除或覆寫標籤。如需清理過時的 Peppy 版本，請使用你所用登錄庫本身的工具。

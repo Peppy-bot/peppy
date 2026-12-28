@@ -1,0 +1,234 @@
+---
+title: Concepts
+description: Les différents concepts de Peppy
+---
+
+## Node [#node]
+
+Un **Node** (nœud) est l'unité fondamentale de calcul dans Peppy. Il représente une application ou un service exécutable capable d'exposer des interfaces (topics, services, actions) et de consommer les interfaces d'autres nœuds. Le code que plusieurs nœuds appellent comme de simples fonctions est une bibliothèque partagée, pas un nœud : voir [Choisir entre un nœud et une bibliothèque partagée](/fr/advanced_guides/node_or_library/).
+
+Un nœud est défini par son fichier de **configuration** (`peppy.json5`), qui comprend :
+
+- **`peppy_schema`** : l'identifiant du schéma, toujours `"node/v1"`
+- **Manifeste** : l'identité du nœud et sa description
+- **Exécution** : les commandes pour compiler et exécuter le nœud, ainsi que les paramètres qu'il accepte
+- **Interfaces** : ce que le nœud expose et consomme (optionnel ; un nœud sans interfaces l'omet)
+- **Framework** : la politique de redémarrage, un réglage que Peppy interprète de la même manière pour chaque nœud (optionnel)
+
+### Manifeste [#manifest]
+
+Le manifeste définit l'identité d'un nœud :
+
+| Champ | Description |
+|-------|-------------|
+| `name` | Un identifiant validé (lettres ASCII, chiffres, `_`, `-`) |
+| `tag` | Un identifiant de contrat court (par exemple `v1`, `donut`). Doit commencer par une lettre ASCII ; les caractères autorisés sont les lettres, chiffres, `_`, `-`. Les points sont interdits. |
+| `description` | Ce que fait le nœud et ce dont il a besoin pour fonctionner, sous forme de liste de paragraphes. Le premier paragraphe constitue le résumé. Requis ; voir [Descriptions](#descriptions) |
+| `labels` | Étiquettes de métadonnées optionnelles |
+| `implements` | Liste optionnelle de contrats implémentés par ce nœud, le rendant éligible pour remplir des slots de contrat ; voir [Implémentation de contrats](/fr/advanced_guides/contract_implementation/) |
+| `depends_on` | Déclarations de dépendances optionnelles, réparties en cinq listes : `nodes`, `contracts`, `daemon`, `pairings` et `pairing_observers` ; voir [Implémentation de contrats](/fr/advanced_guides/contract_implementation/), [Cibles du démon](/fr/advanced_guides/core_node_functions/#daemon-targets) et [Appairage](/fr/advanced_guides/pairing/) |
+
+Un nœud est identifié de manière unique par sa combinaison `name:tag`.
+
+Les tags ne suivent **pas** le versionnage sémantique (semver). Changer de tag signifie toujours « incompatible avec le précédent » : il n'existe pas de notion de correctif ou de version mineure rétrocompatible. Choisissez un libellé qui identifie le contrat (`v1`, `v2`, `donut`), plutôt qu'un numéro de version.
+
+### Exécution [#execution]
+
+La section d'exécution définit comment préparer et lancer le nœud :
+
+| Champ | Description |
+|-------|-------------|
+| `language` | Langage de programmation du nœud (`rust` ou `python`). |
+| `parameters` | Schéma optionnel des paramètres de configuration à l'exécution. |
+| `build_cmd` | Commande exécutée pendant la phase de compilation du nœud. |
+| `run_cmd` | Commande utilisée pour démarrer un nœud processus. |
+| `container` | Configuration optionnelle de conteneur. Indiquez soit `run_cmd`, soit `container`, jamais les deux. Les nœuds conteneurisés sont construits via leur image de conteneur, donc `build_cmd` n'est pas utilisé. |
+| `endpoints` | Table optionnelle de sockets réseau auxquels le nœud se lie lors du `setup`, indexée par libellé (lettres minuscules, chiffres et tirets bas, commençant par une lettre). Chaque entrée précise `kind` (`page` pour une URL de navigateur ou `mcp` pour un point de terminaison MCP) et une `description` non vide. Le nœud annonce chaque socket lié durant le `setup` afin que le démon puisse publier ses URL ; ne pas annoncer un libellé déclaré fait échouer le démarrage. |
+| `setup_timeout_secs` | Délai limite optionnel (de 1 à 540 secondes ; 15 par défaut) pendant lequel le démon attend le retour de `setup` une fois que le nœud s'est signalé prêt. Voir [Comment une instance démarre](/fr/guides/node_stack/#how-an-instance-starts). |
+
+### Framework [#framework]
+
+Le bloc `framework` regroupe les réglages d'exécution que Peppy applique uniformément à chaque nœud. Les lanceurs utilisent la même clé `framework`.
+
+| Champ | Description |
+|-------|-------------|
+| `restart` | Politique de redémarrage optionnelle lorsque le processus se termine ou ne répond plus aux contrôles de santé : `"never"`, `"on_failure"` (par défaut), `"always"` ou `{ policy, max_restarts }`. `max_restarts` limite le nombre de tentatives de redémarrage consécutives (y compris les échecs au démarrage), après quoi l'instance reste à l'état `failed`. Avec `on_failure` ou `always`, une instance qui ne répond plus est terminée de force puis redémarrée (voir [Santé et cycle de vie d'une instance](/fr/guides/node_stack/#instance-health-and-lifecycle)). Ordre de priorité : entrée d'instance / option CLI `--restart` > `peppy.json5` du nœud > racine du lanceur > valeur par défaut (`on_failure`). Voir [Politique de redémarrage](/fr/guides/launch_files/#restart-policy). |
+
+### Interfaces [#interfaces]
+
+Les nœuds communiquent à travers trois types d'interfaces :
+
+| Type | Description |
+|------|-------------|
+| **Topic** | Messagerie publication/abonnement pour les flux de données continus |
+| **Service** | Communication requête/réponse pour les appels synchrones |
+| **Action** | Tâches de longue durée avec retour de progression et annulation |
+
+Un nœud peut **exposer** des interfaces (les rendre disponibles aux autres) et **consommer** des interfaces exposées par d'autres nœuds.
+
+Trois modèles de plus haut niveau s'appuient sur ces interfaces :
+
+- [**Implémentation de contrats**](/fr/advanced_guides/contract_implementation/) : un contrat autonome définit les interfaces, et n'importe quel nœud implémentant ce contrat peut remplir le slot d'un consommateur.
+- [**Appairage (Pairing)**](/fr/advanced_guides/pairing/) : une connexion bidirectionnelle exclusive 1:1 par topics entre deux instances précises.
+- [**Slots observateurs**](/fr/advanced_guides/pairing/#observers-watching-a-pairing-without-joining-it) : des écoutes en lecture seule sur un côté d'un appairage existant.
+
+Consultez [Choisir un modèle de communication](/fr/advanced_guides/communication_patterns/) pour une comparaison côte à côte.
+
+## Descriptions [#descriptions]
+
+Les contrats, les appairages, les nœuds et les lanceurs stockent des **descriptions** lisibles par les humains et par les machines directement dans leurs fichiers JSON5. Les outils de recherche CLI, les commandes d'inspection et les modèles d'IA lisent tous ces champs.
+
+| Document ou élément | Clé | Règle |
+| --- | --- | --- |
+| Contrat, appairage ou nœud | `manifest.description` | Requis. Liste d'un ou plusieurs paragraphes non vides. |
+| Lanceur | `description` (à la racine, car les lanceurs n'ont pas de manifeste) | Requis. Même liste de paragraphes. |
+| Topic, service ou action dans un contrat, ou topic dans un appairage | `description` (après `name`) | Requis. Chaîne unique non vide. |
+| Membre natif déclaré directement par un nœud (`emits` ou `exposes` sans `link_id`) | `description` (après `name`) | Requis. Chaîne unique non vide. |
+| Champ de format de message | [`$description`](/fr/reference/message_format/#description-modifier) (à côté de `$type`) | Optionnel. Chaîne unique non vide. |
+
+Le premier paragraphe d'un document constitue son **résumé**, affiché par `peppy repo search`. Pour un nœud ou un lanceur, indiquez le matériel ou l'environnement d'exécution requis (comme un GPU, un périphérique USB ou un simulateur). Pour une action, décrivez son objectif, son feedback et son résultat.
+
+```json5
+// gripper/peppy.json5
+{
+  peppy_schema: "contract/v1",
+  manifest: {
+    name: "gripper",
+    tag: "v1",
+    description: [
+      "A gripper with two fingers: it moves its fingers to an opening and gives the measured opening.",
+      "Each opening is the distance between the two fingers, in meters.",
+    ],
+  },
+  interfaces: {
+    topics: [
+      {
+        name: "opening",
+        description: "The measured opening of the fingers, at the rate of the driver.",
+        qos_profile: "sensor_data",
+        message_format: {
+          opening: { $type: "f64", $description: "The distance between the fingers, in meters." },
+        },
+      },
+    ],
+    actions: [
+      {
+        name: "move_fingers",
+        description: "Move the fingers to an opening. The goal gives the target opening, each feedback gives the measured opening, and the result gives the opening at the end of the motion.",
+        goal_service: { request_message_format: { opening: "f64" } },
+        feedback_topic: { message_format: { opening: "f64" } },
+        result_service: { response_message_format: { opening: "f64" } },
+      },
+    ],
+  },
+}
+```
+
+Règles de validation :
+
+- Les descriptions requises manquantes ou vides font échouer l'analyse en indiquant le chemin exact du champ (par exemple, `manifest.description[1]: the description is blank; write what it describes` ou ``Native entry `beat` in `topics.emits` has no `description` ``).
+- Les entrées comportant un `link_id` (implémentation ou consommation d'un contrat, d'un appairage ou d'un nœud producteur) ne doivent **pas** définir `description` : le document de définition est propriétaire de la description.
+- Les fragments de lanceur, les expositions MCP et les fichiers `peppy_repository.json5` n'ont pas de description de document (les expositions MCP portent déjà leurs propres descriptions d'outils et de ressources).
+- Les commentaires JSON5 sont destinés uniquement aux mainteneurs et ne sont jamais exposés par les outils Peppy.
+- Peppy n'extrait jamais de règles comportementales à partir du texte des descriptions. Utilisez des champs structurés à la place : [énumérations](/fr/reference/message_format/#enum-modifier), [marqueurs](/fr/advanced_guides/contract_implementation/#marks) et [types d'échec](/fr/advanced_guides/contract_implementation/#failure-kinds).
+
+Où apparaissent les descriptions :
+
+| Outil ou API | Ce qui est affiché |
+| --- | --- |
+| [`peppy repo search`](/fr/advanced_guides/repositories/#search-the-repositories) | Résumé du document. Avec `--text`, recherche également dans les descriptions. |
+| [`peppy repo show`](/fr/advanced_guides/repositories/#show-what-a-query-matches) | Tous les paragraphes, ainsi que la description de chaque membre de contrat ou topic d'appairage. |
+| [`peppy node info`](/fr/guides/node_stack/#inspecting-a-node-with-peppy-node-info) | Tous les paragraphes de la description du nœud. |
+| [`peppy node describe`](/fr/advanced_guides/calling_instances/#peppy-node-describe) | Descriptions du nœud, de ses contrats et appairages, de chaque membre et de chaque champ. |
+| [API Codec](/fr/advanced_guides/codec_api/#parse-a-contract) | Descriptions d'un contrat, de ses membres et de ses champs. |
+| [Serveur MCP](/fr/advanced_guides/mcp/#the-published-schemas) | Valeurs `$description` des champs exportées en tant que descriptions de propriétés JSON Schema. |
+| [Liste de la flotte](/fr/advanced_guides/fleet/#the-fleet-listing) | Documents de contrat épinglés pour chaque robot, descriptions comprises. |
+
+## Instance de nœud [#node-instance]
+
+Une **instance de nœud** (*Node Instance*) est un déploiement actif unique d'un nœud portant un identifiant unique. Si l'instance redémarre, Peppy lance un nouveau processus système sous le même identifiant d'instance.
+
+Chaque instance suit :
+
+- **Identifiant d'instance (`Instance ID`)** : identifiant unique conservé d'un redémarrage à l'autre.
+- **État** : état dans le cycle de vie :
+  - `starting` : le processus démarre, signale qu'il est prêt et exécute `setup` dans son délai imparti.
+  - `running` : `setup` a réussi et l'instance est active.
+  - `restarting` : le processus s'est arrêté et le démon attend pour le redémarrer selon sa politique de redémarrage.
+  - `finished` / `failed` : états terminaux après un arrêt propre (`finished`) ou un plantage / épuisement des tentatives de redémarrage (`failed`).
+- **Santé** : indique si une instance `running` répond aux contrôles de santé du Core Node (`healthy` ou `unhealthy`). Trois contrôles manqués consécutifs la marquent `unhealthy`. Sans objet lorsque l'instance est `restarting`, `finished` ou `failed`.
+
+Vous pouvez exécuter plusieurs instances du même nœud simultanément (par exemple, deux instances d'un nœud caméra connectées à des périphériques USB différents).
+
+## Node Stack [#node-stack]
+
+La **Node Stack** (stack de nœuds) est le graphe orienté acyclique (DAG) qui recense tous les nœuds enregistrés et leurs dépendances sur un démon :
+
+- Les **sommets** sont les nœuds enregistrés.
+- Les **arêtes** pointent d'un nœud dépendant vers ses dépendances directes déclarées dans `depends_on.nodes`. (Les slots de contrat, d'appairage et d'observateur sont liés par instance et n'ajoutent pas d'arêtes statiques au DAG.)
+
+### Responsabilités principales [#key-responsibilities]
+
+1. **Gestion des dépendances** : suit les dépendances directes entre nœuds et vérifie que les nœuds requis existent.
+2. **Validation des interfaces** : vérifie que les dépendances exposent chaque topic, service et action consommé par les nœuds dépendants.
+3. **Cycle de vie des instances** : démarre les instances, surveille leur santé, redémarre les instances plantées ou qui ne répondent plus selon leur politique de redémarrage, et les arrête proprement. Les instances restent listées jusqu'à ce qu'elles soient explicitement arrêtées, supprimées ou remplacées par un nouveau lancement. Voir [Santé et cycle de vie d'une instance](/fr/guides/node_stack/#instance-health-and-lifecycle).
+4. **Nœud racine** : contient toujours le Core Node en tant que racine inamovible.
+
+### Fonctionnement des dépendances [#how-dependencies-work]
+
+Lorsque vous ajoutez un nœud, la stack :
+
+1. Vérifie que toutes les dépendances requises existent.
+2. Contrôle que chaque dépendance expose bien les interfaces consommées.
+3. Suit les exigences en attente si certaines dépendances ne sont pas encore disponibles.
+4. Résout ces exigences en attente dès que les dépendances correspondantes sont ajoutées.
+
+### Inspection de la stack [#stack-inspection]
+
+L'API stack-list renvoie les nœuds et les arêtes de dépendance au format JSON pour un usage programmatique. `peppy stack list` affiche le même graphe sous forme de tableaux lisibles, regroupés dans un panneau par Core Node actif.
+
+## Le Core Node [#the-core-node]
+
+Le **Core Node** est le démon Peppy local (`peppy service serve`) et la racine permanente de la stack de nœuds. Chaque commande CLI `peppy` communique avec lui. Il assure :
+
+- **L'attachement des dépendances** : ajoute les arêtes de dépendance issues de `depends_on.nodes` et valide la compatibilité des interfaces.
+- **La gestion de la stack** : compile, lance, contrôle la santé, redémarre et arrête les instances de nœuds sans laisser de processus orphelins.
+- **La coordination système** : fournit les services d'exécution locaux (datastore, horloge système, inspection de la stack et coordination de la flotte).
+
+Lors d'un arrêt propre, le Core Node demande à chaque instance lancée de s'arrêter de manière coopérative et termine de force tout groupe de processus qui dépasse le délai de grâce. Si le Core Node plante, le chien de garde (watchdog) de chaque nœud arrête le nœud après un délai de grâce, ou immédiatement lorsqu'un démon de remplacement démarre sur le même Core Node. Voir [Arrêt du démon et prévention des processus orphelins](/fr/guides/node_stack/#daemon-shutdown-and-orphan-prevention).
+
+Règles clés de déploiement :
+
+- **Un seul démon par répertoire racine de données** : `peppy service serve` détient un verrou exclusif sur son répertoire racine de données Peppy ; un second démon refuse de démarrer tant que le premier s'exécute.
+- **Nom unique sur le réseau** : chaque Core Node partageant un routeur Honez ou une fédération doit posséder un nom unique. Par défaut, chaque démon dérive un nom stable propre à la machine (`cn-...`), ou vous pouvez définir [`core_node_name`](/fr/advanced_guides/daemon_config/#core_node_name-the-daemons-core-node-name). Un démon refuse de démarrer si son nom est déjà actif.
+- **Stacks distribuées** : dans une [fédération](/fr/advanced_guides/federation/) multi-machines, chaque machine exécute son propre Core Node et gère sa stack locale. Le démon qui reçoit un `peppy stack launch` agit comme coordinateur : il résout une seule fois l'ensemble des déploiements et indique à chaque Core Node participant ce qu'il doit exécuter.
+
+## La flotte [#the-fleet]
+
+La **flotte** (*fleet*) est l'ensemble des robots exécutés au sein d'une stack, coordonnés par le Core Node du lancement. Chaque [copie](/fr/guides/launch_files/#copies) du lancement compte comme un robot (y compris les équipements pilotables tels qu'un appareil connecté ou un banc de montage).
+
+Le Core Node expose la coordination de la flotte via l'interface démon `robot_leases:v1` (voir [Baux robot et arrêt global](/fr/advanced_guides/fleet/)) :
+
+- **Bail (`Lease`)** : accorde à un client l'autorisation exclusive de déplacer un robot précis. Seuls les nœuds ayant reçu une portée `robot_leases` de la part du lanceur peuvent détenir des baux.
+- **Marqueur (`Mark`)** : étiquette de métadonnées portée par un membre de contrat. Les membres marqués `moves_robot` imposent une vérification auprès du Core Node avant qu'un serveur MCP Peppy, `peppy node call` ou un détenteur de bail ne les invoque.
+- **Arrêt global (`Halt`)** : révoque immédiatement tous les baux et bloque tous les appels `moves_robot` dans toute la stack jusqu'à sa levée explicite. Il persiste à travers les redémarrages du Core Node.
+- **Commandant de robot (`Robot commander`)** : le contrôleur manuel local d'un robot (tel qu'un bras maître ou un panneau de navigateur), identifié par l'axe du lanceur marqué `role: "robot_commander"`. Un commandant de robot pilote directement son propre robot, en dehors des baux. Un arrêt global immobilise son robot via le backbone du robot, qui suit le flux `changes` et maintient le robot à l'arrêt tant que la stack reste bloquée.
+
+Les baux et l'arrêt global empêchent les clients logiciels de se disputer le même robot. Ils ne constituent **pas** un système de sécurité : les arrêts d'urgence matériels et les couches de sécurité certifiées demeurent responsables de la sécurité physique.
+
+## Résumé [#summary]
+
+```
+Node Stack
+├── Core Node (always present)
+│   └── Instance (always a single instance)
+│
+└── Other Nodes
+    ├── Node A
+    │   ├── Configuration
+    │   └── Instances (1 or more)
+    │
+    └── Node B
+        ├── Configuration
+        └── Instances (1 or more)
+```

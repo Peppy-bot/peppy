@@ -14,6 +14,9 @@
  * it. The page does not reload, so its scroll position and fragment stay.
  * ThemeProvider.astro applies the stored value before the first paint.
  */
+const t = Astro.locals.t;
+const switchToDark = t('peppy.switchToDark') || 'Switch to dark theme';
+const switchToLight = t('peppy.switchToLight') || 'Switch to light theme';
 ---
 
 <button type="button" class="theme-toggle" data-theme-toggle>
@@ -32,7 +35,7 @@
 			<path d="M12 1.5v3M12 19.5v3M1.5 12h3M19.5 12h3M4.6 4.6l2.1 2.1M17.3 17.3l2.1 2.1M4.6 19.4l2.1-2.1M17.3 6.7l2.1-2.1"
 			></path>
 		</svg>
-		<span class="sr-only">Switch to dark theme</span>
+		<span class="sr-only">{switchToDark}</span>
 	</span>
 	<span class="theme-toggle__option theme-toggle__option--dark">
 		<svg
@@ -47,7 +50,7 @@
 		>
 			<path d="M20.5 14.5A8.5 8.5 0 1 1 9.5 3.5a6.6 6.6 0 0 0 11 11Z"></path>
 		</svg>
-		<span class="sr-only">Switch to light theme</span>
+		<span class="sr-only">{switchToLight}</span>
 	</span>
 </button>
 
@@ -72,6 +75,11 @@
 
 	.theme-toggle:focus-visible {
 		outline-offset: 2px;
+	}
+
+	:global(.mobile-preferences) .theme-toggle {
+		min-inline-size: 2.75rem;
+		min-block-size: 2.75rem;
 	}
 
 	@media (pointer: coarse) {

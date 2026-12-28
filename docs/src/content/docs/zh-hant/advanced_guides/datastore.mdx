@@ -1,0 +1,332 @@
+---
+title: 資料儲存區
+description: 透過核心節點的記憶體內鍵值儲存區在節點之間共享小型數值
+sidebar:
+  order: 14
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+主題與服務用於在同時執行的節點之間傳輸資料。然而有時你需要一個可以*留下*數值的地方，讓另一個節點稍後取用，或是讓節點在重新啟動後讀回先前寫入的資料。**資料儲存區（datastore）**正是為此而生：一個常駐於核心節點記憶體內、由堆疊中所有節點共享的小型鍵值儲存區。
+
+`peppylib::datastore` 提供五個輔助函式：
+
+- `store`：在指定鍵名下寫入或更新數值。
+- `store_exclusive`：在指定鍵名下寫入數值，並讓呼叫端執行個體在其程序存活期間成為該鍵的唯一寫入者。
+- `get`：讀回數值；若該鍵目前沒有值則回傳 `None`。
+- `list`：列出每個鍵的中繼資料（編碼與最後寫入者），不包含數值位元組。
+- `remove`：刪除指定鍵，並回報該鍵原本是否存在。
+
+每筆數值由一組*原始位元組*與一個*編碼標籤*（例如 `"text/plain"`、`"application/json"` 或 `"application/octet-stream"` 等簡短字串）組成。這呼應了 Honez 的 `(payload, encoding)` 數值模型：儲存區會原樣保存你的位元組並回傳你所選的標籤，讓任何資料型別都能忠實往返。儲存區絕不會檢視這兩個欄位的內容。
+
+儲存區也會為每個鍵記錄最後寫入該鍵的節點 `instance_id`。`get`（於回傳的 `StoredValue` 上）與 `list` 都會將其顯示為 `last_modified_by`。對於透過 `store_exclusive` 寫入的鍵，這個值就是擁有者的 `instance_id`。`get` 與 `list` 不會特別標記某個鍵是否已被獨佔；執行個體是在呼叫 `store_exclusive`、`store` 或 `remove` 遭拒時得知該鍵已有擁有者。
+
+`peppylib::datastore` 隨附 `Encoding` 輔助工具，內建常見標籤的常數：Rust 提供 `Encoding::TEXT_PLAIN`、`Encoding::APPLICATION_JSON`、`Encoding::APPLICATION_OCTET_STREAM`，Python 的 `Encoding`（一個 `StrEnum`）亦提供相同成員。如同 Honez 自身的編碼機制，這組標籤是**開放式**的：常數只是便利工具，任何字串都是合法標籤，因此你不會受限於列出的項目。
+
+在 Rust 中它們位於 `peppylib::datastore::{store, store_exclusive, get, list, remove, StoredValue, DatastoreEntry, ExclusiveStore, Encoding}`；在 Python 中則透過 `from peppylib.datastore import store, store_exclusive, get, list, remove, StoredValue, DatastoreEntry, ExclusiveStore, Encoding` 匯入。與其他核心節點輔助函式相同，`peppygen` 不會重新匯出它們，請直接從 `peppylib::datastore` 匯入。
+
+每個函式都接受一個 `NodeRunner`（即節點從 Python 的 `NodeBuilder().run(...)` 或 Rust 的 `NodeBuilder::new().run(...)` 取得的控制代碼；典型用法請見[服務指南](/zh-hant/advanced_guides/services/)），並與節點所繫結的核心節點通訊。
+
+## 適用時機 [#when-to-use-this]
+
+- **共享黑板**：一個節點計算出某個數值（校準結果、選定的目標、模式旗標），另一個節點稍後再來讀取。讀取端可以隨時查詢該鍵，即便寫入端已經停止亦然。[保留主題](/zh-hant/advanced_guides/topics/#retaining-the-latest-value)也能將最新數值提供給較晚加入的訂閱者，但僅限生產者仍在執行期間。
+- **交接最後已知狀態**：只要核心節點維持運作，重啟後的節點便能讀回自己先前存放在無擁有者鍵下的數值。
+- **不足以單獨建立服務契約的小型跨節點狀態**：當為了少量資料而定義請求／回應服務顯得過於繁瑣時，使用約定好的鍵名通常就已足夠。
+- **同時只允許單一寫入者**：當兩個執行個體絕不能同時驅動同一項資源（例如左臂）時，負責驅動的執行個體可透過 `store_exclusive` 在其程序存活期間持有某個鍵的獨佔權。其他嘗試寫入的執行個體會遭到拒絕，並得知目前的擁有者是誰。若數值必須在寫入者結束後繼續留存（例如校準結果），則應改用 `store` 寫入。
+
+它**並非**資料庫。資料儲存區位於核心節點程序的記憶體內（請見下方行為說明），因此若需要串流資料請改用主題，需要節點針對請求*採取動作*請改用服務，需要持久化儲存則應使用真正的持久化層。完整的機制對照請參閱[選擇通訊模式](/zh-hant/advanced_guides/communication_patterns/)。
+
+## `store` [#store]
+
+`store` 會在節點所繫結的核心節點上，將 `value`（任意位元組）連同 `encoding` 標籤寫入 `key` 之下，並在核心節點確認寫入完成後回傳。對已存在的鍵執行寫入會覆寫先前的數值與編碼。若目標鍵正由其他執行個體透過 [`store_exclusive`](#store_exclusive) 獨佔，操作會以失敗類型 `precondition_failed` 的錯誤回覆失敗，並在訊息中指明擁有者：Rust 中為 `PeppyError::ServiceFailed`，Python 中為 `peppylib.FailureError`。
+
+最後一個參數為回應逾時。Rust 接受任何可轉換為 `Option<Duration>` 的值；Python 接受以秒為單位的 `float`。傳入 `None`（或在 Python 中省略）即可使用預設的 10 秒。
+
+<Tabs>
+  <TabItem label="Python">
+    ```python title="src/my_node/__main__.py"
+    from peppygen import NodeBuilder, NodeRunner
+    from peppygen.parameters import Parameters
+    from peppylib.datastore import store, Encoding
+
+
+    async def setup(_params: Parameters, node_runner: NodeRunner) -> None:
+        await store(
+            node_runner,
+            "calibration/wrist_offset",
+            b'{"x": 0.1, "y": -0.4}',
+            Encoding.APPLICATION_JSON,
+            3.0,
+        )
+        print("stored wrist offset")
+
+
+    def main():
+        NodeBuilder().run(setup)
+
+
+    if __name__ == "__main__":
+        main()
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust title="src/main.rs"
+    use std::time::Duration;
+
+    use peppygen::{NodeBuilder, Parameters, Result};
+    use peppylib::datastore::{store, Encoding};
+
+    fn main() -> Result<()> {
+        NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+            store(
+                &node_runner,
+                "calibration/wrist_offset",
+                br#"{"x": 0.1, "y": -0.4}"#.to_vec(),
+                Encoding::APPLICATION_JSON,
+                Duration::from_secs(3),
+            )
+            .await?;
+            println!("stored wrist offset");
+            Ok(())
+        })
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+## `store_exclusive` [#store_exclusive]
+
+`store_exclusive` 接受與 `store` 相同的參數，寫入數值，並讓呼叫端程序成為該鍵的**獨佔擁有者**：
+
+- **擁有權強制實施**：任何其他執行個體對該鍵執行 `store` 或 `remove` 皆會以 `precondition_failed` 失敗並指明擁有者（Rust 中為 `PeppyError::ServiceFailed`，Python 中為 `peppylib.FailureError`）。擁有者自身則可繼續透過 `store` 或 `store_exclusive` 更新數值，並透過 `remove` 刪除該鍵。
+- **程序結束時自動清除**：無論擁有者程序因何種方式結束（正常離開、停止、當機、強制終止或重啟），核心節點都會自動刪除該鍵，使其他執行個體能在下一次呼叫 `store_exclusive` 時取得擁有權。重啟*不會*繼承擁有權；重啟後的程序必須再次呼叫 `store_exclusive`。（*註：傳輸中的請求僅攜帶 `instance_id`，因此在極快重啟的瞬間抵達的過期 `store_exclusive` 或 `remove` 請求有可能套用到新程序上。*）
+- **回傳值**：成功時回傳 `ExclusiveStore::Stored`（Python 中為 `ExclusiveStore.Stored()`）；若該鍵已被其他執行個體擁有，則回傳 `ExclusiveStore::Refused { current }`（Python 中為 `ExclusiveStore.Refused(current)`），其中的 `current.last_modified_by` 即為擁有者。
+- **固定鍵類型與僅限本機擁有者**：對一個原本由 `store` 寫入的無擁有者鍵呼叫 `store_exclusive` 會以 `precondition_failed` 失敗（請先刪除該鍵或另選鍵名）。只有在本機核心節點上執行的執行個體才能擁有獨佔鍵；未知的 `instance_id` 與遠端聯邦執行個體都會以 `precondition_failed` 被拒絕。
+
+<Tabs>
+  <TabItem label="Python">
+    ```python title="src/my_node/__main__.py"
+    from peppygen import NodeBuilder, NodeRunner
+    from peppygen.parameters import Parameters
+    from peppylib.datastore import Encoding, ExclusiveStore, store_exclusive
+
+
+    async def setup(_params: Parameters, node_runner: NodeRunner) -> None:
+        answer = await store_exclusive(
+            node_runner,
+            "arm/left/driver",
+            b'{"mode": "teleop"}',
+            Encoding.APPLICATION_JSON,
+            3.0,
+        )
+        match answer:
+            case ExclusiveStore.Stored():
+                print("this instance drives the left arm")
+            case ExclusiveStore.Refused(current=current):
+                print(f"{current.last_modified_by} drives the left arm")
+
+
+    def main():
+        NodeBuilder().run(setup)
+
+
+    if __name__ == "__main__":
+        main()
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust title="src/main.rs"
+    use std::time::Duration;
+
+    use peppygen::{NodeBuilder, Parameters, Result};
+    use peppylib::datastore::{store_exclusive, Encoding, ExclusiveStore};
+
+    fn main() -> Result<()> {
+        NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+            let answer = store_exclusive(
+                &node_runner,
+                "arm/left/driver",
+                br#"{"mode": "teleop"}"#.to_vec(),
+                Encoding::APPLICATION_JSON,
+                Duration::from_secs(3),
+            )
+            .await?;
+            match answer {
+                ExclusiveStore::Stored => println!("this instance drives the left arm"),
+                ExclusiveStore::Refused { current } => {
+                    println!("{} drives the left arm", current.last_modified_by)
+                }
+            }
+            Ok(())
+        })
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+## `get` [#get]
+
+`get` 會從節點所繫結的核心節點讀取 `key` 下存放的數值。沒有值的鍵（從未寫入、已移除，或其擁有者程序已結束）會讀出 `None`：此輔助函式已將底層回應中的 `found` 旗標轉換為 `Option::None`（Rust）或 `None`（Python）。
+
+當該鍵存在時，你會收到一個包含三個欄位的 `StoredValue`：
+
+- `value`：原始位元組，與存入時完全一致（Rust 中為 `Vec<u8>`，Python 中為 `bytes`）。
+- `encoding`：寫入時所使用的編碼標籤。
+- `last_modified_by`：最後寫入此鍵的節點 `instance_id`。
+
+第二個參數為與前述相同的回應逾時。
+
+<Tabs>
+  <TabItem label="Python">
+    ```python title="src/my_node/__main__.py"
+    from peppygen import NodeBuilder, NodeRunner
+    from peppygen.parameters import Parameters
+    from peppylib.datastore import get
+
+
+    async def setup(_params: Parameters, node_runner: NodeRunner) -> None:
+        stored = await get(node_runner, "calibration/wrist_offset", 3.0)
+        if stored is None:
+            print("no wrist offset stored yet")
+        else:
+            print(f"wrist offset ({stored.encoding}): {stored.value!r}")
+
+
+    def main():
+        NodeBuilder().run(setup)
+
+
+    if __name__ == "__main__":
+        main()
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust title="src/main.rs"
+    use std::time::Duration;
+
+    use peppygen::{NodeBuilder, Parameters, Result};
+    use peppylib::datastore::get;
+
+    fn main() -> Result<()> {
+        NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+            let key = "calibration/wrist_offset";
+            match get(&node_runner, key, Duration::from_secs(3)).await? {
+                Some(stored) => println!("wrist offset ({}): {:?}", stored.encoding, stored.value),
+                None => println!("no wrist offset stored yet"),
+            }
+            Ok(())
+        })
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+## `list` [#list]
+
+`list` 會回傳目前儲存區中**每個**鍵的中繼資料：每個鍵對應一筆項目，包含 `key`、其 `encoding` 標籤與 `last_modified_by`（最後寫入該鍵的節點 `instance_id`）。此操作刻意**不**包含數值位元組，因此無論存放的值有多大，列舉操作始終輕量；需要特定鍵的位元組時再呼叫 `get` 取得。項目會依鍵名排序，結果為查詢當下的時間點快照（其他節點可能在下一刻就寫入或移除鍵）。
+
+唯一的參數是與前述相同的回應逾時。
+
+<Tabs>
+  <TabItem label="Python">
+    ```python title="src/my_node/__main__.py"
+    from peppygen import NodeBuilder, NodeRunner
+    from peppygen.parameters import Parameters
+    from peppylib.datastore import list
+
+
+    async def setup(_params: Parameters, node_runner: NodeRunner) -> None:
+        entries = await list(node_runner, 3.0)
+        for entry in entries:
+            print(f"{entry.key} ({entry.encoding}) last written by {entry.last_modified_by}")
+
+
+    def main():
+        NodeBuilder().run(setup)
+
+
+    if __name__ == "__main__":
+        main()
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust title="src/main.rs"
+    use std::time::Duration;
+
+    use peppygen::{NodeBuilder, Parameters, Result};
+    use peppylib::datastore::list;
+
+    fn main() -> Result<()> {
+        NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+            for entry in list(&node_runner, Duration::from_secs(3)).await? {
+                println!(
+                    "{} ({}) last written by {}",
+                    entry.key, entry.encoding, entry.last_modified_by
+                );
+            }
+            Ok(())
+        })
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+## `remove` [#remove]
+
+`remove` 會從儲存區刪除（取消設定）`key`。它回傳一個布林值：若鍵原本存在並已成功移除則為 `true`，若原本就不存在則為 `false`，因此刪除不存在的鍵是安全無作用的，不會拋出錯誤。若目標鍵正由其他執行個體透過 [`store_exclusive`](#store_exclusive) 獨佔，則會以失敗類型 `precondition_failed` 的錯誤回覆失敗並指明擁有者：Rust 中為 `PeppyError::ServiceFailed`，Python 中為 `peppylib.FailureError`。
+
+第二個參數是與前述相同的回應逾時。
+
+<Tabs>
+  <TabItem label="Python">
+    ```python title="src/my_node/__main__.py"
+    from peppygen import NodeBuilder, NodeRunner
+    from peppygen.parameters import Parameters
+    from peppylib.datastore import remove
+
+
+    async def setup(_params: Parameters, node_runner: NodeRunner) -> None:
+        removed = await remove(node_runner, "calibration/wrist_offset", 3.0)
+        print("removed" if removed else "key was already absent")
+
+
+    def main():
+        NodeBuilder().run(setup)
+
+
+    if __name__ == "__main__":
+        main()
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust title="src/main.rs"
+    use std::time::Duration;
+
+    use peppygen::{NodeBuilder, Parameters, Result};
+    use peppylib::datastore::remove;
+
+    fn main() -> Result<()> {
+        NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+            let key = "calibration/wrist_offset";
+            if remove(&node_runner, key, Duration::from_secs(3)).await? {
+                println!("removed {key}");
+            } else {
+                println!("{key} was already absent");
+            }
+            Ok(())
+        })
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+## 行為說明 [#behavior-notes]
+
+- **純記憶體存放，絕不寫入磁碟。** 儲存區常駐於核心節點程序內。無擁有者的鍵只要核心節點持續運作就會保留；重啟核心節點會從空的儲存區重新開始。請將其視為高速的共享暫存空間，而非持久化儲存。
+- **整個堆疊共用且無命名空間區隔。** 所有繫結至同一個核心節點的節點都讀寫同一個扁平鍵空間。請事先約定鍵名規則（例如 `calibration/...` 這類前綴慣例），避免不同節點意外互相覆寫。
+- **鍵可以是任意非空字串。** 鍵名放在請求承載資料內而非 Honez keyexpr 中，因此允許任何字元：斜線、空白、`*`、`{}` 皆可。`"robot/state**{1}"` 是完全合法的鍵；只有空字串會在送出請求前遭到拒絕。
+- **`store` 為新增或覆寫（upsert）；最後寫入者勝出。** 針對已存在的鍵再次寫入會覆寫數值、編碼與寫入者記錄。儲存區會在每次寫入時記錄寫入端節點的 `instance_id`，並在 `get` 與 `list` 中以 `last_modified_by` 呈現。系統不提供不可分割的讀取-修改-寫入操作，因此兩個同時執行「先 get 再 store」的節點可能會發生競爭條件。若某個鍵必須由單一寫入者維護，請改用 `store_exclusive` 寫入。
+- **獨佔鍵在單一程序生命週期內僅有單一寫入者。** 核心節點會拒絕所有其他執行個體對該鍵的 `store` 與 `remove`，並在存入該鍵的程序以任何方式結束時移除該鍵。兩個執行個體於同一瞬間對同一個鍵呼叫 `store_exclusive` 時，只會有一方成為擁有者，另一方則會遭拒並獲知擁有者身分。
+- **`list` 為中繼資料快照。** 它會依鍵名順序回傳每個鍵的 `encoding` 與 `last_modified_by`，但絕不回傳數值位元組（請使用 `get` 取得），反映的是回應當下的儲存區狀態。
+- **編碼標籤由你自行解讀。** 儲存區將其視為不透明標籤並原封不動回傳。常見標籤可直接使用 `Encoding` 常數，其餘情境則可傳入任意字串（類似 MIME 的 Honez 風格標籤是不錯的預設慣例），方便讀取端在存放多種數值型別時進行分支處理。從 `StoredValue.encoding` 讀回的標籤與對應的 `Encoding` 成員相等，因此 `stored.encoding == Encoding.APPLICATION_JSON`（Python）或 `stored.encoding == Encoding::APPLICATION_JSON`（Rust）皆可直接比對。
+- **預設逾時為 10 秒。** 在對延遲敏感的路徑上請明確傳入逾時時間，避免緩慢或無法連線的核心節點拖住你的節點。

@@ -1,0 +1,364 @@
+---
+title: Format de message
+description: Référence de tous les types de champs de format de message utilisés dans les topics, services et actions
+sidebar:
+  order: 2
+---
+
+Le champ `message_format` définit la structure des messages échangés entre les nœuds via les [topics](/fr/advanced_guides/topics/), les [services](/fr/advanced_guides/services/) et les [actions](/fr/advanced_guides/actions/).
+Il s'agit d'une table associant des noms de champs à des types de schéma. Une entrée d'interface native le déclare en ligne dans `peppy.json5` ; une entrée portant un `link_id` vers un document de contrat ou d'appairage reprend sa forme depuis ce document en utilisant la même syntaxe, et un `message_format` en ligne sur une telle entrée est rejeté lors de l'analyse. Une telle entrée peut toutefois fixer la longueur des tableaux laissés génériques par le document au moyen d'un bloc `refine` ; voir [Affiner les tableaux génériques du contrat](/fr/advanced_guides/contract_implementation/#refining-the-contracts-generic-arrays).
+
+```json5
+message_format: {
+  temperature: "f32",
+  label: "string",
+}
+```
+
+Chaque valeur de champ est un **type de schéma** : soit un jeton de type nu, soit un schéma structuré accompagné de modificateurs.
+
+:::note
+Un `message_format` déclaré comporte au moins un champ. Un point de terminaison sans charge utile omet totalement la clé, et un `message_format: {}` vide est rejeté lors de l'analyse de la configuration.
+:::
+
+---
+
+## Types primitifs [#primitive-types]
+
+Une chaîne de type nue constitue la forme la plus simple. Ces types correspondent directement aux types natifs de chaque langage.
+
+| Type         | Type Rust                 | Type Python   |
+|--------------|---------------------------|---------------|
+| `"bool"`     | `bool`                    | `bool`        |
+| `"u8"`       | `u8`                      | `int`         |
+| `"u16"`      | `u16`                     | `int`         |
+| `"u32"`      | `u32`                     | `int`         |
+| `"u64"`      | `u64`                     | `int`         |
+| `"i8"`       | `i8`                      | `int`         |
+| `"i16"`      | `i16`                     | `int`         |
+| `"i32"`      | `i32`                     | `int`         |
+| `"i64"`      | `i64`                     | `int`         |
+| `"f32"`      | `f32`                     | `float`       |
+| `"f64"`      | `f64`                     | `float`       |
+| `"string"`   | `String`                  | `str`         |
+| `"bytes"`    | `Vec<u8>`                 | `bytes`       |
+| `"time"`     | `std::time::SystemTime`   | `float`       |
+
+Le premier caractère alphanumérique ASCII d'un nom de champ doit être une lettre : `pose`, `_pose` et `Pose2` sont des noms valides, tandis que `1st`, `_1` et tout nom sans lettre ASCII sont rejetés lors de l'analyse de la configuration. Chaque nom de champ n'apparaît qu'une seule fois dans son objet : un nom écrit en double est rejeté à l'analyse. Deux champs d'un même objet dont le code généré produit le même identifiant (comme `a_1` et `a1`, ou `A` et `a`) sont rejetés, en nommant les deux, lorsque `peppy node sync` génère le code du nœud.
+
+Un nom de champ est réservé : `instance_id` est rejeté partout dans un `message_format`, à la racine comme dans un objet imbriqué, car les métadonnées de transport de Peppy le réservent.
+
+---
+
+## Modificateur optionnel [#optional-modifier]
+
+Un champ de n'importe quel type peut être rendu optionnel en utilisant la forme structurée avec `$optional` :
+
+```json5
+note: {
+  $type: "string",
+  $optional: true
+}
+```
+
+| Champ       | Requis | Description                            |
+|-------------|--------|----------------------------------------|
+| `$type`     | Oui    | N'importe lequel des [types primitifs](#primitive-types) (les tableaux et les objets acceptent `$optional` dans leur propre forme structurée) |
+| `$optional` | Non    | Lorsqu'il vaut `true`, le champ peut être absent. Vaut `false` par défaut |
+
+Un champ optionnel de type `bool`, entier, `f32` ou `f64` transporte son indicateur de présence sur le réseau, de sorte qu'un champ absent et un `0` ou `false` présent constituent deux messages distincts, comme pour ce champ :
+
+```json5
+heading_rad: { $type: "f64", $optional: true }
+```
+
+Une requête qui conserve le cap actuel omet `heading_rad`, tandis qu'une requête demandant un cap égal à zéro envoie `0`. Dans le JSON du [serveur MCP](/fr/advanced_guides/mcp/#the-published-schemas), de [`peppy node call`](/fr/advanced_guides/calling_instances/#the-message) et de l'[API Codec](/fr/advanced_guides/codec_api/#convert-a-message), un champ absent n'a aucune clé : `{}` conserve le cap et `{ "heading_rad": 0 }` demande un cap égal à zéro. La valeur `null` à la place d'un champ optionnel est refusée. Sur le réseau, un scalaire optionnel présent occupe 16 octets dans son message et un scalaire absent en occupe 8, là où un `f64` requis en occupe 8.
+
+`$optional` s'applique à n'importe quelle profondeur : à un champ du `message_format`, à un champ d'un objet imbriqué et à un champ des objets contenus dans un tableau. Chaque objet porte la présence de ses propres champs, si bien que chaque élément de ce tableau fournit son `orientation` ou l'omet :
+
+```json5
+waypoints: {
+  $type: "array",
+  $items: {
+    $type: "object",
+    position: { $type: "array", $items: "f64", $length: 3 },
+    orientation: { $type: "array", $items: "f64", $length: 4, $optional: true }
+  }
+}
+```
+
+Le champ devient un `Option<T>` dans la structure Rust de son objet et un `Optional[T]` dans sa `dataclass` Python : `heading_rad` ci-dessus est un `Option<f64>` et un `Optional[float]`. Les éléments d'un tableau n'acceptent pas `$optional` : chaque élément d'un tableau est présent, et un tableau optionnel est absent dans son ensemble.
+
+:::note
+Utilisez `$optional` pour les champs réellement optionnels (comme un horodatage facultatif dans une requête ou une note complémentaire dans une réponse). N'utilisez jamais de champs optionnels pour signaler des erreurs : les erreurs de service ainsi que les objectifs d'action échoués ou refusés transportent déjà un [type d'échec](/fr/advanced_guides/actions/#how-a-goal-ends) structuré et un message en dehors de la charge utile, de sorte qu'une réponse ou un résultat renvoyé représente toujours un succès.
+:::
+
+:::caution
+`$optional` appartient exclusivement aux formats de message. Les paramètres de nœud utilisent à la place [`$default`](/fr/reference/parameters/#default-values), qui fournit une valeur de repli lorsqu'un lanceur omet le paramètre.
+:::
+
+---
+
+## Modificateur d'énumération [#enum-modifier]
+
+Utilisez `$enum` sur un champ `string` pour documenter l'ensemble fermé des valeurs de chaîne autorisées :
+
+```json5
+mode: {
+  $type: "string",
+  $enum: ["idle", "moving", "holding"]
+}
+```
+
+| Champ       | Requis | Description |
+|-------------|--------|-------------|
+| `$type`     | Oui    | Doit être `"string"`. Rejeté sur tout autre type. |
+| `$enum`     | Oui    | Liste non vide de chaînes uniques et non vides, conservées dans l'ordre déclaré. |
+| `$optional` | Non    | Identique à tout autre champ `string`. |
+
+`$enum` n'est qu'une métadonnée : il ne modifie ni l'encodage réseau ni les types Rust/Python générés (le champ reste une simple chaîne), et Peppy ne l'impose pas à l'exécution. Les outils et validateurs externes lisent les valeurs autorisées via l'[API Codec](/fr/advanced_guides/codec_api/).
+
+---
+
+## Modificateur de marqueurs [#marks-modifier]
+
+Utilisez `$marks` dans la forme structurée d'un champ pour lui attacher des étiquettes sémantiques (par exemple pour identifier un identifiant d'objet ou une pose) destinées aux outils et clients externes :
+
+```json5
+target: {
+  $type: "object",
+  item: { $type: "string", $marks: ["item_id"] },
+  pose: { $type: "array", $items: "f64", $length: 7, $marks: ["pose"] }
+}
+```
+
+| Champ    | Requis | Description |
+|----------|--------|-------------|
+| `$marks` | Non    | Liste non vide de noms de marqueurs uniques. À omettre si le champ n'a pas de marqueurs. Pris en charge sur les primitifs, les tableaux et les objets sous forme structurée. |
+
+Les noms de marqueurs doivent comporter de 1 à 64 caractères en `snake_case` (lettres ASCII minuscules et chiffres, chaque mot commençant par une lettre, séparés par un unique `_`, par exemple `item_id` ou `pose2d`).
+
+`$marks` n'est qu'une métadonnée : il ne modifie ni le format réseau ni le code généré, et Peppy n'agit pas sur les marqueurs de champ. Les clients les définissent et les inspectent via l'[API Codec](/fr/advanced_guides/codec_api/). Les membres de contrat peuvent également porter des [marqueurs de membre](/fr/advanced_guides/contract_implementation/#marks).
+
+---
+
+## Modificateur de description [#description-modifier]
+
+Utilisez `$description` dans la forme structurée d'un champ pour expliquer ce que contient ce champ. Les primitifs, les tableaux et les objets l'acceptent tous.
+
+- Sur un **tableau**, placez `$description` à côté de `$items`. Les éléments du tableau eux-mêmes n'acceptent pas `$description` (utilisez le `$description` du tableau pour la collection, et un `$description` par champ à l'intérieur des éléments de type objet).
+- Sur un **objet**, placez `$description` à côté des clés de champs.
+
+```json5
+message_format: {
+  speed: { $type: "f64", $description: "The speed of the base, in meters per second." },
+  target: {
+    $type: "object",
+    $description: "The point to go to, in the frame of the map.",
+    x: "f64",
+    y: "f64"
+  },
+  path: {
+    $type: "array",
+    $description: "The points on the way to the target, in order.",
+    $items: { $type: "object", x: "f64", y: "f64" }
+  }
+}
+```
+
+| Champ          | Requis | Description |
+|----------------|--------|-------------|
+| `$description` | Non    | Chaîne non vide décrivant le champ. À omettre si inutilisée. |
+
+`$description` ne modifie ni le format réseau ni le code généré, et Peppy n'en extrait aucune règle. Il est exposé par l'[API Codec](/fr/advanced_guides/codec_api/), [`peppy node describe`](/fr/advanced_guides/calling_instances/#peppy-node-describe) et le [serveur MCP](/fr/advanced_guides/mcp/#the-published-schemas) (comme propriété `description` de JSON Schema). Les descriptions au niveau des documents et des membres sont obligatoires ; voir [Descriptions](/fr/reference/concepts/#descriptions).
+
+---
+
+## Objet [#object]
+
+Un objet regroupe des champs liés au sein d'une structure imbriquée. Il génère une structure imbriquée (`struct`) en Rust et une `dataclass` en Python.
+
+```json5
+header: {
+  frame: "string",
+  timestamp: "time",
+  capture_index: "u32"
+}
+```
+
+| Champ         | Requis | Description                                   |
+|---------------|--------|-----------------------------------------------|
+| `$type`       | Non    | Seule valeur valide : `"object"`. Peut être omis car l'analyseur le déduit de la structure |
+| `$optional`   | Non    | Lorsqu'il vaut `true`, l'objet entier peut être absent  |
+| *autres clés* | Non    | Chaque clé supplémentaire est un champ doté de son propre type de schéma |
+
+Les champs d'un objet peuvent avoir n'importe quel type de schéma, y compris des tableaux et des objets imbriqués :
+
+```json5
+sensor_reading: {
+  $type: "object",
+  header: {
+    $type: "object",
+    frame: "string",
+    timestamp: "time",
+    capture_index: "u32"
+  },
+  samples: {
+    $type: "array",
+    $items: "f32"
+  }
+}
+```
+
+---
+
+## Tableau [#array]
+
+Un tableau représente une liste d'éléments de même type.
+
+```json5
+distances: {
+  $type: "array",
+  $items: "f32"
+}
+```
+
+| Champ       | Requis | Description                                         |
+|-------------|--------|-----------------------------------------------------|
+| `$type`     | Oui    | Doit être `"array"`                                 |
+| `$items`    | Oui    | Un type primitif ou un schéma d'objet. Les tableaux imbriqués (tableaux de tableaux) ne sont pas pris en charge, et les éléments n'acceptent pas `$description` : c'est le tableau qui le porte |
+| `$length`   | Non    | Nombre fixe d'éléments. Pris en charge uniquement lorsque `$items` est un primitif numérique ou booléen (non pris en charge pour `string`, `bytes`, `time` ou les objets). À omettre pour une longueur variable ; un nœud qui implémente ou consomme le document peut alors la fixer via le bloc `refine` de son entrée |
+| `$optional` | Non    | Lorsqu'il vaut `true`, le tableau entier peut être absent |
+
+### Tableau de longueur fixe [#fixed-length-array]
+
+Lorsque `$length` est fourni, le tableau possède un nombre exact d'éléments :
+
+```json5
+position: {
+  $type: "array",
+  $items: "f32",
+  $length: 3
+}
+```
+
+Cela correspond à `[f32; 3]` en Rust et à `list[float]` en Python, où le code généré lève une `ValueError` si une liste d'une autre longueur est encodée ou décodée.
+
+### Tableau de longueur variable [#variable-length-array]
+
+Sans `$length`, le tableau peut contenir un nombre quelconque d'éléments :
+
+```json5
+frame: {
+  $type: "array",
+  $items: "u8"
+}
+```
+
+Cela correspond à `Vec<u8>` en Rust et à `bytes` en Python (pour des éléments `u8`) ou `list[T]` pour les autres types.
+
+### Tableau d'objets [#array-of-objects]
+
+`$items` peut être un objet, ce qui permet de définir des tableaux d'enregistrements structurés :
+
+```json5
+transforms: {
+  $type: "array",
+  $items: {
+    $type: "object",
+    frame: "string",
+    child_frame: "string",
+    position: {
+      $type: "array",
+      $items: "f64",
+      $length: 3
+    },
+    orientation: {
+      $type: "array",
+      $items: "f64",
+      $length: 4
+    }
+  }
+}
+```
+
+Cela accepte des messages tels que :
+
+```json
+{
+  "transforms": [
+    { "frame": "base_link", "child_frame": "link1", "position": [0.0, 0.0, 1.0], "orientation": [0.0, 0.0, 0.0, 1.0] },
+    { "frame": "link1", "child_frame": "link2", "position": [0.0, 1.0, 0.0], "orientation": [0.0, 0.0, 0.0, 1.0] }
+  ]
+}
+```
+
+---
+
+## Règles d'imbrication [#nesting-rules]
+
+Les types de schéma peuvent être imbriqués librement :
+
+- Les **champs d'objet** peuvent être des primitifs, des tableaux ou d'autres objets
+- Les **éléments de tableau** peuvent être des primitifs ou des objets (les tableaux imbriqués ne sont pas pris en charge)
+
+Cela permet de modéliser des structures de messages hiérarchiques complexes, par exemple un arbre de transformations robotiques :
+
+```json5
+message_format: {
+  timestamp: "time",
+  transforms: {
+    $type: "array",
+    $items: {
+      $type: "object",
+      frame: "string",
+      child_frame: "string",
+      position: { $type: "array", $items: "f64", $length: 3 },
+      orientation: { $type: "array", $items: "f64", $length: 4 }
+    }
+  }
+}
+```
+
+---
+
+## Exemple complet [#complete-example]
+
+Un topic `peppy.json5` complet combinant plusieurs types de schéma :
+
+```json5
+{
+  peppy_schema: "node/v1",
+  manifest: {
+    name: "arm_controller",
+    tag: "v1",
+    description: ["The controller of a six-joint arm with a gripper: it publishes the state of the arm."]
+  },
+  execution: {
+    language: "rust",
+    run_cmd: ["./target/release/arm_controller"],
+  },
+  interfaces: {
+    topics: {
+      emits: [
+        {
+          name: "arm_state",
+          description: "The joints and the end effector of the arm, at each control step.",
+          qos_profile: "sensor_data",
+          message_format: {
+            timestamp: { $type: "time", $description: "The time of the measure." },
+            joint_positions: { $type: "array", $items: "f64", $length: 6 },
+            joint_velocities: { $type: "array", $items: "f64", $length: 6 },
+            end_effector: {
+              $type: "object",
+              position: { $type: "array", $items: "f64", $length: 3 },
+              orientation: { $type: "array", $items: "f64", $length: 4 },
+              gripper_open: "bool"
+            }
+          }
+        }
+      ]
+    }
+  }
+}
+```

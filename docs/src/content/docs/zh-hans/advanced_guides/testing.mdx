@@ -1,0 +1,789 @@
+---
+title: 测试
+description: "无需拉起真实依赖即可测试节点：基于真实消息线路生成的强类型模拟对象与进程内测试框架，具备确定性就绪屏障，告别 sleep 等待"
+sidebar:
+  order: 6
+---
+
+import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
+
+import helloReceiverRustLib from '../../guides/snippets/rust/hello_receiver/src/lib.rs?raw';
+import helloReceiverRustTest from '../../guides/snippets/rust/hello_receiver/tests/hello.rs?raw';
+import helloReceiverPythonMain from '../../guides/snippets/python/hello_receiver/src/hello_receiver/__main__.py?raw';
+import helloReceiverPythonTest from '../../guides/snippets/python/hello_receiver/tests/test_hello.py?raw';
+
+节点很少能脱离依赖单独测试：它往往消费主题、调用服务并向依赖节点发起动作，而在单元测试中拉起所有真实依赖既繁琐又不合理。因此，`peppy node sync` 会在生成生产绑定的同时生成一套**测试接口层**：通过真实消息线路扮演各个依赖槽位的强类型**模拟对象（mock）**，以及在进程内启动待测节点并与模拟对象对接的**测试框架（harness）**。
+
+这种测试并不是对消息层的虚假模拟。模拟对象通过真实的（每个测试私有的临时）Honez 路由器发送真实的 Cap'n Proto 载荷，节点使用真实的生成绑定运行其真实的 `setup`，服务与动作则跑在与生产环境完全相同的引擎上。你省去的是其余全部外部负担：无需守护进程、无需节点栈、无需依赖二进制文件，也不需要写任何 `sleep`，因为启动过程的每一步都由确定性的就绪屏障同步，而非依赖定时器。
+
+## sync 生成的内容 [#what-sync-generates]
+
+执行 `peppy node sync` 后，会在生产绑定旁生成两棵模块树，并在每次同步时自动重新生成：
+
+- `peppygen.mock`（Python）或 `peppygen::mock`（Rust）为每个依赖、配对与观察者槽位提供一个模块，按 `link_id` 命名并归入对应命名空间：`mock.deps.<link_id>`、`mock.pairings.<link_id>`、`mock.observed.<link_id>`。每个模块提供一个 `Mock`，其中为槽位承载的每个接口提供按接口命名的强类型子接口。如果某个接口的名称与 `Mock` 自身方法或属性冲突（`start`、`stop`、`session`、`router`、`instance_id`、`node_instance_id`、`self`、`cls`），则以 `<link_id>_<name>` 访问：例如 `robot_stop` 槽位的 `stop` 服务位于 `mocks.deps.robot_stop.robot_stop_stop`，与模拟对象自身的 `stop()` 区分开。
+- `peppygen.fixtures`（Python）或 `peppygen::fixtures`（Rust）提供测试框架（`fixtures.harness`），以及用于观察和驱动节点**自身**对外接口的强类型夹具：`fixtures.emitted_topics.<topic>`、`fixtures.exposed_services.<service>`、`fixtures.exposed_actions.<action>`。
+
+两棵模块树都绝不会泄漏到生产构建中：
+
+- 在 Rust 中，这些模块只在启用 peppygen 的 `testing` 特性时编译，而 sync 仅在节点的 **dev-dependencies** 中开启该特性：
+
+  ```toml
+  [dev-dependencies]
+  peppygen = { path = ".peppy/libs/peppygen", features = ["testing"] }
+  ```
+
+  `cargo build` 从不解析 dev-dependencies，因此测试接口层仅存在于 `cargo test` 中，生产二进制文件就算无意中也无法访问。该依赖条目由 sync 自动写入并维护。
+- 在 Python 中，`mock` 和 `fixtures` 包默认保持惰性：`peppygen/__init__.py` 从不导入它们，除非测试文件显式导入，否则不会加载任何测试代码。
+
+### lib 与 main 的拆分 [#the-libmain-split]
+
+测试框架通过直接调用节点的 `setup` 函数来启动节点，因此 `setup` 必须能被测试代码导入。`peppy node init` 从项目创建之初就已搭好这一结构：
+
+- **Python** 天然满足要求：`setup` 位于 `src/<node>/__main__.py`，可直接通过 `from <node>.__main__ import setup` 导入。
+- **Rust** 采用 lib/main 拆分：`src/lib.rs` 导出 `pub async fn setup(...)`，而 `src/main.rs` 仅做委托调用：
+
+  ```rust
+  fn main() -> peppygen::Result<()> {
+      peppygen::NodeBuilder::new().run(my_node::setup)
+  }
+  ```
+
+`init` 还会生成一个冒烟测试（`tests/smoke.rs` / `tests/test_smoke.py`），通过测试框架启动节点并优雅关闭；对于 Python，还会添加一个包含 `pytest` 和 `pytest-asyncio`（配置 `asyncio_mode = "auto"`）的 `dev` 依赖组。
+
+## 第一个测试 [#a-first-test]
+
+[`hello_receiver`](/zh-hans/guides/communication/#consumed-interfaces) 节点从 `hello_world_param` 依赖槽位消费单个主题 `message_stream`。其节点代码如下：
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={helloReceiverPythonMain} lang="python" title="src/hello_receiver/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={helloReceiverRustLib} lang="rust" title="src/lib.rs" />
+  </TabItem>
+</Tabs>
+
+以下是它的完整测试代码，机器上无需运行任何其他进程，直接运行 `cargo test` 或 `uv run --group dev pytest` 即可执行：
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={helloReceiverPythonTest} lang="python" title="tests/test_hello.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={helloReceiverRustTest} lang="rust" title="tests/hello.rs" />
+  </TabItem>
+</Tabs>
+
+注意这里省去了哪些东西：没有 `hello_world_param` 进程、没有守护进程、没有启动器，发布消息前也没有任何 sleep。模拟对象的首次发布会等待节点的订阅在路由器上可见，因此“节点已就绪”是可观测的事实，而非凭空假设。
+
+连断言本身也是完全确定性的，而非碰运气：只有当节点的订阅成功匹配后发布才会返回，而该订阅是在 `setup` 派生的任务中建立的，该任务在 `setup` 返回前不可能运行。因此发布返回本身就证明 `setup` 已经完成，这正是 `setup_finished()` 断言的内容。（对于 `setup` 自身无限循环的节点，`setup_finished()` 按设计保持为 `false`，此时应直接针对节点接口做断言。）
+
+## 测试框架的生命周期 [#the-harness-lifecycle]
+
+`start` 接收与 `NodeBuilder().run` 形态完全一致的 `setup` 函数，并在节点启动运行后返回：
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.fixtures import harness
+
+from my_node.__main__ import setup
+
+async def test_something():
+    # As a context manager, shutdown runs even when the test body fails:
+    async with harness.start(setup) as h:
+        assert h.instance_id  # the generated unique id
+        ...  # drive the node; assert on the mocks and h.emitted
+    # Or awaited directly, with an explicit shutdown:
+    h = await harness.start(setup)
+    ...
+    await h.shutdown()
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::fixtures::harness::Harness;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_something() -> peppygen::Result<()> {
+    let (mut harness, mut mocks) = Harness::start(my_node::setup).await?;
+    assert!(harness.instance_id().starts_with("test-"));
+    // ... drive the node through `mocks` / `harness.emitted`, asserting as you go ...
+    harness.shutdown().await?;
+    Ok(())
+}
+```
+  </TabItem>
+</Tabs>
+
+到 `start` 返回时，以下所有步骤均已按顺序完成：
+
+1. **在空闲端口启动一个临时 Honez 路由器**，仅供本次测试框架私有使用。每个测试拥有独立路由器，与其他测试不共享任何消息状态。同一测试进程内的路由器受进程级锁串行化（同时运行多个对等网格会导致 gossip 发现不稳定），因此并发测试会在 `start` 处排队，而不会互相争抢。
+2. **为每个链接启动一个模拟对象**（涵盖依赖、配对和观察者槽位；`zero_or_more` 槽位默认不启动任何模拟对象，参见[配置选项](#configuration)），每个模拟对象拥有独立消息会话，并预先声明所有发布器、服务查询端点和动作引擎。在 Rust 中，启动好的模拟对象作为 `start` 元组的第二个元素返回（`mocks.deps.<link_id>`、`mocks.pairings.<link_id>`、`mocks.observed.<link_id>`）；在 Python 中则挂载在测试框架的 `h.mocks.deps.<link_id>` 等属性下。
+3. **在节点启动前订阅节点发布的所有主题**，确保即使你的 `setup` 一开始就立刻发出的第一条消息也能被完整捕获。
+4. **预置独立运行配置**，使节点像被启动器接线一样启动：包含路由器地址、唯一实例 ID、你的参数，以及每个槽位指向对应模拟对象传输身份的生产者绑定、对端固定或观察源。
+5. **通过就绪屏障**：测试框架对节点发布主题的订阅已在节点会话上可见，且每个模拟对象的服务和动作都已响应可达性探测。只有在此之后才会调用节点的 `setup`，因此即使 `setup` 立即调用依赖服务，也不会与模拟对象的声明产生竞态。
+
+`shutdown` 按生命周期顺序执行清理：先取消节点并等待其收敛（按与生产环境一致的宽限规则运行[关闭钩子](/zh-hans/advanced_guides/shutdown/)；随后若 `setup` 返回了错误或节点在运行期间因故障终止（例如[时钟节拍流终止](/zh-hans/advanced_guides/system_clock/#time-that-stands-still-steps-back-or-ends)），`shutdown` 会将该错误抛出），然后关闭观察会话与模拟对象，最后停止路由器。在 Python 中使用 `async with` 会自动调用它；在 Rust 中，未调用 `shutdown` 就直接 drop 测试框架虽然仍会取消并中止节点，但会跳过错误传播和关闭钩子，因此测试应始终以 `harness.shutdown().await` 收尾。
+
+错误传播机制本身即可直接用于断言：即使 `setup` 注定会失败，`start` 也会正常返回（因为 `setup` 只是被派生执行），错误会在 `shutdown` 时暴露出来：
+
+<Tabs>
+  <TabItem label="Python">
+```python
+import pytest
+
+from peppygen.fixtures import harness
+
+async def broken_setup(_params, _node_runner):
+    raise RuntimeError("hardware missing")
+
+async def test_a_failing_setup_fails_through_shutdown():
+    h = await harness.start(broken_setup)  # returns normally
+    with pytest.raises(RuntimeError, match="hardware missing"):
+        await h.shutdown()
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::fixtures::harness::Harness;
+
+async fn broken_setup(
+    _parameters: peppygen::Parameters,
+    _node_runner: std::sync::Arc<peppygen::NodeRunner>,
+) -> peppygen::Result<()> {
+    Err(peppygen::Error::Io(std::io::Error::other("hardware missing")))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failing_setup_fails_through_shutdown() {
+    let (harness, _mocks) = Harness::start(broken_setup).await.unwrap(); // normal
+    let error = harness.shutdown().await.expect_err("the setup error surfaces here");
+    assert!(error.to_string().contains("hardware missing"));
+}
+```
+  </TabItem>
+</Tabs>
+
+测试框架还直接暴露运行中的节点句柄：`node_runner()`（`h.node_runner`）用于在进程内访问节点运行时接口，`instance_id()`（`h.instance_id`）用于获取生成的实例 ID，`setup_finished()` 用于查询 `setup` 是否已返回，`session()`（`h.session`）则是供 `fixtures` 调用方驱动节点的夹具会话。在测试框架下，节点会像在守护进程下一样读取其清单中的[初始化预算](/zh-hans/guides/node_stack/#how-an-instance-starts)（Rust 中为 `setup_timeout()`，Python 中为 `setup_timeout_secs()`），但测试框架本身不会在预算到期时主动中止 `setup`。
+
+## 消息投递 [#message-delivery]
+
+在测试框架中，节点像在栈里一样按清单中的 `qos_profile` 声明每个主题。在生产栈里，如果 `sensor_data` 或 `standard` 主题在 1 毫秒内未在链路上找到可用空间，就会[丢弃该消息](/zh-hans/advanced_guides/topics/#emitting-a-topic)。当发送任务尚未获得调度时（例如测试宿主机没有空闲 CPU 核心时），链路就可能暂时没有空间。
+
+测试框架为你消除了这类测试丢包。它的路由器、测试框架自身会话、每个模拟对象的会话以及待测节点的会话都会为每条 `sensor_data` 或 `standard` 消息提供最长 1 秒的等待空间时间，且测试侧与节点侧的发布调用都会随之等待。因此宿主机高负载只会让测试跑得慢一些，而不会改变测试与节点收到的消息：节点会收到测试发送的每一条消息和每一个时钟节拍，测试也会收到节点发布的每一条消息。
+
+仍保留两项边界：
+
+- 测试框架或模拟对象的订阅会[保留最新的未读消息](#emitted-topics)，缓冲区满时丢弃最旧未读消息。
+- 链路单条消息最多等待 1 秒（是生产栈等待时间的 1000 倍），相对于高负载宿主机发包耗时已非常充裕；只有当对端读取方完全停止消费（例如节点不再读取测试仍在持续发布的主题）时，链路才会连续 1 秒无空间。
+
+## 驱动各类接口 [#driving-each-surface]
+
+以下各节使用同一个示例节点：它从 `camera` 槽位消费 `video_stream` 主题和 `enable_camera` 服务，从 `brain` 槽位消费 `plan_motion` 动作，参与 `arm` 配对（发布 `joint_commands`、消费 `joint_states`），通过 `observed_arm` 观察者槽位观察同一配对，并自身对外发布 `status` 主题、暴露 `ping` 服务以及 `move_arm` 动作。
+
+本页余下的所有代码片段均位于已按[生命周期](#the-harness-lifecycle)启动的测试体内：Python 中为 `h`（`async with harness.start(setup) as h:`），Rust 中为 `harness` 和 `mocks`（`let (mut harness, mut mocks) = Harness::start(setup).await?;`）。片段中的 `assert` 和 `?` 直接置于该测试函数中。
+
+### 消费的主题 [#consumed-topics]
+
+每个消费的主题在对应槽位的模拟对象上都有一个强类型发布器，发送的消息与节点订阅收到的 `Message` 类型完全一致：
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.consumed_topics.camera import video_stream
+
+# Wait for the node's subscription alone; the publish below then skips
+# its own lazy wait:
+assert await h.mocks.deps.camera.video_stream.wait_for_subscriber(10.0)
+
+await h.mocks.deps.camera.video_stream.publish(
+    video_stream.Message(width=640, data=b"\x01\x02")
+)
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::mock::deps::camera::video_stream;
+use std::time::Duration;
+
+// Wait for the node's subscription alone; the publish below then skips
+// its own lazy wait:
+assert!(
+    mocks
+        .deps
+        .camera
+        .video_stream
+        .wait_for_subscriber(Duration::from_secs(10))
+        .await?
+);
+
+mocks
+    .deps
+    .camera
+    .video_stream
+    .publish(&video_stream::Message { width: 640, data: vec![1, 2] })
+    .await?;
+```
+  </TabItem>
+</Tabs>
+
+首次 `publish` 会在投递前自动等待节点的订阅完成匹配，因此第一条消息绝不会因为订阅竞态而丢失；如果节点根本没有订阅，发布会在就绪超时（10 秒）后直接报错，而不是静默丢弃。如需将“等待节点订阅”与“立即投递”分开，可调用 `wait_for_subscriber(timeout)` 单独等待匹配并返回是否成功。
+
+### 消费的服务 [#consumed-services]
+
+每个消费的服务都对应一个强类型模拟服务端。后台泵会捕获所有入站请求，你可以采用以下两种模式之一应答：
+
+**手动应答**：`next_request` 挂起等待节点发起调用，然后返回解码后的请求和一次性应答器：
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.consumed_services.camera import enable_camera
+
+request, responder = await h.mocks.deps.camera.enable_camera.next_request(10.0)
+assert request.enable
+await responder.respond(enable_camera.ResponseData(enabled=True))
+# or: await responder.respond_failure(
+#     enable_camera.FailureKind.RESOURCE_UNAVAILABLE, "hardware fault"
+# )
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::mock::deps::camera::enable_camera;
+use std::time::Duration;
+
+let (request, responder) = mocks
+    .deps
+    .camera
+    .enable_camera
+    .next_request(Duration::from_secs(10))
+    .await?;
+assert!(request.enable);
+responder.respond(enable_camera::ResponseData::new(true)).await?;
+// or: responder
+//     .respond_failure(enable_camera::FailureKind::ResourceUnavailable, "hardware fault")
+//     .await?;
+```
+  </TabItem>
+</Tabs>
+
+**预置脚本应答**：`enqueue_response` 将强类型响应按先进先出（FIFO）顺序排入队列，自动回复后续到达的请求。只有未预置响应的请求才会停留在 `next_request` 中等待，因此不关心逐次交互顺序的测试可以提前排好响应，事后再统一断言：
+
+<Tabs>
+  <TabItem label="Python">
+```python
+h.mocks.deps.camera.enable_camera.enqueue_response(
+    enable_camera.ResponseData(enabled=True)
+)
+# ... let the node run ...
+requests = h.mocks.deps.camera.enable_camera.captured()
+assert [r.enable for r in requests] == [True]
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+mocks
+    .deps
+    .camera
+    .enable_camera
+    .enqueue_response(enable_camera::ResponseData::new(true))?;
+// ... let the node run ...
+let requests = mocks.deps.camera.enable_camera.captured()?;
+assert_eq!(requests.len(), 1);
+```
+  </TabItem>
+</Tabs>
+
+`respond_failure` 用于返回[错误回复](/zh-hans/advanced_guides/services/#error-replies)：包含服务的失败类型（Peppy 内置类型或该槽位契约声明的类型）与消息。节点生成的 `poll` 会将其解析为该服务的强类型 `Failure`，从而用与真实生产者一致的失败类型覆盖节点的错误处理分支。
+
+`captured()` 按到达顺序解码迄今收到的所有请求（无论预置还是手动处理），两种模式都能留下完整审计记录。如果模拟对象销毁时仍有挂起未答复的请求，或有节点从未消费的预置响应，销毁阶段会明确报错，避免漏答的调用悄然通过测试。
+
+### 消费的动作 [#consumed-actions]
+
+每个消费的动作都在真实动作引擎上拥有对应的模拟服务端，目标生命周期与生产环境完全一致。测试代码扮演生产者一侧：接收目标、接纳目标、推送反馈、结束目标。
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.consumed_actions.brain import plan_motion
+
+pending = await h.mocks.deps.brain.plan_motion.next_goal(10.0)
+assert pending.request.arm_id == 7
+
+active = await pending.accept(plan_motion.GoalResponseData(planner="rrt"))
+# or: await pending.refuse(plan_motion.FailureKind.REJECTED, "busy")
+
+await active.publish_feedback(plan_motion.FeedbackMessage(progress=0.5))
+await active.complete(plan_motion.ResultResponseData(waypoint_count=12))
+# or: await active.fail(plan_motion.FailureKind.ATTEMPT_FAILED, "no plan")
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::mock::deps::brain::plan_motion;
+use std::time::Duration;
+
+let pending = mocks
+    .deps
+    .brain
+    .plan_motion
+    .next_goal(Duration::from_secs(10))
+    .await?;
+assert_eq!(pending.request.arm_id, 7);
+
+let active = pending
+    .accept(plan_motion::GoalResponseData::new("rrt".to_owned()))
+    .await?;
+// or: pending.refuse(plan_motion::FailureKind::Rejected, "busy").await?;
+
+active.publish_feedback(&plan_motion::FeedbackMessage { progress: 0.5 }).await?;
+active.complete(&plan_motion::ResultResponseData::new(12)).await?;
+// or: active.fail(plan_motion::FailureKind::AttemptFailed, "no plan").await?;
+```
+  </TabItem>
+</Tabs>
+
+`next_goal` 在超时范围内等待节点发送目标并返回带解码 `request` 的待定目标。`refuse(kind, message)` 以该动作的[失败类型](/zh-hans/advanced_guides/actions/#how-a-goal-ends)拒绝目标；`accept` 返回活跃目标句柄，随后可用 `publish_feedback` 发送强类型反馈，并用 `complete`、`fail(kind, message)` 或 `complete_cancelled(reason, ...)` 结束目标。节点生成的客户端会把拒绝与失败解析为动作的强类型 `Failure`，并能读出取消目标的原因。要测试节点的取消路径，可在活跃目标上等待 `cancel_signal()`（节点请求取消或节点离线时触发），通过 `cancel_cause()` 读取原因（Python 中 `cancel_reason()` 返回文字原因），再调用 `complete_cancelled` 结束目标。`is_cancelled()` 则用于非阻塞轮询取消状态。
+
+### 配对对端 [#pairing-peers]
+
+[配对](/zh-hans/advanced_guides/pairing/)槽位的模拟对象扮演对端角色：它发布节点在该槽位消费的主题，并订阅节点在该槽位发布的主题，像真实配对对端一样精确锁定到你的节点身份。测试框架会预先注入对端绑定，因此在节点看来配对在启动时即已建立：`paired()` 和 `wait_paired()` 立即解析为模拟对象的身份（通过模拟模块的 `peer_info()` 获取）。
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.mock.pairings import arm as mock_arm
+from peppygen.paired_topics.arm import joint_states
+
+# What the node's paired() resolves to under the harness.
+assert mock_arm.peer_info().peer_link_id == mock_arm.PEER_LINK_ID
+
+# The direction the node consumes: publish as the peer.
+await h.mocks.pairings.arm.joint_states.publish(
+    joint_states.Message(positions=[0.0, 0.5, 1.0])
+)
+
+# The direction the node emits: receive as the peer.
+command = await h.mocks.pairings.arm.joint_commands.next()
+assert command.max_velocity == 0.5
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::mock::pairings::arm as mock_arm;
+use peppygen::paired_topics::arm::joint_states;
+
+// What the node's paired() resolves to under the harness.
+assert_eq!(mock_arm::peer_info().peer_link_id, mock_arm::PEER_LINK_ID);
+
+// The direction the node consumes: publish as the peer.
+mocks
+    .pairings
+    .arm
+    .joint_states
+    .publish(&joint_states::Message { positions: [0.0, 0.5, 1.0] })
+    .await?;
+
+// The direction the node emits: receive as the peer.
+let command = mocks
+    .pairings
+    .arm
+    .joint_commands
+    .next()
+    .await?
+    .expect("pairing subscription should be open");
+assert!((command.max_velocity - 0.5).abs() < f64::EPSILON);
+```
+  </TabItem>
+</Tabs>
+
+双向通信均具备配对的确定性投递保证：消费方向的首次发布会等待节点的绑定订阅就绪，而发布方向的订阅在节点启动前就已打开。与[发布主题订阅](#emitted-topics)一样，模拟对象的订阅会保留最新的未读消息，因此即使测试不读取它们，也不会阻塞模拟对象的会话。
+
+[多对端槽位](/zh-hans/advanced_guides/pairing/#pairing-with-several-peers-through-one-slot)会为配置中指定的每个成员创建一个模拟对象，按配置顺序以列表返回，每个成员拥有各自的实例 ID 与所属副本；`peer_info_for(instance_id)` 返回节点 `peers()` 中对应成员的 `info`。节点调用 `publish_to` 时消息只会送达它指定的那个模拟对象：
+
+<Tabs>
+  <TabItem label="Python">
+```python
+async with harness.start(
+    setup, limbs_members={"left": "robot_a", "right": "robot_b"}
+) as h:
+    left, right = h.mocks.pairings.limbs
+    command = await left.joint_commands.next()
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::fixtures::harness::{Config, Harness, PeerMemberSpec};
+
+let config = Config {
+    limbs_members: vec![
+        PeerMemberSpec { instance_id: "left".into(), copy: Some("robot_a".into()) },
+        PeerMemberSpec { instance_id: "right".into(), copy: Some("robot_b".into()) },
+    ],
+    ..Config::default()
+};
+let (mut harness, mut mocks) = Harness::start_with(config, my_node::setup).await?;
+let command = mocks.pairings.limbs[0].joint_commands.next().await?;
+```
+  </TabItem>
+</Tabs>
+
+### 观察源 [#observed-sources]
+
+[观察者槽位](/zh-hans/advanced_guides/pairing/#observing-several-pairings-through-one-slot)的模拟对象充当数据源：它以测试框架预置进槽位的身份发布被观察的主题，因此节点的 `source()` / `sources()` 访问器和观察订阅都会将其视为在线成员。
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.mock.observed import observed_arm as mock_arm
+from peppygen.paired_topics.observed_arm import joint_states
+
+# The node's source() resolves to the mock's seeded identity:
+assert joint_states.source(h.node_runner) == mock_arm.source()
+
+await h.mocks.observed.observed_arm.joint_states.publish(
+    joint_states.Message(positions=[0.0, 0.5, 1.0])
+)
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::mock::observed::observed_arm as mock_arm;
+use peppygen::paired_topics::observed_arm::joint_states;
+
+// The node's source() resolves to the mock's seeded identity:
+assert_eq!(
+    joint_states::source(harness.node_runner())?,
+    mock_arm::source()
+);
+
+mocks
+    .observed
+    .observed_arm
+    .joint_states
+    .publish(&joint_states::Message { positions: [0.0, 0.5, 1.0] })
+    .await?;
+```
+  </TabItem>
+</Tabs>
+
+多基数观察者槽位会根据[配置选项](#configuration)启动指定数量的模拟源；它们以列表形式提供（`h.mocks.observed.fleet_arms[0]` / `mocks.observed.fleet_arms[0]`），各自以独立实例身份发布，顺序与节点 `sources()` 返回的顺序完全一致。
+
+### 发布的主题 [#emitted-topics]
+
+测试框架会在**节点启动前**订阅节点发布的所有主题，并通过就绪屏障确认订阅可见，因此即使 `setup` 发出的第一条消息也能可靠捕获，不存在竞态。每个发布的主题在 `harness.emitted` 上都有一个强类型订阅：
+
+<Tabs>
+  <TabItem label="Python">
+```python
+status = await h.emitted.status.next()
+assert status.outcome == "done"
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+let status = harness
+    .emitted
+    .status
+    .next()
+    .await?
+    .expect("status subscription should be open");
+assert_eq!(status.outcome, "done");
+```
+  </TabItem>
+</Tabs>
+
+`next` 按序等待节点在该主题上的下一条消息，在测试框架会话关闭后返回 `None`。
+
+每个订阅会保留测试尚未读取的最新消息：上限为 128 条，`sensor_data` 主题为 1024 条，若主题的保留深度更大则取保留深度。当缓冲区满而新消息到达时，最旧未读消息会被丢弃。因此测试可以延后读取甚至不读某个发布主题，未读消息绝不会阻塞测试框架会话上的其他消息（例如另一个发布主题的下一条消息，或测试所调用服务与动作的回复）。如果需要逐条验证某个主题的全部消息，请确保积压的未读消息数不超过该订阅容量。
+
+### 暴露的服务 [#exposed-services]
+
+`fixtures` 调用方以拥有独立传输身份的新消费者视角从外部驱动节点暴露的接口，走的路径与真实消费者节点完全相同。每次调用前都会先通过可达性探测屏障，避免与节点自身声明服务发生竞态：
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.fixtures.exposed_services import ping
+
+# Poll the node's service once.
+response = await ping.poll(h, ping.RequestData(value=21), 10.0)
+assert response.doubled == 42
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::fixtures::exposed_services::ping;
+use std::time::Duration;
+
+// Poll the node's service once.
+let response = ping::poll(
+    &harness,
+    &ping::RequestData { value: 21 },
+    Duration::from_secs(10),
+)
+.await?;
+assert_eq!(response.doubled, 42);
+```
+  </TabItem>
+</Tabs>
+
+`poll` 发送单次请求并等待节点的强类型响应；`timeout` 分别约束可达性屏障和本次调用。节点返回的错误回复表现为该服务的 `Failure`：Rust 中通过 `ping::Failure::of(&error)` 从 `poll` 的错误中提取，Python 中 `poll` 直接抛出该异常。
+
+### 暴露的动作 [#exposed-actions]
+
+节点暴露的动作同样由夹具会话驱动：`send_goal` 先通过可达性探测屏障，随后完整驱动目标的生命周期：
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.fixtures.exposed_actions import move_arm
+
+goal = await move_arm.send_goal(h, move_arm.GoalRequestData(arm_id=7), 10.0)
+assert goal.accepted
+feedback = await goal.on_next_feedback()
+assert feedback.progress > 0.0
+result = await goal.get_result(10.0)
+assert result.status == move_arm.ResultStatus.COMPLETED
+assert result.data.distance_mm == 120
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::fixtures::exposed_actions::move_arm;
+use std::assert_matches;
+use std::time::Duration;
+
+let mut goal = move_arm::send_goal(
+    &harness,
+    &move_arm::GoalRequestData { arm_id: 7 },
+    peppygen::DEFAULT_FEEDBACK_BOUND,
+    Duration::from_secs(10),
+)
+.await?;
+assert!(goal.accepted);
+let feedback = goal.on_next_feedback().await?;
+assert!(feedback.progress > 0.0);
+let result = goal.get_result(Duration::from_secs(10)).await?;
+assert_matches!(
+    result.outcome,
+    move_arm::ResultOutcome::Completed(move_arm::ResultData { distance_mm: 120 })
+);
+```
+  </TabItem>
+</Tabs>
+
+目标句柄携带解码后的接纳回复（`accepted`、拒绝时作为动作强类型 `Failure` 的 `refusal`，以及强类型的目标响应 `data`），通过 `on_next_feedback` 流式读取强类型反馈，最终通过 `get_result` 获取结果。结果状态分为 completed、failed、cancelled、abandoned 或 expired：completed 和 cancelled 携带强类型结果载荷，failed 携带 `Failure`，cancelled 附带取消原因。`cancel_goal(timeout)` 发送取消请求，用于覆盖节点目标处理器中的 `cancel_signal` 分支。
+
+## 确定性地模拟生产者离线 [#producer-loss-deterministically]
+
+每个模拟对象拥有独立的消息会话，因此调用 `stop()` 等同于整个生产者进程突然下线：其所有声明与会话同时释放，节点订阅和调用依赖的存活状态随之解除。进行中的动作目标会先解除正常关闭通知，使其销毁时**不会发送正常关闭信号**：节点看到的现象与生产者进程在目标执行中途崩溃完全一致，而且是确定性触发，无需等待任何超时。
+
+<Tabs>
+  <TabItem label="Python">
+```python
+pending = await h.mocks.deps.brain.plan_motion.next_goal(10.0)
+active = await pending.accept(plan_motion.GoalResponseData(planner="rrt"))
+
+# The producer dies with the goal still active. The node's
+# on_next_feedback_message raises ConnectionError: not a clean
+# end-of-stream, and not a hang.
+await h.mocks.deps.brain.stop()
+
+# The node's recovery branch ran and reported the loss on its status
+# topic, so the branch is an ordinary assertion:
+status = await h.emitted.status.next()
+assert status.outcome == "producer-gone"
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+let pending = mocks
+    .deps
+    .brain
+    .plan_motion
+    .next_goal(Duration::from_secs(10))
+    .await?;
+let _active = pending
+    .accept(plan_motion::GoalResponseData::new("rrt".to_owned()))
+    .await?;
+
+// The producer dies with the goal still active. The node's
+// on_next_feedback_message returns
+// Err(Error::ActionFeedbackProducerGone { .. }): not a clean close,
+// and not a hang.
+mocks.deps.brain.stop();
+
+// The node's recovery branch ran and reported the loss on its status
+// topic, so the branch is an ordinary assertion:
+let status = harness
+    .emitted
+    .status
+    .next()
+    .await?
+    .expect("status subscription should be open");
+assert_eq!(status.outcome, "producer-gone");
+```
+  </TabItem>
+</Tabs>
+
+在节点侧，这种离线是强类型可区分的：Rust 的反馈循环可以区分 `Error::ActionFeedbackChannelClosed`（生产者正常关闭反馈流）和 `Error::ActionFeedbackProducerGone`（生产者实例未关闭流即消失）；Python 则分别抛出 `RuntimeError`（正常关闭）和 `ConnectionError`（生产者离线）。原本必须通过杀进程才能测到的依赖崩溃恢复分支，现在只需写一条普通断言就能覆盖。
+
+已停止的模拟对象在本次测试剩余期间保持停止状态，绑定集合不会重新绑定，与[生产环境](/zh-hans/advanced_guides/topics/#dependency-cardinality)行为完全一致。
+
+## 配置选项 [#configuration]
+
+不传配置调用 `start` 时，测试框架会使用参数模式的默认值、自动生成唯一实例 ID、为每个 `one`、`zero_or_one` 和 `one_or_more` 槽位启动一个模拟对象，而为 `zero_or_more` 槽位启动零个模拟对象。所有选项都支持按需覆盖：
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.parameters import Parameters
+
+async with harness.start(
+    setup,
+    parameters=Parameters(gain=2.5),  # typed override; None uses schema defaults
+    instance_id="my_test_node",       # explicit instead of generated
+    clock="consumer",                 # the test supplies time; see "The clock"
+    fleet_arms_instances=2,           # per multi-cardinality slot: mock count
+    # per zero_or_one dependency or observer slot: boot the slot
+    # empty, no mock started
+    # <link_id>_vacant=True,
+    node_dir="/path/to/node",         # see below
+) as h:
+    ...
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::fixtures::harness::{Config, Harness};
+
+let (mut harness, mut mocks) = Harness::start_with(
+    Config {
+        parameters: Some(peppygen::Parameters { gain: 2.5 }),
+        instance_id: Some("my_test_node".to_string()),
+        // The test supplies time; see "The clock"
+        clock: peppylib::testing::HarnessClock::Consumer,
+        fleet_arms_instances: 2,
+        // per zero_or_one dependency or observer slot: boot the
+        // slot empty, no mock started
+        // <link_id>_vacant: true,
+        ..Config::default()
+    },
+    my_node::setup,
+)
+.await?;
+```
+  </TabItem>
+</Tabs>
+
+- **`parameters`**：节点的强类型 `Parameters`；不传时像启动器一样按参数模式填充默认值（若存在无默认值的必填参数，启动时会像生产环境一样报错）。
+- **`instance_id`**：替代自动生成的唯一 ID（`test-<pid>-<counter>`）。测试框架下节点的传输身份为 `("standalone-core", <instance_id>)`，可通过 `harness.node_producer_ref()` 读取。
+- **`clock`**：节点启动时绑定的时钟，对应部署配置中的 `framework.clock` 或时钟域声明的发布者：可选 `wall`（默认）、`consumer`（节点读取由测试驱动的仿真时钟域）或 `publisher`（节点自身提供该时钟域）。参见[时钟控制](#the-clock)。
+- **`<link_id>_vacant`**（针对 `zero_or_one` 依赖或观察者槽位）：将该槽位按[空置](/zh-hans/advanced_guides/topics/#dependency-cardinality)启动，不启动模拟对象（对应字段为 `None`），节点的 `bound_producer()` / `source()` 返回 `None`，用于专门测试该基数对应的空分支。
+- **`<link_id>_instances`**（针对多基数依赖或观察者槽位）：设置要启动的模拟实例数量，每个实例拥有独立身份并以列表返回。`one_or_more` 默认为 1，`zero_or_more` 默认为 0。
+- **`<link_id>_instance_ids`**（同上槽位）：显式指定这些模拟实例的 ID，设置后覆盖数量配置。适合用于按实例名对生产者分类的节点（例如按 `left_arm`/`right_gripper` 分类上报的健康监控，或按源名称命名肢体的录制器）。
+- **`<link_id>_vacant`**（针对 `zero_or_one` 配对槽位）：以未配对状态启动该槽位：不预置对端绑定，节点的 `paired()` 返回 `None`、`wait_paired()` 持续等待、在该槽位上的发布为空操作。对端模拟对象仍会启动，只是其订阅保持静默（其发布也不会送达节点），便于测试断言槽位静默行为。`one` 配对槽位不提供此选项。
+- **`<link_id>_instances`**（针对多基数配对槽位）：设置配对进该槽位的模拟对端数量，每个对端拥有独立实例 ID 且不属于任何副本，以列表返回。`one_or_more` 默认为 1，`zero_or_more` 默认为 0。
+- **`<link_id>_members`**（同上槽位）：显式指定各模拟对端的实例 ID 与所属副本，设置后覆盖数量配置：Rust 中为 `PeerMemberSpec` 列表，Python 中为实例 ID 到副本名（或 `None`）的字典。适合需要按副本分组配对或按实例名分类对端的节点。
+- **`node_dir`**（仅 Python）：当两种自动查找方式都无法定位节点的 `peppy.json5` 时手动指定节点目录。测试框架会先从当前工作目录向上查找最近的 `peppy.json5`，再回退到 sync 时记录的绝对路径。在节点目录内任意位置运行 `pytest` 无需设置；如果在移动过的工作目录之外运行测试，则显式传入 `node_dir`。查找失败时错误消息会列出全部三个来源。（Rust 无需此项，配置路径在编译期直接从生成 crate 的清单目录解析。）
+
+## 时钟控制 [#the-clock]
+
+测试框架在 `standalone-core` 身份上运行与守护进程完全相同的请求处理器来提供时钟服务，因此[系统时钟](/zh-hans/advanced_guides/system_clock/)中的全部功能都能在测试中工作：`peppylib::clock::synchronize` / `peppylib.clock.synchronize` 可完成 NTP 风格同步（受 `setup` 前的就绪屏障保护，因此 `setup` 内调用同步不会与发现竞态），`subscribe` 可接收节拍，`peppygen::clock::init` 返回的实例时钟也会按启动模式工作。服务端控制入口为 `harness.clock`，通过 `clock` 配置项在三种模式中选择。在全部三种模式下，`clock` 服务都像真实守护进程一样以操作系统时钟应答，因此 `synchronize` 在每种模式下都能正常完成。
+
+**`wall`（默认）**模拟实例读取本机时钟：服务时间戳和 10 Hz 节拍流均来自操作系统时钟。`set_offset_ns` 可以按有符号偏移量平移时钟服务返回的每个时间戳，让你在不修改宿主机时钟的前提下编写“守护进程时钟与本机不一致”的测试并验证节点的偏移处理逻辑：
+
+<Tabs>
+  <TabItem label="Python">
+```python
+harness.clock.set_offset_ns(3_600_000_000_000)  # daemon runs 1h ahead
+sync = await synchronize(h.node_runner)
+assert sync.offset_ns > 1_800_000_000_000
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+harness.clock.set_offset_ns(3_600_000_000_000); // daemon runs 1h ahead
+let sync = peppylib::clock::synchronize(harness.node_runner(), None).await?;
+assert!(sync.offset_ns > 1_800_000_000_000);
+```
+  </TabItem>
+</Tabs>
+
+**`consumer`** 模拟绑定到仿真[时钟域](/zh-hans/advanced_guides/system_clock/#clock-domains)的实例，由测试代码扮演时钟发布者：节点读取测试框架的时钟域，测试不发拍时时间完全静止。每次 `tick` 会将节拍发布到该时钟域流供节点的 `peppygen::clock` 订阅读取，并等到实例时钟确实读完该节拍后才返回。首个节拍到来前，节点的 `now_ns` 报告未就绪且 `started()` 保持等待，与面对尚未开始发拍的真实时钟域完全一致。对于在 `setup` 中调用 `peppygen::clock::init` 的节点：
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen import clock
+
+async with harness.start(setup, clock="consumer") as h:
+    await h.clock.tick(1_000_000_000)  # the instance's clock starts at 1 s
+    assert clock.now_ns() == 1_000_000_000
+    await h.clock.tick(1_010_000_000)  # 10 ms pass: one step of a 100 Hz loop is due
+    ...
+    await h.clock.tick(2_500_000_000)  # time advances only when the test says so
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+let (harness, mocks) = Harness::start_with(
+    Config { clock: peppylib::testing::HarnessClock::Consumer, ..Config::default() },
+    my_node::setup,
+)
+.await?;
+harness.clock.tick(1_000_000_000).await?; // the instance's clock starts at 1 s
+assert_eq!(peppygen::clock::now_ns()?, 1_000_000_000);
+harness.clock.tick(1_010_000_000).await?; // 10 ms pass: one step of a 100 Hz loop is due
+// ...
+harness.clock.tick(2_500_000_000).await?; // time advances only when the test says so
+```
+  </TabItem>
+</Tabs>
+
+因为 `tick` 会在实例时钟读完该节拍后才返回，测试可以在其后立刻断言：节点的 `now_ns()` 已更新为该节拍、`monotonic()` 已前进了对应的仿真时长，且到达该时刻的所有等待与循环步进都已被唤醒。被唤醒的任务随后执行的操作（例如循环步进里发布消息）则按节点自身调度运行，测试像等待其他消息一样等待它即可。时间完全受测试推进，因此可以精确测试任意仿真时间窗口或时限，完全不需要按机器时钟 sleep。
+
+测试框架会在启动节点时打开节点对该时钟域的订阅，首次 `tick` 会等待该订阅可见后再发布，避免被服务发现丢弃。如果某次 `tick` 在 10 秒内未被实例时钟读取，`tick` 会明确报错。`tick` 仅适用于 `consumer` 模式：在自行推进的 `wall` 模式或由节点自己供时的 `publisher` 模式下调用 `tick`，都会直接报错并指出当前启动模式。
+
+**`publisher`** 模拟被[时钟域声明](/zh-hans/advanced_guides/system_clock/#declaring-a-domain)指定为发布者的实例：`ClockPublisher::for_node` 会交给节点一个对应测试框架时钟域的发布者，测试不再调用 `tick`，因为此时由节点负责提供时间。测试框架自身不发任何节拍，因此在节点运行器上建立的时钟订阅会按节点发布顺序看到节点发出的每一拍，便于把节点消息中的时间戳与这些节拍对照验证。由于该订阅位于节点自身会话上，测试应使用 `KeepLatest` 模式打开：当未读节拍超过容量（默认 1024）时会丢弃最旧节拍，这样测试延后读取或不再读取时绝不会阻塞节点自身的发布调用。
+
+<Tabs>
+  <TabItem label="Python">
+```python
+async with harness.start(setup, clock="publisher") as h:
+    ticks = await peppylib.clock.subscribe(h.node_runner, peppylib.TopicBuffer.KeepLatest)
+    first = await ticks.on_next_tick()   # published by the node, not the test
+    assert first.time >= 1               # 0 is the wire's "no tick yet"
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+let (harness, mocks) = Harness::start_with(
+    Config {
+        clock: peppylib::testing::HarnessClock::Publisher,
+        ..Config::default()
+    },
+    my_simulator::setup,
+)
+.await?;
+let mut ticks = peppylib::clock::subscribe(
+    harness.node_runner(),
+    peppylib::messaging::TopicBuffer::KeepLatest,
+)
+.await?;
+let first = ticks.on_next_tick().await?.expect("the node publishes its clock");
+assert!(first.time() >= 1); // 0 is the wire's "no tick yet"
+```
+  </TabItem>
+</Tabs>
+
+## 注意事项 [#caveats]
+
+:::caution
+- **`cargo test` 与 `cargo build` 以不同特性编译 peppygen。** 测试构建通过 dev-dependency 开启了 `testing` 特性，而生产构建未开启，因此交替运行 `cargo build` 和 `cargo test` 每次都会重新编译 peppygen。这是确保测试接口层绝不进入生产二进制的代价，不影响正确性。
+:::
+
+`peppygen::mock` 和 `peppygen::fixtures` 下的所有内容都会像 peppygen 其余代码一样在每次 `peppy node sync` 时重新生成：向 `peppy.json5` 添加接口并重新同步后，对应的模拟对象与夹具就会随之生成。切勿手动编辑生成的文件；测试代码与节点代码一样，都应放在 `.peppy/` 之外。

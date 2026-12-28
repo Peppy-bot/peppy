@@ -1,0 +1,186 @@
+---
+title: 安裝
+description: 如何在您的系統上安裝 Peppy
+sidebar:
+  order: 2
+---
+
+import { Steps, Tabs, TabItem } from '@astrojs/starlight/components';
+
+若要安裝 `peppy`，請在終端機中執行以下指令：
+
+```sh
+curl -fsSL https://peppy.bot/install.sh | sh
+```
+
+支援的平台：
+
+- **Linux（64 位元 x86_64 或 aarch64，glibc 2.38 以上）**：Ubuntu 24.04 以上版本（以及透過 `/etc/os-release` 中 `ID` 或 `ID_LIKE` 識別的衍生版本）、Debian 13 以上版本（僅限 `ID=debian`；不支援 Devuan 等 Debian 衍生版本），以及 64 位元 Raspberry Pi OS（請參閱 [Raspberry Pi](#raspberry-pi)）。已於 Ubuntu 24.04 測試。
+- **macOS**：Apple Silicon。
+
+安裝程式會檢查套件架構（`dpkg --print-architecture`，因為 64 位元核心可能執行 32 位元使用者空間）與 glibc 版本（`getconf GNU_LIBC_VERSION`，因為 Ubuntu 衍生版本會使用各自的版本號）。在不支援的系統上（32 位元、glibc 低於 2.38 的 Ubuntu 22.04 或 Debian 12、Fedora、Arch Linux），安裝程式會在進行任何變更前正常結束。
+
+安裝程式會設定以下項目：
+
+- **CLI 執行檔**：將 `peppy` 放置到您的 `PATH` 中。
+- **容器前置要件（Linux）**：執行 `peppy container setup` 安裝 `uidmap`、`squashfs-tools` 與 `fuse2fs`，並在限制使用者命名空間的系統上安裝 AppArmor 設定檔（請參閱[容器](/zh-hant/advanced_guides/containers/#setup-linux)）。這在基礎的 Docker 或 Podman 映像檔（`ubuntu:24.04`、`debian:trixie`）內同樣適用；在容器內會略過主機服務設定（D-Bus/linger），且非 root 常駐程式會從解壓後的映像檔執行容器節點（請參閱 [overlayfs 上的節點映像檔](/zh-hant/advanced_guides/containers/#node-images-on-overlayfs)）。
+- **背景服務與儲存庫索引**：安裝 `peppy` 使用者層級背景服務並為預設儲存庫建立索引。設定 `PEPPY_NO_SERVICE_INSTALL=1` 可同時略過這兩項；之後在執行 `peppy repo init` 與 `peppy repo update` 之前，依名稱啟動將會失敗並顯示 `nodes.json5 not found or empty`。
+
+:::note
+若要安裝指定版本，請設定 `PEPPY_VERSION`：
+
+```sh
+curl -fsSL https://peppy.bot/install.sh | PEPPY_VERSION="v0.20.0" sh
+```
+:::
+
+若要從本機發布封存檔安裝而非下載：
+
+```sh
+curl -fsSL https://peppy.bot/install.sh | sh -s -- ./peppy-x86_64-unknown-linux-gnu.tgz
+```
+
+如果已有常駐程式正在執行，安裝程式會在取代前詢問確認。非互動式安裝可設定 `PEPPY_FORCE_REINSTALL=1`。
+
+每個 Peppy 版本都會讀取針對該版本發布的 hub 標籤（請參閱[儲存庫](/zh-hant/advanced_guides/repositories/)）。升級或降級 Peppy 後，下次啟動常駐程式時會自動更新預設的 hub 內容。
+
+### Raspberry Pi [#raspberry-pi]
+
+支援採用 **BCM2712** SoC 的開發板：**Raspberry Pi 5**、**Raspberry Pi 500** 與 **Compute Module 5**。安裝程式會檢查 `/sys/firmware/devicetree/base`（`compatible` 必須包含 `raspberrypi,` 與 `brcm,bcm2712`）。不論安裝何種作業系統，較舊的開發板（Raspberry Pi 4、3 等）皆會被拒絕。
+
+在支援的開發板上，請透過 [Raspberry Pi Imager](https://www.raspberrypi.com/software/) 安裝基於 Debian 13（`trixie`）以上版本的 **Raspberry Pi OS（64 位元）**，或上述任一受支援的 Ubuntu/Debian 發行版。在 Raspberry Pi OS（透過 `/etc/rpi-issue` 偵測）上，若符合以下任一條件，安裝程式會在修改系統前停止：
+
+- 裝置樹中未標示 Raspberry Pi 開發板。
+- 作業系統為 32 位元（`armhf` 使用者空間，即使核心為 64 位元亦同）。
+- 作業系統基於 Debian 12（`bookworm`，在 Raspberry Pi Imager 中標示為 Legacy），其內建的 glibc 版本為 2.36。
+
+### 安裝程式環境變數 [#installer-environment-variables]
+
+| 變數 | 效果 |
+| --- | --- |
+| `PEPPY_VERSION` | 要安裝的版本（預設：最新版本） |
+| `PEPPY_HOME` | 安裝根目錄（預設：`~/.peppy`） |
+| `PEPPY_BIN_DIR` | 執行檔安裝目錄（預設：`$PEPPY_HOME/bin`） |
+| `PEPPY_REPOURL` | 下載基礎網址（預設：`https://peppy.bot`） |
+| `PEPPY_DOWNLOAD_URL` | 覆寫完整下載網址 |
+| `PEPPY_NO_PATH_UPDATE` | 略過更新 shell 的 `PATH` 設定 |
+| `PEPPY_FORCE_REINSTALL` | 常駐程式執行中時略過確認提示 |
+| `PEPPY_NO_ROOT_INSTALL` | 絕不執行 `sudo` 或安裝套件。若缺少必要容器套件則中止並印出安裝指令（缺少 `fuse2fs` 僅發出警告）。AppArmor 設定交由 `peppy container setup` 處理。 |
+| `PEPPY_NO_SERVICE_INSTALL` | 略過背景服務安裝與儲存庫初始化／更新 |
+| `PEPPY_NO_CONTAINER_SETUP` | 略過 Apptainer 容器設定與套件安裝 |
+
+## 更新 Peppy [#updating-peppy]
+
+若要將現有安裝更新至最新版本：
+
+```sh
+peppy update
+```
+
+`peppy update` 會在下載封存檔之前先檢查最新版本。如果您的安裝已是最新版本，它會直接結束，不會變更執行檔或重啟常駐程式。當有較新版本可用時，`peppy update` 會依序執行：
+
+1. 下載發布封存檔並驗證其 gzip 校驗碼。
+2. 執行新版 `peppy --version`，若新執行檔無法在此機器上執行，或其版本與預定安裝的版本不符，則在進行任何變更前停止。
+3. 若在此次更新層級（使用者層級，或使用 sudo 執行時的系統層級）已安裝背景服務，則先停止並移除該服務。
+4. 取代安裝目錄中的 `peppy`、`honezd` 以及隨附的 Apptainer 與 Lima。若取代失敗，會還原先前的檔案並重新啟動背景服務。
+5. 在 Linux 上執行 `peppy container setup`。
+6. 同步預設儲存庫（`peppy repo init`）。
+7. 若步驟 3 曾停止背景服務，則以新版執行檔重新安裝並啟動服務，接著重新整理儲存庫索引（`peppy repo update`）。
+
+步驟 5 或 6 失敗不會阻止步驟 7 繼續執行。若步驟 5 至 7 中有任何步驟失敗，`peppy update` 會列出每個未完成的步驟以及補救指令。如果系統已安裝系統層級服務而您未使用 sudo 執行 `peppy update`，或尚未安裝任何服務，`peppy update` 不會重啟常駐程式或重新整理儲存庫索引：若有常駐程式正在執行，請手動重啟後再執行 `peppy repo update`。
+
+`peppy update` 會讀取上表中的安裝程式環境變數：
+
+- `PEPPY_NO_ROOT_INSTALL`：改為執行 `peppy container status --packages` 取代 `peppy container setup`，不使用 sudo，並在缺少容器建置所需套件時失敗。
+- `PEPPY_NO_CONTAINER_SETUP`：略過步驟 5。
+- `PEPPY_NO_SERVICE_INSTALL`：略過步驟 3、6 與 7。
+
+如果背景常駐程式目前正在執行使用者節點，`peppy update` 會在停止常駐程式前詢問確認。閒置的常駐程式則會直接重啟而不提示。
+
+若更新在中途停止（例如按下 Ctrl-C），下次執行 `peppy update` 會自動清除安裝目錄中殘留的檔案。同一個安裝目錄不可同時執行兩個 `peppy update` 指令。
+
+可用旗標：
+
+| 旗標 | 效果 |
+| --- | --- |
+| `--check` | 僅檢查最新版本，不下載或安裝 |
+| `--version <version>` | 安裝指定發布版本（例如 `peppy update --version v0.39.0`） |
+| `--force` | 即使已為目標版本仍強制重新安裝 |
+| `-y`、`--yes` | 當有執行中的使用者節點時略過確認提示 |
+
+## 驗證安裝結果 [#verifying-the-installation]
+
+背景服務預設安裝於使用者層級；若要安裝為系統層級服務，請以 sudo 執行 `peppy service install`。以下範例皆以預設的使用者層級安裝為準。您可以用下列指令驗證服務是否正在執行：
+
+<Tabs>
+  <TabItem label="Linux">
+    ```sh
+    systemctl --user status peppy
+    ```
+  </TabItem>
+  <TabItem label="macOS">
+    ```sh
+    launchctl list bot.peppy
+    ```
+  </TabItem>
+</Tabs>
+
+<details>
+<summary>**管理背景服務（選用）**</summary>
+
+`peppy` 內建跨平台的服務管理指令，這也是安裝程式本身呼叫的指令：
+
+```sh
+peppy service install     # install the background service
+peppy service stop        # stop it
+peppy service uninstall   # remove it
+```
+
+在安裝服務之前，`peppy service install` 會先讀取常駐程式啟動時所需的檔案：常駐程式設定（`~/.peppy/conf/peppy_config.json5`）、平台註冊資訊以及此機器的憑證。當常駐程式無法以這些檔案啟動時，指令會以常駐程式的錯誤訊息中止，不會安裝任何內容。例如，若設定檔中出現不存在的頂層鍵名，錯誤訊息會指出該鍵名與檔案路徑；若註冊資訊無法讀取，錯誤訊息會說明如何重新註冊這台機器。
+
+您也可以改用作業系統內建的服務管理工具來操作：
+
+<Tabs>
+  <TabItem label="Linux">
+    啟動服務：
+    ```sh
+    systemctl --user start peppy
+    ```
+
+    停止服務：
+    ```sh
+    systemctl --user stop peppy
+    ```
+
+    重新啟動服務：
+    ```sh
+    systemctl --user restart peppy
+    ```
+  </TabItem>
+  <TabItem label="macOS">
+    啟動服務：
+    ```sh
+    launchctl load ~/Library/LaunchAgents/bot.peppy.plist
+    ```
+
+    停止服務：
+    ```sh
+    launchctl unload ~/Library/LaunchAgents/bot.peppy.plist
+    ```
+
+    重新啟動服務：
+    <Steps>
+    1. 卸載服務：
+       ```sh
+       launchctl unload ~/Library/LaunchAgents/bot.peppy.plist
+       ```
+
+    2. 重新載入服務：
+       ```sh
+       launchctl load ~/Library/LaunchAgents/bot.peppy.plist
+       ```
+    </Steps>
+  </TabItem>
+</Tabs>
+
+</details>

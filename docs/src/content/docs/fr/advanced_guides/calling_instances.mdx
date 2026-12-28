@@ -1,0 +1,198 @@
+---
+title: Appeler une instance en cours d'exécution
+description: Appeler n'importe quel service ou action d'une instance active, afficher les messages de ses topics et inspecter ses interfaces en ligne de commande, sans écrire de code
+sidebar:
+  order: 20
+---
+
+Trois commandes CLI vous permettent d'inspecter n'importe quelle instance de nœud active et d'interagir avec elle directement depuis votre terminal ou vos scripts, sans écrire de code :
+
+- `peppy node describe <instance>` : affiche toutes les interfaces, descriptions et formats de message.
+- `peppy node call <instance> <member>` : appelle un service ou une action et affiche une sortie JSON accompagnée de codes de sortie structurés.
+- `peppy node echo <instance> <topic>` : diffuse les messages d'un topic ligne par ligne en JSON jusqu'à Ctrl+C.
+
+Passez `--core-node <name>` pour cibler un démon distant au lieu du démon local.
+
+## Ce que lisent les commandes [#what-the-commands-read]
+
+Ces commandes lisent les **documents épinglés** stockés par le démon lors de l'ajout du nœud (jamais les fichiers sources sur disque) :
+
+- Le manifeste `peppy.json5` du nœud (y compris les surcharges `refine` de longueur de tableau).
+- Chaque document de contrat et d'appairage référencé par ce manifeste, exactement aux octets utilisés lors de la génération de code (avec `name`, `tag` et `sha256`). Ajoutez à nouveau le nœud pour prendre en compte les modifications de documents.
+
+Cela donne accès à toutes les interfaces exposées sur l'instance : les membres des contrats implémentés (`manifest.implements`), les membres natifs du nœud (sans `link_id`) et les topics émis sur les slots d'[appairage](/fr/advanced_guides/pairing/).
+
+## Nommer un membre [#naming-a-member]
+
+| Provenance du membre | Nom complet | Exemple |
+| --- | --- | --- |
+| Contrat implémenté | `<slot>.<member>` | `motion.move_arm` |
+| Topic d'appairage émis | `<slot>.<topic>` | `controller.joint_states` |
+| Membre natif du nœud | `<member>` | `set_depth_gain` |
+
+Vous pouvez omettre `<slot>.` dès lors que le nom court est non ambigu parmi le genre recherché (`call` cherche les services et les actions ; `echo` cherche les topics). Si un service et une action partagent le même nom complet, levez l'ambiguïté avec `--kind service` ou `--kind action`.
+
+## `peppy node describe` [#peppy-node-describe]
+
+```sh
+peppy node describe arm_inst
+```
+
+```text
+Instance arm_inst of arm:v1 on core node robot-7
+Manifest sha256: 3629…a5a7
+  An arm with three joints on a bench. It needs the arm on a USB port of its machine.
+
+Contract limb_motion:v1 through slot `motion` (sha256: d2d4…e307)
+  The motions of the arms and the grippers of a robot.
+
+  Each joint position is in radians.
+
+  service motion.check_move
+    Check that the arm can reach the joint positions, with no motion.
+    request: {
+      joints: {
+        $type: "array",
+        $items: "f64",
+        $description: "The target position of each joint."
+      }
+    }
+    response: {
+      reachable: "bool"
+    }
+    failure kind unreachable: No plan to the target
+  action motion.move_to
+    Move the arm to the joint positions. The goal gives the positions, each feedback gives the progress from 0 to 1, and the result says if the arm reached them.
+    goal: {
+      joints: {
+        $type: "array",
+        $items: "f64",
+        $length: 3
+      }
+    }
+    goal_response: none
+    feedback: {
+      progress: "f64"
+    }
+    result: {
+      reached: "bool"
+    }
+    failure kind unreachable: No plan to the target
+
+Own members of arm:v1
+  service set_gain
+    Set the gain of the joint controllers, and give the gain that the arm applied.
+    request: {
+      value: "i32"
+    }
+    response: {
+      current_value: "i32"
+    }
+
+Pairing arm_link:v1 through slot `controller`, role `arm` (sha256: dbfa…d07c)
+  The link between one controller and one arm: the controller commands the joints of the arm, and the arm gives back the state of its joints.
+
+  topic controller.joint_states (qos: SensorData)
+    The measured position of each joint of the arm.
+    message: {
+      positions: {
+        $type: "array",
+        $items: "f64"
+      }
+    }
+```
+
+La [description](/fr/reference/concepts/#descriptions) du nœud suit les premières lignes, et la description de chaque contrat et appairage suit son titre, paragraphe par paragraphe. Chaque membre affiche le nom complet accepté par `call` et `echo`, sa description, ses formats de message avec le `$description` de leurs champs, ainsi que les [types d'échec](/fr/advanced_guides/actions/#how-a-goal-ends) de son contrat qu'il déclare. Tout membre peut également renvoyer les types d'échec intégrés de Peppy, que la liste ne répète pas. Les descriptions s'adaptent à la largeur du terminal. `--json` affiche les mêmes informations sous la forme d'un unique document JSON destiné aux programmes : le nœud, chaque contrat et chaque appairage disposent de `description` (liste de leurs paragraphes), et chaque membre dispose de `description`.
+
+## `peppy node call` [#peppy-node-call]
+
+```sh
+peppy node call arm_inst move_to --set 'joints=[0.1, 0.2, 0.3]'
+```
+
+### Le message [#the-message]
+
+Construisez la requête de service ou l'objectif d'action à l'aide de trois options :
+
+- `--args <file.json5>` : charge le message de base depuis un fichier JSON5.
+- `--set <field>=<value>` : définit un champ via un chemin pointé (par exemple `--set pose.position.x=0.2`). Les types JSON encodés sous forme de chaîne (`string`, `bytes`, `time`, `i64`/`u64`) prennent `<value>` littéralement ; tous les autres types analysent `<value>` comme du JSON5.
+- `--file <field>=@<path>` : remplit un champ depuis le disque (texte UTF-8 pour `string`, octets bruts pour `bytes`). Passer `@<directory>` remplit une liste d'objets `{ path, content }` (triés par chemin relatif) pour les champs correspondant à ce schéma.
+
+`--set` et `--file` fusionnent par-dessus `--args`, et définir deux fois le même champ (ou des chemins parent/enfant qui se chevauchent) est rejeté. L'encodage correspond au schéma JSON MCP : les entiers 64 bits sont des chaînes décimales (`--set count=18446744073709551615`), les octets sont en base64 et les horodatages suivent la RFC 3339 (`--set stamp=2026-10-25T10:00:00Z`). Les contrats représentant des dictionnaires sous forme de chaînes encodées en JSON5 acceptent également `--set` littéralement (par exemple `--set roles='{ arm: "openarm" }'`).
+
+La CLI vérifie le message par rapport au manifeste épinglé avant de l'envoyer. Dans `--args` et `--set`, utilisez un objet JSON pour chaque champ objet et pour chaque élément d'un tableau d'objets. Une clé inconnue à n'importe quelle profondeur interrompt l'appel. L'erreur indique son chemin, par exemple `poses[1].heding`, et énumère les champs valides à cet endroit. Pour un membre qui n'accepte aucun message, omettez les trois options.
+
+### La sortie [#the-output]
+
+La commande envoie l'appel directement avec l'identité d'émetteur du processus CLI, en écrivant du JSON délimité par des retours à la ligne sur stdout et les diagnostics sur stderr :
+
+- Une ligne `{"feedback": ...}` par message de feedback d'action.
+- Une ligne finale d'issue (`outcome`) :
+
+| `outcome` | Champs | Code de sortie |
+| --- | --- | --- |
+| `completed` | `response` (service) ou `result` (action) | 0 |
+| `refused` | `failure_kind`, `message` | 3 |
+| `failed` | `failure_kind`, `message` | 4 |
+| `cancelled` | `reason`, `result` | 5 |
+| `abandoned` | `message` | 6 |
+| `expired` | `message` | 7 |
+
+```text
+{"feedback":{"progress":0.5}}
+{"feedback":{"progress":1.0}}
+{"outcome":"completed","result":{"reached":true}}
+```
+
+- Une réponse d'erreur de service correspond à `outcome: "refused"` (code de sortie `3`). Une réponse normale dont la charge utile énumère des erreurs (par exemple un validateur) renvoie toujours `0`.
+- Si un fournisseur renvoie un `failure_kind` non déclaré, la CLI émet un avertissement sur stderr et affiche tout de même l'issue avec son code de sortie.
+- Les erreurs locales de commande (instance ou membre inconnu, message invalide) n'écrivent rien sur stdout et renvoient `1`. Les erreurs de syntaxe CLI renvoient `2`.
+
+### Ctrl+C [#ctrlc]
+
+- **Action (1er Ctrl+C) :** envoie une demande d'annulation au fournisseur et attend l'issue terminale. Si l'objectif est annulé, la commande affiche `cancelled` et renvoie `5` (y compris pour des actions comme `record_episode` où l'annulation est la manière normale de terminer et d'enregistrer). Si l'objectif s'est déjà terminé avant l'arrivée de l'annulation, elle conserve cette issue.
+- **Action (2e Ctrl+C ou fin du processus) :** quitte immédiatement avec le code `130`. Comme le processus émetteur a disparu, le fournisseur annule l'objectif automatiquement.
+- **Service (Ctrl+C) :** les services ne peuvent pas être annulés ; Ctrl+C quitte immédiatement avec `130`.
+
+### Membres qui déplacent un robot [#members-that-move-a-robot]
+
+Pour les membres marqués `moves_robot` ([Marqueurs](/fr/advanced_guides/contract_implementation/#marks)), `peppy node call` applique les mêmes [règles de sécurité de flotte](/fr/advanced_guides/fleet/) qu'un serveur MCP (en agissant sous l'identité de l'appelant lui-même, sans restriction de portée) :
+
+- Avant l'envoi, il appelle `check_move` sur le coordinateur de la stack (découvert via la liste de stack du démon cible lors de l'utilisation de `--core-node`). En cas de refus, rien n'est envoyé au fournisseur ; la commande affiche une ligne `refused` (`halted`, `leased` ou `not_leased`) et renvoie `3`.
+- Pendant qu'une action `moves_robot` s'exécute, il surveille le flux `changes` de la flotte et annule l'objectif dès qu'un arrêt global de la stack survient, en attendant l'issue terminale du fournisseur.
+
+## `peppy node echo` [#peppy-node-echo]
+
+```sh
+peppy node echo arm_inst limb_states
+```
+
+```text
+{"joints":[0.1,0.2,0.3]}
+{"joints":[0.11,0.2,0.3]}
+```
+
+Affiche chaque message publié sur le topic sous la forme d'une ligne JSON jusqu'à Ctrl+C (code de sortie `0`). La commande s'abonne directement par clé de topic sans nécessiter de slot de lanceur :
+
+- **Topics de contrat ou propres au nœud :** diffuse depuis cette instance (en rejouant d'abord les messages conservés si le topic utilise `retention`).
+- **Topics d'appairage :** observe toutes les paires actives sur ce slot (n'affiche rien tant que l'instance n'est pas appairée).
+
+Les messages qui échouent à la validation du schéma journalisent un avertissement sur stderr. Fermer stdout (par exemple `| head -n 5`) termine proprement avec le code `0`. Un terminal lent ou un tube en aval ne bloque jamais l'éditeur : les plus anciens messages non lus sont abandonnés pour maintenir le rythme.
+
+## Codes de sortie des autres commandes [#exit-statuses-of-the-other-commands]
+
+Les commandes CLI pilotant un objectif sur le démon (`peppy stack launch`, `build`, `join`, `remove`, `benchmark` ; `peppy node add`, `build`, `run` ; `peppy repo refresh`) utilisent les mêmes codes de sortie :
+
+| Code de sortie | Signification |
+| --- | --- |
+| 0 | Objectif terminé avec succès |
+| 1 | Erreur locale de la CLI (par exemple, expiration du délai d'attente de la commande) |
+| 2 | Arguments de ligne de commande invalides |
+| 3 | Le démon a refusé l'objectif ou renvoyé une réponse d'erreur de service (par exemple `leased` sur un `join`/`remove` bloqué) |
+| 4 | L'objectif a échoué |
+| 5 | L'objectif a été annulé |
+| 6 | Le démon a abandonné l'objectif |
+| 7 | Le résultat de l'objectif a expiré avant que la CLI ne le lise |
+| 130 | Interrompu par un second Ctrl+C pendant l'attente, ou par un Ctrl+C entre des objectifs enchaînés (par exemple `peppy node add --run`) |
+
+Chaque commande à objectif annule au premier Ctrl+C et renvoie le code d'issue correspondant (voir [Arrêter une commande stack avec Ctrl+C](/fr/guides/launch_files/#stopping-a-stack-command-with-ctrlc)). Les commandes à requête simple (`peppy node stop`, `remove`, `init`, `sync` ; `peppy repo add`, `list`, `exclude`, `remove`) renvoient `3` sur une réponse d'erreur du démon.

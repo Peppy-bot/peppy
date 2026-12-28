@@ -1,0 +1,333 @@
+---
+title: Peppy Platform
+description: 使用 peppy platform login（OAuth 裝置授權流程）登入 Peppy Platform，將本機註冊至專案的雲端路由器，選取指令作用的 Workspace 與專案，並透過 peppy platform status 檢查連線
+sidebar:
+  order: 18
+---
+
+`peppy platform` 用來將本機連線至 Peppy Platform。**登入（Signing in）**會為 CLI 取得 Peppy Platform API 的工作階段。**註冊（Enrolling）**則會將本機加入某個專案的雲端訊息路由器：CLI 會產生一組私鑰與憑證簽署請求（CSR），由 Peppy Platform 簽署，之後常駐程式便會持該憑證連線至該專案路由器的每一個端點。`peppy platform login` 會依序執行這兩步：先替你登入，接著將本機註冊至你選取的專案（除非你選擇略過）。`peppy platform enroll` 則用來註冊已經擁有工作階段的機器。
+
+工作階段屬於你個人，註冊狀態則屬於這台機器。登出不會取消機器註冊，只要憑證仍在有效期限內，常駐程式即使沒有工作階段也能保持連線。常駐程式只在一件事上需要工作階段：續期該張憑證。
+
+Peppy 是 Peppy Platform 身分識別提供者（Zitadel）的公開 OAuth 用戶端：CLI 透過瀏覽器取得 bearer 權杖並送交後端驗證，全程不會接觸你的 Google 或 Passkey 認證資訊，那些都留在瀏覽器中。
+
+## 指令一覽 [#commands]
+
+| 指令 | 功能說明 |
+|---------|--------------|
+| `peppy platform login [--api-url <url>] [--no-browser] [--workspace <id\|name>] [--project <id\|name>] [--no-enroll] [--yes]` | 透過 OAuth 2.0 裝置授權流程登入、快取權杖，接著將本機註冊至你選取的專案。 |
+| `peppy platform logout` | 在身分識別提供者撤銷工作階段的權杖，並刪除本機權杖與選取狀態。機器註冊會保留。 |
+| `peppy platform workspace show [--json]` | 顯示目前已選取的 Workspace。 |
+| `peppy platform workspace list [--json]` | 列出你所屬的所有 Workspace，並標記已選取者。 |
+| `peppy platform workspace use [<id\|name>]` | 選取後續指令預設作用的 Workspace。 |
+| `peppy platform workspace clear` | 清除已選取的 Workspace 與其下的專案。 |
+| `peppy platform project show [--json]` | 顯示目前已選取的專案。 |
+| `peppy platform project list [--workspace <id\|name>] [--json]` | 列出 Workspace 下的所有專案，並標記已選取者。 |
+| `peppy platform project use [<id\|name>] [--workspace <id\|name>]` | 選取後續指令預設作用的專案。 |
+| `peppy platform project clear` | 清除已選取的專案，保留其 Workspace 的選取狀態。 |
+| `peppy platform whoami [--json]` | 顯示目前登入的身分、後端位址與權杖有效性。 |
+| `peppy platform enroll [--workspace <id\|name>] [--project <id\|name>] [--replace] [--yes]` | 將本機註冊為專案雲端路由器的對等節點（peer），並以新身分重新啟動常駐程式。 |
+| `peppy platform unenroll [--local-only] [--yes]` | 從 Peppy Platform 移除本機的對等節點、刪除本機註冊資料，並以獨立模式重新啟動常駐程式。 |
+| `peppy platform status [--json]` | 顯示機器註冊狀態、常駐程式是否已以該身分執行且通過連線驗證，以及 Peppy Platform 回報的路由器與本機對等節點狀態。 |
+| `peppy platform peers [--workspace <id\|name>] [--project <id\|name>] [--json]` | 列出專案雲端路由器的所有對等節點，預設為本機所屬專案。 |
+| `peppy platform router restart [--workspace <id\|name>] [--project <id\|name>] [--yes]` | 重新啟動專案的雲端路由器，以套用所有待生效的變更。 |
+| `peppy platform router start [--workspace <id\|name>] [--project <id\|name>]` | 啟動處於停止狀態的路由器。 |
+
+任何指令都可用 `--api-url` 覆寫後端位址。`--yes`（`-y`）會略過指令的確認提示，包括[註冊機器](#enrolling)中說明的常駐程式重啟，以及[專案路由器](#the-project-router)中說明的路由器重啟。
+
+`login` 與 `enroll` 需要本機的 Peppy 常駐程式處於執行狀態：機器會以核心節點名稱註冊，並由常駐程式加入專案路由器。請使用 `peppy service serve` 啟動，或透過 `peppy service install` 安裝為背景服務。
+
+## 登入 [#signing-in]
+
+```sh
+peppy platform login
+```
+
+在終端機執行時，指令會印出驗證 URL 與使用者驗證碼，然後在瀏覽器中開啟該 URL（並自動帶入驗證碼）。在瀏覽器核准請求後，CLI 就會將權杖存下。後續指令會重複使用這些權杖：登入一次即可維持登入直到更新權杖（refresh token）過期，過期的存取權杖會自動更新。登入完成後，`login` 會接著註冊本機；請參閱[登入時註冊機器](#enrolling-at-sign-in)。
+
+透過 SSH 或在沒有瀏覽器的環境中，請加上 `--no-browser`：CLI 會印出 URL 與驗證碼，並等待你在其他裝置上完成核准。
+
+```sh
+peppy platform login --no-browser
+```
+
+### 運作原理 [#how-it-works]
+
+1. CLI 向公開端點 `GET {api_url}/cli/auth-config` 取得 `issuer`、`client_id` 與應請求的確切 `scopes`。
+2. 對 `issuer` 執行 OIDC 探索（`{issuer}/.well-known/openid-configuration`），找出裝置授權、權杖與撤銷端點。
+3. 啟動裝置授權流程、開啟瀏覽器，並輪詢直到你核准。
+4. 將權杖（連同 `issuer`/`client_id`，使更新權杖可在離線組態下運作）快取至 `~/.peppy/conf/credentials.json5`。
+
+之後每次呼叫 Peppy Platform API 都會以 bearer 權杖形式帶上快取的存取權杖。當存取權杖即將過期或後端回應 `401` 時，CLI 會自動用更新權杖換取新權杖並寫回輪換後的結果。
+
+### 登入時註冊機器 [#enrolling-at-sign-in]
+
+登入完成後，`login` 會如同 [`enroll`](#enrolling) 一樣將本機註冊至專案：
+
+- `--workspace` 與 `--project` 可依 ID 或精確名稱指定專案。
+- 未傳入旗標時，若帳號只有一個 Workspace 且其下只有一個專案，會直接選取而不額外詢問。已封存的專案不計入。只有單一專案的帳號會立即註冊至該專案。
+- 若有多個選項，系統會以互動選單先詢問 Workspace、再詢問專案。使用方向鍵（或 `k` 與 `j`）移動並按 Enter 選取。每個選單的最後一項 **Do not enroll this machine (sign in only)** 可略過註冊，按 Esc、`q` 或 Ctrl-C 亦有相同效果。
+
+```
+Logged in as alice@example.com (dev)
+✔ Workspace to enroll this machine in: Robotics lab   (team)
+? Project of Robotics lab to enroll this machine in  ↑/↓ to move, enter to select, esc to cancel
+  Lab
+❯ Field
+  Do not enroll this machine (sign in only)
+```
+
+選定的 Workspace 與專案會成為目前的[選取狀態](#the-selected-workspace-and-project)，隨後開始註冊：
+
+```
+✔ Project of Robotics lab to enroll this machine in: Field
+Enrolling cn-faithful-hare in project Field (ef2288ee-81d8-402e-922b-dbe4a4edbf25) in workspace Robotics lab.
+The platform signed the peer certificate. It expires on 2027-01-01, and the daemon renews it from 2026-12-02, while this machine has a session.
+Router link verified (tls/rtr-a-ef2288ee-81d8-402e-922b-dbe4a4edbf25.us-east-1.robocloud.dev.peppy.bot:7447, tls/rtr-b-ef2288ee-81d8-402e-922b-dbe4a4edbf25.us-east-1.robocloud.dev.peppy.bot:7447).
+```
+
+加上 `--no-enroll` 則僅執行登入。已經註冊的機器會保留原本的註冊，且 `login` 會印出它目前註冊的專案；若要搬移至其他專案，請執行 `peppy platform
+enroll --replace`。
+
+當機器順利完成註冊，或你主動選擇略過註冊時，`login` 即視為成功。其他所有未能完成註冊的情況都會讓指令以失敗結束，但會保留剛建立的工作階段並提示下一步應執行的指令：
+
+- 沒有執行中的常駐程式。`login` 會在啟動裝置授權流程前即中止，避免你白白在瀏覽器核准驗證碼。請先啟動常駐程式，或加上 `--no-enroll`。
+- 在已註冊的機器上傳入 `--workspace` 或 `--project`。`login` 會在啟動裝置授權流程前中止：它不會搬移已註冊的機器。
+- 有多個候選項目且沒有可顯示選單的終端機。`login` 會列出所有選項，並提示應搭配哪個旗標執行 `peppy platform enroll`。
+- Peppy Platform 拒絕註冊。請參閱[註冊機器](#enrolling)。
+
+若登入時本機存有屬於其他身分或後端的選取狀態，系統會將其移除，因為那些 ID 對新帳號沒有意義。
+
+## 已選取的 Workspace 與專案 [#the-selected-workspace-and-project]
+
+「選取狀態」記錄你選定的 Workspace 以及該 Workspace 下的專案，作為各項平台指令的預設目標，讓你只需指定一次專案，不必每條指令重複輸入。此狀態存於 `~/.peppy/conf/platform_selection.json5`，並綁定至特定後端與登入身分。`login` 會自動選取它替本機註冊的那個專案。
+
+### 選取 [#selecting]
+
+```sh
+peppy platform workspace use                  # select from a menu
+peppy platform workspace use "Robotics lab"
+peppy platform project use                    # select from a menu
+peppy platform project use Field
+peppy platform project use Arm --workspace "Robotics lab"
+```
+
+每個 `use` 指令挑選候選項目的規則如下：
+
+- 若提供引數，則依 ID 或精確名稱比對。
+- 若未提供引數且只有唯一候選項目，會直接選取而不詢問。已封存的專案不計入。
+- 若有多個候選項目且位於終端機，會顯示選單詢問。選單預設停在目前已選取的項目，按 Esc 可取消。
+- 若有多個候選項目但沒有終端機，指令會停止、列出所有選項，並提示應傳入的引數。
+
+`project use` 會優先在 `--workspace` 指定的 Workspace 尋找專案，其次在已選取的 Workspace，再其次在唯一的 Workspace；若皆無，則先詢問 Workspace。當 `workspace use` 再次選取與已選專案相同的 Workspace 時，會保留已選專案；若切換至不同 Workspace，專案選取會清空，請接著執行 `project use`。
+
+### 檢視與清除 [#showing-and-clearing]
+
+```sh
+peppy platform workspace list
+peppy platform project list
+peppy platform workspace show
+peppy platform project show
+peppy platform project clear
+peppy platform workspace clear
+```
+
+`workspace list` 會列出你的所有 Workspace，`project list` 則列出已選取 Workspace（或 `--workspace` 指定者）底下的專案；已選取的項目會以 `*` 標記。`project clear` 會清除已選取的專案但保留其 Workspace；`workspace clear` 則兩者一併清除。
+
+### 各指令使用的專案順序 [#which-project-a-command-uses]
+
+| 指令 | 解析順序 |
+|---------|-------|
+| `login` | 先看旗標，其次唯一選項，最後顯示選單。 |
+| `enroll`、`project list` | 先看旗標，其次已選取狀態，最後唯一選項。 |
+| `peers`、`router restart`、`router start` | 先看旗標，其次已選取專案，最後本機註冊的專案。 |
+| `status`、`unenroll` | 本機註冊的專案。 |
+
+### 選取狀態與機器註冊的差異 [#selection-and-enrollment]
+
+選取狀態僅供 CLI 使用。變更選取狀態不會將本機搬移至其他專案，也不會重新啟動常駐程式。當本機註冊的專案與目前選取的專案不同時，`project use`、`project show` 與 `status` 都會明確指出這一點。若要實際搬移這台機器，請執行 `peppy platform enroll
+--replace`。
+
+### 過期的選取狀態 [#a-selection-that-is-out-of-date]
+
+選取狀態記錄的是當初選取時的 ID 與名稱。之後專案可能遭到封存，或你失去了該專案的存取權限。此時 Peppy Platform 會拒絕呼叫，指令也會補充提示已選取的專案可能已過期。請重新執行 `peppy platform project use` 進行選取。
+
+## 註冊機器 [#enrolling]
+
+```sh
+peppy platform enroll
+```
+
+註冊作業會將本機加入單一專案的雲端路由器：對象為[已選取的專案](#the-selected-workspace-and-project)，或透過 `--workspace` 與 `--project` 指定的專案（ID 或精確名稱）。`login` 在登入完成後執行的正是相同的註冊流程。
+
+常駐程式必須處於執行狀態。對等節點會採用常駐程式的核心節點名稱，因此 Peppy Platform 與專案中的其他機器看到的都會是 `peppy stack list` 顯示的同一個名稱。你可以在 `~/.peppy/conf/peppy_config.json5` 中透過 [`core_node_name`](/zh-hant/advanced_guides/daemon_config/#core_node_name-the-daemons-core-node-name) 設定此名稱，或透過 `peppy service serve
+--core-node-name <name>` 指定；若兩者皆未設定，常駐程式會推導出一個在該機器上保持不變的名稱。如果常駐程式未執行，`enroll` 會在呼叫 Peppy Platform 之前即中止。
+
+註冊流程如下：
+
+1. CLI 讀取執行中常駐程式的核心節點名稱，並解析 Workspace 與專案。
+2. 產生一組 P-256 金鑰對與一份僅以對等節點名稱作為主體的憑證簽署請求（CSR）。私鑰絕不會離開本機。
+3. 將請求送至專案的 `router/peers` 端點。Peppy Platform 簽署後回傳憑證、專案 CA、專案路由器的[端點](#router-endpoints)、路由命名空間（專案 ID），以及常駐程式路由器應使用的 Honez 身分。
+4. 將註冊組合寫入 `~/.peppy/conf/peer/`：`enrollment.json5`（註冊記錄）、`peer.key`（私鑰，僅擁有者可讀寫）、`peer.crt`（已簽署的葉憑證本體）、`ca.crt`（專案 CA）、`chain.crt`（憑證上層憑證鏈，供 `openssl verify` 使用），以及 `honezd.platform.json5`（平台產生的對等節點設定檔，保留供檢視）。常駐程式僅出示 `peer.crt` 而不附帶上層憑證，因此憑證過期時雲端路由器會自動關閉連線。
+5. 在 `honez.managed` 模式下，CLI 會透過控制 socket 通知執行中的常駐程式。由於常駐程式的路由器身分與工作階段命名空間無法在運行中熱切換，常駐程式會以新身分重新啟動其世代（generation），CLI 則等待它重新上線。接著進行第二次通知，對雲端路由器的每一個端點執行真實的雙向 TLS（mutual-TLS）交握以驗證連線。只要至少一個端點驗證成功即算通過，指令同時會列出未通過的端點；若全部失敗，指令會附帶原因回報錯誤，但保留已寫入的註冊檔案。
+
+重新啟動會清除目前執行中的節點堆疊。當常駐程式在終端機環境下正執行著使用者節點時，指令會先詢問確認；加上 `--yes` 可略過提示，而在無 TTY 的腳本環境中則不會詢問。
+
+在 `honez.external` 模式下，常駐程式不會被更動，指令會印出憑證與設定檔案的位置，供維運人員自行配置外部路由器。
+
+當 Peppy Platform 拒絕註冊時，指令會印出平台回報的原因，其中兩種拒絕情況還會提供補救方式：
+
+- **路由器已不再接受更多對等節點。**已移除的對等節點在路由器重啟前仍會佔用名額。若平台回報重啟可釋放的名額數，大於零時指令會印出 `router restart` 指令，為零時則提示須先移除其他對等節點。若平台未提供數量，指令會列出路由器上的所有對等節點：標記為 `pending_restart` 的項目即代表重啟後可釋放的名額。
+- **平台未能在時限內簽署憑證。**指令會印出平台建議的等待時間，請於該時間後再次執行。
+
+### 路由器端點 [#router-endpoints]
+
+每個專案的雲端路由器都以兩個執行個體運行，各自擁有獨立的主機與連接埠端點。`enrollment.json5` 會保存這兩個端點，常駐程式的路由器也會同時維持與兩者的連線。當其中一個執行個體停機時，機器仍會透過另一個維持網路連線，路由器同時會持續撥號重試失聯的執行個體直到恢復回應。請在防火牆放行往這兩個端點的對外 TCP 連線；可透過 `peppy platform status` 查詢它們的位址。
+
+憑證續期會沿用原有端點。如果平台在續期回應中回傳了不同的端點，常駐程式會拒絕該回應且不寫入任何內容，並在日誌中提示執行 `peppy platform enroll --replace`。
+
+### 本機監聽器 [#the-local-listener]
+
+受管路由器（managed router）僅在 loopback 介面上以純 TCP 監聽（請參閱 [`honez`：受管或外部路由器](/zh-hant/advanced_guides/daemon_config/#honez-managed-or-external-router)）。專案內的其他機器是透過本機路由器向外撥號至雲端路由器的連線來與本機通訊，因此區域網路上的其他機器無法直接連線至本機路由器，也無法藉此冒用本機對等節點的憑證存取專案。
+
+### 憑證 [#the-certificate]
+
+對等節點憑證的有效期為 90 天，並由常駐程式自動續期。在憑證有效期限經過三分之二後（亦即第 60 天）即進入續期窗口。期限計算依據 `peer.crt` 憑證本身記載的時間，因此排程跟著憑證走，不受本機時鐘設定影響。到期後常駐程式會以同一把金鑰向平台請求新憑證並覆寫 `peer.crt`。對等節點保留原有的 ID、Honez 身分與路由器名額，常駐程式與路由器皆無須重新啟動。
+
+既有連線會持續使用建立時出示的憑證。當舊憑證過期、雲端路由器關閉該連線時，常駐程式的路由器會立刻以續期後的新憑證重新建立連線。
+
+由於平台只接受已登入使用者發起的續期請求，常駐程式會使用本機的工作階段：
+
+| 情況 | 結果 |
+|-----------|--------|
+| 本機有有效工作階段且常駐程式執行中 | 進入續期窗口時，常駐程式會自動續期憑證。 |
+| 沒有工作階段（曾執行 `logout`，或更新權杖已過期） | 續期失敗。常駐程式會每小時重試一次。請執行 `peppy platform login`。 |
+| 工作階段屬於與註冊時不同的後端 | 續期失敗，常駐程式日誌會提示應該登入哪個後端。 |
+| 常駐程式未執行 | 不會續期。常駐程式在下次啟動時會自動續期，即使憑證已過期亦然。 |
+| 平台要求稍後重試 | 常駐程式會在指定的延遲時間後重試。 |
+| 平台無法續期該對等節點（對等節點已被移除） | 常駐程式停止續期，日誌會提示補救指令：`peppy platform enroll --replace`。 |
+
+`peppy platform status` 會顯示憑證到期日、常駐程式開始自動續期的日期，以及續期目前缺少的條件：
+
+```
+  cert      : expires on 2027-01-01 (in 80 days)
+  renewal   : automatic, from 2026-12-02
+              needs a session: run `peppy platform login`
+```
+
+若要手動重新簽發一張新憑證，請執行：
+
+```sh
+peppy platform enroll --replace
+```
+
+這會重新執行註冊（產生新金鑰、新的對等節點與新的 Honez 身分），以新身分重新啟動常駐程式，並從平台移除先前的對等節點。舊的對等節點在路由器重啟前仍會佔用名額；請參閱[專案路由器](#the-project-router)。
+
+### 命名空間 [#namespace]
+
+已註冊的常駐程式會將自身的工作階段以及所啟動的每一個節點都置於該專案的路由命名空間下。註冊在同一專案中的兩台機器共享同一個命名空間，並能透過雲端路由器彼此定址，這正是跨兩台機器執行單一堆疊的基礎；請參閱[跨機聯邦](/zh-hant/advanced_guides/federation/)。未註冊的常駐程式則執行於 `local` 命名空間。命名空間僅作為路由上下文使用，並非專案成員身分的證明、多租戶隔離邊界或授權政策：真正的隔離來自每個專案各自獨立的路由器與憑證授權單位（CA）。
+
+### 檢查連線 [#checking-the-link]
+
+```sh
+peppy platform status
+```
+
+報告包含幾個部分：磁碟上的註冊狀態（專案、對等節點、路由器端點、憑證到期與續期、檔案）、常駐程式狀態（是否執行中、是否使用已註冊身分，以及對雲端路由器各端點重新執行的交握是否通過）、目前選取狀態，以及在已登入狀態下的平台端視角（路由器階段、回應端點、等待重啟生效的變更，以及本機對等節點的連線狀態）。`peppy platform peers` 則會以平台視角列出專案中的所有對等節點，並標出本機。
+
+對等節點狀態會顯示為 `connected`、`pending_restart` 或「not reported by the platform」。最後一種並非故障，而是表示平台暫時無法讀取路由器的工作階段清單，因此沒有該對等節點的回報資訊。`status` 中的常駐程式區塊則是從本機實測回報：它會實際向路由器的每一個端點發起 TLS 交握。只要有一個端點驗證成功即視為連線已驗證，而未通過的端點會各自佔一行說明原因：
+
+```
+  link      : verified (tls/rtr-a-<project-id>.<router-domain>:7447)
+              no link through tls/rtr-b-<project-id>.<router-domain>:7447: <reason>
+```
+
+當路由器尚未提供端點（例如處於停止狀態）時，平台區塊的階段旁會顯示 `does not serve`。
+
+## 取消註冊 [#unenrolling]
+
+```sh
+peppy platform unenroll
+```
+
+這會從平台移除此對等節點、刪除 `~/.peppy/conf/peer/`，並通知常駐程式改回以獨立模式在 `local` 命名空間下重新啟動。移除平台端的對等節點需要有效的工作階段；若機器無法登入，可加上 `--local-only` 僅刪除本機註冊資料，再另外到網頁介面移除該對等節點。重啟確認提示與 `--yes` 略過行為皆與 `enroll` 相同。
+
+若本機的註冊資料無法讀取，或其格式不受目前版本支援，常駐程式將無法啟動，`unenroll` 與 `enroll` 也會因為第一步必須讀取現有註冊資料而中止。此時錯誤訊息會列出手動取消註冊的步驟：在網頁介面進入該專案的路由器頁面移除本機對等節點、刪除 `~/.peppy/conf/peer/`，然後重新執行 `peppy platform enroll`。
+
+雲端路由器只在啟動時載入信任錨（trust anchors），因此在下次重新啟動後才會正式拒絕已移除的對等節點並釋放其名額。平台不會自動重啟路由器：指令會印出所有待生效的變更以及用來套用的 `router restart` 指令。
+
+## 專案路由器 [#the-project-router]
+
+每個專案各有一個雲端路由器，因此指定專案即指定了對應的路由器。
+
+```sh
+peppy platform router restart
+peppy platform router start
+```
+
+指令作用的路由器依下列順序決定：
+
+| 旗標 | 已選取專案 | 本機狀態 | 作用的路由器 |
+|-------|------------------|--------------|-------|
+| `--project`、`--workspace` | 有或無 | 已註冊或未註冊 | 旗標依 ID 或精確名稱指定的專案。 |
+| 無 | 已選取 | 已註冊或未註冊 | 已選取的專案。 |
+| 無 | 未選取 | 已註冊 | 本機註冊所屬的專案。 |
+| 無 | 未選取 | 未註冊 | 無。指令中止並列出你的專案。 |
+
+執行動作前，指令會先印出找到的路由器、其階段、對等節點以及待生效的變更。
+
+重新啟動會套用所有待生效的變更（例如已移除的對等節點或新的規格大小）。重啟期間各對等節點的連線會短暫中斷，之後各對等節點會自動重新連回。在終端機執行時指令會詢問確認；加上 `--yes` 可略過提示。
+
+`start` 會啟動處於停止狀態的路由器。當路由器停止時，`peppy platform status` 會顯示路由器階段並提示執行此指令。
+
+已停止的路由器需要兩條指令才能套用變更：平台會拒絕重啟已停止的路由器，而單獨啟動並不會套用先前的移除變更。因此對已停止的路由器執行 `router restart` 會中止並提示依序執行的兩條指令：先 `router start`，再 `router restart`。路由器停止時執行 `unenroll` 也會印出同樣的兩條指令。
+
+這兩條指令都需要管理專案基礎設施的權限。這與註冊機器所需的權限不同，因此有權限註冊機器的人不一定有權限重啟路由器。
+
+## 在 Peppy Platform 之外使用跨機聯邦 [#federation-outside-the-peppy-platform]
+
+跨多台機器執行節點並不一定需要 Peppy Platform。只要在 `~/.peppy/conf/peppy_config.json5` 中設定 [`honez.external`](/zh-hant/advanced_guides/daemon_config/#honezexternal-use-an-operator-run-router)，將每台機器指向你自己架設的 Honez 路由器即可：
+
+```json5
+honez: {
+  external: {
+    endpoint: "tcp/router.internal:7448",
+  },
+},
+```
+
+`endpoint` 是一個撥號位址，因此請先啟動路由器（例如 `honezd -l tcp/0.0.0.0:7448`），並確保每台機器與其上的每個節點環境都能連線至該主機與連接埠。Peppy 只會撥號連線並採用這台路由器，絕不會啟動、重啟、重新設定或聯邦化它：其生命週期完全由你管理。此模式不涉及登入、後端或雲端路由器。
+
+在 `honez.external` 下，每個工作階段仍與 `honez.managed` 一樣帶有命名空間：未註冊的機器為 `local`，已註冊的機器為其專案命名空間。共用路由器只會轉發而不跨命名空間配對流量，因此即使兩台機器連到同一台自架路由器，已註冊與未註冊的機器仍無法互相探索。請讓所有機器保持在同一命名空間；在不使用 Peppy Platform 時應為 `local`，請將每台機器取消註冊（若無工作階段則執行 `peppy platform unenroll --local-only`）並重啟其常駐程式。外部模式沒有聯邦控制 socket，因此 `enroll` 與 `unenroll` 不會自動重啟常駐程式：命名空間的變更必須手動重啟常駐程式（先 `peppy service stop` 再重新啟動）才會套用到工作階段。
+
+## 後端位址 [#backend]
+
+CLI 預設連線至正式環境後端 `https://api.peppy.bot`。該 URL 儲存在 `~/.peppy/conf/peppy_config.json5` 的 `resource_servers` 區塊中（請參閱[常駐程式設定](/zh-hant/advanced_guides/daemon_config/)），於首次執行時寫入且可直接編輯。若想在不編輯檔案的情況下指向其他後端，請使用 `--api-url` 或 `PEPPY_API_URL`。URL 的解析優先順序為：`--api-url`、其次 `PEPPY_API_URL`、最後 `resource_servers.api`。在發行版建置中，純 `http` 僅允許用於本機後端（loopback / `*.localhost`），其餘一律必須使用 `https`。除錯建置則允許遠端純 `http` 並附帶警告。
+
+## 認證資訊儲存位置 [#credential-storage]
+
+權杖存放於 `~/.peppy/conf/credentials.json5`，權限為僅擁有者可讀寫（`0600`）。選取狀態存放在同目錄的 `platform_selection.json5`，裡面僅有 ID 與名稱，不含機密。註冊資料存放在 `~/.peppy/conf/peer/`，私鑰與註冊記錄同樣為僅擁有者可讀寫。根目錄遵循 `PEPPY_HOME` 設定。
+
+權杖絕不會被印出，在詳細輸出模式下 `Authorization` 標頭也會進行遮罩。
+
+## 登出 [#signing-out]
+
+```sh
+peppy platform logout
+```
+
+此指令會先在身分識別提供者撤銷更新權杖、再撤銷存取權杖，最後刪除本機工作階段。由於後端會向身分識別提供者驗證每一個 bearer 權杖，遭撤銷的權杖會立刻失效。此操作只會撤銷本機持有的權杖，不影響其他裝置上的工作階段。
+
+登出會連同工作階段一併清除選取狀態，但保留機器註冊：常駐程式仍會保有憑證以及與專案路由器的連線。CLI 的平台呼叫需要重新執行 `peppy platform login`，憑證自動續期亦然：在沒有工作階段的情況下，常駐程式無法續期憑證，連線將在憑證過期時中斷。在已註冊的機器上執行 `logout` 時會印出該憑證的到期日。
+
+## 環境變數 [#environment-variables]
+
+| 環境變數 | 用途 |
+|----------|---------|
+| `PEPPY_API_URL` | 覆寫後端基底 URL。 |
+| `PEPPY_HOME` | 覆寫 `~/.peppy` 資料根目錄（會一併移動認證檔與註冊資料位置）。 |
+| `NO_COLOR` | 停用彩色輸出。 |
+
+## 跨專案機器執行單一堆疊 [#running-one-stack-across-your-projects-machines]
+
+一旦兩台機器註冊在同一個專案下，它們就會共享同一個命名空間並能透過專案的雲端路由器彼此定址，這正是跨兩台機器執行單一 Peppy 堆疊的基礎。請參閱[跨機聯邦](/zh-hant/advanced_guides/federation/)。

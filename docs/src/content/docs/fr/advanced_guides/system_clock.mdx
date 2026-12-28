@@ -1,0 +1,716 @@
+---
+title: Horloge système
+description: Lire l'horloge à laquelle une instance est liée, déclarer des domaines d'horloge simulés dans un lanceur et mesurer le décalage d'un nœud par rapport au nœud principal
+sidebar:
+  order: 13
+---
+
+import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
+import simulatedRobotLauncher from '../../guides/snippets/launchers/simulated_robot.json5?raw';
+
+Chaque instance lit une seule horloge pendant toute sa durée de vie, et c'est son déploiement qui décide laquelle. Par défaut, il s'agit de l'horloge système (wall clock) de sa propre machine ; un lancement peut à la place l'attacher à un [domaine d'horloge](#clock-domains), une ligne temporelle nommée fournie par une instance.
+
+L'horloge système suffit sur un hôte unique. Les difficultés commencent lorsque deux nœuds doivent comparer des horodatages, par exemple pour faire correspondre une mesure de capteur à la commande contrôleur qui l'a déclenchée, ou pour fusionner les journaux de plusieurs machines sur une même chronologie.
+Leurs horloges dérivent indépendamment, si bien que « il y a 1,7 s » sur un nœud ne désigne plus le même instant que « il y a 1,7 s » sur un autre.
+
+`peppylib::clock` expose deux fonctions utilitaires permettant à tout nœud de mesurer le décalage entre son horloge locale et celle du nœud principal :
+
+- `synchronize` : un échange ponctuel requête/réponse de type NTP. Renvoie le décalage et le temps d'aller-retour (RTT) observé.
+- `subscribe` : un abonnement persistant au topic périodique `clock` publié par le nœud principal. Chaque `ClockTick` porte l'horloge du nœud principal au moment de l'émission.
+
+Elles sont disponibles en Rust sous `peppylib::clock::synchronize` et `peppylib::clock::subscribe`, et en Python via `from peppylib.clock import synchronize, subscribe`.
+
+:::note
+Aucune de ces deux fonctions ne modifie l'horloge locale du système d'exploitation. Elles mesurent et rapportent ; l'alignement d'un horodatage revient à l'appelant (`local_now() + sync.offset_ns`).
+:::
+
+## Quand utiliser chacune [#when-to-use-each]
+
+| | `synchronize` | `subscribe` |
+|---|---|---|
+| Modèle | Requête/réponse | Abonnement à un topic |
+| Résultat | Décalage **et** RTT observé | Instantané de l'horloge de cette instance |
+| Fraîcheur | Bornée par le RTT qui vient d'être mesuré | Environ un délai réseau aller simple (non corrigé) |
+| Coût par utilisation | Un aller-retour | Passif (les ticks arrivent à 10 Hz) |
+| À utiliser lorsque | Vous avez besoin d'un décalage précis avant d'horodater un artefact enregistré | Vous souhaitez une corrélation continue, par exemple pour alimenter un affichage d'état |
+
+En cas de doute, commencez par `synchronize` ; elle fournit les deux valeurs et peut être appelée une fois au démarrage. Optez pour `subscribe` lorsque vous avez besoin d'une cadence régulière.
+
+## `synchronize` [#synchronize]
+
+`synchronize` réalise l'échange NTP standard à 4 horodatages avec le service `clock` du nœud principal : l'utilitaire relève `t0` avant l'envoi, le nœud principal relève `t1` à la réception et `t2` avant de répondre, et l'utilitaire relève `t3` à la réception. Il renvoie un `ClockSync` contenant trois champs :
+
+- `offset_ns` (`i64` en Rust, `int` en Python) : nanosecondes signées. `local + offset_ns ≈ core_node`. Une valeur négative indique que l'horloge locale avance sur le nœud principal.
+- `round_trip_delay_ns` (`u64` en Rust, `int` en Python) : délai d'aller-retour observé lors de cet échange.
+- `raw` : la réponse brute contenant `server_recv_time` (t1), `server_send_time` (t2) et `client_send_time` (t0) renvoyé en écho, exposée pour les appelants souhaitant effectuer leur propre analyse.
+
+Les deux côtés de l'échange lisent l'horloge temps réel du système d'exploitation : l'appelant relève `t0`/`t3` sur l'horloge de sa propre machine, et un démon sert le service `clock` à partir de l'horloge de sa machine quelle que soit l'horloge lue par ses instances. La mesure représente donc toujours la même grandeur dans tous les domaines : le décalage entre les horloges système de deux machines.
+
+Le deuxième argument est un délai maximal de réponse. Rust accepte `Option<Duration>` ; Python accepte `float | None` en secondes. Passez `None` (ou omettez-le en Python) pour utiliser la valeur par défaut de 10 secondes.
+
+<Tabs>
+  <TabItem label="Python">
+    ```python title="src/my_node/__main__.py"
+    import time
+
+    from peppygen import NodeBuilder, NodeRunner
+    from peppygen.parameters import Parameters
+    from peppylib.clock import synchronize
+
+
+    async def setup(_params: Parameters, node_runner: NodeRunner) -> None:
+        sync = await synchronize(node_runner, response_timeout_secs=3.0)
+
+        local_ns = time.time_ns()
+        aligned_ns = local_ns + sync.offset_ns
+        print(
+            f"offset {sync.offset_ns} ns, RTT {sync.round_trip_delay_ns} ns; "
+            f"local={local_ns}, aligned={aligned_ns}"
+        )
+
+
+    def main():
+        NodeBuilder().run(setup)
+
+
+    if __name__ == "__main__":
+        main()
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust title="src/main.rs"
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    use peppygen::{NodeBuilder, Parameters, Result};
+    use peppylib::clock::synchronize;
+
+    fn main() -> Result<()> {
+        NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+            let sync = synchronize(&node_runner, Some(Duration::from_secs(3))).await?;
+
+            let local_ns = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("clock before unix epoch")
+                .as_nanos() as i128;
+            let aligned_ns = local_ns + sync.offset_ns as i128;
+
+            println!(
+                "offset {} ns, RTT {} ns; local={}, aligned={}",
+                sync.offset_ns, sync.round_trip_delay_ns, local_ns, aligned_ns,
+            );
+            Ok(())
+        })
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+## `subscribe` [#subscribe]
+
+`subscribe` ouvre un abonnement persistant aux ticks de l'horloge propre de cette instance et renvoie un `ClockSubscription`. Sur l'horloge système, il s'agit du topic `clock` du nœud principal associé ; sur un domaine simulé, il s'agit du flux de ce domaine, quelle que soit la machine sur laquelle tourne son éditeur.
+Appelez `on_next_tick` en boucle pour recevoir chaque tick ; l'appel retourne `None` lorsque l'abonnement se ferme, ce qui se produit avec la fermeture de la session du nœud à l'arrêt de celui-ci. Un éditeur qui s'arrête ou redémarre laisse l'abonnement ouvert : il attend, puis reçoit de nouveau les ticks dès leur reprise.
+
+`subscribe` accepte également une politique `TopicBuffer` régissant les ticks non lus sur la session du nœud :
+
+- **`KeepLatest`** (recommandé pour les lecteurs d'horloge) : tamponne jusqu'à la [taille du tampon haut débit](/fr/advanced_guides/daemon_config/#honezmanagedsubscriber_buffers-subscriber-buffer-sizes) (`1024` ticks par défaut) et écarte le plus ancien tick non lu lorsque le tampon est plein, afin qu'un lecteur lent ignore les ticks périmés sans rien bloquer.
+- **`Backpressure`** : bloque au lieu d'écarter. Si les ticks arrivent via une connexion (horloge système ou domaine distant/consommé), un tampon plein fige tout le trafic arrivant sur cette connexion jusqu'à ce que le lecteur rattrape son retard. Si le nœud publie lui-même le domaine, son propre appel de publication bloque jusqu'à ce que son abonnement local se vide.
+
+Le nœud principal publie des ticks système à **10 Hz** (toutes les 100 ms) par défaut : assez rapide pour corréler les journaux entre nœuds, assez modéré pour ne pas saturer le bus. La cadence se règle côté nœud principal via `CoreNodeArguments.clock_publish_interval`. Un domaine simulé émet un tick chaque fois que son éditeur publie.
+
+Chaque `ClockTick` transporte un unique instant, lu avec `time()` en Rust et l'attribut `time` en Python : des nanosecondes sur l'horloge d'origine, estampillées à l'émission. Sur l'horloge système, il s'agit de l'époque Unix ; sur un domaine simulé, de l'origine choisie par son éditeur. La valeur n'est jamais `0`, qui sert de sentinelle réseau pour « aucun tick observé pour l'instant ». Comme le tick est unidirectionnel, la valeur présente à la réception un retard d'environ un délai réseau aller simple, sans correction de RTT. Utilisez `synchronize` si vous avez besoin d'une fraîcheur bornée.
+
+<Tabs>
+  <TabItem label="Python">
+    ```python title="src/my_node/__main__.py"
+    import asyncio
+
+    from peppygen import NodeBuilder, NodeRunner
+    from peppygen.parameters import Parameters
+    from peppylib import TopicBuffer
+    from peppylib.clock import subscribe
+
+
+    async def follow_clock(node_runner: NodeRunner) -> None:
+        sub = await subscribe(node_runner, TopicBuffer.KeepLatest)
+        while True:
+            tick = await sub.on_next_tick()
+            if tick is None:
+                # The node's session closed: the node is shutting down.
+                return
+            print(f"clock: {tick.time} ns")
+
+
+    async def setup(_params: Parameters, node_runner: NodeRunner) -> list[asyncio.Task]:
+        return [asyncio.create_task(follow_clock(node_runner))]
+
+
+    def main():
+        NodeBuilder().run(setup)
+
+
+    if __name__ == "__main__":
+        main()
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust title="src/main.rs"
+    use peppygen::{NodeBuilder, Parameters, Result};
+    use peppylib::clock::subscribe;
+    use peppylib::messaging::TopicBuffer;
+
+    fn main() -> Result<()> {
+        NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+            tokio::spawn(async move {
+                let mut sub = subscribe(&node_runner, TopicBuffer::KeepLatest)
+                    .await
+                    .expect("subscribe should succeed");
+
+                while let Some(tick) = sub
+                    .on_next_tick()
+                    .await
+                    .expect("on_next_tick should not error")
+                {
+                    println!("clock: {} ns", tick.time());
+                }
+                // The node's session closed: the node is shutting down.
+            });
+            Ok(())
+        })
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+## Notes de comportement [#behavior-notes]
+
+- **Le profil QoS est `SensorData`.** Sur un lien congestionné, le transport écarte les ticks plutôt que de retenir l'éditeur : une valeur d'horloge que le réseau n'a pas pu livrer fraîche ne vaut pas la peine d'être livrée en retard. Les ticks qui atteignent le nœud et attendent d'être lus suivent le tampon de l'abonnement : un abonnement `KeepLatest` écarte le plus ancien tick non lu lorsqu'il est plein, tandis qu'un abonnement `Backpressure` conserve chaque tick et retient la connexion par laquelle ils arrivent, ou la propre publication du nœud s'il publie son domaine.
+- **`synchronize` est protégé contre un serveur défaillant.** Le décalage et le délai sont calculés en arithmétique élargie puis saturés lors de la conversion en `i64` / `u64`, de sorte qu'un pair renvoyant des valeurs extrêmes de `t1`/`t2` ne peut pas provoquer de débordement ni inverser le signe du résultat.
+- **`on_next_tick` renvoie `None` une seule fois, à l'arrêt.** L'abonnement se ferme avec la session du nœud. Tant que l'éditeur de l'horloge est arrêté ou en cours de redémarrage, il reste ouvert et attend, de sorte qu'un lecteur reprend dès le tick suivant sans avoir à se réabonner.
+- **Le délai d'expiration par défaut de `synchronize` est de 10 secondes.** Passez un délai explicite sur les chemins sensibles à la latence afin qu'un nœud principal lent ou injoignable ne bloque pas votre nœud.
+
+## Domaines d'horloge [#clock-domains]
+
+Un **domaine d'horloge** est une ligne temporelle dotée d'un nom. `wall` est intégré et représente le temps déjà maintenu par chaque machine. Un domaine simulé est fourni par une instance qui publie les instants lus par toutes les autres instances qui y sont attachées, permettant ainsi à un simulateur ou à une relecture d'enregistrement de piloter exactement les mêmes binaires de nœuds qu'un robot physique.
+
+Un même démon héberge simultanément l'horloge système et autant de domaines simulés que souhaité, le lancement décidant lesquels : exécuter une simulation à côté d'un robot physique ne demande rien de plus que de la lancer.
+
+### Déclarer un domaine [#declaring-a-domain]
+
+Un lanceur, ou un fragment qu'il sélectionne, nomme ses domaines dans un bloc `framework` au niveau racine :
+
+<Code code={simulatedRobotLauncher} lang="json5" title="simulated_robot.json5" />
+
+Une déclaration prend l'une des deux formes suivantes :
+
+- `{ publisher: "<instance_id>" }` définit un domaine simulé. Nommer l'instance lui attribue conjointement le domaine et le rôle d'éditeur, si bien que cette déclaration est l'unique endroit où l'horloge de cette instance est écrite, et une instance fournit au plus un domaine. L'éditeur doit être une instance déployée par le lancement.
+- `"wall"` crée un nom pour le temps déjà maintenu par chaque machine. Deux noms de ce type sont des alias d'une seule et même chronologie, ce qui permet à un lanceur de donner au temps réel un nom explicite sur ce qui le lit.
+
+`wall` lui-même ne peut pas être déclaré : il est intégré et toute instance peut le nommer directement.
+
+### Attacher une instance à un domaine [#binding-an-instance-to-a-domain]
+
+Toute instance d'une entrée `deployments` nomme le domaine qu'elle lit :
+
+```json5
+{ instance_id: "backbone_inst", framework: { clock: "simulation" } },
+```
+
+Une instance qui omet `framework.clock` lit l'horloge système (`wall`). Nommer un domaine non déclaré par le lancement est refusé en nommant l'instance, l'horloge demandée et les domaines existants :
+
+```
+instance `backbone_inst` binds clock `sim`, which no `framework.clocks` entry declares. Declare it, or name one of `wall`, `operator_station`, `simulation`
+```
+
+Un [ajustement](/fr/guides/launch_files/#adjustments) attache une instance déployée par un fragment, en l'écrivant dans le lanceur sous l'option qui sélectionne ce fragment, ce qui permet à un même fragment contrôleur de servir aussi bien un robot physique qu'un robot simulé :
+
+```json5
+options: {
+  openarm_sim: {
+    fragments: ["openarm/fragments/openarm_sim.json5"],
+    adjustments: [
+      { target: "commander_inst", set_framework: { clock: "simulation" } },
+    ],
+  },
+},
+```
+
+Une instance déployée uniquement par un fragment déclare sa propre horloge directement là où elle est écrite ; seules les instances qu'un lanceur partage entre un robot physique et un robot simulé ont besoin de cet ajustement.
+
+### Composer des déclarations [#composing-declarations]
+
+Les domaines d'un lancement résultent de la fusion de ceux du lanceur racine et de chaque fragment sélectionné. Deux documents peuvent déclarer un même domaine, et des déclarations identiques s'accordent : un fragment de robot et la simulation dans laquelle il s'exécute peuvent tous deux nommer la même chronologie. Deux déclarations différentes pour un même nom sont refusées en nommant les deux documents. Un fragment non retenu par la sélection ne contribue à rien.
+
+Les [copies](/fr/guides/launch_files/#copies) se lient aux domaines déclarés par la stack en les nommant exactement comme la stack le fait, et les ajustements d'une copie inscrivent ces liaisons sur les instances qu'elle crée. Une copie qui écrit également sur une instance de la stack doit écrire exactement ce qui y tourne déjà, son horloge comprise.
+
+### Lire l'horloge dans un nœud [#reading-the-clock-in-a-node]
+
+Un nœud lit l'horloge à laquelle son instance est attachée via le module d'horloge généré : `peppygen::clock` en Rust, `peppygen.clock` en Python. `init(node_runner)` est asynchrone et renvoie un handle sur l'horloge de l'instance : un `peppygen::clock::PeppyClock` en Rust, un `peppygen.clock.PeppyClock` en Python. Appelez-le au début de votre fonction `setup` et transmettez le handle à chaque tâche qui lit le temps. Chaque appel renvoie son propre handle sur l'horloge de l'instance, et en Rust il en va de même pour chaque `clone()`. Sur un domaine simulé, le premier `init` du nœud ouvre l'unique abonnement du nœud aux ticks du domaine, afin que la première lecture après l'arrivée d'un tick retourne sans latence d'initialisation. Initialiser un nœud différent réattache le module, ce qui permet à des démarrages consécutifs du harnais de test dans un même processus de lire chacun leur propre horloge.
+
+Le module propose aussi des fonctions libres `now()` et `now_ns()` qui lisent l'horloge liée par le dernier `init`, pour le code qui horodate des messages sans détenir de handle. Avant tout appel à `init`, elles renvoient une erreur (Rust) ou lèvent `RuntimeError` (Python) en indiquant d'ajouter l'appel à `init`.
+
+Une fois `init` terminé, toute lecture et toute attente sur le handle réussit, aux exceptions suivantes près : `now()` et `now_ns()` appelés avant le premier tick d'un domaine simulé renvoient `PeppyError::ClockNotReady` en Rust et lèvent `RuntimeError` en Python ; `steps` avec une période nulle renvoie `ZeroPeriod` en Rust, et en Python `steps` lève `ValueError` pour une période qui n'est pas un nombre fini de secondes strictement positif ; en Python, `sleep_until` lève `ValueError` sur une échéance non finie, une seconde tâche qui attend sur le `next_tick` d'un même handle ou le `next_step` d'une même boucle lève `RuntimeError`, tout comme un second thread qui attend sur le `next_step_blocking` d'une même boucle ou un appel à `next_step_blocking` sur les pas d'un domaine simulé.
+
+#### Quel temps lit un nœud [#which-time-a-node-reads]
+
+| Type de temps | Ce que lit le nœud | Exemples |
+|---|---|---|
+| Un horodatage sur le réseau | `now()`, ou `now_ns()` en nanosecondes | chaque champ `timestamp` écrit par un nœud ; l'âge d'un message d'après son horodatage |
+| Comportement | `monotonic()`, et `sleep_until` dessus | fraîcheur d'un état, délai de sécurité (deadman) d'une commande, temps d'une trajectoire, fenêtre de stabilisation ou d'immobilité, limite de durée d'un mouvement, grille d'images d'un enregistreur, pas d'un intégrateur |
+| Cadence d'une boucle de comportement | `steps(period)` | boucle d'un contrôleur, intégrateur de pilotage manuel (jog), boucle d'un enregistreur |
+| Cadence d'une boucle périphérique ou interface utilisateur | les pas de l'horloge machine : `PeppyClock::wall().steps(period)` en Rust, `PeppyClock.wall().steps(period_s)` en Python, et en Python `next_step_blocking()` dessus depuis un thread | boucle d'E/S d'un périphérique, acquisition d'images d'une caméra, rafraîchissement d'interface, rapport de progression |
+| Transport et machine | l'horloge monotone de la machine : `tokio::time` en Rust, `asyncio` et `time.monotonic()` en Python. Un handle sur celle-ci doté de toutes les méthodes du handle d'instance s'obtient via `PeppyClock::wall()` en Rust et `PeppyClock.wall()` en Python, pour borner le transport ou le calcul | attente de réponse à une requête, nouvelles tentatives et backoff, limitation de fréquence des journaux |
+
+Sur un robot physique, `monotonic()` correspond à l'horloge monotone de la machine ; en simulation, il s'agit du temps simulé écoulé. Un nœud qui cadence son comportement dessus effectue donc par seconde simulée exactement ce qu'il effectue par seconde sur le robot, quelle que soit la vitesse d'exécution de la simulation. Un périphérique, une interface utilisateur et le réseau fonctionnent en temps machine dans les deux cas : les deux dernières lignes lisent donc l'horloge de la machine même en simulation.
+
+#### Ce que fournit l'horloge [#what-the-clock-gives]
+
+| Méthode | Liaison système (`wall`) | Domaine simulé |
+|---|---|---|
+| `now()` | horloge système de la machine, au type d'un champ [`time`](/fr/reference/message_format/#primitive-types) de message | le tick le plus récent, au même type ; `Err(PeppyError::ClockNotReady)` en Rust, `RuntimeError` en Python, avant le premier tick |
+| `now_ns()` | horloge système de la machine, en nanosecondes depuis l'époque Unix | le tick le plus récent, en nanosecondes ; non prêt avant le premier tick, comme `now()` |
+| `monotonic()` | horloge monotone de la machine | l'origine plus le temps simulé écoulé depuis le premier tick ; l'origine avant le premier tick |
+| `origin()` | `None` | la valeur de `monotonic()` avant le premier tick : `Some` d'un `Instant` en Rust, `0.0` en Python |
+| `sleep_until(deadline)` | se résout à l'échéance | se résout au premier tick où `monotonic()` atteint l'échéance (une lecture à moins de 1 µs compte comme atteinte), et immédiatement pour une échéance déjà atteinte |
+| `started()` | se résout immédiatement | se résout au premier tick du domaine, puis immédiatement après |
+| `steps_back()` | `0` | nombre de ticks reçus jusque-là qui étaient antérieurs au tick précédent |
+| `next_tick()` | ne se résout jamais | se résout avec l'instant en nanosecondes du tick le plus récent : immédiatement si un tick est arrivé depuis le dernier retour de ce handle, sinon au tick suivant, que ce tick ait fait avancer le temps ou non |
+| `steps(period)` | les pas d'une boucle sur des échéances espacées d'une période | les pas d'une boucle sur une grille de temps simulé espacée d'une période |
+
+En Rust, `now()` renvoie un `std::time::SystemTime`, `monotonic()` un `std::time::Instant` lu via tokio sur une liaison `wall` afin qu'un test sur temps tokio mis en pause puisse le piloter, et `steps` attend une `Duration`. En Python, `now()` renvoie des secondes flottantes depuis l'époque Unix, `monotonic()` des secondes flottantes (`time.monotonic()` sur une liaison `wall` et `0.0` à l'origine d'un domaine), et `sleep_until` comme `steps` prennent des secondes ; sur une liaison `wall`, elles s'appuient sur les timers d'asyncio.
+
+`next_tick` s'adresse à un nœud qui suit chaque tick lui-même, par exemple un chien de garde. Chaque handle conserve sa propre position dans le flux de ticks, à la manière d'un récepteur `watch` de tokio, afin que chaque tâche suivant les ticks détienne son propre handle. En Python, une seule tâche à la fois peut attendre sur le `next_tick` d'un handle ou sur le `next_step` d'une boucle : une deuxième tâche qui attend lève `RuntimeError` et doit obtenir son propre handle via `init`.
+
+#### Les pas d'une boucle [#the-steps-of-a-loop]
+
+`steps(period)` renvoie les pas d'une boucle s'exécutant à chaque `period` sur `monotonic()`. Une période nulle est refusée : `ZeroPeriod` en Rust (« a step period must be longer than zero, such as 10 ms »), que `?` convertit en `Error` du nœud, et `ValueError` en Python. Chaque `next_step()` attend le pas suivant de la boucle et renvoie un `Step` muni de deux champs : `at`, l'instant représenté par ce pas sur l'échelle de `monotonic()`, et `late`, le retard avec lequel la boucle a pris ce pas (zéro si le pas est à l'heure). Lisez `step.at` comme le « maintenant » du pas : chaque plafond, filtre et intégrateur du pas compte alors exactement une période par pas.
+
+- **Sur une liaison `wall`**, les échéances sont espacées d'une période, à compter d'une période après l'appel à `steps`. Un pas à l'heure arrive à son échéance, avec `at` égal à cette échéance. Une échéance déjà dépassée lorsque la boucle demande le pas suivant renvoie ce pas après un tour du runtime (celui de tokio en Rust et la boucle d'événements asyncio en Python), afin que les autres tâches du nœud puissent tourner pendant un dépassement de la boucle. Le pas porte alors `at` à l'instant de la demande et `late` au retard constaté, et les échéances suivantes repartent de cet instant.
+- **Sur un domaine simulé**, la grille est espacée d'une période à partir de la lecture au moment de l'appel à `steps`, et seul un tick fait avancer l'horloge le long de cette grille. Chaque appel prend le prochain point de grille atteint par l'horloge, un par appel et dans l'ordre, avec `at` égal à ce point et `late` à zéro, afin qu'une boucle en retard sur ses ticks exécute tout de même chaque pas. Une lecture à moins de 1 µs d'un point compte comme l'ayant atteint. Les autres tâches du nœud conservent la possibilité de s'exécuter. Les pas exécutés coup sur coup couvrent au plus 100 ms de temps simulé, ou un seul pas si la période est plus longue. Une boucle ayant encore davantage de points à rattraper exécute un seul pas à la valeur actuelle de l'horloge, avec l'intervalle sauté dans `late`, et la grille repart de là. Un tick qui recule dans le temps écarte les points encore à prendre et fait repartir la grille de la nouvelle lecture. Un tick qui répète l'instant le plus récent n'en écarte aucun.
+- **Une période plus courte que l'écart entre deux ticks** produit plusieurs pas sur un même tick, qui lisent les mêmes messages déjà livrés. La boucle les enchaîne les uns après les autres.
+- **Un `next_step` annulé ne perd aucun pas** : en Rust, la grille n'avance qu'au retour d'un pas, et en Python, le pas pris par un appel annulé est remis à l'appel suivant, ce qui permet à une boucle de faire un `select` sur ce pas et d'autres événements sans perdre de pas.
+- **Les pas en retard sont signalés** par les pas eux-mêmes : chaque pas dont `late` est strictement positif est comptabilisé dans un avertissement journalisé au plus une fois par seconde d'horloge machine (le premier une seconde après l'appel à `steps`), indiquant le nombre de pas en retard depuis le dernier avertissement, le pire retard constaté et la période, par exemple `3 late step(s) of a 10ms loop since the last report (worst 4ms late)`. En Rust, cet avertissement est un événement `tracing` ; en Python, il provient du logger `peppylib.clock`. Chaque pas conserve son champ `late` pour la logique propre de la boucle.
+- **Un thread se cadence sur l'horloge machine** en Python avec `next_step_blocking()` sur les pas de `PeppyClock.wall()`, par exemple un thread qui cadence les E/S bloquantes d'un périphérique. Il bloque le thread jusqu'au pas suivant selon la règle `wall`, et une échéance dépassée renvoie immédiatement le pas avec son retard. Un seul thread à la fois peut attendre dessus. Les pas d'un domaine simulé arrivant avec ses ticks sur la boucle d'événements du nœud, appeler `next_step_blocking()` sur ceux-ci lève `RuntimeError` en indiquant d'utiliser `await steps.next_step()`.
+
+#### Temps figé, recul dans le temps ou fin du flux [#time-that-stands-still-steps-back-or-ends]
+
+- **L'horloge d'un domaine se fige** lorsque sa simulation est en pause et lorsque son éditeur est arrêté ou en cours de redémarrage. `monotonic()` reste figé, et chaque `sleep_until`, `started` et `next_step` en attente sur le domaine attend avec lui : une boucle n'avance plus, de sorte qu'un mouvement en cours n'avance ni n'échoue. Un nœud continue de répondre aux requêtes pendant que son horloge est figée s'il les sert en dehors des pas de sa boucle, car une requête attend sur l'horloge machine. L'horloge ne signale pas d'elle-même qu'un domaine a cessé d'émettre ; un nœud qui doit le détecter suit `next_tick` sous un délai d'expiration sur l'horloge machine.
+- **L'horloge d'un domaine recule** lorsque son éditeur publie un instant antérieur au plus récent, comme le fait un simulateur qui réinitialise son temps. `now()` et `now_ns()` suivent ce retour en arrière, `monotonic()` ne fait pas avancer le temps sur ce tick et reprend son décompte à partir de lui, et `steps_back()` s'incrémente de un. Un nœud qui chronomètre un mouvement sur `monotonic()` lit `steps_back()` à chaque pas et termine le mouvement lorsque le compteur change.
+- **Le flux d'horloge se termine** lorsque le nœud s'arrête, et dès lors aucune attente ne se résout plus. Une tâche qui attend sur l'horloge se termine avec le nœud : en Rust, elle fait un `select` sur le [jeton d'annulation](/fr/advanced_guides/shutdown/) du nœud, et en Python, le runtime annule les tâches renvoyées par `setup`. Un flux qui se termine alors que le nœud tourne encore figerait définitivement son temps : le runtime journalise donc une erreur nommant le domaine et termine le nœud en échec (`PeppyError::ClockTicksEnded` en Rust et une `RuntimeError` levée par `run` en Python) : le processus quitte avec un code non nul et sa [politique de redémarrage](/fr/guides/launch_files/#restart-policy) le relance avec un flux neuf.
+
+#### Une boucle de commande [#a-control-loop]
+
+Le nœud `arm_controller` du [guide d'appairage](/fr/advanced_guides/pairing/#example-robot-arm-control-loop) commande son bras une fois pour chaque état articulaire reçu. Celui ci-dessous, sur le même appairage, commande son bras dans une boucle de pas à 100 Hz. Il attend le démarrage de son horloge, note sur `monotonic()` l'arrivée de chaque état articulaire et n'envoie aucune commande à partir d'un état vieux de plus de 100 ms, afin que son bras reste immobile lorsque les états s'interrompent.
+
+<Tabs>
+  <TabItem label="Python">
+    ```python title="src/arm_controller/__main__.py"
+    import asyncio
+
+    from peppygen import NodeBuilder, NodeRunner, clock
+    from peppygen.paired_topics.arm import joint_commands, joint_states
+    from peppygen.parameters import Parameters
+
+    # The period of the control loop: 100 steps per second of the clock.
+    CONTROL_PERIOD_S = 0.01
+    # How long a joint state stays fresh after it arrives.
+    STATE_FRESH_FOR_S = 0.1
+
+
+    def compute_next_target(current: list[float]) -> list[float]:
+        # Trajectory planning logic
+        return [current[0] + 0.1, current[1], current[2]]
+
+
+    class ArmController:
+        def __init__(self, node_runner: NodeRunner, instance_clock: clock.PeppyClock) -> None:
+            self.node_runner = node_runner
+            self.clock = instance_clock
+            # The newest joint positions, with the monotonic reading at their arrival.
+            self.newest: tuple[list[float], float] | None = None
+
+        async def follow_states(self) -> None:
+            subscription = await joint_states.subscribe(self.node_runner)
+            while (received := await subscription.next()) is not None:
+                _peer, state = received
+                self.newest = (state.positions, self.clock.monotonic())
+
+        def fresh_positions(self, now: float) -> list[float] | None:
+            if self.newest is None:
+                return None
+            positions, arrived_at = self.newest
+            return positions if now - arrived_at < STATE_FRESH_FOR_S else None
+
+        async def control_loop(self) -> None:
+            publisher = await joint_commands.declare_publisher(self.node_runner)
+            # At once on a wall binding; at the first tick on a simulated domain.
+            await self.clock.started()
+            steps = self.clock.steps(CONTROL_PERIOD_S)
+            while True:
+                step = await steps.next_step()
+                positions = self.fresh_positions(step.at)
+                # A stale state commands nothing, so the arm holds its last command.
+                if positions is None:
+                    continue
+                target = compute_next_target(positions)
+                await publisher.publish(joint_commands.build_message(target, 1.0))
+
+
+    async def setup(_params: Parameters, node_runner: NodeRunner) -> list[asyncio.Task]:
+        controller = ArmController(node_runner, await clock.init(node_runner))
+        return [
+            asyncio.create_task(controller.follow_states()),
+            asyncio.create_task(controller.control_loop()),
+        ]
+
+
+    def main():
+        NodeBuilder().run(setup)
+
+
+    if __name__ == "__main__":
+        main()
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust title="src/main.rs"
+    use std::sync::{Arc, Mutex, PoisonError};
+    use std::time::{Duration, Instant};
+
+    use peppygen::clock::PeppyClock;
+    use peppygen::paired_topics::arm::{joint_commands, joint_states};
+    use peppygen::{NodeBuilder, NodeRunner, Parameters, Result};
+
+    /// The period of the control loop: 100 steps per second of the clock.
+    const CONTROL_PERIOD: Duration = Duration::from_millis(10);
+    /// How long a joint state stays fresh after it arrives.
+    const STATE_FRESH_FOR: Duration = Duration::from_millis(100);
+
+    /// The newest joint positions, with the monotonic reading at their arrival.
+    type NewestState = Arc<Mutex<Option<([f64; 3], Instant)>>>;
+
+    fn compute_next_target(current: &[f64; 3]) -> [f64; 3] {
+        // Trajectory planning logic
+        [current[0] + 0.1, current[1], current[2]]
+    }
+
+    async fn follow_states(
+        node_runner: Arc<NodeRunner>,
+        clock: PeppyClock,
+        newest: NewestState,
+    ) -> Result<()> {
+        let mut subscription = joint_states::subscribe(&node_runner).await?;
+        while let Some((_, state)) = subscription.next().await? {
+            let arrived_at = clock.monotonic();
+            *newest.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some((state.positions, arrived_at));
+        }
+        Ok(())
+    }
+
+    fn fresh_positions(newest: &NewestState, now: Instant) -> Option<[f64; 3]> {
+        let (positions, arrived_at) = (*newest.lock().unwrap_or_else(PoisonError::into_inner))?;
+        (now.saturating_duration_since(arrived_at) < STATE_FRESH_FOR).then_some(positions)
+    }
+
+    async fn control_loop(
+        node_runner: Arc<NodeRunner>,
+        clock: PeppyClock,
+        newest: NewestState,
+    ) -> Result<()> {
+        let publisher = joint_commands::declare_publisher(&node_runner).await?;
+        let token = node_runner.cancellation_token();
+        // At once on a wall binding; at the first tick on a simulated domain.
+        tokio::select! {
+            () = token.cancelled() => return Ok(()),
+            () = clock.started() => {}
+        }
+        let mut steps = clock.steps(CONTROL_PERIOD)?;
+        loop {
+            let step = tokio::select! {
+                () = token.cancelled() => return Ok(()),
+                step = steps.next_step() => step,
+            };
+            // A stale state commands nothing, so the arm holds its last command.
+            let Some(positions) = fresh_positions(&newest, step.at) else {
+                continue;
+            };
+            let target = compute_next_target(&positions);
+            publisher
+                .publish(joint_commands::build_message(target, 1.0)?)
+                .await?;
+        }
+    }
+
+    fn main() -> Result<()> {
+        NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+            let clock = peppygen::clock::init(&node_runner).await?;
+            let newest = NewestState::default();
+
+            let states = follow_states(node_runner.clone(), clock.clone(), newest.clone());
+            tokio::spawn(async move {
+                if let Err(error) = states.await {
+                    eprintln!("joint states stopped: {error}");
+                }
+            });
+            let control = control_loop(node_runner.clone(), clock, newest);
+            tokio::spawn(async move {
+                if let Err(error) = control.await {
+                    eprintln!("control loop stopped: {error}");
+                }
+            });
+            Ok(())
+        })
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+#### Borner la durée d'un mouvement [#a-bound-on-a-motion]
+
+La durée maximale autorisée pour un mouvement relève du temps de comportement, tandis que l'attente du résultat du mouvement est une attente de transport. L'appelant fixe une échéance égale à `monotonic()` plus la limite, puis boucle sur des attentes de résultat mises chacune en concurrence avec cette échéance. Si l'échéance survient en premier, le mouvement a dépassé sa durée limite et l'appelant annule l'objectif. Chaque attente de résultat conserve son propre délai d'expiration sur l'horloge machine (la borne de transport) qui borne un serveur silencieux ; si ce délai expire en premier, l'échéance de mouvement n'est pas dépassée et l'appelant relance l'attente du résultat. Une simulation en pause suspend cette limite avec elle, et une simulation plus lente que le temps réel étire la limite exactement autant qu'elle étire le mouvement.
+
+En Rust, `clock.timeout_at(deadline, future)` exécute cette mise en concurrence : c'est l'équivalent de `tokio::time::timeout_at` sur l'horloge de l'instance, qui renvoie la sortie du future si celui-ci se termine en premier, et `Err(Elapsed)` dès que `monotonic()` atteint l'échéance (au même sens que `sleep_until`). Il interroge le future en premier, de sorte qu'un résultat prêt au moment où l'échéance passe l'emporte. `Elapsed` provient de `peppygen::clock`. En Python, `await clock.timeout_at(deadline_s, awaitable)` opère de même : il renvoie le résultat de l'awaitable s'il se termine en premier (y compris s'il est déjà prêt à l'échéance), et dès que `monotonic()` atteint l'échéance, il annule l'awaitable et lève `TimeoutError`. Une attente de résultat qui expire levant aussi `TimeoutError`, l'appelant distingue les deux cas en vérifiant si `timeout_at` a annulé l'attente. L'objectif repris ci-dessous est le `move_arm` du [guide des actions](/fr/advanced_guides/actions/#consuming-an-action) :
+
+<Tabs>
+  <TabItem label="Python">
+    ```python
+    import asyncio
+
+    from peppygen import NodeRunner
+    from peppygen.clock import PeppyClock
+    from peppygen.consumed_actions.brain import move_arm
+
+    # How long the move may take on the clock: simulated time in a simulation.
+    MOVE_BOUND_S = 10.0
+    # How long one wait for the result may take on the machine's clock.
+    RESULT_WAIT_S = 30.0
+    # How long a request to the action's server waits, on the machine's clock.
+    REQUEST_TIMEOUT_S = 5.0
+
+
+    async def move_within_bound(node_runner: NodeRunner, clock: PeppyClock) -> None:
+        arm = move_arm.bound_producer(node_runner)
+        request = move_arm.GoalRequest(arm_id=7, desired_position=[10, 20, 30])
+        action_handle = await move_arm.ActionHandle.fire_goal(
+            node_runner, arm, request, REQUEST_TIMEOUT_S, feedback_bound=None
+        )
+        if action_handle.refusal is not None:
+            print(f"goal refused: {action_handle.refusal.message}", flush=True)
+            return
+        motion_deadline_s = clock.monotonic() + MOVE_BOUND_S
+        while True:
+            result_wait = asyncio.ensure_future(action_handle.get_result(RESULT_WAIT_S))
+            try:
+                result = await clock.timeout_at(motion_deadline_s, result_wait)
+            except TimeoutError:
+                if not result_wait.cancelled():
+                    # The server has not answered yet, and the move is within its bound.
+                    continue
+                await action_handle.cancel_goal(REQUEST_TIMEOUT_S)
+                print("the move outlasted its bound and was cancelled", flush=True)
+                return
+            print(f"the move ended: {result.status}", flush=True)
+            return
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use std::time::Duration;
+
+    use peppygen::clock::{Elapsed, PeppyClock};
+    use peppygen::consumed_actions::brain::move_arm;
+    use peppygen::{DEFAULT_FEEDBACK_BOUND, Error, NodeRunner, Result};
+
+    /// How long the move may take on the clock: simulated time in a simulation.
+    const MOVE_BOUND: Duration = Duration::from_secs(10);
+    /// How long one wait for the result may take on the machine's clock.
+    const RESULT_WAIT: Duration = Duration::from_secs(30);
+    /// How long a request to the action's server waits, on the machine's clock.
+    const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+    async fn move_within_bound(node_runner: &NodeRunner, clock: &PeppyClock) -> Result<()> {
+        let arm = move_arm::bound_producer(node_runner);
+        let request = move_arm::GoalRequest {
+            arm_id: 7,
+            desired_position: [10, 20, 30],
+        };
+        let action_handle = move_arm::ActionHandle::fire_goal(
+            node_runner,
+            arm,
+            REQUEST_TIMEOUT,
+            request,
+            DEFAULT_FEEDBACK_BOUND,
+        )
+        .await?;
+        if let Some(refusal) = &action_handle.refusal {
+            println!("goal refused: {}", refusal.message);
+            return Ok(());
+        }
+        let motion_deadline = clock.monotonic() + MOVE_BOUND;
+        loop {
+            let result_wait = action_handle.get_result(RESULT_WAIT);
+            match clock.timeout_at(motion_deadline, result_wait).await {
+                Err(Elapsed) => {
+                    action_handle.cancel_goal(REQUEST_TIMEOUT).await?;
+                    println!("the move outlasted its bound and was cancelled");
+                    return Ok(());
+                }
+                Ok(Ok(result)) => {
+                    println!("the move ended: {:?}", result.outcome);
+                    return Ok(());
+                }
+                // The server has not answered yet, and the move is within its bound.
+                Ok(Err(Error::ActionResultTimeout { .. })) => {}
+                Ok(Err(error)) => return Err(error),
+            }
+        }
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+Préférez `synchronize` au module généré lorsque vous avez besoin d'un décalage à fraîcheur bornée, car il observe un aller-retour et rapporte le RTT. `subscribe` est le bon choix si vous souhaitez recevoir chaque tick brut.
+
+### Publier un domaine [#publishing-a-domain]
+
+L'instance nommée `publisher` dans une déclaration fournit le temps de son domaine. `ClockPublisher::for_node` renvoie `Some` (Rust) ou l'éditeur (Python) précisément sur cette instance, et `None` partout ailleurs : détenir un éditeur revient donc à en être un, et un nœud susceptible ou non de jouer ce rôle s'oriente sur cet unique appel. `domain` nomme le domaine qu'il fournit, et chaque `publish` valide l'instant localement puis émet un tick.
+
+<Tabs>
+  <TabItem label="Python">
+    ```python title="src/my_simulator/__main__.py"
+    import asyncio
+
+    from peppylib.clock import ClockPublisher
+
+
+    async def setup(_params, node_runner) -> None:
+        # None unless this deployment named the instance a domain's
+        # publisher. Build it once and keep the handle.
+        engine.clock_publisher = await ClockPublisher.for_node(node_runner)
+        if engine.clock_publisher is None:
+            return
+        print(f"supplying clock {engine.clock_publisher.domain}")
+
+
+    # Called from the engine's step callback. `publish` is async, so an engine
+    # running its physics on its own thread schedules it onto the node loop
+    # rather than awaiting it there.
+    def on_step(engine) -> None:
+        if engine.clock_publisher is None:
+            return
+        loop.call_soon_threadsafe(
+            lambda: asyncio.ensure_future(
+                engine.clock_publisher.publish(engine.time_ns())
+            )
+        )
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust title="src/main.rs"
+    use peppylib::clock::ClockPublisher;
+
+    // None unless this deployment named the instance a domain's publisher.
+    // Build it once and keep the handle.
+    if let Some(publisher) = ClockPublisher::for_node(&node_runner).await? {
+        println!("supplying clock {}", publisher.domain());
+        // Then publish the engine's own clock from each step. Every instance
+        // bound to the domain reads this instant, wherever it runs.
+        loop {
+            engine.step();
+            publisher.publish(engine.time_ns()).await?;
+        }
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+`publish` enregistre l'instant avant de l'envoyer, de sorte que le propre `now_ns()` de l'éditeur renvoie déjà l'instant en cours de publication et peut horodater les données mêmes qu'il émet pour ce pas. Le reste de l'[horloge](#reading-the-clock-in-a-node) de l'éditeur lit également ce qu'il enregistre : son `monotonic()` compte le temps simulé de ses propres ticks, et ses attentes comme ses pas se résolvent au fil de ses publications. Sa propre boucle se cadence sur l'horloge de la machine, puisque son domaine n'avance que lorsqu'il publie.
+
+La fréquence de publication d'un éditeur détermine la granularité de lecture de son domaine : `now_ns` renvoyant le dernier tick, un éditeur cadencé à 100 Hz offre à chaque lecteur une grille de 10 ms. Publiez à la cadence que les lecteurs comparent, plutôt qu'au pas physique, généralement bien plus fin que ce que consomment les autres nœuds. Elle détermine aussi la finesse d'avancement des boucles des lecteurs : une boucle dont la période est plus courte que l'écart entre deux ticks prend [plusieurs pas sur un même tick](#the-steps-of-a-loop).
+
+### Ce qui rend deux horloges identiques [#what-makes-two-clocks-the-same]
+
+Un domaine est identifié par trois éléments : son nom, la machine hébergeant son éditeur et une **incarnation** générée pour chaque durée de vie de ce nom. Écrit en toutes lettres, un domaine se note `simulation@cn-sim`. Deux domaines ne représentent la même chronologie que si ces trois éléments concordent : une `simulation` sur une machine et une `simulation` sur une autre sont deux chronologies distinctes, et un relancement sous le même nom en forme une troisième ; tout ce qui lit encore la durée de vie précédente continue de la lire, figée à son dernier tick. Vous ne saisissez jamais une incarnation ; elle est générée automatiquement et visible dans `peppy clock list --json`.
+
+### Chaque connexion lit une seule horloge [#every-connection-reads-one-clock]
+
+Les liaisons de producteur, les appairages et les observations transportent tous des horodatages posés d'un côté et interprétés de l'autre ; chacune de ces connexions relie donc deux instances lisant la même horloge. Deux alias du temps système représentent une seule chronologie et se connectent librement. Deux domaines simulés ne le sont jamais, aussi proches que soient leurs instants.
+
+Un lancement vérifie cette règle avant de démarrer quoi que ce soit et nomme les deux extrémités ainsi que leurs deux horloges :
+
+```
+`viewer_inst` reads clock wall and `arm_inst` reads simulation@cn-sim, so their binding `camera` would carry timestamps neither side can read on its own clock. Bind both instances to one domain, or give each domain its own instance of the node
+```
+
+`peppy stack resolve` applique la même vérification sans démon, et un `peppy node run` qui lie une nouvelle instance à des instances en cours d'exécution y est également soumis.
+
+### En ligne de commande [#on-the-command-line]
+
+`peppy node run` place une instance sur une horloge, ce qui permet de piloter un domaine sans lanceur :
+
+```sh
+# Start the simulation as a new domain's publisher.
+peppy node run sim_mujoco:v1 -i simulation_inst --publish-clock simulation cameras_enabled=false state_rate_hz=100
+
+# Start a consumer on it. `peppy clock list` shows what is running.
+peppy node run openarm_sim_arm:v1 -i arm_inst --clock simulation
+
+# Qualify the name when one name runs on several machines.
+peppy node run openarm_sim_arm:v1 -i arm_inst --clock simulation@cn-sim
+```
+
+`--clock` accepte `wall`, un nom court ou un nom qualifié `name@core_node`, et désigne un domaine déjà actif : un nom inconnu est refusé en renvoyant vers `peppy clock list`, `--publish-clock` et `peppy stack list` (pour un éditeur en cours de redémarrage), et un nom court ambigu entre plusieurs machines est refusé en listant les noms qualifiés disponibles. `--publish-clock` déclare un domaine et crée sa durée de vie sur le démon ciblé par la commande. Les deux options s'excluent mutuellement et sont toutes deux acceptées par `peppy node add --run`.
+
+`peppy clock list` affiche chaque domaine actif dans la fédération, collecté auprès des démons qui les hébergent :
+
+```
+$ peppy clock list
+┌───────────────────┬───────────┬─────────────────┬────────────────────────────────────┬───────┬───────────┐
+│ CLOCK             │ SOURCE    │ PUBLISHER       │ OWNER                              │ READY │ CONSUMERS │
+├───────────────────┼───────────┼─────────────────┼────────────────────────────────────┼───────┼───────────┤
+│ wall              │ built-in  │ -               │ -                                  │ ready │ -         │
+│ simulation@cn-sim │ simulated │ simulation_inst │ launch launch-brave-otter (cn-sim) │ ready │ 3         │
+└───────────────────┴───────────┴─────────────────┴────────────────────────────────────┴───────┴───────────┘
+```
+
+`OWNER` indique le lancement qui a démarré l'éditeur, ou `peppy node run` pour un domaine déclaré en ligne de commande. `READY` affiche `waiting` jusqu'à ce que le premier tick du domaine atteigne son hôte, puis `ready` ensuite, permettant de repérer un éditeur qui n'a pas encore publié à côté de l'instance qui le fournit. `CONSUMERS` compte les instances lisant le domaine dans l'ensemble de la fédération. `--json` affiche la même liste avec, pour chaque domaine, `name`, `core_node`, `incarnation`, `last_tick_ns` et le `instance@core_node` de chaque consommateur.
+
+Deux autres commandes indiquent ce que lit chaque instance : `peppy stack list` comporte une colonne `CLOCK` par instance affichant `wall` ou le domaine sous la forme `name@core_node`, et `peppy stack resolve` affiche l'horloge et la politique de redémarrage de chaque instance d'un plan avant tout démarrage, dès que le cache de nœuds de cette machine contient les manifestes du plan (`peppy repo refresh`) :
+
+```
+simulation_inst: publishes clock `simulation`, restart on_failure (default)
+arm_inst: clock `simulation`, restart on_failure (default)
+viewer_inst: clock `wall`, restart on_failure (default)
+```
+
+Un lancement nomme chaque domaine et son éditeur dans ses messages de retour au démarrage :
+
+```
+instance `simulation_inst` publishes clock `simulation` (simulation@cn-sim)
+```
+
+### Durée de vie, remplacement et suppression [#lifetime-replacement-and-removal]
+
+`peppy stack launch` crée une nouvelle durée de vie pour chaque domaine qu'il déclare : relancer une stack sous les mêmes noms produit donc de nouvelles chronologies, tout comme cela produit de nouvelles instances. `peppy stack join` suit les domaines déjà publiés par la stack, et les machines fournissant les horloges lues par une copie participent au `join`.
+
+`peppy stack remove` supprime la durée de vie d'un domaine en même temps que l'instance qui le fournissait, et refuse tant que quelque chose le lit encore :
+
+```
+`alpha` supplies clock `simulation` to copies `bravo`; remove them first
+```
+
+```
+`alpha` supplies clock `simulation` to `backbone_inst` and to copies `bravo`; run peppy stack reset, then launch without `alpha`: drop its deployments entry from the launcher, or leave it out of the copies you join
+```
+
+**Lorsqu'un éditeur s'arrête ou redémarre :**
+
+- **Éditeur arrêté définitivement** (`peppy node stop`, ou sortie `finished`/`failed` sans redémarrage) : le domaine se fige à son dernier instant validé, de sorte que chaque attente et chaque pas de ses lecteurs [se fige](#time-that-stands-still-steps-back-or-ends), disparaît de `peppy clock list` et libère son nom pour qu'un éditeur de remplacement puisse le reprendre.
+- **Éditeur redémarrant selon une [politique de redémarrage](/fr/guides/launch_files/#restart-policy) :** l'éditeur conserve la propriété du domaine. Pendant son délai de backoff, le domaine est absent de `peppy clock list`, son nom reste réservé (empêchant tout éditeur de remplacement) et les lecteurs liés restent figés au dernier instant. Une fois l'éditeur redémarré, les lecteurs reçoivent de nouveau ses ticks. Un simulateur qui remet son temps à zéro réinitialise aussi `now()` et `now_ns()` chez ses lecteurs, tandis que leur `monotonic()` ne fait passer aucun temps lors du [recul](#time-that-stands-still-steps-back-or-ends) et que leur `steps_back()` le comptabilise.
+- **Lecteurs sur la même machine pendant le redémarrage de l'éditeur :** un lecteur situé sur la machine de l'éditeur ne peut pas redémarrer tant que l'éditeur attend encore de redémarrer ; chaque tentative échouée compte dans le `max_restarts` du lecteur, et il réussit dès la première tentative une fois l'éditeur de nouveau actif. Démarrer un nouveau lecteur (`peppy node run --clock` ou `peppy stack join`) pendant cette attente est refusé avec un message nommant l'éditeur en état `restarting` à attendre.
+- **Lecteurs sur la même machine après arrêt définitif de l'éditeur :** un lecteur qui se termine après l'arrêt ou la fin sans redémarrage de son éditeur se voit refuser le redémarrage et reste en état `failed` (son journal de stack nomme le domaine terminé et tout propriétaire actuel de ce nom ; voir [Redémarrer une instance en échec](/fr/guides/launch_files/#starting-a-failed-instance-again)).
+- **Lecteurs sur une machine distante :** un lecteur situé sur une autre machine redémarre selon son propre calendrier, quel que soit l'état de l'éditeur. Il ne lit rien tant que l'éditeur est arrêté (ou définitivement terminé) et reprend automatiquement dès que l'éditeur publie à nouveau (ou après un relancement de la stack).
+
+### Domaines sur plusieurs machines [#domains-across-machines]
+
+Un éditeur et les instances qui le lisent peuvent se trouver sur des machines différentes. Les ticks du domaine circulent sur le topic `clock` de la machine hébergeant l'éditeur, sous une clé portant le nom et l'incarnation du domaine, et un consommateur adresse cette identité complète : il lit ainsi exactement la même chronologie quel que soit l'endroit où le lancement le place. Le placement détermine une seule chose d'un domaine : la machine inscrite dans son identité, soit celle où son éditeur a été placé. Voir [Fédération](/fr/advanced_guides/federation/).

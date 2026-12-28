@@ -1,0 +1,105 @@
+---
+title: 常见问题
+description: 关于 Peppy 的常见问题解答
+---
+
+<details>
+<summary>Peppy 支持哪些编程语言？</summary>
+
+Peppy 支持 Rust 和 Python。守护进程和工具链采用 Rust 编写；无论节点使用哪种语言，都会通过生成的 `peppygen` 代码与 `peppylib` 运行时使用同一套 `peppy.json5` 接口。
+
+</details>
+
+<details>
+<summary>Peppy 底层使用了哪些技术？</summary>
+
+Peppy 使用 [Rust](https://rust-lang.org/) 编写。节点间通过 [honez](https://github.com/Peppy-bot/honez)（Peppy 维护的 [Zenoh](https://zenoh.io/) 分支）通信，消息使用 [Cap'n Proto](https://capnproto.org/) 编解码，容器节点运行在 [Apptainer](https://apptainer.org/) 上（在 macOS 上借助 Lima 提供 Linux 虚拟机）。
+
+</details>
+
+<details>
+<summary>不同机器上的 Peppy 实例之间可以互相通信吗？</summary>
+
+可以。核心节点通过[联邦（federation）](/zh-hans/advanced_guides/federation/)互联成一个统一网络：每个核心节点管理各自所在的机器，单次启动就可以将节点分布部署到多台机器上，由协调器一次性解析全部部署，其余机器严格执行解析结果。各机器只需运行 [`peppy platform enroll`](/zh-hans/advanced_guides/platform/) 加入同一个项目，即可接入同一网络。
+</details>
+
+<details>
+<summary>Peppy 会保持向后兼容吗？</summary>
+
+在 1.0 版本之前不会。Peppy 目前仍处于 alpha/beta 阶段，过早维护向后兼容会引入额外复杂度并分散核心开发精力。
+
+</details>
+
+<details>
+<summary>有支持 Windows 的计划吗？</summary>
+
+没有。官方仅支持 Linux（x86_64 与 ARM64）以及 macOS（Apple Silicon）。
+</details>
+
+<details>
+<summary>Peppy 是免费使用的吗？</summary>
+
+是的。Peppy 基于 [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0) 协议开源，与 ROS 2 采用相同许可证。你可以免费使用、修改和分发它，包括用于商业产品或服务。
+在开源代码之外，[Peppy Platform](/zh-hans/advanced_guides/platform/) 支持使用 `peppy platform login` 登录并将机器注册到项目中，以及通过 `peppy platform peers`（查看项目云路由器的对等节点）和 `peppy platform status`（查看当前机器的注册信息及路由器连接状态）监控你的机器。
+
+</details>
+
+<details>
+<summary>启动失败时出现了一个看似与我修改无关的错误，应该从哪里开始排查？</summary>
+
+请先在提交启动命令的机器上运行 `peppy repo list`。
+
+- **默认仓库**固定在你已安装的 Peppy 发布版本（`peppy-release/<version>`）上，其内容仅在升级或降级 Peppy 时才会变化。
+- **跟踪分支的仓库**会在每次执行 `peppy repo refresh` 时更新，因此上游合并可能会在不升级 Peppy 的情况下改变你的启动结果。
+- **联邦启动**始终基于提交命令所在机器的缓存完成解析，并将锁定的字节内容推送给其他机器。远程机器上陈旧或不一致的缓存绝不会影响实际运行的内容。
+- **同一仓库内的重复标识**会在发布前就被拦截：`peppy repo index` 会拒绝重复的 `name:tag` 条目并指明冲突的两个清单文件。
+
+详情请参阅[当仓库更新失败时](/zh-hans/advanced_guides/repositories/#when-a-repository-fails)。
+
+</details>
+
+<details>
+<summary>为什么 <code>peppy repo refresh</code> 报告某些仓库无法更新？我还能继续工作吗？</summary>
+
+在大多数情况下，你仍然可以继续工作。刷新失败会被隔离在出错的仓库内：
+
+- 其他所有仓库都会正常刷新。
+- 出错的仓库会**保留上次有效的缓存条目**，因此现有启动仍可正常运行。
+- 命令本身仍会成功退出，并在一份汇总中列出所有失败的仓库，提示你稍后重试 `peppy repo refresh`。
+
+请查看输出中的失败原因：
+
+- **`unreachable`**：Peppy 无法读取该仓库（网络中断、引用无效、路径未挂载，或仓库中缺少已提交的 `peppy_repository.json5`）。如果缺少索引文件，请在该仓库中运行 `peppy repo index` 并提交生成的文件。
+- **`conflict`**：Peppy 读取了仓库，但已提交的索引无效或与目录树中的文件不符。错误信息会列出需要修复的文件。
+
+`peppy repo list` 会在保留的条目旁标注 `[retained, last read <date>]`。请留意该日期，避免在不知情的情况下一直运行数周前的旧内容。
+
+如果某台机器从未成功读取过该仓库，则没有可回退的缓存条目。此时排除（exclude）该仓库会暂时移除其提供的所有条目，直到仓库修复为止。
+
+</details>
+
+<details>
+<summary>在 <code>peppy</code> 命令等待守护进程期间按下 Ctrl+C 会发生什么？</summary>
+
+长时间运行的 CLI 命令（`peppy stack launch`、`build`、`join`、`remove`、`benchmark`；`peppy node add`、`build`、`run`；`peppy repo refresh`）都会在守护进程上跟踪一个动作目标（goal）。
+
+| 按键次数 | 发生的行为 | 退出码 |
+| --- | --- | --- |
+| **第 1 次 Ctrl+C** | 向守护进程发送取消请求。守护进程在当前步骤停下并执行清理（取消启动会清空节点栈；取消加入会回滚）。CLI 会等待清理完成（仅受最大超时时间约束）并报告最终结果。 | `5`（已取消）、`0`（已完成）或 `4`（失败）。链式命令如 `peppy node add --run` 始终返回 `130` 并跳过后续步骤。 |
+| **第 2 次 Ctrl+C** | 取消请求送达守护进程后，CLI 停止等待清理完成（清理仍在后台继续）。 | `130` |
+| **第 3 次 Ctrl+C** | 立即终止 CLI 进程。 | `130` |
+
+关闭终端或杀死 CLI 进程同样会触发守护进程侧的取消操作。
+
+**超时机制**：每个命令都运行有客户端看门狗。如果守护进程在看门狗时间窗口内没有任何输出，CLI 会以退出码 `1` 退出，进而触发守护进程取消该目标。栈命令还会向守护进程传递分阶段的空闲预算（例如 `--node-add-idle-timeout-secs`）；超出预算会使目标失败，失败类型为 `timeout`。
+
+详见[使用 Ctrl+C 停止栈命令](/zh-hans/guides/launch_files/#stopping-a-stack-command-with-ctrlc)、[节点命令提前结束时的行为](/zh-hans/guides/node_stack/#when-a-node-command-ends-early)以及[其他命令的退出状态码](/zh-hans/advanced_guides/calling_instances/#exit-statuses-of-the-other-commands)。
+
+</details>
+
+<details>
+<summary>有没有适合大语言模型（LLM）阅读的文档版本？</summary>
+
+有的！面向 LLM 优化的文档版本位于 [`/llms.txt`](/llms.txt)（带链接的索引）和 [`/llms-full.txt`](/llms-full.txt)（完整内容），它们始终与最新版文档保持同步。
+
+</details>

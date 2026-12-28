@@ -1,0 +1,5 @@
+/* Traditional Chinese faces (Noto Sans TC) loaded only on /zh-hant/ pages via
+   Head.astro. Each Fontsource stylesheet splits glyphs by unicode-range so the
+   browser downloads only the slices rendered on the page. */
+@import '@fontsource/noto-sans-tc/400.css';
+@import '@fontsource/noto-sans-tc/700.css';

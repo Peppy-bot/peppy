@@ -1,0 +1,198 @@
+---
+title: 実行中のインスタンスを呼び出す
+description: 新しいコードを書かずに、コマンドラインから実行中インスタンスの任意のサービスやアクションを呼び出し、トピックメッセージを表示し、インターフェースを確認する方法
+sidebar:
+  order: 20
+---
+
+3 つの CLI コマンドを使うと、コードを書かずにターミナルやスクリプトから実行中の任意のノードインスタンスを直接検査・操作できます。
+
+- `peppy node describe <instance>`: すべてのインターフェース、説明、メッセージ形式を表示します。
+- `peppy node call <instance> <member>`: サービスまたはアクションを呼び出し、JSON 出力と構造化された終了コードを返します。
+- `peppy node echo <instance> <topic>`: Ctrl+C を押すまでトピックメッセージを JSON Lines 形式でストリーミング表示します。
+
+ローカルではなくリモートのデーモンを対象にする場合は `--core-node <name>` を指定してください。
+
+## コマンドが読み取る情報 [#what-the-commands-read]
+
+これらのコマンドは、ディスク上のソースファイルではなく、ノード追加時にデーモンが保存した**ピン留め済みドキュメント**を読み取ります。
+
+- ノードの `peppy.json5` マニフェスト（`refine` による配列長の上書きを含む）。
+- そのマニフェストが参照するすべてのコントラクトおよびペアリングドキュメント（コード生成時に使用された正確なバイト列、`name`、`tag`、`sha256` 付き）。ドキュメントの編集内容を反映するにはノードを再追加してください。
+
+これにより、インスタンス上で公開されているすべてのインターフェースにアクセスできます：実装したコントラクトメンバー（`manifest.implements`）、ノード固有のネイティブメンバー（`link_id` なし）、および[ペアリング](/ja/advanced_guides/pairing/)スロットを通じて送出されるトピックです。
+
+## メンバーの指定方法 [#naming-a-member]
+
+| メンバーの定義元 | 完全名 | 例 |
+| --- | --- | --- |
+| 実装されたコントラクト | `<slot>.<member>` | `motion.move_arm` |
+| 送出されるペアリングトピック | `<slot>.<topic>` | `controller.joint_states` |
+| ノード固有のネイティブメンバー | `<member>` | `set_depth_gain` |
+
+該当する種別の中で短い名前が一意に定まる場合は `<slot>.` を省略できます（`call` はサービスとアクションを検索し、`echo` はトピックを検索します）。同じ完全名を持つサービスとアクションがある場合は、`--kind service` または `--kind action` で区別してください。
+
+## `peppy node describe` [#peppy-node-describe]
+
+```sh
+peppy node describe arm_inst
+```
+
+```text
+Instance arm_inst of arm:v1 on core node robot-7
+Manifest sha256: 3629…a5a7
+  An arm with three joints on a bench. It needs the arm on a USB port of its machine.
+
+Contract limb_motion:v1 through slot `motion` (sha256: d2d4…e307)
+  The motions of the arms and the grippers of a robot.
+
+  Each joint position is in radians.
+
+  service motion.check_move
+    Check that the arm can reach the joint positions, with no motion.
+    request: {
+      joints: {
+        $type: "array",
+        $items: "f64",
+        $description: "The target position of each joint."
+      }
+    }
+    response: {
+      reachable: "bool"
+    }
+    failure kind unreachable: No plan to the target
+  action motion.move_to
+    Move the arm to the joint positions. The goal gives the positions, each feedback gives the progress from 0 to 1, and the result says if the arm reached them.
+    goal: {
+      joints: {
+        $type: "array",
+        $items: "f64",
+        $length: 3
+      }
+    }
+    goal_response: none
+    feedback: {
+      progress: "f64"
+    }
+    result: {
+      reached: "bool"
+    }
+    failure kind unreachable: No plan to the target
+
+Own members of arm:v1
+  service set_gain
+    Set the gain of the joint controllers, and give the gain that the arm applied.
+    request: {
+      value: "i32"
+    }
+    response: {
+      current_value: "i32"
+    }
+
+Pairing arm_link:v1 through slot `controller`, role `arm` (sha256: dbfa…d07c)
+  The link between one controller and one arm: the controller commands the joints of the arm, and the arm gives back the state of its joints.
+
+  topic controller.joint_states (qos: SensorData)
+    The measured position of each joint of the arm.
+    message: {
+      positions: {
+        $type: "array",
+        $items: "f64"
+      }
+    }
+```
+
+先頭行に続けてノードの[説明](/ja/reference/concepts/#descriptions)が表示され、各コントラクトおよびペアリングの見出しの後にそれぞれの説明が段落ごとに表示されます。各メンバーには `call` や `echo` に渡す完全名、説明、フィールドの `$description` を含むメッセージ形式、およびコントラクトに定義された[失敗種別](/ja/advanced_guides/actions/#how-a-goal-ends)が表示されます。どのメンバーも Peppy の組み込み失敗種別を返すことができますが、一覧では重複して表示されません。説明文はターミナル幅に合わせて折り返されます。`--json` を付けるとプログラム向けに同じ情報を 1 つの JSON ドキュメントとして出力し、ノード・各コントラクト・各ペアリングには段落リストの `description`、各メンバーには `description` が含まれます。
+
+## `peppy node call` [#peppy-node-call]
+
+```sh
+peppy node call arm_inst move_to --set 'joints=[0.1, 0.2, 0.3]'
+```
+
+### メッセージ [#the-message]
+
+サービスリクエストやアクションゴールは、次の 3 つのフラグを使って組み立てます。
+
+- `--args <file.json5>`: ベースとなるメッセージを JSON5 ファイルから読み込みます。
+- `--set <field>=<value>`: ドット区切りパスで 1 つのフィールドを設定します（例：`--set pose.position.x=0.2`）。文字列エンコードされる JSON 型（`string`、`bytes`、`time`、`i64` / `u64`）では `<value>` をそのまま文字列として受け取り、それ以外の型では `<value>` を JSON5 としてパースします。
+- `--file <field>=@<path>`: ディスク上のファイルからフィールドに値を設定します（`string` には UTF-8 テキスト、`bytes` には生バイト列）。`@<directory>` を指定すると、そのスキーマに一致するフィールドへ（相対パス順に並んだ）`{ path, content }` オブジェクトのリストを設定します。
+
+`--set` と `--file` は `--args` の上にマージされ、同じフィールド（または親子関係が重複するパス）を 2 回設定すると拒否されます。エンコード方式は MCP の JSON Schema と一致しており、64 ビット整数は 10 進文字列（`--set count=18446744073709551615`）、バイト列は Base64、タイムスタンプは RFC 3339（`--set stamp=2026-10-25T10:00:00Z`）です。マップを JSON5 エンコード文字列で表すコントラクトも、`--set` をそのままリテラルとして受け取ります（例：`--set roles='{ arm: "openarm" }'`）。
+
+CLI は送信前に、ピン留め済みマニフェストに対してメッセージを検証します。`--args` および `--set` では、すべてのオブジェクトフィールドおよびオブジェクト配列の各要素に JSON オブジェクトを使用してください。どの深さであっても未知のキーがあれば呼び出しは中止され、`poses[1].heding` のようなパスと、その場所で使用できるフィールド一覧がエラーに表示されます。メッセージを受け取らないメンバーでは、これら 3 つのフラグをすべて省略してください。
+
+### 出力 [#the-output]
+
+コマンドは CLI プロセスの送信者 ID で呼び出しを直接送信し、標準出力に改行区切りの JSON、標準エラー出力に診断情報を出力します。
+
+- アクションのフィードバックメッセージ 1 件ごとに 1 行の `{"feedback": ...}`。
+- 最後に 1 行の最終結果（outcome）：
+
+| `outcome` | フィールド | 終了ステータス |
+| --- | --- | --- |
+| `completed` | `response`（サービス）または `result`（アクション） | 0 |
+| `refused` | `failure_kind`、`message` | 3 |
+| `failed` | `failure_kind`、`message` | 4 |
+| `cancelled` | `reason`、`result` | 5 |
+| `abandoned` | `message` | 6 |
+| `expired` | `message` | 7 |
+
+```text
+{"feedback":{"progress":0.5}}
+{"feedback":{"progress":1.0}}
+{"outcome":"completed","result":{"reached":true}}
+```
+
+- サービスのエラー応答は `outcome: "refused"`（終了コード `3`）にマッピングされます。バリデータのように、正常レスポンスのペイロード内にエラー一覧が含まれているだけのケースは終了コード `0` のままです。
+- プロデューサーが未宣言の `failure_kind` を返した場合、CLI は標準エラー出力に警告を出しつつ、その結果と終了コードを出力します。
+- ローカルのコマンドエラー（不明なインスタンス／メンバー、不正なメッセージなど）は標準出力に何も出力せず終了コード `1` で終了します。CLI 構文エラーは終了コード `2` で終了します。
+
+### Ctrl+C [#ctrlc]
+
+- **アクション（1 回目の Ctrl+C）**：プロデューサーへキャンセル要求を送信し、終了結果を待ちます。ゴールがキャンセルされると `cancelled` を出力して終了コード `5` で終了します（キャンセルが通常の終了・保存方法である `record_episode` のようなアクションも含みます）。キャンセル到着前にゴールがすでに完了していた場合は、その結果をそのまま出力します。
+- **アクション（2 回目の Ctrl+C またはプロセス終了）**：即座に終了コード `130` で終了します。送信者プロセスがいなくなるため、プロデューサー側でゴールは自動的にキャンセルされます。
+- **サービス（Ctrl+C）**：サービスはキャンセルできないため、Ctrl+C で即座に終了コード `130` で終了します。
+
+### ロボットを動かすメンバー [#members-that-move-a-robot]
+
+`moves_robot` がマークされたメンバー（[マーク](/ja/advanced_guides/contract_implementation/#marks)）に対して、`peppy node call` は MCP サーバーと同じ[フリート安全ルール](/ja/advanced_guides/fleet/)を適用します（呼び出し元自身の ID で動作し、スコープ制限はありません）。
+
+- 送信前にスタックコーディネーター（`--core-node` 使用時は対象デーモンのスタック一覧から探索）で `check_move` を呼び出します。拒否された場合、プロデューサーには何も送信されず、`refused` 行（`halted`、`leased`、または `not_leased`）を出力して終了コード `3` で終了します。
+- `moves_robot` アクションの実行中はフリートの `changes` を監視し、スタックがホルトされた場合はゴールをキャンセルしてプロデューサーの終了結果を待ちます。
+
+## `peppy node echo` [#peppy-node-echo]
+
+```sh
+peppy node echo arm_inst limb_states
+```
+
+```text
+{"joints":[0.1,0.2,0.3]}
+{"joints":[0.11,0.2,0.3]}
+```
+
+パブリッシュされたトピックメッセージを、Ctrl+C が押されるまで 1 メッセージ 1 行の JSON として出力します（終了コード `0`）。ランチャースロットを必要とせず、トピックキーによって直接サブスクライブします。
+
+- **コントラクトトピックまたは独自トピック**：そのインスタンスからストリーミング受信します（トピックが `retention` を使用している場合は保持されたメッセージを先に再生します）。
+- **ペアリングトピック**：そのスロット上のすべてのアクティブなペアを観測します（インスタンスがペアリングされるまでは何も出力しません）。
+
+スキーマ検証に失敗したメッセージは標準エラー出力に警告を出力します。標準出力が閉じられた場合（例：`| head -n 5`）は終了コード `0` で正常終了します。ターミナルや後段パイプの処理が遅くてもパブリッシャーが詰まることはなく、未読の古いメッセージが破棄されて追従します。
+
+## その他のコマンドの終了ステータス [#exit-statuses-of-the-other-commands]
+
+デーモン上のゴールを扱う CLI コマンド（`peppy stack launch`、`build`、`join`、`remove`、`benchmark`、`peppy node add`、`build`、`run`、`peppy repo refresh`）でも同じ終了コードを使用します。
+
+| 終了ステータス | 意味 |
+| --- | --- |
+| 0 | ゴール完了 |
+| 1 | ローカル CLI エラー（例：コマンドのタイムアウト超過） |
+| 2 | コマンドライン引数が不正 |
+| 3 | デーモンがゴールを拒否、またはサービスエラー応答を返した（例：ブロックされた join / remove での `leased`） |
+| 4 | ゴール失敗 |
+| 5 | ゴールがキャンセルされた |
+| 6 | デーモンがゴールを放棄した |
+| 7 | CLI が読み取る前にゴールの結果が期限切れになった |
+| 130 | 待機中の 2 回目の Ctrl+C、または複数ステップのゴール間の Ctrl+C（例：`peppy node add --run`）により中断 |
+
+各ゴールコマンドは 1 回目の Ctrl+C でキャンセルを行い、その結果に応じた終了コードで終了します（[Ctrl+C でスタックコマンドを停止する](/ja/guides/launch_files/#stopping-a-stack-command-with-ctrlc)を参照）。単発リクエストコマンド（`peppy node stop`、`remove`、`init`、`sync`、`peppy repo add`、`list`、`exclude`、`remove`）は、デーモンがエラー応答を返した場合に終了コード `3` で終了します。

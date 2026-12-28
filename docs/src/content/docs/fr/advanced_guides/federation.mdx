@@ -1,0 +1,297 @@
+---
+title: Fédération
+description: Exécutez une seule stack Peppy sur plusieurs machines. Déclarez des liens de nœud central dans un lanceur, reliez-les avec stack launch --place et laissez les liaisons de producteurs, appairages et observations traverser les frontières de démons.
+sidebar:
+  order: 19
+---
+
+import { Code } from '@astrojs/starlight/components';
+import splitComputeLauncher from '../../guides/snippets/launchers/split_compute_manipulation.json5?raw';
+
+Deux machines enrôlées dans le même projet partagent un unique espace de noms et peuvent s'adresser l'une à l'autre. Un nœud central correspond à une machine, et typiquement à un robot ; une fédération forme donc un réseau de robots et des machines qui les assistent. La fédération permet à une seule stack de couvrir ce réseau : un seul fichier lanceur, une seule commande et un seul graphe dont les instances sont réparties sur plusieurs nœuds centraux.
+
+## Le problème résolu [#the-problem-it-solves]
+
+Considérons un système de manipulation composé de deux éléments très différents.
+
+Un **grand modèle vision-langage-action** planifie sur des dizaines de secondes. Ses poids sont propriétaires et ne sont pas déployés sur le matériel client, il réclame un accélérateur de centre de données qu'aucune plateforme mobile n'embarque et il réfléchit autour de 1 Hz : un aller-retour WAN ne représente donc qu'une petite fraction de son cycle. La latence lui coûte presque rien.
+
+Une **petite politique réactive** ferme une boucle à 200 Hz sur du matériel qu'elle doit atteindre en quelques microsecondes. Une coupure de liaison doit la dégrader proprement, pas l'arrêter.
+
+Ces deux composants réclament des machines opposées. Sans fédération, il faut en choisir une et faire un compromis, ou bricoler un pont manuel entre deux stacks indépendantes en perdant les garanties de câblage, d'ordonnancement et de cycle de vie de Peppy à la couture.
+
+**Ce que fournit Peppy :** un seul lanceur décrit les deux moitiés, une seule commande les démarre, les liaisons de producteurs, appairages et observations fonctionnent tous à travers la frontière, et les consommateurs démarrent toujours après leurs producteurs, quelle que soit la machine hébergeant chacun d'eux.
+
+**Ce qu'il ne fait volontairement pas :** il ne rend pas invisible une partition réseau. Voir [Ordonnancement, dégradation et défaillance](#ordering-degradation-and-failure).
+
+## Prérequis [#prerequisites]
+
+Les deux machines doivent être enrôlées dans le même projet et visibles l'une de l'autre :
+
+```bash
+peppy platform peers
+```
+
+```
+Project 550e8400-e29b-41d4-a716-446655440000
+
+PEER           STATUS     CERT EXPIRES  ID
+cn-robot-7     connected  2027-01-01    9d2c…  (this machine)
+cn-atlas-h100  connected  2027-01-01    41f0…
+```
+
+Les deux lignes doivent indiquer `connected` : le routeur de la machine maintient un lien actif vers le routeur cloud du projet. Une machine qui n'est pas `connected` a un démon arrêté (`peppy service serve`) ou n'a pas terminé [`peppy platform
+enroll`](/fr/advanced_guides/platform/) ; `peppy platform status` sur cette machine indique de quel cas il s'agit.
+
+`peppy platform peers` offre la vue destinée à l'opérateur. Un lancement n'en dépend pas : la disponibilité est vérifiée directement auprès de la fédération active au moment du lancement, car l'essentiel est que le coordinateur puisse *dialoguer* avec une machine à cet instant précis.
+
+Chaque démon d'une fédération exécute la même version de Peppy. Une fédération aux versions hétérogènes est refusée lors de la vérification préalable, avec un message nommant les deux versions et la machine à mettre à niveau ; les versions ne sont jamais négociées.
+
+Chaque appel adressé au démon d'une autre machine transporte la preuve de son émetteur : le démon la vérifie auprès de la CA des certificats machine, c'est-à-dire la CA du projet pour les machines enrôlées (voir [Machines d'une fédération](/fr/advanced_guides/call_senders/#machines-of-a-federation)). Une fédération constituée par l'opérateur requiert un certificat émis par une CA de l'opérateur sur chaque machine ([`machine_certificate`](/fr/advanced_guides/daemon_config/#machine_certificate-the-certificate-of-the-machine)). Les machines doivent maintenir leurs horloges système à moins de 30 secondes l'une de l'autre : un démon refuse tout appel dont l'horodatage s'écarte davantage de sa propre horloge.
+
+Seuls les dépôts du coordinateur comptent lors d'un lancement. Le démon auquel vous soumettez le lancement résout chaque déploiement depuis ses propres caches et envoie le résultat aux autres sous forme de contenu épinglé ; `peppy repo refresh` concerne donc uniquement la machine soumettante, et les caches des autres machines peuvent être périmés, priorisés différemment ou vides.
+
+## Liens de nœud central [#core-node-links]
+
+Un lanceur ne nomme pas de machines. Il déclare des **liens de nœud central**, qui servent de noms logiques :
+
+```json5
+core_nodes: ["robot_onboard", "cloud_inference"],
+```
+
+et chaque instance indique sur lequel elle s'exécute :
+
+```json5
+{ instance_id: "planner_inst", core_node: "cloud_inference", /* ... */ }
+```
+
+Le fichier décrit une *topologie* ; la commande la relie au matériel du jour :
+
+```bash
+peppy stack launch --place robot_onboard@self \
+                   --place cloud_inference@cn-atlas-h100 \
+                   split_compute_manipulation
+```
+
+Cette séparation est tout l'intérêt du mécanisme. Le même fichier fonctionne aujourd'hui avec un H100 loué et demain avec votre propre baie serveur, sans que personne n'édite le lanceur pour le redéployer.
+
+Règles, toutes vérifiées avant tout démarrage :
+
+- Reliez chaque lien requis exactement une fois. Un lien déclaré sous la forme `{ optional: "recorder" }` exécute ses instances sur le coordinateur lorsque vous omettez `--place recorder@<core-node>`.
+- `--place` ne peut nommer que des liens déclarés par le lanceur et les [copies](#adding-copies) listées dans le fichier lanceur, par leur nom. Une copie listée qu'aucun `--place` ne nomme s'exécute sur le coordinateur. Une copie ajoutée via `--join` s'exécute là où son `--join OPTION:NAME@CORE_NODE` l'indique, et un `--place` sur son nom est refusé.
+- Deux liens peuvent partager une même machine. Une topologie à deux machines doit pouvoir tourner sur un seul poste.
+- `self` désigne le démon destinataire du lancement, aussi bien dans `--place`, `--join` que dans un argument `--with`. Ce nom est réservé : aucun nœud central ne peut s'appeler `self`.
+- `core_node` est **optionnel** sur une instance. Une instance qui l'omet s'exécute sur le coordinateur.
+
+### Développer sans seconde machine [#developing-without-a-second-machine]
+
+```bash
+peppy stack launch --local split_compute_manipulation
+```
+
+`--local` relie chaque lien déclaré à ce démon, afin que toute la topologie s'exécute sur votre poste de travail sans compte cloud ni liaison distante. Le lanceur reste inchangé.
+
+Il s'agit d'un drapeau plutôt que d'une clé dans le fichier, car l'auteur du lanceur décrit une topologie sans pouvoir connaître les machines dont dispose la personne qui l'exécute. Mélanger `--local` et `--place` produit une erreur : choisissez une seule manière d'indiquer le placement. Pour la même raison, avec `--local`, un argument `--with` nommant une machine est refusé (`@self` compris), tout comme une copie `--join` nommant une machine autre que `self`.
+
+## Exemple complet [#the-worked-example]
+
+<Code code={splitComputeLauncher} lang="json5" title="split_compute_manipulation.json5" />
+
+Exécutez-le depuis l'une ou l'autre machine. Le démon auquel vous l'envoyez assure la coordination, et la seule différence porte sur ce que désigne `self` : depuis le robot, on écrit `--place robot_onboard@self` ; depuis l'instance cloud, le même lancement s'écrit `--place robot_onboard@cn-robot-7 --place cloud_inference@self`. La coordination est un rôle de planification et non un privilège ; la topologie ne dépend donc pas de la machine où la commande est saisie.
+
+Un élément suit toutefois le coordinateur, ce qui plaide ici pour lancer depuis le robot : toute instance omettant `core_node` s'exécute sur le démon coordinateur.
+
+```bash
+peppy stack launch --place robot_onboard@self \
+                   --place cloud_inference@cn-atlas-h100 \
+                   split_compute_manipulation
+```
+
+```
+This launch will REPLACE the node stack on 1 remote daemon(s): cn-atlas-h100
+Parsing launcher configuration
+Resolving 5 deployment(s)
+Retrieving node config for deliberative_planner:v1
+Validating dependencies
+Adding uvc_camera_python_mock:v1 on `cn-robot-7`
+Adding deliberative_planner:v1 on `cn-atlas-h100`
+[cn-atlas-h100] Materializing 1 pinned node(s) for node `deliberative_planner:v1`
+...
+Starting uvc_camera_python_mock:v1 instance wrist_cam_inst on `cn-robot-7`
+Starting my_python_robot_arm:v1 instance arm_inst on `cn-robot-7`
+Starting reactive_policy:v1 instance reflex_inst on `cn-robot-7`
+Starting deliberative_planner:v1 instance planner_inst on `cn-atlas-h100`
+Starting episode_recorder:v1 instance recorder_inst on `cn-atlas-h100`
+Node log files:
+...
+Launch configuration applied successfully
+```
+
+(La liste `Node log files:`, abrégée ici, indique les journaux d'ajout, de compilation et d'exécution par nœud de chaque machine, à raison d'une ligne `node:tag@core-node: path` chacun. Chaque démon [exporte](/fr/advanced_guides/opentelemetry/) les fichiers journaux qu'il écrit lorsque son propre `otlp_endpoint` est configuré.)
+
+Deux points méritent attention dans cette sortie. La première ligne : un lancement est destructeur sur chaque machine qu'il touche et vous n'avez saisi qu'une commande, Peppy nomme donc les démons distants dont les stacks vont être remplacées avant de les remplacer. Et le préfixe `[cn-atlas-h100]` : la sortie propre au pair est relayée dans ce flux unique et identifiée, car un lancement qui effectuerait la moitié de son travail dans un endroit invisible serait impossible à déboguer.
+
+Chaque machine compile et exécute sa tranche avec l'[environnement d'exécution](/fr/guides/launch_files/#the-runtime-environment) de son propre démon. Rien de la machine où le lancement a été saisi ne traverse la frontière : ni son `PATH`, ni son environnement shell. Le `build_cmd` d'un nœud nomme sa chaîne d'outils (`uv` pour le modèle Python par défaut, ou ce que déclare le nœud), et chaque machine sur laquelle un lancement place ce nœud doit disposer de cet outil à un emplacement trouvable par son démon ; une machine qui en est dépourvue fait échouer le lancement avec une erreur nommant le programme manquant. Le seul moyen de transmettre une valeur à une instance distante consiste à utiliser `env_vars` sur cette instance dans le fichier lanceur, qui s'applique quel que soit le placement.
+
+Une valeur du shell de lancement reste sur la machine où vous avez tapé la commande, de sorte qu'une instance sur un pair ne reçoit aucune valeur [`env_from_launch`](/fr/guides/launch_files/#env_from_launch-optional). Une instance exigeant une variable de lancement s'exécute uniquement sur la machine du coordinateur : un lancement ou un ajout (`join`) qui la place sur un pair est refusé en nommant l'instance et le pair. Une instance dont toutes les variables de lancement sont optionnelles démarre sur un pair avec celles que le démon du pair détient dans [`launch_variables_from_environment`](/fr/advanced_guides/daemon_config/#launch_variables_from_environment-launch-variables-this-daemon-holds), et sans les autres. Le coordinateur et le pair doivent tous deux exécuter une version de Peppy qui lit ce paramètre : un pair plus ancien démarre l'instance sans ces variables.
+
+## Vérifier le placement [#verifying-placement]
+
+`peppy stack list` depuis l'une ou l'autre machine affiche les deux tranches, chacune attribuée au démon qui la sert :
+
+```
+┌──────────────────────────────────────────────────────────────────────────────────────────┐
+│ Core node: cn-robot-7 (host: robot-7)                                                    │
+├──────────────────────────────────────────────────────────────────────────────────────────┤
+│ Instance bindings                                                                        │
+│                                                                                          │
+│ ┌────────────────────────────┬──────────────────┬─────────┬─────────┬──────────┬───────┐ │
+│ │ NODE                       │ INSTANCE         │ STATUS  │ HEALTH  │ RESTARTS │ CLOCK │ │
+│ ├────────────────────────────┼──────────────────┼─────────┼─────────┼──────────┼───────┤ │
+│ │ uvc_camera_python_mock:v1  │ wrist_cam_inst   │ running │ healthy │ 0        │ wall  │ │
+│ │ my_python_robot_arm:v1     │ arm_inst         │ running │ healthy │ 0        │ wall  │ │
+│ │ reactive_policy:v1         │ reflex_inst      │ running │ healthy │ 0        │ wall  │ │
+│ └────────────────────────────┴──────────────────┴─────────┴─────────┴──────────┴───────┘ │
+└──────────────────────────────────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────────────────────────┐
+│ Core node: cn-atlas-h100 (host: atlas)                                                   │
+├──────────────────────────────────────────────────────────────────────────────────────────┤
+│ Instance bindings                                                                        │
+│                                                                                          │
+│ ┌────────────────────────────┬──────────────────┬─────────┬─────────┬──────────┬───────┐ │
+│ │ NODE                       │ INSTANCE         │ STATUS  │ HEALTH  │ RESTARTS │ CLOCK │ │
+│ ├────────────────────────────┼──────────────────┼─────────┼─────────┼──────────┼───────┤ │
+│ │ deliberative_planner:v1    │ planner_inst     │ running │ healthy │ 0        │ wall  │ │
+│ │ episode_recorder:v1        │ recorder_inst    │ running │ healthy │ 0        │ wall  │ │
+│ └────────────────────────────┴──────────────────┴─────────┴─────────┴──────────┴───────┘ │
+└──────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+(Abrégé : la sortie réelle ouvre chaque section par une ligne d'appartenance `Slice of launch ...`, et comporte également un tableau `Node stack`, les sections `Instance pairings` et `Dependencies` ainsi qu'une colonne `BINDINGS`, retirés ici pour mettre le placement en évidence.)
+
+Les deux tranches rapportent le même identifiant de lancement et le même coordinateur. C'est ce lien qui les unit, et il est enregistré sur chaque tranche plutôt que dans la mémoire du coordinateur, raison pour laquelle un redémarrage du coordinateur ne fait pas perdre la trace du lancement.
+
+[`peppy stack topics`](/fr/advanced_guides/stack_topics/) depuis l'une ou l'autre machine rassemble les mesures des deux démons : un topic publié sur une machine et lu sur l'autre occupe une seule ligne, avec la fréquence de chaque côté, les messages perdus entre les deux et la latence de livraison corrigée du décalage entre les horloges du producteur et de l'abonné.
+
+## Ce qui traverse une frontière de démon [#what-crosses-a-daemon-boundary]
+
+Chaque catégorie apparaît exactement une fois dans l'exemple.
+
+**Liaison de producteur.** `wrist_cam_inst`, la caméra sur le robot, alimente deux consommateurs. La politique réflexe la lit localement via l'emplacement que son manifeste appelle `camera` ; le planificateur la lit depuis le cloud via l'emplacement que son manifeste appelle `scene`. Les noms d'emplacements diffèrent parce que chacun appartient à son propre nœud, mais les deux côtés nomment le producteur de la même façon et aucun ne précise où il se trouve :
+
+```json5 title="reflex_inst (on the robot)"
+links: { camera: "wrist_cam_inst" }
+```
+
+```json5 title="planner_inst (in the cloud)"
+links: { scene: "wrist_cam_inst" }
+```
+
+Rien au point d'utilisation n'indique sur quelle machine réside le producteur. Le placement est déclaré une seule fois, sur l'instance. Voir [Stack de nœuds](/fr/guides/node_stack/).
+
+**Appairage.** `deliberation` relie la politique et le planificateur. Il s'agit d'un appairage plutôt que de deux liaisons de producteur parce que la relation est véritablement bidirectionnelle et exclusive : la politique remonte sa situation et escalade ce qu'elle ne peut résoudre, le planificateur renvoie des sous-objectifs, et chaque côté maintient une vue épinglée de l'autre. Déclarer la paire d'un côté couvre les emplacements des deux extrémités. Voir [Appairage](/fr/advanced_guides/pairing/).
+
+Une paire est enregistrée sur les deux machines, car seul le démon hébergeant un nœud peut lui transmettre son pair. Le côté démarrant en second établit la paire et demande à l'autre démon d'enregistrer sa moitié ; si cela est refusé, le premier côté annule la sienne, de sorte qu'une paire n'est jamais établie sur une machine et absente sur l'autre.
+
+**Observation.** L'enregistreur écoute le côté exécuteur de cet appairage sans le rejoindre. Un observateur ne revendique aucun emplacement et ne détient aucun pair ; il ne peut donc pas perturber la commande quel que soit son comportement.
+
+Comme la source n'est pas informée de l'existence de ses observateurs, elle ne peut pas les prévenir d'elle-même. Le lancement détermine quelles machines observent chaque instance et en informe le démon de cette instance, ce qui permet à un redémarrage de la source d'interrompre puis de redéclarer l'abonnement d'un observateur distant exactement comme pour un observateur local.
+
+**Les octets eux-mêmes.** Le coordinateur résout chaque nœud du lancement, y compris ceux placés ailleurs : le nœud nommé, chaque dépendance transitive et chaque document de contrat et d'appairage référencé par leurs manifestes. Ce qui traverse la frontière, c'est cette décision, épinglée : le contenu exact qu'il a lu, identifié par son empreinte, accompagné du dépôt, du commit et du chemin publié d'où il provient. Une machine disposant déjà d'un contenu portant la même empreinte réutilise sa propre copie, quel que soit le dépôt d'origine ; celle qui ne l'a pas récupère le commit épinglé. Aucune machine autre que le coordinateur ne résout de nom, de sorte que la fraîcheur du cache, les priorités de dépôts et les exclusions d'un pair ne déterminent jamais ce qu'un lancement exécute. Ici, `cn-atlas-h100` exécute le planificateur décrit par les caches du robot, même si les siens ont été rafraîchis à une semaine d'écart. Un [déploiement `exposures`](/fr/advanced_guides/mcp/#placement) traverse de la même façon : les documents d'exposition épinglés et les contrats qu'ils référencent, à partir desquels la machine hébergeant l'instance construit le même serveur MCP que celui planifié par le coordinateur.
+
+**Un domaine d'horloge.** Un [domaine d'horloge](/fr/advanced_guides/system_clock/#clock-domains) est fourni par une instance et lu par un nombre quelconque d'instances, qui peuvent résider sur différentes machines. Les tops du domaine circulent sur le topic `clock` de la machine hébergeant son éditeur, sous une clé portant le nom et l'incarnation du domaine, et chaque consommateur s'adresse à cette identité complète où qu'il tourne. Un démon héberge simultanément l'horloge système et autant de domaines simulés que nécessaire ; un lancement répartit donc un domaine entre ses machines comme n'importe quelle autre ressource. Ce que décide le placement, c'est l'identité du domaine, qui nomme la machine sur laquelle tourne son éditeur.
+
+**Sources de montage des conteneurs.** Un [nœud en conteneur](/fr/advanced_guides/containers/) déclare les chemins hôtes qu'il monte, et un chemin de montage peut référencer un paramètre d'instance : ce que monte une instance donnée n'est donc connu que du coordinateur qui a résolu l'ensemble du plan. Chaque machine prépare les chemins montés par ses propres instances pendant qu'aucune instance ne tourne encore : un participant reçoit sa part et la prépare dès qu'on lui demande de remplacer sa tranche, et le coordinateur prépare la sienne une fois les nœuds de toutes les machines ajoutés et compilés, avant qu'une première instance ne démarre où que ce soit. La préparation crée tout chemin manquant sous forme de répertoire et le rend visible au moteur de conteneurs de cette machine ; un chemin manquant sous `/dev`, `/proc`, `/run` ou `/sys` doit être fourni par l'hôte et n'est pas créé. Tout chemin qu'une machine a dû créer est remonté et affiché dans la sortie du lancement en regard de cette machine, le même avertissement que si l'instance tournait sur votre propre machine, et utile pour la même raison : un montage censé cibler un fichier ressemble exactement à cela lorsque le nom comporte une faute de frappe.
+
+L'essentiel à noter est que rien de tout cela ne diffère du cas mono-machine. La fédération change l'endroit où les instances s'exécutent, pas la manière dont elles sont câblées, et chaque machine exécute les mêmes octets que ceux résolus par la machine soumettante.
+
+## Ordonnancement, dégradation et défaillance [#ordering-degradation-and-failure]
+
+**Les consommateurs démarrent toujours après les producteurs, même entre machines.** `wrist_cam_inst` est en cours d'exécution sur le robot avant que `planner_inst` ne démarre dans le cloud, car l'emplacement `scene` du planificateur lui est lié. Le coordinateur calcule un ordre global unique et démarre les instances strictement une par une selon cet ordre, quelle que soit la machine de chacune, offrant ainsi la même garantie qu'un lancement mono-machine.
+
+La récupération et la compilation s'exécutent en revanche en parallèle entre les machines, puisque rien n'ordonne la compilation d'une machine par rapport à une autre. C'est là qu'un lancement passe l'essentiel de son temps, de sorte qu'un lancement sur deux machines ne dure pas deux fois plus longtemps.
+
+**Peppy garantit que la boucle d'asservissement ne traverse jamais le WAN.** Le placement regroupe la caméra, le bras et la politique sur un seul démon, si bien que la boucle à 200 Hz est entièrement locale par construction.
+
+**Peppy ne garantit pas la notification instantanée d'une partition.** Une instance pair arrêtée proprement ou morte produit une notification de dissolution inter-démons, mais un démon injoignable ne peut rien envoyer. Un nœud dont le comportement dépend de la fraîcheur des données gère donc son propre chien de garde d'obsolescence. Dans l'exemple, il s'agit de `subgoal_ttl_ms` : un sous-objectif fait autorité pendant deux secondes après son adoption par la politique, après quoi celle-ci se rabat sur son comportement local. La liaison montante est un *chemin d'amélioration*, pas une dépendance critique.
+
+**Un lancement réserve chaque participant avant de toucher quoi que ce soit.** La vérification préalable réserve chaque machine du lancement selon un principe tout ou rien : si une machine refuse, toutes les réservations tout juste acquises sont libérées et aucune stack n'est arrêtée nulle part. Une réservation couvre l'ensemble de la machine tant qu'elle dure. Un démon réservé refuse aussi les commandes locales `peppy node add`, `peppy node run`, `peppy node remove` et `peppy node stop`, en nommant le lancement et le coordinateur qui le détiennent, et `peppy stack list` affiche une ligne `Reserved for launch ...` précisant la commande exacte de réinitialisation permettant de la lever. Ces refus, ainsi que le refus d'une réservation alors qu'une autre opération occupe la stack de la machine, portent le type d'échec `busy` : la même commande peut réussir une fois ce lancement ou cette opération terminé. Un lancement échoue également avec `busy` lorsque chaque machine refusant sa réservation la refuse pour cause de `busy`.
+
+Une réservation dure tant que son coordinateur reste présent dans la fédération, et expire dès que son coordinateur disparaît : un coordinateur qui tombe libère les machines qu'il retenait plutôt que de les laisser bloquées. Le lancement suivant d'un coordinateur reprend également sa propre réservation obsolète, de sorte qu'une libération perdue ne bloque jamais la machine qui l'avait prise.
+
+Un participant redémarre ses propres instances selon leur [politique de redémarrage](/fr/guides/launch_files/#restart-policy) même lorsque le coordinateur est injoignable ; un redémarrage attend la diffusion aux autres démons des notifications de sa dernière sortie, ainsi que la fin d'un lancement, d'une compilation, d'un ajout, d'un retrait de stack ou d'un `peppy node remove` en cours sur ce démon.
+
+**Un épinglage impossible à honorer entraîne un refus, jamais un repli.** Un pair qui ne possède pas un contenu épinglé et ne peut pas joindre le dépôt épinglé refuse sa part du lancement et nomme l'emplacement injoignable. Un pair qui récupère le commit épinglé mais lit des octets différents de l'empreinte de l'épinglage refuse en nommant les deux empreintes, car cela indique que le dépôt distant a changé sous l'épinglage ou que l'emplacement s'est résolu autrement. Dans aucun des deux cas le pair ne se rabat sur une résolution de nom dans son propre cache : cela réintroduirait une résolution par machine au moment précis où personne ne regarde.
+
+**En cas d'échec, le lancement arrête et vide chaque tranche qu'il a démarrée.** Il n'y a pas de retour arrière (`rollback`), car un lancement REMPLACE la stack précédente : au moment où un échec peut survenir, il n'existe plus d'état antérieur vers lequel revenir. Peppy laisse à la place une tranche vide sur chaque machine touchée et nomme chacune d'elles. Si une machine est injoignable pour être nettoyée, elle est également nommée avec la marche à suivre : la nettoyer via `peppy stack reset` depuis cette machine, ou la cibler à distance via `peppy stack reset --core-node <name>`.
+
+```bash
+peppy stack reset --federated
+```
+
+arrête et nettoie toutes les tranches et réservations du lancement. La commande fonctionne depuis n'importe quelle machine de la fédération, y compris après un redémarrage du coordinateur, car elle *redécouvre* les cibles en interrogeant la fédération plutôt qu'en lisant une liste mémorisée : toute machine détenant une tranche **ou une réservation** est balayée, par identifiant de lancement lorsque le démon visé détient une tranche, et par son propre nom de coordinateur sinon. Un participant bloqué ne détenant qu'une réservation (parce que son lancement a échoué avant de peupler une tranche) reste donc joignable, et un démon dont un ancien lancement est devenu obsolète balaie selon les deux clés.
+
+Les deux formes acceptent le drapeau global `--core-node <name>` pour cibler un démon précis : `peppy stack reset --core-node <name>` nettoie cette seule machine (l'échappatoire mentionnée dans les refus de réservation), et l'ajout de `--federated` balaie tout le lancement auquel appartient ce démon.
+
+Sans `--federated`, `peppy stack reset` ne nettoie que la tranche d'un seul démon et vous indique ce qui continue de tourner :
+
+```
+Note: `cn-atlas-h100` holds one slice of launch `launch-brave-otter`,
+coordinated by `cn-robot-7`. This clears only this daemon's slice; the other
+participants keep running. Use `peppy stack reset --federated` to tear down
+the whole launch.
+```
+
+## Limites [#limits]
+
+- **Même version de Peppy sur chaque participant.** Une fédération aux versions hétérogènes est refusée lors de la vérification préalable, avant qu'aucune stack ne soit touchée.
+- **Un dépôt sur système de fichiers ne peut pas alimenter un déploiement placé sur une autre machine.** Un déploiement est épinglé à l'emplacement résolu dans le cache du coordinateur, et une entrée de dépôt système de fichiers (un répertoire enregistré avec `peppy repo add <path>`) correspond à un chemin lisible uniquement par le coordinateur. Deux solutions restent possibles : maintenir les instances de ce déploiement sur un seul nœud central, ou servir le nœud depuis un dépôt git que chaque machine peut récupérer. La même règle s'applique à un déploiement `exposures`, dont ce sont les documents d'exposition et les contrats qui sont épinglés.
+- **L'unité de cohérence d'octets est un lancement.** Deux lancements soumis alors qu'un dépôt évolue entre-temps peuvent exécuter des révisions différentes ; chaque lancement est cohérent en interne, et rien ne synchronise un lancement avec le suivant.
+- **Un chemin vers un fichier lanceur ne peut pas cibler un démon distant.** `peppy stack launch
+  ./my_launcher.json5 --core-node cn-atlas-h100` est refusé pour la même raison. Utilisez un lanceur issu d'un dépôt, ou exécutez la commande depuis la machine détenant le fichier.
+- **Aucun déplacement à chaud d'une instance en cours d'exécution.** Déplacer une instance vers une autre machine nécessite un nouveau lancement.
+
+## Ajouter des copies [#adding-copies]
+
+Lorsqu'un lanceur comprend un axe de composants `zero_or_more` ou `one_or_more`, vous pouvez ajouter et retirer dynamiquement des copies de cet axe pendant que le reste de la stack fédérée continue de fonctionner. Le coordinateur prend un instantané du lanceur au moment du lancement et compose chaque `join` à partir de cet instantané :
+
+```sh
+peppy stack launch physical
+peppy stack join openarm:alpha@jetson-1 --with openarm_v2
+peppy stack join openarm:bravo@jetson-2 --with openarm_v1,lerobot_recorder@cn-storage-box
+peppy stack list
+peppy stack remove bravo
+peppy stack reset --federated
+```
+
+**Placement et ciblage :**
+
+- Le nom d'une copie sert à la fois de lien de placement et de préfixe pour toutes les instances qu'elle crée.
+- Placez la machine de base d'une copie avec `OPTION:NAME@CORE_NODE` (sur `peppy stack join` ou `--join`), `--place NAME@CORE_NODE` (pour les copies listées dans le fichier lanceur), ou omettez `@CORE_NODE` pour l'exécuter sur le coordinateur.
+- Placez les éléments apportés par les sous-axes propres de la copie avec `option@CORE_NODE` ou `axis=option@CORE_NODE` lors du `join` (ou `NAME.option@CORE_NODE` au lancement). Dans l'exemple ci-dessus, `bravo` s'exécute sur `jetson-2` tandis que son `lerobot_recorder` s'exécute sur `cn-storage-box`.
+- Exécutez `join` et `remove` auprès du coordinateur (passez `--core-node <coordinator>` depuis une autre machine).
+
+**Réservations et machines hors ligne :**
+
+- La vérification préalable contrôle chaque machine cible de la copie et rejette le `join` avant toute modification si une machine requise est hors ligne (en listant les machines actives dans l'erreur).
+- Un `join` réserve toutes les machines qu'il touche : les machines propres de la copie, les machines hébergeant des fournisseurs auxquels elle se lie, les machines fournissant les horloges qu'elle lit et les machines hébergeant des instances dont elle agrandit l'ensemble de dépendances.
+- Si une machine hébergeant une instance dont l'ensemble doit grandir est hors ligne, `join` est refusé ; `remove` poursuit tout de même et signale quels ensembles n'ont pas pu être mis à jour sur la machine hors ligne. Les machines hors ligne non concernées ne bloquent ni `join` ni `remove`.
+
+**Cycle de vie de `join`, `remove` et `reset` :**
+
+- `launch` remplace chaque tranche participante ; `join` ajoute les instances de la copie à la tranche de chaque machine ; `remove` n'arrête que cette copie (et refuse tant qu'une autre instance lui est liée).
+- `remove` ainsi que le nettoyage après un `join` échoué arrêtent les instances de la copie une à une sur l'ensemble des machines dans l'ordre inverse de démarrage, en affichant une ligne avant chaque arrêt.
+- Lors d'un `remove`, les machines hors ligne sont ignorées avec un avertissement nommant les instances que vous devrez nettoyer avec `peppy stack reset` dès le retour de cette machine. Les machines actives ne détenant plus de tranche (parce que quelqu'un les a déjà réinitialisées) sont également ignorées avec une note.
+- `reset` annule tout `join` ou retrait en cours, attend le nettoyage et vide les tranches ciblées (passez `--federated` pour nettoyer chaque machine, y compris les machines touchées par un `join` annulé).
+
+Voir [Copies](/fr/guides/launch_files/#copies) pour les surcharges d'arguments, la syntaxe de placement de sous-axes et les listes de copies prêtes à être collées dans `peppy stack join`.
+
+## La flotte d'un lancement fédéré [#the-fleet-of-a-federated-launch]
+
+Dans une stack fédérée, le **démon coordinateur** possède la flotte : il sert `robot_leases:v1` (liste de la flotte, baux et arrêt) et `robot_membership:v1` (copies). Voir [Baux de robot et arrêt](/fr/advanced_guides/fleet/#federation).
+
+- **Vérification d'identité :** le coordinateur n'accepte un appel d'une instance distante sous cette identité que si le lancement l'a effectivement placée sur cette machine appelante.
+- **Signalement des processus :** chaque démon participant signale au coordinateur le démarrage et l'arrêt de chaque processus d'instance local, afin que la liste de la flotte reflète l'état logiciel de chaque robot sur toutes les machines.
+- **Routage :** toute cible démon sur n'importe quel participant (comme l'emplacement `fleet` d'un serveur MCP sur un robot) est routée automatiquement vers le coordinateur. Appeler directement les interfaces de flotte sur un participant non coordinateur est refusé avec une erreur nommant le coordinateur.
+- **Arrêter ou lever l'arrêt sur toute la stack** depuis n'importe quelle machine via `peppy stack halt` ou `peppy stack clear-halt`. Ces deux commandes, ainsi que les vérifications de mouvement de `peppy node call`, atteignent le coordinateur même lorsque `--core-node` nomme un participant.
+- **Inspecter la fédération** avec `peppy stack list` pour interroger chaque nœud central actif. La section du coordinateur affiche les copies, les baux et l'état d'arrêt. Avec `--core-node`, la commande n'affiche que la section du démon nommé.

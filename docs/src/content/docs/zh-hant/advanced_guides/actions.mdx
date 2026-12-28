@@ -1,0 +1,914 @@
+---
+title: 動作（Actions）
+description: 如何在 Peppy 中使用動作
+sidebar:
+  order: 4
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+動作（Actions）適用於執行期間需要進度回饋並支援取消的**長時間執行任務**。
+用戶端向動作節點送出目標（goal），節點在執行過程中可定期發送回饋（feedback），並在完成時回傳最終結果（result）。
+
+動作適用於導航、機械手臂移動，或任何需要隨時間推進並適合回報進度的操作。（若需要沒有明確終點的*持續性*雙向交換，例如內層控制迴圈而非獨立工作，請改用[配對](/zh-hant/advanced_guides/pairing/#pairing-vs-actions)。）完整通訊機制對照請參閱[選擇通訊模式](/zh-hant/advanced_guides/communication_patterns/)。
+
+單一節點可以同時**並行驅動同一個動作的多個目標**。每個獲准接受的目標都會取得專屬的 `GoalContext`（獨立擁有該目標的回饋串流、取消訊號與結果），因此單一伺服端可依據請求中的區分欄位（例如 `arm_id`）分派請求，並平行驅動多組獨立資源。框架會依 `goal_id` 將各用戶端的取消與結果請求路由至對應目標；至於是否接受第二個並行目標，則由您的目標處理器自行決定。
+
+## 動作生命週期 [#action-lifecycle]
+
+一個動作由建立在服務與主題之上的四條通訊通道構成：
+
+1. **目標（Goal）**（服務）：用戶端送出目標請求；伺服端決定接受或拒絕。
+2. **回饋（Feedback）**（主題）：伺服端在執行目標期間持續發佈進度更新。
+3. **取消（Cancel）**（服務）：用戶端可隨時請求仍在執行的目標停止；此請求代表送出一道訊號，工作端可選擇遵循或忽略。
+4. **結果（Result）**（服務）：伺服端完成後，用戶端透過此通道取得目標的最終狀態與結果。
+
+```
+Client                              Server
+  │                                    │
+  │──── fire_goal (request) ──────────>│
+  │<─── goal ack (+ GoalResponse) ─────│
+  │                                    │
+  │<─── feedback ──────────────────────│  (repeated)
+  │<─── feedback ──────────────────────│
+  │                                    │
+  │──── get_result (request) ─────────>│
+  │<─── ResultResponse ────────────────│
+```
+
+### 目標如何結束 [#how-a-goal-ends]
+
+首先，伺服端會**接受**或**拒絕**該目標。每個獲接受的目標最終皆會進入以下五種終止狀態之一：
+
+| 狀態 | 觸發條件 | 用戶端收到的內容 |
+| --- | --- | --- |
+| `completed` | 工作端呼叫 `complete(...)` | 結果酬載（成功）。 |
+| `failed` | 工作端呼叫 `fail(kind, message)` | 具型別的 `Failure`（`kind` 與 `message`），無結果酬載。 |
+| `cancelled` | 工作端呼叫 `complete_cancelled(reason, ...)` | 取消原因與結果酬載。 |
+| `abandoned` | 工作端未結束目標即釋放控點，或生產者終止 | 無。 |
+| `expired` | 目標已結束，但其結果已超過保留時間視窗 | 無。 |
+
+遭拒與失敗的目標都會攜帶結構化的**失敗類型（failure kind）**與訊息，讓呼叫端無須解析自由文字即可程式化決定重試、重新規劃或向上回報。允許的失敗類型為 Peppy 內建集合，加上該動作[合約](/zh-hant/advanced_guides/contract_implementation/#failure-kinds)所宣告的任何自訂類型：
+
+| `failure_kind` | 意義 |
+| --- | --- |
+| `attempt_failed` | 執行過程中未能達成目標。 |
+| `timeout` | 提供端內部的截止期限已屆滿。 |
+| `precondition_failed` | 未滿足所需的系統狀態或前置條件。 |
+| `resource_unavailable` | 目標機器人、肢體或主機離線或不存在。 |
+| `rejected` | 因其他原因拒絕該目標。 |
+
+Peppy 常駐程式在其自身介面上亦宣告了 `busy`（另一項堆疊、節點或儲存庫操作正在執行中，請於該操作結束後重試；請參閱[堆疊指令的結束方式](/zh-hant/guides/launch_files/#how-a-stack-command-ends)）。
+
+程式碼產生器會為每個動作產生具型別的 `FailureKind` 列舉與 `Failure(kind, message)` 型別：提供端無法送出未宣告的類型（在 Rust 為編譯錯誤，在 Python 為 `ValueError`；在 Python 中若 `message` 非 `str` 則拋出 `TypeError`），用戶端亦會將網路上收到的未宣告類型視為錯誤拒絕。由於失敗資訊於結果酬載之外傳遞，切勿在動作結果中加入 `success: false` 這類欄位。
+
+您可以使用 [`peppy node call`](/zh-hant/advanced_guides/calling_instances/) 從命令列呼叫任何動作，每種終止狀態皆對應獨立的結束狀態碼。
+
+## 提供動作 [#exposing-an-action]
+
+處理動作目標的節點會在 `peppy.json5` 的 `interfaces.actions.exposes` 底下宣告動作。
+每個動作定義 `name` 與說明其目標、回饋與結果的 [`description`](/zh-hant/reference/concepts/#descriptions)，並可定義 `goal_service`、`feedback_topic` 與 `result_service`：
+
+<Tabs>
+  <TabItem label="Python">
+    ```json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "brain",
+        tag: "v1",
+        description: ["The brain of a robot with arms: it moves an arm to a position on request. It needs no device."],
+      },
+      interfaces: {
+        actions: {
+          exposes: [
+            {
+              name: "move_arm",
+              description: "Move an arm to a position. The goal gives the arm and the position, each feedback gives the new position of the arm, and the result gives its final position.",
+              goal_service: {
+                request_message_format: {
+                  arm_id: "u16",
+                  desired_position: {
+                    $type: "array",
+                    $items: "i32",
+                    $length: 3
+                  }
+                }
+              },
+              feedback_topic: {
+                message_format: {
+                  new_position: {
+                    $type: "array",
+                    $items: "i32",
+                    $length: 3
+                  }
+                }
+              },
+              result_service: {
+                response_message_format: {
+                  final_position: {
+                    $type: "array",
+                    $items: "i32",
+                    $length: 3
+                  }
+                }
+              }
+            }
+          ],
+        },
+      },
+      execution: {
+        language: "python",
+        build_cmd: ["uv", "sync"],
+        run_cmd: ["uv", "run", "brain"]
+      },
+    }
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "brain",
+        tag: "v1",
+        description: ["The brain of a robot with arms: it moves an arm to a position on request. It needs no device."],
+      },
+      interfaces: {
+        actions: {
+          exposes: [
+            {
+              name: "move_arm",
+              description: "Move an arm to a position. The goal gives the arm and the position, each feedback gives the new position of the arm, and the result gives its final position.",
+              goal_service: {
+                request_message_format: {
+                  arm_id: "u16",
+                  desired_position: {
+                    $type: "array",
+                    $items: "i32",
+                    $length: 3
+                  }
+                }
+              },
+              feedback_topic: {
+                message_format: {
+                  new_position: {
+                    $type: "array",
+                    $items: "i32",
+                    $length: 3
+                  }
+                }
+              },
+              result_service: {
+                response_message_format: {
+                  final_position: {
+                    $type: "array",
+                    $items: "i32",
+                    $length: 3
+                  }
+                }
+              }
+            }
+          ],
+        },
+      },
+      execution: {
+        language: "rust",
+        build_cmd: ["cargo", "build", "--release"],
+        run_cmd: ["./target/release/brain"]
+      },
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+`goal_service` 的酬載與 `result_service` 的回應皆為選填：當對應酬載不包含任何欄位時，可省略 `goal_service.request_message_format`、`goal_service.response_message_format` 與 `result_service.response_message_format` 任一項目。例如，`calibrate` 動作沒有目標參數時可省略 `goal_service.request_message_format`，而只通知完成的 `result_service` 也可省略 `response_message_format`。`result_service` 區塊本身亦為選填：未宣告該區塊的動作依然可以透過 `complete`、`fail` 或 `complete_cancelled` 結束目標，僅結果為空。
+
+`result_service` 絕不攜帶使用者自訂的請求。`get_result` 呼叫透過框架在 `fire_goal` 時指派的 `goal_id` 與對應目標關聯，因此結果端唯一可宣告的酬載為 `response_message_format`（由生產者透過 `complete` 或 `complete_cancelled` 提供）。宣告 `result_service.request_message_format` 會在解析設定時遭到拒絕，因為任何產生的 API、網路訊息或生產者處理函式皆無法讀取它。
+
+`feedback_topic` 區塊為選填：不需要串流進度的動作可直接省略。但只要宣告了 `feedback_topic`，其 `message_format` 即為必填且不可為空：每則回饋訊息都必須攜帶非空酬載，因為空酬載已保留作為框架針對各目標的串流結束訊號（請參閱[接收回饋](#receiving-feedback)）。宣告缺少 `message_format` 或內容為空的 `feedback_topic` 會在解析設定時遭到拒絕，Rust 與 Python 節點行為一致。
+
+回饋為純即時資料：`feedback_topic` 不接受 `retention`。伺服端一律以 `reliable` 設定檔的參數發佈回饋；產生的程式碼不會讀取 `feedback_topic` 上的 `qos_profile` 鍵名。用戶端則透過 `fire_goal` 的回饋緩衝上限參數決定其控點最多保留多少則未讀回饋訊息（請參閱[接收回饋](#receiving-feedback)）。
+
+### 處理目標 [#handling-goals]
+
+執行 `peppy node sync` 後，程式碼產生器會於 `peppygen::exposed_actions` 底下為每個提供的動作建立模組。
+先呼叫 `ActionHandle::expose` 建立動作，再進入迴圈接受目標。`handle_goal_next_request` 會以 `GoalContext` 回傳下一個*獲接受*的目標；遭拒的目標會由框架自動回覆並略過，因此接受迴圈只會在目標串流關閉時（節點正在關閉）才結束。請為每個 context 啟動獨立的工作任務以並行處理各個目標；每個 context 獨立擁有該目標的回饋、取消訊號與結果，彼此絕不互相干擾：
+
+<Tabs>
+  <TabItem label="Python">
+```python
+import asyncio
+
+from peppygen import NodeBuilder
+from peppygen.exposed_actions import move_arm
+
+
+# Drive one accepted goal concurrently with any others already running. The
+# context owns this goal's feedback, cancel signal, and result.
+async def drive(ctx):
+    # Feedback goes through this goal's context, not a shared slot.
+    await ctx.publish_feedback([7, 31, 43])
+    # Deliver the result for this specific goal; the client's
+    # get_result(handle) is routed back here by goal_id.
+    await ctx.complete([98, 4, 26])
+
+
+async def run_action(node_runner):
+    action = await move_arm.ActionHandle.expose(node_runner)
+
+    # The decider sets the concurrency policy: e.g. refuse a goal for a busy
+    # arm_id. Refused goals are answered and skipped internally.
+    def decide(request):
+        print(
+            f"goal from {request.instance_id}: arm_id={request.data.arm_id} "
+            f"desired={request.data.desired_position}",
+            flush=True,
+        )
+        return move_arm.GoalDecision.accept()
+
+    while True:
+        ctx = await action.handle_goal_next_request(decide)
+        if ctx is None:
+            break  # goal stream closed (node shutting down)
+        asyncio.create_task(drive(ctx))
+
+
+async def setup(parameters, node_runner):
+    # Spawn the accept loop so setup returns and the node starts serving.
+    return [asyncio.create_task(run_action(node_runner))]
+
+
+def main():
+    NodeBuilder().run(setup)
+
+
+if __name__ == "__main__":
+    main()
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::exposed_actions::move_arm;
+use peppygen::{NodeBuilder, Parameters, Result};
+
+fn main() -> Result<()> {
+    NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+        let mut action = move_arm::ActionHandle::expose(&node_runner).await?;
+
+        // Spawn the accept loop so this setup closure returns and the node
+        // starts serving. The loop runs for the life of the node.
+        tokio::spawn(async move {
+            // Each call returns the next accepted goal; refused goals are
+            // answered and skipped, so the loop ends only when the stream
+            // closes (None) or errors.
+            while let Ok(Some(ctx)) = action
+                .handle_goal_next_request(|request| -> Result<move_arm::GoalDecision> {
+                    println!(
+                        "goal from {}: arm_id={} desired={:?}",
+                        request.instance_id, request.data.arm_id, request.data.desired_position
+                    );
+                    // The decider sets the concurrency policy: e.g. refuse a
+                    // goal for a busy `arm_id`.
+                    Ok(move_arm::GoalDecision::accept())
+                })
+                .await
+            {
+                // Drive this goal concurrently with any others already running.
+                tokio::spawn(async move {
+                    // Feedback goes through this goal's context, not a shared slot.
+                    ctx.publish_feedback([7, 31, 43]).await.ok();
+                    // Deliver the result for this specific goal; the client's
+                    // get_result(handle) is routed back here by goal_id.
+                    ctx.complete([98, 4, 26]).await.ok();
+                });
+            }
+        });
+
+        Ok(())
+    })
+}
+```
+  </TabItem>
+</Tabs>
+
+`GoalDecision` 用於控制目標准入。准入決定與拒絕的失敗資訊會由框架包裝在目標回覆之外的信封中傳輸，不會出現在您的結構描述裡：`GoalResponse` 僅包含您在 `goal_service.response_message_format` 中宣告的欄位，框架絕不會額外插入 `accepted` 或錯誤欄位。
+
+- `GoalDecision::accept()`（Python 為 `GoalDecision.accept()`）接受目標、回覆用戶端並產出一個 `GoalContext`。若動作宣告了 `response_message_format`，建構函式則改為接收該回應：`GoalDecision::accept(response)`。
+- `GoalDecision::refuse(kind, message)`（Python 為 `GoalDecision.refuse(kind, message)`）以該動作的[失敗類型](#how-a-goal-ends)與訊息拒絕目標：用戶端在其控點上會看見 `accepted == false` 與該失敗資訊，伺服端不會建立 context，接受迴圈則自動繼續處理下一個目標。拒絕回覆不攜帶目標回應酬載。此處即為強制執行各資源並行上限的位置。
+
+在 Python 中，建構函式 `GoalDecision(response, refusal)` 僅接受「帶有宣告回應的接受」或「不帶回應的拒絕」，任何其他組合皆會拋出 `ValueError`。伺服端在回覆目標前，會將決策函式回傳的結果重新驗證並建構為當前動作的決定，因此跨兩個動作共用的決策函式可以回傳任一動作的決定。若決策函式拋出例外，或回傳當前提供動作無法送出的決定（例如使用動作未宣告的失敗類型拒絕，或接受時缺少已宣告的回應），系統會以 `attempt_failed` 搭配錯誤文字拒絕該目標：無效決定不會傳上網路，用戶端仍會收到明確回覆，伺服端也會繼續處理下一個目標。在 Rust 中，決策函式回傳 `Err` 時行為相同：目標以 `attempt_failed` 與文字 `the goal decider failed: <error>` 遭到拒絕，而 `handle_goal_next_request` 會持續輪詢。
+
+若目標請求的位元組無法解碼為宣告的 `request_message_format`（例如缺少欄位或固定長度陣列長度錯誤），該請求絕不會進入您的決策函式：產生的伺服端會直接以 `rejected` 搭配解碼錯誤訊息拒絕，並繼續處理後續目標。用戶端傳送了不符合伺服端格式的資料，理應由用戶端收到錯誤，而不應中斷伺服端服務。
+
+傳入決策函式的 `GoalRequest` 包含以下屬性：
+- `instance_id`：送出目標的用戶端實例 ID。生產者不感知繫結關係，不知道此目標來自用戶端的哪個插槽。
+- `core_node`：呼叫端所在的核心節點名稱。
+- `data`：反序列化後的目標參數（僅於定義了 `request_message_format` 時存在）。
+
+`GoalContext`（`ctx`）是驅動該目標所需的唯一控點：
+- `ctx.request()`：已解碼的 `GoalRequest`。
+- `ctx.goal_id()`：此目標的關聯識別碼。
+- `ctx.sender()`（Rust）：送出此目標的程序資訊（請參閱[隨發送端結束的目標](#goals-that-end-with-their-sender)）。
+- `ctx.publish_feedback(...)`：在此目標的串流上發佈一則回饋訊息。
+- `ctx.cancel_signal()`／`ctx.is_cancelled()`／`ctx.cancel_cause()`：觀察取消訊號與取消原因（見下文）。在 Python 中，`ctx.cancel_reason()` 會以文字回傳該取消原因。
+- `ctx.complete(...)`：以結果結束目標（成功）。
+- `ctx.fail(kind, message)`：以該動作的失敗類型與訊息將目標結束為失敗，不帶結果。
+- `ctx.complete_cancelled(reason, ...)`：以指定的 `reason` 與結果將目標結束為已取消。
+
+`complete`、`fail` 與 `complete_cancelled` 三者之中以最先呼叫者決定目標結局，後續呼叫皆不會產生效果。
+
+生產者只需提供一次動作，即可服務所有向它發起目標的用戶端。先啟動生產者或先啟動用戶端皆完全合法。
+
+若要強制執行並行上限（例如每支手臂同時僅能執行一個目標），請拒絕目標手臂正處於忙碌狀態的新目標，並在目標結束時釋放該手臂。決策函式與各目標的工作任務共用忙碌集合：
+
+<Tabs>
+  <TabItem label="Python">
+```python
+# Arms currently driving a goal. Shared by the decider and the workers;
+# asyncio is single-threaded, so a plain set is safe here.
+busy: set[int] = set()
+
+
+async def drive(ctx):
+    arm_id = ctx.request().data.arm_id
+    await ctx.complete([98, 4, 26])
+    # Release the arm so future goals for it are accepted again.
+    busy.discard(arm_id)
+
+
+def decide(request):
+    arm_id = request.data.arm_id
+    if arm_id in busy:
+        # The failure rides back to the client in the goal ack.
+        return move_arm.GoalDecision.refuse(
+            move_arm.FailureKind.REJECTED, f"arm {arm_id} is already moving"
+        )
+    busy.add(arm_id)
+    return move_arm.GoalDecision.accept()
+
+
+while True:
+    ctx = await action.handle_goal_next_request(decide)
+    if ctx is None:
+        break
+    asyncio.create_task(drive(ctx))
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
+
+// Arms currently driving a goal. Shared by the decider and the workers.
+let busy: Arc<Mutex<HashSet<u16>>> = Arc::new(Mutex::new(HashSet::new()));
+
+while let Ok(Some(ctx)) = action
+    .handle_goal_next_request({
+        let busy = Arc::clone(&busy);
+        move |request| -> Result<move_arm::GoalDecision> {
+            // `HashSet::insert` returns false when the arm is already busy.
+            if busy.lock().unwrap().insert(request.data.arm_id) {
+                Ok(move_arm::GoalDecision::accept())
+            } else {
+                // The failure rides back to the client in the goal ack.
+                Ok(move_arm::GoalDecision::refuse(
+                    move_arm::FailureKind::Rejected,
+                    format!("arm {} is already moving", request.data.arm_id),
+                ))
+            }
+        }
+    })
+    .await
+{
+    let busy = Arc::clone(&busy);
+    tokio::spawn(async move {
+        let arm_id = ctx.request().data.arm_id;
+        ctx.complete([98, 4, 26]).await.ok();
+        // Release the arm so future goals for it are accepted again.
+        busy.lock().unwrap().remove(&arm_id);
+    });
+}
+```
+  </TabItem>
+</Tabs>
+
+### 讓目標失敗 [#failing-a-goal]
+
+無法完成目標的工作端可透過 `fail` 結束目標，並提供該動作的失敗類型與訊息。失敗的目標不回傳結果，避免用戶端讀到僅用來表達失敗的結果物件：
+
+<Tabs>
+  <TabItem label="Python">
+```python
+async def drive(ctx):
+    plan = await plan_motion(ctx.request().data.desired_position)
+    if plan is None:
+        await ctx.fail(move_arm.FailureKind.ATTEMPT_FAILED, "no plan to the target")
+        return
+    await ctx.complete(plan.final_position)
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+tokio::spawn(async move {
+    let Some(plan) = plan_motion(ctx.request().data.desired_position).await else {
+        ctx.fail(move_arm::FailureKind::AttemptFailed, "no plan to the target")
+            .await
+            .ok();
+        return;
+    };
+    ctx.complete(plan.final_position).await.ok();
+});
+```
+  </TabItem>
+</Tabs>
+
+合約可宣告專屬的自訂失敗類型，例如以 `unreachable` 表示「無法規劃抵達目標的路徑」。實作該合約的節點動作即會一併取得這些列舉值：Rust 為 `FailureKind::Unreachable`，Python 為 `FailureKind.UNREACHABLE`。
+
+### 處理取消請求 [#handling-cancellation]
+
+工作端透過 `ctx.cancel_signal()` 回應**自身目標**的取消訊號，當該 `goal_id` 收到呼叫端的取消請求或[發送端已消失](#goals-that-end-with-their-sender)時，該訊號即會觸發。`ctx.cancel_cause()` 可判斷來源：Rust 為 `CancelCause::Caller` 或 `CancelCause::SenderGone`（`CancelCause::reason()` 回傳文字說明），Python 為 `"caller"` 或 `"sender_gone"`（`ctx.cancel_reason()` 回傳文字說明）。將該訊號與目標工作一併等待，並以 `complete_cancelled` 附上原因與結果結束目標：
+
+<Tabs>
+  <TabItem label="Python">
+```python
+async def drive(ctx):
+    cancel_task = asyncio.ensure_future(ctx.cancel_signal())
+    work_task = asyncio.ensure_future(run_arm(ctx.request().data.arm_id))
+    done, pending = await asyncio.wait(
+        [cancel_task, work_task], return_when=asyncio.FIRST_COMPLETED
+    )
+    for task in pending:
+        task.cancel()
+
+    if cancel_task in done:
+        # This goal received its cancel signal; wind down and report it.
+        await ctx.complete_cancelled(
+            ctx.cancel_reason(), False, None, last_known_position
+        )
+    else:
+        outcome = work_task.result()
+        for position in outcome.steps:
+            await ctx.publish_feedback(position)
+        await ctx.complete(outcome.final_position)
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+tokio::spawn(async move {
+    tokio::select! {
+        outcome = run_arm(ctx.request().data.arm_id) => {
+            for position in outcome.steps {
+                ctx.publish_feedback(position).await.ok();
+            }
+            ctx.complete(outcome.final_position).await.ok();
+        }
+        _ = ctx.cancel_signal() => {
+            // This goal received its cancel signal; wind down and report it.
+            let reason = ctx.cancel_cause().map_or("cancelled", |cause| cause.reason());
+            ctx.complete_cancelled(reason, false, None, last_known_position)
+                .await
+                .ok();
+        }
+    }
+});
+```
+  </TabItem>
+</Tabs>
+
+取消請求由框架**自動確認**：用戶端的 `cancel_goal` 會回傳具型別的 `CancelState`：`Signalled` 表示該 `goal_id` 對應的目標正在執行且訊號已送達；`AlreadyTerminal` 表示目標早已結束；`Unknown` 表示找不到該目標。`Signalled` 僅代表訊號*已送達*，不代表*必然會停止*，工作端仍可自行決定忽略該訊號並繼續執行。目標的最終命運由工作端決定：後續呼叫 `get_result` 取得的即為工作端呼叫 `complete_cancelled`（或 `complete`、`fail`）所寫入的結局。最先執行的終止呼叫會生效；當目標結束時，框架會關閉此目標的回饋串流，讓用戶端的 `on_next_feedback_message` 迴圈得以正常退出。正常關閉並非串流結束的唯一方式：若生產者實例在目標執行中途終止，用戶端迴圈會改以生產者離線錯誤結束（請參閱[接收回饋](#receiving-feedback)）。單一目標的取消絕不會影響其他並行目標。
+
+若某個介面成員會終止其他用戶端的目標（例如終止所有進行中移動的 `stop` 指令），請對每個目標呼叫 `complete_cancelled` 並提供專屬原因（如 `"stopped by a stop request"`）。這些目標的用戶端即可透過 `Cancelled` 結果讀取該原因。
+
+### 隨發送端結束的目標 [#goals-that-end-with-their-sender]
+
+若發起目標的用戶端程序終止或斷線，Peppy 會自動取消其所有進行中的目標，避免機器人在呼叫端消失後仍持續動作。每個用戶端皆會宣告一個存在權杖；當該存在訊號消失（經兩次探測確認）且經過該動作的**發送端寬限期（sender grace）**後，伺服端便會向來自該發送端的每個進行中目標送出原因為 `SenderGone`（Python 中為 `"sender_gone"`）的取消訊號。
+
+發送端寬限期預設為 `0`（立即取消）。僅當用戶端預期會短暫重啟並恢復追蹤原有目標時（例如機器人初始化程式），才需調高此數值：
+
+<Tabs>
+  <TabItem label="Python">
+```python
+action = await move_arm.ActionHandle.expose(node_runner)
+await action.set_sender_grace(5.0)  # seconds
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+let action = move_arm::ActionHandle::expose(&node_runner).await?;
+action.set_sender_grace(std::time::Duration::from_secs(5));
+```
+  </TabItem>
+</Tabs>
+
+新的寬限期會套用於此呼叫之後才偵測到離線的發送端。
+
+## 使用動作 [#consuming-an-action]
+
+發送目標的節點會在 `interfaces.actions.consumes` 底下宣告其使用的動作。
+相依項目宣告於 `manifest.depends_on`，並於介面中透過 `link_id` 參照：
+
+<Tabs>
+  <TabItem label="Python">
+    ```json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "controller",
+        tag: "v1",
+        description: ["A controller that sends the goals of its arm motions to a brain. It needs no device."],
+        depends_on: {
+          nodes: [
+            { name: "brain", tag: "v1", link_id: "brain" },
+          ]
+        },
+      },
+      interfaces: {
+        actions: {
+          consumes: [
+            {
+              link_id: "brain",  // References depends_on.nodes[].link_id
+              name: "move_arm",        // Action name on that node
+            },
+          ],
+        },
+      },
+      execution: {
+        language: "python",
+        build_cmd: ["uv", "sync"],
+        run_cmd: ["uv", "run", "controller"]
+      },
+    }
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "controller",
+        tag: "v1",
+        description: ["A controller that sends the goals of its arm motions to a brain. It needs no device."],
+        depends_on: {
+          nodes: [
+            { name: "brain", tag: "v1", link_id: "brain" },
+          ]
+        },
+      },
+      interfaces: {
+        actions: {
+          consumes: [
+            {
+              link_id: "brain",  // References depends_on.nodes[].link_id
+              name: "move_arm",        // Action name on that node
+            },
+          ],
+        },
+      },
+      execution: {
+        language: "rust",
+        build_cmd: ["cargo", "build", "--release"],
+        run_cmd: ["./target/release/controller"]
+      },
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+:::note
+預設情況下，`node add` 與 `node sync` 指令要求所有相依節點皆已存在於節點堆疊中，以便產生正確的介面程式碼。當相依節點不在堆疊中時，請加上 `peppy node sync --include-repositories`（`-r`），讓常駐程式改由[儲存庫快取](/zh-hant/advanced_guides/repositories/#syncing-against-repositories)解析這些相依項目。
+:::
+
+### 發起目標 [#firing-a-goal]
+
+程式碼產生器會於 `peppygen::consumed_actions` 底下為每個使用的動作建立模組。
+使用 `fire_goal` 送出目標，接著監聽回饋並請求結果：
+
+<Tabs>
+  <TabItem label="Python">
+```python
+import asyncio
+
+from peppygen import NodeBuilder
+from peppygen.consumed_actions.brain import move_arm
+
+
+async def run(node_runner):
+    # `one`: the accessor returns the slot's sole producer directly.
+    arm = move_arm.bound_producer(node_runner)
+    request = move_arm.GoalRequest(arm_id=7, desired_position=[10, 20, 30])
+    action_handle = await move_arm.ActionHandle.fire_goal(
+        node_runner,
+        arm,                    # which bound instance executes the goal
+        request,
+        5.0,                    # timeout (seconds)
+        feedback_bound=None,    # unread feedback messages kept; None: 1024
+    )
+    if action_handle.refusal is not None:
+        print(
+            f"goal refused kind={action_handle.refusal.kind.value} "
+            f"message={action_handle.refusal.message}",
+            flush=True,
+        )
+
+
+async def setup(parameters, node_runner):
+    return [asyncio.create_task(run(node_runner))]
+
+
+def main():
+    NodeBuilder().run(setup)
+
+
+if __name__ == "__main__":
+    main()
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::consumed_actions::brain::move_arm;
+use peppygen::{DEFAULT_FEEDBACK_BOUND, NodeBuilder, Parameters, Result};
+use std::time::Duration;
+
+fn main() -> Result<()> {
+    NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+        // `one`: the accessor returns the slot's sole producer directly.
+        let arm = move_arm::bound_producer(&node_runner);
+        let request = move_arm::GoalRequest {
+            arm_id: 7,
+            desired_position: [10, 20, 30],
+        };
+        let action_handle = move_arm::ActionHandle::fire_goal(
+            &node_runner,
+            arm,                    // which bound instance executes the goal
+            Duration::from_secs(5), // timeout
+            request,
+            DEFAULT_FEEDBACK_BOUND, // unread feedback messages kept: 1024
+        )
+        .await?;
+
+        if let Some(refusal) = &action_handle.refusal {
+            println!("goal refused kind={} message={}", refusal.kind, refusal.message);
+        }
+
+        Ok(())
+    })
+}
+```
+  </TabItem>
+</Tabs>
+
+無論插槽[基數](/zh-hant/advanced_guides/topics/#dependency-cardinality)為何（包含預設的 `one`），`fire_goal` 皆要求呼叫端傳入一個明確目標，由插槽依基數定型的存取函式取得（`one` 插槽為不會失敗的單數 `bound_producer()`，`zero_or_one` 插槽為回傳 `Option` 的同名函式，空缺插槽沒有目標可發起而需先分支判斷，多基數插槽則為 `bound_producers()`，在 `one_or_more` 下永不為空）。目標必須屬於該插槽自身的集合；任何其他目標皆會在目標送出網路前直接以執行時期錯誤失敗。若要對多基數插槽中的每個已繫結生產者都發起目標，只需對 `bound_producers()` 跑普通迴圈；回傳的每個控點都會各自驅動獨立的回饋串流、取消與結果，行為與單一目標完全一致。
+
+`fire_goal` 回傳一個 `ActionHandle`。其中的 `accepted` 旗標與 `refusal` 取自框架的目標確認信封：`refusal` 是遭拒目標的 `Failure`（包含此動作的[失敗類型](#how-a-goal-ends) `kind` 與 `message`），獲接受的目標則沒有此值。當動作宣告了 `response_message_format` 時，獲接受目標的 `data` 欄位會存放該宣告的目標回應；遭拒的目標則無回應。控點會持續鎖定所選目標：目標提交、回饋、結果查詢與取消全程固定在同一生產者上，任何階段皆不使用萬用字元、備援生產者、探索機制或自動切換目標。後續的回饋、結果與取消呼叫皆透過此控點進行。您可以同時並行發起多個目標，每個目標各回傳一個獨立控點，讓伺服端平行驅動。
+
+### 接收回饋 [#receiving-feedback]
+
+在控點上呼叫 `on_next_feedback_message` 即可接收回饋。標準寫法是以迴圈持續讀取回饋，直到遇到終止錯誤結束串流：
+
+<Tabs>
+  <TabItem label="Python">
+```python
+import peppylib
+
+while True:
+    try:
+        feedback = await action_handle.on_next_feedback_message()
+        print(f"new_position={feedback.new_position}", flush=True)
+    except ConnectionError:
+        break  # producer instance died; get_result yields ABANDONED
+    except peppylib.FeedbackOverflowError:
+        break  # this caller fell behind its bound; the handle cancelled the goal
+    except Exception:
+        break  # the goal ended
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::Error;
+
+loop {
+    match action_handle.on_next_feedback_message().await {
+        Ok(feedback) => println!("new_position={:?}", feedback.new_position),
+        Err(Error::ActionFeedbackProducerGone { .. }) => {
+            break; // producer instance died; get_result yields Abandoned
+        }
+        Err(Error::ActionFeedbackOverflow { bound, .. }) => {
+            // This caller fell behind by more than `bound` unread messages;
+            // the handle cancelled the goal.
+            println!("lost feedback beyond {bound} unread messages");
+            break;
+        }
+        Err(_) => break, // the goal ended
+    }
+}
+```
+  </TabItem>
+</Tabs>
+
+控點尚未讀取的回饋會暫存於其緩衝區中。緩衝區會完整保留**每一則**訊息直到被讀取，上限為您在 `fire_goal` 中傳入的回饋上限（未讀訊息筆數；Rust 預設為 `DEFAULT_FEEDBACK_BOUND` 即 1024，Python 傳入 `feedback_bound=None` 套用相同預設值）。串流結束訊號一律會被保留。接收端永遠不會等待控點讀取：無論回饋較晚讀取或從未讀取，都不會阻塞 `get_result` 或傳給節點的任何其他訊息。
+
+當控點積壓的未讀訊息超過上限時，即發生**溢位（overflow）**：緩衝區會丟棄未讀訊息，且不再接收後續訊息。由於已開始讀取回饋的控點代表呼叫端正在追蹤目標進度，從第一次讀取起一旦發生溢位，控點便會立即取消該目標，下一次讀取亦會將遺失回報為錯誤 `ActionFeedbackOverflow`（Python 為 `peppylib.FeedbackOverflowError`），確保用戶端絕不會在不知情的情況下漏接回饋訊息。相對地，從未讀取回饋的控點不會取消目標：緩衝區僅停在上限，而 `get_result` 仍照常回傳最終結果。請設定足以容納用戶端落後幅度的緩衝上限，或隨訊息抵達即時讀取回饋。
+
+每個目標各自擁有以 `goal_id` 定址的獨立回饋串流，即使同一伺服端同時執行多個目標，某目標的回饋也絕不會流入其他控點。共有三種終止錯誤會結束讀取迴圈：
+
+- **正常關閉**（`ActionFeedbackChannelClosed`；Python 為 `RuntimeError`）：伺服端已關閉此目標的串流，代表工作端已結束目標（`complete`、`fail` 或 `complete_cancelled`），或未結束即放棄目標（提前回傳或 panic）。請接著呼叫 `get_result` 取得最終結果。
+- **生產者離線**（`ActionFeedbackProducerGone`；Python 為 `ConnectionError`）：此目標鎖定的生產者實例未關閉串流即終止（程序遭強制終止或主機斷線）。仍在傳輸中的回饋（包含成功送出的正常關閉訊號）會先被讀盡，因此正常關機絕不會被誤判為生產者離線。收到此錯誤後，呼叫 `get_result` 會解析為 `Abandoned`。
+- **溢位**（`ActionFeedbackOverflow`；Python 為 `peppylib.FeedbackOverflowError`）：呼叫端落後超過回饋上限，控點已自動取消目標。接著呼叫 `get_result` 會取得工作端結束該目標的結果（通常為 `Cancelled`）。
+
+無論遇到哪種情況，讀取回饋的用戶端必定會結束，而不會無限期掛起。在 Python 中，若需將前兩者與正常關閉區分開來，請在通用 `except` 之前先攔截 `ConnectionError` 與 `peppylib.FeedbackOverflowError`；單純使用 `except Exception` 則會將三者一併視為串流結束。
+
+:::note
+生產者終止是透過存活探測確認的，因此若傳輸中斷（例如路由器重啟）的時間超過確認視窗，即使程序本身仍存活，仍可能回報生產者離線。在消費端看來，`Abandoned` 依然是正確的解讀，因為該目標的結果已無法取得。
+:::
+
+### 取得結果 [#getting-the-result]
+
+在控點上呼叫 `get_result` 以請求最終結果。此呼叫依 `goal_id` 路由至對應目標，並會**暫停等待直到目標進入明確的終止狀態**，接著回傳具型別的結果：
+
+<Tabs>
+  <TabItem label="Python">
+```python
+result = await action_handle.get_result(5.0)
+
+if result.status == move_arm.ResultStatus.COMPLETED:
+    print(f"completed at {result.data.final_position}", flush=True)
+elif result.status == move_arm.ResultStatus.FAILED:
+    print(
+        f"failed: kind={result.failure.kind.value} message={result.failure.message}",
+        flush=True,
+    )
+elif result.status == move_arm.ResultStatus.CANCELLED:
+    print(
+        f"cancelled ({result.cancel_reason}) at {result.data.final_position}",
+        flush=True,
+    )
+elif result.status == move_arm.ResultStatus.ABANDONED:
+    print("the worker abandoned the goal without producing a result", flush=True)
+elif result.status == move_arm.ResultStatus.EXPIRED:
+    print("the result expired before it was fetched", flush=True)
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+let result = action_handle.get_result(Duration::from_secs(5)).await?;
+
+match result.outcome {
+    move_arm::ResultOutcome::Completed(data) => {
+        println!("completed at {:?}", data.final_position)
+    }
+    move_arm::ResultOutcome::Failed(failure) => {
+        println!("failed: kind={} message={}", failure.kind, failure.message)
+    }
+    move_arm::ResultOutcome::Cancelled { reason, data } => {
+        println!("cancelled ({reason}) at {:?}", data.final_position)
+    }
+    move_arm::ResultOutcome::Abandoned => {
+        println!("the worker abandoned the goal without producing a result")
+    }
+    move_arm::ResultOutcome::Expired => {
+        println!("the result expired before it was fetched")
+    }
+}
+```
+  </TabItem>
+</Tabs>
+
+對仍在執行的目標發起結果查詢會**暫停等待（park）**至目標進入終止狀態再回傳具型別結果，因此您可以隨時呼叫 `get_result`，轉發／中繼節點不必費心配合工作端的生命週期抓準呼叫時機。回傳結果（Rust 為 `ResultOutcome` 列舉；Python 為 `result.status` 搭配 `result.data`、`result.failure` 與 `result.cancel_reason`）精確說明目標結局：
+
+- **`Completed`**：工作端透過 `complete` 交付了結果；目標成功，酬載位於 `data`。
+- **`Failed`**：工作端透過 `fail` 結束目標；`Failure` 提供失敗類型與訊息，且無結果酬載。
+- **`Cancelled`**：工作端透過 `complete_cancelled` 結束目標；結果提供 `reason`（Python 中為 `cancel_reason`），酬載位於 `data`。
+- **`Abandoned`**：工作端未交付結果即釋放目標（提前回傳或 panic），或生產者實例於目標執行途中終止。若生產者已確認離線，結果查詢會直接解析為 `Abandoned`，不會永久掛起。
+- **`Expired`**：目標雖已結束，但其結果僅保留有限時間（預設為 30&nbsp;秒）且已逾時，或結果已被逐出快取。
+
+終止結果會在該保留時間視窗內保持可擷取狀態，且期間內可重複查詢多次，使中繼轉發流程更可靠。若等待時間超過呼叫端自訂的 `timeout`，則與一般請求一樣回傳逾時錯誤。
+
+### 取消目標 [#cancelling-a-goal]
+
+在控點上呼叫 `cancel_goal` 可請求取消該特定目標，並回傳具型別的 `CancelState`：
+
+<Tabs>
+  <TabItem label="Python">
+```python
+cancel_response = await action_handle.cancel_goal(5.0)
+
+if cancel_response.state == move_arm.CancelState.SIGNALLED:
+    print("cancel delivered to a live goal", flush=True)
+elif cancel_response.state == move_arm.CancelState.ALREADY_TERMINAL:
+    print("goal had already finished", flush=True)
+elif cancel_response.state == move_arm.CancelState.UNKNOWN:
+    print("no goal with that id is known", flush=True)
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+let cancel_response = action_handle.cancel_goal(Duration::from_secs(5)).await?;
+
+match cancel_response.state {
+    move_arm::CancelState::Signalled => println!("cancel delivered to a live goal"),
+    move_arm::CancelState::AlreadyTerminal => println!("goal had already finished"),
+    move_arm::CancelState::Unknown => println!("no goal with that id is known"),
+}
+```
+  </TabItem>
+</Tabs>
+
+`CancelState` 回報取消請求查詢到的目標狀態：
+
+- **`Signalled`**：進行中的目標已收到取消訊號。代表訊號*已送達*，但不保證*必然停止*，工作端仍可忽略它。
+- **`AlreadyTerminal`**：目標早已進入終止狀態，因此無須取消。即使結果已被逐出，系統仍會透過有上限的墓碑記錄（tombstone）集合記住已終止目標並回傳此狀態。
+- **`Unknown`**：查無此 `goal_id` 的目標（從未存在，或其墓碑記錄已超出上限而被清除）。
+
+取消請求僅作用於此目標，不影響其他並行目標。若要得知目標的最終狀態，請呼叫 `get_result`：若工作端以 `complete_cancelled` 回應，您會收到附帶原因的 `Cancelled`；若工作端忽略取消並正常完成，則會收到 `Completed`。
+
+## 繫結與路由 [#bindings-and-routing]
+
+動作的路由與主題及服務採用相同的消費者端主導模型。繫結 `KEY: VALUE` 會從生產者實例 `VALUE` 建立一條私有通道連往用戶端的指定插槽；動作伺服端本身完全不感知繫結。
+
+動作插槽透過其繫結解析目標：產生的 `fire_goal` 會核對呼叫端選定的目標是否位於插槽的已繫結集合內，並將目標、取消、結果與回饋四條通道全部鎖定至該單一生產者完整的 `(core_node, instance_id)` 網路位址。插槽可繫結的生產者數量由其宣告的[基數](/zh-hant/advanced_guides/topics/#dependency-cardinality)決定（省略時預設為 `one`）；由於整個目標週期需要恰好一個伺服端，每次發起目標都必須選出已繫結集合中的單一成員，且未繫結的 `one` 或 `one_or_more` 插槽會在啟動驗證階段、任何程序啟動前即遭拒絕。
+
+在啟動器／堆疊設定檔中：
+
+```json5
+{
+  source: { name: "consumer:v1" },
+  instances: [{
+    instance_id: "my_consumer",
+    links: { brain: "left-arm-1" },
+  }],
+}
+```
+
+或在開發期間單獨啟動節點時：
+
+```sh
+peppy node run --link brain@left-arm-1 consumer:v1
+```
+
+### 實務範例：`openarm01_backbone` [#worked-example-openarm01_backbone]
+
+以下用戶端將兩台深度攝影機連接至兩個專用插槽：
+
+```json5
+// openarm01_backbone/peppy.json5
+{
+  manifest: {
+    name: "openarm01_backbone",
+    tag: "v1",
+    description: ["The backbone of an OpenArm with a depth camera on each wrist."],
+    depends_on: {
+      contracts: [
+        { name: "depth_camera", tag: "v1", link_id: "wrist_left_camera" },
+        { name: "depth_camera", tag: "v1", link_id: "wrist_right_camera" },
+      ],
+    },
+  },
+  // ...
+}
+```
+
+```json5
+// peppy_launcher.json5
+{
+  description: ["An OpenArm backbone with a depth camera on each wrist. It needs the arm and the two cameras."],
+  deployments: [
+    { source: { name: "depth_camera:v1" }, instances: [
+      { instance_id: "left_cam" },
+      { instance_id: "right_cam" },
+    ]},
+    { source: { name: "openarm01_backbone:v1" }, instances: [
+      { instance_id: "backbone_inst_1", links: {
+        wrist_left_camera: "left_cam",
+        wrist_right_camera: "right_cam",
+      }},
+    ]},
+  ],
+}
+```
+
+此資訊清單確立了三項合約保證：
+
+1. 在巢狀模組 `wrist_left_camera.<action>`（Python）／`wrist_left_camera::<action>`（Rust）上呼叫 `fire_goal` 會送達 `left_cam`。
+2. 在巢狀模組 `wrist_right_camera.<action>`（Python）／`wrist_right_camera::<action>`（Rust）上呼叫 `fire_goal` 會送達 `right_cam`。
+3. 若移除 `wrist_right_camera` 那一行繫結，驗證器會拒絕啟動（每個已宣告插槽皆須繫結，或在基數為 `zero_or_one` 時明確宣告空缺）：目標週期沒有萬用字元備援。
+
+### 為何必須明確指定單一目標？ [#why-an-explicit-single-target]
+
+若沒有鎖定單一目標，目標請求會被廣播至每個符合條件的生產者，導致所有生產者同時執行該目標；對於會改變實體或外部狀態的動作（如馬達指令、寫入檔案、付款派送），這會構成嚴重的現實風險。要求每次 `fire_goal` 皆指明插槽已驗證繫結集合中的單一成員，能從結構上消除此風險：所選目標攜帶生產者完整的 `(core_node, instance_id)` 網路位址，目標不需探測往返即可直達唯一生產者，目標、取消、結果與回饋通道在整個目標週期內全程固定於該生產者，而任何不在集合內的目標（計畫時期繫結驗證無法檢查之處）在封包送出前即會遭拒。若選定生產者於執行途中終止，錯誤會在各階段清楚浮現：`fire_goal` 與 `cancel_goal` 回報 `ServiceUnreachable`，`get_result` 回報 `ActionResultUnreachable`（或在確認生產者離線後將目標解析為 `Abandoned`），回饋串流則以 `ActionFeedbackProducerGone` 結束。呼叫端可在生產者恢復後重試：生產者終止絕不會改變已繫結集合。在 `one_or_more` 或 `zero_or_more` 插槽上，[副本加入或移除](/zh-hant/guides/launch_files/#copies)則會更新集合，因此請於實際使用時即時讀取 `bound_producers()`。
+
+### 驗證器規則 [#validator-rules]
+
+啟動器驗證器會在堆疊啟動前執行以下檢查：
+
+1. **每個 `KEY` 皆須對應已宣告的插槽，且每個已宣告插槽皆須完成解析。** `KEY` 不符合任何 `depends_on` `link_id` 的繫結會遭到拒絕；不允許任意自訂鍵名。已宣告的 `one`、`zero_or_one` 或 `one_or_more` 插槽若缺少 `links` 項目，會在任何程序啟動前即令啟動失敗；未設定項目的 `zero_or_more` 插槽與部署宣告為空缺的 `zero_or_one` 插槽，則解析為空集合。
+2. **數值形態必須符合插槽基數。** 純量插槽（`one` 或 `zero_or_one`）接受純量，多基數插槽接受陣列，空陣列僅能滿足 `zero_or_more`，且單一插槽內不可有重複目標。重複的 `--link KEY@…` 旗標在多基數插槽上會累積，在純量插槽上則是明確錯誤。
+3. **每個目標皆須符合插槽需求，並逐一針對已繫結實例檢查。** 若目標 `instance_id` 部署的是與插槽預期不符的節點（或未實作所要求合約的節點），將遭到拒絕。
+4. **整個堆疊範圍內的 `instance_id` 唯一性。** 每個 `instance_id` 在整個堆疊中都必須唯一，而非僅在單一 `(node_name, node_tag)` 群組內唯一。`--link` 語法以 `instance_id` 指定生產者，重複使用會造成繫結歧義。
+5. **繫結會標記生產者所屬的 `core_node`。** 底層傳輸以完整的 `(core_node, instance_id)` 配對定址；驗證器會將每個目標生產者實例解析後的 `core_node` 寫入繫結（僅在單機情境下等於啟動常駐程式本身）並保留計畫順序，確保產生的呼叫精準送達選定生產者，絕不單憑 `instance_id` 比對。計畫順序先依啟動器的陣列順序，接著依各副本加入的先後順序納入新成員（請參閱[驗證器規則 5](/zh-hant/advanced_guides/topics/#validator-rules)）。
+
+## 並行處理 [#concurrent-processing]
+
+單一動作伺服端可同時驅動多個目標。接受迴圈只需等待下一個目標；每個獲接受的目標都在各自啟動的任務中執行，並擁有獨立的 `GoalContext`。框架依 `goal_id` 將每個取消與結果請求路由至對應目標，且每個目標擁有專屬回饋串流，因此目標彼此之間絕不會互相干擾。
+
+這讓「單一伺服端管理多組資源」的模式非常自然：在目標請求中包含一個區分欄位（例如 `arm_id` 或 `device_id`），並路由至對應資源的工作任務。目標處理器負責訂定並行原則：接受目標以平行執行，或在目標資源忙碌時拒絕目標（使用 `GoalDecision::refuse(kind, message)`）。未獲接受的目標不會產生 `GoalContext`，也無法被取消或結束。

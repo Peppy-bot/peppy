@@ -1,0 +1,1143 @@
+---
+title: 启动文件
+description: 学习如何使用单个启动文件运行你的所有节点
+sidebar:
+  order: 9
+---
+import { Steps, Tabs, TabItem } from '@astrojs/starlight/components';
+import { Code } from '@astrojs/starlight/components';
+import viewerLauncher from '../../guides/snippets/launchers/viewer.json5?raw';
+import zedCameraFragment from '../../guides/snippets/launchers/viewer_zed_camera.json5?raw';
+import frameworkControlsLauncher from '../../guides/snippets/launchers/mcp_framework_controls.json5?raw';
+import hostedBrainLauncher from '../../guides/snippets/launchers/hosted_brain_arm.json5?raw';
+import wristCameraNode from '../../guides/snippets/nodes/wrist_camera/peppy.json5?raw';
+import camerasLauncher from '../../guides/snippets/launchers/cameras.json5?raw';
+
+启动文件（launch file）让你可以同时启动多个节点，包括彼此存在依赖关系的节点。
+只需一个启动文件和一条命令，你或你的团队就能完整复现整套节点运行环境。
+
+## 运行示例 [#running-the-example]
+
+首先克隆[此仓库](https://github.com/Peppy-bot/launchers-hub)：
+
+<Steps>
+1. 克隆仓库：
+   ```sh
+   git clone https://github.com/Peppy-bot/launchers-hub
+   ```
+
+2. 进入仓库目录：
+   ```sh
+   cd launchers-hub
+   ```
+</Steps>
+
+在 `examples/` 目录下，你可以找到每种语言对应的启动器文件。打开后可以看到如下结构：
+
+<Tabs>
+  <TabItem label="Python">
+[`examples/python_robot.json5`](https://github.com/Peppy-bot/launchers-hub/blob/main/examples/python_robot.json5)
+  </TabItem>
+  <TabItem label="Rust">
+[`examples/rust_robot.json5`](https://github.com/Peppy-bot/launchers-hub/blob/main/examples/rust_robot.json5)
+  </TabItem>
+</Tabs>
+
+ 1. 文件在根层级通过 `peppy_schema: "launcher/v1"` 标识：Peppy 借此将启动器文件与节点的 `peppy.json5` 文件（使用 `"node/v1"`）区分开来
+ 2. 根层级的 `description` 以段落列表形式说明该启动器启动什么内容以及运行所需的条件（例如 GPU、实体硬件或仿真环境）。该字段为必填项，其第一段是 `peppy repo search` 打印的摘要。启动器没有 `manifest` 区块，因此描述信息直接位于根层级（详见[描述信息](/zh-hans/reference/concepts/#descriptions)）。[片段](#fragments-splitting-a-launcher-across-files)不包含描述信息
+ 3. 所有部署项均定义在 `deployments` 数组中
+ 4. 每个部署项都需要一个 `source`（要运行的节点，或要提供的 MCP 暴露配置）和一个 `instances` 数组（启动多少个实例以及各自的配置）。每个实例条目都必须提供 `instance_id`；`arguments`、`env_vars`、`env_from_launch`、`framework`、`core_node` 和 `links` 均为可选。各项作用详见[实例属性](#instance-attributes)
+
+`source` 属性通过 `name` 和 `tag` 引用你已配置仓库中的节点。你可以将它们写成两个独立字段，也可以使用合并简写 `name: "<name>:<tag>"`。节点会基于 `~/.peppy/cache/nodes.json5` 中的本地节点缓存进行解析。来源也可以改为列出要提供的 [MCP 暴露配置](/zh-hans/advanced_guides/mcp/)，详见[下文](#serving-mcp-exposures)。
+
+如果要部署的节点不在已配置的仓库中，请先注册其所在位置：使用 `peppy repo add /path/to/my/nodes` 注册本地目录，或使用 `peppy repo add https://github.com/org/repo.git` 注册 Git 仓库。仓库通过已提交的 `peppy_repository.json5` 声明自身发布的内容，因此请运行 `peppy repo index /path/to/my/nodes` 生成该索引文件，并在新增、移动或重命名节点后重新运行，因为刷新操作读取的是索引文件而非直接扫描文件系统。随后运行 `peppy repo refresh` 即可使节点可被解析（详见[仓库](/zh-hans/advanced_guides/repositories/)）。
+
+:::note
+来源会从接收启动命令的那台机器的本地缓存索引中解析节点。启动前请在该机器上运行 `peppy repo refresh` 以确保缓存为最新。在联邦启动中，只有这一台机器的缓存起作用：它会一次性解析所有部署项及其依赖，并将结果作为固定内容分发给其他机器，因此其他机器无需刷新缓存，也无法改变本次启动实际运行的内容。
+
+如果缓存中缺少某个节点或标签，启动会以“not found”错误失败。但如果缓存中**同一个仓库内出现了两份相同的 `name:tag`**，启动会以专门的歧义错误失败并同时列出两份清单路径，绝不会误报“not found”，因为该节点并非缺失而是存在冲突。该拒绝发生在来源解析阶段（任何节点添加、构建或运行之前），并且同样覆盖传递依赖：两层之后的依赖歧义与顶层歧义一样会直接中止启动。详见[使用仓库索引的节点](/zh-hans/advanced_guides/repositories/#using-a-repository-indexed-node)。
+:::
+
+```json5
+// Repository source (long form)
+{
+  source: {
+    name: "openarm01_controller",
+    tag: "v1",
+  },
+  instances: [
+    { instance_id: "the_nervous_system" }
+  ]
+}
+```
+
+```json5
+// Repository source (combined shorthand, equivalent to the example above)
+{
+  source: {
+    name: "openarm01_controller:v1",
+  },
+  instances: [
+    { instance_id: "the_nervous_system" }
+  ]
+}
+```
+
+#### 提供 MCP 暴露服务 [#serving-mcp-exposures]
+
+当部署项的 `source` 列出 `exposures` 时，会运行 `peppy` 内置的 MCP 服务器来提供这些暴露配置，而不是运行普通节点。列表中的每一项都是格式为 `"<name>:<tag>"` 的 [MCP 暴露配置](/zh-hans/advanced_guides/mcp/)，通过 `~/.peppy/cache/mcp_exposures.json5` 解析，其引用的契约则通过契约缓存解析。守护进程会根据这些文档推导出服务器对应的节点，因此该部署项的行为与其他部署项完全一致：其实例同样接受 `arguments`（服务器的单个 `port` 参数）、对应契约目标槽位的 `links` 以及用于指定运行机器的 `core_node`。[守护进程目标](/zh-hans/advanced_guides/mcp/#daemon-targets)不使用 `links`，而是在 [`daemon_scopes`](#daemon_scopes-optional) 中配置权限范围。`exposures` 列表不能为空，不能包含重复项，且两个部署项不能列出完全相同的集合。
+
+```json5
+// Exposure source: the built-in MCP server serving two exposures on one port
+{
+  source: {
+    exposures: ["camera_and_recording:v1", "arm_status:v1"],
+  },
+  instances: [
+    {
+      instance_id: "mcp_server",
+      arguments: { port: 8900 },
+      links: { front_camera: "front_cam_inst", recorder: "recorder_inst", arm: "arm_inst" },
+    }
+  ]
+}
+```
+
+:::caution
+在 `repositories.json5` 中固定的 Git 引用（ref）与在 `peppy.json5` 中声明的节点 `tag` 是两个相互独立的值，格式规则也不同：Git 引用可以包含点号（例如 `v0.1.0`），但节点标签必须以 ASCII 字母开头且禁止点号（例如 `v1`、`donut`）。这意味着某个仓库可以固定在 Git 引用 `v0.1.0`，而其 `peppy.json5` 中声明 `tag: "v1"`。请保持两者协调一致，确保所检出的 Git 引用内容与启动器期望的标签相匹配。
+:::
+
+在克隆的仓库目录内执行启动器：
+<Tabs>
+  <TabItem label="Python">
+```sh
+peppy stack launch ./examples/python_robot.json5
+```
+  </TabItem>
+  <TabItem label="Rust">
+```sh
+peppy stack launch ./examples/rust_robot.json5
+```
+  </TabItem>
+</Tabs>
+
+Peppy 会自动检查每个节点的 `name` 和 `tag`，验证所有依赖均已满足，并按正确顺序构建节点栈。
+
+### 从仓库启动 [#launching-from-a-repository]
+
+通过 `peppy repo refresh` 发现的启动器（详见[仓库](/zh-hans/advanced_guides/repositories/)）可以直接按裸名称调用，无需指定路径：
+
+```sh
+peppy stack launch openarm01_sim_teleop
+```
+
+包含路径分隔符或以 `.json5` 结尾的参数会按文件系统路径解析，例如 `./my_launcher.json5`、`/abs/my_launcher.json5`、`my_launcher.json5`。裸名称（不含分隔符且无扩展名）则视为仓库启动器，无论当前目录有什么文件都不会在磁盘上查找：即使当前目录下存在 `my_launcher.json5`，`peppy stack launch my_launcher` 仍然只通过 `~/.peppy/cache/launchers.json5` 中的仓库缓存解析。请先在提交启动的机器上运行 `peppy repo refresh`；与所有仓库来源一样，启动器文档仅在该机器上解析。
+
+如果该名称既未解析到文件，也不在缓存的启动器中，启动会以明确的“not found”错误失败。如果同一个仓库提供了两个同名的启动器文件，启动会以专门的歧义错误失败并同时列出两者：启动器以文件名作为键，因此同一仓库内即使位于不同目录下的两个同名 `.json5` 文件也会发生名称冲突。
+
+:::caution
+运行 `peppy stack launch` 或 `peppy stack build` 命令会清空现有节点栈并停止所有正在运行的实例
+:::
+
+启动结束时会先列出它所添加、构建并启动的每个节点的日志文件，接着列出已启动实例提供的所有 URL，最后输出完成提示。这些 URL 来自声明了 [`execution.endpoints`](/zh-hans/guides/first_node/#serving-a-page-or-an-mcp-endpoint) 的节点：托管各实例的守护进程会将节点通告的套接字展开为所在机器每个网络地址对应的 URL（环回地址排在最前），`@` 后的核心节点名称表明该实例位于哪台机器。供操作人员在浏览器中打开的页面与供 MCP 客户端连接的端点分别显示在 `Web pages:` 和 `MCP endpoints:` 标题下（`Web pages:` 在前），且仅在存在条目时才显示对应标题。`peppy stack join` 也会为所加入副本启动的实例打印相同区块。
+
+```
+Node log files:
+  ...
+Web pages:
+  alpha_commander_inst (openarm_web_commander:v1) @cn-sweet-edison
+    panel   http://127.0.0.1:8765
+            http://100.123.58.116:8765
+  simulation_inst (sim_mujoco:v1) @cn-sweet-edison
+    viewer  http://127.0.0.1:23818
+            http://100.123.58.116:23818
+MCP endpoints:
+  framework_controls_inst (mcp_framework_controls_v1:builtin) @cn-sweet-edison
+    framework_controls_v1  http://127.0.0.1:8903/framework_controls/v1/mcp
+  robot_control_inst (mcp_robot_control_v1:builtin) @cn-sweet-edison
+    robot_control_v1       http://127.0.0.1:8900/robot_control/v1/mcp
+Launch completed successfully
+```
+
+验证节点栈是否已正确配置：
+```
+$ peppy stack list
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ Core node: cn-adoring-zebra (host: robot-host)                                                                                                                                                │
+├───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ Slice of launch launch-brave-otter (coordinator: cn-adoring-zebra)                                                                                                                            │
+│                                                                                                                                                                                               │
+│ Node stack                                                                                                                                                                                    │
+│                                                                                                                                                                                               │
+│ ┌──────────────────────────────────────┬───────┬───────────┬────────────────────────────────────────────────────────────────────────────┐                                                     │
+│ │ NODE                                 │ STAGE │ INSTANCES │ PATH                                                                       │                                                     │
+│ ├──────────────────────────────────────┼───────┼───────────┼────────────────────────────────────────────────────────────────────────────┤                                                     │
+│ │ cn-adoring-zebra:v0.10.0             │ Root  │ 1 running │ ~/workspace/peppy                                                          │                                                     │
+│ │ fake_openarm01_controller:v1         │ Ready │ 1 running │ ~/.peppy/built_nodes/fake_openarm01_controller_v1/b81d0e4c72a5f936.tar.zst │                                                     │
+│ │ fake_robot_brain:v1                  │ Ready │ 1 running │ ~/.peppy/built_nodes/fake_robot_brain_v1/6c2e9f0a1d47b385.tar.zst          │                                                     │
+│ │ fake_uvc_camera:v1                   │ Ready │ 2 running │ ~/.peppy/built_nodes/fake_uvc_camera_v1/e57a3b91c0d64f28.tar.zst           │                                                     │
+│ │ fake_video_reconstruction:v1         │ Ready │ 1 running │ ~/.peppy/built_nodes/fake_video_reconstruction_v1/19d4c7e2a8b03f65.tar.zst │                                                     │
+│ └──────────────────────────────────────┴───────┴───────────┴────────────────────────────────────────────────────────────────────────────┘                                                     │
+│                                                                                                                                                                                               │
+│ Instance bindings                                                                                                                                                                             │
+│                                                                                                                                                                                               │
+│ ┌──────────────────────────────────────┬──────────────────────────────┬─────────┬─────────┬──────────┬───────┬──────────────────────────────────────────────────────────────────────────────┐ │
+│ │ NODE                                 │ INSTANCE                     │ STATUS  │ HEALTH  │ RESTARTS │ CLOCK │ BINDINGS                                                                     │ │
+│ ├──────────────────────────────────────┼──────────────────────────────┼─────────┼─────────┼──────────┼───────┼──────────────────────────────────────────────────────────────────────────────┤ │
+│ │ cn-adoring-zebra:v0.10.0             │ cn-adoring-zebra             │ running │ healthy │ 0        │ wall  │ (none)                                                                       │ │
+│ ├──────────────────────────────────────┼──────────────────────────────┼─────────┼─────────┼──────────┼───────┼──────────────────────────────────────────────────────────────────────────────┤ │
+│ │ fake_openarm01_controller:v1         │ vibrant-keller-2310          │ running │ healthy │ 0        │ wall  │ (none)                                                                       │ │
+│ ├──────────────────────────────────────┼──────────────────────────────┼─────────┼─────────┼──────────┼───────┼──────────────────────────────────────────────────────────────────────────────┤ │
+│ │ fake_robot_brain:v1                  │ zealous-bohr-5512            │ running │ healthy │ 0        │ wall  │ fake_openarm01_controller → vibrant-keller-2310@cn-adoring-zebra             │ │
+│ │                                      │                              │         │         │          │       │ fake_uvc_camera → mystic-galois-7701@cn-adoring-zebra                        │ │
+│ ├──────────────────────────────────────┼──────────────────────────────┼─────────┼─────────┼──────────┼───────┼──────────────────────────────────────────────────────────────────────────────┤ │
+│ │ fake_uvc_camera:v1                   │ mystic-galois-7701           │ running │ healthy │ 0        │ wall  │ (none)                                                                       │ │
+│ │                                      │ brave-noether-3098           │ running │ healthy │ 0        │ wall  │ (none)                                                                       │ │
+│ ├──────────────────────────────────────┼──────────────────────────────┼─────────┼─────────┼──────────┼───────┼──────────────────────────────────────────────────────────────────────────────┤ │
+│ │ fake_video_reconstruction:v1         │ gallant-curie-4417           │ running │ healthy │ 0        │ wall  │ fake_uvc_camera → brave-noether-3098@cn-adoring-zebra                        │ │
+│ └──────────────────────────────────────┴──────────────────────────────┴─────────┴─────────┴──────────┴───────┴──────────────────────────────────────────────────────────────────────────────┘ │
+│                                                                                                                                                                                               │
+│ Dependencies                                                                                                                                                                                  │
+│   fake_robot_brain:v1 ➔ fake_openarm01_controller:v1                                                                                                                                          │
+│   fake_robot_brain:v1 ➔ fake_uvc_camera:v1                                                                                                                                                    │
+│   fake_video_reconstruction:v1 ➔ fake_uvc_camera:v1                                                                                                                                           │
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+输出证实所有节点及其依赖关系均已加入节点栈。当有实例提供端点时，绑定表格下方还会紧跟一张 `Instance endpoints` 表格，每个 URL 占一行，并附带端点的 `KIND` 和 `LABEL`。`Instance bindings` 表格按实例细化了依赖连接：消费者（`fake_robot_brain`、`fake_video_reconstruction`）列出了其解析好的 `depends_on` 槽位，而生产者（`fake_openarm01_controller`、`fake_uvc_camera`）与核心节点未声明任何槽位，显示为 `(none)`。已解析的绑定按 `link_id` 排序，以 `instance_id@core_node` 显示所选生产者；多基数槽位按计划顺序列出全部绑定成员；空槽位（无论是未绑定任何成员的 `zero_or_more` 槽位，还是显式留空的 `zero_or_one` 槽位）均显示为 `(empty set)`。每个声明的生产者槽位（`depends_on.nodes` / `depends_on.contracts`）都必须要么完成绑定，要么（当清单声明了 `cardinality: "zero_or_one"` 时）显式声明为 [`vacant`](#links-optional)；只有 `zero_or_more` 槽位可以完全省略，若启动器遗漏其他任何槽位，将在校验阶段被拒绝（详见[依赖基数](/zh-hans/advanced_guides/topics/#dependency-cardinality)）。配对槽位和观察者槽位遵循相同规则：参与者槽位必须配对、观察者槽位必须链接，或者在清单声明为 `cardinality: "zero_or_one"` 时声明留空，除非其基数为 `zero_or_more`（此时省略即表示空集）。表格上方还会打印一行 `Slice of launch ...`，说明生成该节点栈的启动标识及其协调器。
+
+## 实例属性 [#instance-attributes]
+
+`instances` 数组中的每一项都配置该部署项节点的一个运行实例。同一个节点的两个实例彼此独立，各自拥有独立的参数、环境变量和绑定关系。
+
+```json5 title="peppy_launcher.json5"
+{
+  source: { name: "uvc_camera:v1" },
+  instances: [
+    {
+      instance_id: "camera_front",
+      arguments: { device: { path: "/dev/video0" }, frame_rate: 30 },
+      env_vars: { GST_DEBUG: "2" },
+      framework: { clock: "simulation" },
+    },
+    {
+      instance_id: "camera_rear",
+      arguments: { device: { path: "/dev/video1" }, frame_rate: 15 },
+    },
+  ],
+}
+```
+
+### `instance_id`（必填） [#instance_id-required]
+
+该实例运行所使用的名称。它会出现在 `peppy stack list`、日志文件名以及所有指向它的 `links` 值中。
+
+允许使用字母、数字、`_` 和 `-`。该 ID 必须在整个节点栈范围内唯一，而不仅仅是在所属部署项内唯一：两个部署项不能同时声明 `camera_front`，且任何实例都不能使用核心节点自身的 ID。冲突会在任何实例启动前就被报告。
+
+### `arguments`（可选） [#arguments-optional]
+
+对应节点在 `execution.parameters` 中声明的参数值，嵌套结构须与该参数模式保持一致。完整语法请参阅[参数参考](/zh-hans/reference/parameters/)。
+
+声明了 `$default` 的参数可以省略，守护进程会在节点启动前自动填入默认值。遗漏必填参数会导致该实例启动失败并中止启动流程，同时指出缺失的叶子字段（`Missing required parameters: device.serial`）。未知键名和类型不匹配会在节点启动时由节点自身捕获，表现为该实例启动失败。
+
+[容器节点](/zh-hans/advanced_guides/containers/)还可以在 `mount_paths` 中通过 `${parameters:<path>}` 引用这些参数值，从而让同一个节点的两个实例挂载两个不同的宿主机设备。
+
+#### 共享参数值 [#sharing-an-argument-value]
+
+你可以在启动器或片段中与 `deployments` 并列的 `variables` 里只声明一次某个值，然后在任意参数处用 `{ $var: "name" }` 作为该参数的完整值来引用它。`launchers-hub/openarm/fragments/openarm.json5` 中的实体 OpenArm 片段就在主干节点、双臂和双夹爪之间共享同一个控制频率。以下是其中两个实例的相关字段：
+
+```json5
+{
+  peppy_schema: "launcher_fragment/v1",
+  variables: { control_rate_hz: 100 },
+  deployments: [
+    {
+      source: { name: "openarm_arm", tag: "v1" },
+      instances: [
+        { instance_id: "left_arm_inst", arguments: { arm_id: 0, control_rate_hz: { $var: "control_rate_hz" } } },
+        { instance_id: "right_arm_inst", arguments: { arm_id: 1, control_rate_hz: { $var: "control_rate_hz" } } },
+      ],
+    },
+  ],
+}
+```
+
+在 `launchers-hub` 根目录下，无需启动机器人即可预览名为 `alpha` 的副本：
+
+```sh
+peppy stack resolve ./physical.json5 --join openarm:alpha --with alpha.openarm_v2
+```
+
+两条机械臂各自保留自己的 ID，同时获得同一个整数值。解析后的启动器对应字段如下所示：
+
+```json5
+instances: [
+  { instance_id: "alpha_left_arm_inst", arguments: { arm_id: 0, control_rate_hz: 100 } },
+  { instance_id: "alpha_right_arm_inst", arguments: { arm_id: 1, control_rate_hz: 100 } },
+]
+```
+
+每个变量名仅归属于声明它的文件。内联选项、`set_arguments` 以及副本覆盖都使用引用所在文件内定义的名称。另一个文件中的片段拥有自己的变量值，即便父文件声明了同名变量也不互相影响。覆盖操作仅对其目标生效。
+
+每个名称仅可声明一次，允许使用字母、数字、`_` 或 `-`，且必须赋予字面量值。若需共享对象或数组，请将整个对象或数组直接声明在 `variables` 中。Peppy 拒绝在对象字段或数组元素内部嵌套使用 `$var`。Peppy 会保留原始类型并照常执行节点参数校验：例如 `"100"` 依然是字符串，会在整型参数校验时失败，Peppy 不会改写字符串内容。若需从发起启动的 Shell 中读取值，请改用 [`env_from_launch`](#env_from_launch-optional)。
+
+### `env_vars`（可选） [#env_vars-optional]
+
+提供给该实例进程的环境变量。
+
+每个实例都在隔离的环境中启动，其环境仅由以下三部分组成，不包含其他任何内容：
+
+1. 启动该实例的守护进程的[运行时环境](#the-runtime-environment)。
+2. 实例在 [`env_from_launch`](#env_from_launch-optional) 中声明的启动变量。
+3. 实例自身的 `env_vars`。
+
+其他任何变量都不会传递到节点：既不会继承运行 `peppy stack launch` 或 `peppy stack join` 的 Shell 中的其余变量，也不会继承守护进程环境中的其余变量。请使用 `env_vars` 配置因实例而异、且适合直接写入文件的值（如设备路径、主板序列号、日志级别）：
+
+```json5
+{
+  source: { name: "esp32_board:v1" },
+  instances: [
+    { instance_id: "esp32_left",  env_vars: { ESP32_DEVICE: "/dev/ttyUSB0" } },
+    { instance_id: "esp32_right", env_vars: { ESP32_DEVICE: "/dev/ttyUSB1" } },
+  ],
+}
+```
+
+这些条目会在读取启动器文件时（触动正在运行的节点栈之前）完成校验：
+
+- **变量名**必须是合法的 Shell 标识符：以字母或 `_` 开头，后接字母、数字和 `_`。`ESP32_DEVICE` 合法，而 `esp32-device` 不合法。
+- **变量值**只能包含字母、数字以及 `` _ - . / : , = @ + % ``。空白字符、引号以及 Shell 元字符（`;`、`$`、`` ` ``、`|` 等）均会被拒绝，因此像 `"--flag other"` 这样的值需要通过其他方式传给节点，通常应改用[参数](#arguments-optional)。
+- **易受注入攻击的变量名**会被直接拒绝，包括动态链接器和 Shell 钩子变量（`LD_PRELOAD`、`LD_LIBRARY_PATH`、`DYLD_INSERT_LIBRARIES`、`BASH_ENV`、`IFS` 及同家族变量）。
+
+:::note
+之所以制定这套名称与取值规则，是因为容器节点通过 Apptainer 接收环境变量：Apptainer 会以 `APPTAINERENV_` 前缀将各变量写入容器启动时加载执行的脚本中，而 Shell 会对该脚本里的变量值进行展开。不符合 Shell 标识符规则的名称无法被解析为赋值语句，包含 `$`、反引号或引号的值则会在容器内部被展开或执行，而非按原文传入。进程节点遵循完全相同的规则，确保日后为节点添加 `container` 配置块时，不会破坏已经部署该节点的启动器。
+:::
+
+不应写入启动器文件的值（例如托管模型的 API 密钥），请改用 [`env_from_launch`](#env_from_launch-optional)。
+
+#### 运行时环境 [#the-runtime-environment]
+
+运行时环境是指程序为了在所在机器上找到工具、用户文件和网络配置所需的系统环境。守护进程会从节点实际运行所在机器上自身的环境中读取它：运行在协调器上的实例取协调器守护进程的环境，运行在对端机器上的实例取对端守护进程的环境。
+
+| 变量 | 用途 |
+|---|---|
+| `PATH`、`HOME`、`USER`、`LOGNAME`、`SHELL`、`TMPDIR` | 可执行程序路径、用户目录与临时目录 |
+| `LANG`、`LC_ALL`、`LC_CTYPE`、`TZ` | 区域设置与时区 |
+| `XDG_CACHE_HOME`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_STATE_HOME`、`XDG_RUNTIME_DIR` | XDG 基础目录 |
+| `SSL_CERT_FILE`、`SSL_CERT_DIR` | 网络访问所需的 SSL 证书路径 |
+| `CARGO_HOME`、`RUSTUP_HOME` | `PATH` 所指向的 Rust 工具链 |
+| `UV_CACHE_DIR`、`UV_PYTHON_INSTALL_DIR` | 构建 Python 节点时 uv 所用的缓存和 Python 解释器目录 |
+| `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY`、`NO_PROXY` 以及对应的小写形式 | 网络代理设置 |
+
+进程节点以及所有 `build_cmd` 都会获得守护进程环境中存在的上述全部变量。容器节点运行在其自身镜像的文件系统上，因此只会获得代理变量，其余环境由镜像内的 `%environment` 提供。上表中的任何变量都不属于应用输入：应用输入须由节点在启动器中按名称显式声明。
+
+如需修改某个运行时环境变量，请在守护进程的环境配置（例如其 systemd unit 文件）中设置并重启守护进程。如需为单个实例指定不同的值，请写入该实例的 `env_vars`，它会覆盖同名的运行时变量。
+
+节点的拉取与构建针对每个节点只执行一次，而非按每个实例重复执行。因此 `peppy node add`、`peppy node build`、`peppy stack build` 以及 launch 或 join 中的添加和构建步骤，只会获得运行时环境加上 Peppy 设置的构建变量，不会包含任何 `env_vars`、启动变量或执行命令所在 Shell 的环境变量。构建所需的工具须位于守护进程的 `PATH` 中；构建所需的凭据应放在守护进程所属用户的文件中（例如 `~/.netrc`），对于容器构建访问私有镜像仓库，则应配置在守护进程环境的 `APPTAINER_DOCKER_USERNAME` 和 `APPTAINER_DOCKER_PASSWORD` 中。
+
+`peppy node run` 在没有启动器的情况下直接启动单个实例。该实例会获得运行时环境以及执行该命令所在 Shell 的环境，但会剔除 `PWD`、`OLDPWD`、`TMPDIR`、`TEMP`、`TMP`、`PYTHONPATH` 和 `PYTHONHOME`，并剔除所有违反上述名称和取值规则的条目。
+
+### `env_from_launch`（可选） [#env_from_launch-optional]
+
+声明该实例需要从运行 `peppy stack launch` 的 Shell 中获取哪些环境变量。请将绝不应提交到启动器文件的敏感凭据或用户专属值（例如托管模型的 API 密钥）放在 `env_from_launch` 中；非敏感值（如设备路径、日志级别）则使用 `env_vars`。
+
+```json5
+{ instance_id: "camera_inst",
+  env_from_launch: {
+    required: ["CAMERA_SERIAL"],
+    optional: ["UPLOAD_URL", "UPLOAD_TOKEN"],
+  } }
+```
+
+- **`required`**：缺少其中任意一个变量，实例都无法运行。如果发起启动的 Shell 缺少任意必填变量，启动会在修改任何状态前被拒绝。
+- **`optional`**：只要发起启动的 Shell 中存在，实例就会收到对应变量；其余变量则保持缺失，由节点自行决定如何处理。
+
+两个列表均可省略。这一对象形式是 `env_from_launch` 唯一合法的写法。
+
+<Code code={hostedBrainLauncher} lang="json5" title="hosted_brain_arm.json5" />
+
+#### Peppy 检查项与节点检查项 [#what-peppy-checks-and-what-the-node-checks]
+
+Peppy 只检查 `required` 列表中的变量名，不做其他判断。它不了解模型提供方、默认值，也不了解多个输入之间的联动规则。这些全部由节点自身负责：由节点决定使用哪个提供方、校验必须配对出现的输入，并在配置不完整时报错。
+
+例如，一个既可以直接调用各模型厂商 API、又可以通过 OpenAI 兼容接口调用模型的大脑节点，会将两种方式所需的输入都声明为可选：
+
+```json5
+{ instance_id: "brain_inst",
+  env_from_launch: { optional: [
+    "GEMINI_API_KEY",
+    "OPENAI_COMPATIBLE_API_BASE",
+    "OPENAI_COMPATIBLE_API_KEY",
+  ] } }
+```
+
+| 发起启动的 Shell 中包含 | 启动过程 | 大脑节点行为 |
+|---|---|---|
+| `GEMINI_API_KEY` | 正常启动 | 收到密钥并调用对应提供方 |
+| `OPENAI_COMPATIBLE_API_BASE` 和 `OPENAI_COMPATIBLE_API_KEY` | 正常启动 | 同时收到两者并调用该 API |
+| 仅有 `OPENAI_COMPATIBLE_API_BASE` | 正常启动 | 仅收到地址，并由节点自行报错缺少密钥 |
+| 均未提供 | 正常启动 | 均未收到，在无提供方状态下运行或报告缺少提供方 |
+
+采用可选输入时，诸如缺少参数所选提供方的密钥、只提供了成对配置的一半、或节点不支持的组合等错误，都会从启动前检查延后到节点内部处理。如果节点因此拒绝启动，启动流程会在该实例启动阶段失败（此时已完成构建并替换了原有节点栈），具体错误信息记录在节点运行日志中。如果节点依然照常启动，则会在首次需要该提供方时再报告问题。当节点缺少某个变量便完全无法运行、且你希望在触动现有节点栈前就立即拒绝时，请将其写入 `required`。
+
+#### 启动变量的工作原理 [#how-launch-variables-work]
+
+- **整个节点栈生命周期共享同一份快照**：`peppy stack launch` 只发送一次其所在 Shell 的环境。守护进程仅在内存中保留启动器及其片段所声明的变量值，丢弃其他所有条目。此后节点栈启动的每个实例都从该快照读取，无论是初始 launch、后续的 `peppy stack join`，还是通过 MCP 或外部客户端触发的 `stack.join`。
+- **不可用的取值会被明确指出**：变量值不能为空，且只能包含字母、数字和 `_ - . / : , = @ + %`，以确保每个节点收到的内容与原文一致。如果 Shell 中的某个 `required` 变量不符合要求，启动会被拒绝；如果是 `optional` 变量不符合要求，则会视为缺失，并在启动时输出包含变量名的警告：
+
+  ```text
+  launch variables: the shell that launches holds `UPLOAD_URL` empty or with characters that a node cannot receive, so the launch keeps no value of it and no instance gets it. A value must not be empty, and must hold letters, digits and `_ - . / : , = @ + %` only
+  ```
+- **加入操作（join）不会引入新变量**：join 不发送环境。即使在包含不同密钥、不同端点或未设置密钥的 Shell 中运行 `peppy stack join`，新加入的实例拿到的值也与通过 `robot_membership:v1` 调用 `stack.join` 完全相同，即最初启动时的快照值。如需更改变量值，请重新启动节点栈。
+- **新启动重新采集**：`peppy stack reset`、替换节点栈的新一次 launch 以及守护进程停止都会丢弃旧快照。新的 launch 只保留本次 Shell 的值，不继承先前节点栈的任何值。
+- **仅对声明了它的实例可见**：启动变量只会传入显式声明了该变量的实例进程。其他实例以及添加、构建步骤永远不会收到它们，即便都在协调器上运行也是如此。
+- **仅限协调器**：启动变量绝不会离开你运行 `peppy stack launch` 的机器，因此运行在远程对端机器上的实例不会收到其中的任何值。将包含 `required` 变量的实例部署到对端机器会被直接拒绝。只包含 `optional` 变量的实例可以在对端机器上启动，但只会收到该对端守护进程在 [`launch_variables_from_environment`](/zh-hans/advanced_guides/daemon_config/#launch_variables_from_environment-launch-variables-this-daemon-holds) 中持有的变量，其余变量保持缺失。
+- **绝不记录日志**：变量值绝不会出现在日志、反馈行、报错信息、`peppy stack list`、机群列表、MCP 响应、数据目录文件或进程命令行中（在 macOS 上，容器环境变量通过 stdin 传递给 Lima 内的 Apptainer）。任何提示消息最多只提及变量名，绝不暴露其值。
+
+如需修改定义在共享片段中实例的启动变量，请使用 [`set_env_from_launch`](#adjustments) 调整项，它会整体替换目标实例的声明：
+
+```json5
+{ target: "brain_inst", when: { brain: "hosted_brain" },
+  set_arguments: { model: "gemini-robotics-er-2-preview" },
+  set_env_from_launch: { required: ["GEMINI_API_KEY"] } },
+```
+
+如果节点可以在运行时在多个托管模型之间切换，请将所有候选模型的 API 密钥都声明为 `optional`；切换到未提供密钥的模型时，会在节点内部报错。
+
+不同启动方式下实例实际获得的环境汇总如下：
+
+| 实例启动方式 | 实例收到的环境 |
+|---|---|
+| `peppy stack launch`（协调器） | 协调器守护进程的运行时环境 + launch 快照中的 `env_from_launch` 值 + `env_vars` + launch 未提供但协调器守护进程在 `launch_variables_from_environment` 中持有的各 `optional` 启动变量。缺少任意 `required` 变量将拒绝启动。 |
+| `peppy stack join`（协调器） | 同上，使用当前节点栈 launch 保留的快照值以及协调器守护进程持有的变量。执行 join 的 Shell 不提供任何变量。缺少任意 `required` 变量将拒绝加入。 |
+| 通过 `robot_membership:v1` 加入（MCP / API） | 与 `peppy stack join` 相同。 |
+| 任意远程对端机器 | 对端守护进程的运行时环境 + `env_vars` + 对端守护进程在 `launch_variables_from_environment` 中持有的各 `optional` 启动变量。不接收 launch 快照中的值：包含 `required` 变量的实例无法在对端机器上运行，对端守护进程未持有的 `optional` 变量保持缺失。 |
+| `peppy node run` | 守护进程的运行时环境 + 经筛选的命令所在 Shell 环境。 |
+| 添加与构建步骤 | 守护进程的运行时环境 + Peppy 设置的构建变量。 |
+
+校验规则：
+
+- **单一形式**：`env_from_launch` 和 `set_env_from_launch` 必须是仅包含 `required` 和 `optional` 两个键的对象，且每个键的值均为变量名列表。任何其他值（例如裸列表）或未知键都会在读取文件时被拒绝：
+
+  ```text
+  instance `brain_inst`: invalid type: sequence, expected an object of two lists of variable names, `{ required: [...], optional: [...] }`, either of which can be left out
+  ```
+- **允许的变量名**：必须符合 `env_vars` 的命名规则，且不能是 `PWD`、`OLDPWD`、`TMPDIR`、`TEMP`、`TMP`、`PYTHONPATH` 或 `PYTHONHOME`（启动环境均不携带这些变量）。
+- **不得重复**：同一列表内每个变量名只能出现一次，且同一变量不能同时出现在两个列表中。两个列表均视为无序集合（空对象等同于省略；`peppy stack resolve` 会对名称排序）。
+- **不可与 `env_vars` 重叠**：在应用调整项之后，同一实例不得同时在 `env_vars` 和 `env_from_launch`（无论哪个列表）中声明同一个变量。
+- **在触动运行中的节点栈前完成检查**：`peppy stack launch` 会校验自身所有实例*以及*任意 `robot_membership` 作用域允许加入的所有副本（覆盖所有特性组合，即使传入了 `--no-prebuild`）所需的全部 `required` 变量是否均存在、非空且不含非法字符。只要有任何缺失，启动不会执行任何构建，原有节点栈保持原样：
+
+```text
+the launch needs `GEMINI_API_KEY`, and the launch environment does not hold it, or holds it empty or with characters that a node cannot receive: `brain_inst` of option `demo_arm` requires it, and stack.join through `framework_controls_inst` can add a copy of `demo_arm`. Export `GEMINI_API_KEY` in the shell that launches. A value must not be empty, and must hold letters, digits and `_ - . / : , = @ + %` only
+```
+
+仅通过手动 CLI 标志才能到达的实例（未被任何 `robot_membership` 作用域开放）会在运行 `peppy stack join` 时（在启动任何实例之前）依据同一份快照进行校验：
+
+```text
+the join needs `TOOL_KEY`, and the launch of the stack did not hold it, or held it empty or with characters that a node cannot receive: `alpha_tool_inst` requires it, and the join starts it. A join takes each launch variable from the launch of its stack, and none from its own shell: launch the stack again from a shell that exports `TOOL_KEY`. A value must not be empty, and must hold letters, digits and `_ - . / : , = @ + %` only
+```
+
+`peppy stack build` 不会启动任何实例，因此既不发送环境，也不检查或存储启动变量。在运行之前，你可以使用 [`peppy stack resolve`](#auditing-a-composed-launch) 预先查看启动器需要哪些必填变量、会在 Shell 提供时读取哪些可选变量，以及每个变量会传递给哪些实例。
+
+### `framework`（可选） [#framework-optional]
+
+统一适用于所有节点的框架级配置：
+
+- `clock`：该实例读取的时间线（`wall` 或在 [`framework.clocks`](#clock-domains) 下声明的时钟域），默认为 `wall`。若该实例已被声明为某个时钟域的发布者，请省略此项。详见[系统时钟](/zh-hans/advanced_guides/system_clock/#clock-domains)。
+- `restart`：当实例自行退出或停止响应健康检查时守护进程的行为（`"never"`、`"on_failure"`、`"always"`，或 `{ policy, max_restarts }`）。会覆盖节点自身的 `framework.restart` 以及启动器根层级设置。详见[重启策略](#restart-policy)。
+- `topic_rates`：该实例发布各话题必须达到的速率，每个话题对应一条 `{ name, rate_hz }` 记录（对于契约话题或配对话题，还需附带其 `topics.emits` 条目的 `link_id`）。每条速率都会覆盖节点、契约或配对中原本的声明，实际速率低于该值时守护进程会将其标记告警。若为节点并不发布的话题设置速率，启动会直接拒绝。详见[声明话题速率](/zh-hans/advanced_guides/stack_topics/#declaring-the-rate-of-a-topic)。
+
+`framework` 内出现未知键会立即导致校验失败。
+
+### `core_node`（可选） [#core_node-optional]
+
+将实例部署到 `core_nodes` 下声明的某个逻辑机器占位符上。如果省略，实例会运行在协调器守护进程上。详见[跨多台机器运行单个启动器](#running-one-launcher-across-several-machines)。
+
+### `links`（可选） [#links-optional]
+
+连接节点声明的所有 `depends_on` 槽位，以 `link_id` 为键：
+
+- **生产者槽位**（`depends_on.nodes` / `depends_on.contracts`）：目标生产者实例 ID（`one` / `zero_or_one` 为单个字符串，`one_or_more` / `zero_or_more` 为数组）。
+- **配对参与者槽位**（`depends_on.pairings`）：对端实例 ID，写作 `"<peer>"`，当对端存在多个匹配槽位时写作 `"<peer>/<peer_link_id>"`（单值或数组，须与基数匹配）。
+- **观察者槽位**（`depends_on.pairing_observers`）：源实例 ID，写作 `"<source>"` 或 `"<source>/<source_link_id>"`（单值或数组，须与基数匹配，保留顺序）。
+
+**显式留空（Intentional vacancy）：** 若要有意将某个槽位留空，请写作 `{ vacant: "<reason>" }`。留空需要两端共同确认：
+
+1. 节点清单必须在该槽位上声明 `cardinality: "zero_or_one"`。
+2. 启动器必须显式写出 `{ vacant: "<non-empty reason>" }`（节点启动时会输出该原因）。
+
+在 `links` 中直接漏写 `zero_or_one` 槽位仍然属于错误，从而确保无意遗漏不会被误认为有意留空。（`zero_or_more` 槽位用 `[]` 或直接省略表示空集；`one` 和 `one_or_more` 槽位绝不能为空。）
+
+```json5
+{
+  source: { name: "session_recorder:v1" },
+  instances: [
+    {
+      instance_id: "rec_1",
+      links: {
+        // Producer slots: `storage` is `one`, `cameras` is multi-cardinality.
+        storage: "disk_1",
+        cameras: ["cam_left", "cam_right"],
+        // Participant slot: `/<peer_link_id>` disambiguates when the peer has several slots.
+        arm: "arm_1/limb",
+        // Observer slot: scalar or array matching cardinality.
+        watch: "ctrl_1",
+        // Deliberately empty `zero_or_one` slot with reason.
+        gripper: { vacant: "bench rig: no gripper on this frame" },
+      },
+    },
+  ],
+}
+```
+
+每个目标 `instance_id` 都必须在同一个启动器中声明。同一个节点的不同实例可以各自独立地绑定或留空同一个槽位：
+
+```json5
+instances: [
+  {
+    instance_id: "backbone_governed",
+    links: { leader_left_arm: "commander_inst/left_arm" },
+  },
+  {
+    instance_id: "backbone_monitor",
+    links: { leader_left_arm: { vacant: "monitor rig: nothing commands this backbone" } },
+  },
+]
+```
+
+### `daemon_scopes`（可选） [#daemon_scopes-optional]
+
+为实例上的每个守护进程目标授予限定范围的权限，以目标名称作为键（节点清单 [`depends_on.daemon`](/zh-hans/advanced_guides/core_node_functions/#daemon-targets) 中的 `link_id`，或 [MCP 暴露部署项](#serving-mcp-exposures)中的目标名称）。守护进程目标始终使用 `daemon_scopes`，绝不使用 `links`。
+
+<Code code={frameworkControlsLauncher} lang="json5" title="mcp_framework_controls.json5" />
+
+写入 `{ vacant: "<reason>" }` 可以禁用某个守护进程目标（MCP 服务器会跳过对应工具；守护进程会拒绝节点发起的所有需要权限范围的调用）。当实例定义在共享片段中时，可通过顶层的 [`set_daemon_scopes`](#adjustments) 调整项从启动器为其提供权限范围。副本条目以及副本的调整项均不可设置权限范围。
+
+机器人的节点（例如[副本](#copies)内的主干节点实例）无需任何权限范围即可通过 `robot_leases:v1` 守护进程目标读取节点栈的机群信息：用于读取机群的成员 `list`、`contract`、`check_move` 和 `changes` 会响应所有调用方。它可以通过监听 `changes` 及时获知节点栈的每一次停机（halt）。节点清单只需声明该目标并仅消费读取机群的成员，机器人片段中完全无需为其编写额外配置：
+
+```json5 title="openarm_backbone/peppy.json5 (excerpt)"
+manifest: {
+  depends_on: {
+    daemon: [{ name: "robot_leases", tag: "v1", link_id: "fleet" }],
+  },
+},
+interfaces: {
+  actions: { consumes: [{ link_id: "fleet", name: "changes" }] },
+},
+```
+
+```json5 title="fragments/openarm.json5"
+{
+  peppy_schema: "launcher_fragment/v1",
+  deployments: [
+    { source: { name: "openarm_backbone", tag: "v1" }, instances: [{ instance_id: "backbone_inst" }] },
+  ],
+}
+```
+
+如果在副本实例的权限范围中包含 `lease`、`halt` 或 `clear_halt`，则会被拒绝：申请机器人租约或触发全栈停机的节点必须运行在副本之外，并部署在协调器上。
+
+**校验**会在任何实例启动前执行（涵盖 `launch`、`join` 和 [`peppy stack resolve`](#auditing-a-composed-launch)）：
+
+1. **实例与结构规则**（由 `launch`、`join` 和 `resolve` 共同检查）：
+   - 每个守护进程目标都必须具有符合其接口模式的合法范围配置（例如 `robot_membership` 要求非空 `options` 且包含 `model`、`max_copies >= 1`、禁止空的 `features: []`、禁止重复轴；`robot_leases` 要求非空且无重复的 `members`）。仅调用 `list`、`contract`、`check_move` 和 `changes` 的节点 `robot_leases` 目标无需范围配置；副本中的 `robot_leases` 范围也只能包含这几个只读成员，因此需要租用机器人或触发停机的实例应部署在副本轴选项之外。
+   - 出现未知键、为没有守护进程目标的实例配置 `daemon_scopes`，或将守护进程目标写入 `links`，均会被拒绝。
+   - 会修改节点栈的守护进程目标（包括任何 `robot_membership` 目标，或包含 `lease`、`halt`、`clear_halt` 的 `robot_leases` 范围）必须运行在协调器上（不得设置 `core_node`，也不得位于副本中）。无论权限范围如何，副本都会拒绝 `robot_membership` 目标，因此缺少范围配置的错误只会在实例移出副本后报告。仅读取机群的 `robot_leases` 目标（留空、仅包含 `list`/`contract`/`check_move`/`changes`，或仅调用这些成员且未配范围的节点）可以在任意机器上运行。
+   - 同一个实例不能为同一个守护进程接口声明两个目标。
+2. **启动器与选择规则**（在第 1 步通过后由 `launch` 和 `resolve` 检查；详见[权限范围](/zh-hans/advanced_guides/mcp/#scopes)）：
+   - 每个 `robot_membership` 选项必须属于某个副本轴（`zero_or_more` 或 `one_or_more`）。
+   - 每个特性（feature）必须指向该机器人选项下合法的自有轴及非空选项。
+   - 每个选项的任意特性组合都必须能够基于裸栈干净地组合成一次 join，且无特性副本本身不得已经包含这些特性。
+
+所有实例上的全部违规项会一并汇总报告。注意 `peppy stack resolve` 即使在节点缓存为空时也会校验暴露部署项，同时会报告因未缓存而无法校验守护进程目标的节点清单。
+
+如果带有守护进程目标的实例在启动器之外启动（例如通过 `peppy node run`），它不会获得任何权限范围；内置 MCP 服务器会拒绝启动服务并在日志中指出缺少范围配置的目标。以这种方式启动的普通节点可以读取其所属守护进程的机群信息（因为只读成员响应所有调用方），但如果该机器正在运行由另一台机器协调的启动分片，该守护进程会以 `precondition_failed` 拒绝所有守护进程接口调用并指明协调器名称。
+
+## 时钟域 [#clock-domains]
+
+启动器在根层级的 `framework` 区块（与 `deployments` 并列）中声明实例所读取的时间线：
+
+```json5 title="peppy_launcher.json5"
+{
+  peppy_schema: "launcher/v1",
+  description: ["An OpenArm in the MuJoCo simulation, on the clock of the simulation. It needs a machine that runs the simulation."],
+  framework: {
+    clocks: {
+      // One instance supplies this timeline, and naming it here is what
+      // makes `simulation_inst` the domain's publisher.
+      simulation: { publisher: "simulation_inst" },
+      // A name for the time every machine already keeps.
+      physical_robot: "wall",
+    },
+  },
+  deployments: [
+    {
+      source: { name: "sim_mujoco", tag: "v1" },
+      instances: [{ instance_id: "simulation_inst", arguments: { cameras_enabled: false, state_rate_hz: 100 } }],
+    },
+    {
+      source: { name: "openarm_sim_arm", tag: "v1" },
+      instances: [{ instance_id: "arm_inst", framework: { clock: "simulation" } }],
+    },
+  ],
+}
+```
+
+声明形式有两种：`{ publisher: "<instance_id>" }` 表示由单个实例提供的时间线，`"wall"` 表示指向各机器原生时钟的别名。`wall` 本身是内置名称，不可重新声明。其他每个实例通过 [`framework.clock`](#framework-optional) 指定自己读取的时钟域。
+
+启动器自身以及所选每个[片段](#fragments-splitting-a-launcher-across-files)中的时钟域声明会自动合并：完全一致的声明视为兼容，同一名称下出现两种不同声明则会被拒绝并同时列出两份文档；未被选中的片段不会产生任何影响。[副本](#copies)直接沿用节点栈所声明的时钟域名称进行绑定。
+
+每一条生产者绑定、配对和观察连接都要求两端实例读取同一个时钟，因此将不同时钟域上的两个实例相连的启动器会在启动前即被拒绝。详见[系统时钟](/zh-hans/advanced_guides/system_clock/#clock-domains)。
+
+启动器的 `framework` 还可以设置 `restart`，作为未单独指定策略的实例和节点的默认重启策略；片段只能在实例条目或调整项的 `set_framework` 中设置重启策略，不能在片段根层级设置。
+
+## 重启策略 [#restart-policy]
+
+重启策略决定了当处于 `running` 状态的实例自行退出或停止响应健康检查时，守护进程应采取何种动作：
+
+| 策略 | 正常退出（退出码 0） | 崩溃 / 非零退出 / 健康检查终止 |
+|---|---|---|
+| `"never"` | 转为 `finished` | 转为 `failed`（永远不终止不健康实例） |
+| `"on_failure"` *（默认）* | 转为 `finished` | 自动重启（并在无响应 60 秒后终止实例；详见[健康监控](/zh-hans/guides/node_stack/#instance-health-and-lifecycle)） |
+| `"always"` | 自动重启 | 自动重启（并在无响应 60 秒后终止实例） |
+
+如需限制连续重启尝试次数（包含重启失败），请传入对象形式：`{ policy: "on_failure", max_restarts: 5 }`。超出 `max_restarts` 后，实例会停留在 `failed` 状态。（`max_restarts` 不能与 `"never"` 一起使用。）
+
+**优先级（更具体的层级生效；高优先级完整替换低优先级，不做字段合并）：**
+
+1. **实例级**：启动器实例条目中的 `framework.restart`、调整项中的 `set_framework.restart`，或 `peppy node run` / `peppy node add --run` 上的 `--restart` / `--max-restarts`。
+2. **节点级**：`peppy.json5` 中的 `framework.restart`。
+3. **启动器根级**：启动器根层级的 `framework.restart`（片段不可设置根级重启策略）。
+4. **默认值**：`"on_failure"`。
+
+节点在 `peppy.json5` 中声明自身策略的方式如下：
+
+<Code code={wristCameraNode} lang="json5" title="peppy.json5" />
+
+在下面的启动器中，后置相机继承根级的 `always`，前置相机在实例条目中将其覆盖，而腕部相机则沿用其自身清单中的 `on_failure`：
+
+<Code code={camerasLauncher} lang="json5" title="cameras.json5" />
+
+在命令行中针对单个节点配置：
+
+```bash
+peppy node run wrist_camera:v1 -i wrist_cam_inst --restart on_failure --max-restarts 5
+```
+
+**重启行为说明：**
+
+- **仅在首次进入 `running` 后生效**：如果初次启动就失败，依然会导致 `peppy stack launch` 或 `peppy node run` 失败。
+- **保留相同的身份与连线**：每次重启都会以相同的 `instance_id`、参数、环境变量、时钟、核心节点、槽位、配对和观察绑定拉起新进程，消费者会自动继续接收消息。由于崩溃时不会运行关闭钩子，请确保在 `setup` 中先将硬件复位到安全状态再启用。
+- **指数退避**：初始等待时间为 **1 秒**，每次连续退出或启动失败后翻倍，上限为 **60 秒**。稳定运行达到 **2 分钟或以上**后，退避重置回 1 秒，尝试计数重置回 1。（对于健康检查触发的终止，运行时间仅计算至最后一次成功应答健康检查，从而确保反复卡死的节点依然会触发 `max_restarts` 上限。）
+- **日志与检查**：每次启动的进程拥有独立的运行日志（`<instance_id>_<timestamp>.log`），重启后的日志会注明尝试次数及上一份日志路径。`peppy stack list` 显示 `restarting` 状态和 `RESTARTS` 计数；`peppy node info` 显示尝试次数、上次退出原因及下次启动时间；`peppy stack resolve` 打印每个实例生效的策略及其来源。
+- **与其他命令的交互**：显式停止或替换命令（`peppy node stop`、`node remove`、`node add`、`stack reset`、`stack remove`、`stack launch` 及守护进程关闭）会取消待执行的重启。当某个重启正处于启动过程中时（就绪超时最长 10 分钟），该守护进程上的栈命令会返回 `busy`，并列出正在重启的实例及停止方法。`peppy node remove` 在停止实例期间会暂停待执行的重启；若某实例正在启动中，待其完成后重新运行 `peppy node remove <name>:<tag> --stop-instances`。`peppy stack join` 拒绝修改运行中实例的重启策略，也拒绝向处于 `restarting` 状态实例的槽位添加成员。
+
+`~/.peppy/stack_log.log` 中的崩溃与重启日志示例：
+
+```text
+[2026-10-07T14:02:11.204+00:00] Instance 'wrist_cam_inst' of node 'wrist_camera:v1' failed: signal 11 (SIGSEGV), core dumped
+[2026-10-07T14:02:11.209+00:00] Instance 'wrist_cam_inst' of node 'wrist_camera:v1' restarting in 1 s (attempt 1)
+[2026-10-07T14:02:13.487+00:00] Instance 'wrist_cam_inst' of node 'wrist_camera:v1' restarted (attempt 1)
+```
+
+### 重新启动失败的实例 [#starting-a-failed-instance-again]
+
+进入终态 `failed` 或 `finished` 的实例会保留在列表中，直到你清理或重新启动它。重新启动的方法取决于它最初是如何启动的：
+
+1. **通过 `peppy node run` 或 `peppy node add --run` 启动**：
+   先用 `peppy node stop <instance-id>` 清理旧实例，然后带着原本的标志和链接重新运行 `peppy node run <name>:<tag>`。（如果另一个运行中的对端实例曾通过它自己的 `--link` 与该实例配对，可在 `~/.peppy/logs/run/*.log` 中使用 `grep -l '⇌ [^ ]*/<instance-id>:' ~/.peppy/logs/run/*.log` 查出对应配对，再用 `--link LINK_ID@PEER_INSTANCE[/PEER_LINK]` 重新建立。）
+   ```sh
+   peppy node stop arm_1
+   peppy node run --instance-id arm_1 robot_arm:v1 --link controller@ctrl_1
+   ```
+2. **作为动态加入的副本的一部分启动**（在 `peppy stack list` 中列在某行 `Copy` 下，且该行*未*原样出现在 `Launch copies` 下）：
+   先记下它的 `Copy` 行，然后在协调器上（或加上 `--core-node <coordinator>`）移除并重新加入该副本：
+   ```sh
+   peppy stack remove bravo
+   peppy stack join openarm:bravo@jetson-2 --with model=openarm_v1,robot_commander=ker_commander
+   ```
+   *（如果移除被拒绝，例如它是 `one_or_more` 轴上的最后一个副本，请改为重新启动整个节点栈。）*
+3. **通过 `peppy stack launch` 启动**（基础栈实例，或 `Copy` 整行与 `Launch copies` 中某条完全一致的副本）：
+   在协调器上使用原有的启动器及 `--place`、`--with`、`--join` 参数重新运行 `peppy stack launch`。由于 `launch` 会替换整个节点栈，请先记录额外动态加入的副本，待启动完成后再重新加入。
+
+如果重启被拒绝是因为其[时钟域](/zh-hans/advanced_guides/system_clock/#lifetime-replacement-and-removal)发布者已经退出，栈日志会明确记录原因：对于启动器或副本实例，请重新启动节点栈；对于 `peppy node run` 启动的实例，请先用 `--publish-clock` 重启时钟发布者，再用 `--clock` 重新运行读取方。
+
+## 跨启动复用已构建节点 [#reusing-built-nodes-across-launches]
+
+每次节点构建都会经过[构建产物缓存](/zh-hans/advanced_guides/containers/#build-caching)。如果暂存源码与先前某次构建字节完全一致（相同的 Peppy 版本、操作系统、架构与产物类型），启动会在几秒内直接复用缓存产物：
+
+```
+Reusing cached build of sim_mujoco:v1 (fingerprint 3f9a1c2e5d7b8a4f) at ~/.peppy/built_nodes/sim_mujoco_v1/3f9a1c2e5d7b8a4f.linux-amd64.sif
+```
+
+向 `peppy stack launch` 或 `peppy stack build` 传入 `--rebuild` 可以在所有机器上强制重新构建（例如浮动标签的 Docker 基础镜像已更新时）。
+
+### 仅构建而不启动 [#building-without-starting]
+
+`peppy stack build` 接受与 `peppy stack launch` 相同的标志，执行至构建阶段结束为止（替换节点栈，在各目标机器上添加并构建全部节点，并在协调器上构建[可加入节点](#building-the-nodes-a-join-brings)），但不启动任何实例。
+
+这非常适合制作机器磁盘镜像，让机器人开机后即可立即启动：
+
+```sh
+peppy stack build openarm_simulation --with mujoco
+# Save the disk image and boot each machine from it, then run:
+peppy stack launch openarm_simulation --with mujoco
+```
+
+:::caution
+在 Linux 上，默认核心节点名称由 `/var/lib/dbus/machine-id`（或 `/etc/machine-id`）派生。从同一磁盘镜像克隆出的多台机器会发生名称冲突，必须为每台机器配置唯一的 [`core_node_name`](/zh-hans/advanced_guides/daemon_config/#core_node_name-the-daemons-core-node-name)。
+:::
+
+执行 `peppy stack build` 后，各节点停留在 `Ready` 状态且实例数为 `0`。由于当前没有活跃的启动器，`peppy stack join` 仍需先执行 `peppy stack launch`。传入 `peppy stack build --publish` 还可以在构建完成后将容器镜像推送到 OCI 镜像仓库（详见[发布节点栈中的节点](/zh-hans/advanced_guides/publishing/#publish-the-nodes-of-a-stack)）。
+
+### 预构建加入操作引入的节点 [#building-the-nodes-a-join-brings]
+
+当启动器包含带有 [`robot_membership` 守护进程目标](/zh-hans/advanced_guides/mcp/#daemon-targets) 的 MCP 端点时，客户端可以在启动之后动态加入新机器人。为了让这些加入操作快速完成，`peppy stack launch` 会在启动阶段预先在协调器上构建所有**可加入节点**：
+
+- **预构建范围**：`robot_membership` 作用域所允许的全部特性组合涉及的所有节点（内置 MCP 服务器无需构建）。已在协调器上部署的节点只会构建一次；在初始启动中被部署到其他机器的节点也会在协调器上构建一份，以确保本地加入时立即可用。
+- **加入时的复用**：后续在协调器上执行的加入（`stack.join` 或 `peppy stack join`）可在数秒内复用这些固定源码和缓存产物，即便期间运行过 `peppy repo refresh` 也不受影响。部署到远程机器或使用了作用域之外 `--with` 选项的加入，则会按需现场构建。
+- **失败处理**：如果某个可加入节点无法解析或试组合不合法，启动会在触动现有节点栈前直接拒绝；如果构建失败，启动会中止并清理节点栈。
+- **按需关闭预构建**：向 `peppy stack launch` 或 `peppy stack build` 传入 `--no-prebuild` 可以只构建本次实际启动的节点，后续加入将按当前仓库解析并现场构建（适合在不重启整个节点栈的情况下迭代开发机器人节点）。`--rebuild` 同样会强制重新构建可加入节点。
+
+## 启动超时 [#launch-timeouts]
+
+启动的每个阶段（`add`、`build`、`run`）都设有单节点**空闲超时**；只要节点持续产生进度（下载字节、构建输出、磁盘写入、CPU 占用、启动日志或就绪信号），计时器就会重置：
+
+| 选项 | 阶段 | 默认值 |
+| --- | --- | --- |
+| `--node-add-idle-timeout-secs` | 拉取源码并生成绑定 | 600 秒 |
+| `--node-build-idle-timeout-secs` | 执行 `build_cmd` 或构建容器镜像（磁盘写入和 CPU 占用均计为活动） | 180 秒 |
+| `--node-run-idle-timeout-secs` | 启动实例直到 `setup` 返回并进入 `running` | 600 秒 |
+
+其他超时机制细节：
+
+- **总时长预算**：通过 `--max-timeout-secs` 限制整个 launch 或 join 的总持续时间。
+- **客户端看门狗**：若守护进程持续无输出超过 `max(idle budgets) + 60 s`，CLI 会以退出码 `1` 退出（进而触发守护进程侧取消）。对于 MCP 的 `robot_membership` `join` 工具，请将 `progress_timeout_ms` 至少设为 `660000`（660 秒），以确保优先暴露守护进程侧的超时错误。
+- **Cargo 进度输出**：构建过程默认自动设置 `CARGO_TERM_PROGRESS_WHEN=always` 和 `CARGO_TERM_PROGRESS_WIDTH=80`（除非已被覆盖），使较慢的依赖下载能够持续重置空闲计时器。
+- **初始化超时**：在运行阶段内，每个节点的 [`setup_timeout_secs`](/zh-hans/guides/node_stack/#how-an-instance-starts)（最长 540 秒）仍然独立生效。
+- **超时后的清理**：中断的 `add` 绝不会发布节点（进行中的代码生成会在工作线程结束后清理临时目录）；中断的 `build` 会终止构建进程；中断的 `run` 会拆解启动到一半的实例（若已发出就绪信号则优雅关闭，否则强制终止）。超时的 `launch` 会清空节点栈；超时的 `join` 会回滚其副本，保持原有节点栈继续运行。
+
+## 栈命令的结束方式 [#how-a-stack-command-ends]
+
+`peppy stack launch`、`build`、`join` 和 `remove` 各自都在守护进程上作为一个目标（goal）运行。若被拒绝（退出码 `3`）或失败（退出码 `4`），CLI 会打印**失败类型**、原因及启动日志路径（失败时）：
+
+```text
+Error: Launch refused (busy): a stack launch, build, join, removal or reset, or a coordinator's change to this daemon's slice, is in progress on this daemon; run this again once it ends
+Error: Launch failed (attempt_failed): failed to build node arm:v1: build_cmd `cargo build --release` failed with status exit status: 101. Log file: /home/ubuntu/.peppy/logs/launch/launch_20261023_101500_123Z.log
+```
+
+| 失败类型 | 含义 |
+| --- | --- |
+| `rejected` | 无效的启动器、CLI 参数或引用了不存在的条目。 |
+| `busy` | 目标机器正被另一个栈操作、节点命令、重启、重置或启动预留占用。待其完成后重试。 |
+| `precondition_failed` | 当前节点栈状态不允许执行此操作（例如名称冲突，或没有活跃的启动器）。 |
+| `resource_unavailable` | 目标机器离线或不可达。 |
+| `timeout` | 触发了空闲超时或总时长上限。 |
+| `attempt_failed` | 某个构建、启动或执行步骤失败。 |
+
+全部退出状态码请参阅[其他命令的退出状态码](/zh-hans/advanced_guides/calling_instances/#exit-statuses-of-the-other-commands)。如果 CLI 积压了超过 65,536 行未读输出，会取消目标并以退出码 `1` 退出。
+
+### 使用 Ctrl+C 停止栈命令 [#stopping-a-stack-command-with-ctrlc]
+
+| 事件 | 行为 | 退出码 |
+| --- | --- | --- |
+| **第 1 次 Ctrl+C** | 向守护进程发送取消请求（并转发至远程对端）。守护进程在当前步骤中止并执行清理：取消的 `launch`/`build` 会清空节点栈，取消的 `join` 会回滚其副本，取消的 `remove` 会中止尚未执行的停止动作并保留未停实例。CLI 会等待清理完成（仅受 `--max-timeout-secs` 约束）。 | `5`（已取消）、`0`（已完成）或 `4`（已失败） |
+| **第 2 次 Ctrl+C** | 取消请求送达守护进程后停止等待（清理在后台继续）。 | `130` |
+| **第 3 次 Ctrl+C** | 立即退出。 | `130` |
+| **CLI 被杀 / 终端关闭** | 守护进程在检测到调用方离线 1 分钟后取消目标（足够跨过一次路由器重启）。启动日志末尾记录 `cancelled: its sender is gone`。 | - |
+| **`peppy stack reset`** | 取消进行中的操作并清空节点栈。 | `5` |
+
+## 跨多台机器运行单个启动器 [#running-one-launcher-across-several-machines]
+
+单个启动器可以横跨多台机器。它在 `core_nodes` 下声明具名占位符，每个实例通过 `core_node` 指定自己运行在哪个占位符上，然后在启动时通过 `peppy stack launch --place <core-node-link>@<core-node>` 将这些占位符绑定到真实硬件。生产者链接、配对和观察者连接均可跨机器工作，且消费者依然保证在其生产者之后启动。详见[联邦部署](/zh-hans/advanced_guides/federation/)。
+
+`core_nodes` 中的普通名称表示必填部署位置。如果希望某个实例默认运行在协调器上，仅在显式指定时才部署到其他机器，请将其链接声明为 `core_nodes: [{ optional: "recorder" }]` 并在实例上设置 `core_node: "recorder"`。传入 `--place recorder@cn-storage-box` 时，该实例运行在名为 `cn-storage-box` 的守护进程上；不传该标志时，启动输出会注明该链接默认落在了协调器上。
+
+你可以在同一个启动器或片段中混用两种形式。例如 `core_nodes: ["robot", { optional: "recorder" }]` 依然要求为 `robot` 指定部署位置。如果启动器与其选中的片段声明了同一个链接名，两者对其是否可选的声明必须一致。`peppy stack resolve` 会在展平后的启动器中保留这一声明。
+
+使用 `peppy stack launch --local` 可以将所有实例强制运行在协调器上。`--local` 与 `--place` 互斥，且在 `--local` 下，`--join` 和 `--with` 词项均不可指定远程机器。[副本](#copies)运行在它被指定的机器上，其各个子组件则运行在选中它的词项所指定的机器上。
+
+## 在启动时替换组件 [#swapping-parts-at-launch-time]
+
+一个启动器文件可以描述一族节点栈，其成员之间的差异在于由哪种实现填充某个槽位：实体机器人或仿真器、浏览器面板或头显、是否启用录制器等。启动器声明**组件轴（component axes）**，`deployments` 指定默认启动各轴的哪个选项，启动命令则可通过 `--with` 替换其中任意选项。不含 `components` 的启动器就是一个普通的扁平节点栈，依然是编写一次性配置的最常规方式。
+
+整个特性只需一个文件即可完成。下面是一个支持切换两种相机的查看器节点栈示例：
+
+<Code code={viewerLauncher} lang="json5" title="viewer.json5" />
+
+```sh
+peppy stack launch ./viewer.json5              # runs the camera the file deploys (uvc)
+peppy stack launch ./viewer.json5 --with=zed   # runs the ZED camera instead
+```
+
+`components` 声明有哪些可供运行的组件；`deployments` 决定实际运行什么。每个组件轴条目包含四个字段：
+
+| 字段 | 含义 |
+|---|---|
+| `name` | 组件轴名称，在启动器内唯一。用于 `--with axis=option`、`deployments` 以及调整项的守卫条件。 |
+| `options` | 填充此轴的备选项，至少一个。每个选项都是一个片段：可以直接内联编写与启动器 `deployments` 相同语法的正文，也可以写成指向独立[片段文件](#fragments-splitting-a-launcher-across-files)的路径字符串，还可以写成对象 `{ fragments: ["fragments/relays.json5", "fragments/mujoco.json5"], ... }`，用于在启动器中同时引用多个片段文件并携带该选项被选中时执行的[调整项](#adjustments)。 |
+| `cardinality` | 该轴允许在节点栈中同时选中的数量。`one`（默认值）：恰好运行一个选项。`zero_or_one`：最多运行一个。`zero_or_more`：任意数量，每个都是具名[副本](#copies)。`one_or_more`：同样以副本运行，但每次启动至少运行一个，且 `stack remove` 会拒绝移除最后一个副本。 |
+| `provides` | 每个选项都必须定义的实例 ID 列表，从而保证指向这些 ID 的链接无论选中哪个选项都合法。在副本轴上，这些 ID 会在加上副本名称前缀之前按原文校验。 |
+
+`deployments` 中的每一项要么部署一个节点（`{ source, instances }`），要么部署某个组件的选项（`{ <component>: "<option>" }`）：
+
+- 在 `one` 轴上，条目写出默认运行的选项（实例 ID 保持原文），`--with` 可将其替换为同轴的另一选项。文件中未部署的 `one` 轴必须在启动时通过 `--with` 指定。
+- `zero_or_one` 轴绝不能在文件中直接部署，因为命令行上没有将其关闭的语法，只能通过 `--with` 开启。如果需要默认开启且可关闭的功能，请将其设计为带有一个 `none` 选项（正文可为空）的 `one` 轴，在文件中默认部署目标选项，并用 `--with none` 关闭。
+- 在副本轴上，条目可以在 `instances` 下列出默认启动的各个具名副本，也可以不列出实例、仅配置该选项下所有副本共享的默认设置；详见[副本](#copies)。由于副本必须有名称，不能通过 `--with` 启动副本，而应在启动时使用 `--join OPTION:NAME`。
+
+每个 `--with` 词项既可以写成 `option`（在所有可达轴中查找），也可以写成 `axis=option`。如果裸词匹配到多个轴上的选项，命令会拒绝并列出冲突的轴名，此时使用 `axis=option` 消歧即可。每个轴只能选择一个选项；重复指定同一选项，或同时以裸词和 `axis=option` 指定，均视作选择一次。在 `stack launch` 和 `stack build` 上，`NAME.option` 或 `NAME.axis=option` 可覆盖文件中已部署副本的 `with` 配置，选择该副本的自有轴选项。
+
+启动带有组件的启动器时，在执行任何操作前会先回显完整的解析结果，并标注哪些轴是由文件中的 `deployments` 填充的：
+
+```
+components: simulation=mujoco (from file)  robot_control=(off)  stack_commander=(off)
+copy alpha: robot=openarm_sim  model=openarm_v2 (from file)  robot_commander=web_commander (from file)  recorder=(off)  camera_rig=none (from file)  motion_planner=(off)
+```
+
+向未声明 `components` 的启动器传入 `--with` 会被拒绝。
+
+## 调整项 [#adjustments]
+
+一族节点栈往往不仅需要替换部署项：选中录制器时需要将其绑定到当前运行的控制端，选中 KER 主臂控制器时需要释放主干节点的关节槽位。**调整项**（adjustment）指定一个目标实例及对其执行的一项修改，每项修改都明确标示操作动词。片段本身只定义自己部署的实例，因此片段之间的跨模块连线属于启动器的职责，写在引用该片段的选项之下：
+
+```json5
+components: [
+  { name: "simulation", cardinality: "zero_or_one", provides: ["simulation_inst"],
+    options: { mujoco: "simulation/fragments/mujoco.json5", isaac_sim: "simulation/fragments/isaac_sim.json5" } },
+  { name: "recorder", cardinality: "zero_or_one", provides: ["recorder_inst"],
+    options: {
+      lerobot_recorder: {
+        // An inline body, beside the launcher's writes for it.
+        deployments: [{ source: { name: "lerobot_recorder", tag: "v1" },
+                        instances: [{ instance_id: "recorder_inst" }] }],
+        adjustments: [
+          // Runs when this option is selected; the guard adds a condition
+          // of its own, see below.
+          { target: "recorder_inst", when: { simulation: "isaac_sim" },
+            set_arguments: { robot_type: "openarm_v2_isaac" } },
+        ],
+      },
+    } },
+  { name: "robot_commander", provides: ["commander_inst"],
+    options: {
+      ker_commander: {
+        fragments: ["openarm/fragments/ker_commander.json5"],
+        adjustments: [
+          {
+            target: "backbone_inst",              // an instance the launcher's deployments define
+            set_arguments: { upstream_mode: "joints" },
+            set_links: { collision_ctrl: { vacant: "the KER never produces governor_control" } },
+            unset_links: ["leader_left_arm"],
+          },
+        ],
+      },
+    } },
+],
+```
+
+启动器根层级的 `adjustments` 列表支持完全相同的条目格式，并可根据启动器的各个轴设置守卫条件，便于单个启动器对所有选项产出的配置做统一特化。
+
+| 操作 | 效果 |
+|---|---|
+| `set_arguments` | 替换目标实例上指定参数键的值，不存在时创建。嵌套对象会整体替换。 |
+| `set_framework` | 替换目标实例上指定的[框架配置项](#framework-optional)（`clock`、`restart` 或 `topic_rates`）；未列出的配置项保持原值。启动器正是借此在选中仿真机器人选项时，将与实体机器人共用的控制端和录制器绑定到本次选择所运行的[时钟域](#clock-domains)。 |
+| `set_links` | 替换目标实例上指定槽位的整个绑定条目，不存在时创建。取值遵循常规 [links](#links-optional) 语法（含留空声明）。 |
+| `add_links` | 向目标实例指定槽位的数组绑定末尾追加目标，槽位无条目时自动创建。当槽位当前持有标量值或留空声明时会被拒绝（替换应使用 `set_links`）。借助追加操作，多个相互独立的选项可以各自向同一个多基数槽位贡献绑定，动态加入的[副本](#copies)也可以将自身实例添加到运行中实例的集合槽位中。 |
+| `unset_links` | 删除指定槽位的整条绑定记录，使槽位恢复为未声明状态。 |
+| `set_daemon_scopes` | 替换指定守护进程目标的[权限范围](#daemon_scopes-optional)，不存在时创建。没有用于移除权限范围的操作。在副本组合中禁止使用：栈级实例的权限范围应写在启动器顶层、非副本轴选项下或实例自身的 `daemon_scopes` 中；副本实例的权限范围则应直接写在自身的 `daemon_scopes` 中。 |
+| `set_env_from_launch` | 用给定对象整体替换目标实例的 [`env_from_launch`](#env_from_launch-optional)，从而让启动器精准声明其实例所用模型对应的密钥。空对象 `{}` 同样是有效操作：它会使目标实例不再从启动环境读取任何变量，例如共享片段中某个不调用远程服务的模型实例。 |
+
+执行顺序为：先按文件顺序执行片段内的调整项，再按 `components` 轴顺序执行选项上的调整项，最后执行启动器顶层的调整项。对同一字段的写入以后执行者为准。
+
+**调整项如何定位[副本](#copies)内的实例：**
+
+满足以下任一条件时，调整项会在每个匹配的副本内解析其 `target`：
+
+1. 该调整项位于某个副本轴（`zero_or_more` / `one_or_more`）的选项之下。
+2. 该调整项位于启动器顶层或单选轴选项（`one` / `zero_or_one`）下，且其 `when` 守卫条件中引用了某个副本轴。
+3. 其 `target` *仅*由副本轴上的选项定义（此时会对这些轴的每一个副本生效）。
+
+如果一条无守卫条件的调整项所指向的实例 ID *同时*被某个副本轴和另一个单选轴（非其所属选项）定义，组合器会因存在歧义而拒绝：请将其移入该单选轴选项下，或为其加上副本轴的 `when` 守卫条件。
+
+**目标与守卫规则：**
+
+- `target` 既可以是单个实例 ID，也可以是一个非空且无重复的实例 ID 列表（按顺序依次应用）：
+  ```json5
+  { target: ["framework_controls_inst", "applier_inst"],
+    set_daemon_scopes: { stack: { max_copies: 4, options: [ /* ... */ ] } } }
+  ```
+- 如果当前选择未部署某个目标，该调整项会被**跳过**（不报错）。但如果目标实例 ID 在任何可达选项中都未定义，加载时会作为死引用直接失败。
+- 选项下的调整项仅在该选项被选中时自动执行。仅当需要附加跨轴条件时才添加 `when`：顶层守卫可引用启动器轴；选项守卫可引用其他启动器轴及[该选项的自有轴](#an-options-own-axes)。每个轴接受单个选项名或非空列表（列表内为“或”关系，多轴之间为“与”关系）：
+  ```json5
+  when: { simulation: ["mujoco", "isaac_sim"] }
+  ```
+  从顶层或单选轴选项作用于副本的调整项，其守卫最多只能引用一个副本轴（且不可引用副本的自有轴），目标也只能指向该副本内实例或栈级实例。
+
+**经验法则：** 如果某个变体应该由操作人员在命令行上主动选择，就把它做成组件轴上的选项；如果某项修改只是另一项选择的衍生结果，就把它写成对应选项下的调整项。
+
+## 约束 [#constraints]
+
+调整项用于微调合法的节点栈，而**约束**（constraints）用于禁止非法组合（例如在仿真环境中启动仅支持实体硬件的双目相机）。约束只会在任何实例启动前拒绝不合法的选择，绝不会自动代选选项。
+
+```json5
+constraints: [
+  // With the ZED camera selected, the robot must be the real one.
+  { when: { camera: "zed" }, requires: [{ robot: "real" }],
+    reason: "the ZED films the physical rig" },
+
+  // The whole combination is refused, no guard needed.
+  { forbids: [{ robot: "mujoco", camera: "zed" }],
+    reason: "the stereo camera pairs with the real rig only" },
+]
+```
+
+| 字段 | 含义 |
+|---|---|
+| `when` | 可选守卫条件（`axis: option` 或 `axis: [opt1, opt2]`，多轴间为“与”，列表内为“或”）。省略时对所有选择生效。 |
+| `requires` | 备选条件列表（条目之间为“或”，每个映射内部为“与”）。至少要满足其中一条。 |
+| `forbids` | 禁止组合列表（条目之间为“或”，每个映射内部为“与”）。匹配任意一条即拒绝此次选择。 |
+| `reason` | 必填的说明文本，拒绝时会原样引用输出。 |
+
+核心规则：
+
+- 每条约束必须至少包含 `requires` 或 `forbids` 之一，不能重复使用 `when` 中已经锁定的轴，也不能包含重复的条件映射。
+- 未选中的（`zero_or_one`）轴永远不会匹配 `when` 或 `requires` 条目。如需禁止可选轴与另一选项组合，请使用 `forbids`；在必填轴上优先使用 `requires`，以便日后新增选项时默认安全失败（fail closed）。
+- 校验按声明顺序命中第一条违规约束即停止，并输出完整的已解析选择、命中的规则以及 `reason`。
+- 启动器约束引用启动器轴；片段约束可同时引用片段自有轴和启动器轴。`peppy repo index --check` 会检查并拒绝无效的死约束、不可达选项以及不合法的默认或文件部署栈。
+
+## 片段：将启动器拆分为多个文件 [#fragments-splitting-a-launcher-across-files]
+
+当多个启动器需要共享同一个选项正文时，可以将其提取为独立的**片段**（fragment）文件（`peppy_schema: "launcher_fragment/v1"`）。无需复用时，内联选项保持自包含即可。
+
+<Code code={zedCameraFragment} lang="json5" title="fragments/zed_camera.json5" />
+
+你可以用相对路径引用单个片段，也可以通过 `fragments: [...]` 按顺序组合多个片段：
+
+```json5
+options: {
+  mujoco: { fragments: ["fragments/relays.json5", "fragments/mujoco.json5"] },
+  isaac_sim: { fragments: ["fragments/relays.json5", "fragments/isaac_sim.json5"],
+               adjustments: [
+                 { target: "viewer_inst", set_arguments: { renderer: "path_traced" } },
+               ] },
+}
+```
+
+片段规则：
+
+- **路径边界**：路径相对于声明它的文档解析，且必须停留在仓库根目录之内（即最近包含 `peppy_repository.json5` 的祖先目录，对于独立启动器文件则是启动器所在目录）。绝对路径和逃逸根目录的符号链接都会被拒绝。
+- **归属权**：片段内的 `adjustments` 只能修改该片段自身部署的实例；跨片段的连线应写在启动器选项的 `adjustments` 中。片段的 `framework` 区块只能声明 `clocks`（不能设置根级 `restart`）。片段可以声明 `core_nodes`，选中后会合并到启动器的占位符中。
+- **不可独立启动**：`peppy repo index` 不会将片段索引为启动器，因此片段不会与启动器名称冲突；`peppy repo index --check` 会针对所有合法的轴组合对片段执行校验。
+
+## 选项自有轴 [#an-options-own-axes]
+
+选项片段可以声明自己的嵌套 `components`（基数仅限 `one` 或 `zero_or_one`，嵌套最多两层）。例如，一个 OpenArm 机器人片段可以拥有自己的 `model`、`robot_commander`、`recorder` 和 `camera_rig` 轴：
+
+<details>
+<summary>带有自有轴的片段示例（`fragments/openarm_sim.json5`）</summary>
+
+```json5
+// fragments/openarm_sim.json5
+{
+  peppy_schema: "launcher_fragment/v1",
+  deployments: [
+    { source: { name: "openarm_backbone", tag: "v1" }, instances: [{ instance_id: "backbone_inst" }] },
+    { model: "openarm_v2" },
+    { robot_commander: "web_commander" },
+    { camera_rig: "none" },
+  ],
+  components: [
+    { name: "model", provides: ["init_inst"],
+      options: {
+        openarm_v1: { deployments: [{ source: { name: "robot_initializer", tag: "v1" },
+                                      instances: [{ instance_id: "init_inst", framework: { clock: "simulation" },
+                                                    arguments: { model: "openarm_v1" }, links: { simulation: "simulation_inst" } }] }] },
+        openarm_v2: { deployments: [{ source: { name: "robot_initializer", tag: "v1" },
+                                      instances: [{ instance_id: "init_inst", framework: { clock: "simulation" },
+                                                    arguments: { model: "openarm_v2" }, links: { simulation: "simulation_inst" } }] }] },
+      } },
+    { name: "robot_commander", role: "robot_commander",
+      options: { web_commander: "web_commander.json5", none: "../../common/fragments/none.json5",
+                 ker_commander: "ker_commander.json5" } },
+    { name: "recorder", cardinality: "zero_or_one", provides: ["recorder_inst"],
+      options: { lerobot_recorder: "lerobot_recorder.json5" } },
+    { name: "camera_rig",
+      options: { none: "../../common/fragments/none.json5", cameras_sim: "cameras_sim.json5" } },
+  ],
+}
+```
+
+</details>
+
+- **`role: "robot_commander"`**（每个选项最多声明一个，且不可用于副本轴）：标记哪个自有轴提供机器人的本地手动控制器（如主臂或浏览器控制面板），它可以在[租约](/zh-hans/advanced_guides/fleet/)之外直接驱动机器人；而[停机（halt）](/zh-hans/advanced_guides/fleet/#the-halt)会通过主干节点停止机器人并在整个节点栈停机期间保持锁定。该信息会展示在机群列表中（`none` 表示无本地控制器）。
+- **作用域**：片段的 `adjustments` 和 `constraints` 既可以引用其自有轴，也可以引用启动器的顶层轴。对于单机器人（`one`）轴，`--with ker_commander` 或 `--with robot_commander=ker_commander` 可直接作用于片段的自有轴。对于多机器人副本轴，则需加上副本名前缀（如 `--with alpha.ker_commander`）。
+
+## 副本 [#copies]
+
+基数为 `zero_or_more` 或 `one_or_more` 的轴以**副本**（copies）形式运行，即同一选项的多个具名部署（例如共享同一仿真或机群栈的多台机器人）。
+
+- 副本片段中定义的每个实例都会自动加上 `<copy_name>_` 前缀（例如副本 `alpha` 中的 `backbone_inst` 会变成 `alpha_backbone_inst`）。副本内部实例之间的链接会随之自动加前缀；指向共享栈实例（例如 `simulation_inst`）的链接则保留无前缀的原始 ID。
+- 无前缀的片段实例 ID 同时也是[单机器人 MCP 接口](/zh-hans/advanced_guides/mcp/#per-robot-surfaces)上的公开成员名（因此在片段中重命名它会影响 MCP 客户端传入的名称）。
+- **`zero_or_more`**：启动时允许 0 个或多个副本；你可以在启动时（`--join`）或运行时（`peppy stack join`）添加副本，并随时用 `peppy stack remove` 移除任意副本。
+- **`one_or_more`**：启动时要求至少有 1 个副本（在 `deployments` 中列出或通过 `--join` 传入），且禁止移除最后一个副本。
+
+### 在启动器中声明副本 [#declaring-copies-in-a-launcher]
+
+```json5
+components: [
+  { name: "simulation", provides: ["simulation_inst"],
+    options: { mujoco: "...", isaac_sim: "..." } },
+  { name: "robot", cardinality: "zero_or_more",
+    options: { openarm_sim: "...", so101_sim: "..." } },
+],
+deployments: [
+  { simulation: "mujoco" },
+  { robot: "openarm_sim", with: { robot_commander: "web_commander" }, instances: [
+      { instance_id: "alpha", arguments: { commander_inst: { http_port: 8765 } } },
+      { instance_id: "bravo", with: { model: "openarm_v1" }, arguments: { commander_inst: { http_port: 8766 } } },
+  ] },
+],
+```
+
+每个副本条目接受 `instance_id`（副本名）、`with`（自有轴选择）、`arguments`（先按无前缀片段实例 ID 分组，再按参数名映射）以及 `adjustments`（支持除 `set_daemon_scopes` 外的全部启动器调整动词）。父级选项条目也可以声明共享的 `with`、`arguments` 和 `adjustments`，供所有副本（无论是文件列出的还是后续 join 加入的）继承；还可以省略 `instances`，只为未来的 join 配置默认值而不在初始启动时创建任何副本。每个选项最多只能在 `deployments` 中出现一次。
+
+副本配置的生效优先级（从低到高）：
+1. 选项片段内的默认值
+2. `deployments` 中选项条目上的 `with` / `arguments` / `adjustments`
+3. 单个副本条目上的 `with` / `arguments` / `adjustments`（或 join 时的 CLI `--with` / `--set-arguments`）
+
+### 启动、加入与移除副本 [#launching-joining-and-removing-copies]
+
+```sh
+# Launch default copies from the file
+peppy stack launch openarm_simulation
+
+# Override a listed copy's own axis at launch
+peppy stack launch openarm_simulation --with mujoco,alpha.ker_commander
+
+# Add copies at launch time (comma-separated or repeated --join)
+peppy stack launch physical \
+  --join openarm:alpha@jetson-1 \
+  --join openarm:bravo@jetson-2 \
+  --with xr_commander,bravo.model=openarm_v1,bravo.robot_commander=none
+
+# Add and remove copies dynamically on a running stack
+peppy stack join openarm_sim:charlie --with web_commander \
+  --set-arguments backbone_inst.max_stream_ee_velocity_m_s=0.2 \
+  --set-arguments commander_inst.http_port=8766
+peppy stack remove charlie
+```
+
+- 启动时的 `--join OPTION:NAME[@CORE_NODE]` 与启动后的 `peppy stack join` 组合逻辑完全一致，因此凡是能在启动时传入的副本，都可以在线动态加入。
+- 在 `peppy stack join` 上可用 `--set-arguments INSTANCE.ARG=JSON5` 覆盖参数（字符串需加引号，数值须为有限数）。
+- 请在协调器上（或传入 `--core-node <coordinator>`）运行 `join` 和 `remove`。两者均会与其他栈操作串行化执行，且仅预留所涉及的机器。
+
+### 跨机器部署副本及其组件 [#placing-a-copy-and-its-parts-across-machines]
+
+副本默认运行在协调器上，也可以通过 `@` 指定运行的机器：
+
+- **基础副本**：`OPTION:NAME@CORE_NODE`（用于 `stack join` 或 `--join`），或 `--place NAME@CORE_NODE`（用于启动器文件中列出的副本）。
+- **独立子组件**（副本的自有轴，例如把录制器放到大容量磁盘机器上）：在对应 `--with` 词项后附加 `@CORE_NODE`（在 `stack join` 中写作 `--with lerobot_recorder@cn-storage-box`，在 `stack launch` 中写作 `--with delta.lerobot_recorder@cn-storage-box`）。使用 `@self` 表示协调器。
+
+```sh
+# OpenArm on jetson-1, its recorder on a machine with a large disk
+peppy stack join openarm_sim:delta@jetson-1 --with lerobot_recorder@cn-storage-box
+```
+
+启动器文件绝不会为副本写死机器名称（副本条目和副本片段中均禁止使用 `core_node` 和 `core_nodes`）。非法部署会在任何实例启动前被拒绝（例如为空的 `none` 选项指定机器、同一轴上指定冲突的机器、在栈级 `--with` 轴上附加 `@machine` 而非使用 `--place`，或在 `--local` 模式下指定远程机器）。
+
+### 将副本接入运行中的节点栈实例 [#wiring-copies-into-running-stack-instances]
+
+栈级实例（例如机群监控器或单机器人 MCP 服务器）可以声明基数为 `one_or_more` 或 `zero_or_more` 的生产者槽位或观察者槽位，然后由副本选项通过 `add_links` 将其自身实例动态接入：
+
+```json5
+// In the monitor's peppy.json5
+depends_on: {
+  nodes: [{ name: "openarm_backbone", tag: "v1", link_id: "robots", cardinality: "zero_or_more" }],
+}
+
+// In the launcher under the robot option
+options: {
+  openarm: {
+    fragments: ["openarm/fragments/openarm.json5"],
+    adjustments: [
+      { target: "monitor_inst", add_links: { robots: ["backbone_inst"] } },
+    ],
+  },
+}
+```
+
+```sh
+peppy stack launch monitored          # monitor_inst sees []
+peppy stack join openarm:alpha        # [alpha_backbone_inst]
+peppy stack join openarm:bravo        # [alpha_backbone_inst, bravo_backbone_inst]
+peppy stack remove alpha              # [bravo_backbone_inst]
+```
+
+副本（包括文件列出的副本与动态加入的副本）与栈级实例交互的规则如下：
+
+- **join 允许对运行中栈级实例执行的变更**：仅限于（1）向 `one_or_more` / `zero_or_more` 生产者槽位或观察者槽位追加副本自身的实例；或（2）配对接入一个声明为留空的 `zero_or_one` 配对槽位（通过 `unset_links` 解除留空，`stack remove` 时自动恢复留空）。任何其他针对运行中栈级实例的修改（如更改参数或重启策略）均会被拒绝。
+- **解除留空**：副本只有在自身的某个实例实际配对接入该槽位（`<instance>/<slot>` 或 `<instance>`）时，才能用 `unset_links` 解除栈级槽位的留空状态，后续每个解除该槽位留空的副本也须如此。如果解除留空却未配对任何实例，会在副本启动前被拒绝。
+- **副本中的守护进程范围**：副本条目和副本调整项均不可声明或修改 `daemon_scopes`。副本内的实例应在部署它的片段中自行声明，且副本节点无需权限范围即可读取机群信息（详见 [`daemon_scopes`](#daemon_scopes-optional)）。
+- **快照与版本固定**：一次启动会快照其启动器、片段文件以及解析后的节点版本固定信息。后续的 join 会基于该快照进行组合，在已经运行对应节点的机器上直接复用现有节点。（如需让启动器文件的修改生效，请重新启动节点栈；协调器重启后也需重新启动一次节点栈才能接受新的 join。）
+
+### `stack remove` 和 `stack list` 如何处理副本 [#how-stack-remove-and-stack-list-work-with-copies]
+
+- **`peppy stack remove NAME`** 会跨该副本涉及的所有机器，按启动顺序的逆序逐个停止其实例（逐行打印停止信息），将其成员从动态集合中移除，并恢复它曾占用的留空配对槽位。
+  - **拒绝条件**：如果移除该副本会导致某个 `one_or_more` 槽位变空、移除 `one_or_more` 轴的最后一个副本，或破坏另一个副本指向它的链接，移除操作会被拒绝。
+  - **离线或已重置的机器**：如果某台机器已被重置，则跳过停止步骤；如果某台机器离线，移除会跳过该机器并发出警告，列出其上残留的实例（待该机器恢复在线后用 `peppy stack reset` 清理）。如果停止过程中发生失败，副本会保留在列表中以便你重试 `peppy stack remove`。
+  - **失败的 join**：会停止本次已启动的所有实例，移除新添加的节点，保持其余节点栈继续运行。
+- **`peppy stack list`** 会为每个活跃副本打印一行配方信息（将冒号后的部分直接粘贴到 `peppy stack join` 的 `--with` 即可复现）、其包含的实例以及 `Set members:`。同时还会列出 `Launch copies`（最初 launch 启动的全部副本，不随之后的 join 或 remove 变化），以及在 join/remove 进行期间显示 `copy_change`。传入 `--json` 可获取结构化的 `copies`、`launch_copies`、`copy_change` 和 `set_members`。
+
+## 审计组合启动配置 [#auditing-a-composed-launch]
+
+`peppy stack resolve` 无需运行守护进程即可展开任意组合启动器，将生成的扁平 `launcher/v1` 文件写入 **stdout**，同时将诊断报告输出到 **stderr**：
+
+```sh
+peppy stack resolve physical --join so101:alpha --with xr_commander,alpha.robot_commander=none,alpha.lerobot_recorder
+```
+
+```
+components: robot_control=(off)  stack_commander=xr_commander
+copy alpha: robot=so101  robot_commander=none  recorder=lerobot_recorder  camera_rig=(off)
+adjustments applied:
+  alpha_backbone_inst.arguments.upstream_mode: "joints" -> "pose"  (so101/fragments/so101.json5)
+  alpha_backbone_inst.links.leader_pose: {"vacant":"upstream_mode joints: arm commands arrive on the joint slot"} -> "headset_inst/right_arm"  (so101/fragments/so101.json5)
+  headset_inst.links.recorder: + alpha_recorder_inst  (physical.json5, option `robot.so101`, copy `alpha`)
+  alpha_recorder_inst.arguments.robot_type: (absent) -> "so101"  (physical.json5, option `robot.so101`)
+adjustments skipped:
+  alpha_backbone_inst: guard robot_commander=so101_leader is not met  (so101/fragments/so101.json5)
+  headset_inst: guard camera_rig=cameras robot_commander=none stack_commander=xr_commander is not met  (physical.json5, option `robot.so101`, copy `alpha`)
+headset_inst: clock `wall`, restart on_failure (default)
+alpha_backbone_inst: clock `wall`, restart on_failure (default)
+alpha_recorder_inst: clock `wall`, restart on_failure (default)
+link rules hold: slot keys, vacancies, pairing coverage, observation sources and clock agreement checked over 5 node manifest(s)
+```
+
+该报告会离线（读取 `~/.peppy/cache/`）检查以下五项内容：
+
+1. **选择结果与调整项**：每一个选中的轴、副本、已应用的调整项（旧值 -> 新值及来源文件）以及被跳过的调整项（附带未满足的守卫条件）。
+2. **时钟与重启策略**：每个实例生效的时钟域和重启策略（含来源层级）。
+3. **守护进程权限范围**：校验暴露部署项及已缓存节点的 [`daemon_scopes`](#daemon_scopes-optional)（注明被跳过的未缓存节点清单）。
+4. **启动变量**：列出每一个必填的 [`env_from_launch`](#env_from_launch-optional) 变量（``launch variables: the launch needs `A` from the shell that launches: ...``）与每一个可选变量（``launch variables: the launch takes `B` from the shell that launches when that shell holds it: ...``），同时标出接收各变量的全部实例（包括 `robot_membership` 作用域允许加入的副本），并标示任何带有启动变量却被部署在非协调器机器上的实例（包含必填变量会被启动拒绝；只包含可选变量则在目标机器启动但不带这些变量）。该命令不读取当前环境变量，因此绝不会因缺少变量值而报错。
+5. **连线规则**：读取已缓存的节点清单，校验槽位键、留空声明、配对覆盖度、观察源与时钟一致性（如果缓存中缺少某个清单会跳过并提示；运行 `peppy repo refresh` 可填充缓存）。契约实现匹配仍仅在真正启动时检查。
+
+由于 stdout 输出的是合法的扁平 `launcher/v1` 文件，你可以将其重定向保存、手动修改并直接启动（包含 `robot_membership` 作用域的启动器除外，这类启动器依赖动态副本轴，除非移除该实例，否则无法以扁平形式运行）。通过 `@machine` 部署的副本子组件会在扁平文件中展开到其副本对应的 `core_nodes` 链接上。
+
+### 批量验证单个启动器的多种选择 [#many-selections-of-one-launcher]
+
+如需在单次快速遍历中批量验证多种组合（只加载一次启动器、片段与缓存），请向 `--selections` 传入一个 JSONL 文件（或传入 `-` 从 stdin 读取）：
+
+```sh
+peppy stack resolve physical --selections selections.jsonl
+```
+
+```json
+{}
+{"with": ["xr_commander"]}
+{"with": ["xr_commander", "alpha.robot_commander=none"], "join": ["so101:alpha"]}
+```
+
+- 每一行输入都是一个 JSON 对象，包含可选的 `with` 和 `join` 字符串数组（`{}` 用于测试默认选择）。
+- stdout 按输入顺序为每种选择输出一行 JSON：成功时为 `{"launcher": ..., "report": [...]}`（非有限数值转为 `null`），失败时为 `{"error": "..."}`。
+- 只要启动器与输入文件本身合法，命令退出码即为 `0`；单条选择的失败会作为 `"error"` 记录输出在 stdout 中。日志输出到 stderr。

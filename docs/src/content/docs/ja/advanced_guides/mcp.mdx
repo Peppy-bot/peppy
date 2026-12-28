@@ -1,0 +1,835 @@
+---
+title: MCP エクスポージャー
+description: Peppy 内蔵サーバーを通じて、Peppy スタックの選択した部分をリソース、ツール、タスクとして MCP クライアントへ公開します
+sidebar:
+  order: 21
+---
+
+import { Code } from '@astrojs/starlight/components';
+import cameraAndRecordingExposure from '../../guides/snippets/exposures/camera_and_recording.json5?raw';
+import mcpLauncher from '../../guides/snippets/launchers/mcp_camera_and_recording.json5?raw';
+import frameworkControlsExposure from '../../guides/snippets/exposures/framework_controls.json5?raw';
+import frameworkControlsLauncher from '../../guides/snippets/launchers/mcp_framework_controls.json5?raw';
+
+**MCP エクスポージャー**は、実行中の Peppy スタックの選択した部分を [Model Context Protocol](https://modelcontextprotocol.io) クライアントへ公開する仕組みです。クライアントは 1 つの HTTP エンドポイントを通じてカメラ画像の読み取り、カメラ越しの視覚確認、サービスの呼び出し、長時間動作するアクションの実行を行えます。クライアント側に Peppy セッションやメッセージング層へのアクセス、さらにはシステムが Peppy を使っているという知識すら不要です。
+
+エクスポージャーは許可リスト（allowlist）です。1 つのドキュメント内で公開するコントラクトメンバーを選択し、それぞれに安定した公開名、説明、運用ポリシーを与えます。ランチャーが提供するエクスポージャーを指定すると、デーモンが `peppy` バイナリ内蔵の MCP サーバーを起動します（1 プロセス、1 ループバックポート、エクスポージャーごとに 1 エンドポイント）。コード生成もビルドも一切不要です。**記述していないものはエンドポイント経由で到達できません。**これはクライアントが名前を推測したり内部名を知っていたりしても変わりません。背後のスタックに他のメンバーが存在しても、クライアントに見えるのは選択されたメンバーだけです。
+
+公開用のリクエスト・レスポンススキーマを手書きする必要はありません。Peppy がチェック時およびサーバー起動時に参照先コントラクトと[デーモンインターフェース](#daemon-targets)から自動導出するため、公開スキーマが背後の定義と乖離することはありません。
+
+## エクスポージャーが公開するもの [#what-an-exposure-publishes]
+
+エクスポージャーは、ノードインスタンスが実装する[コントラクト](/ja/advanced_guides/contract_implementation/)、および Peppy が提供する[デーモンインターフェース](#daemon-targets)からメンバーを取り出します。Peppy の各通信種別には対応する MCP 表現があります。
+
+| コントラクトメンバー | 公開形態 | クライアントができること |
+| --- | --- | --- |
+| [トピック](/ja/advanced_guides/topics/) | **リソース（Resource）** | ポリシーを通過した最新スナップショットの読み取りと更新購読 |
+| [`picture`](#picture-tools) 付き[トピック](/ja/advanced_guides/topics/) | リソースと並ぶ**画像ツール（Picture tool）** | 呼び出して最新画像をイメージとして、メッセージの残りとともに取得 |
+| [サービス](/ja/advanced_guides/services/) | **ツール（Tool）** | 呼び出して同一リクエスト内で応答を取得。[`representation`](#service-policies) 指定時は応答内の画像をイメージとして取得 |
+| [アクション](/ja/advanced_guides/actions/) | **アクション連携ツール（Action-backed tool）** | 呼び出し内でゴールを実行、または MCP タスクとして実行（タスクハンドル取得、進捗監視、確認、キャンセル、再接続） |
+
+[`call_record`](#the-call-record) を宣言したエクスポージャーは、読み取り専用でないすべてのツールの直近の呼び出し履歴（呼び出したクライアントと終了結果付き）を返す専用ツールも 1 つ公開します。
+
+サーバーは Streamable HTTP 上の MCP リビジョン `2026-07-28` に対応しています。タスク拡張（SEP-2663）も含まれており、クライアントがリクエスト単位でオプトインします。アクション連携ツールはタスク拡張を宣言したクライアントにはタスクとして、宣言しないクライアントには呼び出し内で実行されます。
+
+## エクスポージャードキュメント [#the-exposure-document]
+
+エクスポージャーは `peppy_schema: "mcp_exposure/v1"` を持つ独立した JSON5 ドキュメントです。ファイル名は問いません。マニフェスト内の `name:tag` で識別され、[`peppy repo index`](/ja/advanced_guides/repositories/#index-a-repository) が内容から自動検出し、ランチャーがその `name:tag` で指定します。マニフェストにはリポジトリ閲覧者向けの自由文字列リスト `labels` も付けられます。
+
+以下は 2 つのターゲットを持つ完全な例です。カメラは画像リソース、画像を表示する画像ツール、および 2 つのツールを提供します。レコーダーはタスクを作成し確認を要求する `record_episode` ツールを提供します。
+
+<Code code={cameraAndRecordingExposure} lang="json5" title="exposures/camera_and_recording.json5" />
+
+これは次の 2 つのコントラクトからメンバーを選択しています。
+
+```json5
+// contracts/rgb_camera.json5
+{
+  peppy_schema: "contract/v1",
+  manifest: {
+    name: "rgb_camera",
+    tag: "v1",
+    description: ["A color camera: its pictures, the settings of its stream and its brightness."],
+  },
+  interfaces: {
+    topics: [
+      {
+        name: "video_stream",
+        description: "Each picture of the camera, with its size and its encoding.",
+        qos_profile: "sensor_data",
+        message_format: {
+          data: { $type: "array", $items: "u8", $description: "The pixels of the picture, in its encoding." },
+          encoding: "string",
+          width: "u32",
+          height: "u32",
+        },
+      },
+    ],
+    services: [
+      {
+        name: "video_stream_info",
+        description: "The size, the frame rate and the encoding of the stream.",
+        response_message_format: {
+          width: "u32",
+          height: "u32",
+          frames_per_second: "u8",
+          encoding: "string",
+        },
+      },
+      {
+        name: "set_brightness",
+        description: "Set the brightness of the camera, and give the brightness that it applied.",
+        request_message_format: { value: "i8" },
+        response_message_format: { applied: "i8" },
+      },
+    ],
+  },
+}
+```
+
+```json5
+// contracts/episode_recording.json5
+{
+  peppy_schema: "contract/v1",
+  manifest: {
+    name: "episode_recording",
+    tag: "v1",
+    description: ["A recorder of episodes: it records one episode for each goal, and counts the episodes of its session."],
+  },
+  interfaces: {
+    actions: [
+      {
+        name: "record_episode",
+        description: "Record an episode. The goal gives the name of the episode, each feedback gives the last frame that the recorder wrote, and the result gives the number of frames of the episode.",
+        goal_service: { request_message_format: { episode_name: "string" } },
+        feedback_topic: { message_format: { frame: "u32" } },
+        result_service: { response_message_format: { frames: "u32" } },
+      },
+    ],
+    services: [
+      {
+        name: "finish_session",
+        description: "End the session, and give the number of episodes that it recorded.",
+        response_message_format: { episodes_recorded: "u32" },
+      },
+    ],
+  },
+}
+```
+
+`finish_session` は稼働中のレコーダー上では有効ですがエクスポージャーに含まれていないため、非公開のまま保たれます。
+
+### ターゲットはインスタンスではなく論理的な役割 [#targets-are-logical-not-instances]
+
+`targets` 配下の各キーは稼働中ノードではなく**役割（ロール）**に付けた名前です。ターゲットはソースを厳密に 1 つだけ指定します：コントラクトメンバー用の `contract`、または[デーモンインターフェース](#daemon-targets)メンバー用の `daemon` です。サーバーのマニフェストはコントラクトターゲットごとにターゲット名を `link_id` とする `depends_on.contracts` スロットを 1 つ宣言し、ランチャーが[デプロイ時](#deploy-it)にそのスロットを実行中インスタンスへ接続します。そのため同じエクスポージャーを一切変更せずにシミュレーションカメラにも実カメラにも使えます。ターゲット名はスロットの `link_id` になるため、ノード名の命名規則に従います。
+
+各ターゲットは少なくとも 1 つのメンバーを選択しなければならず、エクスポージャーは少なくとも 1 つのターゲットを宣言しなければなりません。
+
+### コントラクトは識別子で参照し、任意で内容も固定できる [#contracts-are-referenced-by-identity-and-optionally-by-content]
+
+ターゲットの `contract` は `name:tag` でコントラクトを指定し、その識別子で解決されるコントラクトからメンバーを選択します。コントラクトは同じタグのまま変更されることがあります（メッセージのフィールドや宣言する[失敗種別](#refused-and-failed-calls)など）。`sha256` は任意であり、Peppy 全体で共通の意味を持つ[作者ピン](/ja/advanced_guides/lockfiles/#author-pins-what-a-manifest-may-state)です。
+
+- **指定あり：** エクスポージャー用に解決されたコントラクトのフィンガープリントがその値と完全一致しなければなりません。異なるバイト列に解決される起動やリポジトリチェックは、固定値と解決値の両方を示して拒否されます。
+- **指定なし：** 起動時に解決されたコントラクトのバイト列がピン留めされ、それに対してエクスポージャーが検証されます。リポジトリの更新に合わせてコントラクトに追従します。
+
+この値はコントラクトドキュメントの厳密なバイト列の SHA-256 ハッシュ（`sha256sum contracts/rgb_camera.json5`）です。エクスポージャーを意図的に再公開しない限りクライアント向けの公開スキーマが変わらないようにしたい場合にピン留めしてください。
+
+### デーモンターゲット [#daemon-targets]
+
+**デーモンターゲット**は `contract` の代わりに `daemon: { name, tag }` を使い、組み込みの Peppy デーモン操作（スタックへのロボット追加・削除など）を公開します。デーモンインターフェースはコントラクト形式で `peppy` にコンパイルされており、コーディネーターデーモンが直接提供します。
+
+<Code code={frameworkControlsExposure} lang="json5" title="exposures/framework_controls.json5" />
+
+デーモンターゲットの主なルールは次のとおりです。
+
+- **`sha256` ピンなし**：各 Peppy リリースはデーモンインターフェースごとに厳密に 1 つのタグを提供します。
+- **同じエクスポージャー構文**：公開名、説明、ポリシーはコントラクトターゲットとまったく同様に機能します。
+- **固定サーフェス専用**：[ロボット別サーフェス](#per-robot-surfaces)には置けません（ロボット別サーフェスでは全ツールが `robot` でルーティングされるため）。
+- **リンクではなくスコープ**：起動時にデーモンがスロットを自動バインドするため、ランチャーは `links` の代わりに [`daemon_scopes`](/ja/guides/launch_files/#daemon_scopes-optional) を指定します。
+- **変更系はコーディネーター上**：スタックを変更するターゲット（`robot_membership`、または `lease`・`halt`・`clear_halt` を含む `robot_leases` スコープ）はコーディネーターデーモン上で実行されます（`core_node` 指定なし、コピー外）。`list`、`contract`、`check_move`、`changes` のみを含む `robot_leases` ターゲットは任意のマシンで実行できます。
+
+ノード自身も `depends_on.daemon` を通じてデーモンインターフェースを直接呼び出せます（[デーモンターゲット](/ja/advanced_guides/core_node_functions/#daemon-targets)）。
+
+#### Peppy が提供するインターフェース [#the-interfaces-peppy-serves]
+
+| インターフェース | メンバー | 用途 |
+| --- | --- | --- |
+| `robot_membership:v1` | `list`（サービス）、`join` / `remove`（アクション） | フェデレーションされたマシン群にわたり、許可されたオプション・機能の範囲内でロボットの[コピー](/ja/guides/launch_files/#copies)を一覧・追加・削除します。 |
+| `robot_leases:v1` | `list`、`contract`、`take`、`release`、`offer`、`open`、`close`、`check_move`、`halt`、`clear_halt`（サービス）；`changes`、`lease`（アクション） | フリート状態の確認、ロボットリースの管理、動作許可のチェック、およびスタックの停止（halt）を行います（[ロボットリースと停止（halt）](/ja/advanced_guides/fleet/)）。 |
+
+すべての MCP サーバーには、[`moves_robot`](#members-that-move-a-robot) ルールを強制するための `robot_leases:v1` スロットが自動的に付与されます（エクスポージャー側で宣言済みでない限り `fleet` という名前になるため、`fleet` はこのインターフェース用の予約名です）。すべてのデーモン呼び出しは検証済みの署名付き送信元に対して認可されます（[デーモンへの呼び出し送信元](/ja/advanced_guides/call_senders/)）。
+
+**`robot_membership:v1` のメンバー：**
+
+- **`list`（サービス、リクエストなし）**：`options`（許可された `{ option, model, description, features, kind, capabilities_json }`。`capabilities_json` はオプションが `capabilities` を宣言している場合にのみ含まれるコンパクトな JSON 文字列）、`core_nodes`（稼働中の全フェデレーションデーモン）、`this_core_node`、稼働中の `copies`（`{ name, option, core_node, features, running }`）、`max_copies`、進行中の `change`（join/remove 実行中の `{ action, name, option }`）、`launcher`、および `launch_copies`（起動時に開始された初期コピー）を返します。
+- **`join`（アクション）**：リクエスト `{ name, option, core_node, features: [{ feature, core_node }] }`。`{ step, line }` フィードバック（`launch`、`add`、`build`、`run`）をストリーム配信し、空の結果で完了します（失敗時は失敗種別、理由、ログパスを返します）。`peppy stack join OPTION:NAME@CORE_NODE --with ...` と同等です。
+- **`remove`（アクション）**：リクエスト `{ name }`。インスタンス停止に合わせて `{ step, line }` フィードバックを配信し、空の結果で完了します。`peppy stack remove NAME` と同等です。
+
+Peppy 標準の 5 つの失敗種別に加え、`robot_membership:v1` は `busy`（別のスタック・ノード操作が実行中）、`halted`（スタックが停止状態）、`leased`（他クライアントがロボットをリース中。[リース](/ja/advanced_guides/fleet/#leases)を参照）を定義しています。
+
+#### スコープ [#scopes]
+
+ランチャーは [`daemon_scopes`](/ja/guides/launch_files/#daemon_scopes-optional)（または `set_daemon_scopes`）で各デーモンターゲットの権限を設定します。`robot_membership:v1` の例は次のとおりです。
+
+<Code code={frameworkControlsLauncher} lang="json5" title="launchers/mcp_framework_controls.json5" />
+
+- **`options`**：一意なコピー軸オプションの非空リスト。各要素は `model`（モデル ID。例：`openarm_v2`）、`description`（最大 200 文字）、任意の `features`（1〜6 項目、`features: []` は拒否、オプション内で名前と軸が一意、各項目は `feature` -> `{ axis, option, description }`）、および任意の `capabilities`（シリアライズ後最大 16 KB・ネスト最大 8 階層の非空 JSON オブジェクトによる機能メタデータ）を持ちます。
+- **`max_copies`**：これらのオプションの同時コピー数上限を定める整数（`1`〜`65535`）。
+
+起動時および [`peppy stack resolve`](/ja/guides/launch_files/#auditing-a-composed-launch) 時に、Peppy はスコープを 3 段階でゲート検証します。
+1. すべての `option` がコピー軸（`zero_or_more` / `one_or_more`）に属すること。
+2. すべての `feature` がそのロボットオプション上の有効な固有軸と非空オプションを選択していること。
+3. 機能のすべての組み合わせがベーススタックへのジョインとして破綻なく合成でき、かつベース（機能なし）コピーが列挙済みの機能をすでに含んでいないこと。これらの組み合わせに現れる全ノードは[ジョイン可能なノード](/ja/guides/launch_files/#building-the-nodes-a-join-brings)としてコーディネーター上で事前ビルドされます。
+
+**スキーマの絞り込み（Schema narrowing）：** 稼働中の MCP サーバーは公開する JSON Schema を有効なスコープに絞り込みます（`join.option` はスコープ内オプションのみ、`features` はスコープ内機能または `[]` のみ、名前は `self` を除くコアノード名として検証、`robot_leases` はスコープ対象メンバーおよび全スコープ共通の `check_move` のツールのみ公開）。スコープ外の呼び出しはデーモンへ届く前に拒否され、[呼び出し履歴](#the-call-record)に `refused` として記録されます（スコープはインスタンス単位のため、`peppy mcp catalog` は絞り込み前のスキーマを表示します）。
+
+#### `robot_membership` のツールの動作 [#what-the-tools-of-robot_membership-do]
+
+- **`list`**：呼び出しのたびにライブのスタックとフェデレーション在席情報を読み取るため、新しくオンライン・オフラインになったマシンが即座に反映されます。スコープ対象オプションのジョインや削除が進行中の間は `change` を返し、初回起動で開始されたコピーについては `launch_copies`（各要素はそのまま有効な `join` 入力）を返します。
+- **`join`**：オプション、機能、名前の一意性、`max_copies` を検証し、対象マシンの生存を確認した上でデフォルトの CLI タイムアウトでジョインを実行します。`peppy stack join` と同様に、各インスタンスへその `env_vars` とスタック起動時に保持された [`env_from_launch`](/ja/guides/launch_files/#env_from_launch-optional) の値を渡します。ローカルコーディネーター上のジョインは事前ビルド済みアーティファクトを再利用して数秒で完了します。リモート部品や `--no-prebuild` 起動の場合はオンデマンドでビルドされます。`robot_membership` の `join` は同時に 1 件しか実行できません（並行呼び出しは `busy`）。失敗したジョインはロールバックされ、ログパスが報告されます。
+- **`remove`**：スコープ外の名前は拒否（`rejected`）し、マシンをまたいで起動の逆順にインスタンスを停止します。スタック規則（`one_or_more` の下限や稼働中のクロックパブリッシャーなど）で削除できない場合は `precondition_failed`、別操作が実行中なら `busy` を返します。
+- **キャンセルとタイムアウト**：`tasks/cancel` によるキャンセル、直接呼び出しのクローズ、または `progress_timeout_ms`（ここではマシンクロックで計測）の超過によりデーモンゴールがキャンセルされます（`join` はロールバック、`remove` は以降の停止処理を中断）。次の変更を始める前に `list.change` がクリアされるのを待ってください。
+
+| [呼び出し履歴](#the-call-record)での呼び出し結果 | `outcome` | `failure_kind` |
+| --- | --- | --- |
+| 絞り込み後スキーマの範囲外 | `refused` | |
+| 不正な機能、未知のコピー、未認可の送信元 | `refused` | `rejected` |
+| コピー名の重複、または `max_copies` 到達 | `refused` | `precondition_failed` |
+| 並行 `join` または他のスタック・ノード操作が実行中 | `refused` | `busy` |
+| リースまたは停止（halt）によるブロック | `refused` | `leased` または `halted` |
+| 完了 | `completed` | |
+| 失敗（オフラインマシンを含む） | `failed` | デーモンの失敗種別 |
+| クライアントによるキャンセル | `cancelled` | |
+| デーモン無応答またはゴール消失 | `failed` | |
+
+### 公開名 [#public-names]
+
+`resource`、`tool`、`picture.tool` でクライアントに見える名前を指定します。自由に命名でき、内部のメンバー名と一致させる必要はありません。すべての公開名は**エクスポージャー全体で単一の名前空間**を共有するため、ターゲットが異なっていてもリソースとツールで同じ名前は使えません。名前は 1〜128 文字で、ASCII 英数字、`_`、`-`、`.` のみ使用できます。`.` を先頭・末尾に置いたり連続させたりすることはできません。
+
+リソースの URI は名前から `peppy://resource/<name>` として導出されます。
+
+エクスポージャーごとに独立したエンドポイントとカタログを持つため、1 プロセスが提供する 2 つのエクスポージャー間であれば同じ公開名を衝突なく再利用できます。
+
+## ポリシー [#policies]
+
+ポリシーは公開する各メンバーの利用方法を制限します。メンバーごとに宣言し、稼働中のサーバーが強制します。
+
+### トピックポリシー [#topic-policies]
+
+| フィールド | 必須 | 動作 |
+| --- | --- | --- |
+| `freshness.max_age_ms` | 必須 | [サーバーインスタンスのクロック](#which-clock-a-field-counts-on)上でこれより古いスナップショットを現在値として返さず失効（stale）扱いにします |
+| `update.max_hz` | 必須 | サーバーインスタンスのクロック上でスナップショットの更新と購読者への通知頻度を制限します。これより速いメッセージはデコードやトランスコードの**前**に破棄されます |
+| `representation` | 任意 | メッセージを画像として解釈し、メッセージの残りとは別に指定コーデックのバイナリ（blob）として画像を公開します（後述） |
+| `max_result_bytes` | 条件付き | 表現形式変換後のスナップショット内容の上限（シリアライズ済みドキュメントに、representation 指定時は blob の base64 テキスト長を加えた値） |
+| `on_oversize` | 条件付き | 上限超過時の動作：`downscale`（収まるまで再エンコード）または `reject`（読み取りを失敗として報告） |
+| `picture` | 任意 | [画像ツール](#picture-tools)経由でも画像を公開します。`jpeg` 表現形式が必要です |
+
+サイズポリシーが必須かどうかはメッセージフォーマットで決まります。
+
+- **静的最大サイズを持つペイロード**（固定長スカラー、固定長配列、またはそれらのみからなる入れ子オブジェクト）では `max_result_bytes` は任意です。設定する場合は取り得る最大サイズ以上にしなければなりません。上限を超え得ないため `on_oversize` は設定しないでください。
+- **静的最大サイズを持たないペイロード**（カメラ画像など、`string`、`bytes`、可変長配列を含むもの）では、読み取り応答のサイズを制限するため `max_result_bytes` と `on_oversize` の両方を必ず設定します。
+
+画像の `representation` はトピック自身のメッセージフォーマットのフィールドを役割ごとに指定します。
+
+```json5
+representation: {
+  image: "jpeg",     // `png16` for a 16-bit single-channel picture, `png` for a grid of cells (see below), or `raw`, which passes the picture bytes through untouched
+  quality: 80,       // `jpeg` only; `png16` is lossless and `raw` has no encode step
+  fields: {
+    data: "data",         // `bytes` or an array of `u8`
+    encoding: "encoding", // `string`
+    width: "width",       // `u8`, `u16`, or `u32`
+    height: "height",     // `u8`, `u16`, or `u32`
+  },
+  depth_range: { near: 100, far: 10000 },  // `jpeg` only; how a `z16` depth picture renders
+}
+```
+
+4 つのフィールドすべて（および[グリッド画像](#grid-pictures)の 4 フィールド）は、正しい型を持つ必須（非 `$optional`）のトップレベルメンバーを指している必要があります。ランタイムが画像を解釈するには 4 つの値がすべて必要だからです。`jpeg` は `rgb8` と `bgr8` 画像、および `depth_range` 指定時の `z16` 深度画像をトランスコードします。`png16` は深度マップなど `z16`・`mono16`・`16UC1` ラベルの付いた 1 ピクセルあたり符号なし 16 ビットリトルエンディアン 1 サンプルの画像を、`png` エンコーディングの 16 ビット PNG へトランスコードします。`jpeg` 指定時にすでに `jpeg` または `mjpeg` ラベルが付いた画像はそのまま通過し、`png16` 指定時の `png` 画像は 16 ビット単一チャネルとしてデコードできればそのまま通過し、それ以外の PNG は拒否されます。16 ビット画像は出力 1 ピクセルにつき元の 1 サンプルをそのまま保持します。
+
+`jpeg` 表現形式は `rgb8` と `bgr8` をカラー画像として描画し、`z16`・`mono16`・`16UC1` ラベルの 16 ビット深度画像（1 ピクセルあたりリトルエンディアン `u16` 値、0 は計測値なし）をグレースケール画像として描画します。`depth_range` は画像が表現する値域を深度画像自身のカウント単位で指定するため、クライアントが読むすべての画像で同じ濃淡が同じ距離を意味します。`near` 以下は白、`far` 以上は黒、その間は線形補間、0 は黒になります。`near` は 0 より大きく `far` より小さくなければなりません。`depth_range` のない表現形式に `z16` 画像が届くと拒否され、`raw` 表現形式に `depth_range` を書くとパースエラーになります。
+
+表現形式付きのスナップショットは 2 つの部分から成り、読み取り時はそれぞれ独立したコンテンツとして返されます。
+
+- **ドキュメント（document）**：`fields.data` が指すメンバーを除いた JSON 形式のメッセージ。トランスコード後は公開画像のエンコーディングラベルと寸法を保持し、`png` では描画グリッドの列数・行数・セルサイズを保持します。
+- **ブロブ（blob）**：表現形式のコーデックに変換された画像データ。MIME タイプは次のとおりです。
+
+| `representation.image` | ブロブの MIME タイプ |
+| --- | --- |
+| `jpeg` | `image/jpeg` |
+| `png` | `image/png` |
+| `png16` | `image/png` |
+| `raw` | `application/octet-stream` |
+
+表現形式を持たないトピックのスナップショットはドキュメントのみ（メッセージ全体の JSON）です。
+
+1 つのターゲットが同じトピックメンバーを複数回選択し、それぞれに独自の `resource` 名・表現形式・ポリシーと独立したスナップショットを持たせることもできます。たとえば深度画像を、モデルが距離を判断するための `jpeg` 画像と、プログラムがデコードするためのロスレス `png16` 画像の両方として公開できます。
+
+#### グリッド画像 [#grid-pictures]
+
+`png` 表現形式はマップやコストマップのようなセルのグリッドをモデルが読めるロスレス画像として描画します。セルが何を表すかを `grid` で指定する必要があります。
+
+```json5
+representation: {
+  image: "png",
+  grid: "occupancy",   // or `costs`
+  fields: {
+    data: "cells",              // `bytes` or an array of `u8`: one byte per cell
+    width: "columns",           // `u8`, `u16`, or `u32`
+    height: "rows",             // `u8`, `u16`, or `u32`
+    cell_size: "cell_size_m",   // `f32` or `f64`: the side of a cell
+  },
+}
+```
+
+`data` は最小の y から行ごとに、各行は最小の x から順にセルを格納し、`fields` に `encoding` は指定しません。画像は 1 セルあたり 1 ピクセルで、最大の y が上側になります。`grid: "occupancy"` はセルを `nav_msgs/OccupancyGrid` データ（0〜100、未知は 255）として読み取り、RViz のマップ配色で描画します（0 が白から 100 が黒、未知が灰緑、メッセージ未定義の 101〜254 は RViz の緑および赤〜黄）。`grid: "costs"` は Nav2 コストを読み取り、Nav2 のコストマップパブリッシャーと同様に 0〜100（未知の 255 は -1）へ変換した上で RViz のコストマップ配色で描画します（青〜赤、inscribed の 253 はシアン、lethal の 254 は紫、未知の 255 は灰緑、free の 0 は RViz がマップ上に透過描画する白）。
+
+ダウンスケールでは Nav2 のコストマップダウンサンプラーと同様、最小の x・y から 2 x 2 セルのブロックごとにグリッドを半分にし、各ブロックから代表セルを 1 つ残します。`costs` では最大コスト（Nav2 同様、未知が lethal に勝つ）を、`occupancy` では占有セル（65〜100）、次に未知セル（100 超）、次に最大値の優先順で残すため、幅 1 セルの壁も半減のたびに消えずに残ります。半減のたびにドキュメントの `width` と `height` が指すメンバーは切り上げで半分になり、`cell_size` が指すメンバーは 2 倍になります。画像の左下ピクセルが最小の x・y のセルに対応するため、奇数サイズを半減した場合は元の最大 x または y より最大 1 セル分外側まで画像が拡張されます。セル数が 0 のグリッドは、トピックでもサービスでも `fields.data` を除いたドキュメントのみで応答されます。
+
+#### 画像ツール [#picture-tools]
+
+`picture` は、自律的に視覚確認するモデルのためにリソースと並べてトピックの画像をツールとして公開します。ツール結果内の画像ブロックが、クライアントからモデルへ画像を渡す標準形式だからです。
+
+```json5
+picture: {
+  tool: "front_camera.look",  // a public name, in the one namespace of the exposure
+  description: "Look through the front-facing camera: its latest picture.",
+}
+```
+
+対象トピックはモデルが視認できる `representation.image: "jpeg"` を持つ必要があります。`png16`、`raw`、`png` のトピックはリソースのみを通じて画像を提供します（`png16` や `raw` はプログラム向けデータであり、`png` グリッドはセル数が 0 のときドキュメントのみになってツールが返す画像を持たないため）。そのようなトピックからは `picture` を外し、リソースから画像を読み取ってください。画像ツールはリソース読み取りと同じスナップショットと鮮度ポリシーを使って呼び出し内で即座に応答し、Peppy グラフへは何も送信しません。固定サーフェスでは引数なし、[ロボット別サーフェス](#per-robot-surfaces)ではそのターゲットのルーティング引数を取ります。
+
+### サービスポリシー [#service-policies]
+
+| フィールド | 必須 | 動作 |
+| --- | --- | --- |
+| `operation` | 必須 | クライアントに告知する `read_only` または `mutating`。長時間処理はアクションを使うため第 3 の値はありません |
+| `deadline_ms` | 必須 | ツールエラーとして戻るまでにマシンクロック上で呼び出しが待機する上限時間 |
+| `restrict` | 任意 | 数値リクエストフィールドを絞り込む両端包含の `min`/`max` 境界 |
+| `representation` | 任意 | レスポンスを画像として解釈し、レスポンスの残りとは別に画像をイメージとして返します（後述） |
+| `max_result_bytes` | 任意 | シリアライズ済みツール結果の上限（シリアライズ済みドキュメントに、representation 指定時は画像の base64 テキスト長を加えた値）。超過するとツールエラー |
+| `on_oversize` | 任意 | 上限超過時の動作：`downscale`（収まるまで画像を再エンコード。`jpeg`、`png`、`png16` のいずれかの表現形式が必要）または `reject`（ツールエラー）。`max_result_bytes` が必須 |
+
+サービスの `representation` は[トピックの `representation`](#topic-policies)と同じ仕組みをサービスレスポンスのメンバーに適用したものです。`fields.data` が画像を持つレスポンスメンバーを指し、残り 3 つがエンコーディングラベルと寸法（またはグリッドの列数・行数・セルサイズ）をトピックと同じ型で指定します。ツールは先頭に画像を返し、残りのレスポンスをテキストと構造化コンテンツとして返します。`jpeg`、`png`、`png16` の画像は[画像ツール](#picture-tools)と同じく表現形式コーデックの画像ブロックとして返されます。`raw` 画像はプログラム向けデータなので、`peppy://tool/<tool>/frame` にある `application/octet-stream` の埋め込みリソースとして返され、クライアントからモデルへ画像として渡されることはありません。公開出力スキーマはそのドキュメント（画像元メンバーを除いたレスポンス）のスキーマになります。画像が空のレスポンスはドキュメントのみで返されます。応答できないサービスがエラー応答を返した場合は[失敗呼び出し](#refused-and-failed-calls)のツールエラーとしてクライアントへ届きます。デコードできない画像はツールエラーになります。
+
+```json5
+{
+  member: "render_view",
+  tool: "scene.look",
+  description: "Look at the simulated world from a free viewpoint.",
+  operation: "read_only",
+  deadline_ms: 10000,
+  representation: {
+    image: "jpeg",
+    quality: 80,
+    fields: { data: "data", encoding: "encoding", width: "width", height: "height" },
+  },
+  max_result_bytes: 524288,
+  on_oversize: "downscale",
+}
+```
+
+`restrict` はコントラクトの型を変えずに数値範囲を狭めます。各キーは**リクエストフォーマットのトップレベルメンバー**を指します。Peppy は公開入力スキーマに `minimum` と `maximum` を付与するため、クライアントは許容範囲を事前に確認できます。エンドポイントは範囲外の値を Peppy グラフへ送る前に拒否します。
+
+各境界はそのメンバーの型に収まる必要があります（たとえば `i8` に `min: -200` を書くと検証で拒否されます）。`u64` と `i64` は公開スキーマ上では JSON 数値ではなく 10 進文字列になるため `restrict` できません。数値境界が必要な場合はコントラクトでより狭い型を使用してください。
+
+### アクションポリシー [#action-policies]
+
+| フィールド | 必須 | 動作 |
+| --- | --- | --- |
+| `operation` | 必須 | 唯一の値 `long_running`（アクションは定義上、長時間実行処理です） |
+| `deadline_ms` | いずれか一方 | ゴール全体の期限：[サーバーインスタンスのクロック](#which-clock-a-field-counts-on)上でゴールが実行できる最長時間 |
+| `progress_timeout_ms` | いずれか一方 | サーバーインスタンスのクロック上で進捗の兆候なしに許容される最長時間。進捗が続く限りタスクとして最大 1 日間実行できます。アクションに `feedback_topic` の宣言が必須です |
+| `safety_sensitive` | 任意 | 物理世界を変更する呼び出しであることを告知します。デフォルトは `false` |
+| `confirmation_required` | 任意 | タスクが `input_required` で待機し、マシンクロックの `deadline_ms` 以内にクライアントが `tasks/update` で確認するまでゴールを送信しません。タスク拡張を持たないクライアントからは呼び出せません。`progress_timeout_ms` とは併用できません。デフォルトは `false` |
+
+アクションには `deadline_ms` と `progress_timeout_ms` のどちらか一方だけを必ず宣言します。
+
+- **`deadline_ms`** は総実行時間の上限を定めます。フィードバックが届いても延長されません。時間切れになると呼び出しまたはタスクが期限エラーで失敗し、エンドポイントがプロバイダー上のゴールをキャンセルします。
+- **`progress_timeout_ms`** は進捗と進捗の間の無応答時間の上限を定めます（遅いダウンロードなど外部要因で所要時間が変動する処理に適しています）。ゴール受理、各フィードバックメッセージ（デコード失敗でログ記録されクライアントから隠されたものを含む）、およびフィードバックストリームの終了のそれぞれでウィンドウがリセットされます。ストリーム終了後の最終結果読み取りにはマシンクロックで 1 ウィンドウ分が与えられます。無応答のままウィンドウが切れると、呼び出しまたはタスクは `no progress within <N> ms; the endpoint stopped following the goal and cancelled it` で失敗し、ゴールをキャンセルします。
+
+どちらの上限も、プロバイダーがゴールを受理するまでの初期待機（`deadline_ms` またはマシンクロックでの `progress_timeout_ms` 1 ウィンドウ分）も制限します。この待機が切れると失敗となり、プロバイダーがすでにゴールを受領済みの場合にのみエンドポイントがキャンセルを送ります。
+
+**`progress_timeout_ms` 下でのキャンセル：** クライアントがゴールをキャンセルすると、エンドポイントはキャンセルを転送し、同じ進捗ウィンドウで監視を続けます。
+
+- ゴールが完了した場合は、通常どおり結果を返します。
+- キャンセル終了した場合は、プロバイダーの結果を[キャンセルされたゴール](#cancelled-goals)として返します。
+- 1 ウィンドウの間無応答のままなら `no progress within <N> ms; a cancel was sent and the provider did not answer it` で失敗します。
+- プロバイダーがゴール終了済みと応答した場合は直ちに結果を取得します（期限切れで読めない場合は `the goal ended, but its result is no longer readable` で失敗）。
+- プロバイダーがそのゴールを認識していない場合は `a cancel was sent and the provider does not know the goal` で失敗します。
+- キャンセル送信自体が失敗またはタイムアウトした場合は `a cancel was sent and failed: <error>` で失敗し警告をログ出力します（ゴールがまだ稼働している可能性があります）。
+
+`progress_timeout_ms` はプロバイダーが実際の進捗があったときにだけフィードバックを送ることを前提としています（タイマーでハートビートを送るとハングしたゴールを隠してしまいます）。ユーザー確認待ちの間は進捗が発生しないため、`progress_timeout_ms` は `confirmation_required` と併用できません。
+
+[デーモンターゲット](#daemon-targets)のツールも同じ規則に従います（[`robot_membership` のツールの動作](#what-the-tools-of-robot_membership-do)を参照）。唯一の例外は[ロボットを動かすメンバー](#members-that-move-a-robot)であり、無応答ウィンドウ超過時にゴールをキャンセルせず、`no progress within <N> ms; the goal moves a robot, so the endpoint follows it on until it ends, and cancels it at a halt of the stack` で呼び出しを失敗させます。
+
+### 各フィールドが参照するクロック [#which-clock-a-field-counts-on]
+
+サーバーはスタック内の 1 インスタンスであり、独自の[クロック](/ja/advanced_guides/system_clock/)（マシンのクロック、または `framework.clock` が指定するシミュレーションドメイン）を持ちます。
+
+| フィールド | クロック |
+| --- | --- |
+| アクションの `deadline_ms` と `progress_timeout_ms` | インスタンスのクロック。[デーモンターゲット](#daemon-targets)ではマシンのクロック（参加するロボットのノードビルドなどデーモン側の作業はマシン時間で進むため） |
+| `freshness.max_age_ms`、`update.max_hz` | インスタンスのクロック |
+| サービスの `deadline_ms` | マシンのクロック |
+
+そのためシミュレーション内では、ロボットが動くのと同じ時間軸でゴールの上限が計時されます。一時停止中のシミュレーションでは上限もロボットと一緒に止まり、半速で動くシミュレーションではマシン時間で上限の 2 倍かかります。シミュレーションが一時停止中でもクライアントはいつでもゴールをキャンセルでき、キャンセルはプロバイダーへ届いてプロバイダーの終了処理どおりに終わります。プロバイダーが消滅した場合はゴールが放棄（abandoned）として終了します。
+
+一時停止中のシミュレーションではリソースのスナップショットも一時停止開始時の鮮度を維持します。シミュレーションが時刻をリセットするとリセット前のスナップショットは無効になり、次のメッセージが届くまで（まだスナップショットがないリソースと同様に）読み取りが拒否されます。リセット後の最初のメッセージは `update.max_hz` の設定にかかわらず即座に取り込まれます。
+
+単発の応答待ち（ゴールの受理、キャンセルへの応答、フィードバック終了後の結果取得、タスクの確認、次のメッセージを待つリソース読み取り）およびタスクの TTL（[クライアントから見える動作](#what-a-client-sees)を参照）はすべてマシンクロックで計時されます。
+
+### ロボットを動かすメンバー [#members-that-move-a-robot]
+
+コントラクトでは物理動作やデバイス状態の変更を伴うメンバーに `moves_robot` マークを付けます（[マーク](/ja/advanced_guides/contract_implementation/#marks)を参照）。`moves_robot` メンバーに基づくすべてのツールに対し、MCP サーバーはスタックの[フリート安全規則](/ja/advanced_guides/fleet/)を強制します。
+
+- **呼び出し前の動作チェック：** 呼び出しを転送する前に、サーバーは対象インスタンスについてコーディネーターデーモンの `check_move` を呼び出します。拒否された場合、呼び出しはプロバイダーに届かず `the stack refused the move: <kind>: <message>`（`<kind>` は `halted`、`leased`、または `not_leased`）で失敗し、`structuredContent`（またはタスクエラー）に `outcome: "refused"`・`failure_kind`・`message` を設定して、[呼び出し履歴](#the-call-record)に `refused` を記録します。デーモンが応答しない場合も拒否されます（`"the daemon did not answer the move check of <instance>: ..."`）。
+- **停止（halt）の監視：** `moves_robot` ゴール実行中、サーバーはフリートの `changes` をサブスクライブします。ゴールの動作チェック時より新しいリビジョンでの halt が発生すると直ちにゴールをキャンセルし、プロバイダーの終了結果を待ちます（動作チェックより前の古い halt は無視されます）。
+- **halt フィード喪失時のフェイルクローズ：** デーモン拒否、切断、ルーター再起動などで `changes` サブスクリプションが予期せず途切れた場合、サーバーは稼働中の全 `moves_robot` ゴールを直ちにキャンセルし、次のゴールで再サブスクライブします。
+- **タイムアウトによる自動キャンセルなし：** `deadline_ms`、`progress_timeout_ms`、またはタスク TTL によってクライアントの待機が終わっても、サーバーは `moves_robot` ゴールを**キャンセルしません**。プロバイダーが生存している限り結果照会を再試行しつつゴール終了まで追跡を続け、スタックの halt が発生すれば依然としてキャンセルします。クライアントによる明示的なキャンセル（`tasks/cancel` や呼び出しのクローズ）では通常どおりキャンセルします。
+- **リースは保持しない：** MCP サーバー自身がリースを取得することはありません。別クライアントがリース中のロボットへの呼び出しは、保持者がリースを開放または解放するまで `leased` で拒否されます。
+
+### 呼び出し履歴 [#the-call-record]
+
+エクスポージャーはエンドポイントが受けた状態変更呼び出しの履歴を保持し、ツールとして公開できます。
+
+```json5
+// Beside `server` and `targets`.
+call_record: {
+  tool: "robot.recent_calls",  // a public name, in the one namespace of the exposure
+  description: "The last state-changing calls of this endpoint, newest first, each with how it ended: its outcome, and the failure kind and message of a refused or failed call.",
+  keep: 200,  // how many calls the endpoint keeps, 1 to 1000
+},
+```
+
+エンドポイントは読み取り専用でないすべてのツール呼び出し（`mutating` サービス、および呼び出し内実行かタスク実行かを問わずすべてのアクション）を記録し、プロセス生存中、直近 `keep` 件をメモリに保持します。このツールは引数を取らず、読み取り専用として一覧に載り、自身の呼び出しは履歴に残さず、新しい順に `{ calls: [...] }` を返します。各エントリのフィールドは次のとおりです。
+
+| フィールド | 内容 |
+| --- | --- |
+| `started_at` | 呼び出し開始時刻（ホストのウォールクロックによる RFC 3339。鮮度管理がシミュレーション時刻のエンドポイントでも同様） |
+| `client` | クライアントが自身の実装情報として宣言した `name` と `version`。リクエストに指定がなければ `null` |
+| `tool` | 呼び出されたツール名 |
+| `arguments` | 送信された引数（JSON が 1024 バイト以下の場合）。それより大きい場合は `null` |
+| `arguments_bytes` | 引数 JSON のバイトサイズ |
+| `outcome` | `running`、`completed`、`failed`、`cancelled`、または `refused` |
+| `failure_kind` | 拒否・失敗呼び出しでプロバイダーが返した[失敗種別](#refused-and-failed-calls)。それ以外は `null` |
+| `message` | 完了しなかった呼び出しの終了理由（拒否・失敗時のプロバイダーメッセージ、キャンセル理由、またはエンドポイントのメッセージ）。`running` や `completed` では `null` |
+| `duration_ms` | 終了時点での呼び出し所要時間（ミリ秒） |
+
+エントリは結果の内容を保持しません（完了したゴールや応答は成功扱い）。タスクのエントリはタスク終了まで `running` であり、クライアントが閉じた呼び出しのエントリもプロバイダーがキャンセル済みゴールを終了させるまで `running` になります。呼び出しの終了状態は次のとおりです。
+
+- **`completed`**：ゴールが完了したか、サービスがレスポンスを返した。
+- **`refused`**：プロバイダーがゴールを拒否した（プロバイダーの失敗種別付き）、または呼び出しがプロバイダーに到達する前に拒否された（公開スキーマ違反、存在しないロボットやメンバーの指定、未宣言のタスク拡張が必要、バインド済みプロバイダーなし）。`failure_kind` が付くのはプロバイダーによる拒否のみです。
+- **`failed`**：ゴールが失敗したかサービスがエラー応答を返した（プロバイダーの失敗種別付き）、またはプロバイダーによる終了に至らず終わった（期限切れ、確認の時間切れ、進捗ウィンドウ無応答、トランスポートエラー、プロバイダーによるゴール放棄、メンバー未宣言の失敗種別、フィードバック溢れ、ゴール終了前のタスク TTL 切れ `the task expired before its goal ended; the endpoint cancelled the goal`、ゴール開始前の TTL 切れ `the task expired before its goal started`）。`failure_kind` が付くのはプロバイダーによる失敗のみです。
+- **`cancelled`**：クライアントのタスクキャンセルや呼び出しクローズなどによりゴールがキャンセル終了した（理由付き）、またはゴール開始前にタスクが終了した（確認拒否、または確認待機中のキャンセル）。
+
+この履歴に記録されるのはそのエンドポイント上の MCP クライアントからの呼び出しのみです。テレオペレーションやスタック内の他ノードが指令した動作は記録されません。クライアントが自身の指示していない状態にあるロボットを見つけたとき、同じエンドポイントの別クライアントが動かしたのか、それともどのクライアントでもないのかをこの履歴で判断できます。
+
+## 公開スキーマ [#the-published-schemas]
+
+エクスポージャー内にリクエストやレスポンスの形状を記述する必要はありません。Peppy がコントラクトの [`message_format`](/ja/reference/message_format/) 宣言から自動導出し、スキーマ作成に使ったマッピングのバージョンをカタログに記録します。表現形式を持つリソースのスキーマはそのドキュメント（ブロブが運ぶメンバーを除いたメッセージ）のスキーマであり、トピックの画像ツールの出力スキーマも同一です。表現形式を持つサービスも同様にそのドキュメントのスキーマを公開します。
+
+ほとんどの型は JSON に直接対応します。JSON で直接表現できない型を含め、主要なマッピング規則は次のとおりです。
+
+| `message_format` | 公開 JSON Schema | 理由 |
+| --- | --- | --- |
+| `bool`、`string`、`f32`、`f64` | `boolean`、`string`、`number` | 直接対応 |
+| `u8`…`u32`、`i8`…`i32` | `minimum`/`maximum` 付き `integer` | 型固有の値域を公開 |
+| `u64`、`i64` | 正規 10 進数 `pattern` 付き `string` | JSON 数値は 2<sup>53</sup> を超えると精度が失われるため |
+| `time` | `string`、`format: "date-time"` | ナノ秒精度の小数部を持つ RFC 3339 |
+| `bytes`、`u8` の配列 | `string`、`contentEncoding: "base64"` | ワイヤー上で同一のため単一表現を共有。固定バイト長なら base64 長も厳密固定 |
+| その他の配列 | `items` 付き `array`。固定長なら `minItems`/`maxItems` を固定 | 直接対応 |
+| 入れ子オブジェクト | 各フィールドのプロパティを持つ `object` | 直接対応 |
+| 任意の深さの `$optional` フィールド | 親オブジェクトの `required` から除外 | 直接対応 |
+| フィールドの [`$description`](/ja/reference/message_format/#description-modifier) | プロパティの `description` | 直接対応 |
+
+各ツール・リソース・タスクの入出力スキーマは各フィールドの `$description` を引き継ぎ、プロパティを絞り込む[スコープ](#scopes)も元の説明を保持します。ツール・リソース・タスク自体の説明はエクスポージャーに記述したものが使われます。
+
+公開プロパティ名は DSL の `snake_case` 表記を用います（内部のワイヤーエンコーディングでは `lowerCamelCase`）。導出されたすべてのオブジェクトスキーマには `additionalProperties: false` が設定されます。
+
+## 検証する [#check-it]
+
+エクスポージャーは公開先でのリポジトリチェック時、およびそれを提供するすべての起動時に検証されます。どちらもローカルのリポジトリキャッシュからコントラクトを読むため、先にそのマシンで [`peppy repo refresh`](/ja/advanced_guides/repositories/#refresh-the-index) を実行してください。またデーモンインターフェースは実行中の `peppy` 自身から読み取ります。どちらのチェックにも稼働中デーモンは不要です。
+
+```sh
+peppy repo index . --check --validate-mcp-exposures   # the index, then every exposure against its contracts
+peppy mcp catalog camera_and_recording:v1             # the catalog an endpoint for the exposure advertises
+```
+
+`peppy repo index --check --validate-mcp-exposures` はリポジトリのインデックスに載るすべてのエクスポージャーを参照先コントラクトとデーモンインターフェースに対して検証し、**すべての**エクスポージャーの**すべての**違反を一度に報告するため、1 パスで修正できます。キャッシュで解決できないコントラクトは通過させずコントラクト名付きのエラーにします。エクスポージャースキーマを宣言しつつパースできないファイル（公開名の重複など）はどのインデックスにも載らないため、見落とさずパス名で報告します。[mcp-hub](https://github.com/Peppy-bot/mcp-hub) と同様にリポジトリの CI でこれを実行すれば、起動で拒否されるエクスポージャーがマージされるのを防げます。
+
+```text
+2 exposures do not validate:
+  - mcp_exposure `camera_and_recording:v1` (exposures/camera_and_recording.json5):
+    - target `front_camera` selects service member `set_brightnes`, but contract `rgb_camera:v1` declares no such service (declared services: `video_stream_info`, `set_brightness`)
+  - mcp_exposure `recording_only:v1` (exposures/recording_only.json5):
+    - contract `episode_recording:v1` not in contract cache; run `peppy repo refresh`
+```
+
+`peppy mcp catalog <name:tag>` は 1 つのエクスポージャーに対してサーバーが導出するカタログを出力します。全リソース・ツール・タスク・画像ツール（公開名、説明、ポリシー、導出 JSON Schema）、宣言時の呼び出し履歴ツール、さらにエンドポイントが告知する識別子、コントラクトターゲットから生成されるコントラクトスロット（`contracts`）、各デーモンターゲットのインターフェース（`daemon_targets`）が含まれます。これは稼働中エンドポイントがディスカバリや一覧メソッドで返す内容そのものなので、クライアントに何が見えるかを確認したいときに参照します。デーモンターゲットについては[スコープ](#scopes)による絞り込み前のインターフェーススキーマが出力されます（スコープはエクスポージャーではなくインスタンスに属するため、稼働中エンドポイント側でランチャーのスコープを適用して絞り込みます）。カタログはオンデマンドで導出され、リポジトリへコミットすることはありません。
+
+```json
+{
+  "bundle_format": 1,
+  "schema_mapping_version": 1,
+  "exposure": { "name": "camera_and_recording", "tag": "v1" },
+  "server": {
+    "title": "OpenArm camera and recording",
+    "instructions": "Observe the front camera and record teleoperation episodes."
+  },
+  "contracts": [
+    { "name": "rgb_camera", "tag": "v1", "sha256": "44527ab0…fb736ab", "link_id": "front_camera" },
+    { "name": "episode_recording", "tag": "v1", "sha256": "a4cfd6ec…f177c0d2", "link_id": "recorder" }
+  ],
+  "resources": [ { "name": "front_camera.latest_frame", "uri": "peppy://resource/front_camera.latest_frame", "…": "…" } ],
+  "tools": [ { "name": "front_camera.info", "…": "…" }, { "name": "front_camera.set_brightness", "…": "…" } ],
+  "tasks": [ { "name": "recorder.record_episode", "…": "…" } ],
+  "pictures": [ { "name": "front_camera.look", "resource": "front_camera.latest_frame", "…": "…" } ]
+}
+```
+
+## デプロイする [#deploy-it]
+
+ランチャーは `source: { exposures: [...] }` で各エクスポージャーを `"<name>:<tag>"` として列挙してデプロイします。デプロイメントは引数 `port` を 1 つと、列挙した全エクスポージャーのコントラクトターゲットごとに `links` エントリを 1 つずつ受け取り、各リンクが論理ロールを実行中インスタンスへ接続します。[ロボット別サーフェス](#per-robot-surfaces)は `links` を取らず、各ロボットのオプション配下の `adjustments` でターゲットを埋めます。[デーモンターゲット](#daemon-targets)もリンクは取らず、スコープを受け取ります。
+
+<Code code={mcpLauncher} lang="json5" title="launchers/mcp_camera_and_recording.json5" />
+
+```sh
+peppy stack launch mcp_camera_and_recording
+```
+
+デーモンはマシンの[リポジトリキャッシュ](/ja/advanced_guides/repositories/)から各エクスポージャーと参照先コントラクトを解決し、コントラクトおよび提供するデーモンインターフェースに対して全エクスポージャーを検証した上で、その結果からサーバーノード（識別子、コントラクトターゲットごとに 1 スロットを持ち選択メンバーだけを消費するマニフェスト、および各エンドポイントのカタログ）を自動導出します。追加もビルドも行われません。ノードはインストール済み `peppy` バイナリをアーティファクトとして即実行可能な状態でスタックに入り、インスタンスは `peppy mcp serve` を実行します。このコマンドを手動で実行することはありません（デーモンが環境変数経由でピン留め済みドキュメントを渡し、手動実行すると `PEPPY_MCP_SERVE_SPEC` を示して拒否されます）。導出マニフェストとサーバーが読むドキュメントは `~/.peppy/built_in/<node name>/` に書き出されます。Linux ではデーモン稼働中にディスク上の `peppy` バイナリを置き換えても（アップグレードや再ビルド）デーモンが立ち往生することはありません。デーモンは自身の実行中イメージから組み込みノードを提供し続け、ファイル差し替えを add ログに警告し、次回再起動時に新バイナリを取り込みます。
+
+ノードの識別子は提供するエクスポージャーから決定的に導出されるため、再起動・ピア・`peppy stack list` の閲覧者のすべてが同じ名前で認識します。具体的には `mcp` に続けてエクスポージャーを名前→タグ順で `_<name>_<tag>` 連結した名前、タグは `builtin` です。上のランチャーでは `mcp_camera_and_recording_v1:builtin` が登録されます。
+
+インスタンスは優先的に `127.0.0.1:<port>`（デフォルト `8900`）で待ち受け、各エクスポージャーを固有パスで提供します。
+
+```text
+http://127.0.0.1:8900/<exposure name>/<exposure tag>/mcp
+```
+
+素の `/mcp` を含め、それ以外のパスはすべて 404 を返します。クライアントには `http://127.0.0.1:8900/camera_and_recording/v1/mcp` を指定してください。
+
+デーモンターゲットを含むエクスポージャーのデプロイメントでは、[スコープ](#scopes)のランチャー例のようにターゲット名をキーとしてスコープを渡します。
+
+スコープはインスタンスの実行時設定としてサーバーへ渡され、サーバー起動時にパースされます。起動およびジョインはサーバー開始前にすべてのスコープを検査します。デーモンターゲットのスコープ欠落、パース不能なスコープ、存在しないデーモンターゲット名を指定したスコープキー（たとえばノードを直接 `peppy node run` した場合など）があると、サーバーは何も提供せずに停止します。実行ログにはスコープが不足する各デーモンターゲット名と、インスタンスの `daemon_scopes` または `set_daemon_scopes` アジャストメントでの指定方法が記録されます。
+
+`port` は希望ポートです。空いていればそのポートを使い、他プロセスが使用中であれば同じループバックアドレス上で OS が選んだ別ポートを使い、両方のポート名を含む警告を実行ログへ出して実際のポートを通知します。フォールバックするのはポート使用中のみであり、その他のバインド失敗ではプロセスが停止して実行ログに `cannot bind 127.0.0.1:<port>` と出力され、そのインスタンス名を示して起動が失敗します。実際に割り当てられた URL を推測する必要はありません。起動・ジョイン完了時の `MCP endpoints:` に表示され、インスタンス稼働中は [`peppy stack list`](#seeing-what-is-served) でも常に確認できます。
+
+サーバーは同一マシン上の Web ページ以外のクライアントにのみ応答します。`Host` ヘッダーがループバック名またはループバックアドレスでないリクエスト、およびブラウザがページからのリクエストに付与する `Origin` ヘッダーを持つリクエストを拒否するため、ユーザーが開いた別サイトの Web ページからエンドポイントが呼ばれることはありません（DNS リバインディングを含む）。
+
+導出マニフェストは `execution.endpoints` 配下にエクスポージャーごとに 1 エントリを宣言します。ラベルは `<name>_<tag>`（生成コードと同じ表記で `-` は `_` に変換）、種別は `mcp`、説明はエクスポージャーのタイトルです。サーバーはバインド時に各エンドポイントを通知し、デーモンがそのラベルのもとで URL を報告します。サーバーはループバック専用のため各エクスポージャーの URL は厳密に 1 つであり、起動完了時に `MCP endpoints:` 配下へ表示されます。
+
+```text
+MCP endpoints:
+  mcp_server (mcp_camera_and_recording_v1:builtin) @cn-sweet-edison
+    camera_and_recording_v1  http://127.0.0.1:8900/camera_and_recording/v1/mcp
+Launch completed successfully
+```
+
+### ロボット別サーフェス [#per-robot-surfaces]
+
+`robots` を宣言したエクスポージャーは**ロボット別サーフェス（per-robot surface）**になります。モデルを問わずスタック内の全ロボットを 1 つのエンドポイントで扱い、すべての呼び出しで対象ロボットを指定します。ターゲットは各ロボットが備え得るコントラクトであり、スタック内の各ロボットは自身のインスタンスが実装するターゲットを埋めます。
+
+```json5
+{
+  peppy_schema: "mcp_exposure/v1",
+  manifest: { name: "robot_control", tag: "v1" },
+  server: { title: "Robots", instructions: "Call robot.list first; every other tool names a robot it lists." },
+  robots: {
+    list: { tool: "robot.list", description: "The robots of the stack, with what each one fills." },
+    describe: {
+      identity: { target: "identity", service: "get_identity" },
+      limbs: { target: "limb_state", service: "get_limbs" },
+    },
+  },
+  targets: {
+    identity: {
+      contract: { name: "robot_identity", tag: "v1" },
+      services: [
+        { member: "get_identity", tool: "robot.get_identity", description: "Who the robot is.", operation: "read_only", deadline_ms: 2000 },
+      ],
+    },
+    limb_state: {
+      contract: { name: "limb_state", tag: "v1" },
+      topics: [
+        { member: "limb_states", resource: "robot.limb_state", description: "The robot's limbs.", freshness: { max_age_ms: 2000 }, update: { max_hz: 2 }, max_result_bytes: 65536, on_oversize: "reject" },
+      ],
+      services: [
+        { member: "get_limbs", tool: "robot.get_limbs", description: "The robot's arms and grippers, by name.", operation: "read_only", deadline_ms: 2000 },
+      ],
+    },
+    camera: {
+      contract: { name: "rgb_camera", tag: "v1" },
+      argument: "camera",
+      topics: [
+        { member: "video_stream", resource: "camera.latest_frame", description: "The camera's latest picture, JPEG encoded.", freshness: { max_age_ms: 2000 }, update: { max_hz: 2 }, representation: { image: "jpeg", fields: { data: "data", encoding: "encoding", width: "width", height: "height" } }, max_result_bytes: 524288, on_oversize: "downscale", picture: { tool: "camera.look", description: "Look through one of the robot's cameras." } },
+      ],
+    },
+  },
+}
+```
+
+**ルーティングと配線の仕組み：**
+
+- **必須の `robot` 引数**：ロボット別サーフェス上のすべてのツールは `robot`（`robots.list` が返すコピー名）を必須引数として取ります。
+- **単一メンバーと複数メンバーのターゲット**：`argument` を持たないターゲットはロボットごとに最大 1 インスタンスを保持できます（例：`limb_state`）。`argument` を持つターゲット（例：`argument: "camera"`。`"robot"` は指定不可）はロボットごとに複数インスタンスを保持でき、すべての呼び出しでそのルーティング引数（プレフィックスなしのフラグメントインスタンス ID）が必要になります。コントラクトのリクエストフィールド名はルーティング引数と衝突できません。
+- **一覧の拡充（`robots.describe`）**：各ロボットエントリの追加出力フィールドを、単一メンバーターゲット上の引数なし読み取り専用サービスに対応づけます（予約キー `robot`、`tools`、`resources`、`members`、`notes` は上書きできません）。
+- **動的なランチャー配線**：すべてのターゲットは `zero_or_more` コントラクトスロットになります。サーバーインスタンスに `links` を書かず、各ロボットオプション配下の `add_links` を使うことで、サーバーを再起動せずに[コピー](/ja/guides/launch_files/#copies)経由でロボットが動的に参加・離脱できます。ロボット別ターゲットを埋められるのはコピーのインスタンスのみです（`launch`、`join`、`resolve` で強制されます）。
+
+```json5
+{
+  source: { exposures: ["robot_control:v1"] },
+  instances: [{ instance_id: "robot_control_inst", arguments: { port: 8900 } }],
+}
+```
+
+```json5
+// In the launcher, under the option that selects the robot: the robot's own
+// instances fill the targets.
+options: {
+  openarm: {
+    fragments: ["openarm/fragments/openarm.json5"],
+    adjustments: [
+      { target: "robot_control_inst",
+        add_links: { identity: ["init_inst"], limb_state: ["backbone_inst"] } },
+      { target: "robot_control_inst", when: { camera_rig: "cameras" },
+        add_links: { camera: ["wrist_left", "wrist_right"] } },
+    ],
+  },
+}
+```
+
+ロボット別サーフェスでクライアントに見える内容：
+
+- **一覧ツール（`robot.list`）**：引数なしで `{ robots: [...] }` を返します。各要素には `robot` 名、ソート済み `tools`、ソート済み `resources`、ターゲットごとの `members`（`argument` を持つターゲット向け）、`notes`（読み取りエラー）、および各 `describe` フィールド（エラー時は `null`）が含まれ、ロボットの参加・離脱に応じて即座に更新されます。
+- **ツール**：全ターゲットのツール（画像ツールを含む）の静的な和集合です。未知のロボット、未充填のターゲット、存在しないメンバーを指定した呼び出しは Peppy へ届く前に拒否され、有効な候補一覧（そのメンバー名が `camera` ではなく `depth_camera` など別ターゲットに属している場合のヒントも含む）を返します。
+- **リソース**：ロボットおよびメンバー単位の URI（`peppy://resource/alpha/robot.limb_state` や `peppy://resource/alpha/wrist_left/camera.latest_frame`）になります。`resources/list` はリアルタイムに更新され、参加・削除時に `notifications/resources/list_changed` を送信します。
+
+### 1 つのエンドポイントプロセスで複数エクスポージャーを提供する [#several-exposures-on-one-endpoint]
+
+1 つのデプロイメントに複数のエクスポージャー（同じエクスポージャーの別タグを含む）を列挙できます。共有するのはプロセスとポートだけであり、各エンドポイントは独自のカタログ、スナップショット、サブスクリプション、タスクハンドルを独立に保持するため、あるエンドポイントの公開名・サブスクリプション・タスクハンドルは他のエンドポイントからは見えません。
+
+列挙されたエクスポージャー間で同じ名前のターゲットが同じコントラクトを指している場合、それらは**1 つのスロットを共有**し、マニフェストはそれぞれが選択したメンバーの和集合を消費します。そのため 1 つの `links` エントリで該当するすべてのエクスポージャーのスロットを満たせます。同じインターフェースを指す同名のデーモンターゲットも 1 つのスコープを共有します。一方、同じターゲット名が異なるソース（別コントラクト、コントラクトとデーモンインターフェース、または別デーモンインターフェース）に結び付いている場合は両エクスポージャー名と両ソースを示して拒否されます。ターゲット名を共有するエクスポージャーは同一のソースを指している必要があります。
+
+```json5
+{
+  source: { exposures: ["camera_and_recording:v1", "camera_only:v2"] },
+  instances: [
+    {
+      instance_id: "mcp_server",
+      arguments: { port: 8900 },
+      // `front_camera` is a target of both exposures, bound to `rgb_camera:v1`
+      // in each, so one link fills it for both endpoints.
+      links: { front_camera: "front_cam_inst", recorder: "recorder_inst" },
+    },
+  ],
+}
+```
+
+次のいずれかに該当する場合、起動処理は何も開始する前に拒否します。
+
+- エクスポージャーまたは参照先コントラクトがキャッシュにない、またはエクスポージャーがパースできない。
+- この Peppy が提供していないデーモンインターフェースやタグをエクスポージャーが指定している（拒否メッセージにこの Peppy が提供するタグが表示されます）。
+- エクスポージャーがコントラクトやデーモンインターフェースとの検証に通らない（列挙された全エクスポージャーの全違反をまとめて報告）。
+- エクスポージャーの `sha256` が起動時に解決されたコントラクトのバイト列と一致しない、または 2 つのエクスポージャーが同じコントラクトを異なるバイト列にピン留めしている（1 デプロイメントにつきコントラクトの内容は 1 つ）。
+- 1 つのデプロイメントに同じエクスポージャーが重複列挙されている。
+- 2 つのデプロイメントが同じエクスポージャー集合を列挙している（同じノード識別子が導出されるためエラーとなり、複数ホストで同一集合を提供したい場合は 1 つのデプロイメントにホストごとのインスタンスを置く対処法が案内されます）。
+- 1 つのデプロイメントにロボット別サーフェスと固定サーフェスが混在している、またはターゲットを共有する 2 つのサーフェスでメンバーの引数名が異なる。
+- `links` エントリが列挙エクスポージャーのどのターゲットにも該当しない、またはコントラクトターゲットにリンクがない（通常ノードのスロットと同じ）。
+- デーモンターゲットにスコープがない、スコープがインターフェース型としてパースできない・ランチャーと整合しない、または誤ったインスタンスやターゲットにスコープ・リンクが付いている（[`daemon_scopes` の検査](/ja/guides/launch_files/#daemon_scopes-optional)を参照）。
+- [ロボット別サーフェス](#per-robot-surfaces)上で、1 台のロボットが `argument` のないターゲットを 2 回埋めている、またはコピー外にデプロイされたインスタンスがターゲットを埋めている（`peppy stack join` もコピー起動前に同じ 2 点を拒否します）。
+
+1 台のマシン上で希望ポートにかかわらず任意の数のインスタンスを実行できます。先にポートへ到達したインスタンスがそのポートを確保し、他は別ポートを取得します。サーバーごとに固定の URL が必要なランチャーではそれぞれ別の `port` を指定し、ジョインするコピーには `--set-arguments <instance>.port=<n>` を渡してください。同時に起動して同じポートを希望した 2 台のサーバーは、どちらがそのポートを取るかを自動的に調整します。サーバーの実行ログはノード識別子に対して [`peppy node info`](/ja/guides/node_stack/#inspecting-a-node-with-peppy-node-info) で確認できます。
+
+### 提供中のエンドポイントを確認する [#seeing-what-is-served]
+
+エンドポイントを提供しているインスタンスがあると、`peppy stack list` に **`Instance endpoints`** テーブルが追加され、ノード・インスタンス配下にエンドポイント URL ごとに 1 行、種別とラベル付きで表示されます。
+
+```text
+Instance endpoints
+
+┌──────────────────────────────────────┬────────────┬──────┬─────────────────────────┬───────────────────────────────────────────────────┐
+│ NODE                                 │ INSTANCE   │ KIND │ LABEL                   │ ENDPOINT                                          │
+├──────────────────────────────────────┼────────────┼──────┼─────────────────────────┼───────────────────────────────────────────────────┤
+│ mcp_camera_and_recording_v1:builtin  │ mcp_server │ mcp  │ camera_and_recording_v1 │ http://127.0.0.1:8900/camera_and_recording/v1/mcp │
+└──────────────────────────────────────┴────────────┴──────┴─────────────────────────┴───────────────────────────────────────────────────┘
+```
+
+`peppy node info mcp_camera_and_recording_v1:builtin` でも同じエンドポイントがインスタンス配下に `camera_and_recording_v1 (mcp)  http://127.0.0.1:8900/camera_and_recording/v1/mcp` として表示されます。
+
+`peppy stack resolve` は同じキャッシュから同じノードを導出し、デプロイメントの `links` をそのスロットに対して検証するため、起動前にランチャーをチェックできます。[合成ランチャーの監査](/ja/guides/launch_files/#auditing-a-composed-launch)を参照してください。
+
+### 配置 [#placement]
+
+エクスポージャーデプロイメントも通常のノードと同様に配置できます。インスタンスの `core_node` で実行マシンを指定すると、コーディネーターがピン留め済みのエクスポージャードキュメントと参照先コントラクトを転送し、相手マシン側で同一サーバーを導出します。例外はスタックを変更する[デーモンターゲット](#daemon-targets)を提供するインスタンスであり、コーディネーター上で動く必要があるため `core_node` を宣言せずコピーにも属しません。[フェデレーションの制限事項](/ja/advanced_guides/federation/#limits)も適用されるため、ファイルシステムリポジトリから解決されたエクスポージャーやコントラクトを別マシン配置のインスタンスに使うことはできません。サーバーは他のノードと同様にメッセージング層を読み取るため、トピック負荷の高いエクスポージャーはそのトピックを生産するマシン上に配置するのが適切です。
+
+## クライアントから見える動作 [#what-a-client-sees]
+
+**ディスカバリ（Discovery）：** `server/discover` はエクスポージャーの `title` と `instructions`、実装識別子（エクスポージャー名とタグ）、および唯一対応するリビジョンとして `2026-07-28` を返します。ディスカバリと `tools/list`（さらに固定サーフェスの `resources/list`）には 1 時間 TTL のプライベートキャッシュヒントが付きます。[ロボット別サーフェス](#per-robot-surfaces)の `resources/list` はロボット構成に追従するためキャッシュヒントは付きません。サーバー稼働中にツール構成は変化しないため、変更する場合はエクスポージャードキュメントを更新し、リポジトリをリフレッシュして再起動してください。
+
+**リソース（Resources）：** 読み取りはポリシーを通過したスナップショットをリソース URI 配下の型付きコンテンツとして返します（`application/json` テキストのドキュメント、さらに表現形式がある場合はその後ろに対応するコーデック MIME タイプのブロブ）。`resources/list` では表現形式付きリソースにブロブの MIME タイプ、それ以外には `application/json` が付きます。読み取りの `ttlMs` はスナップショットが新鮮であり続ける残り時間を示します。最初のパブリッシュ値が届くまでリソースは利用不可です。[最新値を保持（retain）](/ja/advanced_guides/topics/#retaining-the-latest-value)するトピックであっても、リソースが読むのはライブメッセージのみです。保存値が `freshness.max_age_ms` を超えて古くなると、古い値を現在値として返さず失効（stale）として報告します。サイズポリシーで新しいスナップショットが拒否された場合、サーバーは失効するまで前回のスナップショットを保持します。
+
+読み取り要求に対しては、`update.max_hz` の許可間隔にかかわらず読み取り到着後にエンドポイントが受信した最初のメッセージで応答します。これにより、何かを変更した直後に読み取ったクライアントは前回のゲート間隔で保存されたスナップショットではなく変更後のメッセージを確認できます。この待機はウォールタイムで `freshness.max_age_ms` が上限です。その間トピックが沈黙した場合は、保存済みスナップショットがまだ新鮮であればそれを返し、失効していれば失効拒否を返します。同時に待機している複数の読み取りクライアントは同じメッセージを受け取るため、デコードコストは 1 メッセージあたり最大 1 回です。購読者のレートは維持され、待機中リーダーのためだけに受け入れたメッセージでは `notifications/resources/updated` は送られず、間隔が許可したメッセージのみが通知されます（例外は遅れたサブスクリプションへのキャッチアップ通知で、間隔にかかわらず送られます）。サブスクリプションはクライアントが応答を受け取った時点ではなく `subscriptions/listen` リクエスト到着時点で開始するため、リクエスト後・応答前に発生したリソース更新や一覧変更も漏れなく通知され、リクエスト前のイベントは含まれません。
+
+この保証はソースが撮影した時刻ではなくエンドポイントが受信した時刻に関するものです。メッセージにはソースのクロック上のタイムスタンプ（シミュレーション内ではシミュレーション時刻）が載るため、変更前に撮影されて読み取り到着後に届いた画像には依然として変更前の状態が写ります。変更後の画像を確実に得たいクライアントはタイムスタンプを確認してください。
+
+エンドポイントは全リソース合算で直近 256 件のイベントを保持します（サブスクリプションのフィルター外のリソース更新も件数に含まれます）。エンドポイントのイベント発行速度より通知受け取りが遅いクライアントのサブスクリプションは追いつけなくなり、256 件より古いイベントを失います。その場合、エンドポイントはそこまでの全イベントの代わりにキャッチアップを送ります。すなわち、フィルターにリソース一覧変更が含まれるロボット別サーフェスであれば `notifications/resources/list_changed` を 1 回送り、続いてフィルター内で現在パブリッシュ中の各リソース（固定サーフェスのリソース、またはロボットがスタックに存在しメンバーが供給中のロボット別サーフェスのリソース）ごとに `notifications/resources/updated` を 1 回ずつ送ります（フィルターに同一リソースが複数回記載されていても 1 回のみ）。その後は以降の通常イベントを継続配信するため、通知のたびにリソースを読むクライアントは遅れ発生後も最新スナップショットを取得できます。
+
+キャッチアップの通知上限は 64 件（rmcp クライアントが 1 サブスクリプションあたりデフォルトで保持する件数）です。それを超えるキャッチアップが必要な場合、エンドポイントはエラーでサブスクリプションを終了します。クライアントは再サブスクライブし、フィルター内の各リソースを読み取ってください。
+
+**ツール（Tools）：** エンドポイントは Peppy グラフへ送信する前に、`restrict` 境界を含む公開スキーマに対して入力を検証し、不正入力や未知のツール名を拒否します。サービスが `deadline_ms` 以内に応答しない場合、クライアントには読みやすいツールエラーが返ります。サービスがエラー応答を返した場合は[失敗呼び出し](#refused-and-failed-calls)のツールエラーで終わります。[`representation`](#service-policies) を持つサービスは、画像（画像ブロック、`raw` の場合は埋め込みリソース）に続いて残りのレスポンスをテキストおよび構造化コンテンツとして返し、レスポンスに画像がない場合はドキュメントのみを返します。
+
+**画像ツール（Picture tools）：** 画像ツールは読み取り専用（`readOnlyHint: true`、`destructiveHint: false`）として公開され、すべてのクライアントに対して呼び出し内で応答します（タスクにはなりません）。結果にはその時点で対応リソースの読み取りが返すのと同じスナップショットが入ります。
+
+```json
+{
+  "content": [
+    { "type": "image", "data": "<base64>", "mimeType": "image/jpeg" },
+    { "type": "text", "text": "{\"encoding\":\"mjpeg\",\"width\":1280,\"height\":720}" }
+  ],
+  "structuredContent": { "encoding": "mjpeg", "width": 1280, "height": 720 },
+  "isError": false
+}
+```
+
+リソースにまだスナップショットがないか失効している場合、ツールはリソース読み取りと同じメッセージをテキストに持つツールエラーを返します。次メッセージの待機動作もリソース読み取りと同じです。
+
+**アクション（Actions）：** アクション連携ツールは、呼び出し元クライアントが扱えるサーフェス上でゴールを実行します（リクエストのケーパビリティで呼び出しごとに決定されます）。
+
+タスク拡張（`extensions` に `io.modelcontextprotocol/tasks`）を宣言したクライアントでは、呼び出しがタスクハンドルを返し、次の順序で進行します。
+
+1. `confirmation_required` が有効な場合、クライアントが `tasks/update` で確認するまでタスクは `input_required` で待機します。確認前にゴールは送信されません。
+2. サーバーがゴールを送信します。アクションのフィードバックがタスクのステータスメッセージを更新します。
+3. `tasks/cancel` はアクションの協調キャンセル経路へ要求を転送します。クライアントがタスクをキャンセルする手段はこれのみです。確認の拒否、または確認前のキャンセルではゴールを送信せずタスクが `cancelled` で終了します。
+4. 完了したゴールは構造化結果付きでタスクを完了させます。キャンセルされたゴールは理由をステータスメッセージに載せて `cancelled` で終了します（[キャンセルされたゴール](#cancelled-goals)を参照）。プロバイダーが拒否または失敗させたゴールはエラーに詳細を載せて `failed` で終了します（[拒否・失敗した呼び出し](#refused-and-failed-calls)を参照）。放棄、期限切れ、上限超過となったゴールは該当事象を示すメッセージ付きで `failed` になります。
+
+タスクハンドルは接続切断を超えて存続しますが、プロセス終了を超えては存続しません。ゴール実行中にクライアントが切断しても何もキャンセルされずゴールは継続し、再接続したクライアントが同じタスクを引き続き監視できます。スタックを停止するとエンドポイントが実行中だった全タスクが終了します（[ゴールと接続](#goals-and-connections)を参照）。
+
+タスクの TTL はタスク開始時からマシンクロックで計測されます。`deadline_ms` 下のタスクは期限に 1 時間を足した TTL を告知します（この 1 時間はシミュレーションが期限を超えて要し得るマシン時間の余裕です）。`progress_timeout_ms` 下のタスクは 1 日（86400000 ms、進捗が続くゴールがタスクとして実行できる最長期間）の TTL を告知します。時間超過や無応答のゴールはゴール側の上限によって失敗します。`deadline_ms` 以内に確認が来なかったタスクは `the confirmation did not come within <N> ms: the goal never ran` で失敗します。TTL が経過するとタスクは汎用期限切れで失敗し、エンドポイントがプロバイダーへキャンセルを送り、[呼び出し履歴](#the-call-record)には `failed` として残ります。どのタスクも終了後さらにもう 1 TTL 分だけ読み取り可能な状態で保持されます。
+
+タスク拡張を持たないクライアントでは、ゴールは呼び出し内で実行されます。
+
+1. サーバーがゴールを送信し、ゴールが確定するか上限で失敗するまで呼び出しを開いたままにします。`progress_timeout_ms` 下では呼び出しの総時間に上限を設けないため、進捗が続く限りゴール確定またはクライアント切断まで実行されます。
+2. アクションフィードバックは呼び出しの progress トークン配下で `notifications/progress` として結果の前に順序どおり送られます。最初の通知でレスポンスも開始されます（エンドポイントがレスポンスヘッダーを送信）。エンドポイントがクライアント向けに保持する通知は一度に 1 件であり、クライアントが受け取るまで次のフィードバックを読まず、後続のフィードバックはゴールのフィードバックバッファで待機します（後述）。progress トークンのない呼び出しにはフィードバックが送られず、ゴール確定までレスポンスヘッダーすら届きません。
+3. 呼び出しを閉じると、クライアント向けの通知待機中であっても即座にアクションの協調キャンセル経路へ要求が転送されます（[ゴールと接続](#goals-and-connections)を参照）。エンドポイントはキャンセル後にプロバイダーが返す終了結果まで追跡し、[呼び出し履歴](#the-call-record)にその終了状態（プロバイダーがキャンセルを受理すれば `cancelled`）を記録します。
+4. 完了したゴールは構造化結果を返します。キャンセルされたゴールは[キャンセルされたゴール](#cancelled-goals)のツールエラーを、プロバイダーによる拒否・失敗は[拒否・失敗した呼び出し](#refused-and-failed-calls)のツールエラーを、放棄・期限切れ・上限超過は該当事象を示す読みやすいツールエラーを返します。
+
+どちらのサーフェスでも、ゴールの各フィードバックメッセージはエンドポイントが提示するまでゴールの[フィードバックバッファ](/ja/advanced_guides/actions/#receiving-feedback)（デフォルト上限 1024 未読メッセージ）で待機します。タスクでは到着次第すぐ提示され、呼び出しではクライアントが前のメッセージを受け取った後に次が提示されるため、読み取りの遅いクライアントではバッファに溜まります。未読フィードバックが上限を超えるとストリームが失われ、バッファが未読を破棄してゴールをキャンセルし、呼び出しまたはタスクは `the action failed: the endpoint fell behind the feedback of the goal by more than 1024 unread messages, so it cancelled the goal` で失敗します。
+
+`confirmation_required` の付いたツールは呼び出し内では実行できません（確認はタスクだけが運べる入力要求のため）。エンドポイントはエラー `-32021`（Missing Required Client Capability）で拒否し、メッセージにツール名と拡張名を、エラーデータに必要ケーパビリティを含めます。
+
+### ゴールと接続 [#goals-and-connections]
+
+ツールのゴールの送信元は MCP サーバー自身であり、プロバイダーに見えるのは MCP クライアントではなくサーバーノードです。ゴールはプロバイダーによる終了、クライアントのキャンセル、エンドポイントの追跡打ち切り、またはサーバー停止のいずれかで終わります。サーバープロセスが停止すると、プロバイダーは送信元喪失を検知し、送信元猶予期間の後にゴールをキャンセルします。
+
+クライアントのキャンセル手段は実行サーフェスによって異なります。
+
+- タスクは開始時の接続を超えて存続します。実行中にクライアントが切断しても何もキャンセルされずゴールは継続し、再接続したクライアントが同じタスクを参照できます。タスクをキャンセルする唯一の手段は `tasks/cancel` です。
+- 呼び出し内で実行されるゴールは呼び出しを閉じるとキャンセルされます。Streamable HTTP では呼び出しを閉じることがキャンセル手段であり、クライアントの切断も同じくクローズとなるため、エンドポイントは両者を区別せずどちらもキャンセルとして扱います。呼び出しを閉じるとプロバイダーにキャンセルが送られるため、ユーザーの中断操作などで待機をやめたクライアントが動かしていたロボットも停止します。切断後もゴールを実行し続けたいクライアントはタスク拡張を宣言してください。
+
+エンドポイントはクライアントがタスクをキャンセルしたり呼び出しを閉じたりしたときに代わりにゴールをキャンセルします。またゴール終了前に追跡を打ち切る場合（期限到達、`progress_timeout_ms` 無応答、タスク TTL 経過、未読フィードバック上限超過。[クライアントから見える動作](#what-a-client-sees)を参照）もゴールをキャンセルして呼び出し・タスクを失敗させ、誰も監視していないゴールが動き続けないようにします。例外は[ロボットを動かすメンバー](#members-that-move-a-robot)上のゴールであり、エンドポイントは終了まで追跡を続け、halt 時にキャンセルします。エンドポイントが 1 つのゴールに送るキャンセルは最大 1 回です。
+
+### 拒否・失敗した呼び出し [#refused-and-failed-calls]
+
+ゴールを拒否または失敗させたプロバイダー、あるいはサービスでエラー応答を返したプロバイダーは、**失敗種別（failure kind）**とメッセージを返します。失敗種別にはすべてのプロバイダーが使える Peppy 標準種別と、`move_arm` の `unreachable` のようにメンバーのコントラクトが列挙する固有種別があります。[デーモンインターフェース](#the-interfaces-peppy-serves)も `robot_membership:v1` の `busy` などの固有種別を同様に宣言します。
+
+| Peppy の失敗種別 | 意味 |
+| --- | --- |
+| `attempt_failed` | 試行が結果を得られなかった |
+| `timeout` | プロバイダー側の上限時間が経過した |
+| `precondition_failed` | 前提条件を満たしていない |
+| `resource_unavailable` | ロボット、四肢、またはホストが利用できない |
+| `rejected` | プロバイダーがゴールを拒否し、他のどの種別にも当てはまらない |
+
+呼び出し内では、エンドポイントはツールエラーを返します。
+
+- `isError` は `true`。
+- テキストには失敗種別とメッセージを含めて事象が示されます：`the provider refused the goal: <kind>: <message>`、`the provider failed the goal: <kind>: <message>`、または `the provider gave an error reply: <kind>: <message>`。
+- `structuredContent` に `outcome`（実行されなかった拒否ゴールは `refused`、失敗ゴールやサービスエラー応答は `failed`）、`failure_kind`、`message` が入ります。これは成功結果を表すツールの出力スキーマには含まれないため、まず `isError` を確認してください。
+
+```json
+{
+  "content": [
+    { "type": "text", "text": "the provider refused the goal: unreachable: no plan reaches the pose" }
+  ],
+  "structuredContent": {
+    "outcome": "refused",
+    "failure_kind": "unreachable",
+    "message": "no plan reaches the pose"
+  },
+  "isError": true
+}
+```
+
+タスクではタスクが `failed` で終了し、`error` の `message` に同じテキスト、`data` に同じオブジェクトが入ります。
+
+```json
+{
+  "code": -32603,
+  "message": "the provider failed the goal: unreachable: no plan reaches the pose",
+  "data": { "outcome": "failed", "failure_kind": "unreachable", "message": "no plan reaches the pose" }
+}
+```
+
+失敗したゴールに結果ペイロードはありません。[呼び出し履歴](#the-call-record)にはその呼び出しの outcome、失敗種別、メッセージが記録されます。
+
+プロバイダーが返せるのは Peppy 標準またはメンバーのコントラクトが宣言する失敗種別のみです。どちらにも宣言されていない種別はプロバイダー側の不具合であり、構造化コンテンツなしの読みやすいツールエラー（メンバー名と種別名を含む、例：``the action failed: the provider of `move_arm` gave the failure kind `melted`, which neither peppy nor the contract of the member declares``）で失敗します。
+
+### キャンセルされたゴール [#cancelled-goals]
+
+クライアントがタスクをキャンセルしたり呼び出しを閉じたりした場合、あるいは新しいゴールによる置き換えや他クライアントによるロボット停止などプロバイダー自身の理由でキャンセルした場合、ゴールはキャンセル終了します。いずれの場合もプロバイダーは結果と理由を添えてゴールを終了します。
+
+開いたままの呼び出しでは、エンドポイントはその結果をツールエラーとして返します。
+
+- 結果の内容にかかわらず `isError` は `true`（ゴールが最後まで完遂しなかったため）。
+- 1 つ目のテキストにプロバイダーの理由付きでキャンセルされた旨が入ります：`the action was cancelled: <reason>`。
+- `structuredContent` にツールの出力スキーマどおりのプロバイダー結果が入り、2 つ目のテキストに同じ結果の JSON が入ります。
+
+タスクでは結果欄を持たない `cancelled` で終了し、ステータスメッセージは上記の 1 つ目のテキストの後ろに `: ` とプロバイダー結果の JSON を連結したものになります。
+
+[呼び出し履歴](#the-call-record)にはその理由が呼び出しの `message` として記録されます。
+
+## 検証で拒否される条件 [#what-validation-refuses]
+
+検証は 1 パスでドキュメントを修正できるよう、**すべての**違反を一度に報告します。次の場合にエクスポージャーは拒否されます。
+
+- 選択されたメンバーがコントラクトに存在しない、または別種別として存在する（エラーにはコントラクトのメンバー一覧が示され、別セクションに同名メンバーがある場合はそちらを指します）。
+- メッセージ定義を公開スキーマへ変換できない。
+- トピックのメッセージまたはサービスのレスポンスにおいて、表現形式の役割が欠落メンバー、`$optional` メンバー、または型不一致のメンバーを指している。
+- `restrict` 境界がメンバーの型に収まらない、数値以外のメンバーを指している、または `u64`/`i64` を対象にしている。
+- `max_result_bytes` がペイロードの静的最大サイズより小さい、またはサイズ上限のないペイロードを持つトピックでサイズポリシーが省略されている。
+- `progress_timeout_ms` を持つアクションのコントラクトに `feedback_topic` がない。
+- コントラクトの `sha256` が解決されたドキュメントのバイト列と一致しない。
+- デーモンターゲットがこの Peppy の提供していないインターフェースまたはタグを指定している（エラーには提供中のタグ、または未知の名前に対して提供中のインターフェース一覧が表示されます）。
+
+これらの検証より前のパース段階でドキュメントレベルのエラーも検出されます。例は次のとおりです。
+
+- ターゲットがないエクスポージャー、またはメンバーを 1 つも選択していないターゲット。
+- `contract` と `daemon` の両方を指定している、またはどちらも指定していないターゲット。
+- `sha256` を持つデーモンターゲット（デーモンインターフェースは Peppy にコンパイル済みのためピン留めできません）。
+- `robots` を持つドキュメント上のデーモンターゲット（ロボット別サーフェスのツールはすべて `robot` でルーティングされるため）。
+- ドキュメント内のどこか（画像ツール名や呼び出し履歴ツール名を含む）で公開名が重複している、または 1 つのターゲットが同じサービス・アクションメンバーを 2 回選択している。
+- `robots` のないドキュメントでのターゲット `argument`、`robot` という名前のターゲット `argument`、ロボットが複数充填するターゲットやターゲットがツール選択していないサービスを指す `describe` エントリ、または `snake_case` でない引数名。
+- 空白の `title`、`instructions`、または `description`。
+- `deadline_ms` と `progress_timeout_ms` の両方を宣言している・どちらも宣言していないアクション、または `progress_timeout_ms` と `confirmation_required` を併用しているアクション。
+- ゼロの `deadline_ms` や `progress_timeout_ms`、または正の有限値でない `max_hz`。
+- `raw`、`png`、`png16` 表現形式での `quality` 指定。
+- `raw`、`png`、`png16` 表現形式での `depth_range` 指定、または `near` が 0 もしくは `far` 未満でない指定。
+- `grid` のない `png` 表現形式、または他の表現形式での `grid` 指定。
+- `fields` に `encoding` を含む・`cell_size` を欠く `png` 表現形式、または `fields` に `cell_size` を含む・`encoding` を欠く他の表現形式。
+- トピックやサービスでの `max_result_bytes` を伴わない `on_oversize`。
+- トピックやサービスでの `jpeg`・`png`・`png16` 表現形式を伴わない `downscale`。
+- `keep` が 0 または 1000 超の `call_record`。
+- 表現形式が `png`・`png16`・`raw`、または表現形式のないトピックでの `picture` 指定。
+- 上限も下限も持たない `restrict` エントリ、または `min` が `max` より大きい指定。
+
+## 非公開に保たれるもの [#what-stays-private]
+
+エクスポージャーは選択外のものすべてを非公開に保ちます。
+
+- MCP エンドポイントはメッセージング層へのブリッジでは**ありません**。任意のメッセージを素通ししたり、エクスポージャーで選択されていない内部メンバーへアクセスしたりすることはできません。たとえば稼働中スタックには `finish_session` が存在しますが、エクスポージャーが公開していないため到達できません。
+- カタログに含まれるのは厳密に選択されたメンバーのみです。`tools/list` と `resources/list` はカタログ内の項目だけを返し、未知の名前は拒否されます。
+- 1 つのプロセスが提供する複数エンドポイントは互いに分離されています。公開名、サブスクリプション、タスクハンドルは作成されたエンドポイントにのみ属します。
+- エンドポイントは `127.0.0.1` にバインドされます。意図的にネットワークアクセスを構成しない限り、他マシンから接続されることはありません。

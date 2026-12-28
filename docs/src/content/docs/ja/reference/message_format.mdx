@@ -1,0 +1,364 @@
+---
+title: メッセージ形式
+description: トピック、サービス、アクションで使用されるメッセージ形式の全フィールド型リファレンス
+sidebar:
+  order: 2
+---
+
+`message_format` は、[トピック](/ja/advanced_guides/topics/)、[サービス](/ja/advanced_guides/services/)、[アクション](/ja/advanced_guides/actions/)を通じてノード間でやり取りされるメッセージの構造を定義します。
+これはフィールド名とスキーマ型のマップです。ネイティブインターフェースのエントリは `peppy.json5` 内にインラインで宣言します。一方、コントラクトやペアリングのドキュメントを指す `link_id` を持つエントリはそのドキュメントから同じ構文で定義された構造を引き継ぐため、そのようなエントリにインラインの `message_format` を記述するとパース時に拒否されます。ただし、`refine` ブロックを使ってドキュメント側で汎用長とされた配列の長さを固定することはできます。詳しくは[コントラクトの汎用配列を絞り込む](/ja/advanced_guides/contract_implementation/#refining-the-contracts-generic-arrays)を参照してください。
+
+```json5
+message_format: {
+  temperature: "f32",
+  label: "string",
+}
+```
+
+各フィールドの値は**スキーマ型**であり、素の型トークン、または修飾子付きの構造化スキーマのいずれかです。
+
+:::note
+宣言された `message_format` には少なくとも 1 つのフィールドが必要です。ペイロードを持たないエンドポイントではキー自体を省略してください。空の `message_format: {}` は設定のパース時に拒否されます。
+:::
+
+---
+
+## プリミティブ型 [#primitive-types]
+
+最もシンプルな形式は素の型文字列です。これらは各言語のネイティブ型に直接マッピングされます。
+
+| 型 | Rust 型 | Python 型 |
+|--------------|---------------------------|---------------|
+| `"bool"`     | `bool`                    | `bool`        |
+| `"u8"`       | `u8`                      | `int`         |
+| `"u16"`      | `u16`                     | `int`         |
+| `"u32"`      | `u32`                     | `int`         |
+| `"u64"`      | `u64`                     | `int`         |
+| `"i8"`       | `i8`                      | `int`         |
+| `"i16"`      | `i16`                     | `int`         |
+| `"i32"`      | `i32`                     | `int`         |
+| `"i64"`      | `i64`                     | `int`         |
+| `"f32"`      | `f32`                     | `float`       |
+| `"f64"`      | `f64`                     | `float`       |
+| `"string"`   | `String`                  | `str`         |
+| `"bytes"`    | `Vec<u8>`                 | `bytes`       |
+| `"time"`     | `std::time::SystemTime`   | `float`       |
+
+フィールド名の中で最初に現れる ASCII 英数字は英字でなければなりません。そのため `pose`、`_pose`、`Pose2` は有効なフィールド名ですが、`1st`、`_1`、および ASCII 英字を 1 つも含まない名前は設定のパース時に拒否されます。1 つのオブジェクト内で各フィールド名は 1 回しか指定できず、重複した名前は設定のパース時に拒否されます。さらに、1 つのオブジェクト内で `a_1` と `a1` や `A` と `a` のように生成コード上で同一の識別子になる 2 つのフィールドが存在する場合、`peppy node sync` がノードのコードを生成する際に両方の名前を示して拒否します。
+
+予約されているフィールド名が 1 つあります。`instance_id` は Peppy のトランスポートメタデータで使用されるため、`message_format` 内のルートでもネスト内でも使用すると拒否されます。
+
+---
+
+## Optional 修飾子 [#optional-modifier]
+
+どの型のフィールドでも、`$optional` を含む構造化形式を使うことで省略可能（optional）にできます。
+
+```json5
+note: {
+  $type: "string",
+  $optional: true
+}
+```
+
+| フィールド | 必須 | 説明 |
+|-------------|----------|----------------------------------------|
+| `$type`     | はい     | [プリミティブ型](#primitive-types)のいずれか（配列とオブジェクトはそれぞれの構造化形式で `$optional` を受け取ります） |
+| `$optional` | いいえ   | `true` の場合、フィールドが欠落していても構いません。デフォルトは `false` です |
+
+省略可能な `bool`、整数型、`f32`、`f64` はワイヤ上で存在有無を保持するため、フィールドの欠落と `0` や `false` の存在は別のメッセージとして区別されます。たとえば次のフィールドを考えます。
+
+```json5
+heading_rad: { $type: "f64", $optional: true }
+```
+
+現在の向きを維持したいリクエストでは `heading_rad` を省略し、向きを 0 にしたいリクエストでは `0` を送信します。[MCP サーバー](/ja/advanced_guides/mcp/#the-published-schemas)、[`peppy node call`](/ja/advanced_guides/calling_instances/#the-message)、[Codec API](/ja/advanced_guides/codec_api/#convert-a-message) の JSON 表現では、欠落したフィールドにはキーが存在しません。`{}` は現在の向きを維持し、`{ "heading_rad": 0 }` は向きを 0 にするよう要求します。省略可能フィールドに `null` を指定することは拒否されます。ワイヤ上では、値が存在する省略可能スカラーは 16 バイト、欠落している場合は 8 バイトを占有します（必須の `f64` は 8 バイトです）。
+
+`$optional` は任意の深さで適用できます。`message_format` の直下のフィールドにも、ネストされたオブジェクトのフィールドにも、配列が保持するオブジェクトのフィールドにも指定できます。各オブジェクトは自身のフィールドの存在有無を個別に保持するため、次の配列では各要素が `orientation` を指定するか省略するかを個別に選べます。
+
+```json5
+waypoints: {
+  $type: "array",
+  $items: {
+    $type: "object",
+    position: { $type: "array", $items: "f64", $length: 3 },
+    orientation: { $type: "array", $items: "f64", $length: 4, $optional: true }
+  }
+}
+```
+
+このフィールドは Rust のオブジェクト構造体では `Option<T>`、Python の dataclass では `Optional[T]` になります。上記の `heading_rad` はそれぞれ `Option<f64>` と `Optional[float]` です。配列の要素（`$items`）には `$optional` を指定できません。配列の各要素は常に存在し、省略可能にできるのは配列全体のみです。
+
+:::note
+`$optional` は本来省略可能なフィールド（任意のリクエストタイムスタンプやレスポンスの補足メモなど）にのみ使用してください。失敗を報告する目的で省略可能フィールドを使わないでください。サービスのエラーや、失敗または拒否されたアクションゴールは、ペイロード外に構造化された[失敗種別](/ja/advanced_guides/actions/#how-a-goal-ends)とメッセージをすでに備えているため、返されたレスポンスや結果は常に成功を表します。
+:::
+
+:::caution
+`$optional` はメッセージ形式専用です。ノードパラメーターでは代わりに [`$default`](/ja/reference/parameters/#default-values) を使用し、ランチャーがパラメーターを省略したときのフォールバック値を指定します。
+:::
+
+---
+
+## Enum 修飾子 [#enum-modifier]
+
+`string` フィールドで許容される文字列値の閉じた集合をドキュメント化するには `$enum` を使用します。
+
+```json5
+mode: {
+  $type: "string",
+  $enum: ["idle", "moving", "holding"]
+}
+```
+
+| フィールド | 必須 | 説明 |
+|-------------|----------|----------------------------------------|
+| `$type`     | はい     | `"string"` である必要があります。他の型では拒否されます。 |
+| `$enum`     | はい     | 重複のない空でない文字列の非空リスト。宣言順が保持されます。 |
+| `$optional` | いいえ   | 通常の `string` フィールドと同じです。 |
+
+`$enum` はメタデータ専用です。ワイヤエンコーディングや生成される Rust / Python の型は変更されず（フィールドは通常の文字列のまま）、Peppy が実行時に強制することもありません。ツールや外部バリデータは [Codec API](/ja/advanced_guides/codec_api/) を通じて許容値を読み取ります。
+
+---
+
+## Marks 修飾子 [#marks-modifier]
+
+外部ツールやクライアント向けに、フィールドの構造化形式で意味的なタグ（アイテム ID や姿勢を示すタグなど）を付与するには `$marks` を使用します。
+
+```json5
+target: {
+  $type: "object",
+  item: { $type: "string", $marks: ["item_id"] },
+  pose: { $type: "array", $items: "f64", $length: 7, $marks: ["pose"] }
+}
+```
+
+| フィールド | 必須 | 説明 |
+|----------|----------|----------------------------------------|
+| `$marks` | いいえ   | 重複のないマーク名の非空リスト。マークがない場合は省略します。構造化形式のプリミティブ、配列、オブジェクトでサポートされます。 |
+
+マーク名は 1〜64 文字の `snake_case`（ASCII 英小文字と数字で、各単語は英字で始まり、単一の `_` で区切る形式。例：`item_id`、`pose2d`）でなければなりません。
+
+`$marks` はメタデータ専用です。ワイヤ形式や生成コードは変更されず、Peppy がフィールドマークに基づいて動作することもありません。クライアントは [Codec API](/ja/advanced_guides/codec_api/) を通じてこれらを定義・検査します。コントラクトメンバー自体に[メンバーマーク](/ja/advanced_guides/contract_implementation/#marks)を付与することもできます。
+
+---
+
+## Description 修飾子 [#description-modifier]
+
+フィールドが保持する内容を説明するには、フィールドの構造化形式で `$description` を使用します。プリミティブ、配列、オブジェクトのいずれにも指定できます。
+
+- **配列**では、`$items` と並べて `$description` を記述します。配列要素自体には `$description` を指定できません（コレクション全体には配列の `$description` を使い、オブジェクト要素内の各フィールドにはフィールドごとの `$description` を使ってください）。
+- **オブジェクト**では、各フィールドのキーと並べて `$description` を記述します。
+
+```json5
+message_format: {
+  speed: { $type: "f64", $description: "The speed of the base, in meters per second." },
+  target: {
+    $type: "object",
+    $description: "The point to go to, in the frame of the map.",
+    x: "f64",
+    y: "f64"
+  },
+  path: {
+    $type: "array",
+    $description: "The points on the way to the target, in order.",
+    $items: { $type: "object", x: "f64", y: "f64" }
+  }
+}
+```
+
+| フィールド | 必須 | 説明 |
+|----------------|----------|----------------------------------------|
+| `$description` | いいえ   | フィールドを説明する空でない文字列。不要な場合は省略します。 |
+
+`$description` はワイヤ形式や生成コードを変更せず、Peppy がそこからルールを読み取ることもありません。[Codec API](/ja/advanced_guides/codec_api/)、[`peppy node describe`](/ja/advanced_guides/calling_instances/#peppy-node-describe)、および [MCP サーバー](/ja/advanced_guides/mcp/#the-published-schemas)（JSON Schema プロパティの `description` として）に表示されます。ドキュメント単位およびメンバー単位の説明は必須です。詳しくは[説明](/ja/reference/concepts/#descriptions)を参照してください。
+
+---
+
+## オブジェクト [#object]
+
+オブジェクトは関連するフィールドをネストされた構造にまとめます。Rust ではネストされた構造体、Python では dataclass が生成されます。
+
+```json5
+header: {
+  frame: "string",
+  timestamp: "time",
+  capture_index: "u32"
+}
+```
+
+| フィールド | 必須 | 説明 |
+|-------------|----------|-----------------------------------------------|
+| `$type`     | いいえ   | 有効な値は `"object"` のみ。パーサーが構造から推論するため省略可能です |
+| `$optional` | いいえ   | `true` の場合、オブジェクト全体が欠落していても構いません |
+| *その他のキー* | いいえ | 追加の各キーは、独自のスキーマ型を持つフィールドになります |
+
+オブジェクトのフィールドには、配列やネストされたオブジェクトを含む任意のスキーマ型を指定できます。
+
+```json5
+sensor_reading: {
+  $type: "object",
+  header: {
+    $type: "object",
+    frame: "string",
+    timestamp: "time",
+    capture_index: "u32"
+  },
+  samples: {
+    $type: "array",
+    $items: "f32"
+  }
+}
+```
+
+---
+
+## 配列 [#array]
+
+配列は同じ型の要素からなるリストを表します。
+
+```json5
+distances: {
+  $type: "array",
+  $items: "f32"
+}
+```
+
+| フィールド | 必須 | 説明 |
+|-------------|----------|-----------------------------------------------------|
+| `$type`     | はい     | `"array"` である必要があります |
+| `$items`    | はい     | プリミティブ型またはオブジェクトスキーマ。ネストされた配列（配列の配列）はサポートされておらず、要素には `$description` を指定できません（配列側に指定します） |
+| `$length`   | いいえ   | 固定の要素数。`$items` が数値型または真偽値のプリミティブである場合にのみサポートされます（`string`、`bytes`、`time`、オブジェクト要素ではサポートされません）。可変長にする場合は省略します。その場合、ドキュメントを実装または利用するノードが自身のエントリの `refine` ブロックで長さを固定できます |
+| `$optional` | いいえ   | `true` の場合、配列全体が欠落していても構いません |
+
+### 固定長配列 [#fixed-length-array]
+
+`$length` を指定すると、配列は厳密に指定された個数の要素を持ちます。
+
+```json5
+position: {
+  $type: "array",
+  $items: "f32",
+  $length: 3
+}
+```
+
+これは Rust では `[f32; 3]`、Python では `list[float]` にマッピングされます。Python では生成コードがエンコード／デコード時に長さを検証し、異なる長さのリストが渡されると `ValueError` を送出します。
+
+### 可変長配列 [#variable-length-array]
+
+`$length` を省略すると、配列は任意の個数の要素を含められます。
+
+```json5
+frame: {
+  $type: "array",
+  $items: "u8"
+}
+```
+
+これは Rust では `Vec<u8>`、Python では（`u8` 要素の場合）`bytes`、その他の型では `list[T]` にマッピングされます。
+
+### オブジェクトの配列 [#array-of-objects]
+
+`$items` にオブジェクトを指定することで、構造化レコードの配列を定義できます。
+
+```json5
+transforms: {
+  $type: "array",
+  $items: {
+    $type: "object",
+    frame: "string",
+    child_frame: "string",
+    position: {
+      $type: "array",
+      $items: "f64",
+      $length: 3
+    },
+    orientation: {
+      $type: "array",
+      $items: "f64",
+      $length: 4
+    }
+  }
+}
+```
+
+これは次のようなメッセージを受け付けます。
+
+```json
+{
+  "transforms": [
+    { "frame": "base_link", "child_frame": "link1", "position": [0.0, 0.0, 1.0], "orientation": [0.0, 0.0, 0.0, 1.0] },
+    { "frame": "link1", "child_frame": "link2", "position": [0.0, 1.0, 0.0], "orientation": [0.0, 0.0, 0.0, 1.0] }
+  ]
+}
+```
+
+---
+
+## ネストのルール [#nesting-rules]
+
+スキーマ型は任意の深さでネストできます。
+
+- **オブジェクトのフィールド**には、プリミティブ、配列、または他のオブジェクトを指定できます。
+- **配列の要素**には、プリミティブまたはオブジェクトを指定できます（ネストされた配列はサポートされていません）。
+
+これにより、階層的で複雑なメッセージ構造を表現できます。たとえば、ロボティクスの座標変換ツリーは次のようになります。
+
+```json5
+message_format: {
+  timestamp: "time",
+  transforms: {
+    $type: "array",
+    $items: {
+      $type: "object",
+      frame: "string",
+      child_frame: "string",
+      position: { $type: "array", $items: "f64", $length: 3 },
+      orientation: { $type: "array", $items: "f64", $length: 4 }
+    }
+  }
+}
+```
+
+---
+
+## 完全な例 [#complete-example]
+
+複数のスキーマ型を組み合わせた完全な `peppy.json5` のトピック定義例です。
+
+```json5
+{
+  peppy_schema: "node/v1",
+  manifest: {
+    name: "arm_controller",
+    tag: "v1",
+    description: ["The controller of a six-joint arm with a gripper: it publishes the state of the arm."]
+  },
+  execution: {
+    language: "rust",
+    run_cmd: ["./target/release/arm_controller"],
+  },
+  interfaces: {
+    topics: {
+      emits: [
+        {
+          name: "arm_state",
+          description: "The joints and the end effector of the arm, at each control step.",
+          qos_profile: "sensor_data",
+          message_format: {
+            timestamp: { $type: "time", $description: "The time of the measure." },
+            joint_positions: { $type: "array", $items: "f64", $length: 6 },
+            joint_velocities: { $type: "array", $items: "f64", $length: 6 },
+            end_effector: {
+              $type: "object",
+              position: { $type: "array", $items: "f64", $length: 3 },
+              orientation: { $type: "array", $items: "f64", $length: 4 },
+              gripper_open: "bool"
+            }
+          }
+        }
+      ]
+    }
+  }
+}
+```

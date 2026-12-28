@@ -1,0 +1,604 @@
+---
+/**
+ * Assembly language picker replacing Starlight's default LanguageSelect.
+ *
+ * Uses native Popover API + Invoker Commands (`commandfor`/`command`) with
+ * CSS Anchor Positioning (falling back to feature-detected JS toggle and
+ * viewport-clamped fixed positioning on browsers without those features).
+ *
+ * Desktop (`.right-group`): compact trigger with globe, short code (EN, FR,
+ * 繁中, 简中, JA) and chevron, opening downward and aligned to the end edge.
+ * Mobile drawer (`.mobile-preferences`): full-width trigger with globe, full
+ * native language name and chevron, opening upward above the bottom bar.
+ */
+import { getCollection } from 'astro:content';
+import { getLocaleByCode, LOCALES, localizedPath } from '../lib/locale.ts';
+
+const counterMap = ((globalThis as { __peppyLangCounter?: WeakMap<object, number> })
+	.__peppyLangCounter ??= new WeakMap<object, number>());
+const instanceNumber = (counterMap.get(Astro.locals) ?? 0) + 1;
+counterMap.set(Astro.locals, instanceNumber);
+
+const triggerId = `peppy-lang-trigger-${instanceNumber}`;
+const panelId = `peppy-lang-panel-${instanceNumber}`;
+
+const current = getLocaleByCode(Astro.locals.starlightRoute.lang);
+const pathname = Astro.url.pathname;
+const t = Astro.locals.t;
+const languageLabel = t('peppy.languageLabel') || t('languageSelect.accessibleLabel');
+
+async function loadDocRoutes(): Promise<Set<string>> {
+	const entries = await getCollection('docs');
+	const routes = new Set<string>();
+	for (const entry of entries) {
+		const id = entry.id === 'index' ? '' : entry.id;
+		routes.add(id === '' ? '/' : `/${id}/`);
+	}
+	return routes;
+}
+
+const g = globalThis as { __peppyDocRoutes?: Promise<Set<string>> };
+const existingDocRoutes = await (import.meta.env.PROD
+	? (g.__peppyDocRoutes ??= loadDocRoutes().catch((err) => {
+			delete g.__peppyDocRoutes;
+			throw err;
+		}))
+	: loadDocRoutes());
+
+function pickerHref(targetLang: (typeof LOCALES)[number]['lang']): {
+	baseHref: string;
+	href: string;
+	markExplicitEnglish: boolean;
+} {
+	const targetLocale = getLocaleByCode(targetLang);
+	const candidate = localizedPath(pathname, targetLang);
+	// If this page is an orphan whose target locale route does not exist yet
+	// (e.g., an English page was removed and translations have not synced),
+	// link to the target locale home instead of a 404.
+	let baseHref = candidate;
+	if (!candidate.startsWith('/releases/')) {
+		const normalized = candidate === '/' ? '/' : candidate.endsWith('/') ? candidate : `${candidate}/`;
+		const englishEquivalent = localizedPath(normalized, 'en');
+		const exists = existingDocRoutes.has(normalized) || existingDocRoutes.has(englishEquivalent);
+		if (!exists) {
+			baseHref = targetLocale.routePrefix ? `${targetLocale.routePrefix}/` : '/';
+		}
+	}
+	const markExplicitEnglish = targetLang === 'en' && current.lang !== 'en' && !baseHref.startsWith('/releases/');
+	const href = markExplicitEnglish ? `${baseHref}?lang=en` : baseHref;
+	return { baseHref, href, markExplicitEnglish };
+}
+---
+
+<div class="lang-picker" data-lang-picker>
+	<button
+		type="button"
+		id={triggerId}
+		class="lang-picker__trigger"
+		popovertarget={panelId}
+		commandfor={panelId}
+		command="toggle-popover"
+		aria-expanded="false"
+		aria-controls={panelId}
+		data-lang-trigger
+	>
+		<svg
+			class="lang-picker__globe"
+			aria-hidden="true"
+			width="16"
+			height="16"
+			viewBox="0 0 24 24"
+			fill="none"
+			stroke="currentColor"
+			stroke-width="1.8"
+			stroke-linecap="round"
+			stroke-linejoin="round"
+		>
+			<circle cx="12" cy="12" r="9.5"></circle>
+			<path d="M2.5 12h19"></path>
+			<path d="M12 2.5a14.5 14.5 0 0 1 0 19 14.5 14.5 0 0 1 0-19Z"></path>
+		</svg>
+		<span class="sr-only">{languageLabel}: </span>
+		<span class="lang-picker__code">{current.shortCode}</span>
+		<span class="lang-picker__name" lang={current.lang}>{current.label}</span>
+		<svg
+			class="lang-picker__chevron"
+			aria-hidden="true"
+			width="14"
+			height="14"
+			viewBox="0 0 16 16"
+			fill="none"
+			stroke="currentColor"
+			stroke-width="1.8"
+			stroke-linecap="square"
+		>
+			<path d="M4 6.25 8 10.25 12 6.25"></path>
+		</svg>
+	</button>
+
+	<div id={panelId} popover="auto" class="lang-picker__panel" data-lang-panel>
+		<ul class="lang-picker__list" role="list" aria-labelledby={triggerId}>
+			{
+				LOCALES.map((item) => {
+					const isCurrent = item.lang === current.lang;
+					const { baseHref, href, markExplicitEnglish } = pickerHref(item.lang);
+					return (
+						<li>
+							<a
+								href={href}
+								class="lang-picker__option"
+								lang={item.lang}
+								hreflang={item.lang}
+								aria-current={isCurrent ? 'true' : undefined}
+								data-lang-option={item.lang}
+								data-base-href={baseHref}
+								data-mark-lang={markExplicitEnglish ? 'en' : undefined}
+							>
+								<span class="lang-picker__option-label">{item.label}</span>
+								{isCurrent ? (
+									<svg
+										class="lang-picker__check"
+										aria-hidden="true"
+										width="14"
+										height="14"
+										viewBox="0 0 16 16"
+										fill="none"
+										stroke="currentColor"
+										stroke-width="2"
+										stroke-linecap="square"
+									>
+										<path d="M3 8.5 6.5 12 13 4.5" />
+									</svg>
+								) : (
+									<span class="lang-picker__option-code" aria-hidden="true">
+										{item.shortCode}
+									</span>
+								)}
+							</a>
+						</li>
+					);
+				})
+			}
+		</ul>
+	</div>
+</div>
+
+<style>
+	.lang-picker {
+		display: inline-flex;
+		position: relative;
+	}
+
+	:global(.mobile-preferences) .lang-picker {
+		flex: 1 1 auto;
+		min-inline-size: 0;
+	}
+
+	.lang-picker__trigger {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.375rem;
+		min-inline-size: 2.25rem;
+		min-block-size: 2.25rem;
+		padding-inline: 0.625rem;
+		padding-block: 0.25rem;
+		border: 1px solid var(--peppy-control-border);
+		border-radius: 0;
+		background: transparent;
+		color: var(--peppy-text);
+		font-family: var(--__sl-font-mono);
+		font-size: var(--sl-text-xs);
+		font-weight: 600;
+		letter-spacing: 0.02em;
+		line-height: 1.2;
+		white-space: nowrap;
+		cursor: pointer;
+	}
+
+	.lang-picker__trigger:hover,
+	.lang-picker__trigger[aria-expanded='true'] {
+		border-color: var(--peppy-text);
+		background-color: var(--peppy-inset);
+	}
+
+	.lang-picker__trigger:focus-visible {
+		outline-offset: 2px;
+	}
+
+	.lang-picker__globe,
+	.lang-picker__chevron {
+		flex: none;
+	}
+
+	.lang-picker__chevron {
+		color: var(--peppy-text-secondary);
+	}
+
+	.lang-picker__trigger:hover .lang-picker__chevron,
+	.lang-picker__trigger[aria-expanded='true'] .lang-picker__chevron {
+		color: var(--peppy-text);
+	}
+
+	.lang-picker__trigger[aria-expanded='true'] .lang-picker__chevron {
+		rotate: 180deg;
+	}
+
+	@media (prefers-reduced-motion: no-preference) {
+		.lang-picker__chevron {
+			transition: rotate 0.15s ease-out;
+		}
+	}
+
+	.lang-picker__name {
+		display: none;
+	}
+
+	:global(.mobile-preferences) .lang-picker__trigger {
+		inline-size: 100%;
+		min-block-size: 2.75rem;
+		padding-inline: 0.75rem;
+		gap: 0.5rem;
+		font-family: var(--sl-font);
+		font-size: var(--sl-text-sm);
+		font-weight: 500;
+		letter-spacing: 0;
+	}
+
+	:global(.mobile-preferences) .lang-picker__code {
+		display: none;
+	}
+
+	:global(.mobile-preferences) .lang-picker__name {
+		display: inline;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	:global(.mobile-preferences) .lang-picker__chevron {
+		margin-inline-start: auto;
+	}
+
+	@media (pointer: coarse) {
+		.lang-picker__trigger {
+			min-block-size: 2.75rem;
+		}
+	}
+
+	/* Hide closed popovers before the polyfill loads in older browsers. */
+	@supports not selector(:popover-open) {
+		.lang-picker__panel:not(.\:popover-open) {
+			display: none;
+		}
+	}
+
+	.lang-picker__panel {
+		min-inline-size: 11.5rem;
+		max-inline-size: calc(100dvw - 1.5rem);
+		padding: 0.25rem;
+		border: 1px solid var(--peppy-border);
+		border-radius: 0;
+		background-color: var(--peppy-panel);
+		color: var(--peppy-text);
+		box-shadow: none;
+		overflow: auto;
+	}
+
+	@supports (position-area: block-end) {
+		:global(.right-group) .lang-picker__trigger {
+			anchor-name: --peppy-lang-header;
+		}
+		:global(.right-group) .lang-picker__panel {
+			position-anchor: --peppy-lang-header;
+			inset: auto;
+			margin: 0;
+			margin-block-start: 0.375rem;
+			position-area: block-end span-inline-start;
+			position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+		}
+
+		:global(.mobile-preferences) .lang-picker__trigger {
+			anchor-name: --peppy-lang-mobile;
+		}
+		:global(.mobile-preferences) .lang-picker__panel {
+			position-anchor: --peppy-lang-mobile;
+			inset: auto;
+			margin: 0;
+			margin-block-end: 0.375rem;
+			min-inline-size: anchor-size(inline);
+			position-area: block-start span-inline-end;
+			position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+		}
+	}
+
+	@supports not (position-area: block-end) {
+		.lang-picker__panel:is(:popover-open, .\:popover-open) {
+			position: fixed;
+			inset: auto;
+			margin: 0;
+		}
+	}
+
+	@media (prefers-reduced-motion: no-preference) {
+		@supports selector(:popover-open) {
+			.lang-picker__panel {
+				opacity: 0;
+				translate: 0 -0.25rem;
+				transition: opacity, translate, display, overlay;
+				transition-duration: 0.12s;
+				transition-behavior: allow-discrete;
+			}
+			:global(.mobile-preferences) .lang-picker__panel {
+				translate: 0 0.25rem;
+			}
+			.lang-picker__panel:popover-open {
+				opacity: 1;
+				translate: 0 0;
+				transition-duration: 0.1s;
+				@starting-style {
+					opacity: 0;
+					translate: 0 -0.25rem;
+				}
+			}
+			:global(.mobile-preferences) .lang-picker__panel:popover-open {
+				@starting-style {
+					opacity: 0;
+					translate: 0 0.25rem;
+				}
+			}
+		}
+	}
+
+	.lang-picker__list {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+		display: grid;
+		gap: 0.125rem;
+	}
+
+	.lang-picker__option {
+		position: relative;
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 1rem;
+		min-block-size: 2.5rem;
+		padding-inline: 0.75rem;
+		padding-block: 0.5rem;
+		color: var(--peppy-text);
+		font-family: var(--sl-font);
+		font-size: var(--sl-text-sm);
+		line-height: 1.3;
+		text-decoration: none;
+	}
+
+	:global(.mobile-preferences) .lang-picker__option {
+		min-block-size: 2.75rem;
+	}
+
+	@media (pointer: coarse) {
+		.lang-picker__option {
+			min-block-size: 2.75rem;
+		}
+	}
+
+	.lang-picker__option:hover {
+		background-color: var(--peppy-inset);
+		color: var(--peppy-text);
+	}
+
+	.lang-picker__option:focus-visible {
+		outline: 2px solid var(--peppy-accent-text);
+		outline-offset: -2px;
+	}
+
+	.lang-picker__option[aria-current='true'] {
+		background-color: var(--peppy-selected);
+		color: var(--peppy-text);
+		font-weight: 600;
+	}
+
+	.lang-picker__option[aria-current='true']::before {
+		content: '';
+		position: absolute;
+		inset-block: 0;
+		inset-inline-start: 0;
+		inline-size: 3px;
+		background-color: var(--peppy-action);
+	}
+
+	@media (forced-colors: active) {
+		.lang-picker__option[aria-current='true']::before {
+			forced-color-adjust: none;
+			background-color: Highlight;
+		}
+	}
+
+	.lang-picker__option-code {
+		color: var(--peppy-text-secondary);
+		font-family: var(--__sl-font-mono);
+		font-size: var(--sl-text-xs);
+		font-weight: 500;
+		letter-spacing: 0.02em;
+	}
+
+	.lang-picker__check {
+		flex: none;
+		color: var(--peppy-accent-text);
+	}
+</style>
+
+<script>
+	import { LOCALE_STORAGE_KEY } from '../lib/locale.ts';
+
+	if (!Object.hasOwn(HTMLElement.prototype, 'popover')) {
+		void import('@oddbird/popover-polyfill');
+	}
+
+	const supportsAnchorPosition =
+		typeof CSS !== 'undefined' &&
+		typeof CSS.supports === 'function' &&
+		CSS.supports('position-area: block-end');
+
+	function storeLocale(lang: string) {
+		try {
+			localStorage.setItem(LOCALE_STORAGE_KEY, lang);
+		} catch {
+			// Storage can be blocked; navigation still proceeds.
+		}
+	}
+
+	function positionFallback(trigger: HTMLButtonElement, panel: HTMLElement) {
+		if (supportsAnchorPosition) return;
+		const gap = 6;
+		const margin = 8;
+		const triggerRect = trigger.getBoundingClientRect();
+		const isMobile = Boolean(trigger.closest('.mobile-preferences'));
+		if (isMobile) {
+			panel.style.minWidth = `${triggerRect.width}px`;
+		}
+		const panelRect = panel.getBoundingClientRect();
+		let top = isMobile ? triggerRect.top - panelRect.height - gap : triggerRect.bottom + gap;
+		if (top < margin) {
+			top = Math.min(triggerRect.bottom + gap, window.innerHeight - panelRect.height - margin);
+		} else if (top + panelRect.height > window.innerHeight - margin) {
+			top = Math.max(margin, triggerRect.top - panelRect.height - gap);
+		}
+		let left = isMobile ? triggerRect.left : triggerRect.right - panelRect.width;
+		left = Math.max(margin, Math.min(left, window.innerWidth - panelRect.width - margin));
+		panel.style.left = `${Math.round(left)}px`;
+		panel.style.top = `${Math.round(top)}px`;
+	}
+
+	for (const picker of document.querySelectorAll<HTMLElement>('[data-lang-picker]')) {
+		const trigger = picker.querySelector<HTMLButtonElement>('[data-lang-trigger]');
+		const panel = picker.querySelector<HTMLElement>('[data-lang-panel]');
+		if (!trigger || !panel) continue;
+
+		const links = [...panel.querySelectorAll<HTMLAnchorElement>('[data-lang-option]')];
+		let openedByKeyboard = false;
+
+		function isOpen() {
+			try {
+				return panel!.matches(':popover-open');
+			} catch {
+				return panel!.classList.contains(':popover-open');
+			}
+		}
+
+		function syncOptionUrls() {
+			const hash = window.location.hash;
+			for (const link of links) {
+				const base = link.dataset.baseHref ?? link.getAttribute('href') ?? '/';
+				const params = new URLSearchParams(window.location.search);
+				if (link.dataset.markLang) {
+					params.set('lang', link.dataset.markLang);
+				} else {
+					params.delete('lang');
+				}
+				const query = params.toString();
+				link.setAttribute('href', `${base}${query ? `?${query}` : ''}${hash}`);
+			}
+		}
+
+		function focusOption(index: number) {
+			if (links.length === 0) return;
+			const wrapped = (index + links.length) % links.length;
+			links[wrapped]?.focus();
+		}
+
+		trigger.addEventListener('click', (event) => {
+			openedByKeyboard = event.detail === 0;
+		});
+
+		trigger.addEventListener('keydown', (event) => {
+			if (event.key === 'Escape' && isOpen()) {
+				event.preventDefault();
+				event.stopPropagation();
+				panel.hidePopover();
+				return;
+			}
+			if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+				event.preventDefault();
+				openedByKeyboard = false;
+				if (!isOpen()) {
+					panel.showPopover();
+				}
+				focusOption(event.key === 'ArrowUp' ? links.length - 1 : 0);
+			}
+		});
+
+		panel.addEventListener('toggle', (event) => {
+			const open = (event as ToggleEvent).newState === 'open';
+			trigger.setAttribute('aria-expanded', open ? 'true' : 'false');
+			if (open) {
+				syncOptionUrls();
+				positionFallback(trigger, panel);
+				if (openedByKeyboard) {
+					const activeIndex = Math.max(
+						0,
+						links.findIndex((link) => link.getAttribute('aria-current') === 'true')
+					);
+					focusOption(activeIndex);
+				}
+				openedByKeyboard = false;
+			}
+		});
+
+		panel.addEventListener('keydown', (event) => {
+			if (event.key === 'Escape') {
+				event.preventDefault();
+				event.stopPropagation();
+				if (isOpen()) {
+					panel.hidePopover();
+				}
+				trigger.focus();
+				return;
+			}
+			const currentIndex = links.indexOf(document.activeElement as HTMLAnchorElement);
+			if (event.key === 'ArrowDown') {
+				event.preventDefault();
+				focusOption(currentIndex < 0 ? 0 : currentIndex + 1);
+			} else if (event.key === 'ArrowUp') {
+				event.preventDefault();
+				focusOption(currentIndex < 0 ? links.length - 1 : currentIndex - 1);
+			} else if (event.key === 'Home') {
+				event.preventDefault();
+				focusOption(0);
+			} else if (event.key === 'End') {
+				event.preventDefault();
+				focusOption(links.length - 1);
+			}
+		});
+
+		panel.addEventListener('focusout', (event) => {
+			if (!isOpen()) return;
+			const next = event.relatedTarget as Node | null;
+			if (next && !panel.contains(next) && next !== trigger) {
+				panel.hidePopover();
+			}
+		});
+
+		for (const link of links) {
+			link.addEventListener('click', (event) => {
+				if (event.button !== 0) return;
+				const lang = link.dataset.langOption;
+				if (lang) storeLocale(lang);
+				if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+					return;
+				}
+				if (link.getAttribute('aria-current') === 'true') {
+					event.preventDefault();
+					if (isOpen()) panel.hidePopover();
+					trigger.focus();
+				}
+			});
+
+			link.addEventListener('auxclick', (event) => {
+				if (event.button !== 1) return;
+				const lang = link.dataset.langOption;
+				if (lang) storeLocale(lang);
+			});
+		}
+	}
+</script>

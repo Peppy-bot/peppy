@@ -86,6 +86,7 @@ def _is_gap_review(cmd: list[str]) -> bool:
         (".github/workflows/tests.yml", False),
         ("scripts/docs/is_doc_up_to_date.py", False),
         ("scripts/functions/docs.py", False),
+        ("scripts/functions/docs_translations.py", False),
         # Lock files, wherever they sit.
         ("Cargo.lock", False),
         ("peppy-shared/Cargo.lock", False),
@@ -168,6 +169,10 @@ _CHANGED = (
     "peppy-shared/Cargo.lock\n"
     "docs/astro.config.mjs\n"
     "docs/src/content/docs/advanced_guides/testing.mdx\n"
+    "docs/src/content/docs/fr/advanced_guides/testing.mdx\n"
+    "docs/src/content/docs/ja/quickstart.mdx\n"
+    "docs/src/content/docs/zh-hant/index.md\n"
+    "docs/src/content/docs/zh-hans/index.md\n"
     "docs/src/content/docs/guides/snippets/python/hello_world/uv.lock\n"
     "docs/src/content/docs/guides/snippets/rust/hello_receiver/src/lib.rs\n"
     "docs/src/content/releases/v0.25.1.html\n"

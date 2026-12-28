@@ -1,0 +1,296 @@
+---
+title: 创建你的第一个节点
+description: 学习如何创建并运行你的第一个 Peppy 节点
+sidebar:
+  order: 3
+---
+
+import { Code, Steps, Tabs, TabItem } from '@astrojs/starlight/components';
+
+import helloWorldPython from '../../guides/snippets/python/hello_world/src/hello_world/__main__.py?raw';
+import helloWorldPythonConfig from '../../guides/snippets/python/hello_world/peppy.json5?raw';
+
+import helloWorldRust from '../../guides/snippets/rust/hello_world/src/main.rs?raw';
+import helloWorldRustConfig from '../../guides/snippets/rust/hello_world/peppy.json5?raw';
+
+安装好 Peppy 之后，我们来创建你的第一个节点。节点是 Peppy 中最基本的计算单元，代表一个可运行的应用程序或服务。
+在本指南中，我们将了解节点的工作方式以及节点之间如何通信。
+
+你可以把节点理解为各自负责单一职责的计算单元。例如，一个节点可以：
+ - 从 USB 相机采集并发送视频帧
+ - 驱动单个执行器运动
+ - 充当机器人的“大脑”，接收传感器输入（音频、视频等）并输出控制动作
+
+关键原则在于：**每个节点只负责完成一项单一功能**。被多个节点复用且自身没有独立运行职责的代码，应该放在共享库中；详见[在节点和共享库之间做选择](/zh-hans/advanced_guides/node_or_library/)。
+
+## 项目结构 [#project-structure]
+
+运行以下命令：
+
+<Tabs>
+  <TabItem label="Python">
+    <Steps>
+    1. 初始化节点：
+       ```sh
+       peppy node init --toolchain uv hello_world "A node that says hello to the world."
+       ```
+
+    2. 进入节点目录：
+       ```sh
+       cd hello_world
+       ```
+    </Steps>
+    :::note
+    [`uv`](https://docs.astral.sh/uv/) 是 Peppy 默认的 Python 工具链，但你也可以使用自己偏好的任何工具链（[`pixi`](https://prefix.dev/)、[`poetry`](https://python-poetry.org/)、[`pip`](https://pip.pypa.io/en/stable) 等）。
+    只需先用 `peppy node init --toolchain uv` 初始化节点，然后在你的工具链配置中将 `peppygen = { path = ".peppy/libs/peppygen" }` 和 `peppylib = { path = ".peppy/libs/peppylib" }` 添加为依赖，并修改 `peppy.json5` 中的 `build_cmd` 和 `run_cmd` 以匹配对应命令即可。Peppy 的设计目标就是适配你惯用的工具。
+    :::
+  </TabItem>
+  <TabItem label="Rust">
+    <Steps>
+    1. 初始化节点：
+       ```sh
+       peppy node init --toolchain cargo hello_world "A node that says hello to the world."
+       ```
+
+    2. 进入节点目录：
+       ```sh
+       cd hello_world
+       ```
+    </Steps>
+    :::note
+    [`cargo`](https://doc.rust-lang.org/cargo/) 是 Peppy 默认的 Rust 工具链，但你也可以使用自己偏好的任何构建系统。
+    只需先用 `peppy node init --toolchain cargo` 初始化节点，然后在你的构建配置中将 `peppygen = { path = ".peppy/libs/peppygen" }` 和 `peppylib = { path = ".peppy/libs/peppylib" }` 添加为依赖，并修改 `peppy.json5` 中的 `build_cmd` 和 `run_cmd` 以匹配对应命令即可。Peppy 的设计目标就是适配你惯用的工具。
+    `peppylib` 需要 Rust 1.100 或更高版本。
+    :::
+  </TabItem>
+</Tabs>
+
+第二个参数是节点的描述信息：说明它的功能以及运行所需的条件（例如 GPU 或特定硬件设备）。如果未提供描述或描述为空白，该命令会拒绝执行。这段文字会成为 `peppy.json5` 中 `manifest.description` 的第一段，也是 [`peppy repo search`](/zh-hans/advanced_guides/repositories/#search-the-repositories) 输出的摘要（详见[描述信息](/zh-hans/reference/concepts/#descriptions)）。
+
+在节点目录中，你会看到以下内容：
+ - 一个 `peppy.json5` 文件
+ - 一个节点局部的 `.peppy` 目录
+ - 一个已经排除了 `.peppy` 和工具链构建产物的 `.gitignore` 文件
+ - 基于所选工具链生成的项目脚手架
+
+## 了解 `peppy.json5` 文件 [#exploring-the-peppyjson5-file]
+这是每个节点的入口和唯一真实来源（single source of truth）。无论节点采用何种编程语言，其所有接口与通信定义都在 `peppy.json5` 配置文件中声明。
+需要理解或复用某个节点的开发者，只需查看这份配置文件就能立刻掌握它的工作方式，而无需深入源码。
+`peppy.json5` 中的所有内容都是为了共享和分发而设计的，因此不应将任何仅限于本机环境的配置写入该文件。
+
+## `.peppy` 目录 [#the-peppy-folder]
+这是一个缓存目录，存放由 `peppy` 守护进程自动生成的所有内容。不要手动修改其中的任何文件，脚手架生成的 `.gitignore` 已经将其排除在版本控制之外。
+
+## 编写你的第一个节点 [#writing-your-first-node]
+下面我们打开刚刚创建的节点的 `peppy.json5` 文件，逐项查看其结构。
+
+<Tabs>
+  <TabItem label="Python">
+    ```json5 title="peppy.json5"
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "hello_world",
+        tag: "v1",
+        description: ["A node that says hello to the world."],
+      },
+      interfaces: {},
+      execution: {
+        language: "python",
+        build_cmd: [
+          "uv",
+          "sync",
+          "--no-editable"
+        ],
+        run_cmd: [
+          "./.venv/bin/python",
+          "-m",
+          "hello_world"
+        ]
+      }
+    }
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```json5 title="peppy.json5"
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "hello_world",
+        tag: "v1",
+        description: ["A node that says hello to the world."],
+      },
+      interfaces: {},
+      execution: {
+        language: "rust",
+        build_cmd: [
+          "cargo",
+          "build",
+          "--release"
+        ],
+        run_cmd: [
+          "./target/release/hello_world"
+        ]
+      }
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+下面逐一介绍各个配置项：
+ - `peppy_schema`：标识配置文件的结构版本。节点配置始终设为 `"node/v1"`
+ - `manifest`：包含节点的元信息。每个节点由其 `name` 和 `tag` 唯一标识
+   - `description`：以段落列表的形式描述节点功能及其运行需求。如果读者需要更多细节，可在第一段之后追加更多段落（详见[描述信息](/zh-hans/reference/concepts/#descriptions)）
+ - `execution`：包含节点的编程语言和执行命令
+   - `language`：节点使用的编程语言（例如 `"python"`、`"rust"`）
+   - `build_cmd`：在节点构建阶段执行的命令（例如通过 `peppy node build`、`peppy node add --build` 或组合简写 `peppy node add -sb` / `-sr` 触发）。编译代码等耗时操作通常放在这里。
+   - `run_cmd`：启动节点实例时执行的命令
+   - `endpoints`：当节点向操作人员提供可访问的服务时，声明其在初始化阶段绑定的套接字（详见[提供 Web 页面或 MCP 端点](#serving-a-page-or-an-mcp-endpoint)）
+   - `setup_timeout_secs`：可选。节点的初始化时间预算：守护进程等待节点 `setup` 函数返回的最长时间，取值范围 1 到 540 秒。未设置时默认采用 15 秒的初始化预算（详见[实例的启动流程](/zh-hans/guides/node_stack/#how-an-instance-starts)）
+ - `interfaces`：在此定义用于与其他节点通信的所有接口
+
+:::note[标签格式]
+标签（tag）**不是**语义化版本号（semver）；递增标签始终意味着“与旧版本不兼容”。请选择一个简短的标识来区分接口契约，例如 `v1`、`v2`、`donut`、`experimental` 等。
+
+校验规则：
+- 必须以 ASCII 字母（`a-z`、`A-Z`）开头。
+- 可以包含字母、数字、`_` 和 `-`（与节点名称使用相同的字符集）。
+- 禁止包含点号（`.`）；`0.1.0` 和 `v1.2` 会被拒绝。
+:::
+
+接下来修改这份配置文件，暴露一个发送 `"hello world"` 消息的话题。由节点自身声明的话题需要在其 `description` 中说明所传输的内容。
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={helloWorldPythonConfig} lang="json5" title="peppy.json5" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={helloWorldRustConfig} lang="json5" title="peppy.json5" />
+  </TabItem>
+</Tabs>
+
+为了使更改生效，需要将节点配置同步到 `.peppy` 目录下的缓存。运行：
+```sh
+peppy node sync
+```
+
+该命令会生成供源代码使用的强类型接口。在快速迭代时，如果你想一步完成同步、添加和构建，可以使用 `peppy node add -sb`，或者使用 `-sr` 在构建完成后直接启动一个实例。现在我们可以修改源代码并使用这些生成的接口：
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={helloWorldPython} lang="python" title="src/hello_world/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={helloWorldRust} lang="rust" title="src/main.rs" />
+  </TabItem>
+</Tabs>
+
+如你所见，话题接口已经自动生成。我们无需自行实现序列化、编码或通信层，Peppy 会全部自动处理。循环每隔 3 秒在[实例的时钟](/zh-hans/advanced_guides/system_clock/#reading-the-clock-in-a-node)上步进一次，该时钟由 `clock.init`（Rust 中为 `peppygen::clock::init`）返回：在实体机器人上代表机器时钟的秒数，在仿真环境中则代表仿真时间的秒数。
+
+此外，为节点分配的名称和标签还提供了契约隔离。当节点接口发生破坏性变更时，你可以发布一个新标签（例如 `v2`）；固定依赖旧标签的下游节点将继续正常工作，直到被显式迁移。
+
+## 优雅关闭 [#graceful-shutdown]
+
+节点实例随时可能被停止：通过 [`peppy node stop`](/zh-hans/guides/node_stack/#stopping-your-node)、通过 `peppy node add` 替换节点、守护进程正常关闭、启动中止（[初始化预算](/zh-hans/guides/node_stack/#how-an-instance-starts)超时或在节点发出就绪信号后执行 `peppy stack reset`），或者收到 `SIGINT`/`SIGTERM`。
+
+所有这些路径都会触发相同的两步关闭流程：
+
+1. **取消令牌**（`node_runner.cancellation_token()`）：首先触发，通知后台任务*停止工作*并退出循环。
+2. **关闭钩子**（`node_runner.on_shutdown(...)`）：随后按序运行直至完成，此时消息通信仍保持连接。请将必须执行的*清理逻辑*放在这里（如将执行器归位、释放硬件资源、刷写状态）。
+
+强制退出（`SIGKILL`、程序崩溃、OOM 终止、断电）永远不会执行关闭钩子。钩子仅适用于必须由节点进程自身完成的收尾工作。对于即使崩溃也必须自动释放的独占锁，请依赖操作系统文件锁（用于硬件设备）或 [`store_exclusive`](/zh-hans/advanced_guides/datastore/#store_exclusive)（用于 Peppy 层级资源）。详见[关闭生命周期指南](/zh-hans/advanced_guides/shutdown/)。
+
+<Tabs>
+  <TabItem label="Python">
+    钩子回调函数可以是普通函数，也可以是 `async def` 异步函数：
+
+    ```python
+    async def setup(params, node_runner: NodeRunner):
+        async def clear_latest():
+            # runs on the stop paths above, before the node's tasks are torn down
+            await datastore.remove(node_runner, "hello_world_latest", response_timeout_secs=2.0)
+
+        node_runner.on_shutdown(clear_latest)
+    ```
+
+    关闭钩子全部执行完毕后，Peppy 会取消从 `setup` 返回的后台任务（抛出 `asyncio.CancelledError`），并在它们全部结束后退出。`try`/`finally` 仅适合轻量收尾，关键清理逻辑请务必放入 `on_shutdown`。
+  </TabItem>
+  <TabItem label="Rust">
+    上面的 `hello_world` 节点遵循了推荐写法：派生的任务通过 `select!` 监听 `token.cancelled()` 来停止工作，而清理逻辑写在关闭钩子中：
+
+    ```rust
+    let runner = node_runner.clone();
+    node_runner.on_shutdown(async move {
+        // runs on the stop paths above, after the token fires, before run() returns
+        if let Err(e) = datastore::remove(&runner, "hello_world_latest", TIMEOUT).await {
+            tracing::warn!("failed to clear the latest message: {e}");
+        }
+    });
+    ```
+
+    **切勿**将清理逻辑放在监听令牌的派生任务中：令牌一旦触发，运行时就会开始拆解，无法保证分离任务能够运行完成。
+  </TabItem>
+</Tabs>
+
+清理阶段共享一段宽限期（`lifecycle.shutdown_grace_secs`，默认 5 秒）。按时退出的节点会报告正常停止；超出时限的节点会被强制终止，并且 `peppy node stop` 会输出警告。完整规范请参阅[关闭生命周期指南](/zh-hans/advanced_guides/shutdown/)。
+
+## 提供 Web 页面或 MCP 端点 [#serving-a-page-or-an-mcp-endpoint]
+
+提供 HTTP 端点的节点（操作面板、查看器、MCP 服务器等）需要在 `execution.endpoints` 下声明套接字标签。每个条目包含以下字段：
+
+- `kind`：`"page"` 表示浏览器界面，`"mcp"` 表示 MCP 端点。
+- `description`：非空文本，简要说明该端点提供的服务。
+
+清单只声明提供*什么*服务，从不写死端口号。请将绑定主机和端口保留为普通参数，让节点在运行时决定实际绑定的套接字（包括在首选端口被占用时回退到操作系统分配的端口），并在绑定后通告结果。
+
+```json5 title="peppy.json5"
+{
+  // ...
+  execution: {
+    language: "rust",
+    parameters: {
+      http_host: { $type: "string", $default: "0.0.0.0" },
+      http_port: { $type: "u16", $default: 8765 },
+    },
+    endpoints: {
+      panel: { kind: "page", description: "The operator panel, HTTP and WebSocket." },
+    },
+  },
+}
+```
+
+在 `setup` 函数内，绑定套接字后应立即通告每一个已声明的标签。所有声明的标签都必须在 `setup` 返回前完成通告（返回后不可再通告）；遗漏任意标签都会导致启动失败。
+
+<Tabs>
+  <TabItem label="Python">
+    ```python
+    async def setup(params, node_runner: NodeRunner):
+        server = ThreadingHTTPServer((params.http_host, params.http_port), Handler)
+        host, port = server.server_address[:2]
+        node_runner.announce_endpoint("panel", "http", host, port)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return []
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    async fn setup(params: Parameters, node_runner: Arc<NodeRunner>) -> Result<()> {
+        let listener = TcpListener::bind((params.http_host.as_str(), params.http_port)).await?;
+        node_runner.announce_endpoint(
+            "panel",
+            EndpointBinding {
+                scheme: "http".to_string(),
+                address: listener.local_addr()?,
+                path: String::new(),
+            },
+        )?;
+        tokio::spawn(serve(listener));
+        Ok(())
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+在 Rust 中，当端口仅作为首选值时，请使用 `peppylib::runtime::bind_preferred(address)` 替代 `TcpListener::bind`。如果首选端口已被占用，它会自动回退到同一主机地址上由操作系统分配的空闲端口（其他绑定错误仍会正常失败），并报告是否发生了回退。随后通告 `listener.local_addr()` 即可上报实际端口，从而让多个实例在同一台机器上共存而不会产生端口冲突。
+
+实例进入健康状态后，守护进程会将每个已通告的套接字展开为该机器所有网络接口的可访问 URL（当绑定 `0.0.0.0` 时，环回地址排在首位）。这些 URL 会显示在 `peppy node run`、`peppy stack launch`（`Web pages:` 和 `MCP endpoints:` 区块）、`peppy stack list`（`Instance endpoints` 表格）以及 `peppy node info` 的输出中。

@@ -1,0 +1,358 @@
+---
+title: 守护进程配置
+description: 通过 peppy_config.json5 配置 Peppy 托管或自行运维的 Honez 路由器、消息传输行为、节点生命周期宽限期、Python 构建使用的 PyPI 镜像、节点发布的目标 OCI 仓库以及 OpenTelemetry 日志导出
+sidebar:
+  order: 11
+---
+
+默认情况下，Peppy 守护进程读取全局配置文件 `~/.peppy/conf/peppy_config.json5`。该文件用于设置守护进程的核心节点名称、选择 Peppy 托管或运维人员自管的 Honez 路由器、控制托管路由器的消息行为、定义节点生命周期宽限期、指定 Python 构建使用的 PyPI 镜像、指定容器节点发布的 OCI 仓库、指定守护进程导出日志文件的 OpenTelemetry 端点，以及声明守护进程从自身环境传递给节点的启动变量。守护进程会将这些配置应用于自身核心节点会话及它启动的每一个节点。同一文件还记录了 `peppy platform` 命令通信所用的后端资源服务器 URL（该部分由 CLI 读取，而非守护进程）。此外，可通过 [`PEPPY_CONFIG`](#override-with-peppy_config) 指定只读的替代配置源。
+
+:::note
+守护进程仅在**启动时读取一次**其配置项（`core_node_name`、`honez`、`lifecycle`、`pypi_mirror`、`publish_repository`、`otlp_endpoint`、`otlp_min_severity`、`launch_variables_from_environment` 以及其中所列变量的环境变量值）。修改配置不会对运行中的节点栈立即生效，请重启守护进程（重新运行 `peppy service serve` 或对系统服务执行 `systemctl restart`）以应用更改。而 `resource_servers` 块会在每次执行 `peppy platform` 命令时重新读取，因此修改后在下一次命令执行时即可生效，无需重启守护进程。
+:::
+
+## 配置文件的管理方式 [#how-the-file-is-managed]
+
+在常规磁盘文件模式下，你无需手动创建或迁移该配置文件：
+
+- **首次加载。** 如果文件不存在，Peppy 会自动创建并写入所有配置项的默认值及说明注释。
+- **缺失配置项。** 如果文件已存在但缺少当前发行版定义的部分配置项，Peppy 会检测所有遗漏项，并将能够安全插入的条目连同默认值与注释追加进去。你原有的取值、注释和排版都会原样保留；追加默认值时，自动补全可能会在前一个末尾条目后补上结构分隔逗号。Peppy 会以日志记录每一项自动追加的配置。如果文件使用了不常见的 JSON5 写法或排版（例如转义后的节名导致文本扫描器无法安全匹配代码块），Peppy 会输出警告列出无法插入的配置项，同时在内存中继续使用它们的默认值。对于非默认变体内部的必填字段，Peppy 不会代为虚构：若选择了 `honez.external`，你必须自行提供 `honez.external.endpoint`。
+- **格式错误。** 如果文件无法解析或某个值超出允许范围，Peppy 会直接拒绝继续并报告错误，绝不静默回退到默认值。加载失败的配置文件不会被修改。
+
+因此，在常规写法的配置块中，若你删除了某个有默认值的配置项，下次 Peppy 加载配置时它会以默认值重新出现；如需修改，请直接更改其值而非删除该行。如果 Peppy 警告某项因特殊写法无法自动插入，如需落盘请手动添加，守护进程在内存中已使用其默认值。相反，若从 `external` 块中删除 `honez.external.endpoint`，文件将变为无效且保持原样不被改动。
+
+### 通过 `PEPPY_CONFIG` 覆盖 [#override-with-peppy_config]
+
+设置环境变量 `PEPPY_CONFIG` 可在启动时注入完整的守护进程配置。非空值支持两种形式：指向 JSON5 配置文件的路径，或内联的 JSON5 文档文本。在路径形式下，Peppy 会展开 `~` 和 `~/`，并以命令的当前工作目录解析相对路径（对于 `peppy service serve`，即守护进程的工作目录）。
+
+判定时始终先按文件路径尝试读取。一旦文件可读，即锁定为文件形式，后续若出现解析、校验或完整性错误，不会回退把路径文本当作内联 JSON5 解析。只有在文件读取失败或路径展开失败时，才会尝试按内联文档解析；若两者均失败，报错会同时给出两个原因。空值视同未设置，走常规磁盘文件流程；仅含空白字符的值不视为空值，若既不是可读路径也不是合法内联 JSON5，则会报错。
+
+覆盖配置源是只读的。Peppy 会忽略 `$PEPPY_HOME/conf/peppy_config.json5`，既不会创建、补全也不会改写该文件或覆盖源本身。覆盖配置必须通过语法解析与合法性校验，并显式列出当前运行版本定义的全部配置项。缺少任何配置项都会导致启动失败，错误信息会列出缺失路径并说明覆盖源绝不会自动补全默认值。这与常规磁盘文件流程不同（后者会安全追加默认值，并在特殊写法阻止插入时给出警告）。
+
+该覆盖对 `peppy service serve` 以及所有 `peppy platform` 命令均生效（它们都会读取守护进程配置）。`PEPPY_HOME` 仍继续控制凭据、仓库以及所有其他 Peppy 状态。对文件形式覆盖源的编辑会在守护进程下次重启时生效，与默认配置文件一致。
+
+下面两个示例使用同一份完整配置文件，第二条命令以行内方式传入完整内容（包括开头的 JSON5 注释）：
+
+```sh
+PEPPY_CONFIG=./deploy/peppy_config.json5 peppy service serve
+PEPPY_CONFIG="$(cat ./deploy/peppy_config.json5)" peppy service serve
+```
+
+## 默认配置文件 [#the-default-file]
+
+```json5
+// Daemon settings are read once at startup, so edits to them take effect only
+// after restart. resource_servers is refreshed by each CLI authentication command.
+{
+  // Fixed name for this daemon's core node, or null to derive a
+  // machine-specific default (cn-...). Names must be unique across all
+  // daemons reachable over the same router/federation: a daemon whose name is
+  // already in use refuses to boot. At most 63 characters from
+  // "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-".
+  // `peppy service serve --core-node-name` overrides this for one run.
+  core_node_name: null,
+
+  // The honez messaging transport. Configure exactly one of two blocks:
+  //   managed:  peppy starts, monitors, restarts, and stops its bundled
+  //             honezd router, and every knob inside `managed` applies.
+  //   external: you run the router and peppy only dials it; peppy never
+  //             starts, reconfigures, restarts, stops, or federates it,
+  //             local nodes always relay through it, and the managed knobs
+  //             do not exist. Spelled, in place of `managed`, as:
+  //               external: { endpoint: "tcp/<host>:<port>" },
+  honez: {
+    // Settings peppy can only honor because it owns the router process. Replace
+    // this whole block with `external` to use your own router.
+    managed: {
+      // How the nodes on this machine exchange data with each other. Traffic to
+      // and from other machines always relays through the local honezd router and
+      // its federation, regardless of this setting (each node seeds gossip from
+      // the local router, so direct peer links form only between co-located nodes).
+      //   "peer"   - Honez peer sessions with gossip: local nodes form direct
+      //              peer-to-peer links and data stops relaying through the router.
+      //              Each session binds a wildcard listener on an ephemeral port,
+      //              reachable from the network.
+      //   "router" - gossip off: all traffic relays through the central honezd
+      //              router, and a session binds no listener of its own.
+      // Container nodes in a separate network namespace (Lima on macOS) always use
+      // the router path regardless of this setting.
+      local_nodes_topology: "peer",
+
+      // Subscriber channel buffer sizes (number of in-flight messages) per QoS
+      // tier, used by local node sessions in both managed topologies. They matter
+      // most in peer mode, where no router relay buffers between a publisher and
+      // a subscriber. Defaults match peppy's built-in behavior; only edit to tune
+      // backpressure.
+      subscriber_buffers: {
+        standard_buffer_size: 128,
+        high_throughput_buffer_size: 1024,
+      },
+
+    },
+  },
+
+  lifecycle: {
+    // Node lifecycle knobs. `daemon_grace_secs` is the grace period a spawned node
+    // waits, after the daemon's heartbeat goes silent, before shutting itself down
+    // to avoid orphaning.
+    daemon_grace_secs: 180,
+
+    // How long a clean shutdown (ctrl+C / `systemctl stop`) and `peppy node
+    // stop` wait for a node to exit cooperatively before force-killing its
+    // process group. Seconds; minimum 1. A robot node uses this window to park
+    // actuators and release hardware before it is killed.
+    shutdown_grace_secs: 5,
+  },
+
+  // Packages base URL of a PyPI mirror, or null. When set, Python node builds
+  // download the PyPI files that their uv.lock pins from this mirror, and a file
+  // the mirror does not have still comes from files.pythonhosted.org. uv checks
+  // every file against the sha256 in the lock. Example:
+  // "https://pypi.tuna.tsinghua.edu.cn/packages/".
+  pypi_mirror: null,
+
+  // The OCI repository that `peppy node publish` and `peppy stack build
+  // --publish` push the .sif of container nodes to, for example
+  // "oci://ghcr.io/acme/peppy-nodes", or null to publish nothing.
+  publish_repository: null,
+
+  // OTLP/HTTP URL of an OpenTelemetry collector or an intake, or null. When set,
+  // the daemon exports the launch, add, build, run and stack logs to
+  // <otlp_endpoint>/v1/logs, or to the URL as written when its path already
+  // ends in /v1/logs. Request headers, such as an API key, go in
+  // ~/.peppy/conf/otlp_headers.json5. Example: "http://localhost:4318".
+  otlp_endpoint: null,
+
+  // Lowest severity the daemon exports, or null to export every line. One of
+  // "trace", "debug", "info", "warn". A line below it stays in its log file
+  // only. A line that prints no level is always exported.
+  otlp_min_severity: null,
+
+  // The certificate of this machine from a CA of the operator of its federation,
+  // or null. The daemons of a federation prove their calls to each other with
+  // it; null uses the platform certificate of an enrolled machine. Absolute
+  // paths, example: { trust_anchor: "/etc/peppy/ca.crt", certificate:
+  // "/etc/peppy/machine.crt", private_key: "/etc/peppy/machine.key" }.
+  machine_certificate: null,
+
+  // Launch variables this daemon gives the instances it runs, by name, from its
+  // own environment at start, or [] for none. An instance gets the value of
+  // each one that it takes and that its launch does not give it, so a node
+  // on a machine other than the coordinator can still get its key. Nothing
+  // else of the daemon's environment reaches a node. Example:
+  // ["GEMINI_API_KEY"].
+  launch_variables_from_environment: [],
+
+  // Backend resource-server URL the `peppy platform` commands talk to. Baked in
+  // at compile time (the dev backend in debug builds, prod in release);
+  // --api-url / PEPPY_API_URL override it at runtime.
+  resource_servers: {
+    api: "https://api.peppy.bot",
+  },
+}
+```
+
+## `core_node_name`：守护进程的核心节点名称 [#core_node_name-the-daemons-core-node-name]
+
+`core_node_name` 用于固定当前守护进程的[核心节点](/zh-hans/reference/concepts/#the-core-node)名称。保持默认的 `null` 时，守护进程会派生一个与机器绑定的稳定名称，格式为 `cn-{adjective}-{animal}`；设置为字符串则可固定为显式名称。
+
+核心节点名称在**经由同一路由器或联邦彼此可达的所有守护进程中必须唯一**。每个守护进程都会广播一个临时在线令牌；启动时若发现同名守护进程已在线，会拒绝启动；运行期间若后续有另一个守护进程宣称同一名称，则会记录限频的名称冲突告警。如果两台守护进程撞名，请为其中一台设置唯一的 `core_node_name`（或单次运行时传入 `peppy service serve --core-node-name <name>`）并重启。这种情况常见于将多台机器注册到同一项目组建联邦，或克隆磁盘镜像后沿用了原机器的派生名称。
+
+该值必须非空、长度不超过 **63 个字符**，且只能使用节点名称字符集（字母、数字、`_`、`-`）；保留字 `self` 会被拒绝。无效值会导致守护进程在启动时直接报错退出，而不是拖到核心节点启动后才失败。`peppy service serve --core-node-name <name>` 可在单次运行中覆盖配置文件（命令行标志优先于配置文件）；若两者均未提供，则使用派生默认名称。
+
+## `honez`：托管路由器或外部路由器 [#honez-managed-or-external-router]
+
+`honez` 配置块必须且只能包含 `managed` 或 `external` 之一，依据哪个块存在来选择模式。默认为 `managed`：省略 `honez` 或写成 `honez: {}` 都会加载全部托管默认值，常规磁盘文件补全则会显式补出 `managed` 块。
+
+需要由 Peppy 自动启动、监控、重启和停止内置 `honezd` 时，使用 `managed`：
+
+```json5
+honez: {
+  managed: {
+    local_nodes_topology: "peer",
+    subscriber_buffers: {
+      standard_buffer_size: 128,
+      high_throughput_buffer_size: 1024,
+    },
+  },
+},
+```
+
+托管路由器监听在回环接口 `127.0.0.1` 上，端口由 `PEPPY_MESSAGING_PORT` 指定。路由器的每个客户端都在本机：命令行工具、各节点进程、与宿主机共享网络的 Linux [容器](/zh-hans/advanced_guides/containers/)，以及 macOS 上通过 Lima 虚拟机访问宿主机回环接口的容器。其他机器上的节点则经由本地路由器拨号到项目云端路由器的链接访问本机（参见[平台](/zh-hans/advanced_guides/platform/#enrolling)）。由于 Honez 传输层不提供认证机制，网络上的其他主机无法直连托管路由器。如果需要面向网络开放的路由器，请自行运行路由器并使用 `external` 模式。
+
+需要让 Peppy 连接到你自行运行的路由器时，使用 `external`：
+
+```json5
+honez: {
+  external: {
+    endpoint: "tcp/127.0.0.1:7448",
+  },
+},
+```
+
+托管模式下的各项配置仅在 Peppy 控制路由器进程时才存在。在 `external` 下，`local_nodes_topology` 和 `subscriber_buffers` 不属于合法字段，写入它们会报错。此时本地节点始终经由外部路由器中继通信，本地订阅队列使用 Peppy 内置默认容量，路由器联邦配置也完全由运维人员负责。
+
+## `honez.managed.local_nodes_topology`：本地消息拓扑 [#honezmanagedlocal_nodes_topology-local-messaging-topology]
+
+`honez.managed.local_nodes_topology` 用于选择**本机上的节点之间**交换数据的方式：
+
+- **`"peer"`**（默认）：节点运行启用 gossip 发现的 Honez 对等会话。完成发现后，本地节点之间建立直接点对点连接，数据不再经由中央路由器中继，每条消息少一次网络转发。
+- **`"router"`**：关闭 gossip，所有流量均经由中央 `honezd` 路由器中继。在节点直连不可靠或不合适，或希望将所有流量汇聚到单一进程以简化排查时，可选择此模式。
+
+该配置在设计上仅作用于本机，这也是它带有 `local_nodes_` 前缀的原因：每个节点都以本地路由器作为 gossip 种子，因此对等会话只会发现并直连同机节点。无论选用哪种拓扑，往返其他机器节点的流量都始终通过本地路由器及其与项目云端路由器的连接中继（参见[平台](/zh-hans/advanced_guides/platform/#enrolling)）。
+
+在 `"peer"` 模式下，每个会话会绑定通配监听地址（`0.0.0.0` 上的临时端口），以便 Honez 广播宿主机可路由的接口地址来建立直连：Honez 不会向对等方广播回环地址，仅监听回环接口无法建立直连。因此该监听端口对网络可达而非局限于回环接口，且 Honez 传输层没有认证：同网段中发现节点端口的主机可以订阅该节点的话题并调用其服务。发往守护进程的调用带有发送方签名并由守护进程验签，因此网络上的程序无法冒充客户端调用守护进程（参见[守护进程调用的发送方](/zh-hans/advanced_guides/call_senders/)）；但节点间的话题与调用不带签名。`"router"` 模式则完全不绑定任何监听端口（关闭 gossip 后无需通告可拨号地址），若部署环境不允许接受网络入站连接，请选择此模式。
+
+处于独立网络命名空间中的[容器节点](/zh-hans/advanced_guides/containers/)（例如 Peppy 在 macOS 上使用的 Lima 虚拟机）无论该配置为何值，始终走路由器路径，因为 gossip 无法跨越网络命名空间边界建立直连。
+
+## `honez.managed.subscriber_buffers`：订阅者缓冲区大小 [#honezmanagedsubscriber_buffers-subscriber-buffer-sizes]
+
+每个 Peppy 订阅者都会在有界的进程内本地队列中缓冲在途消息。`honez.managed.subscriber_buffers` 块按 QoS 级别设置该队列容量（单位为消息条数，而非字节数）：
+
+- **`standard_buffer_size`**（默认 `128`）：标准 QoS 级别话题（绝大多数话题均属此类）的本地队列容量，同时也决定服务请求与回复背后的队列大小。
+- **`high_throughput_buffer_size`**（默认 `1024`）：高吞吐 QoS 级别话题（如传感器数据流）的本地队列容量，这类话题经常出现远高于平均速率的短时突发流量。
+
+这些大小不适用于[动作反馈](/zh-hans/advanced_guides/actions/#receiving-feedback)：动作目标客户端会保留所有未读反馈消息，上限为调用 `fire_goal` 时传入的反馈缓冲区大小。
+
+这些参数控制的是 Peppy 本地队列容量，而非 Honez 路由器缓冲区，并且在两种托管本地拓扑下均生效。它们在 `peer` 模式下尤为关键：节点直接互联时，发布者和订阅者之间没有路由器中继缓冲，所有突发流量完全由本地队列吸收。
+
+**当订阅者处理跟不上时会发生什么：**
+
+1. 本地队列填满后，节点会话会暂停从对应连接读取数据，直到订阅者赶上进度。
+2. 这会暂停该同一连接上到达的所有流量（在 `router` 模式下为全部流量；在 `peer` 模式下为该对端或路由器的流量）。
+3. 当操作系统网络缓冲区也随之填满时，背压会传导至发布者：`standard` 和 `sensor_data` 消息在发送端丢弃，而 `reliable` 和 `critical` 发布者会阻塞等待空间（若可靠发布停滞满 5 秒，Honez 会关闭该连接）。
+
+**例外情况：**[动作反馈](/zh-hans/advanced_guides/actions/#receiving-feedback)绝不会阻塞会话；超出 `feedback_bound` 时会丢弃未读消息，若调用方正在读取反馈还会取消目标。[测试框架](/zh-hans/advanced_guides/testing/#emitted-topics)的订阅使用仅保留最新值的缓冲区，同样不会阻塞。[保留型话题](/zh-hans/advanced_guides/topics/#retaining-the-latest-value)分配的容量始终不小于其保留深度。
+
+增大缓冲区可吸收更大的突发流量（代价是更高内存占用和最坏情况延迟）；减小缓冲区可更早暴露背压。两个值均必须 `> 0`。
+
+## `honez.external`：使用运维人员自行运行的路由器 [#honezexternal-use-an-operator-run-router]
+
+如需使用你自行启动的路由器，请配置 `honez.external` 指定 Peppy 要拨号的 Honez 端点：
+
+```json5
+honez: {
+  external: {
+    endpoint: "tcp/127.0.0.1:7448",
+  },
+},
+```
+
+`endpoint` 是**拨号地址**而非监听绑定地址，格式必须为 `tcp/<host>:<port>`，其中 `<host>` 可以是主机名、IPv4 地址或带方括号的 IPv6 地址（例如 `tcp/router.internal:7448` 或 `tcp/[::1]:7448`）。端口为必填项且范围为 `1` 到 `65535`。`0.0.0.0`、`[::]` 和 `*` 等监听通配地址会被拒绝，因为 Peppy 无法连接到它们。不支持附加元数据/配置后缀及保留分隔符（`?`、`#`、`;`、`=`），且仅支持 `tcp/` 传输协议。
+
+Peppy 会将该主机和端口传递给 CLI 会话和所有派生节点，因此该地址必须对所有运行节点的环境均可达。对于 macOS 上的 Lima 容器，Peppy 会自动把 `127.0.0.1` 等本机地址改写为虚拟机的宿主机网关；真正的远端主机名或 IP 地址则会原样保留。
+
+请在启动 Peppy 之前先启动外部路由器。虽然 Peppy 的拨号端点必须可连接，但外部路由器自身的监听器可以使用通配地址。例如，在本机运行路由器：
+
+```sh
+honezd -l tcp/0.0.0.0:7448
+```
+
+启动时，Peppy 要求配置的端点上存在响应正常的 Honez 路由器：端口无人监听会报启动错误，地址上运行的是非 Honez 服务则会报另一类启动错误。Peppy 会监控外部路由器的健康状态，但在守护进程退出时绝不会终止它，失败后也不会重启它，更不会修改其配置将其联邦到云端路由器。路由器的生命周期与联邦配置完全由运维人员掌控。若运行期间路由器失去响应，看门狗会打印醒目告警但不做干预；待运维人员恢复路由器后，各会话会自动重连。
+
+`peppy platform enroll` 和 `unenroll` 不会改动外部联邦配置，只会打印提示而不触发守护进程。它们也不会重启守护进程，注册状态变更需在下次手动重启守护进程后才作用于会话。`PEPPY_MESSAGING_PORT` 仅用于配置 Peppy 托管路由器的监听端口，而外部模式始终使用 `honez.external.endpoint` 中指定的端口。
+
+## `machine_certificate`：机器证书 [#machine_certificate-the-certificate-of-the-machine]
+
+联邦中的各个守护进程使用机器证书相互验证调用身份（参见[联邦中的机器](/zh-hans/advanced_guides/call_senders/#machines-of-a-federation)）。已注册到平台的机器默认（`null`）自动使用平台颁发的注册证书。若通过 `honez.external` 或固定路由器配置自行管理联邦，请在每台守护进程上配置自建 CA 与机器证书：
+
+```json5
+machine_certificate: {
+  trust_anchor: "/etc/peppy/ca.crt",
+  certificate: "/etc/peppy/machine.crt",
+  private_key: "/etc/peppy/machine.key",
+},
+```
+
+所有路径都必须是绝对路径：
+- **`trust_anchor`**：用于验证对端守护进程的 PEM 格式 CA 证书。
+- **`certificate`**：本机的 PEM 格式证书链（叶子证书在前）。其通用名（`CN`）必须与当前守护进程的核心节点名称一致；如果包含扩展密钥用法（Extended Key Usage），必须允许客户端认证。
+- **`private_key`**：PKCS#8 PEM 格式私钥（支持 ECDSA P-256、ECDSA P-384、Ed25519 或 RSA）。请将其存放在不会挂载进容器节点的路径之外。
+
+证书不可读或无效会阻止守护进程启动。将 `machine_certificate` 留作 `null` 则使用平台注册证书（未注册且该项为 `null` 的守护进程会拒绝所有远端守护进程调用）。
+
+## `launch_variables_from_environment`：由守护进程持有的启动变量 [#launch_variables_from_environment-launch-variables-this-daemon-holds]
+
+节点栈的[启动变量](/zh-hans/guides/launch_files/#env_from_launch-optional)只保留在协调器上，因此部署在对等机器上的实例无法直接拿到它们。作为替代，可以让守护进程自行持有变量值：在此列出变量名，并在守护进程自身的环境（例如其系统服务或容器环境）中设置这些环境变量。
+
+```json5
+launch_variables_from_environment: ["GEMINI_API_KEY"],
+```
+
+守护进程会在启动时一次性读取列表中的每个环境变量。由该守护进程运行的实例如果在其 `env_from_launch` 中接收了某个变量且当次启动未提供该值，就会收到守护进程持有的对应值。在协调器上，启动时提供的值优先。守护进程环境中的其他任何内容都不会泄漏给节点：既不会传递未列在此处的变量，也不会向未声明接收该变量的实例传递已持有的变量。添加节点（add）和构建（build）阶段不会收到任何启动变量。
+
+列表中的每一项都必须是合法的启动变量名，否则守护进程无法启动。如果列出的某个变量在守护进程环境中不存在、为空，或包含节点无法接收的字符，守护进程会在启动时按名称记录日志，并且不会向任何实例提供该变量。声明了必需启动变量的实例仍然只能在协调器上运行。
+
+## `lifecycle`：宽限期 [#lifecycle-grace-periods]
+
+`lifecycle` 块用于调整 Peppy 用来确保节点不会在守护进程退出后残留的两个时间窗口。完整机制见[守护进程关闭与孤儿进程防护](/zh-hans/guides/node_stack/#daemon-shutdown-and-orphan-prevention)。
+
+- **`daemon_grace_secs`**（默认 `180`，最小值 `30`）：每个派生节点都运行看门狗，监听守护进程每 5 秒发布一次的周期性心跳。如果心跳中断超过该秒数，节点会自动关闭，以免沦为孤儿进程。该参数仅针对守护进程的**异常**退出（崩溃、OOM、`SIGKILL`）；正常关闭不会等待该窗口。设置下限是为了避免守护进程短暂卡顿或托管消息路由器重启误触全部节点的看门狗。只有启动该节点的那个守护进程的心跳才会重置此计时器：每个守护进程在启动时都会生成唯一的实例 ID，并写入它启动的每个节点的运行时配置。新启动的守护进程无需等待该宽限期：一旦旧守护进程不再持有在线令牌，节点在收到同核心节点名下新守护进程发出的第一次心跳时便会立刻自我关闭，因为新守护进程以空节点栈启动。
+- **`shutdown_grace_secs`**（默认 `5`，最小值 `1`）：节点的协同清理时间预算。执行守护进程正常关闭（`Ctrl+C`、`systemctl stop`）、`peppy node stop` 或停止已报告就绪的启动中实例时，系统会等待该窗口加上一段固定运行时清理余量（Rust 异步运行时析构，Python 事件循环汇合与解释器退出），超时后才会强制终止进程组。对于需要更长时间停放执行器或释放硬件资源的节点，请调高该值；强制终止截止时间也会随之顺延。
+
+## `pypi_mirror`：Python 构建使用的 PyPI 镜像 [#pypi_mirror-pypi-mirror-for-python-builds]
+
+Python 节点构建可选的 PyPI 包镜像（默认为 `null`，直接从 PyPI 下载）：
+
+```json5
+pypi_mirror: "https://pypi.tuna.tsinghua.edu.cn/packages/",
+```
+
+设置后，未命中缓存的 Python 构建会优先从该镜像下载 `uv.lock` 中固定的 PyPI 文件，镜像中缺失的文件则自动回退至 PyPI。`uv` 仍会按 `uv.lock` 校验每个文件的 SHA-256，因此镜像无法篡改安装的包。详见[Python 构建使用的 PyPI 镜像](/zh-hans/advanced_guides/containers/#pypi-mirror-for-python-builds)及常用镜像列表。
+
+该值必须是 `https` 协议的 **packages 根 URL**，且以 `packages/` 结尾（镜像 `https://files.pythonhosted.org/packages/`，**不是** `/simple/` 索引 URL），不得包含凭据、查询参数或片段标识符。无效值会阻止守护进程启动。
+
+## `publish_repository`：节点发布的 OCI 仓库 [#publish_repository-where-nodes-are-published]
+
+供 [`peppy node publish`](/zh-hans/advanced_guides/publishing/#publish-a-node) 和 [`peppy stack build --publish`](/zh-hans/advanced_guides/publishing/#publish-the-nodes-of-a-stack) 使用的可选 OCI 仓库 URL（默认为 `null`，即禁用发布）：
+
+```json5
+publish_repository: "oci://ghcr.io/acme/peppy-nodes",
+```
+
+必须采用 `oci://<registry host>/<repository path>` 格式，且不包含凭据、查询参数或片段标识符（凭据从 Apptainer 认证文件读取，参见[镜像仓库凭据](/zh-hans/advanced_guides/publishing/#registry-credentials)）。无效值会阻止守护进程启动。执行 `peppy stack build --publish` 时，所有参与机器都会推送至发起命令的守护进程所配置的 `publish_repository`。
+
+设置 `publish_repository` 不会自动从该仓库拉取镜像；如需拉取已发布的镜像，请使用 [`peppy repo add`](/zh-hans/advanced_guides/repositories/#add-a-repository) 将其添加为仓库。
+
+## `otlp_endpoint`：导出日志文件 [#otlp_endpoint-export-the-log-files]
+
+用于将启动、添加、构建、运行和节点栈日志导出为 OpenTelemetry 日志记录的可选 OTLP/HTTP 端点 URL（默认为 `null`，关闭导出）：
+
+```json5
+otlp_endpoint: "http://localhost:4318",
+```
+
+Peppy 会向 `<otlp_endpoint>/v1/logs` 发送 POST 请求（若 URL 路径本身已以 `/v1/logs` 结尾，则直接发往该 URL）。必须是 `http` 或 `https` URL，且不含凭据、查询参数或片段标识符（无效值会阻止守护进程启动）。API 密钥或认证请求头应配置在 `~/.peppy/conf/otlp_headers.json5` 中。参见[OpenTelemetry 日志导出](/zh-hans/advanced_guides/opentelemetry/)。
+
+## `otlp_min_severity`：导出的最低日志级别 [#otlp_min_severity-lowest-exported-severity]
+
+设置 `otlp_endpoint` 后允许导出的最低日志级别：可选 `"trace"`、`"debug"`、`"info"`、`"warn"` 或 `null`（默认，导出所有行）。低于该阈值的日志行仅保留在本地日志文件中；未识别出级别的日志行始终会被导出。由于允许设置的最高阈值是 `"warn"`，导出丢弃告警始终会被导出。当 `otlp_endpoint` 为 `null` 时该配置被忽略，但无效值仍会阻止守护进程启动。参见[日志级别](/zh-hans/advanced_guides/opentelemetry/#severity)。
+
+## `resource_servers`：后端 URL [#resource_servers-backend-url]
+
+该块保存 CLI 平台命令通信所用的平台后端根 URL。守护进程会忽略它，由 `peppy platform` 命令读取。登录与注册流程详见[平台](/zh-hans/advanced_guides/platform/)。
+
+- **`api`**（正式构建默认 `https://api.peppy.bot`，调试构建默认 `https://api.dev.peppy.bot`）：认证命令通信的后端地址。运行时没有 dev/prod 切换开关，文件中存储的就是当前构建对应的后端。
+
+URL 按以下优先级解析：`--api-url`，其次 `PEPPY_API_URL`，最后是此处的 `api`。空块会回退到构建默认后端。在正式构建中，仅本地后端（回环地址 / `*.localhost`）允许明文 `http`，其余主机必须使用 `https`（在命令运行时校验）；调试构建允许远端明文 `http`，但会打印警告。
+
+## 配置项参考 [#reference]
+
+| 配置项 | 默认值 | 约束 | 作用 |
+|---|---|---|---|
+| `core_node_name` | `null`（派生 `cn-...`） | 非空，≤ 63 字符，节点名字符集，`self` 保留 | 固定守护进程核心节点名称；同一路由器/联邦下必须唯一，否则拒绝启动。单次运行可通过 `--core-node-name` 覆盖。 |
+| `honez.managed.local_nodes_topology` | `"peer"` | `"peer"` 或 `"router"` | 本机节点间拓扑：启用 gossip 直连，或全部经中央路由器中继。跨机流量始终经路由器中继。 |
+| `honez.managed.subscriber_buffers.standard_buffer_size` | `128` | `> 0` | 标准 QoS 话题的本地订阅队列容量（消息数）；同时用于服务请求/回复队列。 |
+| `honez.managed.subscriber_buffers.high_throughput_buffer_size` | `1024` | `> 0` | 高吞吐 QoS 话题（如传感器数据流）的本地订阅队列容量（消息数）。 |
+| `honez.external.endpoint` | 无默认值 | `external` 下必填；`tcp/<dial-host>:<port>`；禁止通配主机 | 运维人员自管路由器的网络端点。Peppy 仅拨号连接，不修改联邦也不管理其生命周期。 |
+| `machine_certificate` | `null`（已注册机器使用平台证书） | `null`，或包含 `trust_anchor`、`certificate`、`private_key` 绝对路径的对象 | 运维自建 CA 为本机颁发的证书，用于向其他机器守护进程证明本机身份，并提供校验对端调用的 CA。 |
+| `launch_variables_from_environment` | `[]`（无） | 启动变量名列表 | 守护进程启动时从自身环境读取的启动变量，并分发给所运行实例中声明接收且启动时未提供值的变量。 |
+| `lifecycle.daemon_grace_secs` | `180` | `>= 30` | 守护进程心跳中断后派生节点自动退出的等待秒数（仅针对守护进程异常退出）。 |
+| `lifecycle.shutdown_grace_secs` | `5` | `>= 1` | 正常关闭和 `peppy node stop` 等待节点协同退出的秒数（外加固定运行时清理余量），超时则强杀。 |
+| `pypi_mirror` | `null`（PyPI） | `null`，或路径以 `packages/` 结尾且无凭据/查询/片段的 `https` URL | Python 构建下载 `uv.lock` 中 PyPI 文件所用的镜像 packages 根 URL；镜像缺失的文件回退至 PyPI。 |
+| `publish_repository` | `null`（不发布） | `null`，或无凭据/查询/片段的 `oci://<registry host>/<repository path>` URL | `peppy node publish` 和 `peppy stack build --publish` 推送容器节点 `.sif` 的 OCI 仓库。 |
+| `otlp_endpoint` | `null`（不导出） | `null`，或无凭据/查询/片段的 `http`/`https` URL | 守护进程将日志文件导出为 OpenTelemetry 日志记录的 OTLP/HTTP 端点。 |
+| `otlp_min_severity` | `null`（全部导出） | `null`，或 `"trace"`、`"debug"`、`"info"`、`"warn"` 之一 | 守护进程导出的最低日志级别；未标注级别的日志行始终导出。 |
+| `resource_servers.api` | `https://api.peppy.bot`（正式）、`https://api.dev.peppy.bot`（调试） | `https`，或本地主机允许 `http` | CLI 认证命令通信的后端地址，由 CLI 而非守护进程读取。 |
+
+同时配置两种 Honez 变体、字段值超出约束、不支持的 `honez.external.endpoint`、未知的 `honez.managed.local_nodes_topology` 值、`honez` 或任一变体内的未知键，以及任何语法错误，都会立即中止配置加载并指出具体问题。越界值会指明出错字段，解析错误会报告非法值或其位置，因此拼写错误绝不会让节点栈静默退回默认值。未知的顶层键同样会导致加载失败，并指出该键名和文件路径。

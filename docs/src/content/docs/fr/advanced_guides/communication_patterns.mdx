@@ -1,0 +1,82 @@
+---
+title: Choisir un modèle de communication
+description: Choisir entre topics, services, actions, appairage, implémentation de contrats et datastore grâce à un guide comparatif
+sidebar:
+  order: 1
+---
+
+Peppy offre aux nœuds cinq moyens d'échanger des données : les [topics](/fr/advanced_guides/topics/), les [services](/fr/advanced_guides/services/), les [actions](/fr/advanced_guides/actions/), l'[appairage (pairing)](/fr/advanced_guides/pairing/) et le [datastore](/fr/advanced_guides/datastore/). En complément des trois premiers, l'[implémentation de contrats](/fr/advanced_guides/contract_implementation/) ne change pas *ce qui* circule, mais *qui* peut se trouver à l'autre extrémité. Chaque mécanisme dispose de son propre guide ; cette page vous aide à choisir le bon avant d'écrire un manifeste. Tous ces mécanismes relient deux nœuds : pour du code qu'un nœud appelle directement comme une fonction, consultez [Choisir entre un nœud et une bibliothèque partagée](/fr/advanced_guides/node_or_library/).
+
+Le choix se résume à deux questions indépendantes :
+
+1. **Quelle est la forme de l'échange ?** Un flux continu, une requête rapide, une tâche bornée, une conversation bidirectionnelle permanente ou une valeur déposée pour plus tard.
+2. **Comment le pair est-il choisi ?** Un nœud producteur nommé dans le manifeste, n'importe quel nœud implémentant un contrat partagé, ou une unique instance appairée.
+
+## Quelle est la forme de l'échange ? [#what-shape-is-the-exchange]
+
+| | Échange | Initié par | Cycle de vie | À privilégier pour |
+|---|---|---|---|---|
+| [Topics](/fr/advanced_guides/topics/) | Flux unidirectionnel d'un producteur vers ses consommateurs | Le producteur, dès qu'il a des données | Continu tant que le producteur fonctionne | Relevés de capteurs, images de caméra, mises à jour d'état |
+| [Services](/fr/advanced_guides/services/) | Une requête, une réponse ou une réponse d'erreur | Le consommateur | Un échange borné par appel | Requêtes ponctuelles, bascules d'état, calculs rapides à la demande |
+| [Actions](/fr/advanced_guides/actions/) | Objectif en entrée, flux de feedback en sortie, résultat à la fin | Le consommateur envoie un objectif ; le producteur le mène à terme | Une tâche discrète avec début, fin et annulation explicites ; s'arrête si son émetteur disparaît | Navigation, mouvements de bras, séquences de calibration |
+| [Appairage](/fr/advanced_guides/pairing/) | Deux flux unidirectionnels indépendants sous un contrat à deux rôles | L'un ou l'autre côté, dès qu'il a des données | Continu tant que les deux instances vivent ; se dissout dès que l'une s'arrête | Boucles de commande internes entre deux instances précises |
+| [Datastore](/fr/advanced_guides/datastore/) | Écrire une petite valeur, la relire plus tard | Écrivain et lecteur, à des moments indépendants | La valeur persiste sur le Core Node jusqu'à écrasement ou suppression ; une clé détenue par une instance via `store_exclusive` est supprimée à la fin de son processus | Résultats de calibration et autres valeurs qui survivent au nœud qui les a écrites |
+
+Les mêmes choix, formulés tels que les besoins s'expriment habituellement :
+
+- « La caméra publie des images et quiconque s'y intéresse peut les observer. » Un **topic** : un producteur, un nombre quelconque de consommateurs, aucune coordination entre eux.
+- « Le tableau de bord démarre après le robot et affiche tout de même son mode actuel. » Un **topic avec rétention** de sa dernière valeur : un consommateur qui s'abonne plus tard la lit immédiatement. Voir [Conserver la dernière valeur](/fr/advanced_guides/topics/#retaining-the-latest-value).
+- « La pince est-elle ouverte en ce moment ? » Un **service** : vous avez besoin d'une réponse, vous l'attendez brièvement, et l'échange est terminé.
+- « Déplace le bras vers cette pose, diffuse la progression et préviens-moi lorsque c'est terminé. » Une **action** : la tâche a une fin définie, renvoie du feedback en cours de route et peut être annulée en cours d'exécution.
+- « Le contrôleur envoie des consignes à 100 Hz et le bras renvoie l'état des articulations à 1 kHz. » Un **appairage** : les deux sens appartiennent à une seule conversation continue entre deux instances précises.
+- « Laisse le résultat de calibration quelque part pour que le planificateur puisse le récupérer au démarrage. » Le **datastore** : le lecteur n'a pas besoin d'être en cours d'exécution ni abonné au moment où la valeur est produite.
+
+Deux frontières expliquent la majorité des erreurs de premier choix :
+
+- **Service ou action ?** C'est une question de durée et d'observabilité, pas d'importance. Si l'appelant n'a besoin que d'un résultat et que le traitement est rapide, un service suffit. Dès que vous souhaitez des retours de progression ou une annulation, il s'agit d'une action. Un nœud peut piloter plusieurs objectifs de la même action en parallèle ; son gestionnaire d'objectifs définit la politique d'acceptation.
+
+Les services et les actions expliquent leurs échecs de la même manière. Une réponse d'erreur de service, ainsi qu'un objectif refusé ou en échec, fournissent un [type d'échec](/fr/advanced_guides/actions/#how-a-goal-ends) et un message issus de l'ensemble fermé déclaré par Peppy et par le contrat du membre. Un client peut ainsi réessayer, replanifier ou alerter un opérateur sans avoir à analyser du texte libre.
+- **Action ou appairage ?** Tout dépend du fait que l'échange ait une fin ou non. « Fais ceci et signale quand c'est fini » correspond à une action. « Continuons d'échanger notre état tant que nous sommes tous les deux actifs » correspond à un appairage. Les deux coexistent sans difficulté sur les mêmes nœuds ; voir [Appairage vs actions](/fr/advanced_guides/pairing/#pairing-vs-actions).
+
+## Comment le pair est-il choisi ? [#how-is-the-peer-chosen]
+
+La forme de l'échange ne dit rien du nœud placé à l'autre extrémité. Un consommateur se couple à son pair à l'un des quatre niveaux suivants :
+
+| | Déclaré sous | Qui peut remplir le slot | Instances par slot |
+|---|---|---|---|
+| Dépendance directe sur un nœud | `depends_on.nodes` | Les instances de ce nœud producteur précis | La ou les instances productrices liées au slot, selon sa cardinalité (une par défaut) ; un slot `zero_or_one` peut aussi rester vide |
+| [Dépendance de contrat](/fr/advanced_guides/contract_implementation/) | `depends_on.contracts` | Tout nœud dont `manifest.implements` nomme le contrat | La ou les instances implémentantes liées au slot, selon sa cardinalité (une par défaut) ; un slot `zero_or_one` peut aussi rester vide |
+| [Slot d'appairage](/fr/advanced_guides/pairing/) | `depends_on.pairings` | Les instances jouant le rôle complémentaire de l'appairage | Une paire par pair, dans les deux sens, selon sa cardinalité (une par défaut, exclusive) ; un slot `zero_or_one` peut aussi fonctionner sans paire |
+| [Slot observateur](/fr/advanced_guides/pairing/#observers-watching-a-pairing-without-joining-it) | `depends_on.pairing_observers` | Les instances jouant le rôle observé de l'appairage | Le ou les appairages observés liés au slot, selon sa cardinalité (`one` par défaut, ou `zero_or_one` / `one_or_more` / `zero_or_more`), non exclusif, en lecture seule |
+
+:::note
+Chaque slot accepte un ensemble choisi par l'application et borné par sa [cardinalité](/fr/advanced_guides/topics/#dependency-cardinality) déclarée : exactement un par défaut (`one`), au plus un pour `zero_or_one`, au moins un pour `one_or_more`, éventuellement vide pour `zero_or_more` ; un lancement laissant un slot `one` ou `one_or_more` non lié est rejeté. Un slot d'appairage participant compte des paires, chacune reliant cette instance à un pair. Un slot démarrant vide doit être déclaré vacant explicitement avec un motif, et seul un slot `zero_or_one` (de n'importe quel type) peut l'être. Un slot de topic reçoit des messages de ses producteurs liés et d'aucun autre ; un appel de service ou d'action reçoit sa réponse de l'unique producteur lié sélectionné par l'appelant, adressé directement. Un consommateur ayant besoin de plusieurs producteurs peut déclarer plusieurs slots `one` (un rôle chacun) ou un unique slot à cardinalité multiple. Voir [Pourquoi une cible unique explicite ?](/fr/advanced_guides/services/#why-an-explicit-single-target).
+:::
+
+- Utilisez une **dépendance directe sur un nœud** lorsqu'il n'existe qu'une seule implémentation et que la substitution n'est pas recherchée. C'est le câblage le plus simple et l'option par défaut.
+- Utilisez un **contrat** lorsque plusieurs nœuds implémentent le même contrat (un pilote matériel et son jumeau de simulation, plusieurs fabricants de caméras), ou lorsque plusieurs producteurs doivent alimenter un même consommateur (télémétrie, supervision), en déclarant un slot par producteur. Le consommateur nomme le contrat ; le lanceur choisit le producteur derrière chaque slot. Voir [Appairage vs contrats](/fr/advanced_guides/pairing/#pairing-vs-contracts) pour la frontière de l'autre côté.
+- Utilisez un **appairage** lorsque deux instances spécifiques vont ensemble et que les deux sens constituent une seule conversation, comme un contrôleur et *son* bras. La paire est établie explicitement au démarrage, reste exclusive tant qu'elle dure et se dissout dès que l'un des côtés s'arrête.
+- Utilisez un **slot observateur** lorsqu'un troisième nœud veut uniquement observer un côté d'un appairage, par exemple un enregistreur journalisant l'état d'un bras. Il capte les topics émis par le rôle observé, suit cette instance source plutôt qu'une paire particulière et n'envoie jamais rien en retour.
+
+L'emplacement de la définition suit la même progression : les formats de message d'une dépendance directe résident dans le manifeste du producteur, ceux d'un contrat dans un document autonome `contract/v1` cité par les deux côtés, et ceux d'un appairage dans un document autonome `pairing/v1` nommant les deux rôles.
+
+## Règles qui invalident une conception [#rules-that-veto-a-design]
+
+Quelques règles globales du système rejettent des câblages qui pourraient sembler plausibles. Vérifiez votre architecture par rapport à elles dès le début :
+
+- **Seuls les cycles pilotés par l'appelant sont des cycles.** Les abonnements aux topics sont passifs : deux nœuds peuvent donc consommer mutuellement leurs topics, propriété sur laquelle repose précisément l'appairage. Les relations mutuelles par services ou actions provoquent des interblocages : le démon les rejette quel que soit le mode de câblage, directement ou via des contrats ; voir [Les cycles pilotés par l'appelant sont rejetés](/fr/advanced_guides/contract_implementation/#caller-driven-cycles-are-rejected). Lorsque deux nœuds doivent communiquer dans les deux sens, faites d'au moins un sens un topic (ou modélisez les deux sens par un appairage), ou modélisez le sens borné par une action du client vers le serveur.
+- **Les appairages ne transportent que des topics.** Aucun service ni aucune action dans un contrat d'appairage. Gardez les flux continus dans l'appairage et exposez les tâches bornées sous forme d'actions ordinaires à côté ; la justification figure dans [Pourquoi uniquement des topics ?](/fr/advanced_guides/pairing/#why-topics-only).
+- **Un flux est uniquement temps réel, sauf si son topic active la rétention.** L'abonné d'un topic temps réel ne reçoit les messages qu'à partir du moment où il s'attache, et un slot d'appairage ne livre rien tant qu'il n'est pas appairé. Lorsqu'un nouvel abonné doit voir la dernière valeur d'un état publié par un nœud, ce nœud déclare [`retention`](/fr/advanced_guides/topics/#retaining-the-latest-value) sur le topic. Lorsque la valeur doit survivre au nœud qui l'a produite, placez-la dans le [datastore](/fr/advanced_guides/datastore/).
+- **Le datastore est un tableau noir partagé, pas une base de données.** Il vit dans la mémoire du Core Node : une clé qu'aucune instance ne possède survit aux redémarrages des nœuds, mais pas à un redémarrage du démon. Il stocke de petites valeurs, pas un historique. Voir [Quand l'utiliser](/fr/advanced_guides/datastore/#when-to-use-this).
+
+## Exemple complet : un bras, tous les mécanismes [#worked-example-one-arm-every-mechanism]
+
+Les mécanismes se composent librement sur les mêmes nœuds. Un montage complet de bras robotique peut tous les mobiliser :
+
+- `robot_arm` et `arm_controller` échangent `joint_commands` et `joint_states` via un **appairage** : continu, bidirectionnel, exactement ces deux instances, et le slot du bras devient muet si son contrôleur s'arrête.
+- `robot_arm` expose une **action** `calibrate` : exécutée à la demande, diffuse la progression, se termine par un résultat et peut être annulée.
+- `robot_arm` expose un **service** `enable_motors` : une bascule rapide avec une réponse immédiate.
+- `robot_arm` implémente également un **contrat** `joint_state_source` ; un tableau de bord déclare un slot de contrat par bras sur le terrain et consomme le **topic** d'état de chaque bras à travers ce contrat, alimentant un moniteur unique sans perturber aucun appairage.
+- Le résultat de calibration est enregistré dans le **datastore**, afin qu'un contrôleur redémarré puisse le relire au lieu de relancer la calibration.
+
+Une relation, un mécanisme : l'appairage porte la boucle de commande, l'action porte la tâche bornée, les slots de contrat portent les flux de supervision et le datastore porte l'état qui survit à tout échange isolé.

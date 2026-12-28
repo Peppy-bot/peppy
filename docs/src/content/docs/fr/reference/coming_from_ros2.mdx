@@ -1,0 +1,160 @@
+---
+title: Venir de ROS 2
+description: Correspondance entre les termes, outils et étapes de ROS 2 et ceux de Peppy
+sidebar:
+  order: 4
+---
+
+import { Steps } from '@astrojs/starlight/components';
+
+[ROS 2](https://docs.ros.org/en/lyrical/About-ROS.html) est un framework open source d'outils et de bibliothèques pour les applications robotiques. Si vous connaissez déjà ROS 2, cette page établit la correspondance entre les concepts familiers de ROS 2 et leurs équivalents dans Peppy, puis compare les deux approches sur onze flux de travail essentiels.
+
+Tous les liens ROS 2 renvoient à la distribution Lyrical Luth.
+
+## Termes ROS 2 et termes Peppy [#ros-2-terms-and-peppy-terms]
+
+| ROS 2 | Peppy |
+| --- | --- |
+| [Node](https://docs.ros.org/en/lyrical/ROS-Framework/About-Nodes.html) | [Node](/fr/reference/concepts/#node) (une copie en cours d'exécution est une [instance de nœud](/fr/reference/concepts/#node-instance)) |
+| [Topic](https://docs.ros.org/en/lyrical/ROS-Framework/interfaces/About-Topics.html) | [Topic](/fr/advanced_guides/topics/) |
+| [Service](https://docs.ros.org/en/lyrical/ROS-Framework/interfaces/About-Services.html) | [Service](/fr/advanced_guides/services/) |
+| [Action](https://docs.ros.org/en/lyrical/ROS-Framework/interfaces/About-Actions.html) | [Action](/fr/advanced_guides/actions/) |
+| [Fichier d'interface](https://docs.ros.org/en/lyrical/ROS-Framework/interfaces/Working-with-interfaces/Interface-specifications.html) (`.msg`, `.srv`, `.action`) | [Format de message](/fr/reference/message_format/) dans `peppy.json5` ou dans un [contrat](/fr/advanced_guides/contract_implementation/) |
+| [Paramètres de qualité de service (QoS)](https://docs.ros.org/en/lyrical/ROS-Framework/interfaces/topics/About-Quality-of-Service-Settings.html) | [`qos_profile`](/fr/advanced_guides/topics/#emitting-a-topic) sur un topic |
+| [Paramètre](https://docs.ros.org/en/lyrical/ROS-Framework/About-Parameters.html) | [Paramètre](/fr/guides/parameters/) |
+| [Paquet](https://docs.ros.org/en/lyrical/ROS-Framework/client-libraries/Working-with-Client-Libraries/Creating-Your-First-ROS2-Package.html#what-is-a-ros-2-package) (`package.xml`) | [Répertoire de nœud](/fr/guides/first_node/#project-structure) (`peppy.json5`) |
+| [Espace de travail (Workspace)](https://docs.ros.org/en/lyrical/ROS-Framework/client-libraries/Working-with-Client-Libraries/Creating-A-Workspace/Creating-A-Workspace.html#background) | [Dépôt](/fr/advanced_guides/repositories/) : répertoire local ou dépôt Git indexé pour les nœuds, lanceurs et contrats |
+| [Fichier de lancement (Launch file)](https://docs.ros.org/en/lyrical/Developer-Tools/About-Launch.html) | [Lanceur](/fr/guides/launch_files/) |
+| [Graphe ROS](https://docs.ros.org/en/lyrical/ROS-Framework/How-ROS-Works.html#the-ros-graph) | [Node Stack](/fr/reference/concepts/#node-stack) |
+| [Commande `ros2`](https://docs.ros.org/en/lyrical/Developer-Tools/Introspection-and-analysis/About-Command-Line-Tools.html) | Commande `peppy` |
+| `ros2 run` | [`peppy node run`](/fr/guides/node_stack/#starting-your-node) |
+| `ros2 launch` | [`peppy stack launch`](/fr/guides/launch_files/#launching-from-a-repository) |
+| `ros2 node list` | [`peppy stack list`](/fr/guides/node_stack/#checking-node-status) |
+| `ros2 node info` | [`peppy node info`](/fr/guides/node_stack/#inspecting-a-node-with-peppy-node-info) |
+| `ros2 topic echo` | [`peppy node echo`](/fr/guides/node_stack/#calling-a-running-instance) |
+| `ros2 topic hz`, `ros2 topic delay` | [`peppy stack topics`](/fr/advanced_guides/stack_topics/) : la fréquence, les pertes et la latence de livraison de tous les topics simultanément, mesurées en continu |
+| `colcon build` | [`peppy node build`](/fr/guides/node_stack/#building-hello_world) |
+
+## Le graphe [#the-graph]
+
+**ROS 2.** Les nœuds créent des éditeurs (publishers) et des abonnements (subscriptions) dynamiquement dans le code à l'exécution (par exemple, `create_publisher` dans [Writing a simple publisher and subscriber (Python)](https://docs.ros.org/en/lyrical/ROS-Framework/client-libraries/Working-with-Client-Libraries/Writing-A-Simple-Py-Publisher-And-Subscriber.html#write-the-publisher-node)). La [découverte](https://docs.ros.org/en/lyrical/ROS-Framework/About-Nodes.html#discovery) relie les nœuds dynamiquement après le démarrage. Vous inspectez le graphe actif avec `ros2 node list` ou `rqt_graph` (voir [Understanding ROS 2 Topics](https://docs.ros.org/en/lyrical/ROS-Framework/interfaces/topics/Understanding-ROS2-Topics/Understanding-ROS2-Topics.html)), avec l'aide du cache du [démon ROS 2](https://docs.ros.org/en/lyrical/Developer-Tools/Introspection-and-analysis/About-Command-Line-Tools.html#ros-2-daemon-background-discovery-service).
+
+**Peppy.** Le démon de chaque machine gère une [Node Stack](/fr/reference/concepts/#node-stack) : un graphe orienté acyclique construit à partir des déclarations `depends_on.nodes` dans `peppy.json5`, et non depuis le code à l'exécution. Les arêtes sont validées dès l'ajout des nœuds, avant qu'une instance ne démarre. `peppy stack list` affiche les nœuds, les liaisons d'instances et les dépendances de chaque démon (ou du JSON avec `--json`). Les dépendances par [contrat](#contracts) n'ajoutent pas d'arêtes statiques au graphe ; `peppy stack list` les affiche comme des liaisons d'instances explicites.
+
+## Interfaces et erreurs avant le démarrage [#interfaces-and-errors-before-the-start]
+
+**ROS 2.** Les fichiers `.msg`, `.srv` et `.action` définissent uniquement les types de messages (voir [Interface specifications](https://docs.ros.org/en/lyrical/ROS-Framework/interfaces/Working-with-interfaces/Interface-specifications.html)), compilés via `CMakeLists.txt` et `package.xml` ([Custom ROS 2 interfaces](https://docs.ros.org/en/lyrical/ROS-Framework/client-libraries/Working-with-Client-Libraries/Custom-ROS2-Interfaces.html)). Les noms de topics sont des chaînes de caractères dans le code du nœud. Comme un topic peut n'avoir aucun éditeur ([Topics](https://docs.ros.org/en/lyrical/ROS-Framework/interfaces/About-Topics.html#publish-subscribe)), un nom de topic mal orthographié échoue silencieusement à l'exécution et ne reçoit aucun message.
+
+**Peppy.** `peppy.json5` est l'unique source de vérité pour l'identité, les interfaces, les paramètres et les commandes de build et d'exécution d'un nœud ([Node](/fr/reference/concepts/#node)). `peppy node sync` génère des modules Rust ou Python typés pour chaque interface ([Publier des messages](/fr/advanced_guides/topics/#publishing-messages)), si bien que le code du nœud n'écrit jamais de chaînes brutes pour les noms de topics. Les consommateurs déclarent leurs sources dans `depends_on`, et Peppy vérifie que chaque dépendance existe et expose les interfaces requises avant le démarrage de toute instance ([Fonctionnement des dépendances](/fr/reference/concepts/#how-dependencies-work)).
+
+## Exécuter et tester un nœud isolément [#running-and-testing-one-node-alone]
+
+**ROS 2.** `ros2 run` lance un exécutable contenant un ou plusieurs nœuds ([Node management](https://docs.ros.org/en/lyrical/ROS-Framework/About-Nodes.html#node-management)), déboguable via `--prefix 'gdb -ex run --args'` ([Getting Backtraces in ROS 2](https://docs.ros.org/en/lyrical/Developer-Tools/Debugging/Getting-Backtraces-in-ROS-2.html)). Les tests d'intégration utilisent `launch_testing` ([Integration testing](https://docs.ros.org/en/lyrical/Developer-Tools/Debugging/Testing/Integration.html)), où vous écrivez à la main des nœuds éditeurs/abonnés simulés et synchronisez avec des utilitaires comme `WaitForTopics`.
+
+**Peppy.** En mode autonome (*standalone*), un nœud s'exécute directement avec `cargo run` ou `uv run <node>` sous n'importe quel IDE ou débogueur tout en continuant à communiquer avec la stack active ([Déboguer un nœud](/fr/guides/standalone_node/#debugging-a-node)).
+
+Pour les tests automatisés, `peppy node sync` génère des mocks typés pour chaque dépendance ainsi qu'un harnais de test dans le même processus ([Ce que génère sync](/fr/advanced_guides/testing/#what-sync-generates)). Passez `-r` pour résoudre les dépendances depuis les dépôts sans les ajouter à la stack ([Synchroniser avec les dépôts](/fr/advanced_guides/repositories/#syncing-against-repositories)). Les tests s'exécutent sans démon, sans binaires externes et sans temporisations (`sleep`) : le démarrage repose sur des barrières de disponibilité déterministes ([Un premier test](/fr/advanced_guides/testing/#a-first-test)).
+
+## Outils de build [#build-tools]
+
+**ROS 2.** Utilise son propre système de build (`ament`) et son outil d'espace de travail (`colcon`) pour les paquets CMake et setuptools ([Creating a package](https://docs.ros.org/en/lyrical/ROS-Framework/client-libraries/Working-with-Client-Libraries/Creating-Your-First-ROS2-Package.html#what-is-a-ros-2-package), [Colcon tutorial](https://docs.ros.org/en/lyrical/ROS-Framework/client-libraries/Working-with-Client-Libraries/Colcon-Tutorial.html#build-the-workspace)). Vous compilez l'espace de travail avec `colcon build`, exécutez `source install/local_setup.bash`, puis démarrez un nœud avec `ros2 run`.
+
+**Peppy.** N'impose aucun système de build propriétaire. Les nœuds sont des projets standards dans leur langage (`cargo` pour Rust, `uv` pour Python, ou n'importe quel outil tel que `pip`, `poetry` ou `pixi` en ajoutant les chemins générés `.peppy/libs/peppygen` et `peppylib`). `peppy.json5` indique `build_cmd` et `run_cmd` ([Exécution](/fr/reference/concepts/#execution)). `peppy node build` exécute `build_cmd` et met en cache l'artefact ; `peppy node run` exécute `run_cmd`. Les [nœuds conteneurisés](/fr/advanced_guides/containers/) sont construits à partir d'un fichier de définition Apptainer au lieu de `build_cmd`.
+
+## Plusieurs machines [#several-machines]
+
+**ROS 2.** Les nœuds présents sur le même réseau avec le même `ROS_DOMAIN_ID` se découvrent automatiquement ([Discovery](https://docs.ros.org/en/lyrical/ROS-Framework/About-Nodes.html#discovery)). En revanche, les fichiers de lancement ROS 2 ne prennent pas en charge la balise `machine` de ROS 1 ([Migrating Launch Files](https://docs.ros.org/en/lyrical/Migration-and-Upgrades/Migrating-from-ROS1/Migrating-Launch-Files.html#machine)) : vous devez donc démarrer des fichiers de lancement séparément sur chaque machine ([Security on Two](https://docs.ros.org/en/lyrical/Developer-Tools/Launch/Security/Security-on-Two.html#launch-the-nodes)).
+
+**Peppy.** Les lanceurs déclarent des emplacements logiques de machines (`core_nodes`) au lieu de noms d'hôtes ([Liens de Core Node](/fr/advanced_guides/federation/#core-node-links)). Exécutez `peppy platform login` une fois sur chaque machine pour l'enrôler dans le même projet ([Connexion](/fr/advanced_guides/platform/#signing-in)), puis lancez toute la stack distribuée en une seule commande :
+
+```sh
+peppy stack launch --place robot_onboard@self \
+                   --place cloud_inference@cn-atlas-h100 \
+                   split_compute_manipulation
+```
+
+Passez `--local` pour exécuter le même lanceur multi-machines sur un seul poste de travail sans modifier aucun fichier ([Développer sans seconde machine](/fr/advanced_guides/federation/#developing-without-a-second-machine)). Vous pouvez également fédérer des machines sans la plateforme Peppy en utilisant votre propre routeur Honez ([Fédération en dehors de la plateforme Peppy](/fr/advanced_guides/platform/#federation-outside-the-peppy-platform)).
+
+## Contrats [#contracts]
+
+**ROS 2.** Les topics sont anonymes : tout éditeur et tout abonné partageant un même nom de topic et un même type de message se connectent automatiquement ([Topics](https://docs.ros.org/en/lyrical/ROS-Framework/interfaces/About-Topics.html#anonymous)), ce qui rend les éditeurs interchangeables par convention. Les fichiers d'interface ne définissent que les types de messages, pas les noms des topics, services ou actions.
+
+**Peppy.** Un [contrat](/fr/advanced_guides/contract_implementation/#1-the-contract-document) est un document autonome qui regroupe des topics, services et actions nommés sous un identifiant `name:tag`. Les producteurs déclarent explicitement `manifest.implements` et couvrent chaque membre ([Producteur](/fr/advanced_guides/contract_implementation/#2-a-producer-that-implements-the-contract)) ; les consommateurs déclarent `depends_on.contracts` ([Consommateur](/fr/advanced_guides/contract_implementation/#3-a-consumer-that-depends-on-the-contract)). Le lanceur relie une instance implémentante précise au slot du consommateur, et Peppy rejette avant le démarrage toute instance qui n'implémente pas le contrat. Les dépendances directes sur un nœud (`depends_on.nodes`) restent disponibles lorsque vous n'avez pas besoin d'abstraction.
+
+## Simulation et matériel réel avec un seul lanceur [#simulation-and-real-hardware-with-one-launcher]
+
+**ROS 2.** Les fichiers de lancement basculent entre la simulation ([Simulation](https://docs.ros.org/en/lyrical/Capabilities/About-Simulation.html)) et le matériel réel à l'aide d'arguments de lancement (`DeclareLaunchArgument` / `<arg>`) associés à des conditions (`IfCondition` / `if`) ([Using substitutions](https://docs.ros.org/en/lyrical/Developer-Tools/Launch/Using-Substitutions.html)).
+
+**Peppy.** Les lanceurs déclarent des **axes de composants** : des emplacements nommés dotés d'options interchangeables (telles que `mujoco`, `isaac_sim` ou `real`) ([Échanger des composants au lancement](/fr/guides/launch_files/#swapping-parts-at-launch-time)). Chaque axe déclare `provides` (les identifiants d'instances définis par chaque option) afin que les liens restent valides lors des échanges. Sélectionnez les options au lancement avec `--with <option>`, comme dans le [Démarrage rapide](/fr/quickstart/#step-2-launch-the-simulated-robot) : `peppy stack launch openarm_simulation --with mujoco`.
+
+## MCP [#mcp]
+
+**ROS 2.** N'inclut pas de serveur [Model Context Protocol (MCP)](https://modelcontextprotocol.io) intégré ([CLI tools](https://docs.ros.org/en/lyrical/Developer-Tools/Introspection-and-analysis/About-Command-Line-Tools.html#usage), [Related projects](https://docs.ros.org/en/lyrical/Integrations-and-related/Related-Projects.html)) ; vous devez intégrer séparément des passerelles tierces.
+
+**Peppy.** Intègre un serveur MCP directement dans le binaire `peppy`. Un [document d'exposition](/fr/advanced_guides/mcp/) fait office de liste blanche stricte qui associe les membres d'un contrat aux primitives MCP : les topics deviennent des ressources, les services des outils, et les actions des outils appuyés sur des actions ou des tâches MCP ([Ce qu'une exposition publie](/fr/advanced_guides/mcp/#what-an-exposure-publishes)). Ajoutez l'exposition à un lanceur et le démon la sert automatiquement ([Déployer l'exposition](/fr/advanced_guides/mcp/#deploy-it)). Tout ce qui n'est pas listé dans l'exposition reste privé.
+
+## Premier lancement d'une stack robotique conçue par une autre équipe [#the-first-run-of-a-robot-stack-that-another-team-made]
+
+**ROS 2 : 7 étapes avec 4 outils (`git`, `rosdep`, `colcon` et `ros2`).** Ces étapes suivent [Creating a workspace](https://docs.ros.org/en/lyrical/ROS-Framework/client-libraries/Working-with-Client-Libraries/Creating-A-Workspace/Creating-A-Workspace.html#tasks) et [Launching multiple nodes](https://docs.ros.org/en/lyrical/ROS-Framework/nodes/Working-with-nodes/Launching-Multiple-Nodes/Launching-Multiple-Nodes.html).
+
+<Steps>
+1. Installez ROS 2, `colcon`, `git` et `rosdep` ([Installation](https://docs.ros.org/en/lyrical/Get-Started/Installation.html)).
+2. Chargez l'environnement ROS 2 : `source /opt/ros/<distro>/setup.bash`.
+3. Créez un espace de travail et clonez les sources : `mkdir -p ~/ros2_ws/src && cd ~/ros2_ws/src && git clone <repository>`.
+4. Installez les dépendances des paquets : `rosdep install -i --from-path src --rosdistro <distro> -y`.
+5. Compilez l'espace de travail : `colcon build`.
+6. Ouvrez un nouveau terminal, rechargez ROS 2 et exécutez `source install/local_setup.bash`.
+7. Démarrez la stack : `ros2 launch <package> <launch file>`.
+</Steps>
+
+**Peppy : 2 étapes avec 1 outil (`peppy`).** Pour les lanceurs présents dans les dépôts par défaut ([Démarrage rapide](/fr/quickstart/)) :
+
+<Steps>
+1. Installez Peppy : `curl -fsSL https://peppy.bot/install.sh | sh`. Cette commande installe la CLI, enregistre le démon et indexe les dépôts par défaut ([Installation](/fr/guides/installation/)).
+2. Lancez par nom : `peppy stack launch <launcher>` ([Lancer depuis un dépôt](/fr/guides/launch_files/#launching-from-a-repository)). Peppy récupère, compile et démarre tous les nœuds dans l'ordre de leurs dépendances.
+</Steps>
+
+Pour un dépôt Git tiers (contenant un fichier `peppy_repository.json5` validé dans Git), enregistrez-le une première fois avec `peppy repo add <repository>` puis `peppy repo refresh` ([Ajouter un dépôt](/fr/advanced_guides/repositories/#add-a-repository)). Les nœuds non conteneurisés nécessitent la présence de leur outil de build (`uv`, `cargo`, etc.) sur la machine hôte.
+
+## Un nouveau message entre deux nœuds [#a-new-message-between-two-nodes]
+
+**ROS 2 : 5 étapes** ([Creating custom msg and srv files](https://docs.ros.org/en/lyrical/ROS-Framework/client-libraries/Working-with-Client-Libraries/Custom-ROS2-Interfaces.html#tasks)) :
+
+<Steps>
+1. Ajoutez un fichier `.msg` dans le répertoire `msg/` d'un paquet d'interfaces `ament_cmake`.
+2. Ajoutez `find_package(rosidl_default_generators REQUIRED)` et `rosidl_generate_interfaces(...)` dans `CMakeLists.txt`.
+3. Ajoutez les entrées `rosidl_default_generators`, `rosidl_default_runtime` et `rosidl_interface_packages` dans `package.xml`.
+4. Compilez avec `colcon build --packages-select <interface_pkg>`.
+5. Exécutez `source install/setup.bash` dans un nouveau terminal.
+</Steps>
+
+Ajoutez ensuite le paquet d'interfaces au fichier `package.xml` de chaque consommateur et recompilez ([Test the new interfaces](https://docs.ros.org/en/lyrical/ROS-Framework/client-libraries/Working-with-Client-Libraries/Custom-ROS2-Interfaces.html#test-the-new-interfaces)).
+
+**Peppy : 2 étapes** ([Écrire votre premier nœud](/fr/guides/first_node/#writing-your-first-node)) :
+
+<Steps>
+1. Déclarez le topic et son `message_format` sous `interfaces.topics.emits` dans le fichier `peppy.json5` du producteur.
+2. Exécutez `peppy node sync` dans le répertoire du nœud pour générer le code typé.
+</Steps>
+
+Côté consommateur, ajoutez le producteur dans `depends_on.nodes` et le topic dans `interfaces.topics.consumes`, puis exécutez `peppy node sync` (ou `peppy node sync -r` pour lire depuis les dépôts) ([Consommer un topic](/fr/advanced_guides/topics/#consuming-a-topic)).
+
+## Outils pour compiler, exécuter et tester un nœud en Python [#the-tools-that-build-run-and-test-one-node-in-python]
+
+**ROS 2 : `ament` et `colcon`.** Exige `package.xml`, `setup.py`, `setup.cfg`, un fichier marqueur dans `resource/` et un répertoire de paquet au sein d'un espace de travail ([What makes up a ROS 2 package?](https://docs.ros.org/en/lyrical/ROS-Framework/client-libraries/Working-with-Client-Libraries/Creating-Your-First-ROS2-Package.html#what-makes-up-a-ros-2-package)) :
+
+<Steps>
+1. **Build** : `colcon build` depuis la racine de l'espace de travail.
+2. **Exécution** : chargez ROS 2, exécutez `source install/local_setup.bash`, puis `ros2 run <package> <node>`.
+3. **Tests** : `colcon test` ([Python testing](https://docs.ros.org/en/lyrical/Developer-Tools/Debugging/Testing/Python.html)).
+</Steps>
+
+**Peppy : outils Python standards.** `peppy node init --toolchain uv` crée un projet `uv` classique accompagné d'un `peppy.json5`, et `peppy node sync` génère ses liaisons locales ([Structure du projet](/fr/guides/first_node/#project-structure)). Tout s'exécute depuis le répertoire du nœud :
+
+<Steps>
+1. **Build** : `uv sync --no-editable` (la même commande que celle déclarée dans `peppy.json5`).
+2. **Exécution autonome** : `uv run <node>` ([Déboguer un nœud](/fr/guides/standalone_node/#debugging-a-node)).
+3. **Tests** : `uv run --group dev pytest` ([Un premier test](/fr/advanced_guides/testing/#a-first-test)).
+</Steps>
+
+Les nœuds Rust suivent exactement le même principe avec `cargo build --release`, `cargo run` et `cargo test`. Dans la stack, `peppy node build` et `peppy node run` invoquent les commandes déclarées dans `peppy.json5`.

@@ -1,0 +1,150 @@
+---
+title: クイックスタート
+description: peppy をインストールし、3 つのステップでシミュレーション上の双腕 OpenArm をブラウザーから操作します
+---
+
+import { Steps } from '@astrojs/starlight/components';
+import OpenArmStackGraph from '../../../components/OpenArmStackGraph.astro';
+import YouTubeEmbed from '../../../components/YouTubeEmbed.astro';
+import conceptsVideo from '../../../../concepts_video/upload.json';
+
+何もインストールされていない状態から、わずか 3 つのステップでブラウザーから操作できる双腕の [OpenArm](https://openarm.dev/) を動かせます。リポジトリのクローンもロボットハードウェアの接続も不要です。アーム、グリッパー、物理演算はすべて手元のマシン上の MuJoCo シミュレーションで動作します。
+
+このページはチュートリアルではなくデモです。スタックの組み立て方を学ぶ前に、Peppy スタックが一連の流れで動作する様子を実際に体験するためのページです。スタックの構成方法を学ぶには、[インストール](/ja/guides/installation/)から始めて、[ガイド](/ja/guides/first_node/)を順に進めてください。空のディレクトリからノードを 1 つずつ組み立てていく手順を解説しています。
+
+Peppy は Ubuntu 24.04 以降およびそれをベースにした Linux ディストリビューション、Debian 13 以降（x86_64/aarch64、Ubuntu 24.04 でテスト済み）、Raspberry Pi OS（64 ビット、Debian 13 以降ベース）、および macOS（Apple Silicon）で動作します。Raspberry Pi ボードでは Raspberry Pi 5、Pi 500、Compute Module 5 に対応しています。Fedora や Arch Linux などの他の Linux ディストリビューション、および Ubuntu 22.04、Debian 12、32 ビットシステム、旧世代の Raspberry Pi ボードは非対応であり、インストーラーはシステムを変更する前に停止します。
+
+## ステップ 1：peppy をインストールする [#step-1-install-peppy]
+
+<Steps>
+1. インストーラーを実行します。
+
+   ```sh
+   curl -fsSL https://peppy.bot/install.sh | sh
+   ```
+
+   これにより `peppy` CLI が `PATH` に配置され、ノードのビルドと監視を行うバックグラウンドサービスが登録されます。さらに、シミュレーションノードが使用する [Apptainer](https://apptainer.org/) コンテナーランタイムも設定されます。
+
+2. CLI とサービスの両方が正しく動作していることを確認します。
+
+   ```sh
+   peppy info
+   ```
+
+   CLI のバージョンとコンテナー設定に続いて、`Daemon Info` ブロックが出力されます。このブロックはバックグラウンドサービスからの応答なので、表示されればすべて正常に稼働しています。
+
+   デーモンに接続せず CLI のバージョンだけを確認したい場合は、`peppy --version`（または `-V`）を実行してください。バイナリ自体からバージョン情報のみを表示します。
+
+   シェルで `peppy: command not found` と表示された場合は、インストーラーが表示した `PATH` 更新コマンド（`source ~/.bashrc` や、表示された該当ファイル）を実行してから再度試してください。それ以降に新しく開くシェルでは自動的に反映されます。
+</Steps>
+
+バージョンの固定、サービス登録のスキップ、インストール後のサービス管理については、[インストール](/ja/guides/installation/)を参照してください。
+
+## ステップ 2：シミュレーションロボットを起動する [#step-2-launch-the-simulated-robot]
+
+ランチャーとは、ロボットスタックに含まれるすべてのノードを列挙した 1 つのファイルです。シミュレーターや操作インターフェースなど変更可能な部分は、起動時に `--with` で選択します。
+
+インストーラーはデフォルトの `launchers-hub` リポジトリをインデックスしているため、[`openarm_simulation`](https://github.com/Peppy-bot/launchers-hub/blob/main/openarm/openarm_simulation.json5) を名前で指定して起動し、シミュレーターとして MuJoCo を選択できます。デフォルトでは、このランチャーは `alpha` という名前のシミュレーション OpenArm v2 を 1 台と、ブラウザーコントロールパネルをデプロイします。
+
+```sh
+peppy stack launch openarm_simulation --with mujoco
+```
+
+このコマンド 1 つで、4 つのノードインスタンスが依存関係順に追加、ビルド、起動されます。
+
+- **MuJoCo シミュレーション**：物理演算を実行し、シミュレーション空間を描画します。
+- **ロボット初期化ノード**：シミュレーション内に OpenArm v2 モデルを生成し、すべての部位の読み込みが完了したら準備完了を通知します。
+- **バックボーン**：両腕を制御し、各アームおよびグリッパーとシミュレーションを連携させます。
+- **ブラウザーコントロールパネル**：ロボットを操作するための Web UI を提供します。
+
+`alpha` はこのロボットコピーの名前であり、インスタンス ID のプレフィックスになります（例：`alpha_backbone_inst`）。スタックの準備が整うと、`Launch complete` と表示されてコマンドが終了します。既存のスタックを置き換えるのが `launch` のデフォルト動作です。稼働中のスタックに別の[コピー](/ja/guides/launch_files/#copies)を追加する場合は、後から `peppy stack join` を使用します。
+
+ノードは Peppy バックグラウンドサービスの管理下で動き続けるため、このターミナルを閉じても停止しません。
+
+:::note[起動したノードスタックの構成]
+各丸は稼働中のインスタンスを、矢印は 2 つのインスタンス間の接続を表します。これら全体で[ノードスタック](/ja/reference/concepts/#node-stack)（バックグラウンドサービスが管理するノード群）を構成しています。同じグラフをテーブル形式で確認するには、`peppy stack list` を実行してください。
+
+<OpenArmStackGraph />
+:::
+
+:::note
+初回起動時には MuJoCo コンテナーイメージ（数百メガバイト）をダウンロードしてローカルの Apptainer イメージに変換するため、数分かかります。2 回目以降はキャッシュ済みイメージが再利用されます。
+
+ダウンロードの進行状況、ディスク書き込み、CPU 使用状況、Cargo の進捗によってビルドのアイドルタイマーはリセットされるため、回線が遅い場合やコンパイルが長い場合でも自動タイムアウトしません。カスタムビルドで数分間（出力、ディスク書き込み、CPU 使用がいずれもなく）完全に待機状態になる正当な理由がある場合は、`--node-build-idle-timeout-secs` で上限を引き上げてください。
+:::
+
+## ステップ 3：アームを操作する [#step-3-drive-the-arms]
+
+起動が完了すると、スタックが提供するページが `Web pages:` の下にマシンの各アドレスごとに表示されます。
+
+```
+Web pages:
+  alpha_commander_inst (openarm_web_commander:v1) @cn-sweet-edison
+    panel   http://127.0.0.1:8765
+            http://100.123.58.116:8765
+  simulation_inst (sim_mujoco:v1) @cn-sweet-edison
+    viewer  http://127.0.0.1:23818
+            http://100.123.58.116:23818
+```
+
+両方のページをそれぞれブラウザーの別タブで開きます。
+
+| ページ | アドレス | 内容 |
+|---|---|---|
+| `viewer` | **http://localhost:23818** | シミュレーション空間内の両腕を表示する MuJoCo ビューアー |
+| `panel` | **http://localhost:8765** | `openarm_web_commander` コントロールパネル |
+
+2 つのタブを並べて表示してください。パネルは **Streaming** モードで開き、アームごとのカードが表示されます。いずれかのカードで **Enable** を押し、関節スライダーやグリッパースライダーをドラッグすると、ビューアー内の該当アームがリアルタイムに追従します。アームが動くことを確認したら、モード切替で他の 3 つのモードも試してみてください。指定した目標姿勢へ制御しながら移動する **Actions**、あらかじめ定義された動作シーケンスを実行する **Gestures**、全モーターの状態を読み取り専用で確認できる **Motors** があります。
+
+ジェスチャーの実行には **Enable** は不要です。**Gestures** を開いて **Wave** をクリックしてください。ロボットが右腕を上げて手を振り、待機状態に戻るまでジェスチャーライブラリ上に進捗が表示されます。
+
+![MuJoCo ビューアーと Web コマンダーパネルを並べた画面：Gestures タブで Wave をクリックすると、シミュレーション上の OpenArm v2 が右腕を上げて手を振る](../../../assets/openarm_wave.webp)
+
+終了する際は、インスタンスを 1 つずつ停止できます。
+
+```sh
+peppy node stop alpha_commander_inst
+```
+
+あるいは、スタック全体をまとめて停止して空にすることもできます。
+
+```sh
+peppy stack reset
+```
+
+<details>
+<summary>**うまく起動しない場合**</summary>
+
+**ビューアーやパネルが読み込まれない場合：** `Launch complete` の表示後も、シミュレーションの初期化がしばらく続きます。数秒待ってから `peppy stack list` を実行し、すべてのインスタンスで `STATUS` が `running`、`HEALTH` が `healthy` になっていることを確認してください。特定のノードを詳しく調べるには、以下を実行します。
+
+```sh
+peppy node info sim_mujoco:v1
+```
+
+インスタンスの状態とヘルス情報に加え、実行ログのパスが表示されます。状態だけでは原因が分からない場合は、このログファイルを確認してください。
+
+**パネルが読み込まれず、`alpha_commander_inst` が稼働していない場合：** ポート 8765 が使用中（多くの場合、以前起動したインスタンスが残っている状態）です。`peppy stack list` で対象を見つけて `peppy node stop <instance_id>` で停止してから、再度起動してください。
+
+**ビューアーが 23818 番ポートで開かない場合：** 別のプロセスがポートを使用しているため、シミュレーターが OS 割り当ての別ポートを使用しています。`Web pages:` の下の `viewer` 行に実際に提供されているアドレスが表示され、`peppy node info sim_mujoco:v1` でも再確認できます。ポートを固定したい場合は、シミュレーションインスタンスの `arguments` に `viewer_port` を設定してください（`peppy stack resolve openarm_simulation --with mujoco` でランチャーをフラットなファイルに出力し、編集してからそのファイルを起動します）。
+
+**Linux でビルドが失敗する場合：** Apptainer にはディストリビューションのパッケージと非特権ユーザー名前空間が必要であり、通常はインストーラーが自動で設定します。`peppy container status` で状態を確認し、`peppy container setup` で修復してください（[コンテナー](/ja/advanced_guides/containers/)を参照）。
+
+**`Dependencies missing from nodes cache` または `nodes.json5 not found or empty` で起動が失敗する場合：** ローカルのインデックスが古いか、まだ生成されていません。`peppy repo refresh` を実行してから再度起動してください。
+
+</details>
+
+## Peppy のコンセプト [#the-concepts-of-peppy]
+
+この 10 分間の動画では、先ほど起動したスタックの仕組みを解説しています。ノードとは何か、1 つのファイルでどのように宣言されるか、ノード同士がどうスタックを構成するか、コントラクトやランチャーの役割、そして同じスタックをシミュレーションから実機ロボットへ（1 台のマシンでも複数台のマシンでも）どのように移行できるかを学べます。同じ用語の文章による定義は[コンセプト](/ja/reference/concepts/)にあります。
+
+<YouTubeEmbed id={conceptsVideo.youtube_id} title="Peppy のコンセプト" />
+
+## 次のステップ [#where-to-go-next]
+
+ここでは既存のスタックを実行しました。自分でスタックを構築するには、次のページへ進んでください。
+
+- [インストール](/ja/guides/installation/)：サービス管理を含むインストール手順の詳細リファレンス
+- [最初のノードを作成する](/ja/guides/first_node/)：Rust または Python でゼロからノードを作成して実行する手順
+- [ランチファイル](/ja/guides/launch_files/)：先ほど実行したコマンドの背後にあるランチャー形式の解説
+- [リポジトリ](/ja/advanced_guides/repositories/)：Peppy がノード名やランチャー名を解決する仕組みと、独自リポジトリの追加方法
+- [コンセプト](/ja/reference/concepts/)：ノード、インスタンス、コントラクト、スタックの定義

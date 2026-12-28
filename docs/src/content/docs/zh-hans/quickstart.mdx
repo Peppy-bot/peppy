@@ -1,0 +1,150 @@
+---
+title: 快速入门
+description: 只需三步安装 Peppy 并在浏览器中操控仿真的双臂 OpenArm
+---
+
+import { Steps } from '@astrojs/starlight/components';
+import OpenArmStackGraph from '../../../components/OpenArmStackGraph.astro';
+import YouTubeEmbed from '../../../components/YouTubeEmbed.astro';
+import conceptsVideo from '../../../../concepts_video/upload.json';
+
+只需三步，即可从零开始启动一台可在浏览器中操控的双臂 [OpenArm](https://openarm.dev/)。无需克隆任何代码仓库，也无需连接机器人硬件：机械臂、夹爪和物理引擎全部运行在你本机的 MuJoCo 仿真环境中。
+
+本页面是一个演示而非教程，旨在让你先直观体验一个完整的 Peppy 节点栈是如何端到端运转的，再深入学习它的构建原理。如果想了解节点栈是如何从零搭建起来的，请从[安装](/zh-hans/guides/installation/)开始，循序渐进地完成[指南](/zh-hans/guides/first_node/)，从一个空目录开始逐个节点构建自己的节点栈。
+
+Peppy 支持 Ubuntu 24.04 及更高版本（以及基于它的 Linux 发行版）、Debian 13 及更高版本（x86_64/aarch64，已在 Ubuntu 24.04 上测试）、Raspberry Pi OS（64 位，基于 Debian 13 及更高版本）以及 macOS（Apple Silicon）。在 Raspberry Pi 开发板中，支持 Raspberry Pi 5、Pi 500 和 Compute Module 5。其他 Linux 发行版（包括 Fedora 和 Arch Linux）不受支持，Ubuntu 22.04、Debian 12、32 位系统及更早期的 Raspberry Pi 开发板同样不受支持：安装脚本会在修改任何内容之前中止。
+
+## 第 1 步：安装 Peppy [#step-1-install-peppy]
+
+<Steps>
+1. 运行安装脚本：
+
+   ```sh
+   curl -fsSL https://peppy.bot/install.sh | sh
+   ```
+
+   该脚本会将 `peppy` 命令行工具安装到你的 `PATH` 中，注册用于构建和监管节点的后台服务，并配置仿真节点所依赖的 [Apptainer](https://apptainer.org/) 容器运行时。
+
+2. 确认命令行工具和后台服务均已就绪：
+
+   ```sh
+   peppy info
+   ```
+
+   该命令会输出 CLI 版本和容器配置信息，随后显示一个 `Daemon Info` 信息块。该信息块来自后台服务的响应，看到它即表示所有组件均已正常运行。
+
+   如果只想查看 CLI 版本而不连接守护进程，请运行 `peppy --version`（或 `-V`）；它会直接从二进制文件本身输出版本号。
+
+   如果终端提示 `peppy: command not found`，请执行安装脚本输出的 `PATH` 更新命令（例如 `source ~/.bashrc`，或脚本提示的其他配置文件），然后重新运行。之后新打开的终端会自动生效。
+</Steps>
+
+关于指定版本安装、跳过后台服务安装以及后续的服务管理，请参阅[安装](/zh-hans/guides/installation/)。
+
+## 第 2 步：启动仿真机器人 [#step-2-launch-the-simulated-robot]
+
+启动器（launcher）是一个列出机器人节点栈中所有节点的单文件配置。可变部分（例如仿真器或控制界面）可以在启动时通过 `--with` 参数选择。
+
+安装脚本会自动索引默认的 `launchers-hub` 仓库，因此你可以直接按名称启动 [`openarm_simulation`](https://github.com/Peppy-bot/launchers-hub/blob/main/openarm/openarm_simulation.json5) 并指定使用 MuJoCo 作为仿真器。默认情况下，该启动器会部署一台名为 `alpha` 的仿真 OpenArm v2 机器人以及浏览器控制面板：
+
+```sh
+peppy stack launch openarm_simulation --with mujoco
+```
+
+这一条命令会按依赖顺序添加、构建并启动四个节点实例：
+
+- **MuJoCo 仿真**：运行物理引擎并渲染仿真世界。
+- **机器人初始化器**：在仿真中生成 OpenArm v2 模型，并在所有肢体加载完毕后发出就绪信号。
+- **主干节点（Backbone）**：协调双臂运动，并将每条机械臂和夹爪与仿真环境配对。
+- **浏览器控制面板**：提供用于操控机器人的 Web 界面。
+
+`alpha` 是该机器人副本的名称，会作为其各实例 ID 的前缀（例如 `alpha_backbone_inst`）。节点栈准备就绪后，命令会打印 `Launch complete` 并返回。`launch` 的默认行为是替换当前节点栈；后续若要向运行中的节点栈添加更多[副本](/zh-hans/guides/launch_files/#copies)，请使用 `peppy stack join`。
+
+所有节点都会在 Peppy 后台服务下持续运行，因此你可以关闭当前终端而不会停止它们。
+
+:::note[这就是你刚刚启动的节点栈]
+每个圆圈代表一个正在运行的实例，每条箭头代表两个实例之间的连接。它们共同组成了[节点栈](/zh-hans/reference/concepts/#node-stack)，即由后台服务管理的一组节点。运行 `peppy stack list` 可以以表格形式查看相同的拓扑图。
+
+<OpenArmStackGraph />
+:::
+
+:::note
+首次启动会下载 MuJoCo 容器镜像（数百兆字节）并将其转换为本地 Apptainer 镜像，因此需要几分钟时间。之后的启动会直接复用缓存镜像。
+
+下载进度、磁盘写入、CPU 占用以及 Cargo 编译进度都会重置构建空闲计时器，因此网速较慢或编译耗时较长不会自行超时。如果某个自定义构建确实会静默数分钟（无输出、无磁盘写入且无 CPU 占用），请使用 `--node-build-idle-timeout-secs` 调高超时上限。
+:::
+
+## 第 3 步：操控机械臂 [#step-3-drive-the-arms]
+
+启动结束时会列出节点栈提供的页面，位于 `Web pages:` 下方，对应本机的每个网络地址各显示一条 URL：
+
+```
+Web pages:
+  alpha_commander_inst (openarm_web_commander:v1) @cn-sweet-edison
+    panel   http://127.0.0.1:8765
+            http://100.123.58.116:8765
+  simulation_inst (sim_mujoco:v1) @cn-sweet-edison
+    viewer  http://127.0.0.1:23818
+            http://100.123.58.116:23818
+```
+
+在浏览器中分别打开两个标签页访问这两个页面：
+
+| 页面 | 地址 | 说明 |
+|---|---|---|
+| `viewer` | **http://localhost:23818** | MuJoCo 查看器，展示仿真世界中的双臂 |
+| `panel` | **http://localhost:8765** | `openarm_web_commander` 控制面板 |
+
+将两个页面并排摆放。控制面板默认以 **Streaming** 模式打开，每条机械臂对应一张卡片：点击任意一侧的 **Enable**，拖动其关节滑块或夹爪滑块，查看器中对应一侧的机械臂就会实时跟随你的输入运动。机械臂动起来之后，你还可以切换模式体验另外三种模式：**Actions** 用于执行一次受控的目标位姿移动，**Gestures** 用于播放预设编排动作，**Motors** 用于只读查看每个电机的健康状态。
+
+播放预设动作无需点击 **Enable**：切换到 **Gestures** 标签页并点击 **Wave**。机器人会举起右臂挥手，同时动作库会实时显示执行进度，直到恢复空闲状态。
+
+![MuJoCo 查看器与 Web 控制面板并排显示：点击 Gestures 标签页中的 Wave 后，仿真 OpenArm v2 举起右臂挥手](../../../assets/openarm_wave.webp)
+
+如需关闭，可以逐个停止实例：
+
+```sh
+peppy node stop alpha_commander_inst
+```
+
+或者一次性清空整个节点栈，这会停止所有实例并重置节点栈：
+
+```sh
+peppy stack reset
+```
+
+<details>
+<summary>**如果未能正常启动**</summary>
+
+**查看器或控制面板无法加载。** 在打印 `Launch complete` 之后，仿真环境可能还需要短暂初始化。等待几秒后运行 `peppy stack list`：每个实例在 `STATUS` 列下都应显示 `running`，在 `HEALTH` 列下都应显示 `healthy`。如需排查某个具体实例，请运行：
+
+```sh
+peppy node info sim_mujoco:v1
+```
+
+该命令会输出实例的状态、健康度以及运行日志路径。仅凭状态无法判断原因时，查看该日志文件是最直接的方式。
+
+**控制面板无法加载，且 `alpha_commander_inst` 未在运行。** 端口 8765 已被占用，通常是因为先前启动的实例仍在运行。用 `peppy stack list` 找到该实例，用 `peppy node stop <instance_id>` 停止它，然后重新启动。
+
+**查看器不在 23818 端口上。** 该端口被其他程序占用，仿真器改用了操作系统分配的空闲端口。`Web pages:` 下的 `viewer` 行即为当前实际服务地址，运行 `peppy node info sim_mujoco:v1` 也能再次查看。如需固定端口，可在仿真实例的 `arguments` 中设置 `viewer_port`（先用 `peppy stack resolve openarm_simulation --with mujoco` 将启动器展开为文件，编辑后再启动该文件）。
+
+**Linux 上构建失败。** Apptainer 需要发行版软件包及非特权用户命名空间，这些通常由安装脚本自动配置。运行 `peppy container status` 检查状态，并通过 `peppy container setup` 修复（详见[容器](/zh-hans/advanced_guides/containers/)）。
+
+**启动失败并提示 `Dependencies missing from nodes cache` 或 `nodes.json5 not found or empty`。** 本地索引已过期或尚未建立。运行 `peppy repo refresh` 后再次启动。
+
+</details>
+
+## Peppy 核心概念 [#the-concepts-of-peppy]
+
+这段十分钟的视频讲解了你刚刚启动的节点栈：什么是节点以及单个配置文件如何声明它、节点如何组成节点栈、契约和启动器的作用，以及同一个节点栈如何从仿真无缝迁移到实体机器人，无论运行在单台还是多台机器上。[核心概念](/zh-hans/reference/concepts/)以文字形式定义了相同的术语。
+
+<YouTubeEmbed id={conceptsVideo.youtube_id} title="Peppy 核心概念" />
+
+## 后续步骤 [#where-to-go-next]
+
+你刚刚运行了一个由他人组装好的节点栈。接下来，开始构建你自己的节点栈：
+
+- [安装](/zh-hans/guides/installation/)：完整的安装参考，包含后台服务管理
+- [创建你的第一个节点](/zh-hans/guides/first_node/)：使用 Rust 或 Python 从零编写并运行一个节点
+- [启动文件](/zh-hans/guides/launch_files/)：了解刚刚运行的命令背后的启动器格式
+- [仓库](/zh-hans/advanced_guides/repositories/)：了解 Peppy 如何解析节点和启动器名称，以及如何添加自定义仓库
+- [核心概念](/zh-hans/reference/concepts/)：节点、实例、契约与节点栈的正式定义

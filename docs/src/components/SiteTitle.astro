@@ -10,9 +10,10 @@ import logoDark from '../assets/logo-dark-512.webp';
 import logoLight from '../assets/logo-light-512.webp';
 
 const { siteTitleHref } = Astro.locals.starlightRoute;
+const homeLabel = Astro.locals.t('peppy.homeLabel') || 'Peppy home';
 ---
 
-<a href={siteTitleHref} class="site-title sl-flex" aria-label="Peppy home">
+<a href={siteTitleHref} class="site-title sl-flex" aria-label={homeLabel}>
 	<Image
 		class="peppy-mark peppy-mark--dark"
 		src={logoDark}

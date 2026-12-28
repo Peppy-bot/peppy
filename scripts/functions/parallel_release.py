@@ -398,6 +398,7 @@ def run_prepare(
     open_minor_docs_pr: bool,
     skip_docs_check: bool,
     skip_video_check: bool,
+    skip_translations_check: bool = False,
     plan_path: Path,
 ) -> None:
     """Check the release can start from *release_commit*, draft it, and write
@@ -438,7 +439,13 @@ def run_prepare(
             "(--skip-video-check). This release may show a video that states "
             "what the docs no longer state.[/yellow]"
         )
-    if not (skip_docs_check and skip_video_check):
+    if skip_translations_check:
+        console.print(
+            "[yellow]WARNING: skipping the check of translated docs "
+            "(--skip-translations-check). This release may ship translated "
+            "pages that lag behind English.[/yellow]"
+        )
+    if not (skip_docs_check and skip_video_check and skip_translations_check):
         verify_docs_gate(
             client,
             slug,
@@ -447,6 +454,7 @@ def run_prepare(
             open_minor_docs_pr=open_minor_docs_pr,
             skip_docs_check=skip_docs_check,
             skip_video_check=skip_video_check,
+            skip_translations_check=skip_translations_check,
         )
 
     draft = _draft_release(previous, release_commit, repo_root)
@@ -1231,6 +1239,14 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         ),
     )
     prepare.add_argument(
+        "--skip-translations-check",
+        action="store_true",
+        help=(
+            "Skip syncing translated docs pages against English; a release "
+            "shipped this way can carry translations that lag behind English."
+        ),
+    )
+    prepare.add_argument(
         "--plan", required=True, type=Path, help="Where to write the release plan."
     )
 
@@ -1317,6 +1333,7 @@ def _run_stage(args: argparse.Namespace) -> None:
                 open_minor_docs_pr=args.minor_docs_pr,
                 skip_docs_check=args.skip_docs_check,
                 skip_video_check=args.skip_video_check,
+                skip_translations_check=args.skip_translations_check,
                 plan_path=args.plan,
             )
         case "bindings":

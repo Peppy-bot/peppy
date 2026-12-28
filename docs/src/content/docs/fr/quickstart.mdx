@@ -1,0 +1,150 @@
+---
+title: Démarrage rapide
+description: Installez peppy et pilotez un OpenArm bimanuel simulé depuis votre navigateur en trois étapes
+---
+
+import { Steps } from '@astrojs/starlight/components';
+import OpenArmStackGraph from '../../../components/OpenArmStackGraph.astro';
+import YouTubeEmbed from '../../../components/YouTubeEmbed.astro';
+import conceptsVideo from '../../../../concepts_video/upload.json';
+
+Trois étapes suffisent pour passer d'une machine vierge à un [OpenArm](https://openarm.dev/) bimanuel que vous pouvez piloter depuis votre navigateur. Aucun dépôt à cloner et aucun matériel robotique à brancher : les bras, les pinces et la physique tournent entièrement dans une simulation MuJoCo sur votre machine.
+
+Cette page est une démonstration, pas un tutoriel. Elle vous permet de voir une pile peppy fonctionner de bout en bout avant d'apprendre comment elle est assemblée. Pour apprendre à en construire une, commencez par [Installation](/fr/guides/installation/) puis suivez les [guides](/fr/guides/first_node/), qui bâtissent une pile nœud par nœud à partir d'un répertoire vide.
+
+Peppy fonctionne sur Ubuntu 24.04 ou version ultérieure et les distributions Linux dérivées, sur Debian 13 ou version ultérieure (x86_64/aarch64, testé sur Ubuntu 24.04), sur Raspberry Pi OS (64 bits, basé sur Debian 13 ou version ultérieure) et sur macOS (Apple Silicon). Parmi les cartes Raspberry Pi, il prend en charge le Raspberry Pi 5, le Pi 500 et le Compute Module 5. Les autres distributions Linux, dont Fedora et Arch Linux, ne sont pas prises en charge, pas plus qu'Ubuntu 22.04, Debian 12, les systèmes 32 bits et les anciennes cartes Raspberry Pi : l'installeur s'arrête sur ces plateformes avant d'apporter la moindre modification.
+
+## Étape 1 : installer peppy [#step-1-install-peppy]
+
+<Steps>
+1. Exécutez l'installeur :
+
+   ```sh
+   curl -fsSL https://peppy.bot/install.sh | sh
+   ```
+
+   Il place la CLI `peppy` dans votre `PATH`, enregistre le service d'arrière-plan qui compile et supervise les nœuds, et configure le moteur de conteneurs [Apptainer](https://apptainer.org/) sur lequel reposent les nœuds de simulation.
+
+2. Vérifiez que la CLI et le service sont bien actifs :
+
+   ```sh
+   peppy info
+   ```
+
+   La commande affiche la version de la CLI et la configuration des conteneurs, suivies d'un bloc `Daemon Info`. Ce bloc correspond à la réponse du service d'arrière-plan : sa présence indique que tout est opérationnel.
+
+   Pour afficher uniquement la version de la CLI sans contacter le démon, exécutez `peppy --version` (ou `-V`) ; la commande affiche directement la version du binaire.
+
+   Si votre shell affiche `peppy: command not found`, appliquez la mise à jour du `PATH` indiquée par l'installeur (`source ~/.bashrc`, ou le fichier qu'il a nommé) puis relancez la commande. Les shells ouverts ensuite le prendront en compte automatiquement.
+</Steps>
+
+La page [Installation](/fr/guides/installation/) détaille le verrouillage de version, l'installation sans le service et sa gestion par la suite.
+
+## Étape 2 : lancer le robot simulé [#step-2-launch-the-simulated-robot]
+
+Un lanceur est un fichier unique qui répertorie tous les nœuds d'une pile robotique. Les éléments variables (comme le simulateur ou l'interface de contrôle) sont choisis au lancement avec `--with`.
+
+L'installeur indexe par défaut le dépôt `launchers-hub`, ce qui vous permet de lancer [`openarm_simulation`](https://github.com/Peppy-bot/launchers-hub/blob/main/openarm/openarm_simulation.json5) par son nom et de choisir MuJoCo comme simulateur. Par défaut, ce lanceur déploie un OpenArm v2 simulé nommé `alpha` avec le panneau de contrôle web :
+
+```sh
+peppy stack launch openarm_simulation --with mujoco
+```
+
+Cette seule commande ajoute, compile et démarre quatre instances de nœuds dans l'ordre de leurs dépendances :
+
+- **Simulation MuJoCo** : exécute la physique et effectue le rendu du monde simulé.
+- **Initialiseur du robot** : crée le modèle OpenArm v2 dans la simulation et signale qu'il est prêt une fois tous les membres chargés.
+- **Backbone** : coordonne les deux bras et appaire chaque bras et chaque pince avec la simulation.
+- **Panneau de contrôle web** : sert l'interface web permettant de piloter le robot.
+
+`alpha` est le nom de cette copie du robot et préfixe ses identifiants d'instance (par exemple `alpha_backbone_inst`). Lorsque la pile est prête, la commande affiche `Launch complete` et rend la main. Remplacer la pile est le comportement par défaut de `launch` ; utilisez ensuite `peppy stack join` pour ajouter d'autres [copies](/fr/guides/launch_files/#copies) à la pile en cours d'exécution.
+
+Les nœuds continuent de tourner sous le service d'arrière-plan Peppy : vous pouvez donc fermer ce terminal sans les arrêter.
+
+:::note[Voici la pile de nœuds que vous venez de lancer]
+Chaque cercle représente une instance en cours d'exécution et chaque flèche une connexion entre deux instances. Ensemble, ils forment la [pile de nœuds](/fr/reference/concepts/#node-stack) : l'ensemble des nœuds gérés par le service d'arrière-plan. Exécutez `peppy stack list` pour afficher ce même graphe sous forme de tableaux.
+
+<OpenArmStackGraph />
+:::
+
+:::note
+Le premier lancement télécharge l'image de conteneur MuJoCo (quelques centaines de mégaoctets) et la convertit en image Apptainer locale, ce qui prend quelques minutes. Les lancements suivants réutilisent l'image mise en cache.
+
+La progression du téléchargement, les écritures disque, l'utilisation CPU et la progression Cargo réinitialisent tous le délai d'inactivité de compilation : un réseau lent ou une compilation longue ne provoqueront donc pas d'expiration automatique. Si une compilation personnalisée reste légitimement silencieuse pendant plusieurs minutes (aucune sortie, aucune écriture disque et aucune utilisation CPU), augmentez la limite avec `--node-build-idle-timeout-secs`.
+:::
+
+## Étape 3 : piloter les bras [#step-3-drive-the-arms]
+
+Le lancement se termine en affichant les pages servies par la pile, sous `Web pages:`, avec une URL par adresse de la machine :
+
+```
+Web pages:
+  alpha_commander_inst (openarm_web_commander:v1) @cn-sweet-edison
+    panel   http://127.0.0.1:8765
+            http://100.123.58.116:8765
+  simulation_inst (sim_mujoco:v1) @cn-sweet-edison
+    viewer  http://127.0.0.1:23818
+            http://100.123.58.116:23818
+```
+
+Ouvrez les deux pages, chacune dans un onglet du navigateur :
+
+| Page | Adresse | Rôle |
+|---|---|---|
+| `viewer` | **http://localhost:23818** | le visualiseur MuJoCo, qui affiche les deux bras dans le monde simulé |
+| `panel` | **http://localhost:8765** | le panneau de contrôle `openarm_web_commander` |
+
+Placez-les côte à côte. Le panneau s'ouvre en mode **Streaming**, avec une carte par bras : cliquez sur **Enable** sur l'un d'eux, déplacez n'importe lequel de ses curseurs d'articulation ou le curseur de sa pince, et ce côté suit vos commandes en direct dans le visualiseur. Le sélecteur de mode propose trois autres modes à essayer une fois que les bras bougent : **Actions** pour un mouvement contrôlé vers une cible que vous composez, **Gestures** pour une chorégraphie préenregistrée et **Motors** pour une vue en lecture seule de l'état de santé de chaque moteur.
+
+Un geste ne nécessite pas **Enable** : ouvrez **Gestures** et cliquez sur **Wave**. Le robot lève le bras droit et fait signe, tandis que la bibliothèque de gestes affiche la progression jusqu'au retour au repos.
+
+![Le visualiseur MuJoCo à côté du panneau web commander : un clic sur Wave dans l'onglet Gestures fait lever le bras droit de l'OpenArm v2 simulé pour saluer](../../../assets/openarm_wave.webp)
+
+Pour tout arrêter, stoppez les instances une par une :
+
+```sh
+peppy node stop alpha_commander_inst
+```
+
+Ou démontez toute la pile d'un coup, ce qui arrête toutes les instances et vide la pile :
+
+```sh
+peppy stack reset
+```
+
+<details>
+<summary>**Si quelque chose ne démarre pas**</summary>
+
+**Le visualiseur ou le panneau ne charge pas.** La simulation continue de s'initialiser quelques instants après `Launch complete`. Patientez quelques secondes, puis exécutez `peppy stack list` : chaque instance doit afficher `running` sous `STATUS` et `healthy` sous `HEALTH`. Pour inspecter l'une d'elles :
+
+```sh
+peppy node info sim_mujoco:v1
+```
+
+La commande affiche l'état et la santé de l'instance ainsi que le chemin vers son journal d'exécution, fichier à consulter lorsque l'état seul n'explique pas le problème.
+
+**Le panneau ne charge pas et `alpha_commander_inst` ne tourne pas.** Le port 8765 est déjà occupé, généralement par une instance précédente toujours active. Repérez-la avec `peppy stack list`, arrêtez-la avec `peppy node stop <instance_id>`, puis relancez le lancement.
+
+**Le visualiseur n'écoute pas sur le port 23818.** Un autre processus occupe ce port, et la simulation a donc pris un port choisi par le système d'exploitation. Les lignes `viewer` sous `Web pages:` indiquent les adresses servies, et `peppy node info sim_mujoco:v1` les affiche à nouveau. Pour fixer un port, définissez `viewer_port` dans les `arguments` de l'instance de simulation (aplatissez le lanceur dans un fichier avec `peppy stack resolve openarm_simulation --with mujoco`, éditez-le, puis lancez le fichier).
+
+**Une compilation échoue sous Linux.** Apptainer a besoin de paquets de la distribution et d'espaces de noms utilisateur non privilégiés, que l'installeur configure normalement. Vérifiez avec `peppy container status`, et réparez la configuration avec `peppy container setup` (voir [Conteneurs](/fr/advanced_guides/containers/)).
+
+**Le lancement échoue avec `Dependencies missing from nodes cache` ou `nodes.json5 not found or empty`.** L'index local est obsolète ou n'a jamais été rempli. Exécutez `peppy repo refresh` et relancez.
+
+</details>
+
+## Les concepts de Peppy [#the-concepts-of-peppy]
+
+Cette vidéo de dix minutes explique la pile que vous venez de lancer : ce qu'est un nœud et comment un seul fichier le déclare, comment les nœuds forment une pile, à quoi servent les contrats et les lanceurs, et comment la même pile passe d'une simulation à un robot réel, sur une ou plusieurs machines. La page [Concepts](/fr/reference/concepts/) définit ces mêmes notions par écrit.
+
+<YouTubeEmbed id={conceptsVideo.youtube_id} title="Les concepts de Peppy" />
+
+## Pour aller plus loin [#where-to-go-next]
+
+Vous venez d'exécuter une pile assemblée par quelqu'un d'autre. Pour construire la vôtre :
+
+- [Installation](/fr/guides/installation/) : la référence complète d'installation, y compris la gestion du service
+- [Créer votre premier nœud](/fr/guides/first_node/) : écrire et exécuter un nœud de zéro, en Rust ou en Python
+- [Fichiers de lancement](/fr/guides/launch_files/) : le format de lanceur derrière la commande que vous venez d'exécuter
+- [Dépôts](/fr/advanced_guides/repositories/) : d'où peppy résout les noms de nœuds et de lanceurs, et comment ajouter les vôtres
+- [Concepts](/fr/reference/concepts/) : définitions des nœuds, instances, contrats et de la pile

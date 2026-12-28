@@ -1,0 +1,296 @@
+---
+title: 最初のノードを作成する
+description: 最初の Peppy ノードを作成して実行する方法を学びます
+sidebar:
+  order: 3
+---
+
+import { Code, Steps, Tabs, TabItem } from '@astrojs/starlight/components';
+
+import helloWorldPython from '../../guides/snippets/python/hello_world/src/hello_world/__main__.py?raw';
+import helloWorldPythonConfig from '../../guides/snippets/python/hello_world/peppy.json5?raw';
+
+import helloWorldRust from '../../guides/snippets/rust/hello_world/src/main.rs?raw';
+import helloWorldRustConfig from '../../guides/snippets/rust/hello_world/peppy.json5?raw';
+
+Peppy のインストールが完了したので、最初のノードを作成しましょう。ノードは Peppy における計算の基本単位であり、実行可能なアプリケーションやサービスを表します。
+このガイドでは、ノードの仕組みとノード同士の通信方法を学びます。
+
+ノードは、それぞれ単一の役割を担う計算単位と考えることができます。たとえば、ノードは次のような処理を担当します。
+ - USB カメラからフレームを配信する
+ - 単一のアクチュエーターを動かす
+ - センサーからの入力（音声、映像など）を受け取ってアクションを発行し、ロボットの頭脳として機能する
+
+重要なポイントは、**1 つのノードが単一の機能を担う**という点です。複数のノードで共有し、単独ではジョブを持たないコードは共有ライブラリに配置します。詳細は[ノードと共有ライブラリの使い分け](/ja/advanced_guides/node_or_library/)を参照してください。
+
+## プロジェクト構成 [#project-structure]
+
+次のコマンドを実行します。
+
+<Tabs>
+  <TabItem label="Python">
+    <Steps>
+    1. ノードを初期化します。
+       ```sh
+       peppy node init --toolchain uv hello_world "A node that says hello to the world."
+       ```
+
+    2. ディレクトリに移動します。
+       ```sh
+       cd hello_world
+       ```
+    </Steps>
+    :::note
+    Peppy のデフォルト Python ツールチェインは [`uv`](https://docs.astral.sh/uv/) ですが、好みのツールチェイン（[`pixi`](https://prefix.dev/)、[`poetry`](https://python-poetry.org/)、[`pip`](https://pip.pypa.io/en/stable) など）を使用できます。
+    その場合は、まず `peppy node init --toolchain uv` でノードを初期化したあと、使用するツールチェインの設定に依存関係として `peppygen = { path = ".peppy/libs/peppygen" }` と `peppylib = { path = ".peppy/libs/peppylib" }` を追加し、`peppy.json5` の `build_cmd` と `run_cmd` をそのツールチェインのコマンドに合わせて更新してください。Peppy は好みのツールと組み合わせて使えるように設計されています。
+    :::
+  </TabItem>
+  <TabItem label="Rust">
+    <Steps>
+    1. ノードを初期化します。
+       ```sh
+       peppy node init --toolchain cargo hello_world "A node that says hello to the world."
+       ```
+
+    2. ディレクトリに移動します。
+       ```sh
+       cd hello_world
+       ```
+    </Steps>
+    :::note
+    Peppy のデフォルト Rust ツールチェインは [`cargo`](https://doc.rust-lang.org/cargo/) ですが、好みのビルドシステムを使用できます。
+    その場合は、まず `peppy node init --toolchain cargo` でノードを初期化したあと、ビルド設定に依存関係として `peppygen = { path = ".peppy/libs/peppygen" }` と `peppylib = { path = ".peppy/libs/peppylib" }` を追加し、`peppy.json5` の `build_cmd` と `run_cmd` をそのビルドシステムのコマンドに合わせて更新してください。Peppy は好みのツールと組み合わせて使えるように設計されています。
+    `peppylib` には Rust 1.100 以降が必要です。
+    :::
+  </TabItem>
+</Tabs>
+
+2 番目の引数はノードの説明です。ノードが何をするか、また GPU や特定デバイスなど実行に何が必要かを記述します。この引数が省略されたり空だったりするとコマンドは実行を拒否します。この値は `peppy.json5` の `manifest.description` の最初の段落になり、[`peppy repo search`](/ja/advanced_guides/repositories/#search-the-repositories) が表示する要約として使われます（[説明](/ja/reference/concepts/#descriptions)を参照）。
+
+ノードフォルダーの中には次のファイルとディレクトリが作成されます。
+ - `peppy.json5` ファイル
+ - ノードローカルの `.peppy` フォルダー
+ - `.peppy` とツールチェインのビルド成果物をあらかじめ除外した `.gitignore`
+ - 選択したツールチェインに基づくプロジェクトの雛形
+
+## `peppy.json5` ファイルの構造 [#exploring-the-peppyjson5-file]
+これはすべてのノードのエントリーポイントであり、唯一の信頼できる情報源（Single Source of Truth）です。使用するプログラミング言語にかかわらず、ノードのインターフェースと通信はすべて `peppy.json5` 設定ファイルで定義されます。
+ノードを理解したり共有したりする必要がある開発者は、ソースコードを掘り下げなくても、この設定ファイルを見るだけでノードの仕組みをすぐに把握できます。
+`peppy.json5` 内の記述はすべて共有・配布されることを前提としているため、自分の環境に固有の情報をこのファイルに書き込まないでください。
+
+## `.peppy` フォルダー [#the-peppy-folder]
+これは `peppy` デーモンによって自動生成されたファイル一式を格納するキャッシュフォルダーです。この中身は手動で編集しないでください。自動生成される `.gitignore` により、最初からバージョン管理の対象外になっています。
+
+## 最初のノードを書く [#writing-your-first-node]
+先ほど作成したノードの `peppy.json5` ファイルを開いて内容を確認しましょう。
+
+<Tabs>
+  <TabItem label="Python">
+    ```json5 title="peppy.json5"
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "hello_world",
+        tag: "v1",
+        description: ["A node that says hello to the world."],
+      },
+      interfaces: {},
+      execution: {
+        language: "python",
+        build_cmd: [
+          "uv",
+          "sync",
+          "--no-editable"
+        ],
+        run_cmd: [
+          "./.venv/bin/python",
+          "-m",
+          "hello_world"
+        ]
+      }
+    }
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```json5 title="peppy.json5"
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "hello_world",
+        tag: "v1",
+        description: ["A node that says hello to the world."],
+      },
+      interfaces: {},
+      execution: {
+        language: "rust",
+        build_cmd: [
+          "cargo",
+          "build",
+          "--release"
+        ],
+        run_cmd: [
+          "./target/release/hello_world"
+        ]
+      }
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+各オプションの役割を見ていきましょう。
+ - `peppy_schema`：設定ファイルの構造を識別します。ノード設定では常に `"node/v1"` を指定します。
+ - `manifest`：ノードに関する情報を含みます。各ノードは `name` と `tag` によって識別されます。
+   - `description`：ノードの役割と実行に必要な環境を段落のリストとして記述します。補足が必要な場合は 2 段落目以降を追加します（[説明](/ja/reference/concepts/#descriptions)を参照）。
+ - `execution`：ノードの言語と実行コマンドを含みます。
+   - `language`：ノードが使用するプログラミング言語（例：`"python"`、`"rust"`）。
+   - `build_cmd`：ノードのビルドフェーズで実行されるコマンド（例：`peppy node build`、`peppy node add --build`、または組み合わせ短縮形の `peppy node add -sb` / `-sr` 経由）。コードのコンパイルなど重い処理は通常ここで行います。
+   - `run_cmd`：ノードインスタンスの起動時に実行されるコマンド。
+   - `endpoints`：オペレーターが開くエンドポイントをノードが提供する場合に、セットアップ中にバインドするソケット（[Web ページまたは MCP エンドポイントの公開](#serving-a-page-or-an-mcp-endpoint)を参照）。
+   - `setup_timeout_secs`：任意。ノードのセットアップ時間枠（デーモンがノードの `setup` 関数の完了を待つ秒数。1 から 540 秒）。省略した場合はデフォルトの 15 秒が適用されます（[インスタンスの起動手順](/ja/guides/node_stack/#how-an-instance-starts)を参照）。
+ - `interfaces`：他のノードと通信するためのインターフェースを定義します。
+
+:::note[タグの形式]
+タグはセマンティックバージョニング（semver）では**ありません**。タグを変更することは常に「以前のものと非互換である」ことを意味します。コントラクトを識別する短いラベルを選んでください（`v1`、`v2`、`donut`、`experimental` など）。
+
+検証ルール：
+- ASCII 英字（`a-z`、`A-Z`）で始める必要があります。
+- 英字、数字、`_`、`-` を使用できます（ノード名と同じ文字種）。
+- ドット（`.`）は禁止されており、`0.1.0` や `v1.2` は拒否されます。
+:::
+
+次に、この設定ファイルを編集して "hello world" メッセージを送信するトピックを公開しましょう。ノード自身が宣言するトピックには、その内容を `description` に記述します。
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={helloWorldPythonConfig} lang="json5" title="peppy.json5" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={helloWorldRustConfig} lang="json5" title="peppy.json5" />
+  </TabItem>
+</Tabs>
+
+この変更を反映するには、ノードを `.peppy` フォルダーのキャッシュと同期する必要があります。次を実行します。
+```sh
+peppy node sync
+```
+
+このコマンドにより、ソースコード内で使用するインターフェースが生成されます。素早く反復開発したいときに同期・追加・ビルドを 1 ステップで行いたい場合は `peppy node add -sb` を、ビルド後にインスタンス起動まで続けて行う場合は `-sr` を使用できます。それではソースコードを編集して、生成されたインターフェースを使ってみましょう。
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={helloWorldPython} lang="python" title="src/hello_world/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={helloWorldRust} lang="rust" title="src/main.rs" />
+  </TabItem>
+</Tabs>
+
+このように、トピックのインターフェースはすでに生成されています。シリアライズ、エンコード、通信レイヤーを自前で実装する必要はなく、すべて Peppy が自動で処理します。ループは `clock.init`（Rust では `peppygen::clock::init`）が返す[インスタンスのクロック](/ja/advanced_guides/system_clock/#reading-the-clock-in-a-node)上で 3 秒ごとに進行します。実機ロボットではマシンの実時間、シミュレーションではシミュレーション時間が基準になります。
+
+さらに、ノードに付与されたタグと名前によってコントラクトの分離が保証されます。コンシューマーとの互換性を壊す形でノードのインターフェースを変更する場合は新しいタグ（例：`v2`）で公開することで、旧タグを固定している依存ノードは明示的に移行されるまでそのまま動作し続けます。
+
+## グレースフルシャットダウン [#graceful-shutdown]
+
+ノードインスタンスはいつでも停止され得ます。[`peppy node stop`](/ja/guides/node_stack/#stopping-your-node) の実行、`peppy node add` によるノードの置き換え、デーモンの正常終了、起動の中断（[セットアップ時間枠](/ja/guides/node_stack/#how-an-instance-starts)のタイムアウトや、ノードが準備完了を通知した後の `peppy stack reset`）、または `SIGINT`/`SIGTERM` が契機となります。
+
+これらの停止経路はいずれも同じ 2 段階のシャットダウンを実行します。
+
+1. **キャンセルトークン**（`node_runner.cancellation_token()`）：最初に発火し、バックグラウンドタスクへ*処理を停止してループを抜ける*よう通知します。
+2. **シャットダウンフック**（`node_runner.on_shutdown(...)`）：メッセージング接続がまだ維持されている間に完了まで実行されます。アクチュエーターの退避、ハードウェアの解放、状態のフラッシュなど、確実に実行すべき*クリーンアップ処理*をここに記述します。
+
+強制終了（`SIGKILL`、アボート、OOM kill、電源断）ではシャットダウンフックは実行されません。フックはノードプロセス自身が行うべき後処理にのみ使用してください。クラッシュ後も確実に解放される必要がある排他ロックには、OS のファイルロック（デバイス向け）または [`store_exclusive`](/ja/advanced_guides/datastore/#store_exclusive)（Peppy レベルのリソース向け）を利用してください。詳細は[シャットダウンライフサイクルガイド](/ja/advanced_guides/shutdown/)を参照してください。
+
+<Tabs>
+  <TabItem label="Python">
+    フックのコールバックには通常の関数または `async def` を指定できます。
+
+    ```python
+    async def setup(params, node_runner: NodeRunner):
+        async def clear_latest():
+            # runs on the stop paths above, before the node's tasks are torn down
+            await datastore.remove(node_runner, "hello_world_latest", response_timeout_secs=2.0)
+
+        node_runner.on_shutdown(clear_latest)
+    ```
+
+    フックが完了すると、Peppy は `setup` が返したバックグラウンドタスクをキャンセルし（`asyncio.CancelledError`）、それらの終了後にプロセスを終了します。細かな後片付けには `try`/`finally` を使いつつ、重要なクリーンアップは `on_shutdown` に配置してください。
+  </TabItem>
+  <TabItem label="Rust">
+    上記の `hello_world` ノードは推奨パターンに従っています。spawn したタスクで `token.cancelled()` を `select!` して処理を止め、クリーンアップはフックに記述します。
+
+    ```rust
+    let runner = node_runner.clone();
+    node_runner.on_shutdown(async move {
+        // runs on the stop paths above, after the token fires, before run() returns
+        if let Err(e) = datastore::remove(&runner, "hello_world_latest", TIMEOUT).await {
+            tracing::warn!("failed to clear the latest message: {e}");
+        }
+    });
+    ```
+
+    トークンを監視している spawn タスクの内部にクリーンアップを書かないでください。トークンが発火するとランタイムの終了処理が始まるため、デタッチされたタスクは完了が保証されません。
+  </TabItem>
+</Tabs>
+
+クリーンアップには共通の猶予期間（`lifecycle.shutdown_grace_secs`、デフォルト 5 秒）が設けられています。時間内に終了したノードは正常停止として報告され、期限を超過したノードは強制終了されて `peppy node stop` が警告を表示します。完全な仕様は[シャットダウンライフサイクルガイド](/ja/advanced_guides/shutdown/)を参照してください。
+
+## Web ページまたは MCP エンドポイントの公開 [#serving-a-page-or-an-mcp-endpoint]
+
+HTTP エンドポイント（オペレーターパネル、ビューアー、MCP サーバーなど）を提供するノードは、`execution.endpoints` の下にソケットラベルを宣言します。各エントリーでは次を設定します。
+
+- `kind`：ブラウザー UI の場合は `"page"`、MCP エンドポイントの場合は `"mcp"`。
+- `description`：そのエンドポイントが何を提供するかを示す空でない要約。
+
+マニフェストでは*何を提供するのか*だけを宣言し、ポート番号は宣言しません。バインド先のホストとポートは通常のパラメーターとして定義しておくことで、ノードが実行時に実際のソケットを選択し（希望のポートが使用中の場合は OS 割り当てポートへフォールバックすることも含め）、その結果を通知できます。
+
+```json5 title="peppy.json5"
+{
+  // ...
+  execution: {
+    language: "rust",
+    parameters: {
+      http_host: { $type: "string", $default: "0.0.0.0" },
+      http_port: { $type: "u16", $default: 8765 },
+    },
+    endpoints: {
+      panel: { kind: "page", description: "The operator panel, HTTP and WebSocket." },
+    },
+  },
+}
+```
+
+`setup` 内でソケットをバインドした直後に、宣言したすべてのラベルを通知してください。宣言したラベルはすべて `setup` が返る前に通知する必要があり（返った後での通知は不可）、通知漏れがあると起動は失敗します。
+
+<Tabs>
+  <TabItem label="Python">
+    ```python
+    async def setup(params, node_runner: NodeRunner):
+        server = ThreadingHTTPServer((params.http_host, params.http_port), Handler)
+        host, port = server.server_address[:2]
+        node_runner.announce_endpoint("panel", "http", host, port)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return []
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    async fn setup(params: Parameters, node_runner: Arc<NodeRunner>) -> Result<()> {
+        let listener = TcpListener::bind((params.http_host.as_str(), params.http_port)).await?;
+        node_runner.announce_endpoint(
+            "panel",
+            EndpointBinding {
+                scheme: "http".to_string(),
+                address: listener.local_addr()?,
+                path: String::new(),
+            },
+        )?;
+        tokio::spawn(serve(listener));
+        Ok(())
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+Rust では、ポート番号が単なる希望値である場合に `TcpListener::bind` の代わりに `peppylib::runtime::bind_preferred(address)` を使用してください。指定ポートが使用中の場合、同じホストアドレス上で OS 割り当てポートにフォールバックし（その他のバインドエラーはそのまま失敗として返します）、フォールバックが発生したかどうかも報告します。その後 `listener.local_addr()` を通知することで実際のポートが公開されるため、ポート競合を起こさずに 1 台のマシン上で複数インスタンスを共存させられます。
+
+インスタンスが healthy になると、デーモンは通知された各ソケットを、そのマシンの全ネットワークインターフェースから到達可能な URL に展開します（`0.0.0.0` の場合はループバックが先頭になります）。これらの URL は `peppy node run`、`peppy stack launch`（`Web pages:` および `MCP endpoints:` ブロック）、`peppy stack list`（`Instance endpoints` テーブル）、および `peppy node info` に表示されます。

@@ -1,0 +1,5 @@
+/* Japanese faces (Noto Sans JP) loaded only on /ja/ pages via Head.astro. Each
+   Fontsource stylesheet splits glyphs by unicode-range so the browser downloads
+   only the slices rendered on the page. */
+@import '@fontsource/noto-sans-jp/400.css';
+@import '@fontsource/noto-sans-jp/700.css';

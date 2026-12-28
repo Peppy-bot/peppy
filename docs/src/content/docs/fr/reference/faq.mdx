@@ -1,0 +1,105 @@
+---
+title: FAQ
+description: Questions fréquentes sur Peppy
+---
+
+<details>
+<summary>Quels langages Peppy prend-il en charge ?</summary>
+
+Peppy prend en charge Rust et Python. Le démon et les outils sont écrits en Rust ; les nœuds dans l'un ou l'autre langage utilisent les mêmes interfaces `peppy.json5` via le code généré `peppygen` et le runtime `peppylib`.
+
+</details>
+
+<details>
+<summary>Quelles technologies utilisez-vous sous le capot ?</summary>
+
+Peppy est écrit en [Rust](https://rust-lang.org/). Les nœuds communiquent via [honez](https://github.com/Peppy-bot/honez) (le fork de [Zenoh](https://zenoh.io/) maintenu par Peppy), les messages sont encodés avec [Cap'n Proto](https://capnproto.org/) et les nœuds conteneurisés tournent sur [Apptainer](https://apptainer.org/) (avec Lima fournissant la machine virtuelle Linux sur macOS).
+
+</details>
+
+<details>
+<summary>Des instances Peppy sur différentes machines peuvent-elles communiquer entre elles ?</summary>
+
+Oui. Les Core Nodes se connectent en un réseau unifié grâce à la [fédération](/fr/advanced_guides/federation/) : chaque Core Node gère sa propre machine, et un seul lancement peut répartir des nœuds sur plusieurs machines, le coordinateur résolvant une seule fois chaque déploiement tandis que les autres machines exécutent exactement ce qu'il a résolu. Les machines rejoignent le même réseau en s'enrôlant dans le même projet avec [`peppy platform enroll`](/fr/advanced_guides/platform/).
+</details>
+
+<details>
+<summary>Peppy assurera-t-il une rétrocompatibilité ?</summary>
+
+Pas avant la version 1.0. Comme Peppy est encore en phase alpha/bêta, maintenir la rétrocompatibilité introduirait une complexité supplémentaire et ralentirait le développement du cœur du système.
+
+</details>
+
+<details>
+<summary>Est-il prévu de rendre Peppy compatible avec Windows ?</summary>
+
+Non. La prise en charge officielle est limitée à Linux (x86_64 et ARM64) et à macOS (Apple Silicon).
+</details>
+
+<details>
+<summary>Peppy est-il gratuit ?</summary>
+
+Oui. Peppy est open source sous licence [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0), la même licence que ROS 2. Vous pouvez l'utiliser, le modifier et le distribuer gratuitement, y compris au sein d'un produit ou service commercial.
+En complément du code ouvert, la [plateforme Peppy](/fr/advanced_guides/platform/) vous permet de vous connecter et d'enrôler une machine dans un projet avec `peppy platform login`, et de suivre vos machines avec `peppy platform peers` (les pairs du routeur cloud d'un projet) et `peppy platform status` (l'enrôlement de cette machine et l'état de sa liaison avec le routeur).
+
+</details>
+
+<details>
+<summary>Mon lancement a échoué avec une erreur qui semble sans rapport avec mes modifications. Par où commencer ?</summary>
+
+Exécutez d'abord `peppy repo list` sur la machine depuis laquelle vous avez soumis le lancement.
+
+- Les **dépôts par défaut** sont épinglés à votre version installée de Peppy (`peppy-release/<version>`), de sorte que leur contenu ne change que lorsque vous mettez Peppy à jour ou que vous revenez à une version antérieure.
+- Les **dépôts suivis par branche** évoluent à chaque exécution de `peppy repo refresh`, si bien que des fusions en amont peuvent modifier votre lancement sans mise à jour de Peppy.
+- Les **lancements fédérés** résolvent toujours depuis les caches de la machine émettrice et envoient les octets épinglés aux autres machines. Des caches obsolètes ou différents sur les machines distantes n'influencent jamais ce qui s'exécute.
+- Les **identités en double** au sein d'un même dépôt sont détectées au moment de la publication : `peppy repo index` rejette les entrées `name:tag` en double et nomme les deux manifestes.
+
+Voir [Lorsqu'un dépôt échoue](/fr/advanced_guides/repositories/#when-a-repository-fails) pour plus de détails.
+
+</details>
+
+<details>
+<summary>Pourquoi <code>peppy repo refresh</code> signale-t-il des dépôts qu'il n'a pas pu mettre à jour, et puis-je continuer à travailler ?</summary>
+
+Oui, dans la plupart des cas vous pouvez continuer à travailler. Les échecs d'actualisation sont isolés au dépôt concerné :
+
+- Tous les autres dépôts s'actualisent normalement.
+- Le dépôt en échec **conserve ses dernières entrées valides**, de sorte que les lancements existants continuent de fonctionner.
+- La commande réussit tout de même, récapitule tous les dépôts en échec dans un seul résumé et vous invite à relancer `peppy repo refresh`.
+
+Vérifiez la cause de l'échec dans la sortie :
+
+- **`unreachable`** : Peppy n'a pas pu lire le dépôt (panne réseau, référence invalide, chemin non monté ou fichier `peppy_repository.json5` non validé dans Git). Si l'index manque, exécutez `peppy repo index` dans ce dépôt et validez le fichier dans Git.
+- **`conflict`** : Peppy a lu le dépôt, mais son index validé est invalide ou contredit les fichiers présents dans l'arborescence. Le message d'erreur nomme les fichiers à corriger.
+
+`peppy repo list` signale les entrées conservées par `[retained, last read <date>]`. Surveillez cette date afin de ne pas exécuter silencieusement un contenu vieux de plusieurs semaines.
+
+Si une machine n'a encore jamais réussi à lire ce dépôt, il n'existe aucune entrée en cache sur laquelle se replier. Exclure le dépôt retire tous les éléments qu'il fournit jusqu'à ce qu'il soit réparé.
+
+</details>
+
+<details>
+<summary>Que fait Ctrl+C pendant qu'une commande <code>peppy</code> attend le démon ?</summary>
+
+Les commandes CLI de longue durée (`peppy stack launch`, `build`, `join`, `remove`, `benchmark` ; `peppy node add`, `build`, `run` ; `peppy repo refresh`) suivent chacune un objectif sur le démon.
+
+| Appui | Effet | Code de sortie |
+| --- | --- | --- |
+| **1er Ctrl+C** | Envoie une demande d'annulation au démon. Le démon s'arrête à l'étape en cours et nettoie (un lancement annulé vide la stack ; un `join` annulé annule ses modifications). La CLI attend la fin du nettoyage (bornée uniquement par son délai maximal) et indique le résultat. | `5` (annulé), `0` (déjà terminé) ou `4` (échec). Les commandes enchaînées comme `peppy node add --run` renvoient toujours `130` et ignorent les étapes restantes. |
+| **2e Ctrl+C** | Cesse d'attendre le nettoyage une fois l'annulation parvenue au démon (le nettoyage se poursuit en arrière-plan). | `130` |
+| **3e Ctrl+C** | Termine immédiatement la CLI. | `130` |
+
+Fermer le terminal ou tuer le processus CLI déclenche également l'annulation côté démon.
+
+**Délais d'expiration (timeouts) :** chaque commande exécute un chien de garde côté client. Si le démon n'envoie aucune sortie au-delà de la fenêtre du chien de garde, la CLI quitte avec le code `1`, ce qui entraîne l'annulation de l'objectif côté démon. Les commandes `stack` transmettent aussi au démon des budgets d'inactivité par phase (comme `--node-add-idle-timeout-secs`) ; en dépasser un fait échouer l'objectif avec le type d'échec `timeout`.
+
+Voir [Arrêter une commande stack avec Ctrl+C](/fr/guides/launch_files/#stopping-a-stack-command-with-ctrlc), [Lorsqu'une commande node se termine prématurément](/fr/guides/node_stack/#when-a-node-command-ends-early) et [Codes de sortie des autres commandes](/fr/advanced_guides/calling_instances/#exit-statuses-of-the-other-commands).
+
+</details>
+
+<details>
+<summary>Existe-t-il une version de la documentation adaptée aux LLM ?</summary>
+
+Oui ! Des versions optimisées pour les LLM de la documentation sont disponibles sur [`/llms.txt`](/llms.txt) (index avec liens) et [`/llms-full.txt`](/llms-full.txt) (contenu complet). Elles restent toujours synchronisées avec la dernière version de la documentation.
+
+</details>

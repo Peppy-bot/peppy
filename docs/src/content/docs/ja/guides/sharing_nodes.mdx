@@ -1,0 +1,117 @@
+---
+title: ノードの共有
+description: 自分のノードを共有したり、他の人が作成したノードを利用したりする方法を学びます
+sidebar:
+  order: 7
+---
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+Peppy の主な特徴の 1 つは、ノードを他の人と簡単に共有できることです。
+例として、別のシェルで[こちらのリポジトリ](https://github.com/Peppy-bot/nodes-hub.git)から `uvc_camera` ノードを取得してみます。
+
+`nodes-hub` はデフォルト[リポジトリ](/ja/advanced_guides/repositories/)の 1 つとして同梱されているため、`uvc_camera` はすでにインデックスに登録されています。したがって、Git URL を指定せずに `name:tag` だけで追加できます。
+
+```sh
+peppy node add uvc_camera:v1
+```
+
+機能からノードを探す場合は、インデックス済みドキュメントの名前と説明を検索できます。結果のテーブルには、一致した各項目の要約が表示されます。
+
+```sh
+peppy repo search --text camera
+```
+
+詳細は[リポジトリを検索する](/ja/advanced_guides/repositories/#search-the-repositories)を参照してください。
+
+リポジトリはノードのソースコードを共有する仕組みであり、ノードを追加した各マシン上でビルドが行われます。すでにビルド済みのコンテナーノードを共有したい場合は、`peppy node publish` でイメージを OCI レジストリへ公開します。そのレジストリをリポジトリとして参照する各マシンは、ノードをビルドする代わりにイメージをプルします。詳細は[ノードの公開](/ja/advanced_guides/publishing/)を参照してください。
+
+## インデックス未登録のリポジトリからノードを追加する [#adding-a-node-from-an-unindexed-repository]
+
+対象ノードが `repositories.json5` に未登録のリポジトリにある場合でも、URL を直接指定して追加できます。
+
+```sh
+peppy node add https://github.com/some-user/custom_nodes.git/uvc_camera
+```
+または
+```sh
+peppy node add --ref main https://github.com/some-user/custom_nodes.git/uvc_camera
+```
+
+URL には HTTPS または SSH URL（`git@host:owner/repo.git`）を使用できます。SSH URL を使うと、[SSH 経由のプライベート Git リポジトリ](/ja/advanced_guides/repositories/#private-git-repositories-over-ssh)で説明されている認証方式でプライベートリポジトリにアクセスできます。
+
+:::note
+`peppy node add` で使用する `--ref` は、リポジトリの Git タグ、リリース、またはコミットハッシュに対応します。一方、`peppy node run uvc_camera:v1` のタグは `peppy.json5` 内に宣言されたタグに対応します。`--ref` は完全な Git URL を指定した場合にのみ受け付けられます。`name:tag` ソースの場合は、リポジトリ登録時に `repositories.json5` で ref が 1 度固定されます。
+:::
+
+
+ノードを追加できたので、起動してみましょう。
+```sh
+peppy node run uvc_camera:v1 device_path=/dev/video0 video.camera_encoding="mjpeg" video.topic_encoding="rgb8" video.frame_rate=25 video.resolution.width=1280 video.resolution.height=720
+```
+
+ログを確認します。
+```
+$ tail /home/ubuntu/.peppy/logs/run/angry-ride-4256_20260125_163851_604Z.log
+[2026-01-25T16:38:51.860+00:00] [stdout] [uvc_camera] Video params: 1280x720 @ 25 fps, encoding: rgb8
+[2026-01-25T16:38:51.860+00:00] [stdout] [uvc_camera] Starting video loop...
+[2026-01-25T16:38:51.860+00:00] [stdout] [uvc_camera] Video file found: /home/ubuntu/.peppy/instances/angry-ride-4256/assets/robot.mp4
+[2026-01-25T16:38:51.860+00:00] [stdout] [uvc_camera] Opening video file for playback...
+[2026-01-25T16:38:54.892+00:00] [stdout] [uvc_camera] Emitted frame 65
+[2026-01-25T16:38:57.913+00:00] [stdout] [uvc_camera] Emitted frame 129
+[2026-01-25T16:39:00.926+00:00] [stdout] [uvc_camera] Emitted frame 194
+```
+
+このノードから映像フレームが送信されていることが分かります。次に、`uvc_camera` に依存する別のノードを取得して、これらのフレームを読み込み短い動画を再構成してみましょう。
+サンプルリポジトリからもう 1 つノードを追加します。
+<Tabs>
+  <TabItem label="Python">
+```sh
+peppy node add https://github.com/Peppy-bot/example_nodes.git/python/fake_video_reconstruction
+```
+  </TabItem>
+  <TabItem label="Rust">
+```sh
+peppy node add https://github.com/Peppy-bot/example_nodes.git/rust/fake_video_reconstruction
+```
+  </TabItem>
+</Tabs>
+
+ノードを起動します。
+```sh
+peppy node run fake_video_reconstruction:v1 video_duration_seconds=5
+```
+
+起動した `fake_video_reconstruction` ノードのログを確認します。
+```text
+[2026-01-26T15:35:25.170+00:00] [stdout] Recording 250 frames (5 seconds at 50 fps)...
+[2026-01-26T15:35:27.408+00:00] [stdout] Recorded 50/250 frames (1 seconds)
+[2026-01-26T15:35:29.526+00:00] [stdout] Recorded 100/250 frames (2 seconds)
+[2026-01-26T15:35:31.811+00:00] [stdout] Recorded 150/250 frames (3 seconds)
+[2026-01-26T15:35:34.106+00:00] [stdout] Recorded 200/250 frames (4 seconds)
+[2026-01-26T15:35:36.423+00:00] [stdout] Recorded 250/250 frames (5 seconds)
+[2026-01-26T15:35:36.423+00:00] [stdout] Recording complete. Encoding video...
+[2026-01-26T15:35:37.222+00:00] [stdout] Video saved to: /tmp/.tmpCJoXVL/reconstructed_video.mp4
+```
+
+動画は一時フォルダーに保存されます。ファイルを開くと、再構成されたロボットの動画を確認できます。
+
+自分のノードを共有するには、次の方法があります。
+
+- **Git リポジトリ**：ノードを Git リポジトリで公開し、明確な `manifest.description` を記述します（最初の段落が `peppy repo search` に表示されるため、何をするノードか、どのハードウェアやランタイムが必要かを明記してください。[説明](/ja/reference/concepts/#descriptions)を参照）。その上で `peppy repo index .` を実行し、`peppy_repository.json5` をコミットします。
+- **アーカイブ**：Zstandard 圧縮された tar アーカイブ（`.tar.zst`、`.tar.zstd`、`.tzst`）からノードを追加することもできます。アーカイブに含められるのは通常ファイル、ディレクトリ、およびアーカイブ外に出ない相対シンボリックリンクのみです（`..`、ハードリンク、デバイスファイル、FIFO は不可）。上限はダウンロードサイズ 4 GiB、展開後サイズ 16 GiB です。
+- **ビルド済みコンテナー**：`peppy node publish` でコンテナーノードを OCI レジストリに公開すると、他のマシンはソースからビルドする代わりにそのまま実行できるイメージをプルできます（[ノードの公開](/ja/advanced_guides/publishing/)）。
+
+```sh
+peppy repo index .
+peppy repo index . --check   # what CI runs on your pull request
+```
+
+`peppy repo index` はリポジトリ内で `name:tag` が一意であることを保証し、重複がある場合は両方のファイル名を示して拒否します。詳細は[リポジトリインデックス](/ja/advanced_guides/repositories/#the-repository-index)を参照してください。
+
+:::note
+HTTP 経由のアーカイブダウンロードは不安定なネットワークにも対応しており、一時的なエラー（接続エラーや `5xx` 応答）が発生した場合は短いバックオフを挟んで最大 3 回まで自動的にリトライします。チェックサム不一致やクライアントエラー（`4xx`）の場合はリトライせず即座に失敗します。
+:::
+
+:::tip
+ハブノードに依存するノードを反復開発しているときに、peppygen を再生成する目的だけで先にハブノードを `peppy node add` したくない場合は、代わりに `peppy node sync -r`（`--include-repositories` の短縮形）を実行してください。このフラグを使うと、デーモンが不足している依存関係を[リポジトリキャッシュ](/ja/advanced_guides/repositories/#syncing-against-repositories)から直接解決します。
+:::

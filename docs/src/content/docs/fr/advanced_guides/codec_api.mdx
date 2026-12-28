@@ -1,0 +1,242 @@
+---
+title: L'API codec
+description: Appelez les membres de contrats avec lesquels votre nœud n'a pas été compilé, analysez des documents de contrat avec leurs descriptions, énumérations et marques, et convertissez des messages de n'importe quel format
+sidebar:
+  order: 23
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+En temps normal, un nœud appelle les contrats déclarés dans son `peppy.json5` via les liaisons `peppygen` générées à la compilation. L'**API codec** permet à un nœud d'analyser et d'appeler dynamiquement *n'importe quel* contrat à l'exécution à partir de son seul document JSON5, sans recompiler le nœud (par exemple, un orchestrateur de flux de travail invoquant des contrats de compétences robotiques nouvellement chargés).
+
+Elle se compose de trois éléments :
+
+- **Analyseur de contrat** : lit un document `contract/v1` et expose ses [descriptions](/fr/reference/concepts/#descriptions), les schémas de ses membres, les [énumérations](/fr/reference/message_format/#enum-modifier) de champs, les [marques](/fr/reference/message_format/#marks-modifier) et les [types d'échec](/fr/advanced_guides/contract_implementation/#failure-kinds).
+- **Codec de messages** : convertit entre les valeurs JSON canoniques et l'encodage réseau Cap'n Proto utilisé par les nœuds générés.
+- **Clients dynamiques** : appellent des services, pilotent des actions et s'abonnent à des topics sur n'importe quelle instance productrice.
+
+Le [serveur MCP](/fr/advanced_guides/mcp/) intégré à Peppy ainsi que [`peppy node call`/`echo`](/fr/advanced_guides/calling_instances/) reposent sur ce même codec.
+
+## Demander l'API codec [#ask-for-the-codec-api]
+
+Activez l'option en définissant `execution.codec_api: true` dans `peppy.json5` (par défaut `false` ; paramètre de compilation, non surchargeable par les lanceurs) :
+
+```json5
+{
+  peppy_schema: "node/v1",
+  manifest: {
+    name: "workflow_director",
+    tag: "v1",
+    description: ["A director of workflows: it calls the members of the contracts that each workflow names, with no new build."],
+  },
+  execution: {
+    language: "rust",
+    run_cmd: ["./target/release/workflow_director"],
+    codec_api: true,
+  },
+}
+```
+
+`peppy node sync` et `peppy node add` ne fournissent l'API que lorsqu'elle est activée (et la suppriment lors de la synchronisation suivante si elle est désactivée) :
+
+| Langage | API fournie |
+| --- | --- |
+| Rust | Ajoute la dépendance de chemin `peppy-codec` dans `Cargo.toml` et place `peppy-codec` et `peppy-mcp-catalog` dans `.peppy/libs`. |
+| Python | Expose `peppylib.codec` dans la bibliothèque `peppylib` intégrée au nœud. |
+
+### Le compilateur Cap'n Proto [#the-capn-proto-compiler]
+
+Comme les schémas de messages sont compilés dynamiquement à l'exécution, les nœuds avec `codec_api: true` embarquent le compilateur Cap'n Proto (`capnp`) :
+
+- Rust l'intègre dans `peppy-codec` ; Python l'embarque sous `peppylib/capnp_compiler` (binaire Linux correspondant à l'architecture hôte pour les conteneurs).
+- Lors du premier schéma de message, le codec extrait le compilateur dans `$PEPPY_HOME/bin` (par défaut `~/.peppy/bin`) sous un nom de fichier haché par son contenu, afin que différentes versions de Peppy n'entrent jamais en conflit. Définissez `CAPNP_BINARY_PATH` pour le remplacer (Peppy ne se rabat jamais sur le `capnp` du `PATH`).
+- **Construisez les codecs et les clients une seule fois au démarrage**, et non à chaque requête, car chaque schéma invoque le compilateur une fois.
+
+## Analyser un contrat [#parse-a-contract]
+
+<Tabs>
+<TabItem label="Rust">
+
+```rust
+use peppy_codec::contract::{InterfaceKind, MessageSide, PeppyContractParser};
+
+let contract = PeppyContractParser::from_content(&document)?;
+
+// The format of the goal of `move_gripper`.
+let goal = contract.message_format(InterfaceKind::Action, "move_gripper", MessageSide::Goal);
+
+// The field `target.item` of that goal, with its enum, its marks and its description.
+let item = contract
+    .field(InterfaceKind::Action, "move_gripper", MessageSide::Goal, &["target", "item"])
+    .expect("the goal has the field");
+let holds_an_item_id = item.marks().contains("item_id");
+let values = item.enum_values().map(|values| values.values());
+let item_about = item.description().map(|description| description.as_str());
+
+// The marks of the member.
+let moves_robot = contract.marks.moves_robot(InterfaceKind::Action, "move_gripper");
+
+// The description of the contract and of the member.
+let summary = contract.description().summary().as_str();
+let paragraphs = contract.description().paragraphs();
+let about = contract.member_description(InterfaceKind::Action, "move_gripper");
+```
+
+`description()` renvoie le `DocumentDescription` du contrat : `summary()` est son premier paragraphe, et `paragraphs()` renvoie chaque paragraphe. `member_description(kind, name)` renvoie un `Option<&Description>`, soit `None` pour un membre non déclaré par le contrat. `field_description(kind, name, side, path)` renvoie la description d'un champ par son chemin, tout comme `field(...)?.description()` : `None` si le champ n'existe pas dans le format ou n'a pas de `$description`. `peppy_codec::contract` expose également les types d'un format utilisés par l'API, tels que `MessageFormat`, `SchemaType`, `Marks`, `Description` et `DocumentDescription`. `PeppyContractParser::from_path` lit un fichier.
+
+</TabItem>
+<TabItem label="Python">
+
+```python
+from peppylib import codec
+
+contract = codec.Contract.parse(document)
+
+goal = contract.message_format("action", "move_gripper", "goal")
+marks = contract.field_marks("action", "move_gripper", "goal", ["target", "item"])
+values = contract.field_enum("action", "move_gripper", "goal", ["target", "item"])
+member_marks = contract.member_marks("action", "move_gripper")
+
+paragraphs = contract.description
+about = contract.member_description("action", "move_gripper")
+item_about = contract.field_description("action", "move_gripper", "goal", ["target", "item"])
+```
+
+`description` est la liste des paragraphes du contrat, dont le premier constitue le résumé. `member_description` renvoie une chaîne `str` et lève `KeyError` pour un membre non déclaré par le contrat. `field_description` renvoie une chaîne `str`, ou `None` pour un champ sans `$description`, et lève `KeyError` pour un champ absent du format. `Contract.from_path` lit un fichier. Un texte qui n'est pas un contrat valide lève `codec.ContractError`, qui nomme la clé refusée par l'analyseur.
+
+</TabItem>
+</Tabs>
+
+Un membre est identifié par sa nature et son nom. Un côté de message est identifié selon son membre : `message` pour un topic, `request` et `response` pour un service, `goal`, `goal_response` (la réponse qui accepte un objectif), `feedback` et `result` pour une action. Un champ est identifié par son chemin dans son format : la clé de chaque objet qui le contient, depuis la racine du format, en traversant directement les éléments d'un tableau. Ainsi, le champ `angle` de chaque élément de `joints` a pour chemin `["joints", "angle"]`.
+
+L'analyseur renvoie chaque marque telle qu'elle est écrite, qu'il s'agisse de `moves_robot` ou de vos propres marques. Votre nœud définit les marques qu'il interprète et les vérifie.
+
+## Convertir un message [#convert-a-message]
+
+Le codec convertit les valeurs JSON canoniques d'un format, celles du [serveur MCP](/fr/advanced_guides/mcp/#the-published-schemas) et de [`peppy node call`](/fr/advanced_guides/calling_instances/#the-message) :
+
+| Type | Valeur canonique |
+| --- | --- |
+| `bool`, `string`, `f32`, `f64`, et entiers jusqu'à 32 bits | La valeur JSON correspondante |
+| `u64`, `i64` | Une chaîne décimale, telle que `"18446744073709551615"` |
+| `time` | Une chaîne UTC RFC 3339 avec nanosecondes, telle que `"2026-10-25T10:00:00.000000000Z"` |
+| `bytes`, tableau de `u8` | Une chaîne base64 |
+| Un champ `$optional` absent | Aucune clé dans l'objet ; la valeur `null` est refusée |
+
+Le codec n'accepte que les champs déclarés pour chaque objet. Chaque champ objet et chaque élément d'un tableau d'objets doit être un objet JSON, même lorsque tous ses champs sont optionnels. Le codec rejette toute clé inconnue à n'importe quelle profondeur et liste les champs valides. L'erreur indique le chemin complet de la clé, par exemple `poses[1].heding` pour une faute de frappe sur `heading`.
+
+<Tabs>
+<TabItem label="Rust">
+
+Les valeurs sont des `serde_json::Value` : ajoutez `serde_json` aux dépendances du nœud.
+
+```rust
+use peppy_codec::MessageCodec;
+
+let codec = MessageCodec::new("move_gripper_goal", goal.expect("a goal format"))?;
+let bytes = codec.encode(&serde_json::json!({ "target": { "item": "cup_3" } }))?;
+let value = codec.decode(&bytes)?;
+```
+
+</TabItem>
+<TabItem label="Python">
+
+```python
+goal_codec = codec.MessageCodec("move_gripper_goal", goal)
+data = goal_codec.encode({"target": {"item": "cup_3"}})
+value = goal_codec.decode(data)
+```
+
+Une valeur qui ne peut pas être convertie lève `codec.ConversionError`, qui nomme le champ concerné.
+
+</TabItem>
+</Tabs>
+
+Le premier argument nomme le schéma du format. Il sert de graine à l'identifiant du schéma et n'apparaît pas dans les messages.
+
+## Appeler un membre [#call-a-member]
+
+Chaque client appelle un membre d'un contrat sur un producteur, identifié par une paire `(nœud central, identifiant d'instance)`, en tant qu'instance de votre nœud. Le producteur sert le membre sous le nom et le tag du contrat, comme le fait tout nœud qui implémente le contrat.
+
+<Tabs>
+<TabItem label="Rust">
+
+```rust
+use peppy_codec::consumer::{ActionClient, ConsumerIdentity, MemberBinding, ServiceClient};
+use peppylib::messaging::{DEFAULT_FEEDBACK_BOUND, ProducerRef};
+use std::time::Duration;
+
+let processor = node_runner.processor();
+let caller = ConsumerIdentity {
+    core_node: processor.bound_core_node().to_owned(),
+    instance_id: processor.bound_instance_id().to_owned(),
+};
+let robot = ProducerRef::new("robot-7", "arm_backbone");
+
+// A service.
+let home = ServiceClient::of_contract(&contract, "move_to_home")?;
+let binding = MemberBinding::of_contract(&contract, "move_to_home")?;
+let response = home
+    .call(node_runner.messenger(), &caller, &binding, &robot, &request, Duration::from_secs(30))
+    .await?;
+
+// An action.
+let grip = ActionClient::of_contract(&contract, "move_gripper")?;
+let binding = MemberBinding::of_contract(&contract, "move_gripper")?;
+let mut goal = grip
+    .fire_goal(node_runner.messenger(), &caller, &binding, &robot, &goal_value,
+               DEFAULT_FEEDBACK_BOUND, Duration::from_secs(5))
+    .await?;
+while let Some(feedback) = goal.next_feedback().await? {
+    // ...
+}
+let outcome = goal.result(node_runner.messenger(), Duration::from_secs(5)).await?;
+```
+
+`TopicConsumer::of_producer` s'abonne à un topic du producteur à l'aide du codec construit par `peppy_codec::consumer::contract_topic_codec`.
+
+</TabItem>
+<TabItem label="Python">
+
+```python
+from peppylib import ProducerRef
+
+messenger = node_runner.messenger()
+core_node = node_runner.bound_core_node()
+instance_id = node_runner.bound_instance_id()
+robot = ProducerRef("robot-7", "arm_backbone")
+
+# A service.
+home = codec.ServiceClient(contract, "move_to_home")
+response = await home.call(messenger, core_node, instance_id, robot, request, 30.0)
+
+# An action.
+grip = codec.ActionClient(contract, "move_gripper")
+goal = await grip.send_goal(messenger, core_node, instance_id, robot, goal_value)
+while (feedback := await goal.next_feedback()) is not None:
+    ...
+outcome = await goal.result(messenger, 5.0)
+
+# A topic.
+states = await codec.TopicConsumer.subscribe(
+    messenger, core_node, instance_id, contract, "limb_states", robot
+)
+producer, state = await states.next_message()
+```
+
+</TabItem>
+</Tabs>
+
+Les clients respectent les mêmes règles que les clients générés :
+
+- Les requêtes, objectifs, réponses, retours (`feedback`) et résultats utilisent des valeurs JSON canoniques. Un message sans format ne transporte aucune charge utile. Les clients n'acceptent que `{}` pour une telle requête ou un tel objectif et renvoient `{}` pour une telle réponse, un tel retour ou un tel résultat.
+- Une réponse d'erreur d'un service, ainsi qu'un refus ou un échec d'objectif, renvoient un [type d'échec](/fr/advanced_guides/actions/#how-a-goal-ends) et un message. Un type qui n'est ni un type intégré de Peppy ni un type déclaré par le contrat pour ce membre constitue une erreur du fournisseur : les clients Rust renvoient `ConsumerError::UndeclaredFailureKind`, et les clients Python lèvent `codec.UndeclaredFailureKindError`.
+- Un objectif se termine par `completed`, `cancelled`, `failed`, `abandoned` (le producteur a abandonné l'objectif) ou `expired` (le producteur ne conserve plus son résultat). Une annulation renvoie ce que le producteur acquitte : l'objectif a reçu le signal d'annulation, l'objectif était déjà terminé, ou le producteur ne connaît pas cet objectif.
+- Le descripteur d'un objectif conserve un nombre borné de messages de retour non lus. Un appelant qui lit les retours et prend un retard supérieur à cette borne perd le flux : le descripteur annule l'objectif et la lecture suivante renvoie la perte sous forme d'erreur. Un appelant qui ne lit jamais les retours conserve son objectif.
+- Un abonnement à un topic conserve les messages non lus les plus récents : un lecteur plus lent que le producteur perd les plus anciens messages non lus sans jamais bloquer le producteur. Un topic qui conserve des messages pour les abonnés tardifs (`retention`) les livre en premier.
+
+## Trouver les instances à appeler [#find-the-instances-to-call]
+
+Un client généré n'appelle que les instances que le lanceur lie aux emplacements de son nœud. Les clients de l'API codec acceptent n'importe quel producteur. Un nœud qui demande l'API codec et possède une [cible démon](/fr/advanced_guides/core_node_functions/#daemon-targets) `robot_leases` avec `list` dans sa portée lit la liste de la flotte (`robot_leases.list`) et peut appeler un membre sur n'importe quelle instance de cette liste, sans liaison déclarée dans le lanceur. Avec `contract` dans sa portée, il lit le document épinglé de chaque contrat de la liste (`robot_leases.contract`), à partir duquel le codec construit chaque message. Avec `changes` dans sa portée, il suit les évolutions de la liste et appelle un robot qui rejoint la flotte ultérieurement.
+
+La liste de la flotte ne donne pas le droit de déplacer un robot. Avant chaque appel d'un membre portant la marque `moves_robot`, le nœud interroge `robot_leases.check_move` et refuse son appel lorsque le démon refuse le mouvement : un bail confère à un seul client le droit de déplacer un robot (voir [Baux de robot et arrêt](/fr/advanced_guides/fleet/)).

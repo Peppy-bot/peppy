@@ -1,0 +1,890 @@
+---
+title: 契约实现
+description: 声明可复用的消息契约并让节点显式实现它们，从而在启动时为消费者绑定任意实现了该契约的生产者
+sidebar:
+  order: 7
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+Peppy 节点既可以在自身的 `peppy.json5` 中原生声明 `topics`、`services` 和 `actions`，也可以实现一份独立定义的**契约（contract）**。契约是一份独立文档，使用 `peppy_schema: "contract/v1"`，用于命名一组话题、服务和动作。生产者实现契约，消费者依赖契约；双方均通过 `(name, tag)` 引用契约，再由启动器在启动时将实现了该契约的生产者绑定到消费者。
+
+当多个不同节点提供同一种能力时，契约实现就是应当选用的抽象。例如，`realsense_d405` 驱动、`zed_2i` 驱动和 `mujoco_depth_camera_sim` 都对外发布相同的 `video_stream` 话题。如果没有契约，每个消费者都必须硬编码其中某一个生产者的名称；使用契约后，消费者只需声明需要 `depth_camera:v1` 契约，由启动器决定用哪款物理相机驱动（或其仿真替代节点）填入槽位。关于契约实现与其他节点连接方式的对比，请参见[选择通信模式](/zh-hans/advanced_guides/communication_patterns/)。
+
+## 三个组成部分 [#the-three-pieces]
+
+### 1. 契约文档 [#1-the-contract-document]
+
+契约以独立文件的形式存放在 Peppy 扫描的仓库中（参见[仓库](/zh-hans/advanced_guides/repositories/)）。它使用 `peppy_schema: "contract/v1"`，声明与节点中相同结构的 `topics` / `services` / `actions`，只是 `interfaces` 块本身即代表契约，不再区分 `emits` / `consumes`：
+
+```json5
+// depth_camera/peppy.json5 (inside a registered repo)
+{
+  peppy_schema: "contract/v1",
+  manifest: {
+    name: "depth_camera",
+    tag: "v1",
+    description: ["A depth camera: a stream of its frames, and a service that gives the settings of that stream."],
+  },
+  interfaces: {
+    topics: [
+      {
+        name: "video_stream",
+        description: "Each picture of the camera, with its size and its encoding.",
+        qos_profile: "sensor_data",
+        message_format: {
+          header: { $type: "object", frame: "string", timestamp: "time", capture_index: "u32" },
+          encoding: "string",
+          width: "u32",
+          height: "u32",
+          data: { $type: "array", $items: "u8", $description: "The pixels of the picture, row by row, in its encoding." },
+        },
+      },
+    ],
+    services: [
+      {
+        name: "video_stream_info",
+        description: "The size, the frame rate and the encoding of the stream.",
+        response_message_format: {
+          width: "u32",
+          height: "u32",
+          frames_per_second: "u8",
+          encoding: "string",
+        },
+      },
+    ],
+  },
+}
+```
+
+#### 失败类型 [#failure-kinds]
+
+服务的错误回复以及被拒绝或失败的动作目标始终会返回一个封闭集合内的强类型**失败类型（failure kind）**。每个提供方都可以返回 Peppy 内置的五种失败类型：
+
+| `failure_kind` | 含义 |
+| --- | --- |
+| `attempt_failed` | 执行失败，未能产生结果。 |
+| `timeout` | 提供方内部超时。 |
+| `precondition_failed` | 未满足必要的前置条件。 |
+| `resource_unavailable` | 目标机器人、机械臂或主机已离线或不可用。 |
+| `rejected` | 因其他原因拒绝了请求或目标。 |
+
+契约可以在顶层 `failure_kinds` 映射（名称 -> 描述）中添加领域特定的失败类型，再在各个服务或动作的 `failure_kinds` 列表中引用它们：
+
+```json5
+{
+  peppy_schema: "contract/v1",
+  manifest: { name: "limb_motion", tag: "v1", description: ["The motions of the arms and the grippers of a robot."] },
+  failure_kinds: {
+    unreachable: "No plan to the target",
+    leader_streaming: "A leader streams a limb of the goal",
+  },
+  interfaces: {
+    actions: [
+      { name: "move_arm", /* ... */ failure_kinds: ["unreachable", "leader_streaming"] },
+      { name: "move_gripper", /* ... */ failure_kinds: ["leader_streaming"] },
+    ],
+  },
+}
+```
+
+规则：
+- 失败类型名称长度为 1 到 64 个字符，仅允许小写 ASCII 字母、数字和 `_`，必须以字母开头，且不能遮蔽 Peppy 内置失败类型。
+- 每条描述都不能为空白，成员列出的每个失败类型都必须在 `failure_kinds` 中声明（不可重复），且每个已声明的失败类型都必须至少被一个成员引用。
+- 代码生成器会为每个成员生成独立的 `FailureKind` 枚举和 `Failure` 类型；未声明的失败类型会被提供方、客户端以及 [MCP 服务器](/zh-hans/advanced_guides/mcp/)拒绝。参见[目标如何结束](/zh-hans/advanced_guides/actions/#how-a-goal-ends)和[错误回复](/zh-hans/advanced_guides/services/#error-replies)。
+
+#### 标记 [#marks]
+
+契约可以使用 `marks` 列表为任意话题、服务或动作附加语义标签。Peppy 为一个内置标记赋予了特殊行为：**`moves_robot`**，用于标识任何可能移动机器人（包括夹爪）或改变物理设备状态的成员。只负责停止运动的成员（例如 `robot_stop` 的 `stop`）以及只做运动可行性检查的成员（例如 `check_arm_move`）不加该标记：
+
+```json5
+{
+  peppy_schema: "contract/v1",
+  manifest: { name: "limb_motion", tag: "v1", description: ["The motions of the arms and the grippers of a robot."] },
+  interfaces: {
+    actions: [
+      { name: "move_arm", marks: ["moves_robot"], /* ... */ },
+    ],
+    services: [
+      { name: "check_arm_move", /* ... */ },
+    ],
+  },
+}
+```
+
+标记名称采用 `snake_case`（1 到 64 字节，小写 ASCII 字母和数字，每个单词以字母开头，单个 `_` 分隔）。列表必须非空且无重复项。自定义标记会原样保留并通过[编解码器 API](/zh-hans/advanced_guides/codec_api/)公开。消息中的单个字段也可以声明 `$marks` 和 `$enum`（参见[消息格式](/zh-hans/reference/message_format/#enum-modifier)）。
+
+#### 描述 [#descriptions]
+
+每份契约都必须提供 `manifest.description`（段落列表，第一段为摘要），并且每个话题、服务和动作都必须提供 `description`。消息字段也可以附加 `$description`（参见[描述](/zh-hans/reference/concepts/#descriptions)）。
+
+这些描述会通过[编解码器 API](/zh-hans/advanced_guides/codec_api/#parse-a-contract)、`peppy repo show`、[`peppy node describe`](/zh-hans/advanced_guides/calling_instances/#peppy-node-describe)和 [MCP 服务器](/zh-hans/advanced_guides/mcp/#the-published-schemas)向外公开。所有工具均会忽略 JSON5 注释。
+
+执行 `peppy repo refresh` 后，契约会按 `name:tag` 缓存，与文件名无关（通过 `peppy_schema: "contract/v1"` 识别）。运行 `peppy repo show <name>:<tag>` 可查看所有实现或消费该契约的节点（参见[查看查询匹配项](/zh-hans/advanced_guides/repositories/#show-what-a-query-matches)）。
+
+### 2. 实现契约的生产者 [#2-a-producer-that-implements-the-contract]
+
+生产者节点在 `manifest.implements` 中声明自己实现某份契约。每条声明通过 `(name, tag)` 指定契约，并为该槽位分配一个 `link_id`。随后，生产者必须在 `interfaces` 部分将契约中的**每一个**成员都显式列为由契约支撑的条目，并通过该 `link_id` 引用对应槽位：
+
+<Tabs>
+  <TabItem label="Python">
+    ```json5
+    // realsense_d405/peppy.json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "realsense_d405",
+        tag: "v1",
+        description: ["The driver of an Intel RealSense D405 depth camera. It needs a D405 on a USB port of its machine."],
+        implements: [
+          { name: "depth_camera", tag: "v1", link_id: "cam" },
+        ],
+      },
+      interfaces: {
+        topics: {
+          emits: [
+            { link_id: "cam", name: "video_stream" },
+          ],
+        },
+        services: {
+          exposes: [
+            { link_id: "cam", name: "video_stream_info" },
+          ],
+        },
+      },
+      execution: {
+        language: "python",
+        build_cmd: ["uv", "sync"],
+        run_cmd: ["uv", "run", "realsense_d405"],
+      },
+    }
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```json5
+    // realsense_d405/peppy.json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "realsense_d405",
+        tag: "v1",
+        description: ["The driver of an Intel RealSense D405 depth camera. It needs a D405 on a USB port of its machine."],
+        implements: [
+          { name: "depth_camera", tag: "v1", link_id: "cam" },
+        ],
+      },
+      interfaces: {
+        topics: {
+          emits: [
+            { link_id: "cam", name: "video_stream" },
+          ],
+        },
+        services: {
+          exposes: [
+            { link_id: "cam", name: "video_stream_info" },
+          ],
+        },
+      },
+      execution: {
+        language: "rust",
+        build_cmd: ["cargo", "build", "--release"],
+        run_cmd: ["./target/release/realsense_d405"],
+      },
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+由契约支撑的条目形式为 `{link_id, name}`，并可附带[下文](#refining-the-contracts-generic-arrays)介绍的可选 `refine` 块；在 `topics.emits` 中还可附带可选的 `rate_hz`，用于指定该节点发布此话题的[频率](/zh-hans/advanced_guides/stack_topics/#declaring-the-rate-of-a-topic)，覆盖契约文档中的频率。描述、消息结构、QoS 以及[保留策略](/zh-hans/advanced_guides/topics/#retaining-the-latest-value)均完全来自契约文档，而不能写在节点清单中：在契约支撑条目上内联填写 `description`、`message_format`、`qos_profile`、`retention` 或服务/动作负载字段都会在解析时被拒绝。`name` 是严格选择器，必须与契约中声明的成员名逐字节一致。
+
+注意，生产者节点的名称是 `realsense_d405`，而不是 `depth_camera`，两者之间没有任何命名关联。让 `realsense_d405` 成为有效 `depth_camera` 的唯一依据，是它显式声明了 `implements`。运行 `peppy node sync` 后，代码生成器会生成与原生声明完全相同的 `video_stream` 和 `video_stream_info` 模块，并嵌套在实现槽位的 `link_id` 之下（`emitted_topics/cam/video_stream`），而非嵌套在契约名称或标签之下。
+
+#### 必须完整覆盖 [#full-coverage-is-mandatory]
+
+引用某个槽位的所有契约支撑条目必须完整覆盖该契约的每一个成员，每个成员出现且仅出现一次，不得多出额外条目。部分实现会在 `node add` / `node sync` 阶段被拒绝，并为每个不完整的槽位一次性汇总输出完整差异，同时列出所有缺失、未知、重复和类型错误的条目：
+
+```
+contract `uvc_camera:v1` (implements slot `cam`) is not fully implemented: every
+contract member needs exactly one contract-backed entry in `interfaces`
+referencing link_id `cam`; missing: [video_stream_info (service), set_contrast (service)]
+```
+
+这正是显式条目设计的初衷：只需阅读节点的 `peppy.json5` 即可一目了然地看到它实际发布和暴露了哪些接口，并由守护进程强制保证列表完整无缺。
+
+#### `link_id` 规则 [#link_id-rules]
+
+`implements` 的 `link_id` 与 `depends_on.{nodes,contracts,daemon,pairings,pairing_observers}` 的 `link_id` 共用同一个扁平命名空间，冲突会在解析时被拒绝。引用方向同样受约束：
+
+- `services.exposes` 和 `actions.exposes` 只能引用 `manifest.implements` 槽位。
+- `topics.emits` 可以引用 `manifest.implements` 槽位或 `depends_on.pairings` 槽位，因为[配对](/zh-hans/advanced_guides/pairing/)角色既会发布文档中定义的话题，也会消费话题。
+- `services.consumes` 和 `actions.consumes` 只能引用 `depends_on.{nodes,contracts}` 槽位；配对文档仅声明话题，因此不存在可消费的服务或动作。
+- `topics.consumes` 除了上述槽位外，还可以引用 `depends_on.pairings` 槽位（指定对端角色发布的话题）或 `depends_on.pairing_observers` 槽位（指定被观察角色发布的话题）。
+
+请为 `implements` 槽位选择简洁且语义清晰的短名称（如 `cam`、`collision`、`hw_ready`、`moves`），与消费端风格保持一致，不必照抄契约名称。
+
+单个节点可以在不同的 `link_id` 下同时实现多个契约（例如同时实现 `depth_camera:v1` 和 `uvc_camera:v1`），从而能够满足请求其中任一契约的消费者槽位。每个节点对同一个契约 `(name, tag)` 最多只能实现一次；需要提供同一种能力的多个实例时，应使用多个节点实例或[配对](/zh-hans/advanced_guides/pairing/)，而不是重复声明 `implements`。节点也可以在实现某个契约的同时，在另一个 `link_id` 下依赖同一份契约（即中继形态）。
+
+同一生产者上允许原生条目与契约支撑条目重名：两者在生成模块、模式键和线缆键中均处于独立命名空间，互不冲突。
+
+#### 细化契约中的通用数组 [#refining-the-contracts-generic-arrays]
+
+当数组长度取决于具体实现设备而非接口本身时，契约会将该数组保留为通用长度。例如，`limb_motion` 契约声明 `joint_positions: { $type: "array", $items: "f64" }` 并说明“机械臂的每个关节对应一项”，因为面向所有机械臂的契约无法预知每条臂有多少个关节。驱动某款特定机械臂的节点明确知道关节数，因此可以在条目上通过 `refine` 块将其固定：
+
+```json5
+actions: {
+  exposes: [
+    {
+      link_id: "moves",
+      name: "move_arm_joints",
+      // This arm has seven joints: pin the contract's generic joint vectors.
+      refine: {
+        goal_service: { request_message_format: { joint_positions: { $length: 7 } } },
+        result_service: { response_message_format: { final_joint_positions: { $length: 7 } } },
+      },
+    },
+  ],
+},
+```
+
+`refine` 块逐层镜像成员结构直至目标数组，并在叶子节点处填写 `{ $length: N }`：话题条目细化 `message_format`，服务条目细化 `request_message_format` 和/或 `response_message_format`，动作条目细化 `goal_service`、`feedback_topic` 和/或 `result_service`。嵌套对象通过字段名深入，对象数组通过 `$items` 深入：
+
+```json5
+refine: {
+  message_format: {
+    arm: { joint_positions: { $length: 7 } },
+    fingers: { $items: { joint_positions: { $length: 3 } } },
+  },
+},
+```
+
+生成的代码保持契约原有结构不变，仅应用指定的长度约束：在 Rust 中生成 `[f64; 7]` 而非 `Vec<f64>`，在 Python 中生成带长度校验的 `list[float]`，与原生 `$length: 7` 的效果完全相同。消费者仍按原始契约生成代码并保持通用性。双方可以无缝互通，因为定长数组与变长数组共享同一线缆编码，`$length` 仅固定细化方自身的类型并增加长度校验。如果收到的目标消息数组长度不符，生成的动作服务端会在调用节点自身的目标处理函数之前直接拒绝，处理方式与其他解码失败的目标一致（参见[处理目标](/zh-hans/advanced_guides/actions/#handling-goals)）。细化对外部不可见：MCP 暴露模式、`stack benchmark` 以及启动时的绑定校验读取的都是原始契约文档。
+
+`refine` 块的内容会在 `node add` / `node sync` 解析契约时进行校验，并一次性报告单个条目的全部问题：
+
+- 每个被固定长度的路径都必须指向契约中声明的通用数组：如果契约本身已经固定了该数组长度，无论长度是否一致都会被拒绝，因为该长度归契约所有；
+- 数组元素必须是标量类型（与原生 `$length` 规则一致）：`string`、`bytes`、`time` 以及对象元素不支持固定长度；
+- `$items` 只能进入对象数组，嵌套字段名只能进入对象。
+
+```
+entry `move_arm_joints` (link_id `moves`) refines contract `limb_motion:v1` in ways the document
+does not admit: `goal_service.request_message_format.arm_id`: `$length` and `$items` apply to
+arrays, but the document declares a `u8`; `result_service.response_message_format.position`:
+the document already fixes the length at 3
+```
+
+系统会先报告槽位覆盖完整性错误；只有槽位列出了正确的成员后，才会继续校验细化块。细化块自身的结构（叶子节点只能是 `$length`、不允许空块、内部不允许出现 `$type` 等结构修饰符）会在解析时校验；在原生条目上使用 `refine` 同样会在解析时被拒绝，因为原生条目拥有自己的结构，应直接在 `message_format` 中设置 `$length`。
+
+消费端同样支持细化：如果消费者明确知道自己将绑定的设备规格，也可以在 `topics.consumes`、`services.consumes` 或 `actions.consumes` 的 `depends_on.contracts` 条目上使用相同的 `refine` 块。但 `depends_on.nodes` 条目不支持细化，因为节点依赖直接解析为生产者的原生结构并原样使用。配对支撑的条目也支持以相同方式细化配对文档中的话题，参见[配对](/zh-hans/advanced_guides/pairing/#refining-the-pairings-generic-arrays)。
+
+### 3. 依赖契约的消费者 [#3-a-consumer-that-depends-on-the-contract]
+
+消费者通过 `manifest.depends_on.contracts`（而不是 `depends_on.nodes`）引用契约。每条契约依赖都带有 `link_id`（与节点依赖一样），但其 `(name, tag)` 指定的是契约而非具体的生产者节点：
+
+<Tabs>
+  <TabItem label="Python">
+    ```json5
+    // video_reconstruction/peppy.json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "video_reconstruction",
+        tag: "v1",
+        description: ["A node that makes a video from the frames of one depth camera. It needs no device."],
+        depends_on: {
+          contracts: [
+            { name: "depth_camera", tag: "v1", link_id: "rear_camera" },
+          ],
+        },
+      },
+      interfaces: {
+        topics: {
+          consumes: [
+            {
+              name: "video_stream",
+              link_id: "rear_camera",
+            },
+          ],
+        },
+      },
+      execution: {
+        language: "python",
+        build_cmd: ["uv", "sync"],
+        run_cmd: ["uv", "run", "video_reconstruction"],
+      },
+    }
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```json5
+    // video_reconstruction/peppy.json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "video_reconstruction",
+        tag: "v1",
+        description: ["A node that makes a video from the frames of one depth camera. It needs no device."],
+        depends_on: {
+          contracts: [
+            { name: "depth_camera", tag: "v1", link_id: "rear_camera" },
+          ],
+        },
+      },
+      interfaces: {
+        topics: {
+          consumes: [
+            {
+              name: "video_stream",
+              link_id: "rear_camera",
+            },
+          ],
+        },
+      },
+      execution: {
+        language: "rust",
+        build_cmd: ["cargo", "build", "--release"],
+        run_cmd: ["./target/release/video_reconstruction"],
+      },
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+消费者从不指定具体的生产者节点，只声明所需契约，由启动器完成匹配。
+
+#### 节点依赖仅暴露原生接口 [#node-dependencies-expose-native-interfaces-only]
+
+当某个消费条目的 `link_id` 指向 `depends_on.nodes` 槽位时，它只会针对生产者的**原生**（无 `link_id`）条目进行解析。由契约支撑的接口只能通过 `depends_on.contracts` 槽位消费。两个命名空间互不重叠，因此无需记忆任何优先级规则：如果试图通过节点依赖消费生产者仅以契约方式提供的接口，解析会直接失败，并提示应改为声明对应的契约依赖。这使得线缆寻址始终清晰无歧义：节点依赖消费始终按节点寻址，契约依赖消费始终按契约寻址。
+
+## 绑定实现契约的生产者 [#binding-an-implementing-producer]
+
+绑定时的匹配判定条件很简单：*只要生产者的 `manifest.implements` 包含槽位所要求的 `(name, tag)`，该生产者即满足该契约槽位*。生产者自身的节点名称无关紧要：实现了 `depth_camera:v1` 的 `zed_2i:v1` 节点与同样实现该契约的 `realsense_d405:v1` 节点在 `depth_camera:v1` 槽位上完全等价。
+
+此外，两个实例必须使用同一个时钟。如果某条绑定的生产者和消费者解析到不同的[时钟域](/zh-hans/advanced_guides/system_clock/#clock-domains)，系统会在启动任何节点之前拒绝该绑定，因为跨时钟域传递的时间戳对另一端毫无意义。
+
+### 绑定契约槽位 [#binding-a-contract-slot]
+
+使用 `--link link_id@producer_instance_id`（或在启动器中配置 `links:` 条目）即可绑定契约槽位，目标值指向某个所属节点实现了该契约的实例：
+
+```json5
+// peppy_launcher.json5
+{
+  peppy_schema: "launcher/v1",
+  description: ["A RealSense D405 camera and a video reconstruction of its frames. It needs a D405 on a USB port."],
+  deployments: [
+    {
+      source: { name: "realsense_d405:v1" },
+      instances: [{ instance_id: "depth_cam_inst1" }],
+    },
+    {
+      source: { name: "video_reconstruction:v1" },
+      instances: [{
+        instance_id: "video_rec_1",
+        links: { rear_camera: "depth_cam_inst1" },
+      }],
+    },
+  ],
+}
+```
+
+命令行下的等价用法如下，将消费者链接到已运行的生产者实例：
+
+```sh
+peppy node run --instance-id depth_cam_inst1 realsense_d405:v1
+peppy node run --instance-id=video_rec_1 --link rear_camera@depth_cam_inst1 video_reconstruction:v1
+```
+
+如果 `depth_cam_inst1` 对应的节点并未声明 `implements`，启动器会报 `BindingContractNotImplemented` 错误并拒绝绑定，同时指出期望的契约和生产者实际的 `(name, tag)`。节点名称本身**不会**起作用：即便节点本身就叫 `depth_camera:v1`，只要它没有显式声明 `implements: [{ depth_camera, v1, link_id }]`，就会被当作未实现该契约的普通节点处理。
+
+### 每个实现生产者对应一个槽位 [#one-slot-per-implementing-producer]
+
+单个槽位可以绑定多少个实现生产者取决于其声明的[基数](/zh-hans/advanced_guides/topics/#dependency-cardinality)：默认为恰好一个，`zero_or_one` 为至多一个，`one_or_more` / `zero_or_more` 为由应用选定的一组生产者。需要从多个实现生产者读取数据的消费者，既可以为每个生产者声明一个独立契约槽位（从而在代码中赋予各自不同的角色），也可以声明一个多基数槽位，通过同一套 API 绑定整组生产者。无论哪种方式，契约槽位都非常适合成员由应用控制的多对一消费场景，例如遥测、监控或读取启动器指定的一组数据源。每个声明为 `one` / `one_or_more` 的槽位都必须绑定，`zero_or_one` 槽位必须绑定或显式声明为空置，任何遗漏都会导致启动被拒绝。（如果需要在两个特定实例之间建立独占的 1:1 双向关系，请改用[配对](/zh-hans/advanced_guides/pairing/)。）
+
+```json5
+manifest: {
+  depends_on: {
+    contracts: [
+      { name: "depth_camera", tag: "v1", link_id: "left_cam" },
+      { name: "depth_camera", tag: "v1", link_id: "right_cam" },
+      { name: "depth_camera", tag: "v1", link_id: "overhead_cam" },
+    ],
+  },
+}
+```
+
+每条绑定的键名直接对应各自槽位的 `link_id`，且每个绑定的生产者都必须实现对应契约。路由规则与节点依赖完全一致，参见[绑定与路由](/zh-hans/advanced_guides/topics/#bindings-and-routing)。
+
+#### 同一节点标识下的多个生产者实例 [#multiple-producer-instances-under-the-same-node-identity]
+
+常见场景之一是在同一台机器人上运行同一个实现节点的多个实例（例如接入三台 `realsense_d405:v1` 相机）。每台相机占用一个独立槽位：消费者为每台相机声明一条契约依赖，并通过各自的 `link_id` 消费对应话题：
+
+<Tabs>
+  <TabItem label="Python">
+    ```json5
+    // video_reconstruction/peppy.json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "video_reconstruction",
+        tag: "v1",
+        description: ["A node that makes one video from the frames of three depth cameras: front, back left and back right. It needs no device."],
+        depends_on: {
+          contracts: [
+            { name: "depth_camera", tag: "v1", link_id: "front" },
+            { name: "depth_camera", tag: "v1", link_id: "back_left" },
+            { name: "depth_camera", tag: "v1", link_id: "back_right" },
+          ],
+        },
+      },
+      interfaces: {
+        topics: {
+          consumes: [
+            { name: "video_stream", link_id: "front" },
+            { name: "video_stream", link_id: "back_left" },
+            { name: "video_stream", link_id: "back_right" },
+          ],
+        },
+      },
+      execution: {
+        language: "python",
+        build_cmd: ["uv", "sync"],
+        run_cmd: ["uv", "run", "video_reconstruction"],
+      },
+    }
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```json5
+    // video_reconstruction/peppy.json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "video_reconstruction",
+        tag: "v1",
+        description: ["A node that makes one video from the frames of three depth cameras: front, back left and back right. It needs no device."],
+        depends_on: {
+          contracts: [
+            { name: "depth_camera", tag: "v1", link_id: "front" },
+            { name: "depth_camera", tag: "v1", link_id: "back_left" },
+            { name: "depth_camera", tag: "v1", link_id: "back_right" },
+          ],
+        },
+      },
+      interfaces: {
+        topics: {
+          consumes: [
+            { name: "video_stream", link_id: "front" },
+            { name: "video_stream", link_id: "back_left" },
+            { name: "video_stream", link_id: "back_right" },
+          ],
+        },
+      },
+      execution: {
+        language: "rust",
+        build_cmd: ["cargo", "build", "--release"],
+        run_cmd: ["./target/release/video_reconstruction"],
+      },
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+接着由启动器将每个槽位绑定到对应的生产者实例：
+
+```json5
+// peppy_launcher.json5
+{
+  peppy_schema: "launcher/v1",
+  description: ["Three RealSense D405 cameras, front, back left and back right, and one video reconstruction of their frames. It needs the three cameras."],
+  deployments: [
+    {
+      source: { name: "realsense_d405:v1" },
+      instances: [
+        { instance_id: "rs_front" },
+        { instance_id: "rs_back_left" },
+        { instance_id: "rs_back_right" },
+      ],
+    },
+    {
+      source: { name: "video_reconstruction:v1" },
+      instances: [
+        {
+          instance_id: "recon_1",
+          links: {
+            front: "rs_front",
+            back_left: "rs_back_left",
+            back_right: "rs_back_right",
+          },
+        },
+      ],
+    },
+  ],
+}
+```
+
+三条绑定分别接入三个槽位，消费者通过 `front`、`back_left` 和 `back_right` 槽位下生成的 `video_stream` 模块接收数据流。如果额外启动第四台未绑定到任何槽位的相机，它的数据不会送达任何消费者：只有被绑定的生产者才会向槽位供数。
+
+在消费者代码中，每个消费话题的 API 都会随消息负载一并返回**生产者的完整 `(core_node, instance_id)` 标识**。消费者绝不应硬编码启动器里的实例 ID，只需将返回的标识用作运行时键来维护每个生产者的状态（例如最新帧、帧计数、最近接收时间戳等），这样启动器日后将槽位改绑到另一个实现实例时，消费者代码无需任何修改。
+
+<Tabs>
+  <TabItem label="Python">
+    ```python
+    import asyncio
+
+    from peppylib import ProducerRef
+    from peppygen.consumed_topics.front import video_stream as front_video_stream
+    from peppygen.consumed_topics.back_left import video_stream as back_left_video_stream
+    from peppygen.consumed_topics.back_right import video_stream as back_right_video_stream
+
+    frames_by_producer: dict[ProducerRef, Frame] = {}
+
+    async def pump(subscription):
+        async for producer, frame in subscription:
+            # Key by the returned ProducerRef (its full core_node/instance_id
+            # identity); do not compare against a hard-coded name.
+            frames_by_producer[producer] = frame
+            reconstruct(frames_by_producer)
+
+    await asyncio.gather(
+        pump(await front_video_stream.subscribe(node_runner)),
+        pump(await back_left_video_stream.subscribe(node_runner)),
+        pump(await back_right_video_stream.subscribe(node_runner)),
+    )
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use peppygen::consumed_topics::{
+        front::video_stream as front_video_stream,
+        back_left::video_stream as back_left_video_stream,
+        back_right::video_stream as back_right_video_stream,
+    };
+    use peppylib::messaging::ProducerRef;
+    use std::collections::HashMap;
+
+    let mut frames_by_producer: HashMap<ProducerRef, Frame> = HashMap::new();
+
+    let mut front = front_video_stream::subscribe(&node_runner).await?;
+    let mut back_left = back_left_video_stream::subscribe(&node_runner).await?;
+    let mut back_right = back_right_video_stream::subscribe(&node_runner).await?;
+
+    loop {
+        let next = tokio::select! {
+            next = front.next() => next?,
+            next = back_left.next() => next?,
+            next = back_right.next() => next?,
+        };
+        let Some((producer, frame)) = next else { break };
+        // Key by the returned producer identity; do not compare against a
+        // hard-coded name.
+        frames_by_producer.insert(producer, frame);
+        reconstruct(&frames_by_producer);
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+当多个生产者混合了不同节点类型时，只要它们各自实现了 `depth_camera:v1`，上述机制同样适用：启动器可以将 `front` 绑定到 `realsense_d405:v1` 实例，将 `back_left` 绑定到 `zed_2i:v1` 实例，因为匹配只看 `implements` 声明，不看节点标识。随每条消息返回的 `(core_node, instance_id)` 标识依然能精确定位具体生产者，与背后的节点实现无关。
+
+## `sha256` 固定 [#sha256-pinning]
+
+生产者和消费者双方都可以选择通过 `sha256` 固定到契约的特定修订版本：
+
+```json5
+// consumer side
+depends_on: {
+  contracts: [{ name: "depth_camera", tag: "v1", sha256: "aaaa…", link_id: "rear_camera" }],
+}
+
+// producer side
+manifest: {
+  implements: [{ name: "depth_camera", tag: "v1", sha256: "aaaa…", link_id: "cam" }],
+}
+```
+
+双方在缓存解析阶段会各自独立校验自己的 `sha256` 是否与磁盘上的契约文档匹配。如果固定版本不在缓存中，Peppy 会拒绝启动该节点。两端之间不做交叉比对：只要各自通过自身校验，固定了 `sha256` 的生产者与未固定的消费者依然可以正常绑定。`peppy repo show <name>:<tag>` 会在已发布文档的指纹旁列出每个实现者和消费者所固定的值，因此在同步之前就能提前发现会导致同步失败的固定值。
+
+## 实战示例：多相机重建 [#worked-example-multi-camera-reconstruction]
+
+将上述各部分组合起来，一个典型结构如下所示：
+
+```
+┌─ depth_camera:v1 (contract)
+│   topics: [video_stream]
+│   services: [video_stream_info]
+│
+├─ realsense_d405:v1          (node)  implements: [{depth_camera, v1, link_id: cam}]
+├─ zed_2i:v1                  (node)  implements: [{depth_camera, v1, link_id: cam}]
+└─ mujoco_depth_camera_sim:v1 (node)  implements: [{depth_camera, v1, link_id: cam}]
+
+video_reconstruction:v1 (consumer)
+   depends_on.contracts: [
+     { depth_camera, v1, link_id: left_cam },
+     { depth_camera, v1, link_id: right_cam },
+     { depth_camera, v1, link_id: overhead_cam },
+   ]
+```
+
+启动器可以将这三个槽位连接到任意组合的实现生产者：
+
+```json5
+{
+  peppy_schema: "launcher/v1",
+  description: ["Two RealSense D405 cameras and a ZED 2i camera, and a video reconstruction of their frames. It needs the three cameras."],
+  deployments: [
+    {
+      source: { name: "realsense_d405:v1" },
+      instances: [
+        { instance_id: "rs_left" },
+        { instance_id: "rs_right" },
+      ],
+    },
+    {
+      source: { name: "zed_2i:v1" },
+      instances: [
+        { instance_id: "zed_overhead" },
+      ],
+    },
+    {
+      source: { name: "video_reconstruction:v1" },
+      instances: [
+        {
+          instance_id: "recon_1",
+          links: {
+            left_cam: "rs_left",
+            right_cam: "rs_right",
+            overhead_cam: "zed_overhead",
+          },
+        },
+      ],
+    },
+  ],
+}
+```
+
+每条绑定的键名直接对应其槽位的 `link_id`，启动器会校验每个目标是否实现了 `depth_camera:v1`：`rs_left` 和 `rs_right` 通过 `realsense_d405:v1` 满足要求，`zed_overhead` 通过 `zed_2i:v1` 满足要求。节点标识本身并不重要，关键只在于 `implements` 声明。
+
+在启动器中把 `realsense_d405:v1` 替换成 `mujoco_depth_camera_sim:v1` 时，消费者节点完全不需要改动，因为两者实现同一契约，绑定关系保持不变。
+
+节点栈运行起来后，这些经由契约解析出的依赖会与直接依赖一并呈现在工具输出中：`peppy stack list` 会在 **Dependencies** 一节中列出它们，并附注 `(via depth_camera:v1 contract implementation)`；[`peppy stack benchmark`](/zh-hans/advanced_guides/stack_benchmark/) 会沿解析后的依赖边测量每个消费的话题、服务和动作；[`peppy stack topics`](/zh-hans/advanced_guides/stack_topics/) 会显示每个契约话题的频率、丢包和投递延迟。`peppy stack benchmark` 使用粗箭头 `➔` 表示契约实现边，以区别于直接 `depends_on.nodes` 边（`→`）；而在 `peppy stack list` 中所有依赖边均使用 `➔`，通过 `(via ...)` 标注来区分经由契约解析的依赖。
+
+## 调用方驱动的环路会被拒绝 [#caller-driven-cycles-are-rejected]
+
+契约依赖被刻意设计为对节点依赖图不可见，从而允许两个节点互相依赖对方的契约而不会构成静态结构环路（[配对](/zh-hans/advanced_guides/pairing/)依赖的正是这一特性）。对于**话题**而言这始终是安全的：话题依赖是被动的（“发布什么就接收什么”），两个节点可以互相订阅对方的话题而不存在运行时先后等待。
+
+**服务和动作则不同。** 消费服务或动作契约意味着“主动调用提供方并等待其回复”。如果两个节点各自调用对方提供的服务（或动作），就会形成谁都在等谁的请求/响应死锁。通过契约中转虽然把环路从静态图中隐藏了，却并没有消除死锁。因此，Peppy 会单独重建所有*调用方驱动*的边，将每条契约依赖经由 `manifest.implements` 解析到对应的实现提供方，一旦发现服务/动作环路就会直接拒绝。
+
+### 被拒绝的示例 [#an-example-that-is-rejected]
+
+两份服务契约，分别由两个节点提供：
+
+```json5
+// pose_service/peppy.json5 (contract)
+{
+  peppy_schema: "contract/v1",
+  manifest: { name: "pose_service", tag: "v1", description: ["The pose of a robot on its map."] },
+  interfaces: {
+    services: [
+      {
+        name: "current_pose",
+        description: "The current position and heading of the robot on the map.",
+        response_message_format: { x: "f64", y: "f64", theta: "f64" },
+      },
+    ],
+  },
+}
+
+// obstacle_service/peppy.json5 (contract)
+{
+  peppy_schema: "contract/v1",
+  manifest: { name: "obstacle_service", tag: "v1", description: ["The obstacles of a map."] },
+  interfaces: {
+    services: [
+      {
+        name: "nearest_obstacle",
+        description: "The distance and the bearing of the obstacle nearest to a point of the map.",
+        request_message_format: { x: "f64", y: "f64" },
+        response_message_format: { distance: "f64", bearing: "f64" },
+      },
+    ],
+  },
+}
+```
+
+`localizer` 提供 `pose_service` 并*调用* `obstacle_service`；`mapper` 提供 `obstacle_service` 并*调用* `pose_service`。两个节点各自实现所提供的契约并通过 `link_id` 消费对方服务，结构与双向话题几乎一致，只是两边消费的都是**服务**：
+
+<Tabs>
+  <TabItem label="Python">
+    ```json5
+    // localizer/peppy.json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "localizer",
+        tag: "v1",
+        description: ["A localizer: it gives the pose of the robot on the map, and asks the mapper for the nearest obstacle."],
+        implements: [
+          { name: "pose_service", tag: "v1", link_id: "pose_out" }, // provides current_pose
+        ],
+        depends_on: {
+          contracts: [
+            { name: "obstacle_service", tag: "v1", link_id: "obstacles" },
+          ],
+        },
+      },
+      interfaces: {
+        services: {
+          exposes: [
+            { link_id: "pose_out", name: "current_pose" },
+          ],
+          consumes: [
+            { name: "nearest_obstacle", link_id: "obstacles" }, // calls mapper
+          ],
+        },
+      },
+      execution: {
+        language: "python",
+        build_cmd: ["uv", "sync"],
+        run_cmd: ["uv", "run", "localizer"],
+      },
+    }
+
+    // mapper/peppy.json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "mapper",
+        tag: "v1",
+        description: ["A mapper: it gives the obstacle nearest to a point, and asks the localizer for the pose of the robot."],
+        implements: [
+          { name: "obstacle_service", tag: "v1", link_id: "obstacles_out" }, // provides nearest_obstacle
+        ],
+        depends_on: {
+          contracts: [
+            { name: "pose_service", tag: "v1", link_id: "pose" },
+          ],
+        },
+      },
+      interfaces: {
+        services: {
+          exposes: [
+            { link_id: "obstacles_out", name: "nearest_obstacle" },
+          ],
+          consumes: [
+            { name: "current_pose", link_id: "pose" }, // calls localizer
+          ],
+        },
+      },
+      execution: {
+        language: "python",
+        build_cmd: ["uv", "sync"],
+        run_cmd: ["uv", "run", "mapper"],
+      },
+    }
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```json5
+    // localizer/peppy.json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "localizer",
+        tag: "v1",
+        description: ["A localizer: it gives the pose of the robot on the map, and asks the mapper for the nearest obstacle."],
+        implements: [
+          { name: "pose_service", tag: "v1", link_id: "pose_out" }, // provides current_pose
+        ],
+        depends_on: {
+          contracts: [
+            { name: "obstacle_service", tag: "v1", link_id: "obstacles" },
+          ],
+        },
+      },
+      interfaces: {
+        services: {
+          exposes: [
+            { link_id: "pose_out", name: "current_pose" },
+          ],
+          consumes: [
+            { name: "nearest_obstacle", link_id: "obstacles" }, // calls mapper
+          ],
+        },
+      },
+      execution: {
+        language: "rust",
+        build_cmd: ["cargo", "build", "--release"],
+        run_cmd: ["./target/release/localizer"],
+      },
+    }
+
+    // mapper/peppy.json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "mapper",
+        tag: "v1",
+        description: ["A mapper: it gives the obstacle nearest to a point, and asks the localizer for the pose of the robot."],
+        implements: [
+          { name: "obstacle_service", tag: "v1", link_id: "obstacles_out" }, // provides nearest_obstacle
+        ],
+        depends_on: {
+          contracts: [
+            { name: "pose_service", tag: "v1", link_id: "pose" },
+          ],
+        },
+      },
+      interfaces: {
+        services: {
+          exposes: [
+            { link_id: "obstacles_out", name: "nearest_obstacle" },
+          ],
+          consumes: [
+            { name: "current_pose", link_id: "pose" }, // calls localizer
+          ],
+        },
+      },
+      execution: {
+        language: "rust",
+        build_cmd: ["cargo", "build", "--release"],
+        run_cmd: ["./target/release/mapper"],
+      },
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+这两条调用方驱动的边形成了一个闭环：
+
+```
+localizer ── calls obstacle_service (nearest_obstacle) ──▶ mapper
+    ▲                                                        │
+    └────────── calls pose_service (current_pose) ◀──────────┘
+```
+
+无论先添加哪一个节点，添加第二个节点时都会触发 `ServiceActionContractCycle` 错误而被拒绝。违规节点**不会**被提交，节点栈保持原样：
+
+```
+service dependency cycle through contracts involving localizer:v1 -> mapper:v1 (closing dependency `obstacle_service:v1`). service request/response cycles deadlock and are not allowed; only topics may be bidirectional. If these providers are not actually cross-bound, pin the binding or split the contract.
+```
+
+无论采用哪种编排方式，这一拒绝规则都会生效：直接通过 `depends_on.nodes`、通过契约、通过启动器（`peppy stack launch`），或是分多条命令逐个添加。逐个启动节点并不能绕过该规则：添加第一个节点时因为其提供方尚未加入所以能够成功，但只要第二个节点加入使双向调用变得可解析，守护进程的全栈检查就会发现环路并拒绝该节点。
+
+### 检查的两项特性 [#two-properties-of-the-check]
+
+- **保守检查（类型级）。** 该检查基于节点标识及其声明的 `implements` 进行推断，而不考虑某条具体 `--link` 最终绑定到哪个生产者。如果某份服务或动作契约有多个实现提供方，即便只有其中一个构成了环路，整个配置仍会被拒绝，因为*任意*实现提供方都可能被绑定进该环路槽位。如果遇到此情况，请将绑定固定到不会成环的提供方，或拆分契约，把会成环的能力从共享契约中分离出去。
+- **话题永不计入环路。** 只有作为*服务*或*动作*消费的链接才会形成调用方驱动的边。同样的两个节点如果改成以**话题**方式互相消费对方的 `link_id`，则会被完全允许，因为被动订阅不会死锁，而[配对](/zh-hans/advanced_guides/pairing/)正是建立在这一基础之上。
+
+### 如何修复 [#how-to-fix-it]
+
+如果两个节点确实需要双向交换数据，请以无调用方驱动环路的方式建模：
+
+- 至少将一个方向改为**话题**流而非服务或动作：被动订阅永远不会死锁。如果两个节点之间构成独占的 1:1 关系，请将双向交互建模为[配对](/zh-hans/advanced_guides/pairing/)。
+- 或者将请求/响应交互建模为[动作](/zh-hans/advanced_guides/actions/)：动作在结构上是单向依赖的（客户端依赖服务端），天然不需要反向边。
+
+关于话题、服务与动作三者差异的完整说明，请参见[为什么只支持话题？](/zh-hans/advanced_guides/pairing/#why-topics-only)。
+
+## 契约实现不是什么 [#what-contract-implementation-is-not]
+
+- **实现必须是显式的。** 即使一个节点原生发布了 `video_stream` 且每个字段完全匹配，只要它没有声明 `implements: [{ depth_camera, v1, link_id }]`，就**不能**满足 `depth_camera:v1` 契约槽位。契约依赖的是显式的 `implements` 声明和显式的逐成员条目，而不是结构上的鸭子类型。
+- **节点标识本身无效。** 就算生产者的节点名和标签恰好与契约的 `(name, tag)` 相同，它也会被视同其他普通节点，只有声明了 `implements` 才能满足槽位。反之亦然：名为 `realsense_d405:v1` 的生产者只要实现了该契约，就可以立即满足 `depth_camera:v1` 槽位。
+- **实现不会通过节点依赖生效。** `depends_on.nodes` 始终按 `(name, tag)` 指定某个具体生产者节点，并且仅暴露该节点的*原生*接口；基于实现的匹配与按契约寻址的消费仅由 `depends_on.contracts` 引入。两者可以在同一个消费者上并存。

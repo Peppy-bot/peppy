@@ -1,0 +1,398 @@
+---
+title: 核心節點函式
+description: "從你自己的程式碼檢視執行中的 Peppy 堆疊：運作時間、主機資訊、即時節點圖，以及其守護程式目標所提供的守護程式介面"
+sidebar:
+  order: 12
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+每個 Peppy 堆疊都有一個**核心節點（core node）**，負責追蹤已新增的節點、執行中的執行個體，以及其所在主機的基本資訊。`peppylib` 提供兩個輔助函式，讓任何節點都能在執行時期查詢核心節點：
+
+- `info`：核心節點的強型別快照（運作時間、主機名稱、節點數、Git 版本、容器執行環境版本）。
+- `stack.list`：即時節點圖，包含提供服務之守護程式的主機名稱，以及每個節點所屬的核心節點、階段與執行中的執行個體。
+
+`info` 是單一頂層呼叫；`stack.list` 與其回傳的 `StackList` 型別位於 `stack` 子模組中。在 Rust 中為 `peppylib::info`、`peppylib::stack::list` 與 `peppylib::stack::StackList`；在 Python 中則透過 `from peppylib import info` 與 `from peppylib import stack`（接著使用 `stack.list`、`stack.StackList`）存取。它們不會由 `peppygen` 重新匯出，請直接從 `peppylib` 匯入。
+
+兩者都接受一個 `NodeRunner`，也就是節點透過 `NodeBuilder::new().run(...)` 收到的控制代碼（典型設定請見[服務指南](/zh-hant/advanced_guides/services/)）。
+
+此外，節點也能透過其資訊清單中的[守護程式目標](#daemon-targets)，使用 `peppygen` 自動產生的用戶端來呼叫 Peppy 提供的守護程式介面，例如 `robot_leases:v1` 的機隊清單與租約功能。
+
+## 適用時機 [#when-to-use-these]
+
+- **執行時期檢視執行個體**：節點可呼叫 `stack.list`，在執行時期探索某個相依項目目前有多少個執行個體正在運行以及各自的執行個體 ID。舉例來說，路由或負載平衡節點可以走訪 `graph.nodes`，找出 `name` 符合目標的項目，再讀取其 `instances`（僅保留 `state` 為 `"running"` 的項目）來決定將工作派送至何處。
+- **健康度檢查與儀表板**：`info` 回傳運作時間、主機名稱、節點數、Git 版本與容器執行環境版本，無需剖析日誌即可驅動狀態頁面或存活探針。
+- **拓撲檢視**：`stack.list` 以結構化資料回傳節點與相依邊，工具無需剖析 CLI 文字輸出即可篩選、繪製或分析節點圖。
+- **測試與開發工具**：需要斷言「節點 X 已啟動且具備 N 個執行個體」或「圖中存在邊 A→B」的整合測試或 CLI 工具，可以直接使用與正式程式碼相同的輔助函式。
+
+## `info` [#info]
+
+`info` 會查詢核心節點的 `info` 服務並回傳強型別回應。
+
+回應包含以下欄位：
+
+- `uptime_secs`：核心節點已運作的秒數。
+- `core_node_name`、`core_node_instance_id`：核心節點的識別資訊。
+- `host_name`：託管該核心節點的主機名稱。
+- `node_count`：目前堆疊中的節點數量。
+- `git_version`：編譯該核心節點所依據的 Peppy 版本。
+- `container_info.apptainer_version`、`container_info.lima_version`：容器執行環境的版本資訊。
+- `messaging_port`：訊息層正在監聽的連接埠。
+
+第二個參數為逾時時間。Rust 接受任何可轉換為 `Option<Duration>` 的值；Python 接受以秒為單位的 `float`。傳入 `None`（或在 Python 中省略）即可使用預設的 10 秒。
+
+<Tabs>
+  <TabItem label="Python">
+    ```python title="src/my_node/__main__.py"
+    from peppygen import NodeBuilder, NodeRunner
+    from peppygen.parameters import Parameters
+    from peppylib import info
+
+
+    async def setup(_params: Parameters, node_runner: NodeRunner) -> None:
+        response = await info(node_runner, 3.0)
+        print(
+            f"{response.core_node_name} on {response.host_name}: "
+            f"{response.node_count} nodes, up {response.uptime_secs}s"
+        )
+
+
+    def main():
+        NodeBuilder().run(setup)
+
+
+    if __name__ == "__main__":
+        main()
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust title="src/main.rs"
+    use std::time::Duration;
+
+    use peppygen::{NodeBuilder, Parameters, Result};
+    use peppylib::info;
+
+    fn main() -> Result<()> {
+        NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+            let response = info(&node_runner, Duration::from_secs(3)).await?;
+            println!(
+                "{} on {}: {} nodes, up {}s",
+                response.core_node_name,
+                response.host_name,
+                response.node_count,
+                response.uptime_secs,
+            );
+            Ok(())
+        })
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+## `stack.list` [#stacklist]
+
+`stack.list` 會回傳包含八個欄位的 `StackList`：
+
+- `graph`：節點圖，內含每個節點的中繼資料與其受追蹤的執行個體。
+- `copies`：提供服務之守護程式目前執行的副本。
+- `copy_change`：目前鎖定該守護程式堆疊的副本加入或移除作業，包含其 `action`（`join` 或 `remove`）、副本的 `name` 與其 `option`；若無進行中的變更則為空。正在加入的副本直到加入完成後才會出現在 `copies` 中。
+- `launch_copies`：啟動該守護程式堆疊時最初啟動的副本清單，呈現各副本在啟動當下的設定（格式同 `copies`）。後續的加入或移除不會改變此欄位。
+- `shutdown_grace_secs`：該守護程式的協作關閉寬限期。
+- `core_node`：提供此堆疊快照之守護程式的核心節點名稱。
+- `instance_id`：該守護程式自身此輪啟動的執行個體 ID。
+- `host_name`：提供此堆疊快照之守護程式的主機名稱。
+
+每個節點項目包含 `core_node`、`name`、`tag`、`config_path`、選用的 `artifact_path`、`stage`（`Added`、`Building`、`Ready` 或 `Root`）以及 `instances`。
+
+每個執行個體包含 `instance_id`、`state`（`starting`、`running`、`restarting`、`finished`、`failed`）、`healthy`、`slot_bindings`、`pairing_slots`，以及其[重啟狀態](/zh-hant/guides/launch_files/#restart-policy)：
+- `restart` / `restart_origin`：實際生效的重啟原則（`"on_failure"` 或 `{ policy, max_restarts }`）與其來源（`instance`、`flag`、`node`、`launcher_root` 或 `default`）。
+- `restart_count`：重啟後的程序成功達到 `running` 狀態的次數。
+- `attempt`：目前的連續重啟嘗試計數器，上限為 `max_restarts`（健康運作滿 2 分鐘以上會重設為 1；執行 `peppy node remove` 時重設為 0）。
+- `last_exit`：前一個程序結束的原因（`{ code }`、`{ signal: { number, name, core_dumped } }`、`{ health_kill: { unanswered_secs } }`、`{ message }` 或 `null`）。
+- `running_since_ms` / `next_start_ms`：毫秒級 Unix 時間戳記（不適用時為 `null`）。
+
+`graph.edges` 中的每條邊連接相依節點與其被相依對象（[契約](/zh-hant/advanced_guides/contract_implementation/)邊帶有 `via_contract: "<name>:<tag>"`，直接的 `depends_on.nodes` 邊則為 `null`）。
+
+Rust 與 Python 存取節點圖的方式有所不同：
+
+- 在 Rust 中，`result.graph` 是強型別的 `SerializedNodeGraph`，具備 `nodes: Vec<SerializedNode>` 與 `edges: Vec<SerializedEdge>`。可直接存取欄位（`node.name`、`node.instances`），執行個體的重啟相關欄位位於 `restart_status`（`instance.restart_status.restart_count`），其原則可透過 `restart.policy()` 與 `restart.max_restarts()` 讀取。
+- 在 Python 中，`result.graph` 是結構相同的純 `dict`：`{"nodes": [...], "edges": [...]}`，以鍵名存取欄位（`node["name"]`、`node["instances"][0]["state"]`）。
+
+下方範例使用 `stack.list` 統計每個節點執行中的執行個體數量並列印其 ID，這是需要將工作派送給多個相依執行個體的路由或負載平衡節點的常見模式。
+
+<Tabs>
+  <TabItem label="Python">
+    ```python title="src/my_node/__main__.py"
+    from peppygen import NodeBuilder, NodeRunner
+    from peppygen.parameters import Parameters
+    from peppylib import stack
+
+
+    async def setup(_params: Parameters, node_runner: NodeRunner) -> None:
+        result = await stack.list(node_runner, 3.0)
+
+        print(f"served by {result.host_name}")
+
+        for node in result.graph["nodes"]:
+            running = [i for i in node["instances"] if i["state"] == "running"]
+            print(
+                f"{node['name']} on {node['core_node']} ({node['stage']}): "
+                f"{len(running)} running instance(s)"
+            )
+            for instance in running:
+                print(f"  - {instance['instance_id']}")
+
+
+    def main():
+        NodeBuilder().run(setup)
+
+
+    if __name__ == "__main__":
+        main()
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust title="src/main.rs"
+    use std::time::Duration;
+
+    use peppygen::{NodeBuilder, Parameters, Result};
+    use peppylib::stack;
+
+    fn main() -> Result<()> {
+        NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+            let result = stack::list(&node_runner, Duration::from_secs(3)).await?;
+
+            println!("served by {}", result.host_name);
+
+            for node in &result.graph.nodes {
+                println!(
+                    "{} on {} ({:?}): {} running instance(s)",
+                    node.name,
+                    node.core_node,
+                    node.stage,
+                    node.running_instance_ids().len(),
+                );
+                for instance_id in node.running_instance_ids() {
+                    println!("  - {instance_id}");
+                }
+            }
+            Ok(())
+        })
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+### 依 `(name, tag)` 查詢執行個體 [#looking-up-instances-by-name-tag]
+
+如果你已明確知道要查詢哪個相依節點，可以使用 `running_instance_ids_by_node(name, tag)` 省去手動走訪：Python 中位於 `StackList` 結果上，Rust 中則位於 `result.graph` 上。Rust 簽名為 `Result<Vec<&str>, NodeNotFound>`；Python 在找不到節點時則拋出 `KeyError`。在兩種語言中，回傳空清單（而非錯誤）表示該節點存在，但目前沒有任何執行個體處於 `running` 狀態：每個執行個體都在 `starting`、`restarting`，或已永久進入 `finished` 或 `failed`。路由器可在執行個體啟動或重啟期間暫時退避，並透過讀取圖中狀態區分「即將恢復的節點」與「已不會恢復的節點」。
+
+<Tabs>
+  <TabItem label="Python">
+    ```python title="src/my_node/__main__.py"
+    result = await stack.list(node_runner, 3.0)
+    try:
+        ids = result.running_instance_ids_by_node("router_target", "v1")
+    except KeyError as e:
+        print(e)
+    else:
+        if ids:
+            print(f"dispatch to {ids}")
+        else:
+            print("router_target:v1 is present but none of its instances is running")
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust title="src/main.rs"
+    let result = stack::list(&node_runner, Duration::from_secs(3)).await?;
+    match result.graph.running_instance_ids_by_node("router_target", "v1") {
+        Ok(ids) if !ids.is_empty() => println!("dispatch to {ids:?}"),
+        Ok(_) => println!("router_target:v1 is present but none of its instances is running"),
+        Err(err) => println!("{err}"),
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+:::note
+`info` 與 `stack.list` 的預設逾時皆為 10 秒。在對延遲敏感的路徑上呼叫時，請明確傳入逾時時間，避免回應緩慢或無法連線的核心節點拖住你的節點。
+:::
+
+## 守護程式目標 [#daemon-targets]
+
+節點可透過其資訊清單中的**守護程式目標（daemon target）**來呼叫**守護程式介面**，這類介面由 Peppy 守護程式直接提供，不由任何一般節點實作。守護程式介面是採用契約格式並直接編譯進 `peppy` 的文件；完整清單請參閱[Peppy 提供的介面](/zh-hant/advanced_guides/mcp/#the-interfaces-peppy-serves)。舉例來說，`robot_leases:v1` 提供機隊清單、機器人租約以及堆疊停機功能（參閱[機器人租約與停機機制](/zh-hant/advanced_guides/fleet/)）。
+
+### 宣告守護程式目標 [#declaring-a-daemon-target]
+
+`manifest.depends_on.daemon` 會列出節點的守護程式目標。每個項目以 `name` 與 `tag` 指定介面，並以 `link_id` 命名該目標插槽。接著節點在其 `interfaces` 的 `consumes` 清單中以相同的 `link_id` 列出要呼叫的成員，做法與[契約插槽](/zh-hant/advanced_guides/contract_implementation/#3-a-consumer-that-depends-on-the-contract)一致。以下這個租約持有者會列出機隊、租用機器人並維持一個 `lease` 目標：
+
+<Tabs>
+  <TabItem label="Python">
+    ```json5 title="lease_holder/peppy.json5"
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "lease_holder",
+        tag: "v1",
+        description: ["A lease holder: it lists the robots of the fleet and leases them, through the daemon. It needs no device."],
+        depends_on: {
+          daemon: [{ name: "robot_leases", tag: "v1", link_id: "fleet" }],
+        },
+      },
+      interfaces: {
+        services: {
+          consumes: [
+            { link_id: "fleet", name: "list" },
+            { link_id: "fleet", name: "take" },
+          ],
+        },
+        actions: {
+          consumes: [{ link_id: "fleet", name: "lease" }],
+        },
+      },
+      execution: {
+        language: "python",
+        build_cmd: ["uv", "sync"],
+        run_cmd: ["uv", "run", "lease_holder"],
+      },
+    }
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```json5 title="lease_holder/peppy.json5"
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "lease_holder",
+        tag: "v1",
+        description: ["A lease holder: it lists the robots of the fleet and leases them, through the daemon. It needs no device."],
+        depends_on: {
+          daemon: [{ name: "robot_leases", tag: "v1", link_id: "fleet" }],
+        },
+      },
+      interfaces: {
+        services: {
+          consumes: [
+            { link_id: "fleet", name: "list" },
+            { link_id: "fleet", name: "take" },
+          ],
+        },
+        actions: {
+          consumes: [{ link_id: "fleet", name: "lease" }],
+        },
+      },
+      execution: {
+        language: "rust",
+        build_cmd: ["cargo", "build", "--release"],
+        run_cmd: ["./target/release/lease_holder"],
+      },
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+- **絕不釘選**：請省略 `sha256`。守護程式介面的結構描述已直接編譯進 `peppy`，每個發佈版本針對每個介面只提供單一標籤。
+- **單一內建生產者**：請省略 `cardinality`，也不要在啟動器中為守護程式目標填寫 `links` 項目（啟動作業會拒絕之）。守護程式會在每次啟動（`launch`、`join`、`peppy node run` 或重啟）時，自動以堆疊協調器守護程式（若非由啟動器啟動，則為本機守護程式）的核心節點名稱與當次開機執行個體 ID 繫結該插槽。位於其他機器上的執行個體在協調器守護程式重啟後仍保有原本的繫結，因此待啟動作業替換其機器的堆疊後，才會連上新一輪啟動的協調器守護程式：若為透過 `peppy stack join` 加入的機器人，請使用 `peppy stack launch LAUNCHER --join OPTION:NAME@CORE_NODE`；若為啟動器中列出的副本，則使用 `--place NAME@CORE_NODE`。
+- **每個介面最多宣告一次**：同一個節點只能宣告每個守護程式介面一次，因為呼叫共用同一個權限範圍。
+- **共用的 `link_id` 命名空間**：守護程式目標的 `link_id` 值與其他 `depends_on` 插槽及 `implements` 共用同一個命名空間。
+
+`peppy node add` 與 `peppy node sync` 會直接從 `peppy` 讀取守護程式介面結構描述（絕不讀取契約快取）。如果資訊清單要求不支援的介面、標籤或成員名稱，指令會失敗並列出所有受支援的介面與標籤。`peppy node describe`（透過 `instance_documents`）會在已釘選的契約結構描述之後一併列出守護程式目標的結構描述。
+
+### 守護程式目標的用戶端 [#the-client-of-a-daemon-target]
+
+程式碼產生器會依照契約插槽的規則，在目標的 `link_id` 下為每個消費成員產生用戶端：`consumed_services/<link_id>/<member>` 與 `consumed_actions/<link_id>/<member>`。呼叫 `bound_producer()` 可取得守護程式，後續每次呼叫都會送往作為該介面提供者的守護程式。除了 Peppy 內建的失敗類型外，每個成員亦提供該介面所列的專屬失敗類型：例如 `robot_leases:v1` 的 `take` 會提供 `halted` 與 `leased`。
+
+<Tabs>
+  <TabItem label="Python">
+    ```python title="src/lease_holder/__main__.py"
+    from peppygen.consumed_actions.fleet import lease
+    from peppygen.consumed_services.fleet import list as fleet_list
+    from peppygen.consumed_services.fleet import take
+
+
+    async def hold_leases(node_runner) -> None:
+        daemon = fleet_list.bound_producer(node_runner)
+        fleet = await fleet_list.poll(node_runner, daemon, 5.0)
+        goal = await lease.ActionHandle.fire_goal(node_runner, daemon, 5.0)
+        if goal.refusal is not None:
+            print(f"the lease goal is refused: {goal.refusal.message}")
+            return
+        for robot in fleet.data.robots:
+            try:
+                await take.poll(node_runner, daemon, take.Request(robot=robot.name, name="a run"), 5.0)
+            except take.Failure as failure:
+                if failure.kind not in (take.FailureKind.LEASED, take.FailureKind.HALTED):
+                    raise
+                print(failure.message)
+        feedback = await goal.on_next_feedback_message()
+        print(feedback.event, feedback.robot, feedback.cause)
+        await goal.cancel_goal(5.0)
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust title="src/main.rs"
+    use peppygen::consumed_actions::fleet::lease;
+    use peppygen::consumed_services::fleet::{list, take};
+    use std::time::Duration;
+
+    async fn hold_leases(node_runner: &peppygen::NodeRunner) -> peppygen::Result<()> {
+        let daemon = list::bound_producer(node_runner);
+        let fleet = list::poll(node_runner, daemon, Duration::from_secs(5)).await?;
+        let mut goal = lease::ActionHandle::fire_goal(
+            node_runner,
+            daemon,
+            Duration::from_secs(5),
+            peppygen::DEFAULT_FEEDBACK_BOUND,
+        )
+        .await?;
+        if let Some(refusal) = &goal.refusal {
+            println!("the lease goal is refused: {}", refusal.message);
+            return Ok(());
+        }
+        for robot in &fleet.data.robots {
+            let request = take::Request::new(robot.name.clone(), "a run".to_owned());
+            match take::poll(node_runner, daemon, Duration::from_secs(5), request).await {
+                Ok(()) => println!("leased {}", robot.name),
+                Err(error) => match take::Failure::of(&error) {
+                    Some(take::Failure {
+                        kind: take::FailureKind::Leased | take::FailureKind::Halted,
+                        message,
+                    }) => println!("{message}"),
+                    _ => return Err(error),
+                },
+            }
+        }
+        let feedback = goal.on_next_feedback_message().await?;
+        println!("{} {} {}", feedback.event, feedback.robot, feedback.cause);
+        goal.cancel_goal(Duration::from_secs(5)).await?;
+        Ok(())
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+介面的長駐目標（例如 `robot_leases:v1` 的 `changes` 與 `lease`）會持續運作直到用戶端主動取消。目標控制代碼會暫存所有尚未讀取的回饋訊息，上限為傳給 `fire_goal` 的回饋容量。若正在讀取回饋的用戶端落後超過上限，控制代碼會取消該目標，並在下一次讀取時將訊息遺失回報為錯誤（參閱[接收回饋](/zh-hant/advanced_guides/actions/#receiving-feedback)）。
+
+### 設定守護程式目標的權限範圍 [#scoping-a-daemon-target]
+
+啟動器會透過 [`daemon_scopes`](/zh-hant/guides/launch_files/#daemon_scopes-optional)（以 `link_id` 為鍵）或 `set_daemon_scopes` 調整項目，為每個守護程式目標授與權限。傳入 `{ vacant: "<reason>" }` 會使該目標維持空缺未授權狀態：守護程式會拒絕其用戶端所有需要權限範圍的呼叫。在 `robot_leases:v1` 中，讀取機隊用的成員（`list`、`contract`、`check_move` 與 `changes`）不需要權限範圍：它們會回應任何發送端，因此追蹤 `changes` 的節點即使在目標為空缺狀態下仍可讀取機隊資訊。針對 `robot_leases:v1`，`members` 可填入一個以上不重複的值，範圍為 `list`、`contract`、`changes`、`lease`、`check_move`、`halt` 與 `clear_halt`（`lease` 會自動包含 `take`、`release`、`offer`、`open` 與 `close`）：
+
+```json5 title="peppy_launcher.json5"
+{
+  peppy_schema: "launcher/v1",
+  description: ["A lease holder that may list the fleet, lease its robots and check a move. It needs no device."],
+  deployments: [
+    {
+      source: { name: "lease_holder", tag: "v1" },
+      instances: [
+        {
+          instance_id: "lease_holder",
+          daemon_scopes: { fleet: { members: ["list", "lease", "check_move"] } },
+        },
+      ],
+    },
+  ],
+}
+```
+
+`launch`、`join` 與 `peppy stack resolve` 在啟動任何項目之前，都會依據[守護程式權限範圍規則](/zh-hant/guides/launch_files/#daemon_scopes-optional)驗證所有守護程式目標。守護程式目標若會修改堆疊狀態，該執行個體必須在協調器上且位於[副本](/zh-hant/guides/launch_files/#copies)之外執行（不得設定 `core_node`，亦不得由副本軸線部署）。僅讀取機隊的 `robot_leases:v1` 目標可在任何機器上執行，而只透過它呼叫 `list`、`contract`、`check_move` 與 `changes` 的節點不需要權限範圍：機器人的骨幹節點不需任何權限範圍即可追蹤 `changes` 並接收每一次停機通知。直接透過 `peppy node run` 啟動的節點不會獲授任何守護程式權限範圍；它依然可以讀取本機守護程式的機隊資訊，除非所在機器正在執行由另一台機器協調之啟動作業的切片，此時本機守護程式會以 `precondition_failed` 拒絕所有守護程式介面呼叫並指明協調器名稱。

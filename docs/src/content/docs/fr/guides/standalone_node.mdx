@@ -1,0 +1,188 @@
+---
+title: Nœuds autonomes
+description: Apprenez à déboguer un nœud avant de l'ajouter à la pile de nœuds
+sidebar:
+  order: 8
+---
+import { Code, Steps, Tabs, TabItem } from '@astrojs/starlight/components';
+
+import standaloneRust from '../../guides/snippets/rust/standalone/src/main.rs?raw';
+import standaloneRustConfig from '../../guides/snippets/rust/standalone/peppy.json5?raw';
+import standaloneRustParams from '../../guides/snippets/rust/standalone/params.json?raw';
+
+import standalonePython from '../../guides/snippets/python/standalone/src/standalone/__main__.py?raw';
+import standalonePythonConfig from '../../guides/snippets/python/standalone/peppy.json5?raw';
+import standalonePythonParams from '../../guides/snippets/python/standalone/params.json?raw';
+
+Ajouter et exécuter constamment des nœuds via la pile de nœuds est très peu efficace pendant le développement. 
+Dans cette situation, vous souhaitez pouvoir exécuter votre nœud comme un programme Rust ou Python ordinaire et utiliser votre IDE favori pour le déboguer.
+
+## Déboguer un nœud [#debugging-a-node]
+
+Même si le débogage des nœuds à partir des journaux est très utile, rien ne remplace la possibilité de lancer un débogueur pour inspecter le code destiné à tourner dans la pile de nœuds Peppy.
+Pour cela, `peppy` peut exécuter un nœud en « mode autonome » : il communique avec les autres nœuds de la pile tout en s'exécutant comme un programme ordinaire en dehors de celle-ci, ce qui vous permet d'utiliser vos outils de débogage habituels.
+Créons un nouveau nœud :
+
+<Steps>
+1. Initialisez le nœud :
+   <Tabs>
+     <TabItem label="Python">
+       ```sh
+       peppy node init --toolchain uv standalone "A node with no topic, service or action, which takes the parameters of a camera."
+       ```
+     </TabItem>
+     <TabItem label="Rust">
+       ```sh
+       peppy node init --toolchain cargo standalone "A node with no topic, service or action, which takes the parameters of a camera."
+       ```
+     </TabItem>
+   </Tabs>
+
+2. Ouvrez le répertoire :
+   ```sh
+   cd standalone
+   ```
+</Steps>
+
+Modifiez ensuite la configuration `peppy.json5` comme suit :
+<Tabs>
+  <TabItem label="Python">
+    <Code code={standalonePythonConfig} lang="json5" title="peppy.json5" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={standaloneRustConfig} lang="json5" title="peppy.json5" />
+  </TabItem>
+</Tabs>
+
+Synchronisez maintenant le nœud :
+```sh
+peppy node sync
+```
+
+(Vous pouvez aussi passer `--sync`/`-s` à `peppy node add` si vous souhaitez synchroniser et ajouter en une étape, par ex. `peppy node add . -sb` pour synchroniser, ajouter et compiler ensemble.)
+
+Si vous essayez maintenant d'exécuter le nœud :
+
+<Tabs>
+  <TabItem label="Python">
+    ```sh
+    uv run standalone
+    ```
+    Vous obtiendrez l'erreur suivante :
+    ```text
+    RuntimeError: missing required parameter(s) for standalone mode: device_path, video. Provide them via StandaloneConfig().with_parameters()
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```sh
+    cargo run
+    ```
+    Vous obtiendrez l'erreur suivante :
+    ```text
+    Error: NodeArgumentsValidation(MissingParameters(["device_path", "video"]))
+    ```
+  </TabItem>
+</Tabs>
+
+Ces paramètres sont normalement fournis lors de `peppy node run`, mais comme nous voulons exécuter ce nœud en programme autonome, nous devons les transmettre en dehors de l'environnement du démon Peppy.
+Nous pouvons définir nos paramètres dans un fichier `params.json` à la racine du projet :
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={standalonePythonParams} lang="json" title="params.json" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={standaloneRustParams} lang="json" title="params.json" />
+  </TabItem>
+</Tabs>
+
+Modifiez ensuite le fichier source pour lire ce fichier :
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={standalonePython} lang="python" title="src/standalone/__main__.py" />
+    Si nous relançons maintenant la commande suivante :
+    ```sh
+    uv run standalone
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={standaloneRust} lang="rust" title="src/main.rs" />
+    Si nous relançons maintenant la commande suivante :
+    ```sh
+    cargo run
+    ```
+  </TabItem>
+</Tabs>
+
+Le nœud doit maintenant tourner sans planter.
+L'objet autonome nous permet de charger des paramètres depuis un fichier JSON externe et de les transmettre au nœud, ce qui permet d'exécuter notre nœud comme un programme Rust ou Python ordinaire.
+Notez que la configuration autonome est totalement ignorée lorsqu'un nœud est démarré avec `peppy node run` ; tous les paramètres fournis lors de l'opération `node run` ont priorité.
+
+## Initialiser les emplacements [#seeding-slots]
+
+Lorsqu'un nœud s'exécute sous un démon, ce dernier injecte les liaisons résolues pour ses [appairages](/fr/advanced_guides/pairing/), ses [emplacements de producteurs](/fr/advanced_guides/topics/#bindings-and-routing) et ses [emplacements d'observateurs](/fr/advanced_guides/pairing/#observing-several-pairings-through-one-slot). En mode autonome il n'y a pas de démon : vous fournissez donc ces liaisons sur `StandaloneConfig` :
+
+| Méthode | Câblage équivalent lanceur / CLI |
+|---|---|
+| `with_peer_pin(slot, core_node, peer_id, peer_slot)` | Appaire un emplacement `depends_on.pairings` avec une instance paire. |
+| `with_peer_pin_in_copy(slot, core_node, peer_id, peer_slot, copy_name)` | Identique à `with_peer_pin`, en marquant le pair comme appartenant à une copie de lanceur. |
+| `with_bound_producer(slot, core_node, producer_id)` | Lie un emplacement `depends_on.nodes` ou `depends_on.contracts` à une instance productrice. |
+| `with_bound_producer_in_copy(slot, core_node, copy_name, fragment_id)` | Identique à `with_bound_producer` pour un producteur dans une copie (résolu en `<copy_name>_<fragment_id>` avec les métadonnées de copie). |
+| `with_vacant_producer_slot(slot)` | Marque un emplacement producteur `zero_or_one` comme volontairement vacant (`{ vacant: "..." }`). |
+| `with_observed_source(slot, core_node, source_id, source_slot)` | Ajoute une source à un emplacement `depends_on.pairing_observers`. |
+
+<Tabs>
+  <TabItem label="Python">
+```python
+standalone_config = (
+    StandaloneConfig()
+    .with_parameters(params)
+    .with_peer_pin("arm", "core_x", "arm_1", "controller")
+    .with_bound_producer("camera", "core_x", "front_camera")
+    .with_vacant_producer_slot("greeter")
+    .with_observed_source("watch", "core_x", "arm_1", "controller")
+)
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+let standalone_config = StandaloneConfig::new()
+    .with_parameters(&params)
+    .with_peer_pin("arm", "core_x", "arm_1", "controller")
+    .with_bound_producer("camera", "core_x", "front_camera")
+    .with_vacant_producer_slot("greeter")
+    .with_observed_source("watch", "core_x", "arm_1", "controller");
+```
+  </TabItem>
+</Tabs>
+
+Les règles d'emplacement en mode autonome correspondent à la validation de lancement :
+
+- **Les appels répétés s'accumulent dans l'ordre** pour les emplacements à cardinalité multiple (comme les options `--link` répétées).
+- **La cardinalité est vérifiée au démarrage** : `one` exige exactement 1 entrée, `one_or_more` au moins 1, `zero_or_more` peut être omis, et `zero_or_one` exige soit 1 entrée soit `with_vacant_producer_slot(...)`.
+- **Les `link_id` inconnus** journalisent un avertissement et sont ignorés plutôt que de faire planter le démarrage.
+
+## Choisir l'horloge [#choosing-the-clock]
+
+Utilisez `with_clock(ClockBinding)` pour sélectionner le [domaine d'horloge](/fr/advanced_guides/system_clock/#clock-domains) du nœud en mode autonome :
+
+| Liaison | Rôle |
+|---|---|
+| `ClockBinding.wall()` | Horloge système du système d'exploitation par défaut. |
+| `ClockBinding.consumer(domain, domain_core, incarnation, pub_core, pub_id)` | Lit un domaine d'horloge simulé publié par une autre instance. |
+| `ClockBinding.publisher(domain, domain_core, incarnation)` | Publie un domaine d'horloge simulé (active `ClockPublisher.for_node`). |
+
+L'[horloge de l'instance](/fr/advanced_guides/system_clock/#reading-the-clock-in-a-node), renvoyée par `peppygen.clock.init` (`peppygen::clock::init` en Rust), suit cette liaison comme sous un démon. Avec `wall()`, elle lit l'horloge de la machine. Avec `consumer(...)`, elle lit les impulsions du producteur nommé ici : tant que ce producteur ne publie pas, `now_ns` signale un état non prêt et `started()`, les attentes et les pas de boucle attendent. Avec `publisher(...)`, elle lit les instants validés par le propre `ClockPublisher` du nœud.
+
+```python
+from peppylib.clock import ClockBinding
+
+standalone_config = (
+    StandaloneConfig()
+    .with_parameters(params)
+    .with_clock(
+        ClockBinding.consumer("simulation", "core_x", 1, "core_x", "simulation_inst")
+    )
+)
+```
