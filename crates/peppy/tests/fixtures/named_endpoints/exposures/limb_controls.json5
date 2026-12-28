@@ -1,0 +1,34 @@
+{
+  peppy_schema: "mcp_exposure/v1",
+  manifest: { name: "limb_controls", tag: "v1" },
+  server: {
+    title: "Limbs",
+    instructions: "Call robot.list first. Every other tool names a robot that it lists.",
+  },
+  robots: {
+    list: { tool: "robot.list", description: "The robots of the stack." },
+  },
+  targets: {
+    arm: {
+      contract: { name: "limb_motion", tag: "v1" },
+      services: [
+        {
+          member: "nudge",
+          tool: "arm.nudge",
+          description: "Move the arm of the robot a little.",
+          operation: "mutating",
+          deadline_ms: 10000,
+        },
+      ],
+      actions: [
+        {
+          member: "move_to",
+          tool: "arm.move_to",
+          description: "Move the arm of the robot step by step.",
+          operation: "long_running",
+          deadline_ms: 600000,
+        },
+      ],
+    },
+  },
+}

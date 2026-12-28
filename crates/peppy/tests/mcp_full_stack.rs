@@ -63,6 +63,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+mod named_endpoints;
+
 /// Bound for waits that are already response-driven (launch readiness is
 /// blocking; everything after polls real endpoints).
 const WAIT: Duration = Duration::from_mins(2);
@@ -419,6 +421,12 @@ const PROVIDER_CARGO_DEPS: &str = r#"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 peppygen = { path = ".peppy/libs/peppygen" }
 "#;
+
+fn provider_cargo_toml(node_name: &str) -> String {
+    format!(
+        "[package]\nname = \"{node_name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n{PROVIDER_CARGO_DEPS}"
+    )
+}
 
 fn camera_sha() -> String {
     ManifestFingerprint::of_bytes(CAMERA_CONTRACT.as_bytes()).to_string()
@@ -791,13 +799,8 @@ fn stage_provider(
     fs::create_dir_all(node_dir.join("src")).expect("create provider src dir");
     fs::write(node_dir.join(NODE_CONFIG_FILE), node_config).expect("write provider manifest");
     fs::write(node_dir.join("src").join("main.rs"), main_rs).expect("write provider main");
-    fs::write(
-        node_dir.join("Cargo.toml"),
-        format!(
-            "[package]\nname = \"{node_name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n{PROVIDER_CARGO_DEPS}"
-        ),
-    )
-    .expect("write provider Cargo.toml");
+    fs::write(node_dir.join("Cargo.toml"), provider_cargo_toml(node_name))
+        .expect("write provider Cargo.toml");
 
     let contract = PeppyContractParser::from_content(contract_json5).expect("contract parses");
     let origin = ContractOrigin {
@@ -2211,10 +2214,11 @@ async fn a_launcher_deploys_three_exposures_on_one_process_and_a_client_walks_th
     stack.reset();
 }
 
-/// The lines `peppy node call` writes for `member` of the camera with the
+/// The lines `peppy node call` writes for `member` of `target` with the
 /// fields `settings` give, and how the command ended.
 async fn node_call(
     stack: &Stack,
+    target: &str,
     member: &str,
     settings: &[&str],
 ) -> (Vec<Value>, Result<(), peppy::error::Error>) {
@@ -2222,7 +2226,7 @@ async fn node_call(
     let ended = call_writing(
         &stack.ctx,
         CallParams {
-            target: super::common::link_target("the_camera"),
+            target: super::common::link_target(target),
             member: member.to_owned(),
             kind: None,
             message: MessageArguments {
@@ -2304,7 +2308,7 @@ async fn the_command_line_reaches_an_instance_as_the_mcp_server_does() {
     assert_eq!(described_json["contracts"][0]["sha256"], camera_sha());
 
     // --- A service: the response the MCP tool gives.
-    let (lines, ended) = node_call(&stack, "set_brightness", &["value=12"]).await;
+    let (lines, ended) = node_call(&stack, "the_camera", "set_brightness", &["value=12"]).await;
     ended.expect("the service responds");
     let tool = client
         .call_tool(
@@ -2321,7 +2325,7 @@ async fn the_command_line_reaches_an_instance_as_the_mcp_server_does() {
 
     // --- An error reply: a refusal with the kind and the message of the
     // provider, the ones the MCP tool gives.
-    let (lines, ended) = node_call(&stack, "camera.snapshot", &["blank=true"]).await;
+    let (lines, ended) = node_call(&stack, "the_camera", "camera.snapshot", &["blank=true"]).await;
     let error = ended.expect_err("the provider gives an error reply");
     assert_eq!(error.exit_code(), CallEnd::Refused.exit_code());
     let tool = client
@@ -2339,7 +2343,8 @@ async fn the_command_line_reaches_an_instance_as_the_mcp_server_does() {
     assert_eq!(lines[0]["failure_kind"], "shutter_closed");
 
     // --- An action: each feedback message, then the result.
-    let (lines, ended) = node_call(&stack, "record_clip", &["duration_frames=3"]).await;
+    let (lines, ended) =
+        node_call(&stack, "the_camera", "record_clip", &["duration_frames=3"]).await;
     ended.expect("the goal completes");
     assert_eq!(
         lines,
@@ -2371,7 +2376,7 @@ async fn the_command_line_reaches_an_instance_as_the_mcp_server_does() {
     );
 
     // --- A member the instance does not have is an error of the command.
-    let (lines, ended) = node_call(&stack, "camera.focus", &[]).await;
+    let (lines, ended) = node_call(&stack, "the_camera", "camera.focus", &[]).await;
     let error = ended.expect_err("no such member");
     assert_eq!(error.exit_code(), 1);
     assert!(lines.is_empty());

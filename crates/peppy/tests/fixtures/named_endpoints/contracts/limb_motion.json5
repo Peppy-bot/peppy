@@ -1,0 +1,36 @@
+{
+  peppy_schema: "contract/v1",
+  manifest: {
+    name: "limb_motion",
+    tag: "v1",
+    description: ["A test contract: one limb that a robot moves."],
+  },
+  interfaces: {
+    topics: [
+      {
+        name: "limb_state",
+        description: "The limb that publishes, and how many robots the simulator hosted before its robot, plus one.",
+        qos_profile: "reliable",
+        message_format: { limb: "string", life: "u32" },
+      },
+    ],
+    services: [
+      {
+        name: "nudge",
+        description: "Moves the limb a little, and names it.",
+        marks: ["moves_robot"],
+        response_message_format: { limb: "string" },
+      },
+    ],
+    actions: [
+      {
+        name: "move_to",
+        description: "Moves the limb step by step. A goal of 1000 steps or more runs until its cancel.",
+        marks: ["moves_robot"],
+        goal_service: { request_message_format: { steps: "u32" } },
+        feedback_topic: { qos_profile: "reliable", message_format: { step: "u32" } },
+        result_service: { response_message_format: { limb: "string" } },
+      },
+    ],
+  },
+}

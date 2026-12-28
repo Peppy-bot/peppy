@@ -1,0 +1,23 @@
+{
+  peppy_schema: "contract/v1",
+  manifest: {
+    name: "robot_attachment",
+    tag: "v1",
+    description: ["A test contract: a robot of a simulator."],
+  },
+  interfaces: {
+    actions: [
+      {
+        name: "attach",
+        description: "Hosts a robot with these limbs while the goal runs. A robot outside any copy gives no name.",
+        goal_service: {
+          request_message_format: {
+            robot: { $type: "string", $optional: true },
+            limbs: { $type: "array", $items: "string" },
+          },
+        },
+        feedback_topic: { qos_profile: "reliable", message_format: { standing: "bool" } },
+      },
+    ],
+  },
+}

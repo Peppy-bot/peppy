@@ -1,0 +1,37 @@
+{
+  peppy_schema: "node/v1",
+  manifest: {
+    name: "limb_director",
+    tag: "v1",
+    description: ["A test node: takes and releases the lease of a robot when it is told to."],
+    depends_on: {
+      daemon: [{ name: "robot_leases", tag: "v1", link_id: "fleet" }],
+    },
+  },
+  execution: {
+    language: "rust",
+    build_cmd: ["cargo", "build"],
+    run_cmd: ["./target/debug/limb_director"],
+  },
+  interfaces: {
+    services: {
+      exposes: [
+        {
+          name: "take",
+          description: "Takes the lease of a robot.",
+          request_message_format: { robot: "string" },
+        },
+        {
+          name: "release",
+          description: "Releases the lease of a robot.",
+          request_message_format: { robot: "string" },
+        },
+      ],
+      consumes: [
+        { link_id: "fleet", name: "take" },
+        { link_id: "fleet", name: "release" },
+      ],
+    },
+    actions: { consumes: [{ link_id: "fleet", name: "lease" }] },
+  },
+}

@@ -1,0 +1,19 @@
+{
+  peppy_schema: "node/v1",
+  manifest: {
+    name: "limb_robot",
+    tag: "v1",
+    description: ["A test node: a robot with one arm, which a simulator hosts."],
+    depends_on: {
+      contracts: [{ name: "robot_attachment", tag: "v1", link_id: "simulation" }],
+    },
+  },
+  execution: {
+    language: "rust",
+    build_cmd: ["cargo", "build"],
+    run_cmd: ["./target/debug/limb_robot"],
+  },
+  interfaces: {
+    actions: { consumes: [{ link_id: "simulation", name: "attach" }] },
+  },
+}
