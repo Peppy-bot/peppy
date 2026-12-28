@@ -5,6 +5,8 @@ mod copies;
 mod daemon_targets;
 #[path = "listen_for_launch/launch_variables.rs"]
 mod launch_variables;
+#[path = "listen_for_launch/named_endpoints.rs"]
+mod named_endpoints;
 #[path = "listen_for_launch/robot_leases.rs"]
 mod robot_leases;
 #[path = "listen_for_launch/robot_membership.rs"]
@@ -45,6 +47,8 @@ use crate::common::{
 struct NodeConfigOptions<'a> {
     build_cmd: &'a [&'a str],
     run_cmd: &'a [&'a str],
+    /// The manifest's `implements` list, written as is; empty for none.
+    implements: &'a str,
     /// The manifest's `depends_on` object, written as is; empty for none.
     depends_on: &'a str,
     /// The node's `interfaces` object, written as is; empty for none.
@@ -56,6 +60,7 @@ impl Default for NodeConfigOptions<'_> {
         Self {
             build_cmd: &["true"],
             run_cmd: &[],
+            implements: "",
             depends_on: "",
             interfaces: "",
         }
@@ -195,6 +200,7 @@ fn write_node_config_with_options(
     let NodeConfigOptions {
         build_cmd,
         run_cmd,
+        implements: raw_implements,
         depends_on: raw_depends_on,
         interfaces: raw_interfaces,
     } = options;
@@ -219,6 +225,12 @@ fn write_node_config_with_options(
         format!("interfaces: {raw_interfaces},")
     };
 
+    let implements = if raw_implements.is_empty() {
+        String::new()
+    } else {
+        format!("implements: {raw_implements},")
+    };
+
     let depends_on = if raw_depends_on.is_empty() {
         String::new()
     } else {
@@ -234,6 +246,7 @@ fn write_node_config_with_options(
                 name: "{node_name}",
                 tag: "{node_tag}",
                 description: ["A test node."],
+                {implements}
                 {depends_on}
               },
               {interfaces}
@@ -245,6 +258,7 @@ fn write_node_config_with_options(
             }"#
         .replace("{node_name}", node_name)
         .replace("{node_tag}", node_tag)
+        .replace("{implements}", &implements)
         .replace("{depends_on}", &depends_on)
         .replace("{build_cmd_json5}", &build_cmd_json5)
         .replace("{run_cmd_json5}", &run_cmd_json5)

@@ -18,13 +18,16 @@ use super::super::launch::{
     HostedNode, JoinScope, PhaseChange, PhaseGoal, UnresolvedAdd, check_planned_daemon_scopes,
     federated,
 };
+use super::super::offered_parts::check_offered_parts;
 use super::super::state::{ActiveLaunch, StackCopy, copy_in_start_order};
 use super::super::{
     ChangeEnd, ChangeResult, STACK_QUERY_TIMEOUT, attempt_failed, peer_failure, rejected,
 };
 use super::{
     change_active_launch,
-    changed_slots::{Change, changed_slots, deliver_sets, grow_or_restore, holds_any, whole_sets},
+    changed_slots::{
+        Change, changed_slots, deliver_sets, grow_or_restore, holds_any, is_added_by, whole_sets,
+    },
     live::{LiveCheck, check_hosts_live, check_live_stack, live_machines, node_info_on},
     plan::{ResolvedJoin, join_dependencies, selected_instances},
     remove::stop_copy_on_live_machines,
@@ -32,6 +35,7 @@ use super::{
 use crate::services::action_loop::WorkStop;
 use crate::services::node::common::panic_message;
 use crate::services::response::rephrased;
+use config::runtime::ProducerRef;
 use core_node_api::encoding::{
     InstanceEndpoints, LaunchFeedbackStep, LaunchResult, NodeAddLogEntry, NodeBuildLogEntry,
     NodeLogs, NodeRunLogEntry, StackJoinGoal,
@@ -333,6 +337,17 @@ async fn join_inner(
             &active.launch_values,
         )
         .await?;
+        let added = |instance: &str, slot: &str, producer: &ProducerRef| {
+            new_ids.contains(instance) || is_added_by(&copy, instance, slot, producer)
+        };
+        check_offered_parts(
+            ctx.relationships.contract_links(),
+            &active.planned,
+            &bindings,
+            added,
+        )
+        .await
+        .map_err(attempt_failed)?;
         // A set that did not reach its instance fails the join, and the sets
         // that did reach theirs go back to what they held before the copy.
         grow_or_restore(

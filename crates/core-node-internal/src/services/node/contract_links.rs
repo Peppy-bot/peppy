@@ -453,7 +453,7 @@ impl ContractLinkCoordinator {
             let reason = if self.is_out_of_reach(&device.core_node) {
                 format!("the daemon of `{device}` is out of reach")
             } else {
-                match self.standing_of(&link.endpoint).await {
+                match self.standing_of(&link.endpoint, STANDING_TIMEOUT).await {
                     Ok(standing) => standing.why_not_ready(&link.endpoint)?,
                     Err(reason) => reason,
                 }
@@ -489,10 +489,12 @@ impl ContractLinkCoordinator {
     }
 
     /// Whether the device of `endpoint`, on this machine or on another one,
-    /// offers it. The error says why its daemon cannot be asked.
+    /// offers it, asked within `timeout`. The error says why its daemon cannot
+    /// be asked.
     pub(crate) async fn standing_of(
         &self,
         endpoint: &ContractEndpoint,
+        timeout: Duration,
     ) -> Result<Standing, String> {
         if self.runs_here(endpoint.device()) {
             return Ok(self.authority.standing(endpoint));
@@ -501,7 +503,7 @@ impl ContractLinkCoordinator {
         let request = EndpointStateRequest {
             endpoint: endpoint.clone(),
         };
-        self.call(&request, core_node, STANDING_TIMEOUT)
+        self.call(&request, core_node, timeout)
             .await
             .map(|answer| answer.0.standing)
             .map_err(|error| {

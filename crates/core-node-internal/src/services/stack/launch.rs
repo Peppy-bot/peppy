@@ -24,6 +24,7 @@ use self::start::start_node_instances;
 use self::watchers::{LifecycleWatchers, lifecycle_watchers};
 use super::action::{StackAction, StackChangeContext};
 use super::container_mounts::{LocalMounts, hosts_container_nodes, prepare_local_container_mounts};
+use super::offered_parts::check_offered_parts;
 use super::state::{ActiveLaunch, StackCopy};
 use super::{ChangeEnd, attempt_failed, precondition_failed, rejected};
 use crate::services::action_loop::WorkStop;
@@ -751,7 +752,15 @@ pub(super) async fn process_launch(mut goal: LaunchGoal, ctx: StackChangeContext
             restart,
             &launch_values,
         )
+        .await?;
+        check_offered_parts(
+            ctx.relationships.contract_links(),
+            planned_by_key.values(),
+            &resolved_slot_bindings,
+            |_, _, _| true,
+        )
         .await
+        .map_err(|reason| attempt_failed(reason).into())
     }
     .await;
 
