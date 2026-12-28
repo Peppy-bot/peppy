@@ -478,15 +478,72 @@ impl WirePeer {
     }
 }
 
+/// The address of one instance, as a topic key names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WireInstance {
+    pub(crate) core_node: Segment,
+    pub(crate) instance_id: Segment,
+}
+
+impl WireInstance {
+    pub fn new(instance: &ProducerRef) -> crate::error::Result<Self> {
+        Ok(Self {
+            core_node: Segment::try_from(instance.core_node.as_str())?,
+            instance_id: Segment::try_from(instance.instance_id.as_str())?,
+        })
+    }
+
+    pub fn core_node(&self) -> &str {
+        &self.core_node
+    }
+
+    pub fn instance_id(&self) -> &str {
+        &self.instance_id
+    }
+}
+
+/// Who a topic emission is for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TopicRecipient {
+    /// Whoever subscribes.
+    Subscribers,
+    /// The one peer of a pairing emission.
+    Peer(WirePeer),
+    /// The one device of a contract emission of a consumer.
+    Device(WireInstance),
+}
+
+impl TopicRecipient {
+    /// The peer of a pairing emission.
+    pub fn peer(&self) -> Option<&WirePeer> {
+        match self {
+            Self::Peer(peer) => Some(peer),
+            Self::Subscribers | Self::Device(_) => None,
+        }
+    }
+
+    /// The one instance the emission is for, when it names one.
+    pub fn instance(&self) -> Option<ProducerRef> {
+        let (core_node, instance_id) = match self {
+            Self::Subscribers => return None,
+            Self::Peer(peer) => (&peer.core_node, &peer.instance_id),
+            Self::Device(device) => (&device.core_node, &device.instance_id),
+        };
+        Some(ProducerRef::new(core_node.as_str(), instance_id.as_str()))
+    }
+}
+
 /// Publisher-side addressing for a topic emit. Fields are `pub(crate)` so
 /// external callers go through the validating constructors; the wire format
 /// and adapter code inside this crate can read fields directly.
 ///
-/// A contract or node emission is addressed to whoever subscribes. A pairing
-/// emission names the peer it is for, whatever the cardinality of its slot,
-/// so each peer hears its own alone and an instance that the slot does not
-/// pair with hears none. [`Self::new`] builds the first and refuses a
-/// pairing target, [`Self::to_peer`] the second.
+/// A node emission, and the emission of a contract by its implementer, is
+/// addressed to whoever subscribes. A pairing emission names the peer it is
+/// for, whatever the cardinality of its slot, so each peer hears its own alone
+/// and an instance that the slot does not pair with hears none. The emission
+/// of a contract by a consumer names the device it is for. [`Self::new`]
+/// builds the first and refuses a pairing target, [`Self::to_peer`] the second
+/// and [`Self::to_device`] the third.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TopicWireSender {
     pub(crate) as_core_node: Segment,
@@ -494,8 +551,7 @@ pub struct TopicWireSender {
     pub(crate) as_target: SenderTarget,
     pub(crate) link_id: Segment,
     pub(crate) as_topic_name: Segment,
-    /// The peer a pairing emission is for; `None` on every other target.
-    pub(crate) to_peer: Option<WirePeer>,
+    pub(crate) recipient: TopicRecipient,
 }
 
 impl TopicWireSender {
@@ -515,7 +571,7 @@ impl TopicWireSender {
             as_target,
             link_id: Segment::link_id_or_default(link_id)?,
             as_topic_name: Segment::try_from(as_topic_name)?,
-            to_peer: None,
+            recipient: TopicRecipient::Subscribers,
         })
     }
 
@@ -538,7 +594,29 @@ impl TopicWireSender {
             as_target,
             link_id: Segment::try_link_id(link_id)?,
             as_topic_name: Segment::try_from(as_topic_name)?,
-            to_peer: Some(peer),
+            recipient: TopicRecipient::Peer(peer),
+        })
+    }
+
+    /// The emission of a contract topic by a consumer to `device`, the one
+    /// instance it writes to. Only a contract target has a device.
+    pub fn to_device(
+        as_core_node: &str,
+        as_instance_id: &str,
+        contract: SenderTarget,
+        as_topic_name: &str,
+        device: &ProducerRef,
+    ) -> crate::error::Result<Self> {
+        if !contract.is_contract() {
+            return Err(crate::error::Error::DeviceOnNonContractTopic);
+        }
+        Ok(Self {
+            as_core_node: Segment::try_from(as_core_node)?,
+            as_instance_id: Segment::try_from(as_instance_id)?,
+            as_target: contract,
+            link_id: Segment::link_id_or_default(None)?,
+            as_topic_name: Segment::try_from(as_topic_name)?,
+            recipient: TopicRecipient::Device(WireInstance::new(device)?),
         })
     }
 
@@ -565,8 +643,7 @@ pub struct TopicPublishKey {
     /// its slot for a pairing.
     pub link_id: String,
     pub topic: String,
-    /// The peer a pairing emission is for; `None` on every other target.
-    pub to_peer: Option<WirePeer>,
+    pub recipient: TopicRecipient,
 }
 
 impl TopicPublishKey {
@@ -593,6 +670,16 @@ pub enum PairingRecipient {
     Peer(WirePeer),
 }
 
+/// Which emissions of its topic a subscription matches.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SubscriptionRecipient {
+    /// The emissions to whoever subscribes.
+    Subscribers,
+    Pairing(PairingRecipient),
+    /// The emissions of the consumers of a contract to one device.
+    Device(WireInstance),
+}
+
 /// Subscriber-side addressing for a topic. `from_core_node` / `from_instance_id` /
 /// `from_target` identify the publisher whose messages we want to receive;
 /// `None` means "any" (translated to the transport's single-chunk wildcard).
@@ -607,7 +694,8 @@ pub enum PairingRecipient {
 /// ([`PairingRecipient`]), because a pairing emission names its peer:
 /// [`Self::paired`] pins this node's own slot, [`Self::observing`] matches
 /// the emissions to every peer, [`Self::observing_pair`] pins one named peer, and
-/// [`Self::new`] refuses a pairing target.
+/// [`Self::new`] refuses a pairing target. [`Self::written_to`] matches what
+/// the consumers of a contract emit to one device.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TopicWireReceiver {
     pub(crate) as_core_node: Segment,
@@ -617,9 +705,7 @@ pub struct TopicWireReceiver {
     pub(crate) from_target: Option<SenderTarget>,
     pub(crate) from_link_id: Option<Segment>,
     pub(crate) to_topic: Segment,
-    /// Which recipient a pairing subscription stands for; `None` on every
-    /// other target.
-    pub(crate) pairing_recipient: Option<PairingRecipient>,
+    pub(crate) recipient: SubscriptionRecipient,
 }
 
 impl TopicWireReceiver {
@@ -643,7 +729,33 @@ impl TopicWireReceiver {
             from_target,
             from_link_id: from_link_id.map(Segment::try_link_id).transpose()?,
             to_topic: Segment::try_from(to_topic)?,
-            pairing_recipient: None,
+            recipient: SubscriptionRecipient::Subscribers,
+        })
+    }
+
+    /// What any consumer of `contract` emits on `to_topic` to `device`: the
+    /// device itself subscribes this way, and so does each reader. The writer
+    /// that holds the turn is one of many publishers of the topic, so the
+    /// subscription pins none.
+    pub fn written_to(
+        as_core_node: &str,
+        as_instance_id: &str,
+        contract: SenderTarget,
+        device: &ProducerRef,
+        to_topic: &str,
+    ) -> crate::error::Result<Self> {
+        if !contract.is_contract() {
+            return Err(crate::error::Error::DeviceOnNonContractTopic);
+        }
+        Ok(Self {
+            as_core_node: Segment::try_from(as_core_node)?,
+            as_instance_id: Segment::try_from(as_instance_id)?,
+            from_core_node: None,
+            from_instance_id: None,
+            from_target: Some(contract),
+            from_link_id: None,
+            to_topic: Segment::try_from(to_topic)?,
+            recipient: SubscriptionRecipient::Device(WireInstance::new(device)?),
         })
     }
 
@@ -725,7 +837,7 @@ impl TopicWireReceiver {
             from_target: Some(pairing),
             from_link_id: Some(producer.link_id.clone()),
             to_topic: Segment::try_from(to_topic)?,
-            pairing_recipient: Some(recipient),
+            recipient: SubscriptionRecipient::Pairing(recipient),
         })
     }
 

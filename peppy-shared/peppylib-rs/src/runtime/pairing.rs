@@ -15,6 +15,7 @@ use crate::messaging::{
     TopicBuffer, TopicMessenger, TopicPublisher,
 };
 use crate::runtime::NodeRunner;
+use crate::runtime::recipients::RecipientPublishers;
 use crate::runtime::slot_stream::{
     FollowedSlot, SlotStream, StreamWiring, published_by_producer, start_slot_stream,
 };
@@ -296,8 +297,7 @@ pub struct PeerPublisher {
     topic: String,
     qos: QoSProfile,
     watch_rx: watch::Receiver<PeerSetState>,
-    /// One declared wire publisher per peer, in the slot's order.
-    declared: tokio::sync::Mutex<Vec<(PeerInfo, TopicPublisher)>>,
+    declared: RecipientPublishers<PeerInfo, TopicPublisher>,
 }
 
 impl PeerPublisher {
@@ -341,35 +341,28 @@ impl PeerPublisher {
         &self,
         pick: impl FnOnce(&PeerSetState) -> Option<PeerInfo>,
     ) -> Result<Option<TopicPublisher>> {
-        let mut declared = self.declared.lock().await;
-        // The convergence and the pick read one snapshot of the slot through
-        // the watch guard, which ends with this block: it must not live
-        // across the declare below, because the guard is not Send and holds
-        // the watch read lock.
-        let peer = {
-            let state = self.watch_rx.borrow();
-            declared.retain(|(known, _)| state.peers().any(|held| held == known));
-            pick(&state)
-        };
-        let Some(peer) = peer else {
-            return Ok(None);
-        };
-        if let Some((_, publisher)) = declared.iter().find(|(known, _)| *known == peer) {
-            return Ok(Some(publisher.clone()));
-        }
-        let publisher = TopicMessenger::declare_pairing_publisher(
-            &self.messenger,
-            &self.as_core_node,
-            &self.as_instance_id,
-            self.pairing_target.clone(),
-            &self.link_id,
-            &self.topic,
-            self.qos.clone(),
-            &peer,
-        )
-        .await?;
-        declared.push((peer, publisher.clone()));
-        Ok(Some(publisher))
+        self.declared
+            .publisher_for(
+                |declared| {
+                    let state = self.watch_rx.borrow();
+                    declared.retain(|(known, _)| state.peers().any(|held| held == known));
+                    pick(&state)
+                },
+                async |peer| {
+                    TopicMessenger::declare_pairing_publisher(
+                        &self.messenger,
+                        &self.as_core_node,
+                        &self.as_instance_id,
+                        self.pairing_target.clone(),
+                        &self.link_id,
+                        &self.topic,
+                        self.qos.clone(),
+                        &peer,
+                    )
+                    .await
+                },
+            )
+            .await
     }
 }
 
@@ -449,7 +442,7 @@ pub fn declare_peer_publisher_with_watch(
         topic,
         qos,
         watch_rx,
-        declared: tokio::sync::Mutex::new(Vec::new()),
+        declared: RecipientPublishers::default(),
     }
 }
 

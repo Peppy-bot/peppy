@@ -1,3 +1,5 @@
+#[path = "support/command_fixtures.rs"]
+mod command_fixtures;
 #[path = "support/daemon_target_fixtures.rs"]
 mod daemon_target_fixtures;
 #[path = "helpers.rs"]
@@ -39,3 +41,5 @@ mod testing_lib;
 mod topics_communication;
 #[path = "rust/topics_implements.rs"]
 mod topics_implements;
+#[path = "rust/write_access.rs"]
+mod write_access;

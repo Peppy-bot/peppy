@@ -11,10 +11,11 @@ use crate::call_proof::{CallProof, CallProofDecodeError, SignedCall};
 use crate::types::{ClientPresence, CoreNodePresence, Payload, PresenceScope};
 use crate::wire::{
     ActionWireReceiver, ActionWireSender, DEFAULT_LINK_ID, PairingRecipient, Segment, SenderTarget,
-    ServiceKind, ServiceWireReceiver, ServiceWireSender, TopicPublishKey, TopicWireReceiver,
-    TopicWireSender, WirePeer,
+    ServiceKind, ServiceWireReceiver, ServiceWireSender, SubscriptionRecipient, TopicPublishKey,
+    TopicRecipient, TopicWireReceiver, TopicWireSender, WireInstance, WirePeer,
 };
 use config::runtime::ProducerRef;
+use config::write_access::TurnId;
 use std::fmt;
 
 /// Single-chunk wildcard. Matches exactly one path segment.
@@ -91,28 +92,33 @@ impl HonezWireFormat {
     /// with `/{to_link_id}` appended on a pairing emission, which names its
     /// peer. The recipient slots are the ones a subscriber pins as its own,
     /// so a pairing emission reaches its one peer and the observers of the
-    /// slot, and every other emission reaches whoever subscribes.
+    /// slot, the emission of a consumer of a contract reaches its one device
+    /// and the readers of that device, and every other emission reaches
+    /// whoever subscribes.
     pub(crate) fn topic_publish(s: &TopicWireSender) -> String {
         let (discriminator, name, tag) = target_segments(Some(&s.as_target));
-        let (to_core, to_inst) = match &s.to_peer {
-            Some(peer) => (peer.core_node.as_str(), peer.instance_id.as_str()),
-            None => (SINGLE_CHUNK_WILDCARD, SINGLE_CHUNK_WILDCARD),
+        let (to_core, to_inst) = match &s.recipient {
+            TopicRecipient::Peer(peer) => (peer.core_node.as_str(), peer.instance_id.as_str()),
+            TopicRecipient::Device(device) => {
+                (device.core_node.as_str(), device.instance_id.as_str())
+            }
+            TopicRecipient::Subscribers => (SINGLE_CHUNK_WILDCARD, SINGLE_CHUNK_WILDCARD),
         };
         let key = format!(
             "{to_core}/{}/{to_inst}/{}/topic/{discriminator}/{name}/{tag}/{}/{}",
             s.as_core_node, s.as_instance_id, s.link_id, s.as_topic_name,
         );
-        match &s.to_peer {
-            Some(peer) => format!("{key}/{}", peer.link_id),
-            None => key,
+        match &s.recipient {
+            TopicRecipient::Peer(peer) => format!("{key}/{}", peer.link_id),
+            TopicRecipient::Device(_) | TopicRecipient::Subscribers => key,
         }
     }
 
     /// Reads every part of a topic publish key expression. Inverse of
     /// [`Self::topic_publish`], and `None` for any other shape: a key with
     /// another count of segments, a wildcard where a publisher writes a
-    /// value, a recipient on a target that is not a pairing, or none on one
-    /// that is.
+    /// value, a peer on a target that is not a pairing, none on one that is,
+    /// or a device on a target that is not a contract.
     pub(crate) fn parse_topic_publish(keyexpr: &str) -> Option<TopicPublishKey> {
         let segments: Vec<&str> = keyexpr.split('/').collect();
         let (shape, to_link_id) = match segments.as_slice() {
@@ -138,13 +144,18 @@ impl HonezWireFormat {
             return None;
         };
         let target = SenderTarget::from_discriminator(discriminator, name, tag)?;
-        let to_peer = match (target.is_pairing(), to_link_id) {
-            (true, Some(to_link_id)) => Some(WirePeer::new(to_core, to_inst, to_link_id).ok()?),
-            (false, None)
+        let recipient = match (&target, to_link_id) {
+            (SenderTarget::Pairing(_), Some(to_link_id)) => {
+                TopicRecipient::Peer(WirePeer::new(to_core, to_inst, to_link_id).ok()?)
+            }
+            (SenderTarget::Contract(_) | SenderTarget::Node(_), None)
                 if *to_core == SINGLE_CHUNK_WILDCARD && *to_inst == SINGLE_CHUNK_WILDCARD =>
             {
-                None
+                TopicRecipient::Subscribers
             }
+            (SenderTarget::Contract(_), None) => TopicRecipient::Device(
+                WireInstance::new(&ProducerRef::new(*to_core, *to_inst)).ok()?,
+            ),
             _ => return None,
         };
         let is_written = |segment: &str| Segment::is_valid(segment);
@@ -156,25 +167,33 @@ impl HonezWireFormat {
             target,
             link_id: Segment::try_link_id(link_id).ok()?.as_str().to_string(),
             topic: (*topic).to_string(),
-            to_peer,
+            recipient,
         })
     }
 
     /// `{as_core}/{from_core|*}/{as_inst}/{from_inst|*}/topic/{discriminator|*}/{name|*}/{tag|*}/{link_id|*}/{to_topic}`,
     /// with `/{own_link_id}` appended by a paired subscription, the recipient
     /// slots and that trailing segment filled with the peer's by an
-    /// observation pinned to a pair, and wildcarded by an observing one.
+    /// observation pinned to a pair, and wildcarded by an observing one. The
+    /// recipient slots hold the device in a subscription to what the consumers
+    /// of a contract emit to it.
     pub(crate) fn topic_subscribe(r: &TopicWireReceiver) -> String {
         let from_core = pinned_or_wildcard(r.from_core_node.as_ref());
         let from_inst = pinned_or_wildcard(r.from_instance_id.as_ref());
         let (discriminator, name, tag) = target_segments(r.from_target.as_ref());
         let link_id = pinned_or_wildcard(r.from_link_id.as_ref());
-        let (as_core, as_inst) = match &r.pairing_recipient {
-            Some(PairingRecipient::Any) => (SINGLE_CHUNK_WILDCARD, SINGLE_CHUNK_WILDCARD),
-            Some(PairingRecipient::Peer(peer)) => {
+        let (as_core, as_inst) = match &r.recipient {
+            SubscriptionRecipient::Pairing(PairingRecipient::Any) => {
+                (SINGLE_CHUNK_WILDCARD, SINGLE_CHUNK_WILDCARD)
+            }
+            SubscriptionRecipient::Pairing(PairingRecipient::Peer(peer)) => {
                 (peer.core_node.as_str(), peer.instance_id.as_str())
             }
-            Some(PairingRecipient::Slot(_)) | None => {
+            SubscriptionRecipient::Device(device) => {
+                (device.core_node.as_str(), device.instance_id.as_str())
+            }
+            SubscriptionRecipient::Pairing(PairingRecipient::Slot(_))
+            | SubscriptionRecipient::Subscribers => {
                 (r.as_core_node.as_str(), r.as_instance_id.as_str())
             }
         };
@@ -182,11 +201,17 @@ impl HonezWireFormat {
             "{as_core}/{from_core}/{as_inst}/{from_inst}/topic/{discriminator}/{name}/{tag}/{link_id}/{}",
             r.to_topic,
         );
-        match &r.pairing_recipient {
-            Some(PairingRecipient::Slot(own_link_id)) => format!("{key}/{own_link_id}"),
-            Some(PairingRecipient::Peer(peer)) => format!("{key}/{}", peer.link_id),
-            Some(PairingRecipient::Any) => format!("{key}/{SINGLE_CHUNK_WILDCARD}"),
-            None => key,
+        match &r.recipient {
+            SubscriptionRecipient::Pairing(PairingRecipient::Slot(own_link_id)) => {
+                format!("{key}/{own_link_id}")
+            }
+            SubscriptionRecipient::Pairing(PairingRecipient::Peer(peer)) => {
+                format!("{key}/{}", peer.link_id)
+            }
+            SubscriptionRecipient::Pairing(PairingRecipient::Any) => {
+                format!("{key}/{SINGLE_CHUNK_WILDCARD}")
+            }
+            SubscriptionRecipient::Device(_) | SubscriptionRecipient::Subscribers => key,
         }
     }
 
@@ -606,6 +631,7 @@ pub(crate) struct ParsedTopicKey {
 /// - bytes 2 to 9: `stream_id`.
 /// - bytes 10 to 17: `seq`.
 /// - bytes 18 to 25: `send_wall_ns`.
+/// - bytes 26 to 33: `turn`.
 ///
 /// A caller that publishes one message under several `link_ids` marks one of
 /// the publishes primary and the others secondary. A subscriber that
@@ -623,17 +649,20 @@ pub(crate) struct ParsedTopicKey {
 /// messages from zero, so a subscriber sees each message the transport lost
 /// as a gap. `send_wall_ns` is the wall time of the publisher at the publish,
 /// in nanoseconds since the Unix epoch, or `0` when its clock gave none.
+/// `turn` is the turn under which a consumer of a contract emits to a device,
+/// or `0` on every other message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TopicAttachment {
     pub(crate) is_primary: bool,
     pub(crate) stream_id: u64,
     pub(crate) seq: u64,
     pub(crate) send_wall_ns: u64,
+    pub(crate) turn: Option<TurnId>,
 }
 
 impl TopicAttachment {
-    pub(crate) const VERSION: u8 = 1;
-    pub(crate) const LEN: usize = 26;
+    pub(crate) const VERSION: u8 = 2;
+    pub(crate) const LEN: usize = 34;
     const PRIMARY: u8 = 0x01;
     const SECONDARY: u8 = 0x00;
 
@@ -648,6 +677,7 @@ impl TopicAttachment {
         bytes[2..10].copy_from_slice(&self.stream_id.to_le_bytes());
         bytes[10..18].copy_from_slice(&self.seq.to_le_bytes());
         bytes[18..26].copy_from_slice(&self.send_wall_ns.to_le_bytes());
+        bytes[26..34].copy_from_slice(&TurnId::raw(self.turn).to_le_bytes());
         bytes
     }
 
@@ -671,12 +701,14 @@ impl TopicAttachment {
         }
         let (stream_id, rest) = fields.split_first_chunk::<8>()?;
         let (seq, rest) = rest.split_first_chunk::<8>()?;
-        let (send_wall_ns, _) = rest.split_first_chunk::<8>()?;
+        let (send_wall_ns, rest) = rest.split_first_chunk::<8>()?;
+        let (turn, _) = rest.split_first_chunk::<8>()?;
         Some(Self {
             is_primary: Self::marks_primary(bytes),
             stream_id: u64::from_le_bytes(*stream_id),
             seq: u64::from_le_bytes(*seq),
             send_wall_ns: u64::from_le_bytes(*send_wall_ns),
+            turn: TurnId::new(u64::from_le_bytes(*turn)),
         })
     }
 }
@@ -711,6 +743,14 @@ impl ReadAttachment {
         match self {
             Self::Whole(attachment) => attachment.is_primary,
             Self::MarkerAlone { is_primary } => is_primary,
+        }
+    }
+
+    /// The turn the message was emitted under, when its attachment names one.
+    pub(crate) fn turn(self) -> Option<TurnId> {
+        match self {
+            Self::Whole(attachment) => attachment.turn,
+            Self::MarkerAlone { .. } => None,
         }
     }
 }

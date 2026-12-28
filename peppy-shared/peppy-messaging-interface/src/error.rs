@@ -40,6 +40,8 @@ pub enum Error {
     PairingSubscriptionNamesNoRecipient,
     /// Only a pairing subscription names a recipient.
     RecipientOnNonPairingSubscription,
+    /// Only a contract topic is emitted by its consumers to one device.
+    DeviceOnNonContractTopic,
     /// A publish key takes one retention for the life of its session, and a
     /// retaining key one QoS; this publish asked for another.
     RetainingTopicMismatch {

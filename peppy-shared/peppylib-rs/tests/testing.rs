@@ -422,6 +422,7 @@ async fn harness_core_boots_node_observes_first_publish_and_converges() {
         target: node_target("test_node"),
         link_id: None,
         peer: None,
+        device: None,
         topic: "status".to_string(),
     }];
 

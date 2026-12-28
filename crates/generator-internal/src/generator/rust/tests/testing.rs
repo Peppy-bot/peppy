@@ -72,6 +72,7 @@ fn multi_instance_dep_slot_gets_an_instance_id_override() {
             topics: Vec::new(),
             services: Vec::new(),
             actions: Vec::new(),
+            commands: None,
         },
     );
     let rendered = rendered_harness(&registry);
@@ -107,6 +108,7 @@ fn optional_dep_slot_guards_only_the_readiness_its_mock_serves() {
                 topics: Vec::new(),
                 services,
                 actions: Vec::new(),
+                commands: None,
             },
         );
         registry
@@ -223,6 +225,7 @@ fn registry_with_camera_topics(names: &[&str]) -> TestGenRegistry {
                 .collect(),
             services: Vec::new(),
             actions: Vec::new(),
+            commands: None,
         },
     );
     registry

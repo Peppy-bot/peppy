@@ -21,6 +21,8 @@
 //! generated `Mocks` struct tears down by `Drop`), so neither is a gap here.
 //! Any *other* asymmetry between the two files is a bug.
 
+mod write_access;
+
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, Once, PoisonError, Weak};
 use std::time::Duration;
@@ -48,6 +50,9 @@ use tracing::warn;
 // the literal (see [`crate::runtime::processor::STANDALONE_CORE_NODE`]).
 pub use crate::runtime::STANDALONE_CORE_NODE;
 use config::runtime::{ClockDomainId, ClockIncarnation};
+pub use write_access::{
+    HarnessCommands, HarnessDevice, MockCommandPublisher, MockTurns, MockWriter,
+};
 
 /// How long readiness waits (subscriber matching, service/action reachability)
 /// and a tick's delivery to the instance's clock may take before failing
@@ -363,6 +368,7 @@ impl TestTopicPublisher {
             target: &self.as_target,
             link_id: self.link_id.as_deref(),
             peer: self.peer.as_ref(),
+            device: None,
             topic: &self.topic,
         };
         let matched = wait_for_matching_subscriber(
@@ -397,12 +403,14 @@ impl TestTopicPublisher {
 }
 
 /// The wire identity a publisher declares under: a pairing publisher when
-/// both `peer` and `link_id` are set, a plain one (slot-scoped by `link_id`
-/// when it is set) otherwise.
+/// both `peer` and `link_id` are set, the one of a consumer of a contract to
+/// `device` when that is set, a plain one (slot-scoped by `link_id` when it is
+/// set) otherwise.
 struct PublishedTopic<'a> {
     target: &'a SenderTarget,
     link_id: Option<&'a str>,
     peer: Option<&'a crate::messaging::PeerInfo>,
+    device: Option<&'a crate::messaging::ProducerRef>,
     topic: &'a str,
 }
 
@@ -418,6 +426,18 @@ async fn wait_for_matching_subscriber(
     published: PublishedTopic<'_>,
     timeout: Duration,
 ) -> Result<bool> {
+    if let Some(device) = published.device {
+        return TopicMessenger::wait_for_device_subscriber(
+            messenger,
+            as_core_node,
+            as_instance_id,
+            published.target.clone(),
+            published.topic,
+            device,
+            timeout,
+        )
+        .await;
+    }
     match (published.peer, published.link_id) {
         (Some(peer), Some(link_id)) => {
             TopicMessenger::wait_for_pairing_subscriber(
@@ -1279,6 +1299,9 @@ pub struct PublisherReadiness {
     /// The mock peer a pairing publisher addresses; `None` for plain emitted
     /// topics.
     pub peer: Option<crate::messaging::PeerInfo>,
+    /// The mocked device that the node writes to, for a topic that it emits as
+    /// a consumer of a contract; `None` for every other topic.
+    pub device: Option<crate::messaging::ProducerRef>,
     pub topic: String,
 }
 
@@ -1338,6 +1361,8 @@ pub struct HarnessCore {
     node_runner: Arc<NodeRunner>,
     cancellation_token: CancellationToken,
     setup_task: Option<TaskHandle<Result<()>>>,
+    /// Whether `setup` returned well, for the devices of the node.
+    set_up: tokio::sync::watch::Receiver<bool>,
 }
 
 impl HarnessCore {
@@ -1379,6 +1404,7 @@ impl HarnessCore {
                 target: &probe.target,
                 link_id: probe.link_id.as_deref(),
                 peer: probe.peer.as_ref(),
+                device: probe.device.as_ref(),
                 topic: &probe.topic,
             };
             let matched = wait_for_matching_subscriber(
@@ -1418,12 +1444,15 @@ impl HarnessCore {
 
         // Setup ends with the same check production runs: every endpoint the
         // manifest declares was announced, and nothing can be announced after.
+        let (setup_returned, set_up) = tokio::sync::watch::channel(false);
         let setup_future = setup(params, Arc::clone(&node_runner));
         let setup_task = spawn({
             let node_runner = Arc::clone(&node_runner);
             async move {
                 setup_future.await?;
-                node_runner.seal_endpoints().map(drop)
+                node_runner.seal_endpoints()?;
+                setup_returned.send_replace(true);
+                Ok(())
             }
         });
 
@@ -1431,7 +1460,14 @@ impl HarnessCore {
             node_runner,
             cancellation_token,
             setup_task: Some(setup_task),
+            set_up,
         })
+    }
+
+    /// The contract that the node implements at `link_id`, as the device of the
+    /// writers that a test links to it. `session` is one of the harness.
+    pub async fn device(&self, session: &MessengerHandle, link_id: &str) -> Result<HarnessDevice> {
+        HarnessDevice::of_node(session, &self.node_runner, link_id, self.set_up.clone()).await
     }
 
     /// The running node, for registering observation subscriptions or calling

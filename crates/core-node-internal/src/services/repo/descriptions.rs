@@ -59,10 +59,9 @@ impl CachedDescriptions {
 
     pub fn of_contract(contract: &PeppyContract) -> Self {
         let interfaces = &contract.interfaces;
-        let topics = interfaces
-            .topics
-            .iter()
-            .map(|topic| (InterfaceKind::Topic, &topic.name, &topic.description));
+        let topics = contract
+            .topics_with_emitter()
+            .map(|(topic, _)| (InterfaceKind::Topic, &topic.name, &topic.description));
         let services = interfaces
             .services
             .iter()

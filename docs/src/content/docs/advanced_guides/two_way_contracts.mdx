@@ -1,0 +1,289 @@
+---
+title: Two-way contracts
+description: Let the consumers of a contract send commands to the node that implements it, one writer at a time, with takeover, readers and an operator command
+sidebar:
+  order: 7
+---
+
+import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
+import velocityDrive from '../guides/snippets/contracts/velocity_drive/peppy.json5?raw';
+import mobileBasePythonConfig from '../guides/snippets/python/mobile_base/peppy.json5?raw';
+import mobileBaseRustConfig from '../guides/snippets/rust/mobile_base/peppy.json5?raw';
+import joystickPythonConfig from '../guides/snippets/python/joystick/peppy.json5?raw';
+import joystickRustConfig from '../guides/snippets/rust/joystick/peppy.json5?raw';
+import mobileBasePython from '../guides/snippets/python/mobile_base/src/mobile_base/__main__.py?raw';
+import mobileBaseRust from '../guides/snippets/rust/mobile_base/src/main.rs?raw';
+import joystickPython from '../guides/snippets/python/joystick/src/joystick/__main__.py?raw';
+import joystickRust from '../guides/snippets/rust/joystick/src/main.rs?raw';
+
+A [contract](/advanced_guides/contract_implementation/) lets any node that implements it fill the slot of a consumer. Its services and actions go from the consumer to the implementer, and its topics go from the implementer to every consumer. A **two-way contract** also has topics in the other direction: a consumer emits them, to the one implementer that it is linked to. Commands that a node streams, such as the velocity of a base or the setpoints of a gripper, belong in such a topic.
+
+Two nodes that command one device at the same time would fight over it. So the device, which is the instance that implements the contract, takes these topics from **one writer at a time**:
+
+- The device runs with no writer, and gives its measurements to every consumer.
+- The daemon of the device gives the **write access** to one writer, and refuses the next one at once, with the name of the writer that has it.
+- A writer that lets go, stops or crashes makes room for the next one. The device keeps running.
+- Any number of other nodes read the measurements, the commands and the name of the writer.
+
+## The contract
+
+`emitted_by` gives the side that emits a topic. It is `"implementer"` when a topic does not say it, and `"consumer"` for a command:
+
+<Code code={velocityDrive} lang="json5" title="contracts/velocity_drive/peppy.json5" />
+
+The topics that a consumer emits are commands, and they are live only: `retention` on one of them is refused, so that no device gets a command of an earlier writer.
+
+Write in the description of the contract what the device does when its writer is gone, as this one does. The nodes on both sides depend on it.
+
+## The device
+
+The node that implements the contract lists every member of it, as [full coverage](/advanced_guides/contract_implementation/#full-coverage-is-mandatory) asks. The topics of its own side go under `emits`, and the topics that a consumer emits go under `consumes`, with the `link_id` of the same `implements` entry:
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={mobileBasePythonConfig} lang="json5" title="mobile_base/peppy.json5" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={mobileBaseRustConfig} lang="json5" title="mobile_base/peppy.json5" />
+  </TabItem>
+</Tabs>
+
+The subscription to a command gives each message with its **turn**. A turn is one stay of one writer: it starts when the writer gets the write access, and it ends when the writer lets go, stops, crashes or is removed.
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={mobileBasePython} lang="python" title="src/mobile_base/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={mobileBaseRust} lang="rust" title="src/main.rs" />
+  </TabItem>
+</Tabs>
+
+### Check the turn when the command is applied
+
+The runtime drops every command of a writer that does not have the write access when the command arrives. That is not enough: a node can hold a command in a queue or in a variable while its writer changes, and apply it after the next writer started. So the device checks the turn again at the moment it applies the command:
+
+| Call | Answer | Use it |
+| --- | --- | --- |
+| `turn.try_apply()` | A **permit**, or `None` once the turn ended | Around the few lines that change the state of the device: set a target, restart a watchdog, admit a motion |
+| `turn.is_active()` | Whether the turn runs | To learn whether a command that was applied may still act, as in a control loop |
+| `turn.writer()` in Rust, `turn.writer` in Python | The writer of the turn | To name it in a log or in a state |
+
+The end of a turn waits for the open permits. Before the daemon confirms a release, or gives the next writer its turn, the device has confirmed that no command of the earlier turn can have an effect any more. So hold a permit for a short time, and never while the node waits for a message, a service or a device. In Python, a permit is good for one `with` block.
+
+The end of a turn also has to bring the device to rest, because the last command of the writer can be lost. The control loop of `mobile_base` reads the turn in each period, so the base rests in the first period after the turn ended, whatever the last command was.
+
+### Refuse a writer
+
+A device can refuse a writer although nobody writes, with a reason of its own. `admit_writers` sets the function that decides:
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.write_access import drive
+
+def admit(writer, access):
+    if low_battery():
+        return "the battery is below 10 %"
+    return None  # the base takes this writer
+
+drive.admit_writers(node_runner, admit)
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::write_access::drive;
+
+drive::admit_writers(&node_runner, |_writer, _access| {
+    if low_battery() {
+        return Err("the battery is below 10 %".to_owned());
+    }
+    Ok(())
+})?;
+```
+  </TabItem>
+</Tabs>
+
+The function is called when a writer is linked, not at each turn, and the reason goes to the writer. Set it during `setup`: every writer is taken until it is set. The same module names the writer of the device: `writer()` answers the one that has the turn now, and `watch_writer()` gives each change.
+
+## The writer
+
+A consumer of the contract that lists a command under `emits` is a **writer**. Its `depends_on.contracts` entry says how it holds the write access:
+
+| `write_access` | The writer has the write access | Fits |
+| --- | --- | --- |
+| `"while_linked"` (the default) | From the moment its slot is linked to the device, until it stops. It never asks. | A node whose only job is to command the device, such as a navigation node |
+| `"on_demand"` | From an `acquire` until its `release`. It asks for each device apart. | A node that a person uses from time to time, such as a joystick or a headset |
+
+The two never mix on one device: it has one `while_linked` writer, or any number of `on_demand` writers that take turns. `write_access` belongs to a slot that writes, so a slot that emits no topic of its contract is refused with it.
+
+`joystick` is an `on_demand` writer. It also reads `base_states`, with or without the write access:
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={joystickPythonConfig} lang="json5" title="joystick/peppy.json5" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={joystickRustConfig} lang="json5" title="joystick/peppy.json5" />
+  </TabItem>
+</Tabs>
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={joystickPython} lang="python" title="src/joystick/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={joystickRust} lang="rust" title="src/main.rs" />
+  </TabItem>
+</Tabs>
+
+`acquire` answers at once. It never waits for the writer that has the device: it gives the grant, or one of two errors.
+
+| Rust | Python | Meaning |
+| --- | --- | --- |
+| `Error::WriteAccessHeld { holder, .. }` | `WriteAccessHeld`, with `holder` | Another writer has the write access. |
+| `Error::WriteAccessRefused { reason, .. }` | `WriteAccessRefused`, with the reason in its message | The device refuses this writer, does not run, or did not confirm the end of the turn before. |
+
+The grant keeps the write access while the node sends nothing, so a device decides on its own how long a command lasts. A publish under a grant that ended is an error. A grant can also end with no release, when its device stops or when an operator [frees the device](#free-a-device-from-a-writer-out-of-reach): `grant.ended()` waits for that, and `grant.is_active()` answers whether the grant runs.
+
+A `while_linked` writer publishes with the device in the place of the grant. The device can start after its writer, so `wait_linked` waits for the turn:
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.emitted_topics.base import velocity_commands
+from peppygen.write_access import base as base_access
+
+base = base_access.bound_producer(node_runner)
+commands = await velocity_commands.declare_publisher(node_runner)
+if await base_access.wait_linked(node_runner, base):  # False when the node stops
+    await commands.publish(base, velocity_commands.build_message(0.5))
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::emitted_topics::base::velocity_commands;
+use peppygen::write_access;
+
+let base = write_access::base::bound_producer(&node_runner);
+let commands = velocity_commands::declare_publisher(&node_runner).await?;
+if write_access::base::wait_linked(&node_runner, base).await? { // false when the node stops
+    commands.publish(base, velocity_commands::build_message(0.5)?).await?;
+}
+```
+  </TabItem>
+</Tabs>
+
+`wait_unlinked` waits for the opposite: the device ended, or an operator [freed it](#free-a-device-from-a-writer-out-of-reach). The device takes nothing from this writer from then on, so end what drives it.
+
+The write access covers topics alone. Every linked consumer can call the services and the actions of the contract at any time, whoever writes.
+
+## Link the nodes
+
+A writer is linked as every other consumer: `--link` names the device, and the device has nothing to declare about its writers. It starts first, with no writer:
+
+```sh
+peppy repo refresh
+peppy node add -s ./mobile_base
+peppy node add -s ./joystick
+
+peppy node run --instance-id mobile_base_1 mobile_base:v1
+peppy node run --instance-id joystick_1 --link base@mobile_base_1 joystick:v1
+```
+
+A writer that commands several devices declares `cardinality: "zero_or_more"` or `"one_or_more"`, and takes a grant for each device. Its set grows and shrinks when a [copy](/guides/launch_files/#copies) joins or leaves, and the links follow.
+
+A launch checks the writers of every device before it starts anything, and names both links when they exclude each other:
+
+```
+link `base` of instance `navigator_1` writes to `velocity_drive:v1` of `mobile_base_1` with
+`write_access: "while_linked"`, and link `base` of instance `joystick_1` writes to it with
+`write_access: "on_demand"`. An endpoint takes one `while_linked` writer or any number of
+`on_demand` writers: remove one of the two links, or give both nodes `write_access: "on_demand"`
+```
+
+The daemon of the device checks again when it makes the links. A writer that it refuses does not start, and a join that brings one is undone, with no effect on the other writers.
+
+## A node that only looks
+
+A consumer that lists a command under `consumes` is a **reader**, such as a recorder or a display. It needs no write access, and it holds up no writer. Its subscription gives the commands of the writer that has the turn, each with the device that takes it. `watch_writer` gives the writer that has the turn now with `writer()`, and each later change with `changed()`, `None` for no writer:
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.consumed_topics.base import velocity_commands
+from peppygen.write_access import base as base_access
+
+base = base_access.bound_producer(node_runner)
+
+async def record():
+    async for device, command in await velocity_commands.subscribe(node_runner):
+        print(f"{device.instance_id} is driven at {command.velocity} m/s")
+
+async def name_the_writer():
+    writers = await base_access.watch_writer(node_runner, base)
+    writer = writers.writer()
+    while True:
+        print("nobody drives" if writer is None else f"{writer} drives")
+        writer = await writers.changed()
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::consumed_topics::base::velocity_commands;
+use peppygen::{NodeRunner, Result, write_access};
+
+async fn record(node_runner: &NodeRunner) -> Result<()> {
+    let mut commands = velocity_commands::subscribe(node_runner).await?;
+    while let Some((device, command)) = commands.next().await? {
+        println!("{} is driven at {} m/s", device.instance_id, command.velocity);
+    }
+    Ok(())
+}
+
+async fn name_the_writer(node_runner: &NodeRunner) -> Result<()> {
+    let base = write_access::base::bound_producer(node_runner);
+    let mut writers = write_access::base::watch_writer(node_runner, base).await?;
+    let mut writer = writers.writer();
+    loop {
+        match &writer {
+            Some(writer) => println!("{writer} drives"),
+            None => println!("nobody drives"),
+        }
+        writer = writers.changed().await;
+    }
+}
+```
+  </TabItem>
+</Tabs>
+
+## When a writer is gone
+
+The daemon of the device keeps the write access of each of its devices, and the daemon of the writer is the only one that knows whether the process of the writer runs:
+
+- **The writer stops or crashes.** Its daemon says so, the turn ends, and the link goes with it. A process that starts again under the same instance id is a new writer.
+- **The device stops or crashes.** Its turns end. The links wait, and a `while_linked` writer gets a new turn when the device runs again.
+- **The machine of the writer is out of reach.** Nobody can tell whether the writer still runs, so the device stays with it, and the next writer is refused with that reason. Once the machine is back, its daemon says whether the writer runs.
+- **The writer restarts while the machine of its device is out of reach.** It runs without the device, and its run log says so. Its daemon asks for the link again once that machine is back.
+- **The daemon of the device restarts, or its slice of the stack is reset.** The device is gone, and so are the links to it. A new launch of the stack makes them again. If you start only the device again, an `on_demand` writer that still runs on another machine is linked at its next `acquire`, and a `while_linked` one when it restarts.
+
+### Free a device from a writer out of reach
+
+An operator who knows that the writer is gone, or who wants the device back whatever the writer does, ends its write access with `peppy node free`, on the daemon of the device:
+
+```sh
+$ peppy node free mobile_base_1
+Freed `velocity_drive:v1` of `mobile_base_1` from `joystick_1/base` on core node `cn-tablet`: it had the write access
+```
+
+The command removes the writer that has the write access, reachable or not, and each linked writer that no daemon confirms. `mobile_base_1/drive` names one `implements` slot of a device that has several. A writer that still runs behind the cut sends nothing more to the device from then on, and learns it once it is back. An `on_demand` writer can ask again. A `while_linked` one gets the write access back at its next start.
+
+## What the write access protects against
+
+The write access keeps nodes that work together from commanding one device at the same time. The calls that take and release it are [signed](/advanced_guides/call_senders/), so a process cannot make them in the name of another one. The commands themselves are topic messages, which carry no signature, so the write access is no defence against a program that reaches the network of the stack and forges them.
+
+It does not make a device safe either. A stop service, a speed limit and a watchdog stay the job of the device, and work with and without a writer.
+
+## Test both sides
+
+The [test harness](/advanced_guides/testing/#two-way-contracts) of a node plays the other side of the contract, with the same rules as a daemon: several writers that take turns on the device under test, or a device that the writer under test commands.

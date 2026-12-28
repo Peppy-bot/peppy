@@ -2,6 +2,7 @@ use super::side::MessageSide;
 use config::{
     contract_member::{
         ContractAction, ContractMarks, ContractMembers, ContractService, ContractTopic,
+        InvalidContractMembers, TopicEmitter,
     },
     description::{Description, DocumentDescription},
     failure_kind::{ContractFailureKinds, ContractKinds},
@@ -78,12 +79,33 @@ impl PeppyContract {
         self.field(kind, name, side, path)?.description()
     }
 
-    /// The topic `name`, when the contract declares one.
+    /// The topic `name`, when the contract declares one, whichever side
+    /// emits it.
     pub fn topic(&self, name: &str) -> Option<&NativeEmittedTopic> {
-        self.interfaces
+        self.topic_with_emitter(name).map(|(topic, _)| topic)
+    }
+
+    /// The topic `name` with the side that emits it, when the contract
+    /// declares one.
+    pub fn topic_with_emitter(&self, name: &str) -> Option<(&NativeEmittedTopic, TopicEmitter)> {
+        self.topics_with_emitter()
+            .find(|(topic, _)| topic.name == name)
+    }
+
+    /// Every topic of the contract with the side that emits it: the topics
+    /// of the implementer, then those of a consumer.
+    pub fn topics_with_emitter(&self) -> impl Iterator<Item = (&NativeEmittedTopic, TopicEmitter)> {
+        let implementer = self
+            .interfaces
             .topics
             .iter()
-            .find(|topic| topic.name == name)
+            .map(|topic| (topic, TopicEmitter::Implementer));
+        let consumer = self
+            .interfaces
+            .consumer_topics
+            .iter()
+            .map(|topic| (topic, TopicEmitter::Consumer));
+        implementer.chain(consumer)
     }
 
     /// The service `name`, when the contract declares one.
@@ -222,8 +244,8 @@ struct ContractDocument {
 }
 
 /// The `interfaces` of a contract document. Each section is a flat list of
-/// items; there is no `emits`/`consumes` split because a contract describes
-/// the provider side only. Members carry their shape inline: a contract
+/// items; there is no `emits`/`consumes` split because `emitted_by` on a topic
+/// names the side that emits it. Members carry their shape inline: a contract
 /// member is the source of shape, so the contract-backed `{link_id, name}`
 /// entry form node manifests use cannot appear here.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -250,7 +272,7 @@ struct DocumentInterfaces {
 }
 
 impl TryFrom<ContractDocument> for PeppyContract {
-    type Error = config::failure_kind::InvalidMemberKinds;
+    type Error = InvalidContractMembers;
 
     fn try_from(document: ContractDocument) -> Result<Self, Self::Error> {
         let ContractDocument {
@@ -272,6 +294,7 @@ impl TryFrom<ContractDocument> for PeppyContract {
             marks: members.marks,
             interfaces: Interfaces {
                 topics: members.topics,
+                consumer_topics: members.consumer_topics,
                 services: members.services,
                 actions: members.actions,
             },
@@ -290,6 +313,7 @@ impl From<PeppyContract> for ContractDocument {
         } = contract;
         let members = ContractMembers {
             topics: interfaces.topics,
+            consumer_topics: interfaces.consumer_topics,
             services: interfaces.services,
             actions: interfaces.actions,
             failure_kinds,
@@ -341,7 +365,10 @@ where
 /// [`PeppyContract::failure_kinds`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Interfaces {
+    /// The topics that the implementer emits.
     pub topics: Vec<NativeEmittedTopic>,
+    /// The topics that a consumer emits to the implementer it writes to.
+    pub consumer_topics: Vec<NativeEmittedTopic>,
     pub services: Vec<NativeExposedService>,
     pub actions: Vec<NativeExposedAction>,
 }
@@ -1371,6 +1398,14 @@ mod tests {
                             .collect(),
                     )),
                 }],
+                consumer_topics: vec![NativeEmittedTopic {
+                    name: "exposure".to_string(),
+                    description: Description::new("The exposure to take.").unwrap(),
+                    qos_profile: QoSProfile::Reliable,
+                    retention: TopicRetention::default(),
+                    rate_hz: None,
+                    message_format: None,
+                }],
                 services: vec![NativeExposedService {
                     name: "capture".to_string(),
                     description: Description::new("Take one picture.").unwrap(),
@@ -1384,5 +1419,83 @@ mod tests {
         let serialized = json5::to_string(&original).expect("serialize");
         let reparsed: PeppyContract = json5::from_str(&serialized).expect("re-parse");
         assert_eq!(original, reparsed);
+    }
+
+    /// A contract with the topics of `topics` and nothing else.
+    fn contract_with_topics(topics: &str) -> Result<PeppyContract, String> {
+        super::super::PeppyContractParser::from_content(&format!(
+            r#"{{
+            peppy_schema: "contract/v1",
+            manifest: {{ name: "drive_link", tag: "v1", description: ["A base."] }},
+            interfaces: {{ topics: [{topics}] }},
+        }}"#
+        ))
+        .map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn each_topic_belongs_to_the_side_that_emits_it() {
+        let contract = contract_with_topics(
+            r#"
+            { name: "drive_states", description: "What the base measures." },
+            { name: "drive_commands", description: "What the base does.", emitted_by: "consumer" },
+            { name: "faults", description: "What went wrong.", emitted_by: "implementer" },
+            "#,
+        )
+        .expect("the contract parses");
+
+        let names = |topics: &[NativeEmittedTopic]| -> Vec<String> {
+            topics.iter().map(|topic| topic.name.clone()).collect()
+        };
+        assert_eq!(
+            names(&contract.interfaces.topics),
+            ["drive_states", "faults"]
+        );
+        assert_eq!(
+            names(&contract.interfaces.consumer_topics),
+            ["drive_commands"]
+        );
+        for (name, emitter) in [
+            ("drive_states", TopicEmitter::Implementer),
+            ("drive_commands", TopicEmitter::Consumer),
+        ] {
+            let (topic, emitted_by) = contract.topic_with_emitter(name).expect("a topic");
+            assert_eq!((topic.name.as_str(), emitted_by), (name, emitter));
+        }
+        assert!(contract.topic("missing").is_none());
+    }
+
+    #[test]
+    fn a_topic_emitted_by_an_unknown_side_is_refused() {
+        let error = contract_with_topics(
+            r#"{ name: "a", description: "A topic.", emitted_by: "operator" }"#,
+        )
+        .expect_err("`operator` is no side of a contract");
+        assert!(error.contains("operator"), "{error}");
+    }
+
+    /// The topics of both sides share one namespace.
+    #[test]
+    fn two_sides_do_not_emit_one_topic_name() {
+        let error = contract_with_topics(
+            r#"
+            { name: "a", description: "A topic." },
+            { name: "a", description: "A topic.", emitted_by: "consumer" },
+            "#,
+        )
+        .expect_err("one name, two topics");
+        assert!(error.contains('a'), "{error}");
+    }
+
+    #[test]
+    fn a_consumer_topic_is_live_only() {
+        let error = contract_with_topics(
+            r#"{ name: "drive_commands", description: "A topic.", emitted_by: "consumer", retention: { latest: 1 } }"#,
+        )
+        .expect_err("a retained command outlives its writer");
+        assert!(
+            error.contains("drive_commands") && error.contains("live only"),
+            "{error}"
+        );
     }
 }

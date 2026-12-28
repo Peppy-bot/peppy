@@ -64,8 +64,7 @@ impl RelationshipCoordinators {
         let producers = join_all(producer_sets.into_iter().map(
             async |((instance_id, link_id), producers)| {
                 let Err(reason) = self
-                    .binding
-                    .replace_slot(&instance_id, &link_id, producers.clone())
+                    .replace_producers(&instance_id, &link_id, producers.clone())
                     .await
                 else {
                     return None;
@@ -90,6 +89,35 @@ impl RelationshipCoordinators {
         failures.extend(producers.into_iter().flatten());
         failures.extend(observers.into_iter().flatten());
         failures
+    }
+
+    /// Delivers `producers` as the set of the slot `link_id`. A writer slot is
+    /// linked to each device it gains before the instance learns of the device,
+    /// and the links to those it loses go once the instance holds the set. A set
+    /// that is not in place changes no link.
+    async fn replace_producers(
+        &self,
+        instance_id: &Name,
+        link_id: &str,
+        producers: BoundProducers,
+    ) -> Result<(), String> {
+        let gained = self
+            .write_access
+            .link_gained(instance_id, link_id, &producers)
+            .await?;
+        let replaced = self
+            .binding
+            .replace_slot(instance_id, link_id, producers.clone())
+            .await;
+        match &replaced {
+            Ok(()) => {
+                self.write_access
+                    .unlink_lost(instance_id, link_id, &producers)
+                    .await;
+            }
+            Err(_) => self.write_access.unlink_each(gained).await,
+        }
+        replaced
     }
 
     /// Records the sets of `restarting` instances on their slots, for their

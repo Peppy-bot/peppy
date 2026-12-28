@@ -9,13 +9,14 @@
 //! schema set gains zero files).
 
 use super::super::testgen::{
-    DepActionSpec, DepLinkSpec, DepServiceSpec, DepTopicSpec, MOCK_CORE_NODE, MOCK_PEER_LINK_ID,
-    MOCK_SOURCE_LINK_ID, ObservedLinkSpec, PairTopicSpec, PairingLinkSpec, TargetSpec,
-    TestGenRegistry, dep_member_name, mock_instance_id, reserved_member_owners,
+    CommandsSpec, DepActionSpec, DepLinkSpec, DepServiceSpec, DepTopicSpec, MOCK_CORE_NODE,
+    MOCK_PEER_LINK_ID, MOCK_SOURCE_LINK_ID, ObservedLinkSpec, PairTopicSpec, PairingLinkSpec,
+    TargetSpec, TestGenRegistry, dep_member_name, mock_instance_id, reserved_member_owners,
     unreserved_member_name,
 };
 use super::scaffold::sanitize_rust_module_name;
 use super::topics::{qos_profile_tokens, retention_tokens};
+use super::write_access::CommandSchema;
 use super::{
     GenerationContext, RustGenerator, build_deserialize_fn, build_fields_from_params,
     build_serialize_payload, collect_function_params, deserialize_format_fields,
@@ -23,8 +24,9 @@ use super::{
 };
 use crate::error::Result;
 use crate::generator::naming::{claim_sanitized_name, to_camel_case};
-use crate::generator::types::{InterfaceArtifact, InterfaceKind};
-use config::node::MessageFormat;
+use crate::generator::types::{CommandTopic, InterfaceArtifact, InterfaceKind};
+use config::node::{MessageFormat, WriteAccess};
+use indexmap::IndexMap;
 use proc_macro2::{Ident, Span, TokenStream};
 use quote::quote;
 
@@ -316,6 +318,10 @@ fn render_dep_link(
             module_ident,
         )?);
     }
+    let device = match &spec.commands {
+        Some(commands) => render_device(generator, link_id, commands, &mut owners, &mut members)?,
+        None => DeviceTokens::default(),
+    };
 
     let default_instance = mock_instance_id(link_id);
     let MemberParts {
@@ -324,6 +330,13 @@ fn render_dep_link(
         constructs,
         field_names,
     } = member_parts(&members);
+    let DeviceTokens {
+        field: device_field,
+        construct: device_construct,
+        init: device_init,
+        stop: device_stop,
+        modules: device_modules,
+    } = device;
 
     let doc = format!(
         "Mock producer for the `{link_id}` dependency slot: plays the dependency over the \
@@ -354,6 +367,7 @@ fn render_dep_link(
         /// per-interface surfaces; construct with [`Mock::start`].
         pub struct Mock {
             _session: peppylib::MessengerHandle,
+            #device_field
             #( #fields ),*
         }
 
@@ -374,9 +388,11 @@ fn render_dep_link(
                 instance_id: &str,
             ) -> crate::Result<Self> {
                 let session = router.connect().await?;
+                #device_construct
                 #( #constructs )*
                 Ok(Self {
                     _session: session,
+                    #device_init
                     #( #field_names ),*
                 })
             }
@@ -386,11 +402,13 @@ fn render_dep_link(
             /// clean close), then every declaration and the session drop,
             /// releasing the liveliness tokens consumers latch on.
             pub fn stop(self) {
+                #device_stop
                 #( #action_stops )*
             }
         }
 
         #( #modules )*
+        #( #device_modules )*
     };
     Ok(render_tokens(&tokens))
 }
@@ -491,6 +509,229 @@ fn render_dep_topic(
             let #module_ident = #module_ident::Publisher::declare(&session, instance_id).await?;
         },
         module_ident,
+    })
+}
+
+/// What a contract slot with consumer-emitted topics adds to its mock, which
+/// is then a device. Empty for every other slot.
+#[derive(Default)]
+struct DeviceTokens {
+    field: TokenStream,
+    construct: TokenStream,
+    init: TokenStream,
+    stop: TokenStream,
+    /// The modules of the commands that the node only reads: the test declares
+    /// their publishers, so the mock holds none.
+    modules: Vec<TokenStream>,
+}
+
+/// How the node uses one command of its slot.
+#[derive(Default)]
+struct CommandUse<'a> {
+    written: Option<&'a CommandTopic>,
+    read: Option<&'a CommandTopic>,
+}
+
+fn render_device(
+    generator: &mut RustGenerator,
+    link_id: &str,
+    spec: &CommandsSpec,
+    owners: &mut std::collections::HashMap<String, String>,
+    members: &mut Vec<MemberModule>,
+) -> Result<DeviceTokens> {
+    let mut uses: IndexMap<&str, CommandUse<'_>> = IndexMap::new();
+    for topic in spec.written.iter().flat_map(|written| &written.topics) {
+        uses.entry(&topic.name).or_default().written = Some(topic);
+    }
+    for topic in &spec.read {
+        uses.entry(&topic.name).or_default().read = Some(topic);
+    }
+    let mut modules = Vec::new();
+    for (name, command) in uses {
+        let module_ident = claim_member_name(link_id, name, owners)?;
+        let module = render_device_command(generator, link_id, &command, &module_ident)?;
+        if command.written.is_none() {
+            modules.push(module);
+            continue;
+        }
+        members.push(MemberModule {
+            module,
+            field_ty: quote!(#module_ident::Subscription),
+            construct: quote! {
+                let #module_ident = #module_ident::Subscription::open(&device).await?;
+            },
+            module_ident,
+        });
+    }
+
+    let (name, tag) = (spec.contract_name.as_str(), spec.contract_tag.as_str());
+    Ok(DeviceTokens {
+        field: quote! {
+            /// The mock as a device: who writes to it, other writers beside the
+            /// node, and the end of a turn.
+            pub device: peppylib::testing::HarnessDevice,
+        },
+        construct: quote! {
+            let device = peppylib::testing::HarnessDevice::mock(
+                &session,
+                MOCK_CORE_NODE,
+                instance_id,
+                peppylib::write_access::ContractKey::new(#name, #tag),
+            )
+            .await?;
+        },
+        init: quote!(device,),
+        stop: quote!(self.device.stop();),
+        modules,
+    })
+}
+
+pub(super) fn write_access_tokens(access: WriteAccess) -> TokenStream {
+    match access {
+        WriteAccess::WhileLinked => quote!(peppylib::write_access::WriteAccess::WhileLinked),
+        WriteAccess::OnDemand => quote!(peppylib::write_access::WriteAccess::OnDemand),
+    }
+}
+
+/// The module of one command of a mocked device: the subscription to what the
+/// node sends, and the publisher of what the node reads.
+fn render_device_command(
+    generator: &mut RustGenerator,
+    link_id: &str,
+    command: &CommandUse<'_>,
+    module_ident: &Ident,
+) -> Result<TokenStream> {
+    let mut items = Vec::new();
+    if let Some(topic) = command.read {
+        let schema = CommandSchema::of_consumer(link_id, topic);
+        let production = production_module("consumed_topics", &[link_id, &topic.name]);
+        items.push(quote! {
+            pub use #production::Message;
+            #[allow(unused_imports)]
+            use #production::*;
+        });
+        items.push(render_command_publisher(generator, &schema, topic)?);
+    }
+    if let Some(topic) = command.written {
+        let topic_name = topic.name.as_str();
+        let schema = CommandSchema::of_consumer(link_id, topic);
+        let codec = CodecSpec {
+            schema_key: &schema.key,
+            struct_prefix: &schema.prefix,
+            format: &topic.message_format,
+        };
+        let context_label = format!("mock device receive {topic_name}");
+        let fn_ident = Ident::new("deserialize_message", Span::call_site());
+        items.push(if command.read.is_some() {
+            build_struct_deserializer(
+                generator,
+                &fn_ident,
+                codec,
+                &context_label,
+                &quote!(Message),
+                "Message",
+            )?
+        } else {
+            build_local_message_with_deserializer(generator, codec, &context_label, &fn_ident)?
+        });
+        let qos = qos_profile_tokens(&topic.qos_profile);
+        items.push(quote! {
+            /// A held subscription to every command that the node sends to this
+            /// mock on this topic. It keeps the newest commands the test has not
+            /// read, up to the queue size of the topic's QoS tier, and its
+            /// unread commands never hold up the other messages to the mock's
+            /// session.
+            pub struct Subscription {
+                inner: peppylib::testing::HarnessCommands,
+            }
+
+            impl Subscription {
+                pub(super) async fn open(
+                    device: &peppylib::testing::HarnessDevice,
+                ) -> crate::Result<Self> {
+                    let inner = device.commands(#topic_name, #qos).await?;
+                    Ok(Self { inner })
+                }
+
+                /// Awaits the node's next command, with the turn that it was
+                /// sent under: `device.turn()` is the one that the mock takes
+                /// commands of now. `Ok(None)` once the mock's session closes.
+                #[allow(clippy::should_implement_trait)]
+                pub async fn next(
+                    &mut self,
+                ) -> crate::Result<Option<(peppylib::write_access::TurnId, Message)>> {
+                    let Some((turn, message)) = self.inner.on_next_message().await else {
+                        return Ok(None);
+                    };
+                    let message = deserialize_message(message.payload_bytes().as_ref())?;
+                    Ok(Some((turn, message)))
+                }
+            }
+        });
+    }
+    let doc = "Typed commands of this mocked device.";
+    Ok(quote! {
+        #[doc = #doc]
+        pub mod #module_ident {
+            #( #items )*
+        }
+    })
+}
+
+/// The typed publisher of a command that a mocked writer sends, over the
+/// `Message` struct in scope.
+pub(super) fn render_command_publisher(
+    generator: &mut RustGenerator,
+    schema: &CommandSchema,
+    topic: &CommandTopic,
+) -> Result<TokenStream> {
+    let serializer = build_struct_serializer(
+        generator,
+        &Ident::new("serialize_message", Span::call_site()),
+        CodecSpec {
+            schema_key: &schema.key,
+            struct_prefix: &schema.prefix,
+            format: &topic.message_format,
+        },
+        &quote!(Message),
+    )?;
+    let topic_name = topic.name.as_str();
+    let qos = qos_profile_tokens(&topic.qos_profile);
+    Ok(quote! {
+        /// The commands of one mocked writer on this topic.
+        pub struct Publisher {
+            core: peppylib::testing::MockCommandPublisher,
+        }
+
+        impl Publisher {
+            /// Declares the publisher of `writer`, which
+            /// `HarnessDevice::writer_as` links to the device.
+            pub async fn declare(
+                writer: &peppylib::testing::MockWriter,
+            ) -> crate::Result<Self> {
+                let core = writer.publisher(#topic_name, #qos).await?;
+                Ok(Self { core })
+            }
+
+            /// Publishes one command under the turn that the writer has now, or
+            /// under none while it has none. The first publish waits for the
+            /// subscription of the device.
+            pub async fn publish(&self, message: &Message) -> crate::Result<()> {
+                self.core.publish(serialize_message(message)).await
+            }
+
+            /// Publishes one command under `turn`, which may have ended: a late
+            /// command that the device must drop.
+            pub async fn publish_in_turn(
+                &self,
+                turn: peppylib::write_access::TurnId,
+                message: &Message,
+            ) -> crate::Result<()> {
+                self.core.publish_in_turn(turn, serialize_message(message)).await
+            }
+        }
+
+        #serializer
     })
 }
 

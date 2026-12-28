@@ -12,6 +12,7 @@ mod pairings;
 mod parse;
 mod restart;
 mod types;
+mod writers;
 
 // Defines the parsing of launcher documents (`peppy_schema: "launcher/v1"`).
 // The conventional filename is `peppy_launcher.json5` for standalone projects,

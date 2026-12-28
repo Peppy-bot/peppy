@@ -32,6 +32,7 @@ pub(crate) mod test_git_daemon;
 pub(crate) mod topic_monitor;
 pub(crate) mod topic_watch;
 mod transfer_progress;
+mod write_access;
 
 use config::node::NodeConfig;
 use core_node_api::encoding::InstanceEnd;
@@ -66,6 +67,10 @@ pub(crate) use stop::{
 pub(super) use sync::listen_for_node_sync;
 pub use topic_monitor::TopicMonitorPolicy;
 pub(crate) use topic_monitor::TopicMonitoring;
+pub(super) use write_access::{
+    WriteAccessCoordinator, WriteAccessListener, answer_acquire, answer_free, answer_link,
+    answer_release, answer_state, answer_unlink, answer_writer_linked,
+};
 
 pub(crate) use add::{NodeAddActionContext, create_add_log, dispatch_node_add, record_add_failure};
 pub(crate) use builder::{NodeBuildActionContext, run_node_build_for_entity};
@@ -143,6 +148,7 @@ pub(crate) struct RelationshipCoordinators {
     pairing: Arc<PairingCoordinator>,
     observation: Arc<ObservationCoordinator>,
     binding: Arc<BindingCoordinator>,
+    write_access: Arc<WriteAccessCoordinator>,
     notifier: Arc<RelationshipNotifier>,
 }
 
@@ -152,6 +158,7 @@ impl RelationshipCoordinators {
         pairing: Arc<PairingCoordinator>,
         observation: Arc<ObservationCoordinator>,
         binding: Arc<BindingCoordinator>,
+        write_access: Arc<WriteAccessCoordinator>,
         notifier: Arc<RelationshipNotifier>,
     ) -> Self {
         Self {
@@ -159,6 +166,7 @@ impl RelationshipCoordinators {
             pairing,
             observation,
             binding,
+            write_access,
             notifier,
         }
     }
@@ -169,6 +177,10 @@ impl RelationshipCoordinators {
 
     pub(crate) fn observation(&self) -> &Arc<ObservationCoordinator> {
         &self.observation
+    }
+
+    pub(crate) fn write_access(&self) -> &Arc<WriteAccessCoordinator> {
+        &self.write_access
     }
 
     pub(crate) fn notifier(&self) -> &Arc<RelationshipNotifier> {
@@ -213,16 +225,28 @@ impl RelationshipCoordinators {
     /// its observers told the source went down. The end is announced first
     /// because its recipients include the peers of the pairs the dissolution
     /// removes; pairs are dissolved before the source announcement, so a peer
-    /// hears of its slot first.
+    /// hears of its slot first. The write access of the process ends beside
+    /// them: another writer can take a device from the moment its writer is
+    /// gone.
     pub(crate) async fn announce_down(
         &self,
         instance_id: &str,
         end: InstanceEnd,
         told: impl IntoIterator<Item = String>,
     ) {
-        self.notifier.announce_end(instance_id, end, told).await;
-        self.pairing.dissolve_for_instance(instance_id).await;
-        self.observation.announce_source_down(instance_id).await;
+        let announced = async {
+            self.notifier.announce_end(instance_id, end, told).await;
+            self.pairing.dissolve_for_instance(instance_id).await;
+            self.observation.announce_source_down(instance_id).await;
+        };
+        futures::join!(announced, self.write_access.process_ended(instance_id));
+    }
+
+    /// Forgets what the registries hold about the instances of a stack that was
+    /// emptied: the observers, and the links of the writers.
+    pub(crate) async fn clear(&self) {
+        self.observation.clear();
+        self.write_access.clear().await;
     }
 
     /// Forgets, on every local instance, the pairs held with the instance

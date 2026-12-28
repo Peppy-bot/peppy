@@ -48,7 +48,7 @@ fn topic_publish_node_target() {
         as_target: node("uvc_camera", "v1"),
         link_id: Segment::default_link_id(),
         as_topic_name: seg("video_stream"),
-        to_peer: None,
+        recipient: TopicRecipient::Subscribers,
     };
     assert_eq!(
         HonezWireFormat::topic_publish(&sender),
@@ -64,7 +64,7 @@ fn topic_publish_with_contract_normalizes_tag() {
         as_target: contract_target("manipulator", "v1-beta-2"),
         link_id: Segment::default_link_id(),
         as_topic_name: seg("joint_states"),
-        to_peer: None,
+        recipient: TopicRecipient::Subscribers,
     };
     assert_eq!(
         HonezWireFormat::topic_publish(&sender),
@@ -80,7 +80,7 @@ fn topic_publish_with_concrete_link_id() {
         as_target: contract_target("depth_camera", "v1"),
         link_id: seg("wrist_left_camera"),
         as_topic_name: seg("video_stream"),
-        to_peer: None,
+        recipient: TopicRecipient::Subscribers,
     };
     assert_eq!(
         HonezWireFormat::topic_publish(&sender),
@@ -387,7 +387,7 @@ fn topic_pairing_and_contract_keyexprs_never_match() {
         from_target: Some(contract_target("arm_link", "v1")),
         from_link_id: None,
         to_topic: seg("joint_states"),
-        pairing_recipient: None,
+        recipient: SubscriptionRecipient::Subscribers,
     });
     let publish_discriminator = pairing_publish.split('/').nth(5);
     let subscribe_discriminator = wildcard_subscribe.split('/').nth(5);
@@ -409,7 +409,7 @@ fn topic_subscribe_targeted_node() {
         from_target: Some(node("uvc_camera", "v1")),
         from_link_id: None,
         to_topic: seg("video_stream"),
-        pairing_recipient: None,
+        recipient: SubscriptionRecipient::Subscribers,
     };
     assert_eq!(
         HonezWireFormat::topic_subscribe(&receiver),
@@ -427,7 +427,7 @@ fn topic_subscribe_with_concrete_link_id() {
         from_target: Some(contract_target("depth_camera", "v1")),
         from_link_id: Some(seg("wrist_left_camera")),
         to_topic: seg("video_stream"),
-        pairing_recipient: None,
+        recipient: SubscriptionRecipient::Subscribers,
     };
     assert_eq!(
         HonezWireFormat::topic_subscribe(&receiver),
@@ -445,7 +445,7 @@ fn topic_subscribe_untargeted_publisher_core_uses_wildcard() {
         from_target: Some(node("uvc_camera", "v1")),
         from_link_id: None,
         to_topic: seg("video_stream"),
-        pairing_recipient: None,
+        recipient: SubscriptionRecipient::Subscribers,
     };
     assert_eq!(
         HonezWireFormat::topic_subscribe(&receiver),
@@ -463,7 +463,7 @@ fn topic_subscribe_contract_target() {
         from_target: Some(contract_target("manipulator", "v1")),
         from_link_id: None,
         to_topic: seg("joint_states"),
-        pairing_recipient: None,
+        recipient: SubscriptionRecipient::Subscribers,
     };
     assert_eq!(
         HonezWireFormat::topic_subscribe(&receiver),
@@ -481,7 +481,7 @@ fn topic_subscribe_fully_untargeted_wildcards_all_slots() {
         from_target: None,
         from_link_id: None,
         to_topic: seg("video_stream"),
-        pairing_recipient: None,
+        recipient: SubscriptionRecipient::Subscribers,
     };
     assert_eq!(
         HonezWireFormat::topic_subscribe(&receiver),
@@ -507,7 +507,7 @@ fn parse_topic_keyexpr_roundtrips_through_topic_publish() {
         as_target: node("sensor", "v1"),
         link_id: Segment::default_link_id(),
         as_topic_name: seg("humidity"),
-        to_peer: None,
+        recipient: TopicRecipient::Subscribers,
     };
     let key = HonezWireFormat::topic_publish(&sender);
     let parsed = HonezWireFormat::parse_topic_keyexpr(&key).expect("should parse");
@@ -1150,7 +1150,7 @@ fn topic_publish_distinguishes_node_and_contract_with_same_name_tag() {
         as_target: node("placeholder", "v1"),
         link_id: Segment::default_link_id(),
         as_topic_name: seg("frames"),
-        to_peer: None,
+        recipient: TopicRecipient::Subscribers,
     };
     let mut as_node = common.clone();
     as_node.as_target = node("widget", "v1");
@@ -1232,7 +1232,7 @@ fn topic_subscribe_node_only_segment_does_not_match_contract_publisher() {
         from_target: Some(node("widget", "v1")),
         from_link_id: None,
         to_topic: seg("frames"),
-        pairing_recipient: None,
+        recipient: SubscriptionRecipient::Subscribers,
     };
     let publisher_as_node = TopicWireSender {
         as_core_node: seg("core_a"),
@@ -1240,7 +1240,7 @@ fn topic_subscribe_node_only_segment_does_not_match_contract_publisher() {
         as_target: node("widget", "v1"),
         link_id: Segment::default_link_id(),
         as_topic_name: seg("frames"),
-        to_peer: None,
+        recipient: TopicRecipient::Subscribers,
     };
     let publisher_as_contract = TopicWireSender {
         as_core_node: seg("core_a"),
@@ -1248,7 +1248,7 @@ fn topic_subscribe_node_only_segment_does_not_match_contract_publisher() {
         as_target: contract_target("widget", "v1"),
         link_id: Segment::default_link_id(),
         as_topic_name: seg("frames"),
-        to_peer: None,
+        recipient: TopicRecipient::Subscribers,
     };
 
     let sub_key = HonezWireFormat::topic_subscribe(&receiver);
@@ -1288,7 +1288,7 @@ fn topic_subscribe_contract_only_segment_does_not_match_node_publisher() {
         from_target: Some(contract_target("widget", "v1")),
         from_link_id: None,
         to_topic: seg("frames"),
-        pairing_recipient: None,
+        recipient: SubscriptionRecipient::Subscribers,
     };
     let sub_key = HonezWireFormat::topic_subscribe(&receiver);
     assert!(sub_key.contains("/topic/contract/widget/v1/*/frames"));
@@ -1309,7 +1309,7 @@ fn topic_subscribe_untargeted_wildcards_discriminator_too() {
         from_target: None,
         from_link_id: None,
         to_topic: seg("frames"),
-        pairing_recipient: None,
+        recipient: SubscriptionRecipient::Subscribers,
     };
     let key = HonezWireFormat::topic_subscribe(&receiver);
     assert!(
@@ -1368,6 +1368,7 @@ fn topic_attachment(is_primary: bool) -> TopicAttachment {
         stream_id: 0x0102_0304_0506_0708,
         seq: 0x1112_1314_1516_1718,
         send_wall_ns: 0x2122_2324_2526_2728,
+        turn: TurnId::new(0x3132_3334_3536_3738),
     }
 }
 
@@ -1393,6 +1394,11 @@ fn topic_attachment_roundtrips_through_its_fixed_layout() {
             encoded[18..26],
             [0x28, 0x27, 0x26, 0x25, 0x24, 0x23, 0x22, 0x21],
             "send_wall_ns, little-endian"
+        );
+        assert_eq!(
+            encoded[26..34],
+            [0x38, 0x37, 0x36, 0x35, 0x34, 0x33, 0x32, 0x31],
+            "turn, little-endian"
         );
         assert_eq!(
             ReadAttachment::read(Some(&encoded)),

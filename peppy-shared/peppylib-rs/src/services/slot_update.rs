@@ -17,6 +17,7 @@
 use crate::encoding::slot_update::SlotUpdateResponse;
 use crate::messaging::{Failure, SenderTarget, ServiceAnswer, ServiceRequestContext};
 use crate::runtime::TaskHandle;
+use crate::services::{own_daemon_only, refusal};
 use crate::{MessengerHandle, PeppyError, PeppyResult, ServiceMessenger};
 use config::failure_kind::PeppyFailureKind;
 use config::node::Cardinality;
@@ -156,20 +157,7 @@ fn handle_slot_update_request<U>(
 where
     U: SlotUpdate,
 {
-    let caller_core_node = context.message().core_node();
-    if caller_core_node != daemon_core_node {
-        warn!(
-            service = U::SERVICE,
-            caller_core_node = %caller_core_node,
-            caller_instance_id = %context.message().instance_id(),
-            "slot update from a caller outside this node's daemon; rejecting"
-        );
-        return Err(refusal(format!(
-            "{} is daemon-only: caller core_node '{caller_core_node}' is not this node's daemon \
-             '{daemon_core_node}'",
-            U::SERVICE
-        )));
-    }
+    own_daemon_only(context, daemon_core_node, U::SERVICE)?;
     let request = U::decode_request(&context.message().payload_bytes()).map_err(refusal)?;
     debug!(
         service = U::SERVICE,
@@ -182,15 +170,6 @@ where
     apply_slot_update::<U>(slots, &request)?
         .encode()
         .map_err(|err: PeppyError| Failure::new(PeppyFailureKind::AttemptFailed, err.to_string()))
-}
-
-/// The error reply of a refused delivery.
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "`map_err` hands the error over by value"
-)]
-fn refusal(reason: impl ToString) -> Failure {
-    Failure::new(PeppyFailureKind::Rejected, reason.to_string())
 }
 
 /// Applies one absolute-state update to the slot's watch channel, or gives

@@ -48,6 +48,12 @@ impl Message {
         self.0.core_node()
     }
 
+    /// The turn of the writer that sent the message, for a topic that the
+    /// consumers of a contract emit.
+    pub(crate) fn turn(&self) -> Option<config::write_access::TurnId> {
+        self.0.turn()
+    }
+
     /// Producer's bound `link_id`, parsed from the inbound topic keyexpr.
     /// Returns an empty string for messages that arrived via a non-topic
     /// path (e.g. service responses), where no `link_id` is encoded in the

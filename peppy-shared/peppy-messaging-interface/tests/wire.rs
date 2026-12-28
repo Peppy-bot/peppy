@@ -14,6 +14,7 @@ use common::{HONEZ_SERIAL, RECV_TIMEOUT, next_message, next_request, test_node_t
 
 use bytes::Bytes;
 use config::node::TopicRetention;
+use config::write_access::TurnId;
 use pmi::{
     ActionWireReceiver, ActionWireSender, FeedbackBound, FeedbackBuffer, HonezAdapter,
     MessengerBackend, Payload, ProducerRef, PublisherQoS, ReplyStream, SenderTarget, ServiceKind,
@@ -135,6 +136,59 @@ async fn topic_contract_roundtrip() {
     )
     .await;
     assert_eq!(received.payload(), &body);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_command_to_a_device_arrives_with_its_turn() {
+    let _lock = HONEZ_SERIAL.lock().await;
+    let contract = SenderTarget::contract("drive_link", "v1").expect("valid target");
+    let device = ProducerRef::new("core_robot", "backbone_inst");
+    let mut instance =
+        HonezAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+            .await
+            .expect("Failed to start honezd process");
+    instance.messenger().start_session().await.unwrap();
+    let commands = instance
+        .messenger()
+        .subscribe_topic(
+            &TopicWireReceiver::written_to(
+                "core_sub",
+                "reader_inst",
+                contract.clone(),
+                &device,
+                "drive_commands",
+            )
+            .expect("valid wire fields"),
+            SubscriberQoS::Standard,
+            TopicRetention::LiveOnly,
+            TopicBuffer::Backpressure,
+        )
+        .await
+        .unwrap();
+    let turn = TurnId::new(1_766_880_000_123);
+    instance
+        .messenger()
+        .declare_topic_publisher(
+            &TopicWireSender::to_device(
+                "core_pub",
+                "commander_inst",
+                contract,
+                "drive_commands",
+                &device,
+            )
+            .expect("valid wire fields"),
+            PublisherQoS::Standard,
+            TopicRetention::LiveOnly,
+        )
+        .unwrap()
+        .publish_in_turn(Bytes::from_static(b"forward"), turn)
+        .await
+        .unwrap();
+
+    let command = next_message(&commands, "a command to the device").await;
+    assert_eq!(command.payload(), &Bytes::from_static(b"forward"));
+    assert_eq!(command.turn(), turn);
+    assert_eq!(command.instance_id(), "commander_inst");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

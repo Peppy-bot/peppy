@@ -579,7 +579,7 @@ pub(in crate::services::stack) async fn teardown_and_reset_stack(
         &ctx.bound_core_node,
         &ctx.core_instance_id,
         &ctx.node_stack,
-        ctx.relationships.observation(),
+        &ctx.relationships,
     )
     .await;
 }

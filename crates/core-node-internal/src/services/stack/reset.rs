@@ -1,5 +1,5 @@
 use crate::Result;
-use crate::services::node::{ObservationCoordinator, teardown_all_instances};
+use crate::services::node::{RelationshipCoordinators, teardown_all_instances};
 use crate::services::raw_calls::RawCallGate;
 use crate::services::response::into_service_answer;
 use core_node_api::ServiceId;
@@ -16,14 +16,14 @@ use tokio::task::JoinHandle;
 use tracing::debug;
 
 /// Empties this daemon's stack slice: stops every running instance, drops them,
-/// and clears both cross-instance registries.
+/// and clears every cross-instance registry.
 ///
 /// Shared by the three paths that replace a slice (`stack reset`, the launch's
 /// own teardown, and a federated `participant_slice_begin`) because they must
 /// agree exactly. `node_stack.reset()` drops the pairing registry, but the
-/// observation registry is a separate authority: a path that forgot it would
-/// let a re-run of the same instance ids inherit the previous stack's observer
-/// records.
+/// observation registry and the links of the writers are separate authorities:
+/// a path that forgot them would let a re-run of the same instance ids inherit
+/// the previous stack's observer records and writers.
 ///
 /// Deliberately says nothing about launch ownership. Emptying a slice and
 /// deciding which launch the next one belongs to are different questions, and
@@ -33,7 +33,7 @@ pub(crate) async fn clear_stack_slice(
     core_node_name: &str,
     instance_id: &str,
     node_stack: &Arc<NodeStack>,
-    observation: &ObservationCoordinator,
+    relationships: &RelationshipCoordinators,
 ) {
     // Stop the running instances (cooperative shutdown, then force-kill the
     // process group of any straggler) before dropping them from the stack, so a
@@ -43,7 +43,7 @@ pub(crate) async fn clear_stack_slice(
     // whole-stack case.
     teardown_all_instances(messenger, core_node_name, instance_id, node_stack).await;
     node_stack.reset();
-    observation.clear();
+    relationships.clear().await;
 }
 
 /// Reset drains admitted work, then tears down every instance in one batch.
@@ -63,7 +63,7 @@ pub(crate) async fn listen_for_stack_reset(
     instance_id: &str,
     node_name: &str,
     node_stack: Arc<NodeStack>,
-    observation: Arc<ObservationCoordinator>,
+    relationships: RelationshipCoordinators,
     ownership: Arc<crate::services::federation::SliceOwnership>,
     raw_calls: RawCallGate,
 ) -> Result<JoinHandle<Result<()>>> {
@@ -93,7 +93,7 @@ pub(crate) async fn listen_for_stack_reset(
                     core_node_node.clone(),
                     instance_id.clone(),
                     Arc::clone(&node_stack),
-                    Arc::clone(&observation),
+                    relationships.clone(),
                     Arc::clone(&ownership),
                 )
             }))
@@ -110,7 +110,7 @@ async fn handle_stack_reset_request(
     core_node_node: String,
     instance_id: String,
     node_stack: Arc<NodeStack>,
-    observation: Arc<ObservationCoordinator>,
+    relationships: RelationshipCoordinators,
     ownership: Arc<crate::services::federation::SliceOwnership>,
 ) -> ServiceAnswer {
     into_service_answer(
@@ -120,7 +120,7 @@ async fn handle_stack_reset_request(
             &core_node_node,
             &instance_id,
             node_stack,
-            &observation,
+            &relationships,
             &ownership,
         )
         .await,
@@ -133,7 +133,7 @@ async fn handle_stack_reset_request_inner(
     core_node_node: &str,
     instance_id: &str,
     node_stack: Arc<NodeStack>,
-    observation: &ObservationCoordinator,
+    relationships: &RelationshipCoordinators,
     ownership: &crate::services::federation::SliceOwnership,
 ) -> Result<Payload> {
     let sender_instance_id = context.message().instance_id();
@@ -148,7 +148,7 @@ async fn handle_stack_reset_request_inner(
         core_node_node,
         instance_id,
         &node_stack,
-        observation,
+        relationships,
     )
     .await;
     // An emptied stack belongs to no launch, and holds no lease. Clearing

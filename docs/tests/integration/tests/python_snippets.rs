@@ -41,3 +41,8 @@ fn optional_receiver_bound_to_a_producer() {
 fn optional_receiver_declared_vacant() {
     snippet_suite::optional_receiver_declared_vacant(SNIPPETS_ROOT);
 }
+
+#[test]
+fn joystick_drives_a_mobile_base() {
+    snippet_suite::joystick_drives_a_mobile_base(SNIPPETS_ROOT);
+}

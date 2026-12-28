@@ -1,0 +1,28 @@
+{
+  peppy_schema: "node/v1",
+  manifest: {
+    name: "mobile_base",
+    tag: "v1",
+    description: ["The driver of a mobile base, which drives at the velocity that its writer commands and rests with no writer."],
+    implements: [
+      { name: "velocity_drive", tag: "v1", link_id: "drive" },
+    ],
+  },
+  interfaces: {
+    topics: {
+      emits: [
+        { link_id: "drive", name: "base_states" },
+      ],
+      // The contract says that a consumer emits this topic, so the node that
+      // implements the contract consumes it.
+      consumes: [
+        { link_id: "drive", name: "velocity_commands" },
+      ],
+    },
+  },
+  execution: {
+    language: "python",
+    build_cmd: ["uv", "sync"],
+    run_cmd: ["uv", "run", "mobile_base"],
+  },
+}

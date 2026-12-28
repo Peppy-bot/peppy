@@ -54,3 +54,7 @@ pub(crate) mod federation_capnp {
 pub(crate) mod topics_capnp {
     include!(concat!(env!("OUT_DIR"), "/topics_capnp.rs"));
 }
+
+pub(crate) mod write_access_capnp {
+    include!(concat!(env!("OUT_DIR"), "/write_access_capnp.rs"));
+}

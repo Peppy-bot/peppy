@@ -4,6 +4,7 @@ mod call;
 mod describe;
 mod echo;
 mod env;
+mod free;
 mod info;
 mod init;
 mod interfaces;
@@ -220,6 +221,38 @@ pub(crate) fn parse_key_at_target(
         ));
     }
     Ok((key.to_owned(), value.to_owned()))
+}
+
+/// The implementation slots that an `INSTANCE_ID[/SLOT]` argument names: the
+/// one of `link_id`, or each slot of the instance.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImplementationSlots {
+    pub instance_id: Name,
+    pub link_id: Option<String>,
+}
+
+impl std::fmt::Display for ImplementationSlots {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.link_id {
+            Some(link_id) => write!(f, "{}/{link_id}", self.instance_id),
+            None => write!(f, "{}", self.instance_id),
+        }
+    }
+}
+
+fn parse_implementation_slots(raw: &str) -> Result<ImplementationSlots, String> {
+    let (instance_id, link_id) = match raw.split_once('/') {
+        Some((instance_id, link_id)) => (instance_id, Some(link_id)),
+        None => (raw, None),
+    };
+    if let Some(link_id) = link_id {
+        pmi::Segment::try_from(link_id).map_err(|e| format!("invalid SLOT '{link_id}': {e}"))?;
+    }
+    Ok(ImplementationSlots {
+        instance_id: Name::new(instance_id)
+            .map_err(|e| format!("invalid INSTANCE_ID '{instance_id}': {e}"))?,
+        link_id: link_id.map(str::to_owned),
+    })
 }
 
 /// Parses a `--vacant-link SLOT=<why>` argument: a slot the node's manifest
@@ -597,6 +630,27 @@ pub enum NodeCommands {
         /// Instance ID of the node to stop
         instance_id: String,
     },
+    /// Free an instance from the writer of its contract
+    ///
+    /// A contract whose consumers emit topics, such as the commands of a mobile
+    /// base, takes one writer at a time. The write access of a writer ends when
+    /// it lets go, stops or crashes. When the machine of the writer is out of
+    /// reach, nobody can tell whether the writer still runs, so the instance
+    /// stays with it: this command ends that write access.
+    ///
+    /// It removes the writer that has the write access, reachable or not, and
+    /// every linked writer whose daemon does not confirm that it runs. Run it
+    /// against the daemon of the instance. A removed writer that still runs
+    /// sends nothing more to the instance: one that asks for the write access
+    /// when it needs it can ask again, and one that has it for as long as it is
+    /// linked gets it back at its next start.
+    Free {
+        /// The instance that takes the commands, and one of its
+        /// `manifest.implements` slots. Without a slot, every slot of the
+        /// instance
+        #[arg(value_name = "INSTANCE_ID[/SLOT]", value_parser = parse_implementation_slots)]
+        slots: ImplementationSlots,
+    },
     /// Remove a node from the node stack
     Remove {
         /// Node reference in the format `node_name:tag` (e.g., `my_node:v1`)
@@ -875,6 +929,7 @@ impl Command for NodeCommand {
                 info!("Stopping node instance {}...", instance_id);
                 stop::stop_node(ctx, instance_id)
             }
+            NodeCommands::Free { slots } => free::free(ctx, &slots),
             NodeCommands::Remove {
                 node_ref: (node_name, tag),
                 stop_instances,
@@ -961,6 +1016,30 @@ mod tests {
                 .map(|state| (state.as_str().to_owned(), *state))
                 .collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn free_takes_an_instance_and_optionally_one_of_its_slots() {
+        for (raw, link_id) in [
+            ("backbone_inst", None),
+            ("backbone_inst/drive", Some("drive")),
+        ] {
+            let NodeCommands::Free { slots } = parse("free", &[raw]) else {
+                panic!("expected NodeCommands::Free");
+            };
+            assert_eq!(slots.instance_id.as_str(), "backbone_inst");
+            assert_eq!(slots.link_id.as_deref(), link_id);
+            assert_eq!(slots.to_string(), raw);
+        }
+        for raw in [
+            "",
+            "/drive",
+            "backbone_inst/",
+            "backbone_inst/a/b",
+            "backbone_inst/*",
+        ] {
+            assert!(try_parse("free", &[raw]).is_err(), "{raw}");
+        }
     }
 
     /// Tiny clap harness that wraps `NodeCommands` so we can exercise argument

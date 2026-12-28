@@ -489,15 +489,12 @@ fn formats_from_contract(
                     .map(estimate_serialized_size),
             )
         }
-        InterfaceKind::Topic => {
-            let topic = doc.interfaces.topics.iter().find(|e| e.name == name);
-            (
-                None,
-                topic
-                    .and_then(|t| t.message_format.as_ref())
-                    .map(estimate_serialized_size),
-            )
-        }
+        InterfaceKind::Topic => (
+            None,
+            doc.topic(name)
+                .and_then(|t| t.message_format.as_ref())
+                .map(estimate_serialized_size),
+        ),
     }
 }
 

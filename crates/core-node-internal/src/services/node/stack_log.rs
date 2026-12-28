@@ -93,9 +93,9 @@ pub(crate) enum StackLogEvent {
         declared: RateHz,
         measured: MeasuredHz,
     },
-    /// The peer that the instance published `topic` to left its pairing
-    /// slot while the topic was below the rate `declared` for it, so the
-    /// daemon judges the topic no more.
+    /// The peer or the device that the instance published `topic` to left its
+    /// slot while the topic was below the rate `declared` for it, so the daemon
+    /// judges the topic no more.
     TopicPeerLeft { topic: String, declared: RateHz },
 }
 
@@ -183,8 +183,8 @@ impl StackLogEvent {
                 percent(CLEAR_AT)
             ),
             Self::TopicPeerLeft { topic, declared } => format!(
-                "publishes topic `{topic}` no more: its peer left while the topic was below \
-                 its declared rate of {declared}"
+                "publishes topic `{topic}` no more: its recipient left while the topic was \
+                 below its declared rate of {declared}"
             ),
         }
     }
@@ -468,7 +468,7 @@ mod tests {
                 },
                 Severity::Info,
                 "Instance 'arm_inst' of node 'openarm_arm:v1' publishes topic `state (pairing \
-                 arm_link:v1) to leader_1@core_b` no more: its peer left while the topic was \
+                 arm_link:v1) to leader_1@core_b` no more: its recipient left while the topic was \
                  below its declared rate of 250 Hz",
             ),
         ];

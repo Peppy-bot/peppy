@@ -32,15 +32,16 @@ pub use setup_timeout::{SetupTimeout, SetupTimeoutOutOfRange};
 pub use topic_rate::{InvalidRateParameter, TopicRate};
 pub use types::{
     ActionInterfaces, ActionTopicEndpoint, ArrayKind, ArraySchema, Cardinality, ConsumedAction,
-    ConsumedService, ConsumedTopic, ContainerConfig, DaemonTargetDependency, DependsOn,
-    DocumentKind, DocumentReference, EmittedTopic, EndpointDeclaration, EndpointDeclarations,
-    EndpointKind, EndpointLabel, Execution, ExposedAction, ExposedService, GoalServiceEndpoint,
-    ImplementsEntry, InterfaceKind, Interfaces, LinkedAction, LinkedEntry, LinkedMember,
-    LinkedService, LinkedTopic, Manifest, MessageFormat, NativeEmittedTopic, NativeExposedAction,
-    NativeExposedService, NodeConfig, NodeDependency, NodeFramework, ObjectKind, ObjectSchema,
-    PairingObserverDependency, PairingParticipantDependency, PeppygenLanguage, PrimitiveSchema,
-    QoSProfile, ResultServiceEndpoint, SchemaType, ServiceInterfaces, Toolchain, TopicInterfaces,
-    TypeToken, deserialize_present, is_blocked_mount_source,
+    ConsumedService, ConsumedTopic, ContainerConfig, ContractDependency, DaemonTargetDependency,
+    DependsOn, DocumentKind, DocumentReference, EmittedTopic, EndpointDeclaration,
+    EndpointDeclarations, EndpointKind, EndpointLabel, Execution, ExposedAction, ExposedService,
+    GoalServiceEndpoint, ImplementsEntry, InterfaceKind, Interfaces, LinkedAction, LinkedEntry,
+    LinkedMember, LinkedService, LinkedTopic, Manifest, MessageFormat, NativeEmittedTopic,
+    NativeExposedAction, NativeExposedService, NodeConfig, NodeDependency, NodeFramework,
+    ObjectKind, ObjectSchema, PairingObserverDependency, PairingParticipantDependency,
+    PeppygenLanguage, PrimitiveSchema, QoSProfile, ResultServiceEndpoint, SchemaType,
+    ServiceInterfaces, Toolchain, TopicInterfaces, TypeToken, WriteAccess, WriterSlot,
+    deserialize_present, device_slots, is_blocked_mount_source, writer_slots,
 };
 pub use validation::{
     ContractImplementationEdge, DependencySpec, MissingDependencyPolicy,

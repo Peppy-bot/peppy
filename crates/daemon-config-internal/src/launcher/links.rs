@@ -20,6 +20,10 @@
 //!   - a rate in `framework.topic_rates` for a topic the node of the instance
 //!     does not emit is [`ParsingError::TopicRateUnknownTopic`];
 //!
+//!   - a writer of an endpoint that another writer excludes is
+//!     [`ParsingError::WritersExclude`], checked once every binding of the plan
+//!     has resolved;
+//!
 //!   - a clock-dependent connection whose endpoints read different clocks is
 //!     [`ParsingError::ClockMismatch`], checked once every binding, pairing
 //!     and observation of the plan has resolved.
@@ -44,6 +48,7 @@ use super::pairings::{
     AlreadyPairedSlots, ExternallyCoveredSlots, PairingValidationItem, PlannedPairing,
     validate_pairings,
 };
+use super::writers::validate_writers;
 
 /// Fully resolved output of the unified link-validation pipeline.
 #[derive(Debug, Default)]
@@ -82,6 +87,8 @@ pub fn validate_link_plan(
         return out;
     }
     out.slot_bindings = bindings.slot_bindings;
+    out.errors
+        .extend(validate_writers(binding_items, &out.slot_bindings));
 
     let pairings = validate_pairings(pairing_items, already_paired, externally_covered);
     let observable = observable_pairs(&pairings.planned, already_paired);

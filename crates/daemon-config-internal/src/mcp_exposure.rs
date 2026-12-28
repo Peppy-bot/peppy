@@ -15,7 +15,9 @@ pub use peppy_mcp_catalog::{
 };
 
 /// The members of `contract` as the MCP catalog validates an exposure
-/// against them: their shapes, failure kinds and marks.
+/// against them: their shapes, failure kinds and marks. Only the node that
+/// implements the contract is a target of an exposure, so the topics that the
+/// consumers emit are no members of it.
 pub fn declared_members(contract: &PeppyContract) -> DeclaredMembers<'_> {
     DeclaredMembers {
         topics: &contract.interfaces.topics,

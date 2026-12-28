@@ -10,6 +10,7 @@ use config::{
     node::{Cardinality, EndpointLabel, NodeConfig, load_standalone_node_config},
     runtime::{Name, NodeInstanceConfig, RuntimeConfig},
     validate_node_arguments,
+    write_access::{ContractKey, ProcessId},
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -20,6 +21,7 @@ use crate::services::binding_update::BindingSlotChannels;
 use crate::services::observation_update::ObservationSlotChannels;
 use crate::services::peer_update::PairingSlotChannels;
 use crate::services::slot_update::SlotChannel;
+use crate::write_access::DeviceEndpoints;
 
 /// The core-node identity segment every standalone (daemon-less) node runs
 /// under. Generated test surfaces pin subscriptions and producer refs to the
@@ -66,6 +68,11 @@ pub struct Processor {
     /// observing less than its manifest declares, and gates every delivery the
     /// daemon makes into it.
     observation_slots: ObservationSlotChannels,
+    /// The contracts this node implements and consumes commands of, each with
+    /// the turn that the daemon installs in it.
+    device_endpoints: DeviceEndpoints,
+    /// The contract of each `depends_on.contracts` slot, by its `link_id`.
+    contracts: Arc<BTreeMap<String, ContractKey>>,
     /// The labels the manifest declares under `execution.endpoints`: the set
     /// [`crate::runtime::NodeRunner::announce_endpoint`] admits, and the set
     /// setup must cover before the runtime seals it.
@@ -260,6 +267,8 @@ impl Processor {
             bound_slots,
             pairing_slots,
             observation_slots,
+            device_endpoints: DeviceEndpoints::of(node_config),
+            contracts: Arc::new(contracts_by_slot(node_config)),
             endpoint_labels: declared_endpoint_labels(node_config),
         })
     }
@@ -623,6 +632,25 @@ impl Processor {
         Arc::clone(&self.observation_slots)
     }
 
+    /// The start of this instance, as the daemon that spawned it counts them.
+    pub(crate) fn process(&self) -> ProcessId {
+        self.runtime_config.node_instance.process
+    }
+
+    pub(crate) fn device_endpoints(&self) -> &DeviceEndpoints {
+        &self.device_endpoints
+    }
+
+    /// The contract of the `depends_on.contracts` slot at `link_id`.
+    pub(crate) fn contract_at(&self, link_id: &str) -> Result<&ContractKey> {
+        self.contracts
+            .get(link_id)
+            .ok_or_else(|| Error::NoWriteSlot {
+                link_id: link_id.to_owned(),
+                reason: "it is no contract dependency".to_owned(),
+            })
+    }
+
     /// The labels the manifest declares under `execution.endpoints`, in
     /// label order; empty for a node that serves nothing.
     pub fn declared_endpoints(&self) -> &BTreeSet<EndpointLabel> {
@@ -803,6 +831,19 @@ fn consumer_slots(node_config: &NodeConfig) -> impl Iterator<Item = (&str, Cardi
         .depends_on
         .iter()
         .flat_map(config::node::DependsOn::producer_slots)
+}
+
+fn contracts_by_slot(node_config: &NodeConfig) -> BTreeMap<String, ContractKey> {
+    node_config
+        .manifest
+        .depends_on
+        .iter()
+        .flat_map(|depends_on| &depends_on.contracts)
+        .map(|slot| {
+            let contract = ContractKey::new(slot.name.as_str(), slot.tag.as_str());
+            (slot.link_id.clone(), contract)
+        })
+        .collect()
 }
 
 /// Seed every `link_id` declared in the consumer manifest's `depends_on` from

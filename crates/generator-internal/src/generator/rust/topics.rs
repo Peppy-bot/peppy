@@ -140,7 +140,7 @@ pub(super) fn build_topic_publisher(
 /// `peppylib::TopicPublisher::publish`. Filters the reserved `instance_id`
 /// from the params and returns `MessageFormatUnavailable` when the topic has no
 /// serializable message format.
-fn build_topic_build_message(
+pub(super) fn build_topic_build_message(
     params: &[FunctionParam],
     encoding: Option<&MessageEncodingSpec>,
     label_literal: &Literal,
@@ -426,9 +426,10 @@ impl SubscriptionTag {
     /// The tag's Rust type, spliced into `next()`'s return type.
     fn ty(self) -> TokenStream {
         match self {
-            Self::Producer => quote!(peppylib::messaging::ProducerRef),
+            Self::Producer | Self::Device => quote!(peppylib::messaging::ProducerRef),
             Self::Peer => quote!(peppylib::messaging::PeerInfo),
             Self::ObservedSource => quote!(peppylib::messaging::ObservedSource),
+            Self::Turn => quote!(peppylib::write_access::Turn),
         }
     }
 
@@ -559,13 +560,13 @@ fn build_pair_topic_subscription(
 }
 
 /// The held-`Subscription` struct plus its `next()` impl, shared by the
-/// bound-set, peer, and observer consumer modules: same decode contract and
+/// bound-set, peer, observer and command modules: same decode contract and
 /// same receive step (every inner subscription yields a `(tag, message)`
 /// pair), differing in the inner subscription type, the identity tag `next()`
 /// yields (`tag`, which fixes the tag's type and binding name), and the doc
 /// text (passed as `quote!`d `///` blocks so the generated docs stay
 /// per-module).
-fn build_subscription_struct(
+pub(super) fn build_subscription_struct(
     struct_doc: &TokenStream,
     inner_type: &TokenStream,
     next_doc: &TokenStream,
@@ -789,7 +790,7 @@ pub(super) fn build_bound_producer_accessor_fn(
 }
 
 /// The doc attributes of the set-following sentence, empty on a scalar slot.
-fn follows_the_set_attrs(cardinality: Cardinality) -> Vec<TokenStream> {
+pub(super) fn follows_the_set_attrs(cardinality: Cardinality) -> Vec<TokenStream> {
     let lines: Vec<&str> = crate::generator::types::follows_the_set_doc(cardinality)
         .into_iter()
         .collect();
@@ -855,7 +856,7 @@ pub(super) fn consumed_to_target_expression(
     }
 }
 
-fn build_topic_deserialize_helper(
+pub(super) fn build_topic_deserialize_helper(
     helper_fn_ident: &Ident,
     args_struct_ident: &Ident,
     params: &[FunctionParam],

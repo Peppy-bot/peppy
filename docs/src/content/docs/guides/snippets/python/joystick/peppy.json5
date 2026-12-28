@@ -1,0 +1,30 @@
+{
+  peppy_schema: "node/v1",
+  manifest: {
+    name: "joystick",
+    tag: "v1",
+    description: ["A joystick that drives a mobile base while a person holds it."],
+    depends_on: {
+      contracts: [
+        // `on_demand`: the node asks for the write access when a person takes
+        // the joystick, and gives it back when they let go.
+        { name: "velocity_drive", tag: "v1", link_id: "base", write_access: "on_demand" },
+      ],
+    },
+  },
+  interfaces: {
+    topics: {
+      emits: [
+        { link_id: "base", name: "velocity_commands" },
+      ],
+      consumes: [
+        { link_id: "base", name: "base_states" },
+      ],
+    },
+  },
+  execution: {
+    language: "python",
+    build_cmd: ["uv", "sync"],
+    run_cmd: ["uv", "run", "joystick"],
+  },
+}

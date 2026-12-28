@@ -18,17 +18,19 @@ use super::super::testgen::{
 use super::identifiers::suffixed_rust_identifier;
 use super::mock::{
     CodecSpec, build_local_message_with_deserializer, build_local_struct_with_deserializer,
-    build_struct_deserializer, build_struct_serializer, production_module, target_expr,
+    build_struct_deserializer, build_struct_serializer, production_module,
+    render_command_publisher, target_expr, write_access_tokens,
 };
 use super::scaffold::sanitize_rust_module_name;
 use super::topics::{qos_profile_tokens, retention_tokens};
+use super::write_access::CommandSchema;
 use super::{
     ResultDecoder, ResultOutcomeTokens, RustGenerator, build_result_outcome, identifiers,
     render_tokens,
 };
 use crate::error::Result;
 use crate::generator::naming::{claim_sanitized_name, sanitize_node_display_name, to_camel_case};
-use crate::generator::types::{InterfaceArtifact, InterfaceKind, scoped_schema_key};
+use crate::generator::types::{DeviceSlot, InterfaceArtifact, InterfaceKind, scoped_schema_key};
 use config::node::Cardinality;
 use proc_macro2::{Ident, Span, TokenStream};
 use quote::quote;
@@ -64,6 +66,10 @@ pub(super) fn render(generator: &mut RustGenerator, registry: &TestGenRegistry) 
     for spec in &registry.own.actions {
         let artifact = render_exposed_action(generator, &node_name, &node_tag, spec)?;
         generator.push_section(artifact);
+    }
+
+    for slot in &registry.own.devices {
+        render_commands(generator, slot)?;
     }
 
     let harness = render_harness(registry, &node_name, &node_tag, &emitted_members);
@@ -220,6 +226,42 @@ fn render_emitted_topic(
             origin_target: own_target_expr(node_name, node_tag, spec.origin.as_ref()),
         },
     ))
+}
+
+// ---------------------------------------------------------------------------
+// commands of a contract that the node implements
+// ---------------------------------------------------------------------------
+
+fn render_commands(generator: &mut RustGenerator, slot: &DeviceSlot) -> Result<()> {
+    let link_id = slot.origin.link_id.as_str();
+    for topic in &slot.commands {
+        let topic_name = topic.name.as_str();
+        let production = production_module("consumed_topics", &[link_id, topic_name]);
+        let schema = CommandSchema::of_device(&slot.origin, topic);
+        let publisher = render_command_publisher(generator, &schema, topic)?;
+        let doc = format!(
+            "Typed commands to the node on `{topic_name}`: a mocked writer sends them, \
+             which `Harness::devices` links to the node."
+        );
+        generator.push_section(InterfaceArtifact {
+            module_path: vec![
+                "consumed_topics".to_string(),
+                link_id.to_string(),
+                topic_name.to_string(),
+            ],
+            kind: InterfaceKind::Fixture,
+            code_output: render_tokens(&quote! {
+                #![doc = #doc]
+
+                pub use #production::Message;
+                #[allow(unused_imports)]
+                use #production::*;
+
+                #publisher
+            }),
+        });
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -742,6 +784,7 @@ fn render_harness(
                 target: #target,
                 link_id: None,
                 peer: None,
+                device: None,
                 topic: #topic.to_string(),
             });
         });
@@ -786,6 +829,14 @@ fn render_harness(
     } else {
         (quote!(emitted,), quote!(drop(emitted);))
     };
+
+    let DeviceFixtures {
+        items: device_items,
+        field: devices_field,
+        init: devices_init,
+        binding: devices_binding,
+        teardown: devices_teardown,
+    } = render_device_fixtures(&registry.own.devices);
 
     let parameters_seed = quote! {
         if let Some(parameters) = &config.parameters {
@@ -901,10 +952,13 @@ fn render_harness(
             #( #emitted_fields ),*
         }
 
+        #device_items
+
         pub struct Harness {
             core: peppylib::testing::HarnessCore,
             /// Observation subscriptions to the node's own emissions.
             pub emitted: Emitted,
+            #devices_field
             /// The daemon-clock stand-in serving `peppylib`'s
             /// `clock::synchronize` and the `clock` topic, in the shape
             /// `Config::clock` asked for. The service answers wall time in
@@ -992,6 +1046,7 @@ fn render_harness(
                 clock.attach(core.node_runner()).await?;
 
                 let harness = Harness {
+                    #devices_init
                     core,
                     emitted: Emitted {
                         #( #emitted_inits ),*
@@ -1051,6 +1106,7 @@ fn render_harness(
                 let Harness {
                     core,
                     #emitted_binding
+                    #devices_binding
                     clock,
                     session,
                     router,
@@ -1059,6 +1115,7 @@ fn render_harness(
                 let result = core.shutdown().await;
                 drop(clock);
                 #emitted_teardown
+                #devices_teardown
                 drop(session);
                 if let Some(router) = router {
                     router.shutdown().await?;
@@ -1068,6 +1125,56 @@ fn render_harness(
         }
     };
     render_tokens(&tokens)
+}
+
+/// What the contracts that the node implements add to its harness when their
+/// consumers emit topics. Empty for every other node.
+#[derive(Default)]
+struct DeviceFixtures {
+    items: TokenStream,
+    field: TokenStream,
+    init: TokenStream,
+    binding: TokenStream,
+    teardown: TokenStream,
+}
+
+fn render_device_fixtures(slots: &[DeviceSlot]) -> DeviceFixtures {
+    if slots.is_empty() {
+        return DeviceFixtures::default();
+    }
+    let (fields, inits): (Vec<_>, Vec<_>) = slots
+        .iter()
+        .map(|slot| {
+            let link_id = slot.origin.link_id.as_str();
+            let field = Ident::new(&sanitize_rust_module_name(link_id), Span::call_site());
+            (
+                quote!(pub #field: peppylib::testing::HarnessDevice),
+                quote!(#field: core.device(&session, #link_id).await?),
+            )
+        })
+        .unzip();
+    DeviceFixtures {
+        items: quote! {
+            /// The contracts whose commands the node takes, one field per
+            /// implementation slot. `writer_as` links a mocked writer once the
+            /// node's `setup` returned; the `Publisher` of a topic under
+            /// `fixtures::consumed_topics` sends the commands of that writer.
+            pub struct Devices {
+                #( #fields ),*
+            }
+        },
+        field: quote! {
+            /// The node as the device of mocked writers.
+            pub devices: Devices,
+        },
+        init: quote! {
+            devices: Devices {
+                #( #inits ),*
+            },
+        },
+        binding: quote!(devices,),
+        teardown: quote!(drop(devices);),
+    }
 }
 
 /// The harness parts of one dependency slot: its mock (one, an optional
@@ -1086,7 +1193,7 @@ fn render_dep_harness_parts(
     // One ServiceReadiness entry per served interface per mock instance,
     // probed from the node's session before its setup runs; services first,
     // then actions, mirroring the mock's member layout.
-    let per_instance_readiness = |instance_expr: TokenStream| -> Vec<TokenStream> {
+    let service_entries = |instance_expr: &TokenStream| -> Vec<TokenStream> {
         spec.services
             .iter()
             .map(|service| {
@@ -1113,13 +1220,72 @@ fn render_dep_harness_parts(
             })
             .collect()
     };
+    let written = spec
+        .commands
+        .as_ref()
+        .and_then(|commands| commands.written.as_ref());
+    // One PublisherReadiness entry per command that the node sends, per mock
+    // instance: the mock subscribes before the node exists.
+    let command_entries = |instance_expr: &TokenStream| -> Vec<TokenStream> {
+        written
+            .iter()
+            .flat_map(|written| &written.topics)
+            .map(|topic| {
+                let topic_name = topic.name.as_str();
+                quote! {
+                    publisher_readiness.push(peppylib::testing::PublisherReadiness {
+                        target: #target,
+                        link_id: None,
+                        peer: None,
+                        device: Some(#module::producer_ref_for(#instance_expr)),
+                        topic: #topic_name.to_string(),
+                    });
+                }
+            })
+            .collect()
+    };
+    // Every readiness entry of one mock instance, inside what `wrap` puts
+    // around the entries of its slot.
+    let push_readiness = |parts: &mut HarnessParts,
+                          instance_expr: TokenStream,
+                          wrap: &dyn Fn(&[TokenStream]) -> TokenStream| {
+        let services = service_entries(&instance_expr);
+        if !services.is_empty() {
+            parts.service_readiness.push(wrap(&services));
+        }
+        let commands = command_entries(&instance_expr);
+        if !commands.is_empty() {
+            parts.publisher_readiness.push(wrap(&commands));
+        }
+    };
+    // The node's slot is linked to each mock that the node writes to, as the
+    // daemon of the node does before its setup.
+    let started = |start: TokenStream| {
+        let Some(written) = written else {
+            return start;
+        };
+        let access = write_access_tokens(written.access);
+        quote! {{
+            let mock = #start;
+            let node = peppylib::messaging::ProducerRef::new(
+                peppylib::testing::STANDALONE_CORE_NODE,
+                &instance_id,
+            );
+            mock.device.link(&node, #link_id, #access).await?;
+            mock
+        }}
+    };
 
     match spec.cardinality {
         Cardinality::One => {
+            push_readiness(
+                parts,
+                quote!(#module::MOCK_INSTANCE_ID),
+                &|entries| quote! { #( #entries )* },
+            );
             mocks.fields.push(quote!(pub #field: #module::Mock));
-            parts.mock_starts.push(quote! {
-                let #field = #module::Mock::start(&router).await?;
-            });
+            let start = started(quote!(#module::Mock::start(&router).await?));
+            parts.mock_starts.push(quote!(let #field = #start;));
             parts.seeding.push(quote! {
                 standalone = standalone.with_bound_producer(
                     #link_id,
@@ -1127,8 +1293,6 @@ fn render_dep_harness_parts(
                     #module::MOCK_INSTANCE_ID,
                 );
             });
-            let entries = per_instance_readiness(quote!(#module::MOCK_INSTANCE_ID));
-            parts.service_readiness.push(quote! { #( #entries )* });
             mocks.inits.push(field);
         }
         Cardinality::ZeroOrOne => {
@@ -1137,15 +1301,22 @@ fn render_dep_harness_parts(
                  an empty binding)."
             );
             let vacant_field = declare_vacant_knob(parts, link_id, &vacant_doc);
+            push_readiness(parts, quote!(#module::MOCK_INSTANCE_ID), &|entries| {
+                quote! {
+                    if !config.#vacant_field {
+                        #( #entries )*
+                    }
+                }
+            });
             mocks.fields.push(quote!(pub #field: Option<#module::Mock>));
+            let start = started(quote!(#module::Mock::start(&router).await?));
             parts.mock_starts.push(quote! {
                 let #field = if config.#vacant_field {
                     None
                 } else {
-                    Some(#module::Mock::start(&router).await?)
+                    Some(#start)
                 };
             });
-            let entries = per_instance_readiness(quote!(#module::MOCK_INSTANCE_ID));
             parts.seeding.push(quote! {
                 if config.#vacant_field {
                     standalone = standalone.with_vacant_producer_slot(#link_id);
@@ -1157,13 +1328,6 @@ fn render_dep_harness_parts(
                     );
                 }
             });
-            if !entries.is_empty() {
-                parts.service_readiness.push(quote! {
-                    if !config.#vacant_field {
-                        #( #entries )*
-                    }
-                });
-            }
             mocks.inits.push(field);
         }
         Cardinality::OneOrMore | Cardinality::ZeroOrMore => {
@@ -1180,6 +1344,14 @@ fn render_dep_harness_parts(
                  classify producers by instance name."
             );
             let ids_local = suffixed_rust_identifier(link_id, "member_ids");
+            push_readiness(parts, quote!(member_instance_id), &|entries| {
+                quote! {
+                    for member_instance_id in &#ids_local {
+                        let member_instance_id = member_instance_id.as_str();
+                        #( #entries )*
+                    }
+                }
+            });
             parts.config_fields.push(quote! {
                 #[doc = #count_doc]
                 pub #count_field: usize
@@ -1193,6 +1365,8 @@ fn render_dep_harness_parts(
                 .push(quote!(#count_field: #default_count));
             parts.config_defaults.push(quote!(#ids_field: Vec::new()));
             mocks.fields.push(quote!(pub #field: Vec<#module::Mock>));
+            let start =
+                started(quote!(#module::Mock::start_as(&router, member_instance_id).await?));
             parts.mock_starts.push(quote! {
                 let #ids_local: Vec<String> = if config.#ids_field.is_empty() {
                     (0..config.#count_field)
@@ -1203,10 +1377,9 @@ fn render_dep_harness_parts(
                 };
                 let mut #field = Vec::new();
                 for member_instance_id in &#ids_local {
-                    #field.push(#module::Mock::start_as(&router, member_instance_id).await?);
+                    #field.push(#start);
                 }
             });
-            let entries = per_instance_readiness(quote!(member_instance_id));
             parts.seeding.push(quote! {
                 for member_instance_id in &#ids_local {
                     standalone = standalone.with_bound_producer(
@@ -1216,14 +1389,6 @@ fn render_dep_harness_parts(
                     );
                 }
             });
-            if !entries.is_empty() {
-                parts.service_readiness.push(quote! {
-                    for member_instance_id in &#ids_local {
-                        let member_instance_id = member_instance_id.as_str();
-                        #( #entries )*
-                    }
-                });
-            }
             mocks.inits.push(field);
         }
     }
@@ -1257,6 +1422,7 @@ fn render_pairing_harness_parts(
                         target: #pairing_target,
                         link_id: Some(#link_id.to_string()),
                         peer: Some(#peer),
+                        device: None,
                         topic: #topic_name.to_string(),
                     });
                 }

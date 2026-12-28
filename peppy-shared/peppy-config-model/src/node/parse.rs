@@ -1,5 +1,6 @@
 use super::types::{
-    DependsOn, DocumentKind, Execution, InterfaceKind, Interfaces, Manifest, NodeConfig,
+    ContractDependency, DependsOn, DocumentKind, Execution, InterfaceKind, Interfaces, Manifest,
+    NodeConfig, writer_slots,
 };
 use crate::{
     common::ParameterSchema,
@@ -139,23 +140,27 @@ fn validate_document_pins(manifest: &Manifest) -> Result<()> {
 /// produced/consumed interface entries:
 ///
 /// - A `topics.emits` entry's `link_id` must name a `manifest.implements`
-///   slot or a participant `depends_on.pairings` slot: a node declares the
-///   pairing topics its role emits the same way a contract implementer
-///   declares contract members. An observer slot plays no role and emits
-///   nothing, so naming one gets a targeted error. `services.exposes` and
-///   `actions.exposes` admit implements slots only, because a pairing
-///   document declares topics only. Naming any other `depends_on` slot, or
-///   nothing at all, gets a dedicated error each.
-/// - A consumed entry's `link_id` must not name an implements slot (those
-///   are produced, not consumed); resolution against `depends_on` stays in
+///   slot, a `depends_on.contracts` slot or a participant
+///   `depends_on.pairings` slot: a node declares the topics that its side of a
+///   contract, or its role of a pairing, emits. An observer slot plays no role
+///   and emits nothing, so naming one gets a targeted error.
+///   `services.exposes` and `actions.exposes` admit implements slots only,
+///   because the implementer alone serves the services and actions of a
+///   contract and a pairing document declares topics only. Naming any other
+///   `depends_on` slot, or nothing at all, gets a dedicated error each.
+/// - A consumed service or action must not name an implements slot (those are
+///   produced, not consumed). A consumed topic may: it is a topic that the
+///   consumers of the contract emit. Resolution against `depends_on` stays in
 ///   `validate_dependency_specs`, which runs where dependencies resolve.
+/// - `write_access` belongs to a contract slot that emits.
 /// - Native entries are unique by `name` per section; document-backed
 ///   entries are unique by `(link_id, name)` per section. A native and a
 ///   document-backed entry may share a name (they are namespaced apart in
 ///   modules, schema keys, and wire keys).
 ///
-/// Membership of a pairing-backed entry in its document, and per-slot emit
-/// coverage, need the pairing document and are checked at node add/sync.
+/// Membership of an entry in its contract or pairing document, the side that
+/// emits it, and per-slot coverage need the document and are checked at node
+/// add/sync.
 fn validate_interfaces(manifest: &Manifest, interfaces: &Interfaces) -> Result<()> {
     const KINDS: [(InterfaceKind, &str); 3] = [
         (InterfaceKind::Topic, crate::node::EmittedTopic::SECTION),
@@ -170,6 +175,7 @@ fn validate_interfaces(manifest: &Manifest, interfaces: &Interfaces) -> Result<(
         .collect();
     let mut topic_emit_link_ids = implements_link_ids.clone();
     topic_emit_link_ids.extend(participant_pairing_link_ids(manifest));
+    topic_emit_link_ids.extend(contract_dependencies(manifest).map(|c| c.link_id.as_str()));
 
     // An observer plays no role and emits nothing, which is knowable from the
     // manifest alone, so a `topics.emits` entry naming an observer slot is
@@ -208,7 +214,7 @@ fn validate_interfaces(manifest: &Manifest, interfaces: &Interfaces) -> Result<(
 
     for (kind, _) in KINDS {
         for (link_id, name, refines) in interfaces.consumed(kind) {
-            if implements_link_ids.contains(link_id) {
+            if kind != InterfaceKind::Topic && implements_link_ids.contains(link_id) {
                 return Err(ParsingError::ConsumedItemReferencesImplementsLinkId {
                     link_id: link_id.to_owned(),
                 }
@@ -229,6 +235,21 @@ fn validate_interfaces(manifest: &Manifest, interfaces: &Interfaces) -> Result<(
                 }
                 .into());
             }
+        }
+    }
+
+    let writer_link_ids: HashSet<&str> = manifest
+        .depends_on
+        .iter()
+        .flat_map(|d| writer_slots(&d.contracts, interfaces.emitted_topics()))
+        .map(|slot| slot.link_id)
+        .collect();
+    for contract in contract_dependencies(manifest) {
+        if contract.write_access.is_some() && !writer_link_ids.contains(contract.link_id.as_str()) {
+            return Err(ParsingError::WriteAccessWithoutEmits {
+                link_id: contract.link_id.clone(),
+            }
+            .into());
         }
     }
 
@@ -302,9 +323,13 @@ fn depends_list_containing(depends_on: Option<&DependsOn>, link_id: &str) -> Opt
     None
 }
 
-/// The `depends_on.pairings` slot `link_ids` of a manifest. A participant slot is
-/// the one `depends_on` kind a produced topic entry may reference: its role is
-/// a producer of the pairing document's topics. An observer plays no role and
+fn contract_dependencies(manifest: &Manifest) -> impl Iterator<Item = &ContractDependency> {
+    manifest.depends_on.iter().flat_map(|d| d.contracts.iter())
+}
+
+/// The `depends_on.pairings` slot `link_ids` of a manifest. A produced topic
+/// entry may reference a participant slot: its role is a producer of the
+/// pairing document's topics. An observer plays no role and
 /// emits nothing, so `depends_on.pairing_observers` is excluded and a
 /// `topics.emits` entry naming one is rejected with a targeted error. Which
 /// topics a participant's role actually emits needs the pairing document and is
@@ -318,8 +343,8 @@ fn participant_pairing_link_ids(manifest: &Manifest) -> impl Iterator<Item = &st
 }
 
 /// `allowed_link_ids` is the set a document-backed entry of this section may
-/// reference: `manifest.implements` slots, plus participant pairing slots
-/// for `topics.emits`.
+/// reference: `manifest.implements` slots, plus contract dependencies and
+/// participant pairing slots for `topics.emits`.
 fn validate_produced_section<'a>(
     section: &'static str,
     entries: impl Iterator<Item = (Option<&'a str>, &'a str)>,
@@ -463,7 +488,9 @@ mod tests {
     use super::*;
     use crate::{
         error::Error,
-        node::{ContainerConfig, EndpointKind, EndpointLabel, SetupTimeout},
+        node::{
+            ContainerConfig, EndpointKind, EndpointLabel, SetupTimeout, WriteAccess, WriterSlot,
+        },
     };
     use std::assert_matches;
     use tempfile::NamedTempFile;
@@ -2086,39 +2113,121 @@ mod tests {
         );
     }
 
+    /// Wraps a `depends_on` block and an `interfaces` block in a minimal node
+    /// config.
+    fn node_with_dependency(depends_on: &str, interfaces: &str) -> String {
+        format!(
+            r#"{{
+            peppy_schema: "node/v1",
+            manifest: {{
+                name: "dependant",
+                tag: "v1",
+                description: ["A test node."],
+                depends_on: {depends_on},
+            }},
+            interfaces: {interfaces},
+            execution: {{ language: "rust", run_cmd: ["./bin"] }},
+        }}"#
+        )
+    }
+
     #[test]
-    fn test_emits_link_id_naming_depends_on_slot_rejected() {
-        for (deps_block, found_in) in [
+    fn test_emits_link_id_naming_a_node_slot_rejected() {
+        let error = parse_error(&node_with_dependency(
+            r#"{ nodes: [{ name: "alpha", tag: "v1", link_id: "dep" }] }"#,
+            r#"{ topics: { emits: [{ link_id: "dep", name: "video_stream" }] } }"#,
+        ));
+        assert_matches!(
+                &error,
+                ParsingError::EmitsLinkIdNotImplements { link_id, found_in, .. }
+                    if link_id == "dep" && found_in == "nodes",
+            "expected EmitsLinkIdNotImplements(nodes), got: {error:?}"
+        );
+    }
+
+    fn slots_of(config: &NodeConfig) -> Vec<WriterSlot<'_>> {
+        let depends_on = config.manifest.depends_on.as_ref().expect("depends_on");
+        writer_slots(&depends_on.contracts, config.interfaces.emitted_topics()).collect()
+    }
+
+    #[test]
+    fn a_contract_slot_that_emits_is_a_writer_slot() {
+        for (write_access, expected) in [
+            ("", WriteAccess::WhileLinked),
             (
-                r#"nodes: [{ name: "alpha", tag: "v1", link_id: "dep" }]"#,
-                "nodes",
+                r#", write_access: "while_linked""#,
+                WriteAccess::WhileLinked,
             ),
-            (
-                r#"contracts: [{ name: "uvc_camera", tag: "v1", link_id: "dep" }]"#,
-                "contracts",
-            ),
+            (r#", write_access: "on_demand""#, WriteAccess::OnDemand),
         ] {
-            let json5 = format!(
-                r#"{{
-                peppy_schema: "node/v1",
-                manifest: {{
-                    name: "wrong_direction",
-                    tag: "v1",
-                    description: ["A test node."],
-                    depends_on: {{ {deps_block} }},
-                }},
-                interfaces: {{
-                    topics: {{ emits: [{{ link_id: "dep", name: "video_stream" }}] }},
-                }},
-                execution: {{ language: "rust", run_cmd: ["./bin"] }},
-            }}"#
+            let config = NodeConfigParser::from_content(&node_with_dependency(
+                &format!(
+                    r#"{{ contracts: [
+                        {{ name: "drive_link", tag: "v1", link_id: "base"{write_access} }},
+                        {{ name: "drive_link", tag: "v1", link_id: "watched" }},
+                    ] }}"#
+                ),
+                r#"{ topics: {
+                    emits: [{ link_id: "base", name: "drive_commands" }],
+                    consumes: [{ link_id: "watched", name: "drive_commands" }],
+                } }"#,
+            ))
+            .expect("a contract slot may emit");
+            assert_eq!(
+                slots_of(&config),
+                [WriterSlot {
+                    link_id: "base",
+                    contract_name: "drive_link",
+                    contract_tag: "v1",
+                    write_access: expected,
+                }],
+                "only the slot that emits writes"
             );
-            let error = parse_error(&json5);
+        }
+    }
+
+    #[test]
+    fn write_access_on_a_slot_that_emits_nothing_is_refused() {
+        let error = parse_error(&node_with_dependency(
+            r#"{ contracts: [
+                { name: "drive_link", tag: "v1", link_id: "base", write_access: "on_demand" },
+            ] }"#,
+            r#"{ topics: { consumes: [{ link_id: "base", name: "drive_commands" }] } }"#,
+        ));
+        assert_matches!(
+                &error,
+                ParsingError::WriteAccessWithoutEmits { link_id } if link_id == "base",
+            "expected WriteAccessWithoutEmits, got: {error:?}"
+        );
+    }
+
+    #[test]
+    fn an_unknown_write_access_is_refused() {
+        let error = NodeConfigParser::from_content(&node_with_dependency(
+            r#"{ contracts: [
+                { name: "drive_link", tag: "v1", link_id: "base", write_access: "sometimes" },
+            ] }"#,
+            r#"{ topics: { emits: [{ link_id: "base", name: "drive_commands" }] } }"#,
+        ))
+        .expect_err("`sometimes` is no write access");
+        assert!(error.to_string().contains("sometimes"), "{error}");
+    }
+
+    /// The implementer alone serves the services and actions of a contract.
+    #[test]
+    fn a_contract_slot_exposes_no_service_and_no_action() {
+        for section in ["services", "actions"] {
+            let error = parse_error(&node_with_dependency(
+                r#"{ contracts: [{ name: "drive_link", tag: "v1", link_id: "base" }] }"#,
+                &format!(
+                    r#"{{ {section}: {{ exposes: [{{ link_id: "base", name: "stop" }}] }} }}"#
+                ),
+            ));
             assert_matches!(
                     &error,
-                    ParsingError::EmitsLinkIdNotImplements { link_id, found_in: f, .. }
-                        if link_id == "dep" && f == found_in,
-                "expected EmitsLinkIdNotImplements({found_in}), got: {error:?}"
+                    ParsingError::EmitsLinkIdNotImplements { link_id, found_in, .. }
+                        if link_id == "base" && found_in == "contracts",
+                "{section}: {error:?}"
             );
         }
     }
@@ -2250,23 +2359,33 @@ mod tests {
     }
 
     #[test]
-    fn test_consumed_item_referencing_implements_link_id_rejected() {
-        let json5 = node_with(
-            r#"{ name: "uvc_camera", tag: "v1", link_id: "cam" }"#,
+    fn an_implements_slot_consumes_topics_only() {
+        let implements = r#"{ name: "drive_link", tag: "v1", link_id: "base" }"#;
+        NodeConfigParser::from_content(&node_with(
+            implements,
             r#"{
                 topics: {
-                    emits: [{ link_id: "cam", name: "video_stream" }],
-                    consumes: [{ link_id: "cam", name: "video_stream" }],
+                    emits: [{ link_id: "base", name: "drive_states" }],
+                    consumes: [{ link_id: "base", name: "drive_commands" }],
                 },
             }"#,
-        );
-        let error = parse_error(&json5);
-        assert_matches!(
-                &error,
-                ParsingError::ConsumedItemReferencesImplementsLinkId { link_id }
-                    if link_id == "cam",
-            "expected ConsumedItemReferencesImplementsLinkId, got: {error:?}"
-        );
+        ))
+        .expect("an implementer consumes the topics that the consumers emit");
+
+        for section in ["services", "actions"] {
+            let error = parse_error(&node_with(
+                implements,
+                &format!(
+                    r#"{{ {section}: {{ consumes: [{{ link_id: "base", name: "stop" }}] }} }}"#
+                ),
+            ));
+            assert_matches!(
+                    &error,
+                    ParsingError::ConsumedItemReferencesImplementsLinkId { link_id }
+                        if link_id == "base",
+                "{section}: {error:?}"
+            );
+        }
     }
 
     #[test]

@@ -80,6 +80,10 @@ let moves_robot = contract.marks.moves_robot(InterfaceKind::Action, "move_grippe
 let summary = contract.description().summary().as_str();
 let paragraphs = contract.description().paragraphs();
 let about = contract.member_description(InterfaceKind::Action, "move_gripper");
+
+// The topics that the implementer emits, and those that a consumer emits.
+let states = &contract.interfaces.topics;
+let commands = &contract.interfaces.consumer_topics;
 ```
 
 `description()` gives the `DocumentDescription` of the contract: `summary()` is its first paragraph, and `paragraphs()` gives each paragraph. `member_description(kind, name)` gives an `Option<&Description>`, `None` for a member that the contract does not declare. `field_description(kind, name, side, path)` gives the description of a field by its path, as `field(...)?.description()` does: `None` for a field that the format does not have, or that has no `$description`. `peppy_codec::contract` also gives the types of a format that the API names, such as `MessageFormat`, `SchemaType`, `Marks`, `Description` and `DocumentDescription`. `PeppyContractParser::from_path` reads a file.
@@ -100,9 +104,12 @@ member_marks = contract.member_marks("action", "move_gripper")
 paragraphs = contract.description
 about = contract.member_description("action", "move_gripper")
 item_about = contract.field_description("action", "move_gripper", "goal", ["target", "item"])
+
+states = contract.topics
+commands = contract.consumer_topics
 ```
 
-`description` is the list of the paragraphs of the contract, the first one its summary. `member_description` gives a `str`, and raises `KeyError` for a member that the contract does not declare. `field_description` gives a `str`, or `None` for a field with no `$description`, and raises `KeyError` for a field that the format does not have. `Contract.from_path` reads a file. A text that is not a contract raises `codec.ContractError`, which names the key that the parser refused.
+`description` is the list of the paragraphs of the contract, the first one its summary. `member_description` gives a `str`, and raises `KeyError` for a member that the contract does not declare. `field_description` gives a `str`, or `None` for a field with no `$description`, and raises `KeyError` for a field that the format does not have. `topics` gives the names of the topics that the implementer emits, and `consumer_topics` those that a [consumer emits](/advanced_guides/two_way_contracts/). `Contract.from_path` reads a file. A text that is not a contract raises `codec.ContractError`, which names the key that the parser refused.
 
 </TabItem>
 </Tabs>

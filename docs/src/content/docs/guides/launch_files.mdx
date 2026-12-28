@@ -457,7 +457,7 @@ Places the instance on one of the logical machine links declared under `core_nod
 
 Wires every `depends_on` slot declared by the node, keyed by `link_id`:
 
-- **Producer slots** (`depends_on.nodes` / `depends_on.contracts`): target producer instance ID (scalar for `one` / `zero_or_one`, array for `one_or_more` / `zero_or_more`).
+- **Producer slots** (`depends_on.nodes` / `depends_on.contracts`): target producer instance ID (scalar for `one` / `zero_or_one`, array for `one_or_more` / `zero_or_more`). A slot that [commands its producers](/advanced_guides/two_way_contracts/) is linked the same way; the launch refuses two writers of one producer that exclude each other.
 - **Pairing participant slots** (`depends_on.pairings`): peer instance ID as `"<peer>"` or `"<peer>/<peer_link_id>"` when the peer has multiple matching slots (scalar or array matching cardinality).
 - **Observer slots** (`depends_on.pairing_observers`): source instance ID as `"<source>"` or `"<source>/<source_link_id>"` (scalar or array matching cardinality, preserving order).
 

@@ -118,6 +118,9 @@ pub struct ContractCoverageMismatch {
     /// kind (e.g. a contract topic listed under `services.exposes`),
     /// rendered as `name (declared as X, contract declares Y)`.
     pub wrong_kind: Vec<String>,
+    /// Manifest entries naming a topic that the other side of the contract
+    /// emits, rendered as `name (reason)`.
+    pub wrong_side: Vec<String>,
 }
 
 impl std::fmt::Display for ContractCoverageMismatch {
@@ -136,6 +139,7 @@ impl std::fmt::Display for ContractCoverageMismatch {
                 ("unknown", &self.unknown),
                 ("duplicated", &self.duplicated),
                 ("wrong kind", &self.wrong_kind),
+                ("wrong side", &self.wrong_side),
             ],
         )
     }
@@ -521,7 +525,7 @@ pub enum ParsingError {
         second: String,
     },
     #[error(
-        "Entry in `{section}` references link_id `{link_id}`, which is declared in `depends_on.{found_in}` — `topics.emits` may reference a `manifest.implements` or `depends_on.pairings` slot, while `services.exposes` and `actions.exposes` may reference only a `manifest.implements` slot; interfaces obtained from a dependency belong in the `consumes` lists"
+        "Entry in `{section}` references link_id `{link_id}`, which is declared in `depends_on.{found_in}` — `topics.emits` may reference a `manifest.implements`, `depends_on.contracts` or `depends_on.pairings` slot, while `services.exposes` and `actions.exposes` may reference only a `manifest.implements` slot; interfaces obtained from a dependency belong in the `consumes` lists"
     )]
     EmitsLinkIdNotImplements {
         section: String,
@@ -533,9 +537,13 @@ pub enum ParsingError {
     )]
     UndeclaredEmitsLinkId { section: String, link_id: String },
     #[error(
-        "Consumed interface references implements link_id `{link_id}` — `manifest.implements` slots are produced, not consumed; to consume a contract, declare it under `depends_on.contracts`"
+        "Consumed service or action references implements link_id `{link_id}`: the implementer of a contract serves its services and actions and consumes only its consumer-emitted topics; to consume a contract, declare it under `depends_on.contracts`"
     )]
     ConsumedItemReferencesImplementsLinkId { link_id: String },
+    #[error(
+        "Contract slot `{link_id}` in depends_on.contracts declares `write_access` and emits no topic. Write access belongs to a slot that writes: add an `interfaces.topics.emits` entry with `link_id: \"{link_id}\"` for a consumer-emitted topic of the contract, or remove `write_access`"
+    )]
+    WriteAccessWithoutEmits { link_id: String },
     #[error(
         "Pairing slot `{link_id}` in {section} carries an `optional` key. A slot that may run with no peer declares `cardinality: \"zero_or_one\"`; `cardinality` takes the same four spellings on every depends_on list"
     )]

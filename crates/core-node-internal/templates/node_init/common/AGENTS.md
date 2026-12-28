@@ -8,6 +8,11 @@
   through `emitted_topics` or, for pairings, `paired_topics`. Reuse the publisher.
   Use the generated service handlers and action handles. For contract members,
   look under the implementation's `link_id` in the generated module.
+- A contract topic with `emitted_by: "consumer"` is a command: the node that
+  implements the contract lists it under `topics.consumes`, takes it from one
+  writer at a time, and applies it while it holds the permit of
+  `turn.try_apply()`. See
+  [two-way contracts](https://docs.peppy.bot/advanced_guides/two_way_contracts/).
 - Use `peppylib` for runtime types and operations such as clock diagnostics.
   If a generated operation is missing, propose it in `peppygen` before writing
   a node-specific implementation.

@@ -2,7 +2,10 @@ use super::CancellationToken;
 
 use crate::clock::ClockCell;
 use crate::error::Result;
+use crate::messaging::ProducerRef;
+use crate::write_access::{DeviceEndpoint, EndpointWriter, WriteHub, WriterWatch};
 use crate::{MessengerHandle, SessionScope};
+use config::write_access::WriteEndpoint;
 use pmi::ClientCredential;
 
 use futures::FutureExt;
@@ -38,6 +41,8 @@ pub struct NodeRunner {
     clock: ClockCell,
     /// The failure a task of the runtime ends the node with.
     failure: NodeFailure,
+    /// The write access of this node to the devices it depends on.
+    write_hub: WriteHub,
 }
 
 /// The failure a task of the runtime ends its node with, which
@@ -162,6 +167,12 @@ impl NodeRunner {
     ) -> Self {
         let endpoints = AnnouncedEndpoints::new(processor.declared_endpoints().clone());
         let failure = NodeFailure::new(cancellation_token.clone());
+        let write_hub = WriteHub::new(
+            messenger.clone(),
+            ProducerRef::new(processor.bound_core_node(), processor.bound_instance_id()),
+            processor.process(),
+            cancellation_token.clone(),
+        );
         Self {
             messenger,
             processor,
@@ -170,6 +181,7 @@ impl NodeRunner {
             endpoints: Mutex::new(endpoints),
             clock: ClockCell::new(),
             failure,
+            write_hub,
         }
     }
 
@@ -281,6 +293,52 @@ impl NodeRunner {
             super::pairing::pairing_shape_panic(link_id, "peer_set()", cardinality.as_str());
         }
         Ok(super::PeerSlotSet::new(self.peer_set_watch(link_id)?))
+    }
+
+    /// The contract that this node implements at `link_id`, for one with
+    /// topics that its consumers emit: who writes to this node, and which
+    /// writers it takes. Errors when the manifest declares no such slot.
+    pub fn device_endpoint(&self, link_id: &str) -> Result<DeviceEndpoint> {
+        self.processor
+            .device_endpoints()
+            .at(link_id)
+            .cloned()
+            .ok_or_else(|| crate::error::Error::NoWriteSlot {
+                link_id: link_id.to_owned(),
+                reason: "it implements no contract whose commands this node consumes".to_owned(),
+            })
+    }
+
+    /// The writer slot at `link_id` of this node, on `device`, one of the
+    /// devices the slot is bound to.
+    pub async fn endpoint_writer(
+        &self,
+        link_id: &str,
+        device: &ProducerRef,
+    ) -> Result<EndpointWriter> {
+        let endpoint = self.bound_endpoint(link_id, device)?;
+        self.write_hub.writer(link_id, &endpoint).await
+    }
+
+    /// Who writes to `device`, one of the devices that the contract slot at
+    /// `link_id` is bound to, and every change of it. Asks the daemon that runs
+    /// the device first, and errors when it does not answer.
+    pub async fn watch_writer(&self, link_id: &str, device: &ProducerRef) -> Result<WriterWatch> {
+        let endpoint = self.bound_endpoint(link_id, device)?;
+        self.write_hub.follow(&endpoint).await?.watch_writer().await
+    }
+
+    pub(crate) fn write_hub(&self) -> &WriteHub {
+        &self.write_hub
+    }
+
+    fn bound_endpoint(&self, link_id: &str, device: &ProducerRef) -> Result<WriteEndpoint> {
+        let contract = self.processor.contract_at(link_id)?.clone();
+        self.processor.ensure_target_bound(link_id, device)?;
+        Ok(WriteEndpoint {
+            device: device.clone(),
+            contract,
+        })
     }
 
     /// The copy this instance belongs to, as the launch composed it; `None`

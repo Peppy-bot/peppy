@@ -10,6 +10,7 @@ use super::wire::{
 };
 use config::namespace::Namespace;
 use config::node::{QoSProfile, TopicRetention};
+use config::write_access::TurnId;
 #[cfg(feature = "honez")]
 use honez::bytes::ZBytes;
 use std::borrow::Cow;
@@ -1063,6 +1064,7 @@ pub struct TopicMessage {
     core_node: String,
     link_id: String,
     payload: Payload,
+    turn: Option<TurnId>,
 }
 
 impl TopicMessage {
@@ -1074,7 +1076,14 @@ impl TopicMessage {
             core_node: parsed.core_node,
             link_id: parsed.link_id,
             payload: payload.into(),
+            turn: None,
         })
+    }
+
+    /// The message as its sender emitted it under `turn`.
+    #[must_use]
+    pub(crate) fn in_turn(self, turn: Option<TurnId>) -> Self {
+        Self { turn, ..self }
     }
 
     /// Build a `TopicMessage` from already-parsed sender identity. Used for
@@ -1091,6 +1100,7 @@ impl TopicMessage {
             core_node,
             link_id: String::new(),
             payload: payload.into(),
+            turn: None,
         }
     }
 
@@ -1115,6 +1125,12 @@ impl TopicMessage {
     /// request.
     pub fn link_id(&self) -> &str {
         &self.link_id
+    }
+
+    /// The turn under which a consumer of a contract emitted the message to a
+    /// device; `None` on every other message.
+    pub fn turn(&self) -> Option<TurnId> {
+        self.turn
     }
 
     pub fn payload(&self) -> &Payload {
@@ -1289,10 +1305,16 @@ pub enum MessengerPublisher {
 
 impl MessengerPublisher {
     pub async fn publish(&self, payload: bytes::Bytes) -> Result<()> {
+        self.publish_in_turn(payload, None).await
+    }
+
+    /// Publishes a message under `turn`, which a consumer of a contract holds
+    /// on the device it emits to.
+    pub async fn publish_in_turn(&self, payload: bytes::Bytes, turn: Option<TurnId>) -> Result<()> {
         match self {
             #[cfg(feature = "honez")]
-            Self::Honez(p) => p.publish(payload).await,
-            Self::Mock(p) => p.publish(payload).await,
+            Self::Honez(p) => p.publish(payload, turn).await,
+            Self::Mock(p) => p.publish(payload, turn).await,
         }
     }
 }

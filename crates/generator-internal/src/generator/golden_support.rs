@@ -8,13 +8,13 @@
 //! goldens render it.
 
 use super::types::{
-    ConsumedActionMessage, ContractOrigin, DependencyContext, InterfaceArtifact, LanguageGenerator,
-    PeerContext,
+    CommandSlot, CommandTopic, ConsumedActionMessage, ContractOrigin, DependencyContext,
+    DeviceSlot, InterfaceArtifact, LanguageGenerator, PeerContext, WrittenCommands,
 };
 use config::failure_kind::{ContractFailureKinds, ContractKinds, FailureKindName, MemberSection};
 use config::node::{
     Cardinality, ConsumedAction, ConsumedService, MessageFormat, NativeEmittedTopic,
-    NativeExposedAction, NativeExposedService,
+    NativeExposedAction, NativeExposedService, QoSProfile, WriteAccess,
 };
 use std::fmt::Write as _;
 use std::fs;
@@ -416,6 +416,84 @@ pub(crate) fn register_optional_scalar_services(generator: &mut impl LanguageGen
     generator
         .add_consumed_service(&service, &request(), &MessageFormat::default(), &dependency)
         .unwrap();
+}
+
+/// The consumer-emitted topic `name` of the `drive_link` contract.
+pub(crate) fn drive_command(name: &str) -> CommandTopic {
+    CommandTopic {
+        name: name.to_string(),
+        qos_profile: QoSProfile::SensorData,
+        message_format: parse(
+            r#"{
+                motion_epoch: "u64",
+                twist: { $type: "object", linear: "f64", angular: "f64" }
+            }"#,
+        ),
+    }
+}
+
+/// A slot of `drive_link` at `link_id` that writes `written` and reads `read`.
+pub(crate) fn drive_slot(
+    link_id: &str,
+    cardinality: Cardinality,
+    written: Option<(WriteAccess, &[&str])>,
+    read: &[&str],
+) -> CommandSlot {
+    let commands = |names: &[&str]| names.iter().map(|name| drive_command(name)).collect();
+    CommandSlot {
+        dependency: DependencyContext::contract(
+            "drive_link",
+            "v1",
+            link_id,
+            cardinality,
+            ContractKinds::default(),
+        ),
+        written: written.map(|(access, topics)| WrittenCommands {
+            access,
+            topics: commands(topics),
+        }),
+        read: commands(read),
+    }
+}
+
+/// Registers the commands of `drive_link` in each way that a node uses them:
+/// taken, written under each `write_access`, read, and both written and read.
+pub(crate) fn register_command_slots(generator: &mut impl LanguageGenerator) {
+    generator
+        .add_device_slot(&DeviceSlot {
+            origin: ContractOrigin {
+                link_id: "drive".to_string(),
+                contract_name: "drive_link".to_string(),
+                contract_tag: "v1".to_string(),
+                failure_kinds: ContractKinds::default(),
+            },
+            commands: vec![drive_command("drive_setpoints")],
+        })
+        .unwrap();
+    let setpoints: &[&str] = &["drive_setpoints"];
+    for slot in [
+        drive_slot(
+            "driven_bases",
+            Cardinality::ZeroOrMore,
+            Some((WriteAccess::OnDemand, setpoints)),
+            &[],
+        ),
+        drive_slot(
+            "driven_base",
+            Cardinality::One,
+            Some((WriteAccess::WhileLinked, setpoints)),
+            &[],
+        ),
+        drive_slot("watched_base", Cardinality::ZeroOrOne, None, setpoints),
+        drive_slot(
+            "shared_bases",
+            Cardinality::OneOrMore,
+            Some((WriteAccess::OnDemand, setpoints)),
+            &["drive_setpoints", "drive_limits"],
+        ),
+    ] {
+        generator.add_command_slot(&slot).unwrap();
+    }
 }
 
 // --- Golden documents --------------------------------------------------------

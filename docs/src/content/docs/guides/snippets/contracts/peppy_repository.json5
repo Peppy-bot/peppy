@@ -1,0 +1,10 @@
+{
+  peppy_schema: "repository/v1",
+  contracts: {
+    velocity_drive: {
+      v1: {
+        path: "velocity_drive/peppy.json5"
+      }
+    }
+  }
+}

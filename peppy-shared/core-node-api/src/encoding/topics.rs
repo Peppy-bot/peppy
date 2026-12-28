@@ -547,8 +547,9 @@ pub struct PublishedTopic {
     pub instance_id: String,
     pub node_name: String,
     pub node_tag: String,
-    /// The instance a pairing topic is published to; `None` for a topic of a
-    /// node or of a contract.
+    /// The one instance the topic is published to: the peer of a pairing
+    /// topic, or the device of a topic that the consumers of a contract emit.
+    /// `None` for a topic that every subscriber gets.
     pub to_peer: Option<ProducerRef>,
     /// The messages the node put on the wire since it declared the
     /// publisher.

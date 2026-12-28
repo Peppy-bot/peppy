@@ -1,8 +1,8 @@
 //! The members of a contract document: each topic, service and action with
 //! the shape of a native member, and what the document says of it beside
 //! its shape: the failure kinds of the contract that a service or an action
-//! gives ([`ContractKinds`]), and the marks of each member
-//! ([`ContractMarks`]).
+//! gives ([`ContractKinds`]), the marks of each member ([`ContractMarks`]),
+//! and the side that emits each topic ([`TopicEmitter`]).
 
 use crate::internal::description::Description;
 use crate::internal::failure_kind::{
@@ -18,20 +18,43 @@ use crate::internal::rate::RateHz;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// A topic of a contract document: the shape of a native topic, and its
-/// marks.
+/// The side of a contract that emits one of its topics.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TopicEmitter {
+    /// The node that implements the contract, to every consumer.
+    #[default]
+    Implementer,
+    /// A consumer of the contract, to the one implementer it writes to.
+    Consumer,
+}
+
+impl TopicEmitter {
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "`skip_serializing_if` gives the field by reference"
+    )]
+    fn is_implementer(&self) -> bool {
+        matches!(self, Self::Implementer)
+    }
+}
+
+/// A topic of a contract document: the shape of a native topic, the side
+/// that emits it, and its marks.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ContractTopic {
     pub name: String,
     pub description: Description,
+    #[serde(default, skip_serializing_if = "TopicEmitter::is_implementer")]
+    pub emitted_by: TopicEmitter,
     #[serde(default)]
     pub qos_profile: QoSProfile,
     #[serde(default, skip_serializing_if = "TopicRetention::is_live_only")]
     pub retention: TopicRetention,
-    /// The rate at which a producer that implements the contract publishes
-    /// the topic, in hertz. A contract has no parameters, so the rate is a
-    /// number; a producer states another one in its `topics.emits` entry.
+    /// The rate at which the side that emits the topic publishes it, in
+    /// hertz. A contract has no parameters, so the rate is a number; a node
+    /// states another one in its `topics.emits` entry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rate_hz: Option<RateHz>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -113,12 +136,27 @@ impl ContractMarks {
     }
 }
 
+/// Why the members of a contract document do not make a contract.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum InvalidContractMembers {
+    #[error(transparent)]
+    Kinds(#[from] InvalidMemberKinds),
+    #[error(
+        "topic `{topic}` is `emitted_by: \"consumer\"` and declares `retention`: a command is live \
+         only, so that no implementer receives one of an earlier writer; remove `retention`"
+    )]
+    RetainedConsumerTopic { topic: String },
+}
+
 /// The topics, services and actions of a contract, each with the shape of a
 /// native member, the kinds of the contract that each service and action
 /// gives, and the marks of each member.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ContractMembers {
+    /// The topics that the implementer emits.
     pub topics: Vec<NativeEmittedTopic>,
+    /// The topics that a consumer emits, each live only.
+    pub consumer_topics: Vec<NativeEmittedTopic>,
     pub services: Vec<NativeExposedService>,
     pub actions: Vec<NativeExposedAction>,
     pub failure_kinds: ContractKinds,
@@ -133,32 +171,43 @@ impl ContractMembers {
         topics: Vec<ContractTopic>,
         services: Vec<ContractService>,
         actions: Vec<ContractAction>,
-    ) -> Result<Self, InvalidMemberKinds> {
+    ) -> Result<Self, InvalidContractMembers> {
+        if let Some(retained) = topics.iter().find(|topic| {
+            topic.emitted_by == TopicEmitter::Consumer && !topic.retention.is_live_only()
+        }) {
+            return Err(InvalidContractMembers::RetainedConsumerTopic {
+                topic: retained.name.clone(),
+            });
+        }
         let mut marks = ContractMarks::default();
         let mut listed = Vec::with_capacity(services.len() + actions.len());
-        let topics = topics
-            .into_iter()
-            .map(|topic| {
-                let ContractTopic {
-                    name,
-                    description,
-                    qos_profile,
-                    retention,
-                    rate_hz,
-                    message_format,
-                    marks: topic_marks,
-                } = topic;
-                marks.insert(InterfaceKind::Topic, &name, topic_marks);
-                NativeEmittedTopic {
-                    name,
-                    description,
-                    qos_profile,
-                    retention,
-                    rate_hz: rate_hz.map(TopicRate::Hz),
-                    message_format,
-                }
-            })
-            .collect();
+        let mut implementer_topics = Vec::new();
+        let mut consumer_topics = Vec::new();
+        for topic in topics {
+            let ContractTopic {
+                name,
+                description,
+                emitted_by,
+                qos_profile,
+                retention,
+                rate_hz,
+                message_format,
+                marks: topic_marks,
+            } = topic;
+            marks.insert(InterfaceKind::Topic, &name, topic_marks);
+            let side = match emitted_by {
+                TopicEmitter::Implementer => &mut implementer_topics,
+                TopicEmitter::Consumer => &mut consumer_topics,
+            };
+            side.push(NativeEmittedTopic {
+                name,
+                description,
+                qos_profile,
+                retention,
+                rate_hz: rate_hz.map(TopicRate::Hz),
+                message_format,
+            });
+        }
         let services = services
             .into_iter()
             .map(|service| {
@@ -204,7 +253,8 @@ impl ContractMembers {
             })
             .collect();
         Ok(Self {
-            topics,
+            topics: implementer_topics,
+            consumer_topics,
             services,
             actions,
             failure_kinds: ContractKinds::new(declared, listed)?,
@@ -212,13 +262,23 @@ impl ContractMembers {
         })
     }
 
-    /// The topics of the document, each with its marks.
+    /// The topics of the document, each with the side that emits it and its
+    /// marks: the topics of the implementer, then those of a consumer.
     pub fn documented_topics(&self) -> Vec<ContractTopic> {
-        self.topics
+        let implementer = self
+            .topics
             .iter()
-            .map(|topic| ContractTopic {
+            .map(|topic| (topic, TopicEmitter::Implementer));
+        let consumer = self
+            .consumer_topics
+            .iter()
+            .map(|topic| (topic, TopicEmitter::Consumer));
+        implementer
+            .chain(consumer)
+            .map(|(topic, emitted_by)| ContractTopic {
                 name: topic.name.clone(),
                 description: topic.description.clone(),
+                emitted_by,
                 qos_profile: topic.qos_profile.clone(),
                 retention: topic.retention,
                 // `new` builds each topic of a contract with a number for

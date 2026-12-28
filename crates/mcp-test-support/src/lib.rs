@@ -175,8 +175,8 @@ pub fn confirmation_accept(task_id: &str) -> UpdateTaskParams {
     )
 }
 
-/// Registers every member of `contract` on a producer-side generator, as a
-/// stub provider implementing the whole contract.
+/// Registers on a producer-side generator every topic, service and action
+/// that a provider of `contract` emits or exposes.
 pub fn register_contract_members(
     generator: &mut impl LanguageGenerator,
     contract: &PeppyContract,

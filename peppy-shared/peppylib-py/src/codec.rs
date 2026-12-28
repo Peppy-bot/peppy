@@ -217,10 +217,19 @@ impl PyContract {
             .collect()
     }
 
-    /// The names of the topics, in the order of the document.
+    /// The names of the topics that the node implementing the contract emits,
+    /// in the order of the document.
     #[getter]
     fn topics(&self) -> Vec<String> {
         let topics = &self.inner.interfaces.topics;
+        topics.iter().map(|topic| topic.name.clone()).collect()
+    }
+
+    /// The names of the topics that the consumers of the contract emit, in the
+    /// order of the document.
+    #[getter]
+    fn consumer_topics(&self) -> Vec<String> {
+        let topics = &self.inner.interfaces.consumer_topics;
         topics.iter().map(|topic| topic.name.clone()).collect()
     }
 

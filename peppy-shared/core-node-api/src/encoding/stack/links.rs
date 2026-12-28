@@ -53,7 +53,10 @@ pub struct StackLinksResponse {
 }
 
 /// A topic runs from publisher to subscriber. A service or action runs
-/// from caller to server. The consumer owns `link_id` in all three cases.
+/// from caller to server. The consumer owns `link_id` in all three cases,
+/// also when it emits the topic: the writer of a device has the device as its
+/// target. A node that reads the commands of a device has the device as its
+/// source, whichever writer publishes them.
 ///
 /// For a topic, match `source` and the owner kind, name, tag and topic
 /// name to the publisher in [`StackTopicsResponse`](crate::encoding::StackTopicsResponse).

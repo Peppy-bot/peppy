@@ -12,6 +12,7 @@ mod node;
 mod repo;
 mod stack;
 mod topics;
+mod write_access;
 
 pub use clock::{
     ClockConsumerInfo, ClockDomainInfo, ClockListRequest, ClockListResponse, ClockRequest,
@@ -85,6 +86,12 @@ pub use topics::{
     NodeTopicStatsRequest, NodeTopicStatsResponse, PublishedTopic, RateCheck, StackTopicsRequest,
     StackTopicsResponse, TopicName, TopicOwnerKind, TopicSource, TopicSubscription,
     UnmeasuredInstance,
+};
+pub use write_access::{
+    FreedWriter, WriteAck, WriteAcquireRequest, WriteAcquireResponse, WriteAdmissionRequest,
+    WriteAdmissionResponse, WriteFreeRequest, WriteFreeResponse, WriteLinkRequest,
+    WriteReleaseRequest, WriteStateChange, WriteStateRequest, WriteStateResponse,
+    WriteTurnUpdateRequest, WriteUnlinkRequest, WriterLinkedRequest, WriterLinkedResponse,
 };
 
 use capnp::introspect::Introspect;

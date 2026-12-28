@@ -8,12 +8,14 @@ pub mod ready;
 pub mod shutdown;
 pub mod slot_update;
 pub mod topic_stats;
+pub mod write_access;
 
-use crate::messaging::{SenderTarget, ServiceRequestContext};
+use crate::messaging::{Failure, SenderTarget, ServiceRequestContext};
 use crate::runtime::TaskHandle;
 use crate::types::Payload;
 use crate::{MessengerHandle, PeppyResult, ServiceMessenger};
-use tracing::debug;
+use config::failure_kind::PeppyFailureKind;
+use tracing::{debug, warn};
 
 /// Starts a service that echoes each request's payload back as the response.
 ///
@@ -35,6 +37,38 @@ pub(crate) async fn listen_for_echo_service(
             .await
     });
     Ok(handle)
+}
+
+/// Refuses a request to `service` that does not come from the core node of
+/// this node: only the own daemon of a node changes its state.
+pub(crate) fn own_daemon_only(
+    context: &ServiceRequestContext,
+    daemon_core_node: &str,
+    service: &str,
+) -> Result<(), Failure> {
+    let caller_core_node = context.message().core_node();
+    if caller_core_node == daemon_core_node {
+        return Ok(());
+    }
+    warn!(
+        service,
+        caller_core_node = %caller_core_node,
+        caller_instance_id = %context.message().instance_id(),
+        "a call from outside this node's daemon; rejecting"
+    );
+    Err(refusal(format!(
+        "{service} is daemon-only: caller core_node '{caller_core_node}' is not this node's daemon \
+         '{daemon_core_node}'"
+    )))
+}
+
+/// The error reply that refuses a request of the daemon.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "`map_err` hands the error over by value"
+)]
+pub(crate) fn refusal(reason: impl ToString) -> Failure {
+    Failure::new(PeppyFailureKind::Rejected, reason.to_string())
 }
 
 /// The payload of the request, which is the answer of an echo service: the

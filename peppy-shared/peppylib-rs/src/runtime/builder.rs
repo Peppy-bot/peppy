@@ -17,6 +17,7 @@ use crate::services::peer_update::listen_for_peer_update;
 use crate::services::ready::listen_for_node_ready;
 use crate::services::shutdown::listen_for_shutdown;
 use crate::services::topic_stats::listen_for_node_topic_stats;
+use crate::services::write_access::{listen_for_write_admission, listen_for_write_turn_update};
 use config::consts::{DEFAULT_MESSAGING_HOST, DEFAULT_MESSAGING_PORT, NODE_CONFIG_FILE};
 use config::node::NodeConfig;
 
@@ -908,6 +909,7 @@ struct PreSetupHandles {
     peer_update_handle: TaskHandle<Result<()>>,
     observation_update_handle: TaskHandle<Result<()>>,
     binding_update_handle: TaskHandle<Result<()>>,
+    write_access_handles: Vec<TaskHandle<Result<()>>>,
     shutdown_rx: oneshot::Receiver<()>,
 }
 
@@ -962,6 +964,33 @@ async fn start_pre_setup_services(node_runner: Arc<NodeRunner>) -> Result<PreSet
     )
     .await?;
 
+    // A device takes its writers and their turns over these two. The daemon
+    // asks a device only once it runs, but a node may block in `setup_fn`
+    // forever and still run.
+    let mut write_access_handles = Vec::new();
+    if !processor.device_endpoints().is_empty() {
+        write_access_handles.push(
+            listen_for_write_admission(
+                node_runner.messenger(),
+                processor.bound_core_node(),
+                processor.bound_instance_id(),
+                as_identity.clone(),
+                processor.device_endpoints().clone(),
+            )
+            .await?,
+        );
+        write_access_handles.push(
+            listen_for_write_turn_update(
+                node_runner.messenger(),
+                processor.bound_core_node(),
+                processor.bound_instance_id(),
+                as_identity.clone(),
+                processor.device_endpoints().clone(),
+            )
+            .await?,
+        );
+    }
+
     // Ready is answered last, once every pre-setup service listens.
     let ready_handle = listen_for_node_ready(
         node_runner.messenger(),
@@ -977,6 +1006,7 @@ async fn start_pre_setup_services(node_runner: Arc<NodeRunner>) -> Result<PreSet
         peer_update_handle,
         observation_update_handle,
         binding_update_handle,
+        write_access_handles,
         shutdown_rx,
     })
 }
@@ -993,6 +1023,7 @@ async fn run_post_setup_services(
         peer_update_handle,
         observation_update_handle,
         binding_update_handle,
+        write_access_handles,
         mut shutdown_rx,
     } = pre_setup;
     let processor = node_runner.processor();
@@ -1067,6 +1098,7 @@ async fn run_post_setup_services(
         shutdown_handle,
     ];
     handles.extend(endpoints_handle);
+    handles.extend(write_access_handles);
 
     tokio::select! {
         result = wait_for_handles(handles) => {

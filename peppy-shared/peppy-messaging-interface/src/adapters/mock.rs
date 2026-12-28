@@ -17,6 +17,7 @@ use super::super::wire::{
     ServiceWireSender, TopicWireReceiver, TopicWireSender,
 };
 use config::node::{RetentionDepth, TopicRetention};
+use config::write_access::TurnId;
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::net::SocketAddr;
@@ -868,7 +869,7 @@ impl MockAdapter {
 
         let stream = self.meters.kept_stream(&topic);
         stream
-            .publish(is_primary, async |attachment| {
+            .publish(is_primary, None, async |attachment| {
                 Self::route_publish(
                     &topic,
                     payload.into_bytes(),
@@ -897,7 +898,7 @@ impl MockAdapter {
         subscriptions: &SubscriptionMap,
         retained: Option<&RetainedMessages>,
     ) -> Result<()> {
-        let message = TopicMessage::new(topic, payload)?;
+        let message = TopicMessage::new(topic, payload)?.in_turn(attachment.turn);
 
         let sinks: Vec<SubscriptionSink> = {
             let subscriptions = subscriptions.lock().unwrap();
@@ -1098,11 +1099,11 @@ pub struct MockPublisher {
 }
 
 impl MockPublisher {
-    pub async fn publish(&self, payload: bytes::Bytes) -> Result<()> {
+    pub(crate) async fn publish(&self, payload: bytes::Bytes, turn: Option<TurnId>) -> Result<()> {
         // Pre-bound publishers are single-link, so each publish is its own
         // emit's only sample, always primary, mirroring the Honez side.
         self.stream
-            .publish(true, async |attachment| {
+            .publish(true, turn, async |attachment| {
                 MockAdapter::route_publish(
                     &self.topic,
                     payload,
@@ -2068,6 +2069,58 @@ mod tests {
         assert_eq!(received.payload().to_bytes().as_ref(), b"frame-0");
     }
 
+    /// A message carries the turn of its publish, and none when it has none.
+    #[tokio::test]
+    async fn a_command_arrives_with_the_turn_it_was_published_under() {
+        use crate::wire::SenderTarget;
+
+        let mut messenger = Messenger::new(MessengerAdapter::Mock(MockAdapter::default()));
+        messenger.start_session().await.expect("a session");
+        let contract = SenderTarget::contract("drive_link", "v1").expect("contract target");
+        let device = config::runtime::ProducerRef::new("core_b", "backbone");
+        let commands = messenger
+            .subscribe_topic(
+                &TopicWireReceiver::written_to(
+                    "core_b",
+                    "backbone",
+                    contract.clone(),
+                    &device,
+                    "drive_commands",
+                )
+                .expect("receiver"),
+                SubscriberQoS::Standard,
+                TopicRetention::LiveOnly,
+                TopicBuffer::Backpressure,
+            )
+            .await
+            .expect("subscribe");
+        let publisher = messenger
+            .declare_topic_publisher(
+                &TopicWireSender::to_device(
+                    "core_a",
+                    "commander",
+                    contract,
+                    "drive_commands",
+                    &device,
+                )
+                .expect("sender"),
+                PublisherQoS::Standard,
+                TopicRetention::LiveOnly,
+            )
+            .expect("publisher");
+
+        for turn in [TurnId::new(41), None] {
+            publisher
+                .publish_in_turn(bytes::Bytes::from_static(b"forward"), turn)
+                .await
+                .expect("publish");
+            let command = commands.rx.recv_async().await.expect("a command");
+            assert_eq!(command.turn(), turn);
+            assert_eq!(command.core_node(), "core_a");
+            assert_eq!(command.instance_id(), "commander");
+        }
+    }
+
     #[tokio::test]
     async fn messenger_declare_action_feedback_publisher_reaches_goal_subscriber() {
         // The action-feedback dispatch wrapper: feedback pre-bound for a
@@ -2167,7 +2220,7 @@ mod tests {
         ) {
             for value in values {
                 publisher
-                    .publish(bytes::Bytes::from(value.to_string()))
+                    .publish(bytes::Bytes::from(value.to_string()), None)
                     .await
                     .expect("publish");
             }

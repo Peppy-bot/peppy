@@ -4,18 +4,24 @@ use super::deps::{
 };
 use crate::services::node::Report;
 use crate::services::repo::cache as repo_cache;
-use config::node::{InterfaceKind, RefinementProblem, refined_ref};
+use config::contract_member::TopicEmitter;
+use config::node::{
+    InterfaceKind, NativeEmittedTopic, RefinementProblem, TopicRefinement, refined_ref,
+};
 use config::{ContractCoverageMismatch, RefinementMismatch};
 use daemon_config::consts::PeppyDirs;
-use generator::{ConsumedActionMessage, ContractOrigin, DeploymentInterface};
+use generator::{
+    CommandSlot, CommandTopic, ConsumedActionMessage, ContractOrigin, DeploymentInterface,
+    DeviceSlot, WrittenCommands,
+};
 use node_stack::NodeStack;
-use peppy_codec::contract::RefinedMember;
-use std::collections::{HashMap, HashSet};
+use peppy_codec::contract::{PeppyContract, RefinedMember};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// The full peppygen interface set for one node, in one call: consumed
-/// interfaces from `depends_on`, contract-backed produced entries resolved
-/// through `manifest.implements` (coverage-checked, sha-pinned,
-/// drift-checked), and both directions of every declared pairing slot
+/// interfaces from `depends_on`, both directions of every contract that the
+/// node implements or depends on (the implementer's entries coverage-checked,
+/// sha-pinned, drift-checked), and both directions of every declared pairing slot
 /// (role-validated, sha-pinned, drift-checked). Used by `node add`,
 /// `node sync`, and the launch-time auto-sync so the "what feeds peppygen"
 /// sequence lives in one place. Error strings name the failing step; callers
@@ -68,6 +74,53 @@ fn pairing_slot_link_ids(manifest: &config::node::Manifest) -> HashSet<&str> {
         .collect()
 }
 
+/// What a topic entry on a dependency slot names.
+enum NamedTopic {
+    /// A topic that the producer emits.
+    Offered(OfferedTopic),
+    /// A topic that the consumers of the contract emit.
+    Command(NativeEmittedTopic),
+}
+
+impl NamedTopic {
+    /// The topic `name` of `contract` with `refine` applied, or `None` when
+    /// the contract declares no such topic.
+    fn of_contract(
+        contract: &PeppyContract,
+        name: &str,
+        refine: Option<&TopicRefinement>,
+    ) -> Option<Result<Self, Vec<RefinementProblem>>> {
+        let (topic, emitter) = contract.topic_with_emitter(name)?;
+        Some(refined_ref(refine, topic).map(|topic| match emitter {
+            // A topic declared without a `message_format` defaults like a
+            // contract service does, so a `None` from this function means
+            // that the name is absent from the document and nothing else.
+            TopicEmitter::Implementer => Self::Offered(OfferedTopic::of(&topic)),
+            TopicEmitter::Consumer => Self::Command(topic.into_owned()),
+        }))
+    }
+}
+
+/// The command that the consumer-emitted `topic` of a contract describes.
+fn command_topic(
+    (contract_name, contract_tag): (&str, &str),
+    topic: NativeEmittedTopic,
+) -> Result<CommandTopic, String> {
+    let Some(message_format) = topic.message_format else {
+        return Err(format!(
+            "topic `{}` of contract `{contract_name}:{contract_tag}` is emitted by the consumer \
+             and declares no `message_format`: the node that implements the contract needs one to \
+             decode the command",
+            topic.name
+        ));
+    };
+    Ok(CommandTopic {
+        name: topic.name,
+        qos_profile: topic.qos_profile,
+        message_format,
+    })
+}
+
 /// The dependency tables every consumed-interface lookup resolves against,
 /// built once per `collect_consumed_interfaces` call.
 struct ResolvedDependencies {
@@ -84,7 +137,7 @@ struct ResolvedDependencies {
     /// SHA-pin matching and on-disk drift detection per load. A
     /// `depends_on.daemon` entry holds the document of its daemon interface,
     /// compiled into peppy.
-    contract_docs: HashMap<String, peppy_codec::contract::PeppyContract>,
+    contract_docs: HashMap<String, PeppyContract>,
 }
 
 /// Collects consumed interfaces from a node config and resolves their message
@@ -148,48 +201,47 @@ fn collect_consumed_interfaces(
     }
 
     let pairing_slots = pairing_slot_link_ids(manifest);
+    let mut command_slots = deps.written_commands(manifest, interfaces_cfg)?;
 
-    if let Some(topic_interfaces) = &interfaces_cfg.topics
-        && let Some(consumed_topics) = &topic_interfaces.consumes
-    {
-        for consumed_topic in consumed_topics {
-            // Topics are the one consumed section a pairing slot may appear
-            // in; services and actions are rejected at parse time.
-            if pairing_slots.contains(consumed_topic.link_id.as_str()) {
-                continue;
-            }
-            let Some((offered, dependency)) = deps.resolve_consumed_offering(
-                InterfaceKind::Topic.consumed_section(),
-                &consumed_topic.link_id,
-                consumed_topic.name.trim(),
-                |offerings, name| offerings.topics.get(name).cloned(),
-                // A contract topic declared without a `message_format`
-                // defaults like a contract service does, so a `None` here
-                // means the name is absent from the document and nothing
-                // else.
-                |parsed, name| {
-                    let emitted = parsed
-                        .interfaces
-                        .topics
-                        .iter()
-                        .find(|t| t.name.trim() == name)?;
-                    Some(
-                        refined_ref(consumed_topic.refine.as_deref(), emitted)
-                            .map(|emitted| OfferedTopic::of(&emitted)),
-                    )
-                },
-            )?
-            else {
-                continue;
-            };
-            interfaces.push(DeploymentInterface::consumed_topic(
+    for consumed_topic in interfaces_cfg.consumed_topics() {
+        // Topics are the one consumed section a pairing slot may appear in;
+        // services and actions are rejected at parse time.
+        if pairing_slots.contains(consumed_topic.link_id.as_str()) {
+            continue;
+        }
+        let Some((named, dependency)) = deps.resolve_consumed_offering(
+            InterfaceKind::Topic.consumed_section(),
+            &consumed_topic.link_id,
+            consumed_topic.name.trim(),
+            |offerings, name| offerings.topics.get(name).cloned().map(NamedTopic::Offered),
+            |parsed, name| NamedTopic::of_contract(parsed, name, consumed_topic.refine.as_deref()),
+        )?
+        else {
+            continue;
+        };
+        match named {
+            NamedTopic::Offered(offered) => interfaces.push(DeploymentInterface::consumed_topic(
                 consumed_topic.clone(),
                 offered.message_format,
                 offered.retention,
                 dependency,
-            ));
+            )),
+            NamedTopic::Command(topic) => {
+                let command =
+                    command_topic((&dependency.producer_name, &dependency.producer_tag), topic)?;
+                command_slots
+                    .entry(consumed_topic.link_id.as_str())
+                    .or_insert_with(|| CommandSlot::new(dependency))
+                    .read
+                    .push(command);
+            }
         }
     }
+    interfaces.extend(
+        command_slots
+            .into_values()
+            .map(DeploymentInterface::command_slot),
+    );
 
     if let Some(service_interfaces) = &interfaces_cfg.services
         && let Some(consumed_services) = &service_interfaces.consumes
@@ -267,6 +319,60 @@ fn collect_consumed_interfaces(
 }
 
 impl ResolvedDependencies {
+    /// The commands that the node sends, by the `depends_on.contracts` slot
+    /// that it sends them on.
+    fn written_commands<'a>(
+        &self,
+        manifest: &'a config::node::Manifest,
+        interfaces_cfg: &'a config::node::Interfaces,
+    ) -> Result<BTreeMap<&'a str, CommandSlot>, String> {
+        let contracts = manifest
+            .depends_on
+            .as_ref()
+            .map_or(&[][..], |depends_on| &depends_on.contracts);
+        let mut slots = BTreeMap::new();
+        for slot in config::node::writer_slots(contracts, interfaces_cfg.emitted_topics()) {
+            let entries = interfaces_cfg
+                .emitted_topics()
+                .iter()
+                .filter_map(|topic| topic.as_linked())
+                .filter(|topic| topic.link_id == slot.link_id);
+            for entry in entries {
+                let section = config::node::EmittedTopic::SECTION;
+                let (named, dependency) = self.resolve_document_member(
+                    section,
+                    slot.link_id,
+                    entry.name.trim(),
+                    |parsed, name| NamedTopic::of_contract(parsed, name, entry.refine.as_deref()),
+                )?;
+                let NamedTopic::Command(topic) = named else {
+                    return Err(format!(
+                        "`{section}` entry `{}` (link_id `{}`) names a topic that the node \
+                         implementing contract `{}:{}` emits: read it through `{}`",
+                        entry.name,
+                        slot.link_id,
+                        slot.contract_name,
+                        slot.contract_tag,
+                        InterfaceKind::Topic.consumed_section(),
+                    ));
+                };
+                let command =
+                    command_topic((&dependency.producer_name, &dependency.producer_tag), topic)?;
+                slots
+                    .entry(slot.link_id)
+                    .or_insert_with(|| CommandSlot::new(dependency))
+                    .written
+                    .get_or_insert_with(|| WrittenCommands {
+                        access: slot.write_access,
+                        topics: Vec::new(),
+                    })
+                    .topics
+                    .push(command);
+            }
+        }
+        Ok(slots)
+    }
+
     /// Resolves a single consumed interface to its message-format payload plus
     /// the `DependencyContext` the generator needs to address it. Node
     /// dependencies resolve against the producer's native offerings only
@@ -292,7 +398,7 @@ impl ResolvedDependencies {
         lookup_name: &str,
         extract_from_node: impl FnOnce(&DependencyOfferings, &str) -> Option<T>,
         extract_from_contract: impl FnOnce(
-            &peppy_codec::contract::PeppyContract,
+            &PeppyContract,
             &str,
         ) -> Option<Result<T, Vec<RefinementProblem>>>,
     ) -> Result<Option<(T, generator::DependencyContext)>, String> {
@@ -320,47 +426,60 @@ impl ResolvedDependencies {
                     ),
                 )))
             }
-            kind @ (DependencyKind::Contract | DependencyKind::Daemon) => {
-                let document = match kind {
-                    DependencyKind::Daemon => "daemon interface",
-                    _ => "contract",
-                };
-                let parsed = self.contract_docs.get(link_id).ok_or_else(|| {
-                    format!(
-                        "`{section}` entry `{lookup_name}` references link_id `{link_id}`, \
-                         whose {document} `{}:{}` failed to resolve",
-                        entry.name, entry.tag
-                    )
-                })?;
-                let extracted = extract_from_contract(parsed, lookup_name)
-                    .ok_or_else(|| {
-                        format!(
-                            "`{section}` entry `{lookup_name}` (link_id `{link_id}`) names no \
-                             member of {document} `{}:{}`",
-                            entry.name, entry.tag
-                        )
-                    })?
-                    .map_err(|problems| {
-                        RefinementMismatch::for_contract(
-                            (&entry.name, &entry.tag),
-                            link_id,
-                            lookup_name,
-                            problems,
-                        )
-                        .to_string()
-                    })?;
-                Ok(Some((
-                    extracted,
-                    generator::DependencyContext::contract(
-                        &entry.name,
-                        &entry.tag,
-                        link_id,
-                        entry.cardinality,
-                        parsed.failure_kinds.clone(),
-                    ),
-                )))
-            }
+            DependencyKind::Contract | DependencyKind::Daemon => self
+                .resolve_document_member(section, link_id, lookup_name, extract_from_contract)
+                .map(Some),
         }
+    }
+
+    /// Resolves one entry on a slot whose shapes come from a document: a
+    /// `depends_on.contracts` or a `depends_on.daemon` slot.
+    fn resolve_document_member<T>(
+        &self,
+        section: &str,
+        link_id: &str,
+        lookup_name: &str,
+        extract: impl FnOnce(&PeppyContract, &str) -> Option<Result<T, Vec<RefinementProblem>>>,
+    ) -> Result<(T, generator::DependencyContext), String> {
+        let entry = &self.lookup[link_id];
+        let document = match entry.kind {
+            DependencyKind::Daemon => "daemon interface",
+            _ => "contract",
+        };
+        let parsed = self.contract_docs.get(link_id).ok_or_else(|| {
+            format!(
+                "`{section}` entry `{lookup_name}` references link_id `{link_id}`, \
+                 whose {document} `{}:{}` failed to resolve",
+                entry.name, entry.tag
+            )
+        })?;
+        let extracted = extract(parsed, lookup_name)
+            .ok_or_else(|| {
+                format!(
+                    "`{section}` entry `{lookup_name}` (link_id `{link_id}`) names no \
+                     member of {document} `{}:{}`",
+                    entry.name, entry.tag
+                )
+            })?
+            .map_err(|problems| {
+                RefinementMismatch::for_contract(
+                    (&entry.name, &entry.tag),
+                    link_id,
+                    lookup_name,
+                    problems,
+                )
+                .to_string()
+            })?;
+        Ok((
+            extracted,
+            generator::DependencyContext::contract(
+                &entry.name,
+                &entry.tag,
+                link_id,
+                entry.cardinality,
+                parsed.failure_kinds.clone(),
+            ),
+        ))
     }
 }
 
@@ -410,7 +529,7 @@ mod action_message_tests {
 fn daemon_interface_doc(
     link_id: &str,
     entry: &DependencyLookupEntry,
-) -> Result<peppy_codec::contract::PeppyContract, String> {
+) -> Result<PeppyContract, String> {
     let target = config::node::DaemonTargetDependency {
         name: config::runtime::Name::new(&entry.name).map_err(|e| e.to_string())?,
         tag: entry.tag.clone(),
@@ -435,7 +554,7 @@ pub(crate) fn resolve_contract_doc(
     sha256_pin: Option<&str>,
     documents: Option<&crate::services::node::pins::ManifestDocuments>,
     on_feedback: &dyn Fn(Report<'_>),
-) -> Result<peppy_codec::contract::PeppyContract, String> {
+) -> Result<PeppyContract, String> {
     let parse = |content: &str| {
         peppy_codec::contract::PeppyContractParser::from_content(content).map_err(|e| e.to_string())
     };
@@ -506,9 +625,36 @@ struct SlotCoverage {
     visited: HashMap<InterfaceKind, HashMap<String, u32>>,
     unknown: Vec<String>,
     wrong_kind: Vec<String>,
+    wrong_side: Vec<String>,
 }
 
-/// Resolves the node's contract-backed produced entries (Decision 1:
+impl SlotCoverage {
+    fn visit(&mut self, kind: InterfaceKind, name: &str) {
+        *self
+            .visited
+            .entry(kind)
+            .or_default()
+            .entry(name.to_owned())
+            .or_insert(0) += 1;
+    }
+
+    /// Records an entry whose name was not found under `kind`, so any kind
+    /// that `contract` declares it under is necessarily a different one.
+    fn name_not_found(&mut self, contract: &PeppyContract, kind: InterfaceKind, name: &str) {
+        match member_kind(contract, name) {
+            Some(member_kind) => self.wrong_kind.push(format!(
+                "{name} (declared as {kind}, contract declares {member_kind})"
+            )),
+            None => self.unknown.push(name.to_owned()),
+        }
+    }
+
+    fn is_clean(&self) -> bool {
+        self.unknown.is_empty() && self.wrong_kind.is_empty() && self.wrong_side.is_empty()
+    }
+}
+
+/// Resolves the node's entries on the contracts that it implements (Decision 1:
 /// entries drive codegen). For every `{link_id, name}` entry in
 /// `topics.emits` / `services.exposes` / `actions.exposes`:
 ///
@@ -517,6 +663,9 @@ struct SlotCoverage {
 /// a [`ContractOrigin`] so the generator nests the artifact under
 /// `{link_id}/{leaf}`, embeds the matching wire segments and gives the
 /// member the failure kinds of the contract.
+///
+/// The `topics.consumes` entries of a slot name the topics that the consumers
+/// of its contract emit, and together make one [`DeviceSlot`].
 ///
 /// After resolution, the Tier B coverage check runs per (slot x kind): the
 /// contract-backed entries referencing a slot must cover every member of
@@ -544,13 +693,7 @@ fn resolve_implements(
     // Resolve each slot's contract document once, keeping the slot alongside
     // so entry resolution recovers both with one lookup. Parse-time validation
     // already rejected duplicate link_ids and duplicate (name, tag) pairs.
-    let mut docs: HashMap<
-        &str,
-        (
-            &config::node::ImplementsEntry,
-            peppy_codec::contract::PeppyContract,
-        ),
-    > = HashMap::new();
+    let mut docs: HashMap<&str, (&config::node::ImplementsEntry, PeppyContract)> = HashMap::new();
     for slot in &manifest.implements {
         let parsed = resolve_contract_doc(
             peppy_dirs,
@@ -566,13 +709,27 @@ fn resolve_implements(
     let mut out: Vec<DeploymentInterface> = Vec::new();
     let mut coverage: HashMap<&str, SlotCoverage> = HashMap::new();
     let mut inadmissible: Vec<RefinementMismatch> = Vec::new();
-    let pairing_slots = pairing_slot_link_ids(manifest);
+    let mut out_of_scope = pairing_slot_link_ids(manifest);
+    out_of_scope.extend(
+        manifest
+            .depends_on
+            .iter()
+            .flat_map(|depends_on| &depends_on.contracts)
+            .map(|contract| contract.link_id.as_str()),
+    );
+    let origin_of = |slot: &config::node::ImplementsEntry, doc: &PeppyContract| ContractOrigin {
+        link_id: slot.link_id.clone(),
+        contract_name: slot.name.as_str().to_string(),
+        contract_tag: slot.tag.clone(),
+        failure_kinds: doc.failure_kinds.clone(),
+    };
 
     for member in interfaces_cfg.linked_entries() {
         // A pairing-backed emit is resolved against the pairing document by
-        // `collect_pairing_interfaces`. It must not count toward any
-        // implements slot's coverage, nor trip the unknown-link_id arm below.
-        if pairing_slots.contains(member.link_id()) {
+        // `collect_pairing_interfaces`, and an emit on a contract dependency
+        // by `collect_consumed_interfaces`. Neither counts toward any
+        // implements slot's coverage, nor trips the unknown-link_id arm below.
+        if out_of_scope.contains(member.link_id()) {
             continue;
         }
         let kind = member.kind();
@@ -587,13 +744,18 @@ fn resolve_implements(
                 member.link_id()
             )));
         };
-        let origin = ContractOrigin {
-            link_id: slot.link_id.as_str().to_string(),
-            contract_name: slot.name.as_str().to_string(),
-            contract_tag: slot.tag.clone(),
-            failure_kinds: doc.failure_kinds.clone(),
-        };
+        let origin = origin_of(slot, doc);
         let slot_coverage = coverage.entry(slot.link_id.as_str()).or_default();
+        if kind == InterfaceKind::Topic
+            && let Some((_, TopicEmitter::Consumer)) = doc.topic_with_emitter(name)
+        {
+            slot_coverage.visit(kind, name);
+            slot_coverage.wrong_side.push(format!(
+                "{name} (the consumers of the contract emit it, so it belongs in `{}`)",
+                kind.consumed_section()
+            ));
+            continue;
+        }
 
         // `None`: no member of this kind by this name. `Some(Err)`: the
         // member exists but does not admit the entry's `refine` block.
@@ -613,12 +775,7 @@ fn resolve_implements(
 
         match resolved {
             Some(refined) => {
-                *slot_coverage
-                    .visited
-                    .entry(kind)
-                    .or_default()
-                    .entry(name.to_string())
-                    .or_insert(0) += 1;
+                slot_coverage.visit(kind, name);
                 match refined {
                     Ok(interface) => out.push(interface),
                     Err(problems) => inadmissible.push(RefinementMismatch::for_contract(
@@ -629,18 +786,50 @@ fn resolve_implements(
                     )),
                 }
             }
-            None => {
-                // The entry's name was not found under `kind`, so any kind
-                // this returns is necessarily a different one.
-                match member_kind(doc, name) {
-                    Some(member_kind) => slot_coverage.wrong_kind.push(format!(
-                        "{name} (declared as {kind}, contract declares {member_kind})"
-                    )),
-                    None => slot_coverage.unknown.push(name.to_string()),
-                }
-            }
+            None => slot_coverage.name_not_found(doc, kind, name),
         }
     }
+
+    let mut device_slots: BTreeMap<&str, DeviceSlot> = BTreeMap::new();
+    for entry in interfaces_cfg.consumed_topics() {
+        let Some((slot, doc)) = docs.get(entry.link_id.as_str()) else {
+            continue;
+        };
+        let kind = InterfaceKind::Topic;
+        let name = entry.name.trim();
+        let slot_coverage = coverage.entry(slot.link_id.as_str()).or_default();
+        let Some(named) = NamedTopic::of_contract(doc, name, entry.refine.as_deref()) else {
+            slot_coverage.name_not_found(doc, kind, name);
+            continue;
+        };
+        slot_coverage.visit(kind, name);
+        let contract = (slot.name.as_str(), slot.tag.as_str());
+        match named {
+            Ok(NamedTopic::Offered(_)) => slot_coverage.wrong_side.push(format!(
+                "{name} (the node that implements the contract emits it, so it belongs in `{}`)",
+                config::node::EmittedTopic::SECTION
+            )),
+            Ok(NamedTopic::Command(topic)) => device_slots
+                .entry(slot.link_id.as_str())
+                .or_insert_with(|| DeviceSlot {
+                    origin: origin_of(slot, doc),
+                    commands: Vec::new(),
+                })
+                .commands
+                .push(command_topic(contract, topic)?),
+            Err(problems) => inadmissible.push(RefinementMismatch::for_contract(
+                contract,
+                &slot.link_id,
+                name,
+                problems,
+            )),
+        }
+    }
+    out.extend(
+        device_slots
+            .into_values()
+            .map(DeploymentInterface::device_slot),
+    );
 
     // Tier B coverage: per (slot x kind) set equality between the contract's
     // members and the visited entries, aggregated into one diff per slot.
@@ -653,10 +842,8 @@ fn resolve_implements(
         let mut missing: Vec<String> = Vec::new();
         let mut duplicated: Vec<String> = Vec::new();
         let members = doc
-            .interfaces
-            .topics
-            .iter()
-            .map(|t| (InterfaceKind::Topic, t.name.as_str()))
+            .topics_with_emitter()
+            .map(|(t, _)| (InterfaceKind::Topic, t.name.as_str()))
             .chain(
                 doc.interfaces
                     .services
@@ -683,11 +870,7 @@ fn resolve_implements(
             }
         }
 
-        if missing.is_empty()
-            && duplicated.is_empty()
-            && slot_coverage.unknown.is_empty()
-            && slot_coverage.wrong_kind.is_empty()
-        {
+        if missing.is_empty() && duplicated.is_empty() && slot_coverage.is_clean() {
             continue;
         }
         broken.push(ContractCoverageMismatch {
@@ -698,6 +881,7 @@ fn resolve_implements(
             unknown: slot_coverage.unknown.clone(),
             duplicated,
             wrong_kind: slot_coverage.wrong_kind.clone(),
+            wrong_side: slot_coverage.wrong_side.clone(),
         });
     }
     if !broken.is_empty() {
@@ -711,12 +895,12 @@ fn resolve_implements(
 }
 
 /// The first kind under which a contract declares a member named `name`.
-fn member_kind(doc: &peppy_codec::contract::PeppyContract, name: &str) -> Option<InterfaceKind> {
-    if doc.interfaces.topics.iter().any(|t| t.name == name) {
+fn member_kind(doc: &PeppyContract, name: &str) -> Option<InterfaceKind> {
+    if doc.topic(name).is_some() {
         Some(InterfaceKind::Topic)
-    } else if doc.interfaces.services.iter().any(|s| s.name == name) {
+    } else if doc.service(name).is_some() {
         Some(InterfaceKind::Service)
-    } else if doc.interfaces.actions.iter().any(|a| a.name == name) {
+    } else if doc.action(name).is_some() {
         Some(InterfaceKind::Action)
     } else {
         None
@@ -776,7 +960,7 @@ mod implements_tests {
     /// returned `ContractCacheEntry` with the matching sha256. Returns
     /// `(entry, abs_path)` so callers can either keep or mutate the entry
     /// (e.g. for the drift test).
-    fn seed_contract(
+    pub(super) fn seed_contract(
         dir: &std::path::Path,
         name: &str,
         tag: &str,
@@ -2418,5 +2602,249 @@ mod daemon_target_tests {
             "`services.consumes` entry `take_all` (link_id `fleet`) names no member of daemon \
              interface `robot_leases:v1`"
         );
+    }
+}
+
+#[cfg(test)]
+mod two_way_contract_tests {
+    //! Exercises the topics that the consumers of a contract emit, from the
+    //! side of the node that implements the contract and from the side of one
+    //! that depends on it.
+
+    use super::implements_tests::seed_contract;
+    use super::*;
+    use crate::services::repo::cache::test_support::peppy_dirs_with_cache;
+    use config::node::{Interfaces, Manifest, WriteAccess};
+    use generator::InterfaceVariant;
+    use tempfile::TempDir;
+
+    const DRIVE_LINK: &str = r#"{
+        peppy_schema: "contract/v1",
+        manifest: { name: "drive_link", tag: "v1", description: ["A test contract."] },
+        interfaces: { topics: [
+            { name: "drive_states", description: "A test topic.", message_format: { x: "f64" } },
+            { name: "drive_setpoints", description: "A test topic.", emitted_by: "consumer", qos_profile: "sensor_data", message_format: { speeds: { $type: "array", $items: "f64" } } },
+            { name: "drive_trims", description: "A test topic.", emitted_by: "consumer", message_format: { x: "f64" } },
+        ] },
+    }"#;
+
+    /// Everything that sync generates for a node with these `manifest` slots
+    /// and `topics`, against `contract` as `drive_link:v1`.
+    fn collect(
+        contract: &str,
+        slots: &str,
+        topics: &str,
+    ) -> Result<Vec<DeploymentInterface>, String> {
+        let tmp = TempDir::new().expect("a temporary directory");
+        let entry = seed_contract(tmp.path(), "drive_link", "v1", contract);
+        let (_cache, dirs) = peppy_dirs_with_cache(&[entry]);
+        let manifest: Manifest = json5::from_str(&format!(
+            r#"{{ name: "a_node", tag: "v1", description: ["A test node."], {slots} }}"#
+        ))
+        .expect("the manifest parses");
+        let interfaces: Interfaces =
+            json5::from_str(&format!("{{ topics: {topics} }}")).expect("the interfaces parse");
+        collect_all_deployment_interfaces(&manifest, &interfaces, |_, _| None, &dirs, None, &|_| {})
+    }
+
+    const IMPLEMENTS: &str = r#"implements: [{ name: "drive_link", tag: "v1", link_id: "base" }]"#;
+    const DEPENDS: &str =
+        r#"depends_on: { contracts: [{ name: "drive_link", tag: "v1", link_id: "base" }] }"#;
+
+    fn names(topics: &[CommandTopic]) -> Vec<&str> {
+        topics.iter().map(|topic| topic.name.as_str()).collect()
+    }
+
+    #[test]
+    fn an_implementer_takes_every_command_of_its_contract_in_one_slot() {
+        let out = collect(
+            DRIVE_LINK,
+            IMPLEMENTS,
+            r#"{
+                emits: [{ link_id: "base", name: "drive_states" }],
+                consumes: [
+                    { link_id: "base", name: "drive_setpoints", refine: { message_format: { speeds: { $length: 6 } } } },
+                    { link_id: "base", name: "drive_trims" },
+                ],
+            }"#,
+        )
+        .expect("both sides of the contract are declared");
+
+        let [emitted, device] = out.as_slice() else {
+            panic!("expected the measurement and one device slot, got {out:?}");
+        };
+        assert!(
+            matches!(emitted.interface(), InterfaceVariant::EmittedTopic { topic, origin: Some(_) } if topic.name == "drive_states"),
+            "{emitted:?}"
+        );
+        let InterfaceVariant::DeviceSlot(slot) = device.interface() else {
+            panic!("expected a device slot, got {device:?}");
+        };
+        assert_eq!(slot.origin.link_id, "base");
+        assert_eq!(slot.origin.contract_name, "drive_link");
+        assert_eq!(names(&slot.commands), ["drive_setpoints", "drive_trims"]);
+        let setpoints = &slot.commands[0];
+        assert_eq!(setpoints.qos_profile, config::node::QoSProfile::SensorData);
+        assert!(
+            matches!(
+                setpoints.message_format.0.get("speeds"),
+                Some(config::node::SchemaType::Array(array)) if array.length == Some(6)
+            ),
+            "the `refine` block pins the length: {setpoints:?}"
+        );
+    }
+
+    #[test]
+    fn an_implementer_declares_each_topic_on_the_side_that_uses_it() {
+        let error = collect(
+            DRIVE_LINK,
+            IMPLEMENTS,
+            r#"{
+                emits: [{ link_id: "base", name: "drive_setpoints" }],
+                consumes: [
+                    { link_id: "base", name: "drive_states" },
+                    { link_id: "base", name: "drive_horns" },
+                ],
+            }"#,
+        )
+        .expect_err("two topics on the wrong side, one unknown, one missing");
+        for problem in [
+            "missing: [drive_trims (topic)]",
+            "unknown: [drive_horns]",
+            "drive_setpoints (the consumers of the contract emit it, so it belongs in `topics.consumes`)",
+            "drive_states (the node that implements the contract emits it, so it belongs in `topics.emits`)",
+        ] {
+            assert!(error.contains(problem), "{problem}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_consumer_writes_and_reads_the_commands_that_it_declares() {
+        for (write_access, expected) in [
+            ("", WriteAccess::WhileLinked),
+            (r#", write_access: "on_demand""#, WriteAccess::OnDemand),
+        ] {
+            let out = collect(
+                DRIVE_LINK,
+                &format!(
+                    r#"depends_on: {{ contracts: [
+                        {{ name: "drive_link", tag: "v1", link_id: "base"{write_access} }},
+                        {{ name: "drive_link", tag: "v1", link_id: "watched" }},
+                    ] }}"#
+                ),
+                r#"{
+                    emits: [{ link_id: "base", name: "drive_setpoints" }],
+                    consumes: [
+                        { link_id: "base", name: "drive_states" },
+                        { link_id: "base", name: "drive_trims" },
+                        { link_id: "watched", name: "drive_setpoints" },
+                    ],
+                }"#,
+            )
+            .expect("a consumer declares what it uses");
+
+            let [states, base, watched] = out.as_slice() else {
+                panic!("expected the measurement and one slot per link, got {out:?}");
+            };
+            assert!(
+                matches!(states.interface(), InterfaceVariant::ConsumedTopic { topic, .. } if topic.name == "drive_states"),
+                "{states:?}"
+            );
+            let InterfaceVariant::CommandSlot(base) = base.interface() else {
+                panic!("expected a command slot, got {base:?}");
+            };
+            let written = base.written.as_ref().expect("the slot emits");
+            assert_eq!(written.access, expected);
+            assert_eq!(names(&written.topics), ["drive_setpoints"]);
+            assert_eq!(names(&base.read), ["drive_trims"]);
+            let InterfaceVariant::CommandSlot(watched) = watched.interface() else {
+                panic!("expected a command slot, got {watched:?}");
+            };
+            assert_eq!(watched.dependency.link_id, "watched");
+            assert!(watched.written.is_none(), "a slot that emits nothing reads");
+            assert_eq!(names(&watched.read), ["drive_setpoints"]);
+        }
+    }
+
+    #[test]
+    fn a_consumer_emits_the_topics_of_its_side_only() {
+        for (topic, problem) in [
+            ("drive_states", "read it through `topics.consumes`"),
+            ("drive_horns", "names no member of contract `drive_link:v1`"),
+        ] {
+            let error = collect(
+                DRIVE_LINK,
+                DEPENDS,
+                &format!(r#"{{ emits: [{{ link_id: "base", name: "{topic}" }}] }}"#),
+            )
+            .expect_err("the consumer does not emit this topic");
+            assert!(
+                error.contains(topic) && error.contains(problem),
+                "{topic}: {error}"
+            );
+        }
+    }
+
+    /// A node may implement one contract and write to another one.
+    #[test]
+    fn an_implementer_may_also_write_to_a_dependency() {
+        let out = collect(
+            DRIVE_LINK,
+            r#"implements: [{ name: "drive_link", tag: "v1", link_id: "own" }],
+               depends_on: { contracts: [{ name: "drive_link", tag: "v1", link_id: "base" }] }"#,
+            r#"{
+                emits: [
+                    { link_id: "own", name: "drive_states" },
+                    { link_id: "base", name: "drive_setpoints" },
+                ],
+                consumes: [
+                    { link_id: "own", name: "drive_setpoints" },
+                    { link_id: "own", name: "drive_trims" },
+                ],
+            }"#,
+        )
+        .expect("each entry belongs to the slot that it names");
+        let slots = |matches: fn(&InterfaceVariant) -> bool| {
+            out.iter().filter(|i| matches(i.interface())).count()
+        };
+        assert_eq!(slots(|i| matches!(i, InterfaceVariant::DeviceSlot(_))), 1);
+        assert_eq!(slots(|i| matches!(i, InterfaceVariant::CommandSlot(_))), 1);
+        assert_eq!(
+            slots(|i| matches!(i, InterfaceVariant::EmittedTopic { .. })),
+            1
+        );
+        assert_eq!(out.len(), 3);
+    }
+
+    #[test]
+    fn a_command_needs_a_message_format() {
+        let contract = r#"{
+            peppy_schema: "contract/v1",
+            manifest: { name: "drive_link", tag: "v1", description: ["A test contract."] },
+            interfaces: { topics: [
+                { name: "drive_setpoints", description: "A test topic.", emitted_by: "consumer" },
+            ] },
+        }"#;
+        for (slots, topics) in [
+            (
+                IMPLEMENTS,
+                r#"{ consumes: [{ link_id: "base", name: "drive_setpoints" }] }"#,
+            ),
+            (
+                DEPENDS,
+                r#"{ consumes: [{ link_id: "base", name: "drive_setpoints" }] }"#,
+            ),
+            (
+                DEPENDS,
+                r#"{ emits: [{ link_id: "base", name: "drive_setpoints" }] }"#,
+            ),
+        ] {
+            let error =
+                collect(contract, slots, topics).expect_err("nothing to decode a command with");
+            assert!(
+                error.contains("drive_setpoints") && error.contains("message_format"),
+                "{topics}: {error}"
+            );
+        }
     }
 }

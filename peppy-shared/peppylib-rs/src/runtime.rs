@@ -5,7 +5,9 @@ mod node_runner;
 pub(crate) mod observation;
 mod pairing;
 mod processor;
+mod recipients;
 mod slot_stream;
+mod write_access;
 
 pub use binding::{
     BoundSetSubscription, subscribe_bound_set, subscribe_bound_set_with_watch, watch_bound_set,
@@ -26,6 +28,10 @@ pub use pairing::{
     subscribe_peer_with_watch,
 };
 pub use processor::{Processor, STANDALONE_CORE_NODE};
+pub use write_access::{
+    CommandSubscription, GrantedPublisher, LinkedPublisher, WrittenSubscription,
+    declare_granted_publisher, declare_linked_publisher, subscribe_commands, subscribe_written,
+};
 
 /// The rebuild every skew remedy names, spelled once for the messages that
 /// build on it.

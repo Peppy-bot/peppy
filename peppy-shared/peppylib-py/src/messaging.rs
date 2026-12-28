@@ -5,6 +5,7 @@ mod pairing;
 mod services;
 mod target;
 mod topics;
+mod write_access;
 
 pub(crate) use bound_set::{PyBoundMember, PyCopyTag};
 pub(crate) use observation::{
@@ -29,6 +30,11 @@ use tokio::sync::Mutex;
 pub(crate) use topics::{
     PyBoundSetSubscription, PySubscription, PyTopicBuffer, PyTopicMessage, PyTopicMessenger,
     PyTopicPublisher,
+};
+pub(crate) use write_access::{
+    PyCommandSubscription, PyDeviceEndpoint, PyEndpointWriter, PyGrantedPublisher,
+    PyLinkedPublisher, PyTurn, PyWriteAccess, PyWriterRef, PyWriterWatch, PyWrittenSubscription,
+    acquire,
 };
 
 /// A member's copy as the member reprs spell it: the quoted name, or `None`.
@@ -114,7 +120,8 @@ pub(crate) fn failure_of_py_err(err: PyErr) -> Failure {
 /// `TargetNotBound` are caller misuse (a `link_id` the manifest never declared as
 /// a pairing, observer or consumer slot, or a producer outside the slot's bound
 /// set), so they map to `ValueError`, the same type `peer()` and
-/// `observation_slot()` raise for the same kind of input. A failure a
+/// `observation_slot()` raise for the same kind of input, and so does
+/// `NoWriteSlot`, a slot that neither writes nor takes commands. A failure a
 /// provider gave (an error reply, or a failed goal) is a `FailureError` that
 /// carries its kind and message, and a feedback overflow is a
 /// `FeedbackOverflowError`.
@@ -143,8 +150,14 @@ pub(crate) fn to_py_err(err: PeppyError) -> PyErr {
         | PeppyError::EndpointsSealed { .. }
         | PeppyError::InvalidEndpointBinding { .. }
         | PeppyError::EndpointNotAnnounced { .. }
+        | PeppyError::NoWriteSlot { .. }
         | PeppyError::ZeroPeriod(_) => PyValueError::new_err(err.to_string()),
+        PeppyError::WriteAccessRefused { .. } => {
+            write_access::WriteAccessRefused::new_err(err.to_string())
+        }
+        PeppyError::NoWriteAccess { .. } => write_access::NoWriteAccess::new_err(err.to_string()),
         PeppyError::ServiceUnreachable { .. }
+        | PeppyError::WriterUnknown { .. }
         | PeppyError::ActionResultUnreachable { .. }
         | PeppyError::ActionFeedbackProducerGone { .. } => {
             PyErr::new::<pyo3::exceptions::PyConnectionError, _>(err.to_string())
@@ -469,6 +482,7 @@ pub(crate) fn register(parent_module: &Bound<'_, PyModule>) -> PyResult<()> {
     messaging_module.add_class::<PyObservationSlot>()?;
     messaging_module.add_class::<PyObservationSlotSet>()?;
     messaging_module.add_class::<PyObservedSubscription>()?;
+    write_access::register(&messaging_module)?;
     services::register(&messaging_module)?;
     actions::register(&messaging_module)?;
     parent_module.add_submodule(&messaging_module)?;

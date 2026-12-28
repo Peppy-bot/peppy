@@ -10,6 +10,7 @@ mod names;
 mod py_future;
 mod runtime;
 mod services;
+mod testing;
 
 /// Python module implemented in Rust.
 /// The function name must match `lib.name` in Cargo.toml.
@@ -31,5 +32,6 @@ fn _peppylib(m: &Bound<'_, PyModule>) -> PyResult<()> {
     names::register(m)?;
     runtime::register(m)?;
     services::register(m)?;
+    testing::register(m)?;
     Ok(())
 }

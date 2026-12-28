@@ -163,6 +163,29 @@ pub enum Error {
         reason: String,
     },
 
+    // -- write access to the consumer-emitted topics of a contract
+    #[error("{holder} writes to {endpoint}")]
+    WriteAccessHeld {
+        endpoint: String,
+        /// The writer that has the access.
+        holder: config::write_access::WriterRef,
+    },
+
+    #[error("no write access to {endpoint}: {reason}")]
+    WriteAccessRefused { endpoint: String, reason: String },
+
+    #[error("core node `{core_node}` does not answer who writes to {endpoint}")]
+    WriterUnknown { endpoint: String, core_node: String },
+
+    #[error(
+        "slot `{link_id}` has no write access: {reason}; the generated code and the manifest disagree"
+    )]
+    NoWriteSlot { link_id: String, reason: String },
+
+    /// A command without a turn, which the device would drop.
+    #[error("this node has no write access to {endpoint}, so nothing is published to it")]
+    NoWriteAccess { endpoint: String },
+
     // -- observation (pairing observers)
     #[error(
         "unknown observer slot '{link_id}': the manifest declares no depends_on.pairing_observers entry with that link_id"
@@ -510,6 +533,15 @@ impl Error {
             }
             _ => None,
         }
+    }
+
+    /// Whether a service call got no reply, so that the provider may have
+    /// run it or not.
+    pub(crate) fn is_no_reply(&self) -> bool {
+        matches!(
+            self,
+            Self::ServiceTimeout { .. } | Self::ServiceUnreachable { .. }
+        )
     }
 }
 

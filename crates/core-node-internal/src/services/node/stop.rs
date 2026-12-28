@@ -89,14 +89,14 @@ async fn handle_node_stop_request(
     let _admission = ownership.admit_node_change(None)?;
     crate::services::node::gate::finish_on_reset(
         async {
-            let response = handle_node_stop_request_inner(
+            let response = Box::pin(handle_node_stop_request_inner(
                 &context,
                 &messenger,
                 &core_node_node,
                 &core_instance_id,
                 Arc::clone(&node_stack),
                 &relationships,
-            )
+            ))
             .await?;
             into_service_answer(response.encode().map_err(Into::into))
         },

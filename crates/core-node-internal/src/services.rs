@@ -258,6 +258,8 @@ pub struct CoreNode {
     /// Flipped by [`CoreNode::start_with_ready`] so a second start on the same
     /// instance is rejected rather than silently re-registering listeners.
     started: AtomicBool,
+    /// Who writes to the devices of this daemon, and the links of its writers.
+    write_access: Arc<node::WriteAccessCoordinator>,
     /// The keys of this boot and of the clients of the daemon. The session
     /// signs the calls of the daemon with the key of its boot and checks the
     /// sender of every call that it receives.
@@ -396,7 +398,7 @@ struct ListenerCtx<'a> {
 /// not exist. Every variant is a documented decision surfaced by the
 /// exhaustive match in [`CoreNode::service_task`], not a silent gap.
 enum NotHostedHere {
-    /// Hosted by spawned nodes; the daemon is the caller (`node_topic_stats`).
+    /// Hosted by spawned nodes; the daemon is the caller.
     SpawnedNode,
 }
 
@@ -499,6 +501,16 @@ impl CoreNode {
                 Arc::clone(&node_stack),
             )));
 
+        let write_access = Arc::new(node::WriteAccessCoordinator::new(
+            Arc::clone(&node_stack),
+            messenger.clone(),
+            config::runtime::ProducerRef::new(
+                node_config.manifest.name.as_str(),
+                instance_id.as_str(),
+            ),
+            shutdown_token.clone(),
+        ));
+
         Self {
             node_stack,
             node_config,
@@ -523,6 +535,7 @@ impl CoreNode {
             slice_ownership,
             clock_watches,
             started: AtomicBool::new(false),
+            write_access,
             keys,
         }
     }
@@ -536,7 +549,8 @@ impl CoreNode {
     /// straggler so none outlives the daemon as an orphan. Takes `&self` so the
     /// serve runner can call it after its shutdown-signal branch fires while the
     /// core node's own future is still pinned. See
-    /// [`node::teardown_all_instances`].
+    /// [`node::teardown_all_instances`]. The daemons of the other machines learn
+    /// that the writers of this one are gone.
     pub async fn teardown_node_stack(&self) {
         teardown_all_instances(
             &self.messenger,
@@ -545,6 +559,7 @@ impl CoreNode {
             &self.node_stack,
         )
         .await;
+        self.write_access.clear().await;
     }
 
     /// Withdraw this core node's liveliness declaration explicitly, while the
@@ -710,7 +725,7 @@ impl CoreNode {
                 self.instance_id(),
                 self.node_name(),
                 Arc::clone(&self.node_stack),
-                Arc::clone(ctx.relationships.observation()),
+                ctx.relationships.clone(),
                 Arc::clone(&self.slice_ownership),
                 ctx.raw_calls.clone(),
             )
@@ -891,10 +906,41 @@ impl CoreNode {
                 ctx.raw_calls.clone(),
             )
             .boxed(),
-            ServiceId::NodeTopicStats => {
+            ServiceId::WriteLink => self.write_access(ctx).listen(id, node::answer_link).boxed(),
+            ServiceId::WriteUnlink => self
+                .write_access(ctx)
+                .listen(id, node::answer_unlink)
+                .boxed(),
+            ServiceId::WriteAcquire => self
+                .write_access(ctx)
+                .listen(id, node::answer_acquire)
+                .boxed(),
+            ServiceId::WriteRelease => self
+                .write_access(ctx)
+                .listen(id, node::answer_release)
+                .boxed(),
+            ServiceId::WriteState => self
+                .write_access(ctx)
+                .listen(id, node::answer_state)
+                .boxed(),
+            ServiceId::WriteFree => self.write_access(ctx).listen(id, node::answer_free).boxed(),
+            ServiceId::WriterLinked => self
+                .write_access(ctx)
+                .listen(id, node::answer_writer_linked)
+                .boxed(),
+            ServiceId::NodeTopicStats | ServiceId::WriteAdmission | ServiceId::WriteTurnUpdate => {
                 return Err(NotHostedHere::SpawnedNode);
             }
         })
+    }
+
+    fn write_access<'a>(&'a self, ctx: &ListenerCtx<'a>) -> node::WriteAccessListener<'a> {
+        node::WriteAccessListener {
+            messenger: &self.messenger,
+            core_node: ctx.core_node_name,
+            instance_id: self.instance_id(),
+            coordinator: &self.write_access,
+        }
     }
 
     /// The daemon-side registration for one registry **action**. All actions
@@ -1036,6 +1082,18 @@ impl CoreNode {
                 self.heartbeat_interval,
                 self.shutdown_token.clone(),
             )
+            .boxed(),
+            // The coordinator publishes each change as it makes it. The
+            // publisher is declared at boot, so the first change finds the
+            // followers that subscribed before it.
+            TopicId::WriteTurns => async {
+                self.write_access.declare_news().await?;
+                let shutdown_token = self.shutdown_token.clone();
+                Ok(tokio::spawn(async move {
+                    shutdown_token.cancelled().await;
+                    Ok(())
+                }))
+            }
             .boxed(),
         }
     }
@@ -1186,6 +1244,7 @@ impl CoreNode {
                 core_node_name,
                 self.instance_id(),
             )),
+            Arc::clone(&self.write_access),
             Arc::new(node::RelationshipNotifier::new(
                 self.messenger.clone(),
                 core_node_name,
