@@ -250,6 +250,44 @@ async fn a_device_refuses_a_writer_with_its_own_reason() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_mocked_writer_that_starts_again_is_another_writer() {
+    let router = EphemeralRouter::start().await.expect("a router");
+    let session = router.connect().await.expect("a session");
+    let mock = HarnessDevice::mock(&session, MOCK_CORE, "base_1", drive_link())
+        .await
+        .expect("a device");
+    let start = async |instance_id| {
+        mock.writer_as(instance_id, WriteAccess::OnDemand)
+            .await
+            .expect("linked")
+    };
+    let console = start("console").await;
+
+    let mut headset = start("headset").await;
+    for crashes in [false, true] {
+        let first = headset.acquire().await.expect("granted").turn();
+        let ended = headset.identity().clone();
+        if crashes {
+            headset.crash();
+        } else {
+            headset.stop().await.expect("unlinked");
+        }
+
+        headset = start("headset").await;
+        assert_ne!(headset.identity(), &ended);
+        let grant = headset.acquire().await.expect("a turn of its own");
+        assert!(grant.turn() > first);
+        match console.acquire().await {
+            Err(PeppyError::WriteAccessHeld { holder, .. }) => {
+                assert_eq!(&holder, headset.identity());
+            }
+            other => panic!("not held: {other:?}"),
+        }
+        grant.release().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_on_demand_node_writes_under_its_grant_until_it_ends() {
     let router = EphemeralRouter::start().await.expect("a router");
     let session = router.connect().await.expect("a session");

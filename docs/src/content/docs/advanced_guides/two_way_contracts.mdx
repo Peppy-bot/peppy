@@ -265,6 +265,7 @@ The daemon of the device keeps the write access of each of its devices, and the 
 - **The device stops or crashes.** Its turns end. The links wait, and a `while_linked` writer gets a new turn when the device runs again.
 - **The machine of the writer is out of reach.** Nobody can tell whether the writer still runs, so the device stays with it, and the next writer is refused with that reason. Once the machine is back, its daemon says whether the writer runs.
 - **The writer restarts while the machine of its device is out of reach.** It runs without the device, and its run log says so. Its daemon asks for the link again once that machine is back.
+- **The daemon of the device restarts, or its slice of the stack is reset.** The device is gone, and so are the links to it. A new launch of the stack makes them again. If you start only the device again, an `on_demand` writer that still runs on another machine is linked at its next `acquire`, and a `while_linked` one when it restarts.
 
 ### Free a device from a writer out of reach
 

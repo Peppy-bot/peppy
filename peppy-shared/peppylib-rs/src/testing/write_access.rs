@@ -12,8 +12,8 @@ use crate::runtime::{CancellationToken, NodeRunner, TaskHandle, spawn};
 use crate::services::refusal;
 use crate::types::{Message, Payload};
 use crate::write_access::{
-    DeviceEndpoint, EndpointWriter, Freed, Turn, TurnNews, WriteAuthority, WriteGate, WriteGrant,
-    WriteHub, WritePorts, WriterStanding, WriterWatch,
+    DeviceEndpoint, EndpointWriter, Freed, ProcessCounter, Turn, TurnNews, WriteAuthority,
+    WriteGate, WriteGrant, WriteHub, WritePorts, WriterStanding, WriterWatch,
 };
 use config::node::{QoSProfile, WriteAccess};
 use config::runtime::ProducerRef;
@@ -32,6 +32,10 @@ use tokio::sync::watch;
 
 /// The core node of the mocked writers.
 const MOCK_WRITER_CORE_NODE: &str = "mock-core";
+
+/// The processes of the mocked writers. A mock that takes the instance id of one
+/// that ended is a new writer, as the next start of a node is.
+static MOCK_PROCESSES: ProcessCounter = ProcessCounter::starting_at(0);
 
 /// The daemons of the harnesses of this process, by router and core node. Two
 /// mocks on one core node have one daemon, as two instances of one machine do.
@@ -488,7 +492,10 @@ impl MockWriter {
             endpoint,
             ..
         } = device;
-        let writer = writer_slot(identity, "mock_writer");
+        let writer = WriterRef {
+            process: MOCK_PROCESSES.next(),
+            ..writer_slot(identity, "mock_writer")
+        };
         daemon
             .link(endpoint, &writer, access)
             .await

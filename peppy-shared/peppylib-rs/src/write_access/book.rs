@@ -336,7 +336,7 @@ impl ProcessCounter {
     /// Counts up from `epoch`, the start of the daemon in milliseconds since
     /// the Unix epoch, so that a process of this daemon differs from each one
     /// of its earlier starts.
-    pub fn starting_at(epoch: u64) -> Self {
+    pub const fn starting_at(epoch: u64) -> Self {
         Self(std::sync::atomic::AtomicU64::new(epoch))
     }
 
