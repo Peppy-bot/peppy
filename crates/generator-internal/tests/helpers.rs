@@ -7,9 +7,9 @@ use config::failure_kind::MemberSection;
 use config::node::{MessageFormat, PeppygenLanguage};
 use daemon_config::consts::{PEPPYLIB_OUTPUT_PATH, PeppyDirs};
 use generator::{NodeTree, generate_peppygen_lib};
-use peppylib::messaging::SenderTarget;
 use peppylib::messaging::ServiceTarget;
 use peppylib::messaging::{ActionMessenger, NODE_HEALTH_SERVICE, SHUTDOWN_SERVICE};
+use peppylib::messaging::{ProducerRef, SenderTarget};
 use peppylib::{MessengerHandle, ServiceMessenger};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -218,6 +218,38 @@ pub(crate) fn contract_consumer_stub_node_config(
     )
 }
 
+/// The manifest of a node that implements the contract `contract_name` at
+/// `link_id`, whose `execution` block has the body `execution`.
+pub(crate) fn implementer_stub_node_config(
+    contract_name: &str,
+    link_id: &str,
+    execution: &str,
+) -> String {
+    format!(
+        r#"{{
+  peppy_schema: "node/v1",
+  manifest: {{
+    name: "generated_node",
+    tag: "v1",
+    description: ["A test node."],
+    implements: [{{ name: "{contract_name}", tag: "{TEST_NODE_TAG}", link_id: "{link_id}" }}]
+  }},
+  execution: {{
+    {execution}
+  }}
+}}
+"#
+    )
+}
+
+/// The producer that `target` names on `core_node`, written as a launcher
+/// writes the target of a link: `<instance_id>` for a node slot, and
+/// `<instance_id>/<slot>` for the implementation slot of a contract.
+pub(crate) fn test_producer(core_node: &str, target: &str) -> ProducerRef {
+    let target: config::runtime::LinkTarget = target.parse().expect("a valid test link target");
+    ProducerRef::new(core_node, target.instance_id).with_endpoint(target.endpoint)
+}
+
 /// Shared manifest template behind [`consumer_stub_node_config`],
 /// [`multi_consumer_stub_node_config`],
 /// [`contract_consumer_stub_node_config`] and
@@ -263,31 +295,28 @@ pub(crate) fn bind_slot(
     mut config: config::runtime::RuntimeConfig,
     link_id: &str,
     producer_core_node: &str,
-    producer_instance_id: &str,
+    producer_target: &str,
 ) -> config::runtime::RuntimeConfig {
     config.node_instance.slot_bindings.insert(
         link_id.to_string(),
-        config::runtime::BoundProducers::from(config::runtime::ProducerRef::new(
-            producer_core_node,
-            producer_instance_id,
-        )),
+        config::runtime::BoundProducers::from(test_producer(producer_core_node, producer_target)),
     );
     config
 }
 
 /// Binds `link_id` to an ordered producer set on the runtime config,
 /// exactly what the binding validator materializes for a multi-cardinality
-/// slot bound to `producer_instance_ids` (in declaration order, possibly
+/// slot bound to `producer_targets` (in declaration order, possibly
 /// empty for a `zero_or_more` slot).
 pub(crate) fn bind_slot_many(
     mut config: config::runtime::RuntimeConfig,
     link_id: &str,
     producer_core_node: &str,
-    producer_instance_ids: &[&str],
+    producer_targets: &[&str],
 ) -> config::runtime::RuntimeConfig {
-    let producers: Vec<config::runtime::ProducerRef> = producer_instance_ids
+    let producers: Vec<ProducerRef> = producer_targets
         .iter()
-        .map(|instance_id| config::runtime::ProducerRef::new(producer_core_node, *instance_id))
+        .map(|target| test_producer(producer_core_node, target))
         .collect();
     config.node_instance.slot_bindings.insert(
         link_id.to_string(),
@@ -485,6 +514,42 @@ pub(crate) fn peppygen_dev_dependency_line(crate_dir: &Path) -> String {
         peppygen_crate_name(crate_dir),
         PEPPYGEN_OUTPUT_PATH,
     )
+}
+
+/// Writes `library` as the crate of the generated node at `user_node` and
+/// `tests` as its tests, which drive the setups of the library through the
+/// generated harness, and runs them. `NODE::` in `tests` is the crate.
+pub(crate) fn run_harness_tests(user_node: &Path, library: &str, tests: &str) {
+    let crate_name = test_wrapper_crate_name(user_node);
+    let manifest = format!(
+        r#"[package]
+name = "{crate_name}"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "{crate_name}"
+path = "src/lib.rs"
+
+[dependencies]
+tokio = {{ version = "1", features = ["macros", "rt-multi-thread", "time"] }}
+peppylib = {{ path = "{PEPPYLIB_OUTPUT_PATH}" }}
+{main_dep}
+{dev_dep}
+"#,
+        main_dep = peppygen_dependency_line(user_node),
+        dev_dep = peppygen_dev_dependency_line(user_node),
+    );
+    fs::write(user_node.join("Cargo.toml"), manifest).unwrap();
+    fs::create_dir_all(user_node.join("src")).unwrap();
+    fs::write(user_node.join("src/lib.rs"), library).unwrap();
+    fs::create_dir_all(user_node.join("tests")).unwrap();
+    fs::write(
+        user_node.join("tests/harness.rs"),
+        tests.replace("NODE::", &format!("{crate_name}::")),
+    )
+    .unwrap();
+    run_cargo_test(user_node);
 }
 
 /// Runs `cargo test` inside a generated node crate (the node-author loop the
@@ -1109,8 +1174,7 @@ pub(crate) async fn wait_for_service_reachable_or_exit(
             );
         }
 
-        let target = target_instance_id
-            .map(|inst| peppylib::messaging::ProducerRef::new(ctx.target_core_node, inst));
+        let target = target_instance_id.map(|inst| ProducerRef::new(ctx.target_core_node, inst));
         let reachable = ServiceMessenger::is_reachable(
             ctx.messenger,
             ctx.bound_core_node,
@@ -1145,7 +1209,7 @@ pub(crate) async fn wait_for_action_service_reachable_or_exit(
     ctx: &WaitContext<'_>,
     to_node_name: &str,
     to_action_name: &str,
-    target_instance_id: Option<&str>,
+    producer: Option<&str>,
     child: &mut std::process::Child,
     dir: &Path,
     timeout: Duration,
@@ -1154,7 +1218,7 @@ pub(crate) async fn wait_for_action_service_reachable_or_exit(
         ctx,
         test_node_target(to_node_name),
         to_action_name,
-        target_instance_id,
+        producer,
         child,
         dir,
         timeout,
@@ -1170,7 +1234,7 @@ pub(crate) async fn wait_for_action_reachable_via_target_or_exit(
     ctx: &WaitContext<'_>,
     to_target: SenderTarget,
     to_action_name: &str,
-    target_instance_id: Option<&str>,
+    producer: Option<&str>,
     child: &mut std::process::Child,
     dir: &Path,
     timeout: Duration,
@@ -1179,11 +1243,11 @@ pub(crate) async fn wait_for_action_reachable_via_target_or_exit(
     loop {
         assert!(
             start.elapsed() <= timeout,
-            "timed out after {:?} waiting for action `{}` (target={:?}, instance={:?}) to become reachable for project at {}",
+            "timed out after {:?} waiting for action `{}` (target={:?}, producer={:?}) to become reachable for project at {}",
             timeout,
             to_action_name,
             to_target,
-            target_instance_id,
+            producer,
             dir.display(),
         );
 
@@ -1204,8 +1268,7 @@ pub(crate) async fn wait_for_action_reachable_via_target_or_exit(
             );
         }
 
-        let target = target_instance_id
-            .map(|inst| peppylib::messaging::ProducerRef::new(ctx.target_core_node, inst));
+        let target = producer.map(|producer| test_producer(ctx.target_core_node, producer));
         let reachable = ActionMessenger::is_reachable(
             ctx.messenger,
             ctx.bound_core_node,
@@ -1217,10 +1280,10 @@ pub(crate) async fn wait_for_action_reachable_via_target_or_exit(
         .await
         .unwrap_or_else(|err| {
             panic!(
-                "failed to check reachability for action `{}` (target={:?}, instance={:?}) for project at {}: {}",
+                "failed to check reachability for action `{}` (target={:?}, producer={:?}) for project at {}: {}",
                 to_action_name,
                 to_target,
-                target_instance_id,
+                producer,
                 dir.display(),
                 err
             )
@@ -1341,10 +1404,7 @@ async fn poll_shutdown(
         sender_instance_id,
         test_node_target(to_node_name),
         SHUTDOWN_SERVICE,
-        ServiceTarget::Producer(&peppylib::messaging::ProducerRef::new(
-            target_core_node,
-            target_instance_id,
-        )),
+        ServiceTarget::Producer(&ProducerRef::new(target_core_node, target_instance_id)),
         payload,
         timeout,
     )

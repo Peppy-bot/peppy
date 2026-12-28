@@ -42,7 +42,7 @@ async def declare_publisher(node_runner: peppylib.NodeRunner) -> peppylib.TopicP
         peppylib.SenderTarget.node(node_runner.node_name(), node_runner.node_tag()),
         TOPIC_NAME,
         QOS,
-        retention=RETENTION,
+        RETENTION,
     )
 
 ================================================================
@@ -56,8 +56,8 @@ import peppylib
 import types
 
 @lru_cache(maxsize=1)
-def _camera_feed_v1_video_stream_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "camera_feed_v1_video_stream_message.capnp"))
+def _implements_feed_video_stream_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "implements_feed_video_stream_message.capnp"))
 
 @dataclass
 class MessageHeader:
@@ -69,7 +69,7 @@ QOS = peppylib.QoSProfile.SensorData
 RETENTION = peppylib.TopicRetention.live_only()
 
 def build_message(header: MessageHeader, encoding: str, width: int, frame: bytes) -> bytes:
-    capnp_msg = _camera_feed_v1_video_stream_message_capnp().CameraFeedV1VideoStreamMessage.new_message()
+    capnp_msg = _implements_feed_video_stream_message_capnp().ImplementsFeedVideoStreamMessage.new_message()
     builder_0 = capnp_msg.init("header")
     timestamp_1 = peppylib.encoding.convert_time(header.stamp)
     builder_2 = builder_0.init("stamp")
@@ -82,14 +82,11 @@ def build_message(header: MessageHeader, encoding: str, width: int, frame: bytes
     return capnp_msg.to_bytes()
 
 async def declare_publisher(node_runner: peppylib.NodeRunner) -> peppylib.TopicPublisher:
-    return await peppylib.TopicMessenger.declare_publisher(
-        node_runner.messenger(),
-        node_runner.bound_core_node(),
-        node_runner.bound_instance_id(),
-        peppylib.SenderTarget.contract("camera_feed", "v1"),
+    return await node_runner.declare_endpoint_publisher(
+        node_runner.device_endpoint("feed"),
         TOPIC_NAME,
         QOS,
-        retention=RETENTION,
+        RETENTION,
     )
 
 ================================================================
@@ -112,7 +109,7 @@ async def declare_publisher(node_runner: peppylib.NodeRunner) -> peppylib.TopicP
         peppylib.SenderTarget.node(node_runner.node_name(), node_runner.node_tag()),
         TOPIC_NAME,
         QOS,
-        retention=RETENTION,
+        RETENTION,
     )
 
 ================================================================
@@ -245,7 +242,7 @@ async def handle_requests(node_runner: peppylib.NodeRunner, handler: Callable[[R
     and the service answers the next request. Returns when the request stream
     ends. Raises when the service cannot listen.
     """
-    endpoint = await peppylib.ServiceMessenger.listen(
+    service = await peppylib.ServiceMessenger.listen(
         node_runner.messenger(),
         node_runner.bound_core_node(),
         node_runner.bound_instance_id(),
@@ -258,7 +255,7 @@ async def handle_requests(node_runner: peppylib.NodeRunner, handler: Callable[[R
         core_node = message.core_node
         instance_id = message.instance_id
         return await _handle_request_payload(payload, handler, core_node, instance_id)
-    await endpoint.handle_requests(_on_request)
+    await service.handle_requests(_on_request)
 
 ================================================================
 ExposedService :: set_mode
@@ -376,7 +373,7 @@ async def handle_requests(node_runner: peppylib.NodeRunner, handler: Callable[[R
     and the service answers the next request. Returns when the request stream
     ends. Raises when the service cannot listen.
     """
-    endpoint = await peppylib.ServiceMessenger.listen(
+    service = await peppylib.ServiceMessenger.listen(
         node_runner.messenger(),
         node_runner.bound_core_node(),
         node_runner.bound_instance_id(),
@@ -389,7 +386,7 @@ async def handle_requests(node_runner: peppylib.NodeRunner, handler: Callable[[R
         core_node = message.core_node
         instance_id = message.instance_id
         return await _handle_request_payload(payload, handler, core_node, instance_id)
-    await endpoint.handle_requests(_on_request)
+    await service.handle_requests(_on_request)
 
 ================================================================
 ExposedService :: get_system_status
@@ -499,7 +496,7 @@ async def handle_requests(node_runner: peppylib.NodeRunner, handler: Callable[[R
     and the service answers the next request. Returns when the request stream
     ends. Raises when the service cannot listen.
     """
-    endpoint = await peppylib.ServiceMessenger.listen(
+    service = await peppylib.ServiceMessenger.listen(
         node_runner.messenger(),
         node_runner.bound_core_node(),
         node_runner.bound_instance_id(),
@@ -511,7 +508,7 @@ async def handle_requests(node_runner: peppylib.NodeRunner, handler: Callable[[R
         core_node = message.core_node
         instance_id = message.instance_id
         return await _handle_request_payload(handler, core_node, instance_id)
-    await endpoint.handle_requests(_on_request)
+    await service.handle_requests(_on_request)
 
 ================================================================
 ExposedService :: ping
@@ -607,7 +604,7 @@ async def handle_requests(node_runner: peppylib.NodeRunner, handler: Callable[[R
     and the service answers the next request. Returns when the request stream
     ends. Raises when the service cannot listen.
     """
-    endpoint = await peppylib.ServiceMessenger.listen(
+    service = await peppylib.ServiceMessenger.listen(
         node_runner.messenger(),
         node_runner.bound_core_node(),
         node_runner.bound_instance_id(),
@@ -619,7 +616,7 @@ async def handle_requests(node_runner: peppylib.NodeRunner, handler: Callable[[R
         core_node = message.core_node
         instance_id = message.instance_id
         return await _handle_request_payload(handler, core_node, instance_id)
-    await endpoint.handle_requests(_on_request)
+    await service.handle_requests(_on_request)
 
 ================================================================
 ExposedService :: feed/enable_camera
@@ -635,12 +632,12 @@ import peppylib
 import types
 
 @lru_cache(maxsize=1)
-def _camera_feed_v1_enable_camera_request_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "camera_feed_v1_enable_camera_request_message.capnp"))
+def _implements_feed_enable_camera_request_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "implements_feed_enable_camera_request_message.capnp"))
 
 @lru_cache(maxsize=1)
-def _camera_feed_v1_enable_camera_response_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "camera_feed_v1_enable_camera_response_message.capnp"))
+def _implements_feed_enable_camera_response_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "implements_feed_enable_camera_response_message.capnp"))
 
 @dataclass
 class Response:
@@ -715,7 +712,7 @@ class Failure(peppylib.FailureError):
 
 
 def _deserialize_request(payload: bytes) -> RequestData:
-    with _camera_feed_v1_enable_camera_request_message_capnp().CameraFeedV1EnableCameraRequestMessage.from_bytes(payload) as capnp_msg:
+    with _implements_feed_enable_camera_request_message_capnp().ImplementsFeedEnableCameraRequestMessage.from_bytes(payload) as capnp_msg:
         enable_0 = capnp_msg.enable
         return RequestData(enable=enable_0)
 
@@ -733,7 +730,7 @@ async def _handle_request_payload(payload: bytes, handler: Callable[[Request], R
         raise Failure(*error.args) from error
     if isinstance(response, peppylib.FailureError):
         raise Failure(*response.args) from None
-    capnp_msg = _camera_feed_v1_enable_camera_response_message_capnp().CameraFeedV1EnableCameraResponseMessage.new_message()
+    capnp_msg = _implements_feed_enable_camera_response_message_capnp().ImplementsFeedEnableCameraResponseMessage.new_message()
     capnp_msg.enabled = response.enabled
     if response.error_msg is not None:
         capnp_msg.errorMsg = response.error_msg
@@ -753,11 +750,8 @@ async def handle_requests(node_runner: peppylib.NodeRunner, handler: Callable[[R
     and the service answers the next request. Returns when the request stream
     ends. Raises when the service cannot listen.
     """
-    endpoint = await peppylib.ServiceMessenger.listen(
-        node_runner.messenger(),
-        node_runner.bound_core_node(),
-        node_runner.bound_instance_id(),
-        peppylib.SenderTarget.contract("camera_feed", "v1"),
+    service = await node_runner.listen_at_endpoint(
+        node_runner.device_endpoint("feed"),
         SERVICE_NAME,
     )
     async def _on_request(request_context):
@@ -766,7 +760,7 @@ async def handle_requests(node_runner: peppylib.NodeRunner, handler: Callable[[R
         core_node = message.core_node
         instance_id = message.instance_id
         return await _handle_request_payload(payload, handler, core_node, instance_id)
-    await endpoint.handle_requests(_on_request)
+    await service.handle_requests(_on_request)
 
 ================================================================
 ExposedAction :: move_arm
@@ -926,6 +920,7 @@ async def _goal_answer(handler: Callable[[GoalRequest], GoalDecision], request: 
 class ActionHandle:
     @classmethod
     async def expose(cls, node_runner: peppylib.NodeRunner) -> Self:
+        """Serves this action, whose goals `handle_goal_next_request` gives."""
         inner = await peppylib.ConcurrentAction.expose(
             node_runner.messenger(),
             node_runner.bound_core_node(),
@@ -989,20 +984,21 @@ class GoalContext:
     async def cancel_signal(self) -> None:
         """Waits for the cancel signal of this goal.
 
-        A cancel request of its caller, or the end of its sender, sends it (see
-        cancel_cause). React by calling complete_cancelled.
+        A cancel request of its caller, the end of its sender, or the withdrawal of
+        the endpoint that serves the action sends it (see cancel_cause). React by
+        calling complete_cancelled.
         """
         await self._inner.cancel_signal()
     def is_cancelled(self) -> bool:
         return self._inner.is_cancelled()
-    def cancel_cause(self) -> Literal["caller", "sender_gone"] | None:
+    def cancel_cause(self) -> Literal["caller", "sender_gone", "endpoint_withdrawn"] | None:
         """Why this goal received its cancel signal; None before it did."""
         return self._inner.cancel_cause
     def cancel_reason(self) -> str | None:
         """The reason that the cause of the cancel signal gives, for complete_cancelled.
 
-        "cancelled by its caller" or "its sender is gone"; None before the goal
-        received its cancel signal.
+        "cancelled by its caller", "its sender is gone" or "its endpoint is
+        withdrawn"; None before the goal received its cancel signal.
         """
         return self._inner.cancel_reason
     async def fail(self, kind: FailureKind, message: str) -> None:
@@ -1154,6 +1150,7 @@ async def _goal_answer(handler: Callable[[GoalRequest], GoalDecision], request: 
 class ActionHandle:
     @classmethod
     async def expose(cls, node_runner: peppylib.NodeRunner) -> Self:
+        """Serves this action, whose goals `handle_goal_next_request` gives."""
         inner = await peppylib.ConcurrentAction.expose(
             node_runner.messenger(),
             node_runner.bound_core_node(),
@@ -1211,20 +1208,21 @@ class GoalContext:
     async def cancel_signal(self) -> None:
         """Waits for the cancel signal of this goal.
 
-        A cancel request of its caller, or the end of its sender, sends it (see
-        cancel_cause). React by calling complete_cancelled.
+        A cancel request of its caller, the end of its sender, or the withdrawal of
+        the endpoint that serves the action sends it (see cancel_cause). React by
+        calling complete_cancelled.
         """
         await self._inner.cancel_signal()
     def is_cancelled(self) -> bool:
         return self._inner.is_cancelled()
-    def cancel_cause(self) -> Literal["caller", "sender_gone"] | None:
+    def cancel_cause(self) -> Literal["caller", "sender_gone", "endpoint_withdrawn"] | None:
         """Why this goal received its cancel signal; None before it did."""
         return self._inner.cancel_cause
     def cancel_reason(self) -> str | None:
         """The reason that the cause of the cancel signal gives, for complete_cancelled.
 
-        "cancelled by its caller" or "its sender is gone"; None before the goal
-        received its cancel signal.
+        "cancelled by its caller", "its sender is gone" or "its endpoint is
+        withdrawn"; None before the goal received its cancel signal.
         """
         return self._inner.cancel_reason
     async def fail(self, kind: FailureKind, message: str) -> None:
@@ -1369,6 +1367,7 @@ async def _goal_answer(handler: Callable[[GoalRequest], GoalDecision], request: 
 class ActionHandle:
     @classmethod
     async def expose(cls, node_runner: peppylib.NodeRunner) -> Self:
+        """Serves this action, whose goals `handle_goal_next_request` gives."""
         inner = await peppylib.ConcurrentAction.expose(
             node_runner.messenger(),
             node_runner.bound_core_node(),
@@ -1426,20 +1425,21 @@ class GoalContext:
     async def cancel_signal(self) -> None:
         """Waits for the cancel signal of this goal.
 
-        A cancel request of its caller, or the end of its sender, sends it (see
-        cancel_cause). React by calling complete_cancelled.
+        A cancel request of its caller, the end of its sender, or the withdrawal of
+        the endpoint that serves the action sends it (see cancel_cause). React by
+        calling complete_cancelled.
         """
         await self._inner.cancel_signal()
     def is_cancelled(self) -> bool:
         return self._inner.is_cancelled()
-    def cancel_cause(self) -> Literal["caller", "sender_gone"] | None:
+    def cancel_cause(self) -> Literal["caller", "sender_gone", "endpoint_withdrawn"] | None:
         """Why this goal received its cancel signal; None before it did."""
         return self._inner.cancel_cause
     def cancel_reason(self) -> str | None:
         """The reason that the cause of the cancel signal gives, for complete_cancelled.
 
-        "cancelled by its caller" or "its sender is gone"; None before the goal
-        received its cancel signal.
+        "cancelled by its caller", "its sender is gone" or "its endpoint is
+        withdrawn"; None before the goal received its cancel signal.
         """
         return self._inner.cancel_reason
     async def fail(self, kind: FailureKind, message: str) -> None:
@@ -1581,6 +1581,7 @@ async def _goal_answer(handler: Callable[[GoalRequest], GoalDecision], request: 
 class ActionHandle:
     @classmethod
     async def expose(cls, node_runner: peppylib.NodeRunner) -> Self:
+        """Serves this action, whose goals `handle_goal_next_request` gives."""
         inner = await peppylib.ConcurrentAction.expose(
             node_runner.messenger(),
             node_runner.bound_core_node(),
@@ -1638,20 +1639,21 @@ class GoalContext:
     async def cancel_signal(self) -> None:
         """Waits for the cancel signal of this goal.
 
-        A cancel request of its caller, or the end of its sender, sends it (see
-        cancel_cause). React by calling complete_cancelled.
+        A cancel request of its caller, the end of its sender, or the withdrawal of
+        the endpoint that serves the action sends it (see cancel_cause). React by
+        calling complete_cancelled.
         """
         await self._inner.cancel_signal()
     def is_cancelled(self) -> bool:
         return self._inner.is_cancelled()
-    def cancel_cause(self) -> Literal["caller", "sender_gone"] | None:
+    def cancel_cause(self) -> Literal["caller", "sender_gone", "endpoint_withdrawn"] | None:
         """Why this goal received its cancel signal; None before it did."""
         return self._inner.cancel_cause
     def cancel_reason(self) -> str | None:
         """The reason that the cause of the cancel signal gives, for complete_cancelled.
 
-        "cancelled by its caller" or "its sender is gone"; None before the goal
-        received its cancel signal.
+        "cancelled by its caller", "its sender is gone" or "its endpoint is
+        withdrawn"; None before the goal received its cancel signal.
         """
         return self._inner.cancel_reason
     async def fail(self, kind: FailureKind, message: str) -> None:
@@ -1689,20 +1691,20 @@ import peppylib
 import types
 
 @lru_cache(maxsize=1)
-def _camera_feed_v1_move_arm_goal_request_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "camera_feed_v1_move_arm_goal_request_message.capnp"))
+def _implements_feed_move_arm_goal_request_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "implements_feed_move_arm_goal_request_message.capnp"))
 
 @lru_cache(maxsize=1)
-def _camera_feed_v1_move_arm_goal_response_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "camera_feed_v1_move_arm_goal_response_message.capnp"))
+def _implements_feed_move_arm_goal_response_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "implements_feed_move_arm_goal_response_message.capnp"))
 
 @lru_cache(maxsize=1)
-def _camera_feed_v1_move_arm_result_response_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "camera_feed_v1_move_arm_result_response_message.capnp"))
+def _implements_feed_move_arm_result_response_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "implements_feed_move_arm_result_response_message.capnp"))
 
 @lru_cache(maxsize=1)
-def _camera_feed_v1_move_arm_feedback_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "camera_feed_v1_move_arm_feedback_message.capnp"))
+def _implements_feed_move_arm_feedback_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "implements_feed_move_arm_feedback_message.capnp"))
 
 ACTION_NAME = "move_arm"
 
@@ -1806,7 +1808,7 @@ class GoalDecision:
 
 
 def _deserialize_goal_request(payload: bytes) -> GoalRequestData:
-    with _camera_feed_v1_move_arm_goal_request_message_capnp().CameraFeedV1MoveArmGoalRequestMessage.from_bytes(payload) as capnp_msg:
+    with _implements_feed_move_arm_goal_request_message_capnp().ImplementsFeedMoveArmGoalRequestMessage.from_bytes(payload) as capnp_msg:
         arm_id_0 = capnp_msg.armId
         desired_position_1 = list(capnp_msg.desiredPosition)
         if len(desired_position_1) != 3:
@@ -1826,18 +1828,16 @@ async def _goal_answer(handler: Callable[[GoalRequest], GoalDecision], request: 
     if decision.refusal is not None:
         return decision.refusal
     response = decision.response
-    capnp_msg = _camera_feed_v1_move_arm_goal_response_message_capnp().CameraFeedV1MoveArmGoalResponseMessage.new_message()
+    capnp_msg = _implements_feed_move_arm_goal_response_message_capnp().ImplementsFeedMoveArmGoalResponseMessage.new_message()
     capnp_msg.accepted = response.accepted
     return capnp_msg.to_bytes()
 
 class ActionHandle:
     @classmethod
     async def expose(cls, node_runner: peppylib.NodeRunner) -> Self:
-        inner = await peppylib.ConcurrentAction.expose(
-            node_runner.messenger(),
-            node_runner.bound_core_node(),
-            node_runner.bound_instance_id(),
-            peppylib.SenderTarget.contract("camera_feed", "v1"),
+        """Serves this action, whose goals `handle_goal_next_request` gives."""
+        inner = await node_runner.expose_at_endpoint(
+            node_runner.device_endpoint("feed"),
             ACTION_NAME,
             True,
         )
@@ -1896,20 +1896,21 @@ class GoalContext:
     async def cancel_signal(self) -> None:
         """Waits for the cancel signal of this goal.
 
-        A cancel request of its caller, or the end of its sender, sends it (see
-        cancel_cause). React by calling complete_cancelled.
+        A cancel request of its caller, the end of its sender, or the withdrawal of
+        the endpoint that serves the action sends it (see cancel_cause). React by
+        calling complete_cancelled.
         """
         await self._inner.cancel_signal()
     def is_cancelled(self) -> bool:
         return self._inner.is_cancelled()
-    def cancel_cause(self) -> Literal["caller", "sender_gone"] | None:
+    def cancel_cause(self) -> Literal["caller", "sender_gone", "endpoint_withdrawn"] | None:
         """Why this goal received its cancel signal; None before it did."""
         return self._inner.cancel_cause
     def cancel_reason(self) -> str | None:
         """The reason that the cause of the cancel signal gives, for complete_cancelled.
 
-        "cancelled by its caller" or "its sender is gone"; None before the goal
-        received its cancel signal.
+        "cancelled by its caller", "its sender is gone" or "its endpoint is
+        withdrawn"; None before the goal received its cancel signal.
         """
         return self._inner.cancel_reason
     async def fail(self, kind: FailureKind, message: str) -> None:
@@ -1923,7 +1924,7 @@ class GoalContext:
         failure = Failure(kind, message)
         await self._inner.fail(failure.kind.value, failure.message)
     async def publish_feedback(self, new_position: list[int]) -> None:
-        capnp_msg = _camera_feed_v1_move_arm_feedback_message_capnp().CameraFeedV1MoveArmFeedbackMessage.new_message()
+        capnp_msg = _implements_feed_move_arm_feedback_message_capnp().ImplementsFeedMoveArmFeedbackMessage.new_message()
         if len(new_position) != 3:
             raise ValueError("invalid fixed list length for field 'new_position': expected 3, got " + str(len(new_position)))
         capnp_msg.newPosition = new_position
@@ -1931,7 +1932,7 @@ class GoalContext:
         await self._inner.publish_feedback(payload)
     async def complete(self, success: bool, error_msg: Optional[str]) -> None:
         """Ends the goal with the status completed and its result: a success."""
-        capnp_msg = _camera_feed_v1_move_arm_result_response_message_capnp().CameraFeedV1MoveArmResultResponseMessage.new_message()
+        capnp_msg = _implements_feed_move_arm_result_response_message_capnp().ImplementsFeedMoveArmResultResponseMessage.new_message()
         capnp_msg.success = success
         if error_msg is not None:
             capnp_msg.errorMsg = error_msg
@@ -1939,7 +1940,7 @@ class GoalContext:
         await self._inner.complete(payload)
     async def complete_cancelled(self, reason: str, success: bool, error_msg: Optional[str]) -> None:
         """Ends the goal with the status cancelled, for `reason`, with its result."""
-        capnp_msg = _camera_feed_v1_move_arm_result_response_message_capnp().CameraFeedV1MoveArmResultResponseMessage.new_message()
+        capnp_msg = _implements_feed_move_arm_result_response_message_capnp().ImplementsFeedMoveArmResultResponseMessage.new_message()
         capnp_msg.success = success
         if error_msg is not None:
             capnp_msg.errorMsg = error_msg
@@ -4435,14 +4436,17 @@ import types
 LINK_ID = "left_arm"
 MOCK_CORE_NODE = "mock-core"
 MOCK_INSTANCE_ID = "mock-left_arm"
+#: The implementation slot of a mock whose target names none.
+MOCK_SLOT = "mock_slot"
 
 def producer_ref() -> peppylib.ProducerRef:
     """The default mock's wire identity, as the harness seeds it."""
     return producer_ref_for(MOCK_INSTANCE_ID)
 
-def producer_ref_for(instance_id: str) -> peppylib.ProducerRef:
-    """`producer_ref` under an explicit instance id (multi-instance slots)."""
-    return peppylib.ProducerRef(MOCK_CORE_NODE, instance_id)
+def producer_ref_for(target: str) -> peppylib.ProducerRef:
+    """`producer_ref` of the mock that `Mock.start` starts for `target`."""
+    instance_id, endpoint = peppylib.testing.mock_address(target, MOCK_SLOT)
+    return peppylib.ProducerRef(MOCK_CORE_NODE, instance_id, endpoint)
 
 MoveArmFailureKind = _move_arm.FailureKind
 MoveArmFailure = _move_arm.Failure
@@ -4517,7 +4521,7 @@ class MoveArmActiveGoal:
         """Whether this goal received its cancel signal."""
         return self._context.is_cancelled()
 
-    def cancel_cause(self) -> Literal["caller", "sender_gone"] | None:
+    def cancel_cause(self) -> Literal["caller", "sender_gone", "endpoint_withdrawn"] | None:
         """Why this goal received its cancel signal; None before it did."""
         return self._context.cancel_cause
 
@@ -4572,12 +4576,12 @@ class MoveArmAction:
         self._core = core
 
     @classmethod
-    async def _expose(cls, session, instance_id):
+    async def _expose(cls, session, instance_id, endpoint):
         core = await peppylib.testing.MockActionServerCore.expose(
             session,
             MOCK_CORE_NODE,
             instance_id,
-            peppylib.SenderTarget.contract("arm_control", "v1"),
+            peppylib.SenderTarget.contract("arm_control", "v1").at(endpoint),
             "move_arm",
             True,
         )
@@ -4601,12 +4605,13 @@ class Mock:
         self.move_arm = move_arm
 
     @classmethod
-    async def start(cls, router: peppylib.testing.EphemeralRouter, instance_id: Optional[str] = None) -> "Mock":
-        """Connects a dedicated session and declares every interface of this dependency now (publishers, queryables, action engines), under `MOCK_INSTANCE_ID` unless an explicit instance id is given (multi-instance slots)."""
-        if instance_id is None:
-            instance_id = MOCK_INSTANCE_ID
+    async def start(cls, router: peppylib.testing.EphemeralRouter, target: Optional[str] = None) -> "Mock":
+        """Connects a dedicated session and declares every interface of this dependency now (publishers, queryables, action engines). `target` names the mock as a launcher writes the target of a link: `<instance_id>/<slot>/<endpoint>` for a named endpoint, `<instance_id>/<slot>`, or `<instance_id>` for the slot `MOCK_SLOT`; `None` is `MOCK_INSTANCE_ID`. Mocks of one instance are its endpoints."""
+        if target is None:
+            target = MOCK_INSTANCE_ID
+        instance_id, endpoint = peppylib.testing.mock_address(target, MOCK_SLOT)
         session = await router.connect()
-        move_arm = await MoveArmAction._expose(session, instance_id)
+        move_arm = await MoveArmAction._expose(session, instance_id, endpoint)
         return cls(session, move_arm)
 
     async def stop(self) -> None:
@@ -5525,8 +5530,8 @@ FIXTURE_CORE_NODE = "fixture-core"
 FIXTURE_INSTANCE_ID = "fixture-observer"
 
 @lru_cache(maxsize=1)
-def _camera_feed_v1_video_stream_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "camera_feed_v1_video_stream_message.capnp"))
+def _implements_feed_video_stream_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "implements_feed_video_stream_message.capnp"))
 
 @dataclass
 class MessageHeader:
@@ -5542,7 +5547,7 @@ class Message:
 
 
 def _deserialize_message(payload: bytes) -> Message:
-    with _camera_feed_v1_video_stream_message_capnp().CameraFeedV1VideoStreamMessage.from_bytes(payload) as capnp_msg:
+    with _implements_feed_video_stream_message_capnp().ImplementsFeedVideoStreamMessage.from_bytes(payload) as capnp_msg:
         reader_0 = capnp_msg.header
         timestamp_1 = reader_0.stamp
         stamp_2 = peppylib.encoding.convert_time_from_capnp(timestamp_1.sec, timestamp_1.nsec)
@@ -5575,7 +5580,7 @@ class Subscription:
 
 async def subscribe(session, node_instance_id: str) -> Subscription:
     """Opens the observation subscription, pinned to the node under test; the harness calls this before the node boots and barriers on it, so the node's very first publish is captured."""
-    producer = peppylib.ProducerRef(peppylib.testing.STANDALONE_CORE_NODE, node_instance_id)
+    producer = peppylib.testing.node_endpoint(node_instance_id, "feed")
     inner = await peppylib.TopicMessenger.subscribe(
         session,
         FIXTURE_CORE_NODE,
@@ -5910,23 +5915,23 @@ FailureKind = _production.FailureKind
 Failure = _production.Failure
 
 @lru_cache(maxsize=1)
-def _camera_feed_v1_enable_camera_request_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "camera_feed_v1_enable_camera_request_message.capnp"))
+def _implements_feed_enable_camera_request_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "implements_feed_enable_camera_request_message.capnp"))
 
 def _serialize_request(value: _production.RequestData) -> bytes:
-    capnp_msg = _camera_feed_v1_enable_camera_request_message_capnp().CameraFeedV1EnableCameraRequestMessage.new_message()
+    capnp_msg = _implements_feed_enable_camera_request_message_capnp().ImplementsFeedEnableCameraRequestMessage.new_message()
     capnp_msg.enable = value.enable
     return capnp_msg.to_bytes()
 
 RequestData = _production.RequestData
 
 @lru_cache(maxsize=1)
-def _camera_feed_v1_enable_camera_response_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "camera_feed_v1_enable_camera_response_message.capnp"))
+def _implements_feed_enable_camera_response_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "implements_feed_enable_camera_response_message.capnp"))
 
 
 def _deserialize_response(payload: bytes) -> _production.Response:
-    with _camera_feed_v1_enable_camera_response_message_capnp().CameraFeedV1EnableCameraResponseMessage.from_bytes(payload) as capnp_msg:
+    with _implements_feed_enable_camera_response_message_capnp().ImplementsFeedEnableCameraResponseMessage.from_bytes(payload) as capnp_msg:
         enabled_0 = capnp_msg.enabled
         if capnp_msg._has("errorMsg"):
             error_msg_1 = capnp_msg.errorMsg
@@ -5938,7 +5943,7 @@ Response = _production.Response
 
 async def poll(harness, request: _production.RequestData, timeout: float) -> _production.Response:
     """Polls the node's exposed service `enable_camera` once from the fixture session (a fresh, identity-explicit caller pinned to the node under test), gating on reachability first. `timeout` bounds the reachability gate and the poll individually. An error reply of the node raises the member's `Failure`."""
-    producer = harness.node_producer_ref()
+    producer = harness.node_endpoint("feed")
     await peppylib.testing.wait_service_reachable(
         harness.session,
         FIXTURE_CORE_NODE,
@@ -6544,11 +6549,11 @@ FailureKind = _production.FailureKind
 Failure = _production.Failure
 
 @lru_cache(maxsize=1)
-def _camera_feed_v1_move_arm_goal_request_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "camera_feed_v1_move_arm_goal_request_message.capnp"))
+def _implements_feed_move_arm_goal_request_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "implements_feed_move_arm_goal_request_message.capnp"))
 
 def _serialize_goal_request(value: _production.GoalRequestData) -> bytes:
-    capnp_msg = _camera_feed_v1_move_arm_goal_request_message_capnp().CameraFeedV1MoveArmGoalRequestMessage.new_message()
+    capnp_msg = _implements_feed_move_arm_goal_request_message_capnp().ImplementsFeedMoveArmGoalRequestMessage.new_message()
     capnp_msg.armId = value.arm_id
     if len(value.desired_position) != 3:
         raise ValueError("invalid fixed list length for field 'desired_position': expected 3, got " + str(len(value.desired_position)))
@@ -6558,12 +6563,12 @@ def _serialize_goal_request(value: _production.GoalRequestData) -> bytes:
 GoalRequestData = _production.GoalRequestData
 
 @lru_cache(maxsize=1)
-def _camera_feed_v1_move_arm_goal_response_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "camera_feed_v1_move_arm_goal_response_message.capnp"))
+def _implements_feed_move_arm_goal_response_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "implements_feed_move_arm_goal_response_message.capnp"))
 
 
 def _deserialize_goal_response(payload: bytes) -> _production.GoalResponse:
-    with _camera_feed_v1_move_arm_goal_response_message_capnp().CameraFeedV1MoveArmGoalResponseMessage.from_bytes(payload) as capnp_msg:
+    with _implements_feed_move_arm_goal_response_message_capnp().ImplementsFeedMoveArmGoalResponseMessage.from_bytes(payload) as capnp_msg:
         accepted_0 = capnp_msg.accepted
         return _production.GoalResponse(accepted=accepted_0)
 
@@ -6588,8 +6593,8 @@ class ResultStatus(IntEnum):
     FAILED = 4
 
 @lru_cache(maxsize=1)
-def _camera_feed_v1_move_arm_result_response_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "camera_feed_v1_move_arm_result_response_message.capnp"))
+def _implements_feed_move_arm_result_response_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "implements_feed_move_arm_result_response_message.capnp"))
 
 @dataclass
 class ResultData:
@@ -6598,7 +6603,7 @@ class ResultData:
 
 
 def _deserialize_result(payload: bytes) -> ResultData:
-    with _camera_feed_v1_move_arm_result_response_message_capnp().CameraFeedV1MoveArmResultResponseMessage.from_bytes(payload) as capnp_msg:
+    with _implements_feed_move_arm_result_response_message_capnp().ImplementsFeedMoveArmResultResponseMessage.from_bytes(payload) as capnp_msg:
         success_0 = capnp_msg.success
         if capnp_msg._has("errorMsg"):
             error_msg_1 = capnp_msg.errorMsg
@@ -6616,8 +6621,8 @@ class ResultResponse:
     cancel_reason: Optional[str]
 
 @lru_cache(maxsize=1)
-def _camera_feed_v1_move_arm_feedback_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "camera_feed_v1_move_arm_feedback_message.capnp"))
+def _implements_feed_move_arm_feedback_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "implements_feed_move_arm_feedback_message.capnp"))
 
 @dataclass
 class Feedback:
@@ -6625,7 +6630,7 @@ class Feedback:
 
 
 def _deserialize_feedback(payload: bytes) -> Feedback:
-    with _camera_feed_v1_move_arm_feedback_message_capnp().CameraFeedV1MoveArmFeedbackMessage.from_bytes(payload) as capnp_msg:
+    with _implements_feed_move_arm_feedback_message_capnp().ImplementsFeedMoveArmFeedbackMessage.from_bytes(payload) as capnp_msg:
         new_position_0 = list(capnp_msg.newPosition)
         if len(new_position_0) != 3:
             raise ValueError("invalid fixed list length for field 'new_position': expected 3, got " + str(len(new_position_0)))
@@ -6684,7 +6689,7 @@ class GoalHandle:
 
 async def send_goal(harness, request: _production.GoalRequestData, timeout: float, feedback_bound: Optional[int] = None) -> GoalHandle:
     """Sends a goal to the node from the fixture session (a fresh, identity-explicit caller pinned to the node under test), gating on reachability first, and decodes the admission reply. The handle keeps up to `feedback_bound` unread feedback messages (None takes the default of peppylib)."""
-    producer = harness.node_producer_ref()
+    producer = harness.node_endpoint("feed")
     await peppylib.testing.wait_action_reachable(
         harness.session,
         FIXTURE_CORE_NODE,
@@ -6820,8 +6825,8 @@ class Harness:
         self._router = router
         #: The node-under-test's instance id.
         self.instance_id = instance_id
-        #: The node as the device of mocked writers, or `None` for a node that
-        #: takes no commands.
+        #: The node as the device of mocked writers, one per implementation slot
+        #: that takes commands at its one endpoint, or `None` without such a slot.
         self.devices = devices
 
     @property
@@ -6832,6 +6837,19 @@ class Harness:
     def node_producer_ref(self) -> peppylib.ProducerRef:
         """The node-under-test's wire identity."""
         return peppylib.ProducerRef(self._core.bound_core_node(), self.instance_id)
+
+    def node_endpoint(self, name: str) -> peppylib.ProducerRef:
+        """The address of the endpoint `name` of the node under test: `<slot>` at an
+        implementation slot that offers one endpoint, and `<slot>/<endpoint>` at one
+        that offers several."""
+        return peppylib.testing.node_endpoint(self.instance_id, name)
+
+    async def reader_as(self, instance_id: str, name: str) -> peppylib.testing.HarnessReader:
+        """Links the mocked reader `instance_id` to the endpoint `name` of the node,
+        also before the node opens it, until `HarnessReader.stop`:
+        `DeviceEndpoint.is_linked` answers whether one is linked. `name` is the one of
+        `node_endpoint`."""
+        return await self._core.reader_as(instance_id, name)
 
     def setup_finished(self) -> bool:
         """Whether the node's `setup` has returned."""
@@ -6881,7 +6899,7 @@ class _HarnessStart:
         if harness is not None:
             await harness.shutdown()
 
-def start(setup, *, parameters=None, instance_id=None, node_dir=None, clock="wall", spare_camera_vacant=False, camera_bank_instances=1, camera_bank_instance_ids=None, camera_pool_instances=0, camera_pool_instance_ids=None, spare_controller_vacant=False, spare_watcher_vacant=False, watcher_bank_instances=1, watcher_bank_instance_ids=None, watcher_pool_instances=0, watcher_pool_instance_ids=None):
+def start(setup, *, parameters=None, instance_id=None, node_dir=None, clock="wall", spare_camera_vacant=False, camera_bank_instances=1, camera_bank_instance_ids=None, camera_pool_instances=0, camera_pool_instance_ids=None, left_arm_target=None, spare_controller_vacant=False, spare_watcher_vacant=False, watcher_bank_instances=1, watcher_bank_instance_ids=None, watcher_pool_instances=0, watcher_pool_instance_ids=None):
     """Boots the full fixture: ephemeral router + started mocks + seeded
     StandaloneConfig + the node running in-process behind the readiness
     barriers. `setup` is the node's real entry point (the exact
@@ -6915,6 +6933,7 @@ def start(setup, *, parameters=None, instance_id=None, node_dir=None, clock="wal
     camera_bank_instance_ids: explicit instance ids for the `camera_bank` mock producers, overriding `camera_bank_instances` when given. For nodes that classify producers by instance name.
     camera_pool_instances: how many mock producer instances to start and bind for the `camera_pool` dependency slot.
     camera_pool_instance_ids: explicit instance ids for the `camera_pool` mock producers, overriding `camera_pool_instances` when given. For nodes that classify producers by instance name.
+    left_arm_target: the mock producer of the `left_arm` dependency slot, written as a launcher writes the target of a link: `<instance_id>/<slot>/<endpoint>`, or an instance id alone. For nodes that read the name of an endpoint.
     spare_controller_vacant: boot with the `zero_or_one` pairing slot `spare_controller` unpaired (the peer pin is not seeded; the still-started mock's subscriptions stay silent).
     spare_watcher_vacant: leave the `spare_watcher` observer slot empty (its cardinality admits an empty set).
     watcher_bank_instances: how many mock sources to start for the `watcher_bank` observer slot.
@@ -6922,27 +6941,28 @@ def start(setup, *, parameters=None, instance_id=None, node_dir=None, clock="wal
     watcher_pool_instances: how many mock sources to start for the `watcher_pool` observer slot.
     watcher_pool_instance_ids: explicit instance ids for the `watcher_pool` mock sources, overriding `watcher_pool_instances` when given. For nodes that classify sources by instance name.
     """
-    return _HarnessStart(_start(setup, parameters, instance_id, node_dir, clock, spare_camera_vacant, camera_bank_instances, camera_bank_instance_ids, camera_pool_instances, camera_pool_instance_ids, spare_controller_vacant, spare_watcher_vacant, watcher_bank_instances, watcher_bank_instance_ids, watcher_pool_instances, watcher_pool_instance_ids))
+    return _HarnessStart(_start(setup, parameters, instance_id, node_dir, clock, spare_camera_vacant, camera_bank_instances, camera_bank_instance_ids, camera_pool_instances, camera_pool_instance_ids, left_arm_target, spare_controller_vacant, spare_watcher_vacant, watcher_bank_instances, watcher_bank_instance_ids, watcher_pool_instances, watcher_pool_instance_ids))
 
-async def _start(setup, parameters, instance_id, node_dir, harness_clock, spare_camera_vacant, camera_bank_instances, camera_bank_instance_ids, camera_pool_instances, camera_pool_instance_ids, spare_controller_vacant, spare_watcher_vacant, watcher_bank_instances, watcher_bank_instance_ids, watcher_pool_instances, watcher_pool_instance_ids) -> Harness:
+async def _start(setup, parameters, instance_id, node_dir, harness_clock, spare_camera_vacant, camera_bank_instances, camera_bank_instance_ids, camera_pool_instances, camera_pool_instance_ids, left_arm_target, spare_controller_vacant, spare_watcher_vacant, watcher_bank_instances, watcher_bank_instance_ids, watcher_pool_instances, watcher_pool_instance_ids) -> Harness:
     node_dir = peppylib.testing.resolve_node_dir(node_dir, _SYNC_TIME_NODE_DIR, _NODE_CONFIG_FILE)
     if instance_id is None:
         instance_id = peppylib.testing.unique_test_instance_id()
     router = await peppylib.testing.EphemeralRouter.start()
     try:
-        dep_uvc_camera = await _dep_uvc_camera.Mock.start(router)
+        dep_uvc_camera = await _dep_uvc_camera.Mock.start(router, _dep_uvc_camera.MOCK_INSTANCE_ID)
         dep_spare_camera = None
         if not spare_camera_vacant:
-            dep_spare_camera = await _dep_spare_camera.Mock.start(router)
-        dep_camera_bank_member_ids = list(camera_bank_instance_ids) if camera_bank_instance_ids is not None else [f"{_dep_camera_bank.MOCK_INSTANCE_ID}-{index}" for index in range(camera_bank_instances)]
+            dep_spare_camera = await _dep_spare_camera.Mock.start(router, _dep_spare_camera.MOCK_INSTANCE_ID)
+        dep_camera_bank_member_names = list(camera_bank_instance_ids) if camera_bank_instance_ids is not None else [f"{_dep_camera_bank.MOCK_INSTANCE_ID}-{index}" for index in range(camera_bank_instances)]
         dep_camera_bank = []
-        for member_instance_id in dep_camera_bank_member_ids:
-            dep_camera_bank.append(await _dep_camera_bank.Mock.start(router, member_instance_id))
-        dep_camera_pool_member_ids = list(camera_pool_instance_ids) if camera_pool_instance_ids is not None else [f"{_dep_camera_pool.MOCK_INSTANCE_ID}-{index}" for index in range(camera_pool_instances)]
+        for member in dep_camera_bank_member_names:
+            dep_camera_bank.append(await _dep_camera_bank.Mock.start(router, member))
+        dep_camera_pool_member_names = list(camera_pool_instance_ids) if camera_pool_instance_ids is not None else [f"{_dep_camera_pool.MOCK_INSTANCE_ID}-{index}" for index in range(camera_pool_instances)]
         dep_camera_pool = []
-        for member_instance_id in dep_camera_pool_member_ids:
-            dep_camera_pool.append(await _dep_camera_pool.Mock.start(router, member_instance_id))
-        dep_left_arm = await _dep_left_arm.Mock.start(router)
+        for member in dep_camera_pool_member_names:
+            dep_camera_pool.append(await _dep_camera_pool.Mock.start(router, member))
+        dep_left_arm_target = left_arm_target if left_arm_target is not None else _dep_left_arm.MOCK_INSTANCE_ID
+        dep_left_arm = await _dep_left_arm.Mock.start(router, dep_left_arm_target)
         pair_controller = await _pair_controller.Mock.start(router, instance_id)
         pair_sensor_bus = await _pair_sensor_bus.Mock.start(router, instance_id)
         pair_spare_controller = await _pair_spare_controller.Mock.start(router, instance_id)
@@ -6950,14 +6970,14 @@ async def _start(setup, parameters, instance_id, node_dir, harness_clock, spare_
         obs_spare_watcher = None
         if not spare_watcher_vacant:
             obs_spare_watcher = await _obs_spare_watcher.Mock.start(router)
-        obs_watcher_bank_member_ids = list(watcher_bank_instance_ids) if watcher_bank_instance_ids is not None else [f"{_obs_watcher_bank.MOCK_INSTANCE_ID}-{index}" for index in range(watcher_bank_instances)]
+        obs_watcher_bank_member_names = list(watcher_bank_instance_ids) if watcher_bank_instance_ids is not None else [f"{_obs_watcher_bank.MOCK_INSTANCE_ID}-{index}" for index in range(watcher_bank_instances)]
         obs_watcher_bank = []
-        for member_instance_id in obs_watcher_bank_member_ids:
-            obs_watcher_bank.append(await _obs_watcher_bank.Mock.start(router, member_instance_id))
-        obs_watcher_pool_member_ids = list(watcher_pool_instance_ids) if watcher_pool_instance_ids is not None else [f"{_obs_watcher_pool.MOCK_INSTANCE_ID}-{index}" for index in range(watcher_pool_instances)]
+        for member in obs_watcher_bank_member_names:
+            obs_watcher_bank.append(await _obs_watcher_bank.Mock.start(router, member))
+        obs_watcher_pool_member_names = list(watcher_pool_instance_ids) if watcher_pool_instance_ids is not None else [f"{_obs_watcher_pool.MOCK_INSTANCE_ID}-{index}" for index in range(watcher_pool_instances)]
         obs_watcher_pool = []
-        for member_instance_id in obs_watcher_pool_member_ids:
-            obs_watcher_pool.append(await _obs_watcher_pool.Mock.start(router, member_instance_id))
+        for member in obs_watcher_pool_member_names:
+            obs_watcher_pool.append(await _obs_watcher_pool.Mock.start(router, member))
         session = await router.connect()
         emitted_video_stream = await _emit_video_stream.subscribe(session, instance_id)
         emitted_feed_video_stream = await _emit_feed_video_stream.subscribe(session, instance_id)
@@ -6984,11 +7004,11 @@ async def _start(setup, parameters, instance_id, node_dir, harness_clock, spare_
             standalone = standalone.with_vacant_producer_slot("spare_camera")
         else:
             standalone = standalone.with_bound_producer("spare_camera", _dep_spare_camera.MOCK_CORE_NODE, _dep_spare_camera.MOCK_INSTANCE_ID)
-        for member_instance_id in dep_camera_bank_member_ids:
-            standalone = standalone.with_bound_producer("camera_bank", _dep_camera_bank.MOCK_CORE_NODE, member_instance_id)
-        for member_instance_id in dep_camera_pool_member_ids:
-            standalone = standalone.with_bound_producer("camera_pool", _dep_camera_pool.MOCK_CORE_NODE, member_instance_id)
-        standalone = standalone.with_bound_producer("left_arm", _dep_left_arm.MOCK_CORE_NODE, _dep_left_arm.MOCK_INSTANCE_ID)
+        for member in dep_camera_bank_member_names:
+            standalone = standalone.with_bound_producer("camera_bank", _dep_camera_bank.MOCK_CORE_NODE, member)
+        for member in dep_camera_pool_member_names:
+            standalone = standalone.with_bound_producer("camera_pool", _dep_camera_pool.MOCK_CORE_NODE, member)
+        standalone = standalone.with_bound_producer("left_arm", _dep_left_arm.MOCK_CORE_NODE, _dep_left_arm.producer_ref_for(dep_left_arm_target).link_target())
         standalone = standalone.with_peer_pin("controller", _pair_controller.MOCK_CORE_NODE, _pair_controller.MOCK_INSTANCE_ID, _pair_controller.PEER_LINK_ID)
         standalone = standalone.with_peer_pin("sensor_bus", _pair_sensor_bus.MOCK_CORE_NODE, _pair_sensor_bus.MOCK_INSTANCE_ID, _pair_sensor_bus.PEER_LINK_ID)
         if not spare_controller_vacant:
@@ -6996,10 +7016,10 @@ async def _start(setup, parameters, instance_id, node_dir, harness_clock, spare_
         standalone = standalone.with_observed_source("watchers", _obs_watchers.MOCK_CORE_NODE, _obs_watchers.MOCK_INSTANCE_ID, _obs_watchers.SOURCE_LINK_ID)
         if not spare_watcher_vacant:
             standalone = standalone.with_observed_source("spare_watcher", _obs_spare_watcher.MOCK_CORE_NODE, _obs_spare_watcher.MOCK_INSTANCE_ID, _obs_spare_watcher.SOURCE_LINK_ID)
-        for member_instance_id in obs_watcher_bank_member_ids:
-            standalone = standalone.with_observed_source("watcher_bank", _obs_watcher_bank.MOCK_CORE_NODE, member_instance_id, _obs_watcher_bank.SOURCE_LINK_ID)
-        for member_instance_id in obs_watcher_pool_member_ids:
-            standalone = standalone.with_observed_source("watcher_pool", _obs_watcher_pool.MOCK_CORE_NODE, member_instance_id, _obs_watcher_pool.SOURCE_LINK_ID)
+        for member in obs_watcher_bank_member_names:
+            standalone = standalone.with_observed_source("watcher_bank", _obs_watcher_bank.MOCK_CORE_NODE, member, _obs_watcher_bank.SOURCE_LINK_ID)
+        for member in obs_watcher_pool_member_names:
+            standalone = standalone.with_observed_source("watcher_pool", _obs_watcher_pool.MOCK_CORE_NODE, member, _obs_watcher_pool.SOURCE_LINK_ID)
         publisher_readiness = []
         publisher_readiness.append(peppylib.testing.PublisherReadiness(
             target=peppylib.SenderTarget.pairing("arm_link", "v1"),
@@ -7020,6 +7040,7 @@ async def _start(setup, parameters, instance_id, node_dir, harness_clock, spare_
         publisher_readiness.append(peppylib.testing.PublisherReadiness(
             target=peppylib.SenderTarget.contract("camera_feed", "v1"),
             topic="video_stream",
+            link_id="feed",
         ))
         publisher_readiness.append(peppylib.testing.PublisherReadiness(
             target=peppylib.SenderTarget.node("relay_node", "v1"),
@@ -7029,11 +7050,11 @@ async def _start(setup, parameters, instance_id, node_dir, harness_clock, spare_
         service_readiness.append(peppylib.testing.ServiceReadiness(target=peppylib.SenderTarget.node("uvc_camera", "v1"), name="enable_camera", producer=_dep_uvc_camera.producer_ref_for(_dep_uvc_camera.MOCK_INSTANCE_ID), kind="service"))
         if not spare_camera_vacant:
             service_readiness.append(peppylib.testing.ServiceReadiness(target=peppylib.SenderTarget.node("uvc_camera", "v1"), name="enable_camera", producer=_dep_spare_camera.producer_ref_for(_dep_spare_camera.MOCK_INSTANCE_ID), kind="service"))
-        for member_instance_id in dep_camera_bank_member_ids:
-            service_readiness.append(peppylib.testing.ServiceReadiness(target=peppylib.SenderTarget.node("uvc_camera", "v1"), name="enable_camera", producer=_dep_camera_bank.producer_ref_for(member_instance_id), kind="service"))
-        for member_instance_id in dep_camera_pool_member_ids:
-            service_readiness.append(peppylib.testing.ServiceReadiness(target=peppylib.SenderTarget.node("uvc_camera", "v1"), name="enable_camera", producer=_dep_camera_pool.producer_ref_for(member_instance_id), kind="service"))
-        service_readiness.append(peppylib.testing.ServiceReadiness(target=peppylib.SenderTarget.contract("arm_control", "v1"), name="move_arm", producer=_dep_left_arm.producer_ref_for(_dep_left_arm.MOCK_INSTANCE_ID), kind="action"))
+        for member in dep_camera_bank_member_names:
+            service_readiness.append(peppylib.testing.ServiceReadiness(target=peppylib.SenderTarget.node("uvc_camera", "v1"), name="enable_camera", producer=_dep_camera_bank.producer_ref_for(member), kind="service"))
+        for member in dep_camera_pool_member_names:
+            service_readiness.append(peppylib.testing.ServiceReadiness(target=peppylib.SenderTarget.node("uvc_camera", "v1"), name="enable_camera", producer=_dep_camera_pool.producer_ref_for(member), kind="service"))
+        service_readiness.append(peppylib.testing.ServiceReadiness(target=peppylib.SenderTarget.contract("arm_control", "v1"), name="move_arm", producer=_dep_left_arm.producer_ref_for(dep_left_arm_target), kind="action"))
         core = await peppylib.testing.HarnessCore.start(
             os.path.join(node_dir, _NODE_CONFIG_FILE),
             standalone,
@@ -7421,7 +7442,7 @@ class HomeAllActiveGoal:
         """Whether this goal received its cancel signal."""
         return self._context.is_cancelled()
 
-    def cancel_cause(self) -> Literal["caller", "sender_gone"] | None:
+    def cancel_cause(self) -> Literal["caller", "sender_gone", "endpoint_withdrawn"] | None:
         """Why this goal received its cancel signal; None before it did."""
         return self._context.cancel_cause
 
@@ -7596,8 +7617,8 @@ class Harness:
         self._router = router
         #: The node-under-test's instance id.
         self.instance_id = instance_id
-        #: The node as the device of mocked writers, or `None` for a node that
-        #: takes no commands.
+        #: The node as the device of mocked writers, one per implementation slot
+        #: that takes commands at its one endpoint, or `None` without such a slot.
         self.devices = devices
 
     @property
@@ -7694,7 +7715,7 @@ async def _start(setup, parameters, instance_id, node_dir, harness_clock) -> Har
         instance_id = peppylib.testing.unique_test_instance_id()
     router = await peppylib.testing.EphemeralRouter.start()
     try:
-        dep_bare_link = await _dep_bare_link.Mock.start(router)
+        dep_bare_link = await _dep_bare_link.Mock.start(router, _dep_bare_link.MOCK_INSTANCE_ID)
         session = await router.connect()
         # The daemon-clock stand-in lives on the fixture session under the
         # standalone core-node identity, where the node's `synchronize` polls
@@ -7815,8 +7836,8 @@ class Harness:
         self._router = router
         #: The node-under-test's instance id.
         self.instance_id = instance_id
-        #: The node as the device of mocked writers, or `None` for a node that
-        #: takes no commands.
+        #: The node as the device of mocked writers, one per implementation slot
+        #: that takes commands at its one endpoint, or `None` without such a slot.
         self.devices = devices
 
     @property
@@ -8027,8 +8048,8 @@ class Harness:
         self._router = router
         #: The node-under-test's instance id.
         self.instance_id = instance_id
-        #: The node as the device of mocked writers, or `None` for a node that
-        #: takes no commands.
+        #: The node as the device of mocked writers, one per implementation slot
+        #: that takes commands at its one endpoint, or `None` without such a slot.
         self.devices = devices
 
     @property
@@ -8320,7 +8341,7 @@ async def handle_requests(node_runner: peppylib.NodeRunner, handler: Callable[[R
     and the service answers the next request. Returns when the request stream
     ends. Raises when the service cannot listen.
     """
-    endpoint = await peppylib.ServiceMessenger.listen(
+    service = await peppylib.ServiceMessenger.listen(
         node_runner.messenger(),
         node_runner.bound_core_node(),
         node_runner.bound_instance_id(),
@@ -8333,7 +8354,7 @@ async def handle_requests(node_runner: peppylib.NodeRunner, handler: Callable[[R
         core_node = message.core_node
         instance_id = message.instance_id
         return await _handle_request_payload(payload, handler, core_node, instance_id)
-    await endpoint.handle_requests(_on_request)
+    await service.handle_requests(_on_request)
 
 ================================================================
 ConsumedService :: optional_link/optional_service
@@ -8763,8 +8784,8 @@ class Harness:
         self._router = router
         #: The node-under-test's instance id.
         self.instance_id = instance_id
-        #: The node as the device of mocked writers, or `None` for a node that
-        #: takes no commands.
+        #: The node as the device of mocked writers, one per implementation slot
+        #: that takes commands at its one endpoint, or `None` without such a slot.
         self.devices = devices
 
     @property
@@ -8861,7 +8882,7 @@ async def _start(setup, parameters, instance_id, node_dir, harness_clock) -> Har
         instance_id = peppylib.testing.unique_test_instance_id()
     router = await peppylib.testing.EphemeralRouter.start()
     try:
-        dep_optional_link = await _dep_optional_link.Mock.start(router)
+        dep_optional_link = await _dep_optional_link.Mock.start(router, _dep_optional_link.MOCK_INSTANCE_ID)
         session = await router.connect()
         # The daemon-clock stand-in lives on the fixture session under the
         # standalone core-node identity, where the node's `synchronize` polls
@@ -8922,8 +8943,8 @@ import peppylib
 import types
 
 @lru_cache(maxsize=1)
-def _drive_link_v1_drive_setpoints_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "drive_link_v1_drive_setpoints_message.capnp"))
+def _implements_drive_drive_setpoints_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "implements_drive_drive_setpoints_message.capnp"))
 
 @dataclass
 class MessageTwist:
@@ -8937,7 +8958,7 @@ class Message:
 
 
 def _deserialize_payload(payload: bytes) -> Message:
-    with _drive_link_v1_drive_setpoints_message_capnp().DriveLinkV1DriveSetpointsMessage.from_bytes(payload) as capnp_msg:
+    with _implements_drive_drive_setpoints_message_capnp().ImplementsDriveDriveSetpointsMessage.from_bytes(payload) as capnp_msg:
         motion_epoch_0 = capnp_msg.motionEpoch
         reader_1 = capnp_msg.twist
         linear_2 = reader_1.linear
@@ -8973,7 +8994,7 @@ class Subscription:
 
 async def subscribe(node_runner: peppylib.NodeRunner) -> Subscription:
     """Subscribe to the commands that the consumers of the contract send to this node on this topic. Call this once, then loop on `Subscription.next`."""
-    return Subscription(await node_runner.subscribe_commands(LINK_ID, TOPIC_NAME, QOS))
+    return Subscription(await node_runner.subscribe_commands(node_runner.device_endpoint("drive"), TOPIC_NAME, QOS))
 
 ================================================================
 WriteAccess :: drive
@@ -9591,14 +9612,17 @@ import types
 LINK_ID = "driven_bases"
 MOCK_CORE_NODE = "mock-core"
 MOCK_INSTANCE_ID = "mock-driven_bases"
+#: The implementation slot of a mock whose target names none.
+MOCK_SLOT = "mock_slot"
 
 def producer_ref() -> peppylib.ProducerRef:
     """The default mock's wire identity, as the harness seeds it."""
     return producer_ref_for(MOCK_INSTANCE_ID)
 
-def producer_ref_for(instance_id: str) -> peppylib.ProducerRef:
-    """`producer_ref` under an explicit instance id (multi-instance slots)."""
-    return peppylib.ProducerRef(MOCK_CORE_NODE, instance_id)
+def producer_ref_for(target: str) -> peppylib.ProducerRef:
+    """`producer_ref` of the mock that `Mock.start` starts for `target`."""
+    instance_id, endpoint = peppylib.testing.mock_address(target, MOCK_SLOT)
+    return peppylib.ProducerRef(MOCK_CORE_NODE, instance_id, endpoint)
 
 @lru_cache(maxsize=1)
 def _on_next_driven_bases_drive_setpoints_message_capnp() -> types.ModuleType:
@@ -9657,12 +9681,13 @@ class Mock:
         self.drive_setpoints = drive_setpoints
 
     @classmethod
-    async def start(cls, router: peppylib.testing.EphemeralRouter, instance_id: Optional[str] = None) -> "Mock":
-        """Connects a dedicated session and declares every interface of this dependency now (publishers, queryables, action engines), under `MOCK_INSTANCE_ID` unless an explicit instance id is given (multi-instance slots)."""
-        if instance_id is None:
-            instance_id = MOCK_INSTANCE_ID
+    async def start(cls, router: peppylib.testing.EphemeralRouter, target: Optional[str] = None) -> "Mock":
+        """Connects a dedicated session and declares every interface of this dependency now (publishers, queryables, action engines). `target` names the mock as a launcher writes the target of a link: `<instance_id>/<slot>/<endpoint>` for a named endpoint, `<instance_id>/<slot>`, or `<instance_id>` for the slot `MOCK_SLOT`; `None` is `MOCK_INSTANCE_ID`. Mocks of one instance are its endpoints."""
+        if target is None:
+            target = MOCK_INSTANCE_ID
+        instance_id, endpoint = peppylib.testing.mock_address(target, MOCK_SLOT)
         session = await router.connect()
-        device = await peppylib.testing.HarnessDevice.mock(session, MOCK_CORE_NODE, instance_id, "drive_link", "v1")
+        device = await peppylib.testing.HarnessDevice.mock(session, peppylib.ProducerRef(MOCK_CORE_NODE, instance_id, endpoint), "drive_link", "v1")
         drive_setpoints = await DriveSetpointsSubscription._open(device)
         return cls(session, device, drive_setpoints)
 
@@ -9695,14 +9720,17 @@ import types
 LINK_ID = "driven_base"
 MOCK_CORE_NODE = "mock-core"
 MOCK_INSTANCE_ID = "mock-driven_base"
+#: The implementation slot of a mock whose target names none.
+MOCK_SLOT = "mock_slot"
 
 def producer_ref() -> peppylib.ProducerRef:
     """The default mock's wire identity, as the harness seeds it."""
     return producer_ref_for(MOCK_INSTANCE_ID)
 
-def producer_ref_for(instance_id: str) -> peppylib.ProducerRef:
-    """`producer_ref` under an explicit instance id (multi-instance slots)."""
-    return peppylib.ProducerRef(MOCK_CORE_NODE, instance_id)
+def producer_ref_for(target: str) -> peppylib.ProducerRef:
+    """`producer_ref` of the mock that `Mock.start` starts for `target`."""
+    instance_id, endpoint = peppylib.testing.mock_address(target, MOCK_SLOT)
+    return peppylib.ProducerRef(MOCK_CORE_NODE, instance_id, endpoint)
 
 @lru_cache(maxsize=1)
 def _on_next_driven_base_drive_setpoints_message_capnp() -> types.ModuleType:
@@ -9761,12 +9789,13 @@ class Mock:
         self.drive_setpoints = drive_setpoints
 
     @classmethod
-    async def start(cls, router: peppylib.testing.EphemeralRouter, instance_id: Optional[str] = None) -> "Mock":
-        """Connects a dedicated session and declares every interface of this dependency now (publishers, queryables, action engines), under `MOCK_INSTANCE_ID` unless an explicit instance id is given (multi-instance slots)."""
-        if instance_id is None:
-            instance_id = MOCK_INSTANCE_ID
+    async def start(cls, router: peppylib.testing.EphemeralRouter, target: Optional[str] = None) -> "Mock":
+        """Connects a dedicated session and declares every interface of this dependency now (publishers, queryables, action engines). `target` names the mock as a launcher writes the target of a link: `<instance_id>/<slot>/<endpoint>` for a named endpoint, `<instance_id>/<slot>`, or `<instance_id>` for the slot `MOCK_SLOT`; `None` is `MOCK_INSTANCE_ID`. Mocks of one instance are its endpoints."""
+        if target is None:
+            target = MOCK_INSTANCE_ID
+        instance_id, endpoint = peppylib.testing.mock_address(target, MOCK_SLOT)
         session = await router.connect()
-        device = await peppylib.testing.HarnessDevice.mock(session, MOCK_CORE_NODE, instance_id, "drive_link", "v1")
+        device = await peppylib.testing.HarnessDevice.mock(session, peppylib.ProducerRef(MOCK_CORE_NODE, instance_id, endpoint), "drive_link", "v1")
         drive_setpoints = await DriveSetpointsSubscription._open(device)
         return cls(session, device, drive_setpoints)
 
@@ -9798,14 +9827,17 @@ import types
 LINK_ID = "watched_base"
 MOCK_CORE_NODE = "mock-core"
 MOCK_INSTANCE_ID = "mock-watched_base"
+#: The implementation slot of a mock whose target names none.
+MOCK_SLOT = "mock_slot"
 
 def producer_ref() -> peppylib.ProducerRef:
     """The default mock's wire identity, as the harness seeds it."""
     return producer_ref_for(MOCK_INSTANCE_ID)
 
-def producer_ref_for(instance_id: str) -> peppylib.ProducerRef:
-    """`producer_ref` under an explicit instance id (multi-instance slots)."""
-    return peppylib.ProducerRef(MOCK_CORE_NODE, instance_id)
+def producer_ref_for(target: str) -> peppylib.ProducerRef:
+    """`producer_ref` of the mock that `Mock.start` starts for `target`."""
+    instance_id, endpoint = peppylib.testing.mock_address(target, MOCK_SLOT)
+    return peppylib.ProducerRef(MOCK_CORE_NODE, instance_id, endpoint)
 
 DriveSetpointsMessage = _drive_setpoints.Message
 
@@ -9849,12 +9881,13 @@ class Mock:
         self.device = device
 
     @classmethod
-    async def start(cls, router: peppylib.testing.EphemeralRouter, instance_id: Optional[str] = None) -> "Mock":
-        """Connects a dedicated session and declares every interface of this dependency now (publishers, queryables, action engines), under `MOCK_INSTANCE_ID` unless an explicit instance id is given (multi-instance slots)."""
-        if instance_id is None:
-            instance_id = MOCK_INSTANCE_ID
+    async def start(cls, router: peppylib.testing.EphemeralRouter, target: Optional[str] = None) -> "Mock":
+        """Connects a dedicated session and declares every interface of this dependency now (publishers, queryables, action engines). `target` names the mock as a launcher writes the target of a link: `<instance_id>/<slot>/<endpoint>` for a named endpoint, `<instance_id>/<slot>`, or `<instance_id>` for the slot `MOCK_SLOT`; `None` is `MOCK_INSTANCE_ID`. Mocks of one instance are its endpoints."""
+        if target is None:
+            target = MOCK_INSTANCE_ID
+        instance_id, endpoint = peppylib.testing.mock_address(target, MOCK_SLOT)
         session = await router.connect()
-        device = await peppylib.testing.HarnessDevice.mock(session, MOCK_CORE_NODE, instance_id, "drive_link", "v1")
+        device = await peppylib.testing.HarnessDevice.mock(session, peppylib.ProducerRef(MOCK_CORE_NODE, instance_id, endpoint), "drive_link", "v1")
         return cls(session, device)
 
     async def stop(self) -> None:
@@ -9886,14 +9919,17 @@ import types
 LINK_ID = "shared_bases"
 MOCK_CORE_NODE = "mock-core"
 MOCK_INSTANCE_ID = "mock-shared_bases"
+#: The implementation slot of a mock whose target names none.
+MOCK_SLOT = "mock_slot"
 
 def producer_ref() -> peppylib.ProducerRef:
     """The default mock's wire identity, as the harness seeds it."""
     return producer_ref_for(MOCK_INSTANCE_ID)
 
-def producer_ref_for(instance_id: str) -> peppylib.ProducerRef:
-    """`producer_ref` under an explicit instance id (multi-instance slots)."""
-    return peppylib.ProducerRef(MOCK_CORE_NODE, instance_id)
+def producer_ref_for(target: str) -> peppylib.ProducerRef:
+    """`producer_ref` of the mock that `Mock.start` starts for `target`."""
+    instance_id, endpoint = peppylib.testing.mock_address(target, MOCK_SLOT)
+    return peppylib.ProducerRef(MOCK_CORE_NODE, instance_id, endpoint)
 
 DriveSetpointsMessage = _drive_setpoints.Message
 
@@ -10004,12 +10040,13 @@ class Mock:
         self.drive_setpoints = drive_setpoints
 
     @classmethod
-    async def start(cls, router: peppylib.testing.EphemeralRouter, instance_id: Optional[str] = None) -> "Mock":
-        """Connects a dedicated session and declares every interface of this dependency now (publishers, queryables, action engines), under `MOCK_INSTANCE_ID` unless an explicit instance id is given (multi-instance slots)."""
-        if instance_id is None:
-            instance_id = MOCK_INSTANCE_ID
+    async def start(cls, router: peppylib.testing.EphemeralRouter, target: Optional[str] = None) -> "Mock":
+        """Connects a dedicated session and declares every interface of this dependency now (publishers, queryables, action engines). `target` names the mock as a launcher writes the target of a link: `<instance_id>/<slot>/<endpoint>` for a named endpoint, `<instance_id>/<slot>`, or `<instance_id>` for the slot `MOCK_SLOT`; `None` is `MOCK_INSTANCE_ID`. Mocks of one instance are its endpoints."""
+        if target is None:
+            target = MOCK_INSTANCE_ID
+        instance_id, endpoint = peppylib.testing.mock_address(target, MOCK_SLOT)
         session = await router.connect()
-        device = await peppylib.testing.HarnessDevice.mock(session, MOCK_CORE_NODE, instance_id, "drive_link", "v1")
+        device = await peppylib.testing.HarnessDevice.mock(session, peppylib.ProducerRef(MOCK_CORE_NODE, instance_id, endpoint), "drive_link", "v1")
         drive_setpoints = await DriveSetpointsSubscription._open(device)
         return cls(session, device, drive_setpoints)
 
@@ -10040,11 +10077,11 @@ import types
 Message = _production.Message
 
 @lru_cache(maxsize=1)
-def _drive_link_v1_drive_setpoints_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "drive_link_v1_drive_setpoints_message.capnp"))
+def _implements_drive_drive_setpoints_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "implements_drive_drive_setpoints_message.capnp"))
 
 def _serialize_message(value: _production.Message) -> bytes:
-    capnp_msg = _drive_link_v1_drive_setpoints_message_capnp().DriveLinkV1DriveSetpointsMessage.new_message()
+    capnp_msg = _implements_drive_drive_setpoints_message_capnp().ImplementsDriveDriveSetpointsMessage.new_message()
     capnp_msg.motionEpoch = value.motion_epoch
     builder_0 = capnp_msg.init("twist")
     builder_0.linear = value.twist.linear
@@ -10155,8 +10192,8 @@ class Harness:
         self._router = router
         #: The node-under-test's instance id.
         self.instance_id = instance_id
-        #: The node as the device of mocked writers, or `None` for a node that
-        #: takes no commands.
+        #: The node as the device of mocked writers, one per implementation slot
+        #: that takes commands at its one endpoint, or `None` without such a slot.
         self.devices = devices
 
     @property
@@ -10167,6 +10204,19 @@ class Harness:
     def node_producer_ref(self) -> peppylib.ProducerRef:
         """The node-under-test's wire identity."""
         return peppylib.ProducerRef(self._core.bound_core_node(), self.instance_id)
+
+    def node_endpoint(self, name: str) -> peppylib.ProducerRef:
+        """The address of the endpoint `name` of the node under test: `<slot>` at an
+        implementation slot that offers one endpoint, and `<slot>/<endpoint>` at one
+        that offers several."""
+        return peppylib.testing.node_endpoint(self.instance_id, name)
+
+    async def reader_as(self, instance_id: str, name: str) -> peppylib.testing.HarnessReader:
+        """Links the mocked reader `instance_id` to the endpoint `name` of the node,
+        also before the node opens it, until `HarnessReader.stop`:
+        `DeviceEndpoint.is_linked` answers whether one is linked. `name` is the one of
+        `node_endpoint`."""
+        return await self._core.reader_as(instance_id, name)
 
     def setup_finished(self) -> bool:
         """Whether the node's `setup` has returned."""
@@ -10216,7 +10266,7 @@ class _HarnessStart:
         if harness is not None:
             await harness.shutdown()
 
-def start(setup, *, parameters=None, instance_id=None, node_dir=None, clock="wall", driven_bases_instances=0, driven_bases_instance_ids=None, watched_base_vacant=False, shared_bases_instances=1, shared_bases_instance_ids=None):
+def start(setup, *, parameters=None, instance_id=None, node_dir=None, clock="wall", driven_bases_instances=0, driven_bases_targets=None, driven_base_target=None, watched_base_vacant=False, watched_base_target=None, shared_bases_instances=1, shared_bases_targets=None):
     """Boots the full fixture: ephemeral router + started mocks + seeded
     StandaloneConfig + the node running in-process behind the readiness
     barriers. `setup` is the node's real entry point (the exact
@@ -10246,33 +10296,37 @@ def start(setup, *, parameters=None, instance_id=None, node_dir=None, clock="wal
     test reads late.
 
     driven_bases_instances: how many mock producer instances to start and bind for the `driven_bases` dependency slot.
-    driven_bases_instance_ids: explicit instance ids for the `driven_bases` mock producers, overriding `driven_bases_instances` when given. For nodes that classify producers by instance name.
+    driven_bases_targets: explicit mock producers for the `driven_bases` dependency slot, overriding `driven_bases_instances` when given. Each is written as a launcher writes the target of a link: `<instance_id>/<slot>/<endpoint>`, or an instance id alone. For nodes that classify producers by name.
+    driven_base_target: the mock producer of the `driven_base` dependency slot, written as a launcher writes the target of a link: `<instance_id>/<slot>/<endpoint>`, or an instance id alone. For nodes that read the name of an endpoint.
     watched_base_vacant: leave the `watched_base` dependency slot vacant (its cardinality admits an empty binding).
+    watched_base_target: the mock producer of the `watched_base` dependency slot, written as a launcher writes the target of a link: `<instance_id>/<slot>/<endpoint>`, or an instance id alone. For nodes that read the name of an endpoint.
     shared_bases_instances: how many mock producer instances to start and bind for the `shared_bases` dependency slot.
-    shared_bases_instance_ids: explicit instance ids for the `shared_bases` mock producers, overriding `shared_bases_instances` when given. For nodes that classify producers by instance name.
+    shared_bases_targets: explicit mock producers for the `shared_bases` dependency slot, overriding `shared_bases_instances` when given. Each is written as a launcher writes the target of a link: `<instance_id>/<slot>/<endpoint>`, or an instance id alone. For nodes that classify producers by name.
     """
-    return _HarnessStart(_start(setup, parameters, instance_id, node_dir, clock, driven_bases_instances, driven_bases_instance_ids, watched_base_vacant, shared_bases_instances, shared_bases_instance_ids))
+    return _HarnessStart(_start(setup, parameters, instance_id, node_dir, clock, driven_bases_instances, driven_bases_targets, driven_base_target, watched_base_vacant, watched_base_target, shared_bases_instances, shared_bases_targets))
 
-async def _start(setup, parameters, instance_id, node_dir, harness_clock, driven_bases_instances, driven_bases_instance_ids, watched_base_vacant, shared_bases_instances, shared_bases_instance_ids) -> Harness:
+async def _start(setup, parameters, instance_id, node_dir, harness_clock, driven_bases_instances, driven_bases_targets, driven_base_target, watched_base_vacant, watched_base_target, shared_bases_instances, shared_bases_targets) -> Harness:
     node_dir = peppylib.testing.resolve_node_dir(node_dir, _SYNC_TIME_NODE_DIR, _NODE_CONFIG_FILE)
     if instance_id is None:
         instance_id = peppylib.testing.unique_test_instance_id()
     router = await peppylib.testing.EphemeralRouter.start()
     try:
-        dep_driven_bases_member_ids = list(driven_bases_instance_ids) if driven_bases_instance_ids is not None else [f"{_dep_driven_bases.MOCK_INSTANCE_ID}-{index}" for index in range(driven_bases_instances)]
+        dep_driven_bases_member_names = list(driven_bases_targets) if driven_bases_targets is not None else [f"{_dep_driven_bases.MOCK_INSTANCE_ID}-{index}" for index in range(driven_bases_instances)]
         dep_driven_bases = []
-        for member_instance_id in dep_driven_bases_member_ids:
-            dep_driven_bases.append(await _dep_driven_bases.Mock.start(router, member_instance_id))
+        for member in dep_driven_bases_member_names:
+            dep_driven_bases.append(await _dep_driven_bases.Mock.start(router, member))
             await dep_driven_bases[-1].device.link(peppylib.ProducerRef(peppylib.testing.STANDALONE_CORE_NODE, instance_id), "driven_bases", peppylib.WriteAccess.OnDemand)
-        dep_driven_base = await _dep_driven_base.Mock.start(router)
+        dep_driven_base_target = driven_base_target if driven_base_target is not None else _dep_driven_base.MOCK_INSTANCE_ID
+        dep_driven_base = await _dep_driven_base.Mock.start(router, dep_driven_base_target)
         await dep_driven_base.device.link(peppylib.ProducerRef(peppylib.testing.STANDALONE_CORE_NODE, instance_id), "driven_base", peppylib.WriteAccess.WhileLinked)
+        dep_watched_base_target = watched_base_target if watched_base_target is not None else _dep_watched_base.MOCK_INSTANCE_ID
         dep_watched_base = None
         if not watched_base_vacant:
-            dep_watched_base = await _dep_watched_base.Mock.start(router)
-        dep_shared_bases_member_ids = list(shared_bases_instance_ids) if shared_bases_instance_ids is not None else [f"{_dep_shared_bases.MOCK_INSTANCE_ID}-{index}" for index in range(shared_bases_instances)]
+            dep_watched_base = await _dep_watched_base.Mock.start(router, dep_watched_base_target)
+        dep_shared_bases_member_names = list(shared_bases_targets) if shared_bases_targets is not None else [f"{_dep_shared_bases.MOCK_INSTANCE_ID}-{index}" for index in range(shared_bases_instances)]
         dep_shared_bases = []
-        for member_instance_id in dep_shared_bases_member_ids:
-            dep_shared_bases.append(await _dep_shared_bases.Mock.start(router, member_instance_id))
+        for member in dep_shared_bases_member_names:
+            dep_shared_bases.append(await _dep_shared_bases.Mock.start(router, member))
             await dep_shared_bases[-1].device.link(peppylib.ProducerRef(peppylib.testing.STANDALONE_CORE_NODE, instance_id), "shared_bases", peppylib.WriteAccess.OnDemand)
         session = await router.connect()
         # The daemon-clock stand-in lives on the fixture session under the
@@ -10292,32 +10346,32 @@ async def _start(setup, parameters, instance_id, node_dir, harness_clock, driven
         )
         if parameters is not None:
             standalone = standalone.with_parameters(parameters)
-        for member_instance_id in dep_driven_bases_member_ids:
-            standalone = standalone.with_bound_producer("driven_bases", _dep_driven_bases.MOCK_CORE_NODE, member_instance_id)
-        standalone = standalone.with_bound_producer("driven_base", _dep_driven_base.MOCK_CORE_NODE, _dep_driven_base.MOCK_INSTANCE_ID)
+        for member in dep_driven_bases_member_names:
+            standalone = standalone.with_bound_producer("driven_bases", _dep_driven_bases.MOCK_CORE_NODE, _dep_driven_bases.producer_ref_for(member).link_target())
+        standalone = standalone.with_bound_producer("driven_base", _dep_driven_base.MOCK_CORE_NODE, _dep_driven_base.producer_ref_for(dep_driven_base_target).link_target())
         if watched_base_vacant:
             standalone = standalone.with_vacant_producer_slot("watched_base")
         else:
-            standalone = standalone.with_bound_producer("watched_base", _dep_watched_base.MOCK_CORE_NODE, _dep_watched_base.MOCK_INSTANCE_ID)
-        for member_instance_id in dep_shared_bases_member_ids:
-            standalone = standalone.with_bound_producer("shared_bases", _dep_shared_bases.MOCK_CORE_NODE, member_instance_id)
+            standalone = standalone.with_bound_producer("watched_base", _dep_watched_base.MOCK_CORE_NODE, _dep_watched_base.producer_ref_for(dep_watched_base_target).link_target())
+        for member in dep_shared_bases_member_names:
+            standalone = standalone.with_bound_producer("shared_bases", _dep_shared_bases.MOCK_CORE_NODE, _dep_shared_bases.producer_ref_for(member).link_target())
         publisher_readiness = []
-        for member_instance_id in dep_driven_bases_member_ids:
+        for member in dep_driven_bases_member_names:
             publisher_readiness.append(peppylib.testing.PublisherReadiness(
                 target=peppylib.SenderTarget.contract("drive_link", "v1"),
                 topic="drive_setpoints",
-                device=_dep_driven_bases.producer_ref_for(member_instance_id),
+                device=_dep_driven_bases.producer_ref_for(member),
             ))
         publisher_readiness.append(peppylib.testing.PublisherReadiness(
             target=peppylib.SenderTarget.contract("drive_link", "v1"),
             topic="drive_setpoints",
-            device=_dep_driven_base.producer_ref_for(_dep_driven_base.MOCK_INSTANCE_ID),
+            device=_dep_driven_base.producer_ref_for(dep_driven_base_target),
         ))
-        for member_instance_id in dep_shared_bases_member_ids:
+        for member in dep_shared_bases_member_names:
             publisher_readiness.append(peppylib.testing.PublisherReadiness(
                 target=peppylib.SenderTarget.contract("drive_link", "v1"),
                 topic="drive_setpoints",
-                device=_dep_shared_bases.producer_ref_for(member_instance_id),
+                device=_dep_shared_bases.producer_ref_for(member),
             ))
         service_readiness = [clock.readiness()]
         core = await peppylib.testing.HarnessCore.start(
@@ -10341,7 +10395,1322 @@ async def _start(setup, parameters, instance_id, node_dir, harness_clock, driven
             session=session,
             router=router,
             instance_id=instance_id,
-            devices=Devices(drive=await core.device(session, "drive")),
+            devices=Devices(drive=core.device(session, "drive")),
+        )
+    except BaseException:
+        await router.shutdown()
+        raise
+
+================================================================
+EmittedTopic :: cameras/video_stream
+================================================================
+from dataclasses import dataclass
+from functools import lru_cache
+from importlib.resources import files
+import capnp
+import peppylib
+import types
+
+@lru_cache(maxsize=1)
+def _implements_cameras_video_stream_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "implements_cameras_video_stream_message.capnp"))
+
+@dataclass
+class MessageHeader:
+    stamp: float
+    frame_id: int
+
+TOPIC_NAME = "video_stream"
+QOS = peppylib.QoSProfile.SensorData
+RETENTION = peppylib.TopicRetention.live_only()
+
+def build_message(header: MessageHeader, encoding: str, width: int, frame: bytes) -> bytes:
+    capnp_msg = _implements_cameras_video_stream_message_capnp().ImplementsCamerasVideoStreamMessage.new_message()
+    builder_0 = capnp_msg.init("header")
+    timestamp_1 = peppylib.encoding.convert_time(header.stamp)
+    builder_2 = builder_0.init("stamp")
+    builder_2.sec = timestamp_1.sec
+    builder_2.nsec = timestamp_1.nsec
+    builder_0.frameId = header.frame_id
+    capnp_msg.encoding = encoding
+    capnp_msg.width = width
+    capnp_msg.frame = frame
+    return capnp_msg.to_bytes()
+
+async def declare_publisher(node_runner: peppylib.NodeRunner, endpoint: peppylib.DeviceEndpoint) -> peppylib.TopicPublisher:
+    """`endpoint` is an endpoint of this slot that `NodeRunner.open_endpoints` opened. What it serves ends when it is withdrawn."""
+    return await node_runner.declare_endpoint_publisher(
+        endpoint.at_slot("cameras"),
+        TOPIC_NAME,
+        QOS,
+        RETENTION,
+    )
+
+================================================================
+ExposedService :: cameras/enable_camera
+================================================================
+from dataclasses import dataclass
+from enum import Enum
+from functools import lru_cache
+from importlib.resources import files
+from typing import Callable
+from typing import Optional
+import capnp
+import peppylib
+import types
+
+@lru_cache(maxsize=1)
+def _implements_cameras_enable_camera_request_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "implements_cameras_enable_camera_request_message.capnp"))
+
+@lru_cache(maxsize=1)
+def _implements_cameras_enable_camera_response_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "implements_cameras_enable_camera_response_message.capnp"))
+
+@dataclass
+class Response:
+    enabled: bool
+    error_msg: Optional[str]
+
+@dataclass
+class RequestData:
+    enable: bool
+
+@dataclass
+class Request:
+    instance_id: str
+    core_node: str
+    data: RequestData
+
+SERVICE_NAME = "enable_camera"
+
+class FailureKind(str, Enum):
+    """A failure kind of this member: a kind of peppy, or a kind of its contract that it lists."""
+
+    ATTEMPT_FAILED = "attempt_failed"
+    "The attempt gave no result"
+    TIMEOUT = "timeout"
+    "The bound of the provider passed"
+    PRECONDITION_FAILED = "precondition_failed"
+    "A precondition failed"
+    RESOURCE_UNAVAILABLE = "resource_unavailable"
+    "A robot, limb or host is gone"
+    REJECTED = "rejected"
+    "The provider refused the goal, and no other kind says why"
+    LENS_COVERED = "lens_covered"
+    "The lens of the camera is covered"
+
+
+class Failure(peppylib.FailureError):
+    """Why this member refused or failed a goal, or gave an error reply.
+
+    A kind that this member declares, and a message for a person. The
+    constructor raises ValueError for any other kind, with the message in
+    its text, and TypeError for a message that is not a str. A service
+    handler raises or returns it to give an error reply of its kind.
+    """
+
+    kind: FailureKind
+    message: str
+
+    def __init__(self, kind: FailureKind | str, message: str) -> None:
+        if not isinstance(message, str):
+            raise TypeError(f"the message of a failure of {SERVICE_NAME} is a str, not {type(message).__name__}")
+        try:
+            parsed = FailureKind(kind)
+        except ValueError:
+            raise ValueError(f"{kind!r} is not a failure kind of {SERVICE_NAME} (message: {message!r})") from None
+        super().__init__(parsed.value, message)
+        self.kind = parsed
+        self.message = message
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Failure):
+            return NotImplemented
+        return self.kind is other.kind and self.message == other.message
+
+    def __hash__(self) -> int:
+        return hash((self.kind, self.message))
+
+    def __repr__(self) -> str:
+        return f"Failure({self.kind!r}, {self.message!r})"
+
+    def __str__(self) -> str:
+        return f"{self.kind.value}: {self.message}"
+
+
+def _deserialize_request(payload: bytes) -> RequestData:
+    with _implements_cameras_enable_camera_request_message_capnp().ImplementsCamerasEnableCameraRequestMessage.from_bytes(payload) as capnp_msg:
+        enable_0 = capnp_msg.enable
+        return RequestData(enable=enable_0)
+
+async def _handle_request_payload(payload: bytes, handler: Callable[[Request], Response | Failure], core_node: str, instance_id: str) -> bytes:
+    try:
+        request_data = _deserialize_request(payload)
+    except (ValueError, capnp.KjException) as error:
+        raise Failure(FailureKind.REJECTED, f"request does not decode: {error}") from None
+    request = Request(instance_id=instance_id, core_node=core_node, data=request_data)
+    try:
+        response = handler(request)
+        if hasattr(response, "__await__"):
+            response = await response
+    except peppylib.FailureError as error:
+        raise Failure(*error.args) from error
+    if isinstance(response, peppylib.FailureError):
+        raise Failure(*response.args) from None
+    capnp_msg = _implements_cameras_enable_camera_response_message_capnp().ImplementsCamerasEnableCameraResponseMessage.new_message()
+    capnp_msg.enabled = response.enabled
+    if response.error_msg is not None:
+        capnp_msg.errorMsg = response.error_msg
+    return capnp_msg.to_bytes()
+
+async def handle_requests(node_runner: peppylib.NodeRunner, endpoint: peppylib.DeviceEndpoint, handler: Callable[[Request], Response | Failure]) -> None:
+    """Answers each request of this service with `handler`.
+
+    The service listens once and serves until its request stream ends, so it
+    stays reachable between two requests. The response of the handler is a
+    success. A `Failure` that it raises or returns gives the caller an error
+    reply of its kind. So does any `peppylib.FailureError`, such as the
+    `Failure` of another member, when this member declares its kind. A request
+    that does not decode gets an error reply of the kind `rejected`, and any
+    other exception, or a kind that this member does not declare, one of the
+    kind `attempt_failed`. A reply that does not reach its caller is logged,
+    and the service answers the next request. Returns when the request stream
+    ends. Raises when the service cannot listen.
+    `endpoint` is an endpoint of this slot that `NodeRunner.open_endpoints`
+    opened. What it serves ends when it is withdrawn.
+    """
+    service = await node_runner.listen_at_endpoint(
+        endpoint.at_slot("cameras"),
+        SERVICE_NAME,
+    )
+    async def _on_request(request_context):
+        message = request_context.message
+        payload = message.payload
+        core_node = message.core_node
+        instance_id = message.instance_id
+        return await _handle_request_payload(payload, handler, core_node, instance_id)
+    await service.handle_requests(_on_request)
+
+================================================================
+ExposedAction :: cameras/move_arm
+================================================================
+from dataclasses import dataclass
+from enum import Enum
+from functools import lru_cache
+from importlib.resources import files
+from typing import Callable
+from typing import Literal
+from typing import Optional
+from typing import Self
+import capnp
+import peppylib
+import types
+
+@lru_cache(maxsize=1)
+def _implements_cameras_move_arm_goal_request_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "implements_cameras_move_arm_goal_request_message.capnp"))
+
+@lru_cache(maxsize=1)
+def _implements_cameras_move_arm_goal_response_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "implements_cameras_move_arm_goal_response_message.capnp"))
+
+@lru_cache(maxsize=1)
+def _implements_cameras_move_arm_result_response_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "implements_cameras_move_arm_result_response_message.capnp"))
+
+@lru_cache(maxsize=1)
+def _implements_cameras_move_arm_feedback_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "implements_cameras_move_arm_feedback_message.capnp"))
+
+ACTION_NAME = "move_arm"
+
+class FailureKind(str, Enum):
+    """A failure kind of this member: a kind of peppy, or a kind of its contract that it lists."""
+
+    ATTEMPT_FAILED = "attempt_failed"
+    "The attempt gave no result"
+    TIMEOUT = "timeout"
+    "The bound of the provider passed"
+    PRECONDITION_FAILED = "precondition_failed"
+    "A precondition failed"
+    RESOURCE_UNAVAILABLE = "resource_unavailable"
+    "A robot, limb or host is gone"
+    REJECTED = "rejected"
+    "The provider refused the goal, and no other kind says why"
+    LENS_COVERED = "lens_covered"
+    "The lens of the camera is covered"
+
+
+class Failure(peppylib.FailureError):
+    """Why this member refused or failed a goal, or gave an error reply.
+
+    A kind that this member declares, and a message for a person. The
+    constructor raises ValueError for any other kind, with the message in
+    its text, and TypeError for a message that is not a str. A service
+    handler raises or returns it to give an error reply of its kind.
+    """
+
+    kind: FailureKind
+    message: str
+
+    def __init__(self, kind: FailureKind | str, message: str) -> None:
+        if not isinstance(message, str):
+            raise TypeError(f"the message of a failure of {ACTION_NAME} is a str, not {type(message).__name__}")
+        try:
+            parsed = FailureKind(kind)
+        except ValueError:
+            raise ValueError(f"{kind!r} is not a failure kind of {ACTION_NAME} (message: {message!r})") from None
+        super().__init__(parsed.value, message)
+        self.kind = parsed
+        self.message = message
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Failure):
+            return NotImplemented
+        return self.kind is other.kind and self.message == other.message
+
+    def __hash__(self) -> int:
+        return hash((self.kind, self.message))
+
+    def __repr__(self) -> str:
+        return f"Failure({self.kind!r}, {self.message!r})"
+
+    def __str__(self) -> str:
+        return f"{self.kind.value}: {self.message}"
+
+@dataclass
+class GoalRequestData:
+    arm_id: int
+    desired_position: list[int]
+
+@dataclass
+class GoalRequest:
+    instance_id: str
+    core_node: str
+    data: GoalRequestData
+
+@dataclass
+class GoalResponse:
+    accepted: bool
+
+class GoalDecision:
+    """The decision of a goal handler: accept the goal, or refuse it with a failure."""
+
+    def __init__(self, response: GoalResponse | None, refusal: Failure | None) -> None:
+        """An accept with the declared `response`, or a refusal with no response.
+
+        Raises ValueError for both or neither. The refusal is parsed again as a
+        Failure of this member, which raises for a kind that this member does
+        not declare.
+        """
+        if (response is None) == (refusal is None):
+            raise ValueError("a goal decision is an accept with the declared GoalResponse, or a refusal with no response")
+        self.response = response
+        self.refusal = None if refusal is None else Failure(*refusal.args)
+
+    @staticmethod
+    def accept(response: GoalResponse) -> "GoalDecision":
+        """Accepts the goal and replies with the declared response."""
+        return GoalDecision(response, None)
+
+    @staticmethod
+    def refuse(kind: FailureKind, message: str) -> "GoalDecision":
+        """Refuses the goal with a failure kind that this member declares and a message.
+
+        Raises ValueError for any other kind, and TypeError for a message that
+        is not a str. A refusal carries no goal response.
+        """
+        return GoalDecision(None, Failure(kind, message))
+
+
+def _deserialize_goal_request(payload: bytes) -> GoalRequestData:
+    with _implements_cameras_move_arm_goal_request_message_capnp().ImplementsCamerasMoveArmGoalRequestMessage.from_bytes(payload) as capnp_msg:
+        arm_id_0 = capnp_msg.armId
+        desired_position_1 = list(capnp_msg.desiredPosition)
+        if len(desired_position_1) != 3:
+            raise ValueError("invalid fixed list length for field 'desired_position': expected 3, got " + str(len(desired_position_1)))
+        return GoalRequestData(arm_id=arm_id_0, desired_position=desired_position_1)
+
+async def _goal_answer(handler: Callable[[GoalRequest], GoalDecision], request: GoalRequest) -> "Failure | bytes":
+    """The answer of `handler` to the goal `request`: a refusal, or the encoded response of an accept.
+
+    The decision of `handler` is built again as a decision of this member,
+    so a decision that this member cannot send raises.
+    """
+    decision = handler(request)
+    if hasattr(decision, "__await__"):
+        decision = await decision
+    decision = GoalDecision(decision.response, decision.refusal)
+    if decision.refusal is not None:
+        return decision.refusal
+    response = decision.response
+    capnp_msg = _implements_cameras_move_arm_goal_response_message_capnp().ImplementsCamerasMoveArmGoalResponseMessage.new_message()
+    capnp_msg.accepted = response.accepted
+    return capnp_msg.to_bytes()
+
+class ActionHandle:
+    @classmethod
+    async def expose(cls, node_runner: peppylib.NodeRunner, endpoint: peppylib.DeviceEndpoint) -> Self:
+        """Serves this action, whose goals `handle_goal_next_request` gives.
+
+        `endpoint` is an endpoint of this slot that `NodeRunner.open_endpoints`
+        opened. What it serves ends when it is withdrawn.
+        """
+        inner = await node_runner.expose_at_endpoint(
+            endpoint.at_slot("cameras"),
+            ACTION_NAME,
+            True,
+        )
+        handle = cls()
+        handle._inner = inner
+        return handle
+
+    async def set_sender_grace(self, seconds: float) -> None:
+        """Sets the sender grace of the action, in seconds.
+
+        How long the action keeps the goals of a sender that is gone before they
+        receive their cancel signal, with the cause "sender_gone". Zero by
+        default. It applies to each sender found gone after the call.
+        """
+        await self._inner.set_sender_grace(seconds)
+
+    async def handle_goal_next_request(self, handler: Callable[[GoalRequest], GoalDecision]) -> "GoalContext | None":
+        """Answers the goals of this action with `handler` up to the next goal that it accepts.
+
+        Gives the context of that goal, or None when the goal stream closes.
+        Each refused goal is answered and skipped.
+        A goal request that does not decode is refused with the kind `rejected`.
+        A handler that raises, or that gives a decision that this action cannot
+        send, refuses the goal with the kind `attempt_failed` and the text of the
+        error.
+        """
+        while True:
+            pending = await self._inner.recv_next_goal()
+            if pending is None:
+                return None  # goal stream closed (node shutting down)
+            try:
+                request_data = _deserialize_goal_request(pending.request_bytes)
+            except (ValueError, capnp.KjException) as error:
+                await pending.refuse(FailureKind.REJECTED.value, f"goal request does not decode: {error}")
+                continue
+            request = GoalRequest(instance_id=pending.instance_id, core_node=pending.core_node, data=request_data)
+            try:
+                answer = await _goal_answer(handler, request)
+            except Exception as error:
+                answer = Failure(FailureKind.ATTEMPT_FAILED, f"the goal handler raised {type(error).__name__}: {error}")
+            if isinstance(answer, Failure):
+                await pending.refuse(answer.kind.value, answer.message)
+                continue
+            ctx = await pending.accept(answer)
+            return GoalContext(ctx, request)
+
+class GoalContext:
+    def __init__(self, inner, request: GoalRequest):
+        self._inner = inner
+        self._request = request
+
+    def request(self) -> GoalRequest:
+        return self._request
+    def goal_id(self) -> str:
+        return self._inner.goal_id
+    async def cancel_signal(self) -> None:
+        """Waits for the cancel signal of this goal.
+
+        A cancel request of its caller, the end of its sender, or the withdrawal of
+        the endpoint that serves the action sends it (see cancel_cause). React by
+        calling complete_cancelled.
+        """
+        await self._inner.cancel_signal()
+    def is_cancelled(self) -> bool:
+        return self._inner.is_cancelled()
+    def cancel_cause(self) -> Literal["caller", "sender_gone", "endpoint_withdrawn"] | None:
+        """Why this goal received its cancel signal; None before it did."""
+        return self._inner.cancel_cause
+    def cancel_reason(self) -> str | None:
+        """The reason that the cause of the cancel signal gives, for complete_cancelled.
+
+        "cancelled by its caller", "its sender is gone" or "its endpoint is
+        withdrawn"; None before the goal received its cancel signal.
+        """
+        return self._inner.cancel_reason
+    async def fail(self, kind: FailureKind, message: str) -> None:
+        """Ends the goal with the status failed, with no result.
+
+        A failure kind that this member declares and a message: raises
+        ValueError for any other kind, and TypeError for a message that is not
+        a str. The first of complete, fail and complete_cancelled ends the goal;
+        later calls do nothing.
+        """
+        failure = Failure(kind, message)
+        await self._inner.fail(failure.kind.value, failure.message)
+    async def publish_feedback(self, new_position: list[int]) -> None:
+        capnp_msg = _implements_cameras_move_arm_feedback_message_capnp().ImplementsCamerasMoveArmFeedbackMessage.new_message()
+        if len(new_position) != 3:
+            raise ValueError("invalid fixed list length for field 'new_position': expected 3, got " + str(len(new_position)))
+        capnp_msg.newPosition = new_position
+        payload = capnp_msg.to_bytes()
+        await self._inner.publish_feedback(payload)
+    async def complete(self, success: bool, error_msg: Optional[str]) -> None:
+        """Ends the goal with the status completed and its result: a success."""
+        capnp_msg = _implements_cameras_move_arm_result_response_message_capnp().ImplementsCamerasMoveArmResultResponseMessage.new_message()
+        capnp_msg.success = success
+        if error_msg is not None:
+            capnp_msg.errorMsg = error_msg
+        payload = capnp_msg.to_bytes()
+        await self._inner.complete(payload)
+    async def complete_cancelled(self, reason: str, success: bool, error_msg: Optional[str]) -> None:
+        """Ends the goal with the status cancelled, for `reason`, with its result."""
+        capnp_msg = _implements_cameras_move_arm_result_response_message_capnp().ImplementsCamerasMoveArmResultResponseMessage.new_message()
+        capnp_msg.success = success
+        if error_msg is not None:
+            capnp_msg.errorMsg = error_msg
+        payload = capnp_msg.to_bytes()
+        await self._inner.complete_cancelled(reason, payload)
+
+================================================================
+EmittedTopic :: spare_cameras/video_stream
+================================================================
+from dataclasses import dataclass
+from functools import lru_cache
+from importlib.resources import files
+import capnp
+import peppylib
+import types
+
+@lru_cache(maxsize=1)
+def _implements_spare_cameras_video_stream_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "implements_spare_cameras_video_stream_message.capnp"))
+
+@dataclass
+class MessageHeader:
+    stamp: float
+    frame_id: int
+
+TOPIC_NAME = "video_stream"
+QOS = peppylib.QoSProfile.SensorData
+RETENTION = peppylib.TopicRetention.live_only()
+
+def build_message(header: MessageHeader, encoding: str, width: int, frame: bytes) -> bytes:
+    capnp_msg = _implements_spare_cameras_video_stream_message_capnp().ImplementsSpareCamerasVideoStreamMessage.new_message()
+    builder_0 = capnp_msg.init("header")
+    timestamp_1 = peppylib.encoding.convert_time(header.stamp)
+    builder_2 = builder_0.init("stamp")
+    builder_2.sec = timestamp_1.sec
+    builder_2.nsec = timestamp_1.nsec
+    builder_0.frameId = header.frame_id
+    capnp_msg.encoding = encoding
+    capnp_msg.width = width
+    capnp_msg.frame = frame
+    return capnp_msg.to_bytes()
+
+async def declare_publisher(node_runner: peppylib.NodeRunner, endpoint: peppylib.DeviceEndpoint) -> peppylib.TopicPublisher:
+    """`endpoint` is an endpoint of this slot that `NodeRunner.open_endpoints` opened. What it serves ends when it is withdrawn."""
+    return await node_runner.declare_endpoint_publisher(
+        endpoint.at_slot("spare_cameras"),
+        TOPIC_NAME,
+        QOS,
+        RETENTION,
+    )
+
+================================================================
+ConsumedTopic :: bases/drive_setpoints
+================================================================
+from dataclasses import dataclass
+from functools import lru_cache
+from importlib.resources import files
+from typing import Optional, Tuple
+import capnp
+import peppylib
+import types
+
+@lru_cache(maxsize=1)
+def _implements_bases_drive_setpoints_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "implements_bases_drive_setpoints_message.capnp"))
+
+@dataclass
+class MessageTwist:
+    linear: float
+    angular: float
+
+@dataclass
+class Message:
+    motion_epoch: int
+    twist: MessageTwist
+
+
+def _deserialize_payload(payload: bytes) -> Message:
+    with _implements_bases_drive_setpoints_message_capnp().ImplementsBasesDriveSetpointsMessage.from_bytes(payload) as capnp_msg:
+        motion_epoch_0 = capnp_msg.motionEpoch
+        reader_1 = capnp_msg.twist
+        linear_2 = reader_1.linear
+        angular_3 = reader_1.angular
+        twist_4 = MessageTwist(linear=linear_2, angular=angular_3)
+        return Message(motion_epoch=motion_epoch_0, twist=twist_4)
+TOPIC_NAME = "drive_setpoints"
+LINK_ID = "bases"
+QOS = peppylib.QoSProfile.SensorData
+
+class Subscription:
+    """A held subscription to the commands of the writer that has the turn on this node. A command of any other writer never surfaces. Each message comes with its turn, which can end before the command is applied, and then the command must have no effect: keep the turn with the command, and change what the command changes only while the permit of `turn.try_apply()` is held. `turn.is_active()` answers whether an applied command may still have an effect."""
+
+    def __init__(self, inner) -> None:
+        self._inner = inner
+
+    async def next(self) -> Optional[Tuple[peppylib.Turn, Message]]:
+        item = await self._inner.on_next_message()
+        if item is None:
+            return None
+        turn, raw_message = item
+        message = _deserialize_payload(raw_message.payload)
+        return turn, message
+
+    def __aiter__(self) -> "Subscription":
+        return self
+
+    async def __anext__(self) -> Tuple[peppylib.Turn, Message]:
+        result = await self.next()
+        if result is None:
+            raise StopAsyncIteration
+        return result
+
+async def subscribe(node_runner: peppylib.NodeRunner, endpoint: peppylib.DeviceEndpoint) -> Subscription:
+    """Subscribe to the commands that the consumers of the contract send to this node on this topic. Call this once, then loop on `Subscription.next`. `endpoint` is an endpoint of this slot that `NodeRunner.open_endpoints` opened. What it serves ends when it is withdrawn."""
+    return Subscription(await node_runner.subscribe_commands(endpoint.at_slot("bases"), TOPIC_NAME, QOS))
+
+================================================================
+Fixture :: emitted_topics/cameras/video_stream
+================================================================
+"""Typed observation of the topic `video_stream`, which the node emits at each endpoint of its slot that it opens."""
+
+from dataclasses import dataclass
+from functools import lru_cache
+from importlib.resources import files
+from typing import Optional
+import capnp
+import peppylib
+import peppylib.testing
+import types
+
+TOPIC_NAME = "video_stream"
+FIXTURE_CORE_NODE = "fixture-core"
+FIXTURE_INSTANCE_ID = "fixture-observer"
+
+@lru_cache(maxsize=1)
+def _implements_cameras_video_stream_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "implements_cameras_video_stream_message.capnp"))
+
+@dataclass
+class MessageHeader:
+    stamp: float
+    frame_id: int
+
+@dataclass
+class Message:
+    header: MessageHeader
+    encoding: str
+    width: int
+    frame: bytes
+
+
+def _deserialize_message(payload: bytes) -> Message:
+    with _implements_cameras_video_stream_message_capnp().ImplementsCamerasVideoStreamMessage.from_bytes(payload) as capnp_msg:
+        reader_0 = capnp_msg.header
+        timestamp_1 = reader_0.stamp
+        stamp_2 = peppylib.encoding.convert_time_from_capnp(timestamp_1.sec, timestamp_1.nsec)
+        frame_id_3 = reader_0.frameId
+        header_4 = MessageHeader(stamp=stamp_2, frame_id=frame_id_3)
+        encoding_5 = capnp_msg.encoding
+        width_6 = capnp_msg.width
+        frame_7 = bytes(capnp_msg.frame)
+        return Message(header=header_4, encoding=encoding_5, width=width_6, frame=frame_7)
+
+class Subscription:
+    """A held subscription to the node's emissions on this topic.
+
+    It keeps the newest messages the test has not read, up to the queue size of
+    the topic's QoS tier, or its retention depth when that is larger: when the
+    queue is full, a new message drops the oldest unread one. A test can leave it
+    unread, and its unread messages never hold up the other messages to the
+    harness's session.
+    """
+
+    def __init__(self, inner, reader) -> None:
+        self._inner = inner
+        self._reader = reader
+
+    def stop(self) -> None:
+        """Ends the subscription and the link of its mocked reader to the endpoint."""
+        self._inner = None
+        self._reader.stop()
+
+    async def next(self) -> Optional[Message]:
+        """Awaits the node's next message on this topic; `None` once the fixture session closes."""
+        message = await self._inner.on_next_message()
+        if message is None:
+            return None
+        return _deserialize_message(message.payload)
+
+async def subscribe(harness, endpoint: str) -> Subscription:
+    """Subscribes to this topic at one endpoint, also before the node opens it, and links a mocked reader to the endpoint until `Subscription.stop`. `endpoint` names one of the endpoints of the slot: `<copy>.<part>`, or `<part>` outside a robot copy."""
+    producer = harness.node_endpoint(f"cameras/{endpoint}")
+    inner = await peppylib.TopicMessenger.subscribe(
+        harness.session,
+        FIXTURE_CORE_NODE,
+        FIXTURE_INSTANCE_ID,
+        peppylib.SenderTarget.contract("camera_feed", "v1"),
+        TOPIC_NAME,
+        producer,
+        peppylib.QoSProfile.SensorData,
+        retention=peppylib.TopicRetention.live_only(),
+        buffer=peppylib.TopicBuffer.KeepLatest,
+    )
+    await harness._wait_publisher_ready(peppylib.testing.PublisherReadiness(
+        target=peppylib.SenderTarget.contract("camera_feed", "v1"),
+        topic=TOPIC_NAME,
+        link_id=producer.endpoint.to_wire_segment(),
+    ))
+    reader = await harness.reader_as(FIXTURE_INSTANCE_ID, str(producer.endpoint))
+    return Subscription(inner, reader)
+
+================================================================
+Fixture :: emitted_topics/spare_cameras/video_stream
+================================================================
+"""Typed observation of the topic `video_stream`, which the node emits at each endpoint of its slot that it opens."""
+
+from dataclasses import dataclass
+from functools import lru_cache
+from importlib.resources import files
+from typing import Optional
+import capnp
+import peppylib
+import peppylib.testing
+import types
+
+TOPIC_NAME = "video_stream"
+FIXTURE_CORE_NODE = "fixture-core"
+FIXTURE_INSTANCE_ID = "fixture-observer"
+
+@lru_cache(maxsize=1)
+def _implements_spare_cameras_video_stream_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "implements_spare_cameras_video_stream_message.capnp"))
+
+@dataclass
+class MessageHeader:
+    stamp: float
+    frame_id: int
+
+@dataclass
+class Message:
+    header: MessageHeader
+    encoding: str
+    width: int
+    frame: bytes
+
+
+def _deserialize_message(payload: bytes) -> Message:
+    with _implements_spare_cameras_video_stream_message_capnp().ImplementsSpareCamerasVideoStreamMessage.from_bytes(payload) as capnp_msg:
+        reader_0 = capnp_msg.header
+        timestamp_1 = reader_0.stamp
+        stamp_2 = peppylib.encoding.convert_time_from_capnp(timestamp_1.sec, timestamp_1.nsec)
+        frame_id_3 = reader_0.frameId
+        header_4 = MessageHeader(stamp=stamp_2, frame_id=frame_id_3)
+        encoding_5 = capnp_msg.encoding
+        width_6 = capnp_msg.width
+        frame_7 = bytes(capnp_msg.frame)
+        return Message(header=header_4, encoding=encoding_5, width=width_6, frame=frame_7)
+
+class Subscription:
+    """A held subscription to the node's emissions on this topic.
+
+    It keeps the newest messages the test has not read, up to the queue size of
+    the topic's QoS tier, or its retention depth when that is larger: when the
+    queue is full, a new message drops the oldest unread one. A test can leave it
+    unread, and its unread messages never hold up the other messages to the
+    harness's session.
+    """
+
+    def __init__(self, inner, reader) -> None:
+        self._inner = inner
+        self._reader = reader
+
+    def stop(self) -> None:
+        """Ends the subscription and the link of its mocked reader to the endpoint."""
+        self._inner = None
+        self._reader.stop()
+
+    async def next(self) -> Optional[Message]:
+        """Awaits the node's next message on this topic; `None` once the fixture session closes."""
+        message = await self._inner.on_next_message()
+        if message is None:
+            return None
+        return _deserialize_message(message.payload)
+
+async def subscribe(harness, endpoint: str) -> Subscription:
+    """Subscribes to this topic at one endpoint, also before the node opens it, and links a mocked reader to the endpoint until `Subscription.stop`. `endpoint` names one of the endpoints of the slot: `<copy>.<part>`, or `<part>` outside a robot copy."""
+    producer = harness.node_endpoint(f"spare_cameras/{endpoint}")
+    inner = await peppylib.TopicMessenger.subscribe(
+        harness.session,
+        FIXTURE_CORE_NODE,
+        FIXTURE_INSTANCE_ID,
+        peppylib.SenderTarget.contract("camera_feed", "v1"),
+        TOPIC_NAME,
+        producer,
+        peppylib.QoSProfile.SensorData,
+        retention=peppylib.TopicRetention.live_only(),
+        buffer=peppylib.TopicBuffer.KeepLatest,
+    )
+    await harness._wait_publisher_ready(peppylib.testing.PublisherReadiness(
+        target=peppylib.SenderTarget.contract("camera_feed", "v1"),
+        topic=TOPIC_NAME,
+        link_id=producer.endpoint.to_wire_segment(),
+    ))
+    reader = await harness.reader_as(FIXTURE_INSTANCE_ID, str(producer.endpoint))
+    return Subscription(inner, reader)
+
+================================================================
+Fixture :: exposed_services/cameras/enable_camera
+================================================================
+"""Identity-explicit caller for the node's exposed service `enable_camera`: polls from the fixture session, pinned to the node under test, gating on reachability first (the fixture session is a fresh caller)."""
+
+from functools import lru_cache
+from importlib.resources import files
+from peppygen.exposed_services.cameras import enable_camera as _production
+import capnp
+import peppylib
+import peppylib.testing
+import types
+
+SERVICE_NAME = "enable_camera"
+FIXTURE_CORE_NODE = "fixture-core"
+FIXTURE_INSTANCE_ID = "fixture-observer"
+
+FailureKind = _production.FailureKind
+Failure = _production.Failure
+
+@lru_cache(maxsize=1)
+def _implements_cameras_enable_camera_request_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "implements_cameras_enable_camera_request_message.capnp"))
+
+def _serialize_request(value: _production.RequestData) -> bytes:
+    capnp_msg = _implements_cameras_enable_camera_request_message_capnp().ImplementsCamerasEnableCameraRequestMessage.new_message()
+    capnp_msg.enable = value.enable
+    return capnp_msg.to_bytes()
+
+RequestData = _production.RequestData
+
+@lru_cache(maxsize=1)
+def _implements_cameras_enable_camera_response_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "implements_cameras_enable_camera_response_message.capnp"))
+
+
+def _deserialize_response(payload: bytes) -> _production.Response:
+    with _implements_cameras_enable_camera_response_message_capnp().ImplementsCamerasEnableCameraResponseMessage.from_bytes(payload) as capnp_msg:
+        enabled_0 = capnp_msg.enabled
+        if capnp_msg._has("errorMsg"):
+            error_msg_1 = capnp_msg.errorMsg
+        else:
+            error_msg_1 = None
+        return _production.Response(enabled=enabled_0, error_msg=error_msg_1)
+
+Response = _production.Response
+
+async def poll(harness, endpoint: str, request: _production.RequestData, timeout: float) -> _production.Response:
+    """Polls the node's exposed service `enable_camera` once from the fixture session (a fresh, identity-explicit caller pinned to the node under test), gating on reachability first. `timeout` bounds the reachability gate and the poll individually. An error reply of the node raises the member's `Failure`. `endpoint` names one of the endpoints of the slot: `<copy>.<part>`, or `<part>` outside a robot copy."""
+    producer = harness.node_endpoint(f"cameras/{endpoint}")
+    await peppylib.testing.wait_service_reachable(
+        harness.session,
+        FIXTURE_CORE_NODE,
+        FIXTURE_INSTANCE_ID,
+        peppylib.SenderTarget.contract("camera_feed", "v1"),
+        SERVICE_NAME,
+        producer,
+        timeout,
+    )
+    try:
+        response_message = await peppylib.ServiceMessenger.poll(
+            harness.session,
+            FIXTURE_CORE_NODE,
+            FIXTURE_INSTANCE_ID,
+            peppylib.SenderTarget.contract("camera_feed", "v1"),
+            SERVICE_NAME,
+            producer,
+            _serialize_request(request),
+            timeout,
+        )
+    except peppylib.FailureError as error:
+        raise Failure(*error.args) from None
+    return _deserialize_response(response_message.payload)
+
+================================================================
+Fixture :: exposed_actions/cameras/move_arm
+================================================================
+"""Identity-explicit caller for the node's exposed action `move_arm`: drives the full goal lifecycle from the fixture session, pinned to the node under test, gating on reachability first."""
+
+from dataclasses import dataclass
+from enum import IntEnum
+from functools import lru_cache
+from importlib.resources import files
+from peppygen.exposed_actions.cameras import move_arm as _production
+from typing import Optional
+import capnp
+import peppylib
+import peppylib.testing
+import types
+
+ACTION_NAME = "move_arm"
+FIXTURE_CORE_NODE = "fixture-core"
+FIXTURE_INSTANCE_ID = "fixture-observer"
+
+FailureKind = _production.FailureKind
+Failure = _production.Failure
+
+@lru_cache(maxsize=1)
+def _implements_cameras_move_arm_goal_request_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "implements_cameras_move_arm_goal_request_message.capnp"))
+
+def _serialize_goal_request(value: _production.GoalRequestData) -> bytes:
+    capnp_msg = _implements_cameras_move_arm_goal_request_message_capnp().ImplementsCamerasMoveArmGoalRequestMessage.new_message()
+    capnp_msg.armId = value.arm_id
+    if len(value.desired_position) != 3:
+        raise ValueError("invalid fixed list length for field 'desired_position': expected 3, got " + str(len(value.desired_position)))
+    capnp_msg.desiredPosition = value.desired_position
+    return capnp_msg.to_bytes()
+
+GoalRequestData = _production.GoalRequestData
+
+@lru_cache(maxsize=1)
+def _implements_cameras_move_arm_goal_response_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "implements_cameras_move_arm_goal_response_message.capnp"))
+
+
+def _deserialize_goal_response(payload: bytes) -> _production.GoalResponse:
+    with _implements_cameras_move_arm_goal_response_message_capnp().ImplementsCamerasMoveArmGoalResponseMessage.from_bytes(payload) as capnp_msg:
+        accepted_0 = capnp_msg.accepted
+        return _production.GoalResponse(accepted=accepted_0)
+
+GoalResponse = _production.GoalResponse
+
+class CancelState(IntEnum):
+    SIGNALLED = 0
+    ALREADY_TERMINAL = 1
+    UNKNOWN = 2
+
+@dataclass
+class CancelResponse:
+    core_node: str
+    instance_id: str
+    state: CancelState
+
+class ResultStatus(IntEnum):
+    COMPLETED = 0
+    CANCELLED = 1
+    ABANDONED = 2
+    EXPIRED = 3
+    FAILED = 4
+
+@lru_cache(maxsize=1)
+def _implements_cameras_move_arm_result_response_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "implements_cameras_move_arm_result_response_message.capnp"))
+
+@dataclass
+class ResultData:
+    success: bool
+    error_msg: Optional[str]
+
+
+def _deserialize_result(payload: bytes) -> ResultData:
+    with _implements_cameras_move_arm_result_response_message_capnp().ImplementsCamerasMoveArmResultResponseMessage.from_bytes(payload) as capnp_msg:
+        success_0 = capnp_msg.success
+        if capnp_msg._has("errorMsg"):
+            error_msg_1 = capnp_msg.errorMsg
+        else:
+            error_msg_1 = None
+        return ResultData(success=success_0, error_msg=error_msg_1)
+
+@dataclass
+class ResultResponse:
+    core_node: str
+    instance_id: str
+    status: ResultStatus
+    data: Optional[ResultData]
+    failure: Optional[Failure]
+    cancel_reason: Optional[str]
+
+@lru_cache(maxsize=1)
+def _implements_cameras_move_arm_feedback_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "implements_cameras_move_arm_feedback_message.capnp"))
+
+@dataclass
+class Feedback:
+    new_position: list[int]
+
+
+def _deserialize_feedback(payload: bytes) -> Feedback:
+    with _implements_cameras_move_arm_feedback_message_capnp().ImplementsCamerasMoveArmFeedbackMessage.from_bytes(payload) as capnp_msg:
+        new_position_0 = list(capnp_msg.newPosition)
+        if len(new_position_0) != 3:
+            raise ValueError("invalid fixed list length for field 'new_position': expected 3, got " + str(len(new_position_0)))
+        return Feedback(new_position=new_position_0)
+
+class GoalHandle:
+    """A goal in flight against the node's action `move_arm`; construct with `send_goal`. Attributes: `accepted` (whether the node accepted the goal), `refusal` (the `Failure` of a refused goal, else `None`), `data` (the decoded goal response of an accepted goal, else `None`)."""
+
+    async def on_next_feedback(self) -> Feedback:
+        """Receives the next decoded feedback message for this goal.
+
+        Raises RuntimeError when the node closed the stream cleanly
+        (end-of-stream sentinel), ConnectionError when the node instance
+        disappeared without closing it, in which case get_result resolves to
+        ResultStatus.ABANDONED, and peppylib.FeedbackOverflowError when this
+        caller fell behind by more unread messages than its bound.
+        """
+        feedback = await self._inner.on_next_feedback()
+        return _deserialize_feedback(feedback.payload)
+
+    async def cancel_goal(self, timeout: float) -> CancelResponse:
+        """Requests cancellation of this goal."""
+        reply = await peppylib.ActionMessenger.cancel_goal(
+            self._messenger,
+            self._inner,
+            timeout,
+        )
+        return CancelResponse(
+            core_node=reply.core_node,
+            instance_id=reply.instance_id,
+            state=CancelState(reply.state),
+        )
+
+    async def get_result(self, timeout: float) -> ResultResponse:
+        """Retrieves the goal's terminal result."""
+        reply = await peppylib.ActionMessenger.request_result(
+            self._messenger,
+            self._inner,
+            timeout,
+        )
+        status = ResultStatus(reply.status)
+        failure = None
+        if status is ResultStatus.FAILED:
+            failure = Failure(reply.failure_kind, reply.failure_message)
+        data = None
+        if status in (ResultStatus.COMPLETED, ResultStatus.CANCELLED):
+            data = _deserialize_result(reply.body)
+        return ResultResponse(
+            core_node=reply.core_node,
+            instance_id=reply.instance_id,
+            status=status,
+            data=data,
+            failure=failure,
+            cancel_reason=reply.cancel_reason,
+        )
+
+async def send_goal(harness, endpoint: str, request: _production.GoalRequestData, timeout: float, feedback_bound: Optional[int] = None) -> GoalHandle:
+    """Sends a goal to the node from the fixture session (a fresh, identity-explicit caller pinned to the node under test), gating on reachability first, and decodes the admission reply. The handle keeps up to `feedback_bound` unread feedback messages (None takes the default of peppylib). `endpoint` names one of the endpoints of the slot: `<copy>.<part>`, or `<part>` outside a robot copy."""
+    producer = harness.node_endpoint(f"cameras/{endpoint}")
+    await peppylib.testing.wait_action_reachable(
+        harness.session,
+        FIXTURE_CORE_NODE,
+        FIXTURE_INSTANCE_ID,
+        peppylib.SenderTarget.contract("camera_feed", "v1"),
+        ACTION_NAME,
+        producer,
+        timeout,
+    )
+    user_goal_payload = _serialize_goal_request(request)
+    inner = await peppylib.ActionMessenger.send_goal(
+        harness.session,
+        FIXTURE_CORE_NODE,
+        FIXTURE_INSTANCE_ID,
+        peppylib.SenderTarget.contract("camera_feed", "v1"),
+        ACTION_NAME,
+        producer,
+        user_goal_payload,
+        feedback_bound,
+        timeout,
+    )
+    handle = GoalHandle()
+    handle._messenger = harness.session
+    handle._inner = inner
+    handle.accepted = inner.accepted
+    handle.refusal = None if inner.accepted else Failure(inner.refusal_kind, inner.refusal_message)
+    handle.data = _deserialize_goal_response(inner.goal_reply_body) if inner.accepted else None
+    return handle
+
+================================================================
+Fixture :: consumed_topics/bases/drive_setpoints
+================================================================
+"""Typed commands to the node on `drive_setpoints`: a mocked writer sends them, which `Harness.device` links to the node."""
+
+from functools import lru_cache
+from importlib.resources import files
+from peppygen.consumed_topics.bases import drive_setpoints as _production
+import capnp
+import peppylib
+import peppylib.testing
+import types
+
+Message = _production.Message
+
+@lru_cache(maxsize=1)
+def _implements_bases_drive_setpoints_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "implements_bases_drive_setpoints_message.capnp"))
+
+def _serialize_message(value: _production.Message) -> bytes:
+    capnp_msg = _implements_bases_drive_setpoints_message_capnp().ImplementsBasesDriveSetpointsMessage.new_message()
+    capnp_msg.motionEpoch = value.motion_epoch
+    builder_0 = capnp_msg.init("twist")
+    builder_0.linear = value.twist.linear
+    builder_0.angular = value.twist.angular
+    return capnp_msg.to_bytes()
+
+class Publisher:
+    """The commands of one mocked writer on `drive_setpoints`."""
+
+    def __init__(self, core) -> None:
+        self._core = core
+
+    @classmethod
+    async def declare(cls, writer: peppylib.testing.MockWriter) -> "Publisher":
+        """Declares the publisher of `writer`, which `HarnessDevice.writer_as` links to the device."""
+        return cls(await writer.publisher("drive_setpoints", peppylib.QoSProfile.SensorData))
+
+    async def publish(self, message: _production.Message) -> None:
+        """Publishes one command under the turn that the writer has now, or under none while it has none. The first publish waits for the subscription of the device."""
+        await self._core.publish(_serialize_message(message))
+
+    async def publish_in_turn(self, turn: int, message: _production.Message) -> None:
+        """Publishes one command under `turn`, which may have ended: a late command that the device must drop."""
+        await self._core.publish_in_turn(turn, _serialize_message(message))
+
+
+================================================================
+Fixture :: harness
+================================================================
+"""Generated test harness: ephemeral router + started mocks + seeded StandaloneConfig + the node running in-process behind the readiness barriers. Construct with `start(...)`."""
+
+from peppygen import parameters as _parameters
+import os
+import peppylib
+import peppylib.testing
+
+FIXTURE_CORE_NODE = "fixture-core"
+FIXTURE_INSTANCE_ID = "fixture-observer"
+NODE_NAME = "simulator_node"
+NODE_TAG = "v1"
+_NODE_CONFIG_FILE = "peppy.json5"
+_SYNC_TIME_NODE_DIR = "<NODE_DIR>"
+_DEFAULT_PARAMETERS = {}
+
+def _hydrate_parameters(parameters):
+    """The typed Parameters `setup` receives: the caller's override
+    verbatim, or the schema defaults hydrated the way `NodeBuilder().run`
+    would hydrate them."""
+    if parameters is not None:
+        return parameters
+    if _DEFAULT_PARAMETERS is None:
+        return None
+    return _parameters.Parameters.from_dict(_DEFAULT_PARAMETERS)
+
+class DepMocks:
+    """One attribute per mocked dependency slot."""
+
+class PairingMocks:
+    """One attribute per mocked pairing slot."""
+
+class ObservedMocks:
+    """One attribute per mocked observer slot."""
+
+# Aggregates the three namespace classes above and tears the whole set down.
+# Node-invariant, so it lives in peppylib.testing; bound here under its
+# historical name so `harness.mocks`'s type stays importable from this module.
+Mocks = peppylib.testing.Mocks
+
+class Emitted:
+    """Typed subscriptions to the node's emitted topics, opened before the node booted (so its very first publish is captured). Each keeps the newest messages the test has not read and never holds up the harness's session."""
+
+class Harness:
+    """Generated test harness: ephemeral router + started mocks + seeded `StandaloneConfig` + the node running in-process behind the readiness barriers. Construct with `start(...)`; tear down with `await shutdown()` (or let `async with start(...)` do it)."""
+
+    def __init__(
+        self, core, mocks, emitted, clock, session, router, instance_id, devices=None
+    ) -> None:
+        self._core = core
+        #: Every started mock, one attribute-group per namespace.
+        self.mocks = mocks
+        #: Observation subscriptions to the node's own emissions.
+        self.emitted = emitted
+        #: The daemon-clock stand-in serving `peppylib.clock.synchronize` and
+        #: the `clock` topic, in the shape the `clock` argument asked for. The
+        #: service answers wall time in every mode (skewable via
+        #: `set_offset_ns`); `await clock.tick(...)` drives the simulated domain,
+        #: is only accepted under `clock="consumer"`, and returns once the
+        #: instance's clock has read the tick.
+        self.clock = clock
+        #: The fixture caller/observer session (not the node's).
+        self.session = session
+        self._router = router
+        #: The node-under-test's instance id.
+        self.instance_id = instance_id
+        #: The node as the device of mocked writers, one per implementation slot
+        #: that takes commands at its one endpoint, or `None` without such a slot.
+        self.devices = devices
+
+    @property
+    def node_runner(self):
+        """The running node, for calling its runtime surface directly."""
+        return self._core.node_runner
+
+    def node_producer_ref(self) -> peppylib.ProducerRef:
+        """The node-under-test's wire identity."""
+        return peppylib.ProducerRef(self._core.bound_core_node(), self.instance_id)
+
+    def node_endpoint(self, name: str) -> peppylib.ProducerRef:
+        """The address of the endpoint `name` of the node under test: `<slot>` at an
+        implementation slot that offers one endpoint, and `<slot>/<endpoint>` at one
+        that offers several."""
+        return peppylib.testing.node_endpoint(self.instance_id, name)
+
+    async def reader_as(self, instance_id: str, name: str) -> peppylib.testing.HarnessReader:
+        """Links the mocked reader `instance_id` to the endpoint `name` of the node,
+        also before the node opens it, until `HarnessReader.stop`:
+        `DeviceEndpoint.is_linked` answers whether one is linked. `name` is the one of
+        `node_endpoint`."""
+        return await self._core.reader_as(instance_id, name)
+
+    def device(self, name: str) -> peppylib.testing.HarnessDevice:
+        """The endpoint `name` that the node has open, as the device of the mocked
+        writers that `writer_as` links to it. `name` is the one of `node_endpoint`."""
+        return self._core.device(self.session, name)
+
+    async def _wait_publisher_ready(self, probe: peppylib.testing.PublisherReadiness) -> None:
+        await self._core.wait_publisher_ready(probe)
+
+    def setup_finished(self) -> bool:
+        """Whether the node's `setup` has returned."""
+        return self._core.setup_finished()
+
+    async def shutdown(self) -> None:
+        """Tears the fixture down in lifecycle order: node convergence
+        (cancel -> bounded setup await -> shutdown hooks, propagating a setup
+        error or the failure that ended the node), then the clock stand-in, the
+        fixture session and the mocks, then the router."""
+        try:
+            await self._core.shutdown()
+        finally:
+            clock = self.clock
+            self.clock = None
+            if clock is not None:
+                await clock.close()
+            self.emitted = None
+            self.devices = None
+            self.session = None
+            mocks = self.mocks
+            self.mocks = None
+            if mocks is not None:
+                await mocks.stop_all()
+            router = self._router
+            self._router = None
+            if router is not None:
+                await router.shutdown()
+
+class _HarnessStart:
+    """What `start` returns: awaitable (`harness = await start(...)`) and async context manager (`async with start(...) as harness:`, shutdown runs even when the test body fails)."""
+
+    def __init__(self, coro) -> None:
+        self._coro = coro
+        self._harness = None
+
+    def __await__(self):
+        return self._coro.__await__()
+
+    async def __aenter__(self) -> Harness:
+        self._harness = await self._coro
+        return self._harness
+
+    async def __aexit__(self, exc_type, exc, tb) -> None:
+        harness = self._harness
+        self._harness = None
+        if harness is not None:
+            await harness.shutdown()
+
+def start(setup, *, parameters=None, instance_id=None, node_dir=None, clock="wall"):
+    """Boots the full fixture: ephemeral router + started mocks + seeded
+    StandaloneConfig + the node running in-process behind the readiness
+    barriers. `setup` is the node's real entry point (the exact
+    `async def setup(params, node_runner)` shape `NodeBuilder().run`
+    takes), spawned only after every readiness barrier passed.
+
+    Usable both ways:
+
+        harness = await start(setup)   # then: await harness.shutdown()
+        async with start(setup) as harness: ...   # shutdown on exit
+
+    `parameters` is the typed `peppygen.parameters.Parameters` override
+    (`None` uses the schema defaults); `instance_id` overrides the unique
+    generated one; `node_dir` points at the directory holding the node's
+    peppy.json5 when neither the working directory nor the sync-time path
+    resolves it; `clock` is which clock the node boots on, the test-side
+    spelling of a deployment's `framework.clock`. `"wall"` (the default)
+    reads OS wall time, which the harness clock ticks like a daemon.
+    `"consumer"` binds the node to the harness's simulated domain, where
+    `peppygen.clock.now_ns` reads no time until the test advances it with
+    `await harness.clock.tick(...)`, which returns once the instance's clock
+    has read the tick. `"publisher"` makes the node the
+    instance supplying that domain: it publishes its own instants and the
+    test reads them back with
+    `peppylib.clock.subscribe(harness.node_runner, peppylib.TopicBuffer.KeepLatest)`,
+    which keeps the newest ticks and never holds up the node's session when the
+    test reads late.
+    """
+    return _HarnessStart(_start(setup, parameters, instance_id, node_dir, clock))
+
+async def _start(setup, parameters, instance_id, node_dir, harness_clock) -> Harness:
+    node_dir = peppylib.testing.resolve_node_dir(node_dir, _SYNC_TIME_NODE_DIR, _NODE_CONFIG_FILE)
+    if instance_id is None:
+        instance_id = peppylib.testing.unique_test_instance_id()
+    router = await peppylib.testing.EphemeralRouter.start()
+    try:
+        session = await router.connect()
+        # The daemon-clock stand-in lives on the fixture session under the
+        # standalone core-node identity, where the node's `synchronize` polls
+        # and its clock subscription listens.
+        clock = await peppylib.testing.MockClock.start(
+            session,
+            peppylib.testing.STANDALONE_CORE_NODE,
+            peppylib.testing.MOCK_CLOCK_INSTANCE_ID,
+            harness_clock,
+        )
+        standalone = (
+            peppylib.StandaloneConfig()
+            .with_messaging(router.host, router.port)
+            .with_instance_id(instance_id)
+            .with_clock(clock.binding())
+        )
+        if parameters is not None:
+            standalone = standalone.with_parameters(parameters)
+        publisher_readiness = []
+        service_readiness = [clock.readiness()]
+        core = await peppylib.testing.HarnessCore.start(
+            os.path.join(node_dir, _NODE_CONFIG_FILE),
+            standalone,
+            publisher_readiness,
+            setup,
+            parameters=_hydrate_parameters(parameters),
+            service_readiness=service_readiness,
+        )
+        await clock.attach(core.node_runner)
+        return Harness(
+            core=core,
+            mocks=Mocks(
+                deps=DepMocks(),
+                pairings=PairingMocks(),
+                observed=ObservedMocks(),
+            ),
+            emitted=Emitted(),
+            clock=clock,
+            session=session,
+            router=router,
+            instance_id=instance_id,
         )
     except BaseException:
         await router.shutdown()

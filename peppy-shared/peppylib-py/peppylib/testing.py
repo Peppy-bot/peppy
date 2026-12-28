@@ -42,6 +42,7 @@ from peppylib import (
     ActionMessenger,
     ConcurrentAction,
     DropWait,
+    EndpointRef,
     GoalContext,
     MessengerHandle,
     NodeRunner,
@@ -111,6 +112,22 @@ def unique_test_instance_id() -> str:
     supplied. Generated harnesses call this rather than each carrying their
     own counter, so ids from different nodes in one process cannot collide."""
     return f"test-{os.getpid()}-{next(_INSTANCE_COUNTER)}"
+
+
+def mock_address(target: str, default_slot: str) -> tuple[str, EndpointRef]:
+    """The instance id and the endpoint of the mock that a test names by
+    ``target``, written as a launcher writes the target of a link:
+    ``<instance_id>/<slot>/<endpoint>``, ``<instance_id>/<slot>``, or
+    ``<instance_id>`` for the slot ``default_slot``."""
+    instance_id, names_endpoint, endpoint = target.partition("/")
+    return instance_id, EndpointRef(endpoint if names_endpoint else default_slot)
+
+
+def node_endpoint(instance_id: str, name: str) -> ProducerRef:
+    """The address of the endpoint ``name`` of the node under test, which runs
+    as ``instance_id``: ``<slot>``, or ``<slot>/<endpoint>`` for a named
+    endpoint."""
+    return ProducerRef(STANDALONE_CORE_NODE, instance_id, name)
 
 
 def resolve_node_dir(
@@ -1189,8 +1206,9 @@ class PublisherReadiness:
 
     target: SenderTarget
     topic: str
-    #: The node's own producer-side link_id for slot-scoped publishers
-    #: (pairing slots); ``None`` for plain emitted topics.
+    #: The node's own producer-side link_id for slot-scoped publishers: a
+    #: pairing slot, or the wire segment of the endpoint of a contract topic;
+    #: ``None`` for a topic of the node itself.
     link_id: str | None = None
     #: The mock peer a pairing publisher addresses; ``None`` for plain
     #: emitted topics.
@@ -1305,24 +1323,7 @@ class HarnessCore:
         # observed topic, on the node's session, with the identical keyexpr
         # the node's publisher will use.
         for probe in publisher_readiness:
-            matched = await _wait_for_matching_subscriber(
-                messenger,
-                core_node,
-                instance_id,
-                probe.target,
-                probe.topic,
-                probe.link_id,
-                probe.peer,
-                probe.device,
-                READINESS_TIMEOUT,
-            )
-            if not matched:
-                raise RuntimeError(
-                    f"readiness barrier: the harness subscription for topic "
-                    f"`{probe.topic}` (link_id {probe.link_id!r}) was not visible to the "
-                    f"node's session within {READINESS_TIMEOUT}s; the mesh never routed "
-                    "it — this is a harness/mock wiring bug, not a node bug"
-                )
+            await _wait_publisher_ready(node_runner, probe)
 
         # Reachability barrier for mocked services/actions: the node is a
         # fresh caller, so gate its session's discovery of each mock
@@ -1375,6 +1376,12 @@ class HarnessCore:
         before the node offers it, for as long as the answer is kept."""
         return await self._device.reader_as(instance_id, name)
 
+    async def wait_publisher_ready(self, probe: PublisherReadiness) -> None:
+        """Wait until a publish of the node on the topic of ``probe`` reaches
+        the subscription that a test just opened, as the barrier before the
+        ``setup`` does for the subscriptions of the harness."""
+        await _wait_publisher_ready(self._node_runner, probe)
+
     def setup_finished(self) -> bool:
         """Whether the spawned ``setup`` has already returned (many setups
         register their loops and return immediately; long-running ones never
@@ -1406,3 +1413,26 @@ class HarnessCore:
         if setup_error is not None:
             raise setup_error
         self._node_runner.raise_failure()
+
+
+async def _wait_publisher_ready(
+    node_runner: NodeRunner, probe: PublisherReadiness
+) -> None:
+    matched = await _wait_for_matching_subscriber(
+        node_runner.messenger(),
+        node_runner.bound_core_node(),
+        node_runner.bound_instance_id(),
+        probe.target,
+        probe.topic,
+        probe.link_id,
+        probe.peer,
+        probe.device,
+        READINESS_TIMEOUT,
+    )
+    if not matched:
+        raise RuntimeError(
+            f"readiness barrier: the harness subscription for topic `{probe.topic}` "
+            f"(link_id {probe.link_id!r}) was not visible to the node's session within "
+            f"{READINESS_TIMEOUT}s; the mesh never routed it, which is a wiring bug of "
+            "the harness or the mock and not a bug of the node"
+        )

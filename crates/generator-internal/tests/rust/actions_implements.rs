@@ -1,8 +1,7 @@
 //! Generator-level test that a node exposing the same action `move_arm` both
 //! natively and via two contract-backed slots (`arm:v1`, `arm:v2`, each with a
-//! `ContractOrigin`) produces distinct generated files AND each
-//! `peppylib::messaging::ConcurrentAction::expose` call inside those files
-//! passes the matching `contract_name`/`contract_tag` literals.
+//! `ContractOrigin`) produces distinct generated files, each of which serves
+//! its action at its own address: the endpoint of the slot, or the node.
 
 use crate::helpers::{generate_test_peppygen_lib, prepare_directories};
 use crate::implements_fixtures::{contract_backed_action, make_move_arm_action};
@@ -45,10 +44,8 @@ const NODE_CONFIG: &str = r#"{
 ///      stays flat at `exposed_actions/move_arm.rs`.
 ///   2. The category `exposed_actions.rs` lists the native leaf and one
 ///      module entry per implemented contract.
-///   3. Each leaf calls `peppylib::messaging::ConcurrentAction::expose` with
-///      the matching sender target: `SenderTarget::contract("name", "tag")?`
-///      for contract-backed leaves and `SenderTarget::node("name", "tag")?`
-///      for the native leaf.
+///   3. Each contract-backed leaf serves the action at the endpoint of its
+///      slot, and the native leaf at `SenderTarget::node("name", "tag")?`.
 ///   4. Per-interface marker fields land in the right file.
 #[test]
 fn nests_contract_backed_actions_under_link_id() {
@@ -115,12 +112,9 @@ fn nests_contract_backed_actions_under_link_id() {
 
     let arm_v1_src = fs::read_to_string(&arm_v1).expect("read arm v1");
     assert!(
-        arm_v1_src.contains("SenderTarget::contract("),
-        "arm v1 leaf should be contract-addressed via `SenderTarget::contract(...)`:\n{arm_v1_src}",
-    );
-    assert!(
-        arm_v1_src.contains("\"arm\"") && arm_v1_src.contains("\"v1\""),
-        "arm v1 leaf should pass `arm`,`v1`:\n{arm_v1_src}",
+        arm_v1_src.contains("expose_at_endpoint")
+            && arm_v1_src.contains("device_endpoint(\"arm_v1\")"),
+        "arm v1 leaf should serve the endpoint of its slot:\n{arm_v1_src}",
     );
     assert!(
         arm_v1_src.contains("arm_v1_marker") && arm_v1_src.contains("arm_v1_marker_ack"),
@@ -129,12 +123,9 @@ fn nests_contract_backed_actions_under_link_id() {
 
     let arm_v2_src = fs::read_to_string(&arm_v2).expect("read arm v2");
     assert!(
-        arm_v2_src.contains("SenderTarget::contract("),
-        "arm v2 leaf should be contract-addressed via `SenderTarget::contract(...)`:\n{arm_v2_src}",
-    );
-    assert!(
-        arm_v2_src.contains("\"arm\"") && arm_v2_src.contains("\"v2\""),
-        "arm v2 leaf should pass `arm`,`v2`:\n{arm_v2_src}",
+        arm_v2_src.contains("expose_at_endpoint")
+            && arm_v2_src.contains("device_endpoint(\"arm_v2\")"),
+        "arm v2 leaf should serve the endpoint of its slot:\n{arm_v2_src}",
     );
     assert!(
         arm_v2_src.contains("arm_v2_marker") && arm_v2_src.contains("arm_v2_marker_ack"),

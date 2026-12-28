@@ -1,9 +1,9 @@
 use super::context::SchemaFieldLookup;
 use super::deserialization::{build_deserialize_fn, generate_field_reader_statements};
+use super::endpoints::OwnMember;
 use super::serialization::{
     MessageEncodingSpec, NameGenerator, build_serialize_payload, generate_assignments_from_struct,
 };
-use super::topics::sender_target_expression;
 use crate::error::{Error, Result};
 use crate::generator::types::ContractOrigin;
 use config::node::MessageFormat;
@@ -31,8 +31,8 @@ pub(super) struct ExposedServiceMethodSpec<'a> {
     pub request_data_struct: Option<&'a Ident>,
     pub response_spec: Option<&'a ServiceResponseSpec<'a>>,
     /// `Some(o)` when the service is contract-backed via `manifest.implements`;
-    /// `None` for native services. Drives the `contract_name`/`contract_tag` segments
-    /// spliced into the generated `ServiceMessenger::listen` call.
+    /// `None` for native services. Decides where the service listens: at the
+    /// endpoint of the slot, or at the node itself.
     pub origin: Option<&'a ContractOrigin>,
 }
 
@@ -49,7 +49,25 @@ pub(super) fn build_exposed_service_method(
         response_spec,
         origin,
     } = *spec;
-    let target_expr = sender_target_expression(origin);
+    let OwnMember {
+        param: endpoint_param,
+        doc: endpoint_doc,
+        open: listen,
+    } = OwnMember::of(
+        origin,
+        |endpoint| quote!(peppylib::runtime::listen_at_endpoint(node_runner, #endpoint, SERVICE_NAME)),
+        |target| {
+            quote! {
+                peppylib::ServiceMessenger::listen(
+                    node_runner.messenger(),
+                    node_runner.processor().bound_core_node(),
+                    node_runner.processor().bound_instance_id(),
+                    #target,
+                    SERVICE_NAME,
+                )
+            }
+        },
+    );
 
     let handler_fn_name = Ident::new("handle_requests", Span::call_site());
     let handler_helper_name = Ident::new("handle_request_payload", Span::call_site());
@@ -156,8 +174,6 @@ pub(super) fn build_exposed_service_method(
     helper_args.push(quote!(core_node));
     helper_args.push(quote!(instance_id));
 
-    let service_name_ref = quote!(SERVICE_NAME);
-
     let method = quote! {
             /// Answers each request of this service with `handler` until the
             /// request stream of the service ends. The service listens once,
@@ -169,21 +185,16 @@ pub(super) fn build_exposed_service_method(
             /// and the service answers the next request. Returns
             /// `Ok(())` when the request stream ends, and an error when the
             /// service cannot listen.
+            #endpoint_doc
             pub async fn #handler_fn_name<F>(
                 node_runner: &crate::NodeRunner,
+                #endpoint_param
                 handler: F,
             ) -> crate::Result<()>
             where
                 F: Fn(#request_struct) -> std::result::Result<#response_ty, Failure>,
             {
-                let mut service = peppylib::ServiceMessenger::listen(
-                    node_runner.messenger(),
-                    node_runner.processor().bound_core_node(),
-                    node_runner.processor().bound_instance_id(),
-                    #target_expr,
-                    #service_name_ref,
-                )
-                .await?;
+                let mut service = #listen.await?;
 
                 service
                     .handle_requests(move |#request_context_ident| {

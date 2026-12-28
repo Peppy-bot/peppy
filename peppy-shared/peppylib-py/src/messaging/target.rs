@@ -195,6 +195,12 @@ impl PyEndpointRef {
         self.inner.member().map(|member| member.part().as_str())
     }
 
+    /// The endpoint as one segment of a wire address, the `link_id` of the
+    /// topics that are published at it.
+    fn to_wire_segment(&self) -> String {
+        self.inner.to_wire_segment()
+    }
+
     fn __repr__(&self) -> String {
         format!("EndpointRef({:?})", self.inner.to_string())
     }
@@ -282,6 +288,13 @@ impl PyProducerRef {
     #[getter]
     fn endpoint(&self) -> Option<PyEndpointRef> {
         self.inner.endpoint.clone().map(PyEndpointRef::from)
+    }
+
+    /// The address without its core node, as a launcher writes the target of a
+    /// link: `<instance_id>`, with `/<slot>` or `/<slot>/<endpoint>` for an
+    /// endpoint.
+    fn link_target(&self) -> String {
+        self.inner.link_target()
     }
 
     fn __repr__(&self) -> String {

@@ -1,4 +1,5 @@
 use super::deserialization::build_deserialize_fn;
+use super::endpoints::OwnMember;
 use super::serialization::{MessageEncodingSpec, build_serialize_payload};
 use super::services::{build_result_expr_from_values, deserialize_fields_from_format};
 use crate::error::Result;
@@ -97,9 +98,41 @@ pub(super) fn build_topic_publisher(
     let retention_tokens = retention_tokens(topic.retention);
     let retention_doc = retention_doc_lines(topic.retention);
     let label_literal = Literal::string(label);
-    let target_expr = sender_target_expression(origin);
 
     let build_message = build_topic_build_message(params, encoding, &label_literal);
+
+    let OwnMember {
+        param: endpoint_param,
+        doc: endpoint_doc,
+        open: declare,
+    } = OwnMember::of(
+        origin,
+        |endpoint| {
+            quote! {
+                peppylib::runtime::declare_endpoint_publisher(
+                    node_runner,
+                    #endpoint,
+                    as_topic,
+                    qos,
+                    retention,
+                )
+            }
+        },
+        |target| {
+            quote! {
+                peppylib::TopicMessenger::declare_publisher(
+                    node_runner.messenger(),
+                    node_runner.processor().bound_core_node(),
+                    node_runner.processor().bound_instance_id(),
+                    #target,
+                    None,
+                    as_topic,
+                    qos,
+                    retention,
+                )
+            }
+        },
+    );
 
     quote! {
         #build_message
@@ -108,28 +141,15 @@ pub(super) fn build_topic_publisher(
         /// and returns a lock-free `peppylib::TopicPublisher`. Declare once,
         /// then call `publisher.publish(build_message(...)?)` per message.
         #(#[doc = #retention_doc])*
+        #endpoint_doc
         pub async fn declare_publisher(
             node_runner: &crate::NodeRunner,
+            #endpoint_param
         ) -> crate::Result<peppylib::TopicPublisher> {
             let qos = #qos_tokens;
             let retention = #retention_tokens;
             let as_topic = #topic_literal;
-            let as_instance_id = node_runner.processor().bound_instance_id();
-            let with_core_node = node_runner.processor().bound_core_node();
-            let as_target = #target_expr;
-
-            let publisher = peppylib::TopicMessenger::declare_publisher(
-                node_runner.messenger(),
-                with_core_node,
-                as_instance_id,
-                as_target,
-                None,
-                as_topic,
-                qos,
-                retention,
-            )
-            .await?;
-            Ok(publisher)
+            #declare.await
         }
     }
 }
@@ -602,25 +622,13 @@ pub(super) fn build_subscription_struct(
     }
 }
 
-/// Returns the `SenderTarget` constructor expression to splice into a
-/// generated emit call. When `origin` is `Some` (the topic is declared via
-/// a `manifest.implements` slot), emit as `SenderTarget::contract(name, tag)`.
-/// Otherwise emit as `SenderTarget::node(node_name, node_tag)` using the
-/// runtime's own identity. Both forms are fallible because segment validation
-/// runs at construction.
-pub(super) fn sender_target_expression(
-    origin: Option<&crate::generator::types::ContractOrigin>,
-) -> TokenStream {
-    if let Some(o) = origin {
-        let name = Literal::string(&o.contract_name);
-        let tag = Literal::string(&o.contract_tag);
-        quote!(peppylib::messaging::SenderTarget::contract(#name, #tag)?)
-    } else {
-        quote!(peppylib::messaging::SenderTarget::node(
-            node_runner.processor().node_name(),
-            node_runner.processor().node_tag(),
-        )?)
-    }
+/// The `SenderTarget` that the node publishes and serves its own members
+/// under, spliced into a generated function that returns a `Result`.
+pub(super) fn own_target_expression() -> TokenStream {
+    quote!(peppylib::messaging::SenderTarget::node(
+        node_runner.processor().node_name(),
+        node_runner.processor().node_tag(),
+    )?)
 }
 
 pub(super) fn build_consumed_topic_subscription(

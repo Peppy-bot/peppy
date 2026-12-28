@@ -36,15 +36,6 @@ pub(crate) fn sanitize_component(raw: &str) -> String {
     out
 }
 
-/// Sanitizes a contract tag for use as a generated module segment and as a
-/// Honez wire-path segment: it converts hyphens to underscores and nothing
-/// else. The rest of [`sanitize_component`]'s heuristics would lose
-/// information (e.g. case) for no gain, since interface tags are constrained
-/// to letters, digits, underscores and hyphens.
-pub(crate) fn sanitize_contract_tag(raw: &str) -> String {
-    raw.replace('-', "_")
-}
-
 /// Converts a CamelCase or mixed-case string to `snake_case`.
 pub(crate) fn normalize_snake_case(input: &str) -> String {
     let mut result = String::new();

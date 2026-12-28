@@ -1,9 +1,8 @@
 //! Python mirror of `tests/rust/services_implements.rs`: verifies the
 //! Python generator nests contract-backed services under
-//! `peppygen/exposed_services/{link_id}/<service>.py` and
-//! splices the matching `peppylib.SenderTarget.contract(...)` expression
-//! into each `ServiceMessenger.listen` call (or
-//! `peppylib.SenderTarget.node(...)` for the native leaf).
+//! `peppygen/exposed_services/{link_id}/<service>.py`, and that each leaf
+//! listens at its own address: the endpoint of the slot, or
+//! `peppylib.SenderTarget.node(...)` for the native leaf.
 
 use crate::helpers::{generate_test_peppygen_lib, prepare_directories};
 use crate::implements_fixtures::{contract_backed_service, make_control_service};
@@ -81,20 +80,22 @@ fn nests_contract_backed_services_under_link_id() {
 
     let camera_v1_src = fs::read_to_string(&camera_v1).expect("read camera v1");
     assert!(
-        camera_v1_src.contains("peppylib.SenderTarget.contract(\"camera\", \"v1\")"),
-        "camera v1 leaf should pass `SenderTarget.contract(\"camera\", \"v1\")`:\n{camera_v1_src}",
+        camera_v1_src.contains("listen_at_endpoint")
+            && camera_v1_src.contains("device_endpoint(\"cam\")"),
+        "camera v1 leaf should serve the endpoint of its slot:\n{camera_v1_src}",
     );
 
     let arm_v2_src = fs::read_to_string(&arm_v2).expect("read arm v2");
     assert!(
-        arm_v2_src.contains("peppylib.SenderTarget.contract(\"arm\", \"v2\")"),
-        "arm v2 leaf should pass `SenderTarget.contract(\"arm\", \"v2\")`:\n{arm_v2_src}",
+        arm_v2_src.contains("listen_at_endpoint")
+            && arm_v2_src.contains("device_endpoint(\"arm\")"),
+        "arm v2 leaf should serve the endpoint of its slot:\n{arm_v2_src}",
     );
 
     // Capnp schemas are resolved via `importlib.resources.files("peppygen")`,
     // independent of the calling file's depth. Native + contract-backed services
     // must all emit the same loader form.
-    let expected_loader = "files(\"peppygen\") / \"capnp\" /";
+    let expected_loader = "files(\"peppygen\")";
     for (label, src) in [
         ("native", &native_src),
         ("camera_v1", &camera_v1_src),

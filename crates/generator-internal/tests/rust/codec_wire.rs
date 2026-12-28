@@ -21,15 +21,15 @@
 //! second sent right after the first reply.
 
 use crate::helpers::{
-    DEFAULT_WAIT_TIMEOUT, OPTIONAL_SCALARS_FORMAT, OPTIONAL_SCALARS_VALUES,
-    SHUTDOWN_SENDER_INSTANCE_ID, STUB_NODE_CONFIG, TEST_CORE_NODE, assert_exited_successfully,
-    compile_project, generate_node_project, init_cargo_user_node, save_runtime_config,
-    send_shutdown, spawn_cargo_run, test_node_runtime_config, test_wait_context, wait_for_child,
-    wait_for_health_service_reachable_or_exit,
+    DEFAULT_WAIT_TIMEOUT, OPTIONAL_SCALARS_FORMAT, OPTIONAL_SCALARS_VALUES, RUST_STUB_EXECUTION,
+    SHUTDOWN_SENDER_INSTANCE_ID, TEST_CORE_NODE, assert_exited_successfully, compile_project,
+    generate_node_project, implementer_stub_node_config, init_cargo_user_node, save_runtime_config,
+    send_shutdown, spawn_cargo_run, test_node_runtime_config, test_producer, test_wait_context,
+    wait_for_child, wait_for_health_service_reachable_or_exit,
 };
 use config::consts::RUNTIME_CONFIG_VAR_NAME;
 use config::failure_kind::MemberSection;
-use config::node::{MessageFormat, TopicRetention};
+use config::node::{Cardinality, MessageFormat, TopicRetention};
 use config::runtime::BoundProducers;
 use generator::ContractOrigin;
 use mcp_test_support::register_contract_members;
@@ -43,8 +43,8 @@ use peppy_codec::value::bytes_to_base64;
 use peppylib::Payload;
 use peppylib::config::QoSProfile;
 use peppylib::messaging::{
-    BoundSetState, CancelState, DEFAULT_FEEDBACK_BOUND, ProducerRef, SenderTarget,
-    ServiceMessenger, ServiceTarget,
+    BoundSetState, CancelState, DEFAULT_FEEDBACK_BOUND, SenderTarget, ServiceMessenger,
+    ServiceTarget,
 };
 use peppylib::runtime::{CancellationToken, subscribe_bound_set_with_watch};
 use serde_json::{Value, json};
@@ -53,6 +53,8 @@ use std::time::Duration;
 use tempfile::TempDir;
 
 const STUB_INSTANCE_ID: &str = "codec_stub_instance";
+/// The slot at which the stub implements the contract, as a link names it.
+const STUB_ENDPOINT: &str = "codec_stub_instance/codec_impl";
 const STUB_NODE_NAME: &str = "generated_node";
 const CONSUMER_INSTANCE_ID: &str = "codec_consumer";
 const LINK_ID: &str = "codec_impl";
@@ -439,7 +441,7 @@ async fn assert_echo_round_trips(
     value: &Value,
 ) {
     let request = codec.encode(value).expect("the fixture encodes");
-    let producer = ProducerRef::new(TEST_CORE_NODE, STUB_INSTANCE_ID);
+    let producer = test_producer(TEST_CORE_NODE, STUB_ENDPOINT);
     let response = bounded(
         "the echo answers",
         ServiceMessenger::poll(
@@ -494,7 +496,7 @@ async fn the_runtime_codec_exchanges_every_message_shape_with_a_generated_node()
     let member_kinds = |section, name| contract.failure_kinds.of(section, name);
     let user_node = generate_node_project::<generator::RustGenerator>(
         &temp_dir,
-        STUB_NODE_CONFIG,
+        &implementer_stub_node_config(CONTRACT_NAME, LINK_ID, RUST_STUB_EXECUTION),
         |stub_generator| register_contract_members(stub_generator, &contract, &origin),
     );
     let runtime_config =
@@ -524,7 +526,7 @@ async fn the_runtime_codec_exchanges_every_message_shape_with_a_generated_node()
         core_node: TEST_CORE_NODE.to_string(),
         instance_id: CONSUMER_INSTANCE_ID.to_string(),
     };
-    let producer = ProducerRef::new(TEST_CORE_NODE, STUB_INSTANCE_ID);
+    let producer = test_producer(TEST_CORE_NODE, STUB_ENDPOINT);
 
     // --- Every shape, both directions, through the echo services.
     let everything = codec("echo_everything", EVERYTHING_FORMAT);
@@ -619,7 +621,7 @@ async fn the_runtime_codec_exchanges_every_message_shape_with_a_generated_node()
     // --- A generated publisher to the runtime's subscription.
     let shutdown = CancellationToken::new();
     let (_frame_producers, bound) = tokio::sync::watch::channel(BoundSetState::seeded(
-        BoundProducers::from(ProducerRef::new(TEST_CORE_NODE, STUB_INSTANCE_ID)),
+        BoundProducers::from(test_producer(TEST_CORE_NODE, STUB_ENDPOINT)),
     ));
     let mut frames = TopicConsumer::new(
         subscribe_bound_set_with_watch(

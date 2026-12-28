@@ -1,8 +1,7 @@
 //! Generator-level test that a node exposing the same service `control` both
 //! natively and via two contract-backed interfaces (`camera:v1`, `arm:v2`) produces
-//! distinct generated files AND each `ServiceMessenger::listen` call inside
-//! those files passes the matching target: `SenderTarget::contract("name", "tag")?`
-//! for contract-backed leaves and `SenderTarget::node(...)` for the native one.
+//! distinct generated files, each of which listens at its own address: the
+//! endpoint of the slot, or the node.
 
 use crate::helpers::{generate_test_peppygen_lib, prepare_directories};
 use crate::implements_fixtures::{contract_backed_service, make_control_service};
@@ -42,9 +41,8 @@ const NODE_CONFIG: &str = r#"{
 ///      while the native artifact stays flat at `exposed_services/control.rs`.
 ///   2. The category `exposed_services.rs` declares the native leaf and one
 ///      module entry per implemented contract.
-///   3. Each leaf calls `peppylib::ServiceMessenger::listen` with the matching
-///      target: `SenderTarget::contract("name", "tag")?` for contract-backed leaves
-///      and `SenderTarget::node(...)` for the native leaf.
+///   3. Each contract-backed leaf listens at the endpoint of its slot, and the
+///      native leaf at `SenderTarget::node(...)`.
 ///   4. Per-interface marker fields land in the right file (no cross-wiring).
 #[test]
 fn nests_contract_backed_services_under_link_id() {
@@ -103,8 +101,9 @@ fn nests_contract_backed_services_under_link_id() {
 
     let camera_v1_src = fs::read_to_string(&camera_v1).expect("read camera v1");
     assert!(
-        camera_v1_src.contains("\"camera\"") && camera_v1_src.contains("\"v1\""),
-        "camera v1 leaf should pass `camera`,`v1` literals:\n{camera_v1_src}",
+        camera_v1_src.contains("listen_at_endpoint")
+            && camera_v1_src.contains("device_endpoint(\"cam\")"),
+        "camera v1 leaf should serve the endpoint of its slot:\n{camera_v1_src}",
     );
     assert!(
         camera_v1_src.contains("camera_v1_marker"),
@@ -113,8 +112,9 @@ fn nests_contract_backed_services_under_link_id() {
 
     let arm_v2_src = fs::read_to_string(&arm_v2).expect("read arm v2");
     assert!(
-        arm_v2_src.contains("\"arm\"") && arm_v2_src.contains("\"v2\""),
-        "arm v2 leaf should pass `arm`,`v2` literals:\n{arm_v2_src}",
+        arm_v2_src.contains("listen_at_endpoint")
+            && arm_v2_src.contains("device_endpoint(\"arm\")"),
+        "arm v2 leaf should serve the endpoint of its slot:\n{arm_v2_src}",
     );
     assert!(
         arm_v2_src.contains("arm_v2_marker"),

@@ -4,6 +4,7 @@ mod tests;
 mod actions;
 mod context;
 mod deserialization;
+mod endpoints;
 mod failures;
 mod fixtures;
 mod honez_source;

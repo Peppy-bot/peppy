@@ -16,10 +16,20 @@ from peppylib import (
     SenderTarget,
     ServiceMessenger,
     StandaloneConfig,
+    TopicBuffer,
+    TopicMessenger,
     TopicRetention,
     WriteAccess,
 )
-from peppylib.testing import STANDALONE_CORE_NODE, EphemeralRouter, HarnessCore
+from peppylib import testing as peppy_testing
+from peppylib.testing import (
+    STANDALONE_CORE_NODE,
+    EphemeralRouter,
+    HarnessCore,
+    PublisherReadiness,
+    mock_address,
+    node_endpoint,
+)
 
 SIMULATION = "simulation_inst"
 ARM_LINK = SenderTarget.contract("arm_link", "v1")
@@ -185,8 +195,7 @@ async def _positions(router, tmp_path, *arms: ProducerRef):
         .with_instance_id("reader_inst")
     )
     for arm in arms:
-        target = f"{arm.instance_id}/{arm.endpoint}"
-        config = config.with_bound_producer("arms", arm.core_node, target)
+        config = config.with_bound_producer("arms", arm.core_node, arm.link_target())
     reader = await NodeRunner.new_in_harness(
         str(_write(tmp_path, "reader.json5", READER)), config
     )
@@ -211,6 +220,9 @@ def test_an_address_names_an_endpoint_and_is_a_key():
         "wrist",
     )
     assert str(endpoint) == "cameras/alpha.wrist"
+    assert endpoint.to_wire_segment() == "cameras.alpha.wrist"
+    assert wrist.link_target() == "sim/cameras/alpha.wrist"
+    assert ProducerRef("cn", "sim").link_target() == "sim"
     assert repr(endpoint) == 'EndpointRef("cameras/alpha.wrist")'
     assert repr(wrist) == 'ProducerRef("cn", "sim", "cameras/alpha.wrist")'
 
@@ -348,6 +360,50 @@ async def test_an_endpoint_works_from_its_first_reader_to_its_last(tmp_path):
         await _soon(alpha_group.withdraw())
         assert not alpha.endpoint.is_linked()
         third.stop()
+
+
+def test_a_test_names_a_mock_and_the_node_by_the_target_of_a_link():
+    default = EndpointRef("mock_slot")
+    named = EndpointRef("cameras/alpha.wrist")
+    assert mock_address("sim", "mock_slot") == ("sim", default)
+    assert mock_address("sim/cameras", "mock_slot") == ("sim", EndpointRef("cameras"))
+    assert mock_address("sim/cameras/alpha.wrist", "mock_slot") == ("sim", named)
+    with pytest.raises(ValueError):
+        mock_address("sim/", "mock_slot")
+    assert node_endpoint("sim", "cameras/alpha.wrist") == ProducerRef(
+        STANDALONE_CORE_NODE, "sim", named
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_test_waits_for_the_subscription_that_it_opens(tmp_path, monkeypatch):
+    async with _simulator(tmp_path) as (_, simulator):
+        grip = _arm("arms/alpha.grip")
+        subscription = await TopicMessenger.subscribe(
+            simulator.session,
+            "cn-caller",
+            "caller",
+            ARM_LINK,
+            "positions",
+            grip,
+            QoSProfile.Reliable,
+            retention=TopicRetention.live_only(),
+            buffer=TopicBuffer.KeepLatest,
+        )
+        segment = grip.endpoint.to_wire_segment()
+        await simulator.core.wait_publisher_ready(
+            PublisherReadiness(target=ARM_LINK, topic="positions", link_id=segment)
+        )
+        _, arm = await simulator.attach("alpha")
+        await arm.positions.publish(b"the first one")
+        message = await _soon(subscription.on_next_message())
+        assert message.payload == b"the first one"
+
+        monkeypatch.setattr(peppy_testing, "READINESS_TIMEOUT", 0.2)
+        with pytest.raises(RuntimeError, match="topic `torques`"):
+            await simulator.core.wait_publisher_ready(
+                PublisherReadiness(target=ARM_LINK, topic="torques", link_id=segment)
+            )
 
 
 @pytest.mark.asyncio

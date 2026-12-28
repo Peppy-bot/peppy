@@ -10,9 +10,9 @@
 
 use super::super::testgen::{
     CommandsSpec, DepActionSpec, DepLinkSpec, DepServiceSpec, DepTopicSpec, MOCK_CORE_NODE,
-    MOCK_PEER_LINK_ID, MOCK_SOURCE_LINK_ID, ObservedLinkSpec, PairTopicSpec, PairingLinkSpec,
-    TargetSpec, TestGenRegistry, dep_member_name, mock_instance_id, reserved_member_owners,
-    unreserved_member_name,
+    MOCK_PEER_LINK_ID, MOCK_SLOT, MOCK_SOURCE_LINK_ID, ObservedLinkSpec, PairTopicSpec,
+    PairingLinkSpec, TargetSpec, TestGenRegistry, dep_member_name, mock_instance_id,
+    reserved_member_owners, unreserved_member_name,
 };
 use super::scaffold::sanitize_rust_module_name;
 use super::topics::{qos_profile_tokens, retention_tokens};
@@ -247,6 +247,114 @@ pub(super) fn build_local_message_with_deserializer(
 // deps
 // ---------------------------------------------------------------------------
 
+/// Where the mock of a dependency slot serves: its instance itself, or an
+/// endpoint of it for a contract. The members of the mock take the endpoint in
+/// `param` and pass it on.
+struct MockAddress {
+    target: TokenStream,
+    /// The parameter that carries the endpoint, or nothing.
+    param: TokenStream,
+    /// The argument for `param` in `Mock::start_as`, or nothing.
+    arg: TokenStream,
+    /// The `link_id` of the topics of the mock.
+    link_id: TokenStream,
+    /// What its services and actions are served as.
+    served: TokenStream,
+}
+
+impl MockAddress {
+    fn of(target: &TargetSpec) -> Self {
+        let at_an_endpoint = target.is_at_an_endpoint();
+        let target = target_expr(target);
+        if !at_an_endpoint {
+            return Self {
+                served: target.clone(),
+                target,
+                param: TokenStream::new(),
+                arg: TokenStream::new(),
+                link_id: quote!(None),
+            };
+        }
+        Self {
+            served: quote!(#target.at(endpoint.clone())),
+            target,
+            param: quote!(endpoint: &peppylib::messaging::EndpointRef,),
+            arg: quote!(&endpoint,),
+            link_id: quote!(Some(&endpoint.to_wire_segment())),
+        }
+    }
+
+    /// The items that name a mock by the target of a link to it: the accessors
+    /// of its wire identity, what `start_as` says about its target, and the
+    /// statement that reads this target.
+    fn items(&self) -> AddressItems {
+        if self.param.is_empty() {
+            return AddressItems {
+                accessors: quote! {
+                    /// The default mock's wire identity, as the harness seeds it.
+                    pub fn producer_ref() -> peppylib::messaging::ProducerRef {
+                        producer_ref_for(MOCK_INSTANCE_ID)
+                    }
+
+                    /// [`producer_ref`] under an explicit instance id (multi-instance slots).
+                    pub fn producer_ref_for(
+                        instance_id: &str,
+                    ) -> peppylib::messaging::ProducerRef {
+                        peppylib::messaging::ProducerRef::new(MOCK_CORE_NODE, instance_id)
+                    }
+                },
+                start_doc: quote! {
+                    /// [`Mock::start`] under an explicit instance id, for slots bound
+                    /// to several mock instances.
+                },
+                start_param: quote!(instance_id: &str),
+                read_target: TokenStream::new(),
+            };
+        }
+        AddressItems {
+            accessors: quote! {
+                /// The implementation slot of a mock whose target names none.
+                pub const MOCK_SLOT: &str = #MOCK_SLOT;
+
+                /// The default mock's wire identity, as the harness seeds it.
+                pub fn producer_ref() -> crate::Result<peppylib::messaging::ProducerRef> {
+                    producer_ref_for(MOCK_INSTANCE_ID)
+                }
+
+                /// [`producer_ref`] of the mock that [`Mock::start_as`] starts for
+                /// `target`.
+                pub fn producer_ref_for(
+                    target: &str,
+                ) -> crate::Result<peppylib::messaging::ProducerRef> {
+                    let (instance_id, endpoint) =
+                        peppylib::testing::mock_address(target, MOCK_SLOT)?;
+                    Ok(peppylib::messaging::ProducerRef::new(MOCK_CORE_NODE, instance_id)
+                        .at(endpoint))
+                }
+            },
+            start_doc: quote! {
+                /// [`Mock::start`] for an explicit target, written as a launcher
+                /// writes the target of a link: `<instance_id>/<slot>/<endpoint>` for
+                /// a named endpoint, `<instance_id>/<slot>`, or `<instance_id>` for
+                /// the slot [`MOCK_SLOT`]. Mocks of one instance are its endpoints.
+            },
+            start_param: quote!(target: &str),
+            read_target: quote! {
+                let (instance_id, endpoint) =
+                    peppylib::testing::mock_address(target, MOCK_SLOT)?;
+                let instance_id = instance_id.as_str();
+            },
+        }
+    }
+}
+
+struct AddressItems {
+    accessors: TokenStream,
+    start_doc: TokenStream,
+    start_param: TokenStream,
+    read_target: TokenStream,
+}
+
 struct MemberModule {
     module: TokenStream,
     module_ident: Ident,
@@ -287,12 +395,12 @@ fn render_dep_link(
 ) -> Result<String> {
     let mut owners = reserved_member_owners();
     let mut members: Vec<MemberModule> = Vec::new();
-    let target = target_expr(&spec.target);
+    let address = MockAddress::of(&spec.target);
 
     for topic in &spec.topics {
         let member = dep_member_name(link_id, &topic.module_link, &topic.name);
         let module_ident = claim_member_name(link_id, &member, &mut owners)?;
-        members.push(render_dep_topic(generator, topic, &target, module_ident)?);
+        members.push(render_dep_topic(generator, topic, &address, module_ident)?);
     }
     for service in &spec.services {
         let member = dep_member_name(link_id, &service.module_link, &service.name);
@@ -301,7 +409,7 @@ fn render_dep_link(
             generator,
             &spec.producer_name,
             service,
-            &target,
+            &address,
             module_ident,
         )?);
     }
@@ -314,7 +422,7 @@ fn render_dep_link(
             generator,
             &spec.producer_name,
             action,
-            &target,
+            &address,
             module_ident,
         )?);
     }
@@ -324,6 +432,12 @@ fn render_dep_link(
     };
 
     let default_instance = mock_instance_id(link_id);
+    let AddressItems {
+        accessors,
+        start_doc,
+        start_param,
+        read_target,
+    } = address.items();
     let MemberParts {
         modules,
         fields,
@@ -353,15 +467,7 @@ fn render_dep_link(
         /// Default instance segment of the mock's wire identity.
         pub const MOCK_INSTANCE_ID: &str = #default_instance;
 
-        /// The default mock's wire identity, as the harness seeds it.
-        pub fn producer_ref() -> peppylib::messaging::ProducerRef {
-            producer_ref_for(MOCK_INSTANCE_ID)
-        }
-
-        /// [`producer_ref`] under an explicit instance id (multi-instance slots).
-        pub fn producer_ref_for(instance_id: &str) -> peppylib::messaging::ProducerRef {
-            peppylib::messaging::ProducerRef::new(MOCK_CORE_NODE, instance_id)
-        }
+        #accessors
 
         /// One mocked producer instance for this slot. Fields are the typed
         /// per-interface surfaces; construct with [`Mock::start`].
@@ -381,12 +487,12 @@ fn render_dep_link(
                 Self::start_as(router, MOCK_INSTANCE_ID).await
             }
 
-            /// [`Mock::start`] under an explicit instance id, for slots bound
-            /// to several mock instances.
+            #start_doc
             pub async fn start_as(
                 router: &peppylib::testing::EphemeralRouter,
-                instance_id: &str,
+                #start_param,
             ) -> crate::Result<Self> {
+                #read_target
                 let session = router.connect().await?;
                 #device_construct
                 #( #constructs )*
@@ -416,9 +522,16 @@ fn render_dep_link(
 fn render_dep_topic(
     generator: &mut RustGenerator,
     spec: &DepTopicSpec,
-    target: &TokenStream,
+    address: &MockAddress,
     module_ident: Ident,
 ) -> Result<MemberModule> {
+    let MockAddress {
+        target,
+        param,
+        arg,
+        link_id,
+        ..
+    } = address;
     let topic_name = spec.name.as_str();
     let production = production_module("consumed_topics", &[&spec.module_link, topic_name]);
     // `module_link` is the slot's consumer-side link_id, the same value
@@ -468,13 +581,14 @@ fn render_dep_topic(
                 pub(super) async fn declare(
                     session: &peppylib::MessengerHandle,
                     instance_id: &str,
+                    #param
                 ) -> crate::Result<Self> {
                     let core = peppylib::testing::TestTopicPublisher::declare(
                         session,
                         super::MOCK_CORE_NODE,
                         instance_id,
                         #target,
-                        None,
+                        #link_id,
                         #topic_name,
                         peppylib::config::QoSProfile::Standard,
                         #retention,
@@ -506,7 +620,8 @@ fn render_dep_topic(
         module,
         field_ty: quote!(#module_ident::Publisher),
         construct: quote! {
-            let #module_ident = #module_ident::Publisher::declare(&session, instance_id).await?;
+            let #module_ident =
+                #module_ident::Publisher::declare(&session, instance_id, #arg).await?;
         },
         module_ident,
     })
@@ -574,8 +689,8 @@ fn render_device(
         construct: quote! {
             let device = peppylib::testing::HarnessDevice::mock(
                 &session,
-                MOCK_CORE_NODE,
-                instance_id,
+                &peppylib::messaging::ProducerRef::new(MOCK_CORE_NODE, instance_id)
+                    .at(endpoint.clone()),
                 peppylib::write_access::ContractKey::new(#name, #tag),
             )
             .await?;
@@ -739,9 +854,12 @@ fn render_dep_service(
     generator: &mut RustGenerator,
     producer_name: &str,
     spec: &DepServiceSpec,
-    target: &TokenStream,
+    address: &MockAddress,
     module_ident: Ident,
 ) -> Result<MemberModule> {
+    let MockAddress {
+        param, arg, served, ..
+    } = address;
     let service_name = spec.name.as_str();
     let production = production_module("consumed_services", &[&spec.module_link, service_name]);
     let request_key =
@@ -888,12 +1006,13 @@ fn render_dep_service(
                 pub(super) async fn listen(
                     session: &peppylib::MessengerHandle,
                     instance_id: &str,
+                    #param
                 ) -> crate::Result<Self> {
                     let core = peppylib::testing::MockServiceCore::listen(
                         session,
                         super::MOCK_CORE_NODE,
                         instance_id,
-                        #target,
+                        #served,
                         #service_name,
                     )
                     .await?;
@@ -938,7 +1057,8 @@ fn render_dep_service(
         module,
         field_ty: quote!(#module_ident::Service),
         construct: quote! {
-            let #module_ident = #module_ident::Service::listen(&session, instance_id).await?;
+            let #module_ident =
+                #module_ident::Service::listen(&session, instance_id, #arg).await?;
         },
         module_ident,
     })
@@ -948,9 +1068,12 @@ fn render_dep_action(
     generator: &mut RustGenerator,
     producer_name: &str,
     spec: &DepActionSpec,
-    target: &TokenStream,
+    address: &MockAddress,
     module_ident: Ident,
 ) -> Result<MemberModule> {
+    let MockAddress {
+        param, arg, served, ..
+    } = address;
     let action_name = spec.name.as_str();
     let production = production_module("consumed_actions", &[&spec.module_link, action_name]);
     let keys = crate::generator::naming::consumed_action_schema_keys(producer_name, action_name);
@@ -1108,12 +1231,13 @@ fn render_dep_action(
                 pub(super) async fn expose(
                     session: &peppylib::MessengerHandle,
                     instance_id: &str,
+                    #param
                 ) -> crate::Result<Self> {
                     let core = peppylib::testing::MockActionServerCore::expose(
                         session,
                         super::MOCK_CORE_NODE,
                         instance_id,
-                        #target,
+                        #served,
                         #action_name,
                         #has_feedback,
                     )
@@ -1230,7 +1354,8 @@ fn render_dep_action(
         module,
         field_ty: quote!(#module_ident::Action),
         construct: quote! {
-            let #module_ident = #module_ident::Action::expose(&session, instance_id).await?;
+            let #module_ident =
+                #module_ident::Action::expose(&session, instance_id, #arg).await?;
         },
         module_ident,
     })

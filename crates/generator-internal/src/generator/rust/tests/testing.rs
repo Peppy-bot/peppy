@@ -57,7 +57,7 @@ fn optional_pairing_slot_gets_a_vacant_knob_guarding_only_the_pin() {
 }
 
 #[test]
-fn multi_instance_dep_slot_gets_an_instance_id_override() {
+fn a_multi_instance_contract_slot_gets_a_target_override() {
     let mut registry = TestGenRegistry::default();
     registry.record_node_identity("relay_node", "v1");
     registry.deps.insert(
@@ -80,10 +80,10 @@ fn multi_instance_dep_slot_gets_an_instance_id_override() {
         &rendered,
         &[
             "pub motor_health_instances: usize",
-            "pub motor_health_instance_ids: Vec<String>",
-            "motor_health_instance_ids: Vec::new()",
-            "let motor_health_member_ids: Vec<String>",
-            "config.motor_health_instance_ids",
+            "pub motor_health_targets: Vec<String>",
+            "motor_health_targets: Vec::new()",
+            "let motor_health_member_names: Vec<String>",
+            "config.motor_health_targets",
         ],
     );
 }

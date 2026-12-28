@@ -77,8 +77,9 @@ fn nests_contract_backed_actions_under_link_id() {
 
     let arm_v1_src = fs::read_to_string(&arm_v1).expect("read arm v1");
     assert!(
-        arm_v1_src.contains("peppylib.SenderTarget.contract(\"arm\", \"v1\")"),
-        "arm v1 leaf should pass `SenderTarget.contract(\"arm\", \"v1\")`:\n{arm_v1_src}",
+        arm_v1_src.contains("expose_at_endpoint")
+            && arm_v1_src.contains("device_endpoint(\"arm_v1\")"),
+        "arm v1 leaf should serve the endpoint of its slot:\n{arm_v1_src}",
     );
     assert!(
         arm_v1_src.contains("arm_v1_marker") && arm_v1_src.contains("arm_v1_marker_ack"),
@@ -87,8 +88,9 @@ fn nests_contract_backed_actions_under_link_id() {
 
     let arm_v2_src = fs::read_to_string(&arm_v2).expect("read arm v2");
     assert!(
-        arm_v2_src.contains("peppylib.SenderTarget.contract(\"arm\", \"v2\")"),
-        "arm v2 leaf should pass `SenderTarget.contract(\"arm\", \"v2\")`:\n{arm_v2_src}",
+        arm_v2_src.contains("expose_at_endpoint")
+            && arm_v2_src.contains("device_endpoint(\"arm_v2\")"),
+        "arm v2 leaf should serve the endpoint of its slot:\n{arm_v2_src}",
     );
     assert!(
         arm_v2_src.contains("arm_v2_marker") && arm_v2_src.contains("arm_v2_marker_ack"),
@@ -98,7 +100,7 @@ fn nests_contract_backed_actions_under_link_id() {
     // Capnp schemas are resolved via `importlib.resources.files("peppygen")`,
     // independent of the calling file's depth. Native + contract-backed actions
     // must all emit the same loader form.
-    let expected_loader = "files(\"peppygen\") / \"capnp\" /";
+    let expected_loader = "files(\"peppygen\")";
     for (label, src) in [
         ("native", &native_src),
         ("arm_v1", &arm_v1_src),

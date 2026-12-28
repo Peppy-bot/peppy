@@ -415,6 +415,7 @@ pub(super) fn sanitize_python_module_name(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use config::node::Cardinality;
     use tempfile::TempDir;
 
     /// Only the peppylib of a node that asks for the codec API gets the

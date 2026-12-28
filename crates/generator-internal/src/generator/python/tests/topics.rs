@@ -524,10 +524,7 @@ fn a_topics_retention_reaches_its_publisher_and_its_subscription() {
             .expect("artifact is present");
         assert_contains_all(
             &emitted,
-            &[
-                &format!("RETENTION = {stated}"),
-                "QOS,\n        retention=RETENTION,",
-            ],
+            &[&format!("RETENTION = {stated}"), "QOS,\n        RETENTION,"],
         );
         assert_eq!(
             emitted.contains(&retains_three_doc),

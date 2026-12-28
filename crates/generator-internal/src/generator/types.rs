@@ -74,8 +74,7 @@ impl From<&NativeExposedAction> for ConsumedActionMessage {
 /// `manifest.implements` slot. `link_id` is that slot's identifier and drives
 /// the generated module nesting (`emitted_topics::{link_id}::{topic}`).
 /// `(contract_name, contract_tag)` drive the two extra Honez segments on the
-/// wire path and the scoped schema key, both of which stay keyed on contract
-/// identity. `cardinality` is the one of the slot: an implements slot that is
+/// wire path. `cardinality` is the one of the slot: an implements slot that is
 /// not scalar offers named endpoints, and its generated functions take the
 /// endpoint. `failure_kinds` are the kinds of the contract and the kinds
 /// that each of its members lists: with the kinds of peppy, the closed set
@@ -95,15 +94,17 @@ impl ContractOrigin {
         vec![self.link_id.clone(), leaf_name.to_string()]
     }
 
-    /// Namespaces `local` with `contract_name` + sanitized tag so a leaf name
-    /// shared across contract origins produces distinct schema keys.
+    /// Whether the slot offers named endpoints, which the node opens while it
+    /// runs, and not the one that lasts as long as the node.
+    pub fn offers_named_endpoints(&self) -> bool {
+        !self.cardinality.is_scalar()
+    }
+
+    /// The schema key of the leaf `local` on this slot, one file per slot as
+    /// `consumed_topic_schema_key` gives a consumer slot: two slots of one
+    /// contract can refine the shape of a member differently.
     pub fn scoped_schema_key(&self, local: &str) -> String {
-        format!(
-            "{}_{}_{}",
-            self.contract_name,
-            crate::generator::naming::sanitize_contract_tag(&self.contract_tag),
-            local
-        )
+        format!("implements_{}_{local}", self.link_id)
     }
 }
 
@@ -214,6 +215,13 @@ pub struct CommandTopic {
 pub struct DeviceSlot {
     pub origin: ContractOrigin,
     pub commands: Vec<CommandTopic>,
+}
+
+impl DeviceSlot {
+    /// [`ContractOrigin::offers_named_endpoints`] of the slot.
+    pub fn offers_named_endpoints(&self) -> bool {
+        self.origin.offers_named_endpoints()
+    }
 }
 
 /// The commands that this node uses on one contract that it depends on.
@@ -1465,29 +1473,26 @@ mod tests {
     }
 
     #[test]
-    fn module_path_uses_link_id_but_schema_key_stays_contract_scoped() {
-        let origin = ContractOrigin {
-            link_id: "cam_left".to_string(),
+    fn two_slots_of_one_contract_share_neither_a_module_path_nor_a_schema_key() {
+        let slot = |link_id: &str| ContractOrigin {
+            link_id: link_id.to_string(),
             contract_name: "depth_camera".to_string(),
             contract_tag: "v1".to_string(),
             cardinality: Cardinality::One,
             failure_kinds: ContractKinds::default(),
         };
-        // The generated module path is keyed on the slot's link_id.
+        let (left, right) = (slot("cam_left"), slot("cam_right"));
         assert_eq!(
-            origin.module_path_for("video_stream"),
+            left.module_path_for("video_stream"),
             vec!["cam_left".to_string(), "video_stream".to_string()]
         );
-        // The capnp schema key stays keyed on contract identity, independent of
-        // the module path: relocating a module must never move its schema entry.
         assert_eq!(
-            origin.scoped_schema_key("video_stream"),
-            "depth_camera_v1_video_stream"
+            left.scoped_schema_key("video_stream"),
+            "implements_cam_left_video_stream"
         );
-        assert!(
-            !origin
-                .scoped_schema_key("video_stream")
-                .contains("cam_left")
+        assert_eq!(
+            right.scoped_schema_key("video_stream"),
+            "implements_cam_right_video_stream"
         );
     }
 

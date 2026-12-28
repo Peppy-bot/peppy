@@ -4,7 +4,7 @@
 //! tests can tell the generated files apart.
 
 use config::node::{
-    GoalServiceEndpoint, MessageFormat, NativeEmittedTopic, NativeExposedAction,
+    Cardinality, GoalServiceEndpoint, MessageFormat, NativeEmittedTopic, NativeExposedAction,
     NativeExposedService, QoSProfile, SchemaType, TopicRetention, TypeToken,
 };
 use generator::{ContractOrigin, DeploymentInterface, InterfaceVariant};
