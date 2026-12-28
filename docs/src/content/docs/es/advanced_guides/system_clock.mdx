@@ -1,0 +1,716 @@
+---
+title: Reloj del sistema
+description: Lee el reloj al que está vinculada una instancia, declara dominios de reloj simulados en un lanzador y mide el desfase de un nodo respecto al nodo principal
+sidebar:
+  order: 13
+---
+
+import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
+import simulatedRobotLauncher from '../../guides/snippets/launchers/simulated_robot.json5?raw';
+
+Cada instancia lee un único reloj durante toda su vida útil, y su despliegue decide cuál. Por defecto es el reloj de pared del sistema operativo de su propia máquina; en su lugar, un lanzamiento puede asignarla a un [dominio de reloj](#clock-domains), una línea temporal con nombre suministrada por una instancia.
+
+La hora de pared es suficiente en un solo host. El problema comienza cuando dos nodos necesitan comparar marcas de tiempo. Por ejemplo, asociar una lectura de sensor con el comando del controlador que la provocó, o fusionar registros de varias máquinas en una única línea temporal.
+Sus relojes derivan de forma independiente, así que «hace 1,7 s» en un nodo deja de apuntar al mismo instante que «hace 1,7 s» en otro.
+
+`peppylib::clock` expone dos utilidades que permiten a cualquier nodo medir el desfase entre su reloj local y el reloj del nodo principal:
+
+- `synchronize`: un intercambio puntual de solicitud/respuesta estilo NTP. Devuelve el desfase y el retardo de ida y vuelta (RTT) observado.
+- `subscribe`: una suscripción persistente al tópico periódico `clock` que publica el nodo principal. Cada `ClockTick` transporta el reloj del nodo principal en el momento de la emisión.
+
+Están disponibles en Rust como `peppylib::clock::synchronize` y `peppylib::clock::subscribe`, y en Python como `from peppylib.clock import synchronize, subscribe`.
+
+:::note
+Ninguna de las dos utilidades ajusta el reloj local del sistema operativo. Miden e informan; alinear una marca de tiempo corresponde al invocador (`local_now() + sync.offset_ns`).
+:::
+
+## Cuándo usar cada una [#when-to-use-each]
+
+| | `synchronize` | `subscribe` |
+|---|---|---|
+| Patrón | Solicitud/respuesta | Suscripción a tópico |
+| Resultado | Desfase **y** RTT observado | Instantánea del reloj de esta instancia |
+| Desactualización | Acotada por el RTT recién medido | ~un retardo de red unidireccional (sin corregir) |
+| Costo por uso | Un viaje de ida y vuelta | Pasivo (los pulsos llegan a 10 Hz) |
+| Úsalo cuando | Necesites un desfase preciso antes de marcar un artefacto grabado | Quieras correlación continua, p. ej., para alimentar una pantalla de estado |
+
+Si tienes dudas, empieza con `synchronize`; te da ambos valores y puedes llamarla una sola vez al iniciar. Elige `subscribe` cuando necesites un ritmo constante.
+
+## `synchronize` [#synchronize]
+
+`synchronize` realiza el intercambio NTP estándar de 4 marcas de tiempo contra el servicio `clock` del nodo principal: la utilidad marca `t0` antes de enviar, el nodo principal marca `t1` al recibir y `t2` antes de responder, y la utilidad marca `t3` al recibir. Devuelve un `ClockSync` con tres campos:
+
+- `offset_ns` (`i64` en Rust, `int` en Python): nanosegundos con signo. `local + offset_ns ≈ core_node`. Un valor negativo significa que el reloj local va adelantado respecto al nodo principal.
+- `round_trip_delay_ns` (`u64` en Rust, `int` en Python): el retardo de ida y vuelta observado en este intercambio.
+- `raw`: la respuesta de red con `server_recv_time` (t1), `server_send_time` (t2) y el `client_send_time` (t0) devuelto como eco, expuesto para invocadores que quieran hacer su propio análisis.
+
+Ambos lados del intercambio leen la hora de pared del sistema operativo: el invocador marca `t0`/`t3` con el reloj de su propia máquina, y un daemon sirve el servicio `clock` con el reloj de su máquina independientemente de lo que lean sus instancias. La medición es, por tanto, siempre la misma en cualquier dominio: el desfase entre los relojes de pared de dos máquinas.
+
+El segundo argumento es un tiempo de espera de respuesta. Rust acepta `Option<Duration>`; Python acepta `float | None` en segundos. Pasa `None` (u omítelo en Python) para usar el valor predeterminado de 10 segundos.
+
+<Tabs>
+  <TabItem label="Python">
+    ```python title="src/my_node/__main__.py"
+    import time
+
+    from peppygen import NodeBuilder, NodeRunner
+    from peppygen.parameters import Parameters
+    from peppylib.clock import synchronize
+
+
+    async def setup(_params: Parameters, node_runner: NodeRunner) -> None:
+        sync = await synchronize(node_runner, response_timeout_secs=3.0)
+
+        local_ns = time.time_ns()
+        aligned_ns = local_ns + sync.offset_ns
+        print(
+            f"offset {sync.offset_ns} ns, RTT {sync.round_trip_delay_ns} ns; "
+            f"local={local_ns}, aligned={aligned_ns}"
+        )
+
+
+    def main():
+        NodeBuilder().run(setup)
+
+
+    if __name__ == "__main__":
+        main()
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust title="src/main.rs"
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    use peppygen::{NodeBuilder, Parameters, Result};
+    use peppylib::clock::synchronize;
+
+    fn main() -> Result<()> {
+        NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+            let sync = synchronize(&node_runner, Some(Duration::from_secs(3))).await?;
+
+            let local_ns = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("clock before unix epoch")
+                .as_nanos() as i128;
+            let aligned_ns = local_ns + sync.offset_ns as i128;
+
+            println!(
+                "offset {} ns, RTT {} ns; local={}, aligned={}",
+                sync.offset_ns, sync.round_trip_delay_ns, local_ns, aligned_ns,
+            );
+            Ok(())
+        })
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+## `subscribe` [#subscribe]
+
+`subscribe` abre una suscripción persistente a los pulsos del propio reloj de esta instancia y devuelve un `ClockSubscription`. En hora de pared, es el tópico `clock` del nodo principal vinculado; en un dominio simulado, es el flujo de ese dominio, sin importar en qué máquina se ejecute su publicador.
+Llama a `on_next_tick` en un bucle para recibir cada pulso; devuelve `None` cuando se cierra la suscripción, lo que sucede junto con la propia sesión del nodo al apagarse. Un publicador que se detiene o reinicia deja la suscripción abierta: espera y vuelve a recibir pulsos en cuanto se reanudan.
+
+`subscribe` también acepta una política `TopicBuffer` que controla los pulsos no leídos en la sesión del nodo:
+
+- **`KeepLatest`** (recomendada para lectores de reloj): almacena en búfer hasta el [tamaño de búfer de alto rendimiento](/es/advanced_guides/daemon_config/#honezmanagedsubscriber_buffers-subscriber-buffer-sizes) (`1024` pulsos por defecto) y descarta el pulso no leído más antiguo cuando se llena, de modo que un lector lento salta pulsos obsoletos sin bloquear nada.
+- **`Backpressure`**: bloquea en lugar de descartar. Si los pulsos llegan por una conexión (reloj de pared o un dominio remoto/consumido), un búfer lleno detiene todo el tráfico entrante en esa conexión hasta que el lector se ponga al día. Si el propio nodo publica el dominio, su propia llamada de publicación se bloquea hasta que se vacíe su suscripción local.
+
+El nodo principal publica pulsos de reloj de pared a **10 Hz** (cada 100 ms) por defecto: lo bastante rápido para correlacionar registros entre nodos y lo bastante lento para no saturar el bus. La frecuencia se configura en el nodo principal mediante `CoreNodeArguments.clock_publish_interval`. Un dominio simulado emite pulsos cada vez que publica su publicador.
+
+Cada `ClockTick` contiene un único instante, leído con `time()` en Rust y con el atributo `time` en Python: nanosegundos en el reloj del que proviene, marcados al emitirse. En hora de pared es desde la época Unix; en un dominio simulado es desde el origen a partir del cual cuente su publicador. El valor nunca es `0`, que es el centinela de red para «aún no se ha observado ningún pulso». Como el pulso es unidireccional, al recibirse llega desfasado aproximadamente un retardo de red unidireccional; no hay corrección de RTT. Usa `synchronize` si necesitas una desactualización acotada.
+
+<Tabs>
+  <TabItem label="Python">
+    ```python title="src/my_node/__main__.py"
+    import asyncio
+
+    from peppygen import NodeBuilder, NodeRunner
+    from peppygen.parameters import Parameters
+    from peppylib import TopicBuffer
+    from peppylib.clock import subscribe
+
+
+    async def follow_clock(node_runner: NodeRunner) -> None:
+        sub = await subscribe(node_runner, TopicBuffer.KeepLatest)
+        while True:
+            tick = await sub.on_next_tick()
+            if tick is None:
+                # The node's session closed: the node is shutting down.
+                return
+            print(f"clock: {tick.time} ns")
+
+
+    async def setup(_params: Parameters, node_runner: NodeRunner) -> list[asyncio.Task]:
+        return [asyncio.create_task(follow_clock(node_runner))]
+
+
+    def main():
+        NodeBuilder().run(setup)
+
+
+    if __name__ == "__main__":
+        main()
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust title="src/main.rs"
+    use peppygen::{NodeBuilder, Parameters, Result};
+    use peppylib::clock::subscribe;
+    use peppylib::messaging::TopicBuffer;
+
+    fn main() -> Result<()> {
+        NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+            tokio::spawn(async move {
+                let mut sub = subscribe(&node_runner, TopicBuffer::KeepLatest)
+                    .await
+                    .expect("subscribe should succeed");
+
+                while let Some(tick) = sub
+                    .on_next_tick()
+                    .await
+                    .expect("on_next_tick should not error")
+                {
+                    println!("clock: {} ns", tick.time());
+                }
+                // The node's session closed: the node is shutting down.
+            });
+            Ok(())
+        })
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+## Notas de comportamiento [#behavior-notes]
+
+- **El perfil de QoS es `SensorData`.** En un enlace congestionado, el transporte descarta pulsos en lugar de frenar al publicador: un valor de reloj que la red no pudo entregar fresco no merece entregarse tarde. Los pulsos que llegan al nodo y esperan sin leerse siguen el búfer de la suscripción: una suscripción `KeepLatest` descarta el pulso no leído más antiguo al llenarse, y una suscripción `Backpressure` conserva todos los pulsos y detiene la conexión por la que llegan, o la propia publicación del nodo si el nodo publica su dominio.
+- **`synchronize` está protegida frente a un servidor con comportamiento anómalo.** El desfase y el retardo se calculan con aritmética ampliada y se saturan al reducirse de nuevo a `i64` / `u64`, de modo que un par que devuelva valores extremos de `t1`/`t2` no puede provocar desbordamiento ni invertir el signo.
+- **`on_next_tick` devuelve `None` una sola vez, al apagarse.** La suscripción se cierra junto con la propia sesión del nodo. Mientras el publicador del reloj está detenido o reiniciándose permanece abierta en espera, por lo que un lector retoma en el siguiente pulso del publicador sin volver a suscribirse.
+- **El tiempo de espera predeterminado de `synchronize` es de 10 segundos.** Pasa un tiempo de espera explícito desde rutas sensibles a la latencia para que un nodo principal lento o inaccesible no bloquee tu nodo.
+
+## Dominios de reloj [#clock-domains]
+
+Un **dominio de reloj** es una línea temporal con nombre. `wall` está integrado y es el tiempo que cada máquina ya mantiene. Un dominio simulado lo suministra una instancia que publica los instantes que leen todas las demás instancias vinculadas a él, de modo que un simulador o una reproducción grabada impulsa los mismos binarios de nodos que un robot físico.
+
+Un único daemon aloja el tiempo de pared y cualquier cantidad de dominios simulados a la vez, y el lanzamiento decide cuáles: ejecutar una simulación junto a un robot físico es simplemente cuestión de lanzarla.
+
+### Declarar un dominio [#declaring-a-domain]
+
+Un lanzador, o un fragmento que seleccione, nombra sus dominios en un bloque `framework` en la raíz:
+
+<Code code={simulatedRobotLauncher} lang="json5" title="simulated_robot.json5" />
+
+Una declaración adopta una de dos formas:
+
+- `{ publisher: "<instance_id>" }` es un dominio simulado. Nombrar la instancia es lo que le asigna simultáneamente el dominio y el rol de publicador, por lo que la declaración es el único lugar donde se define el reloj de esa instancia, y una instancia suministra como máximo un dominio. El publicador debe ser una instancia desplegada por el lanzamiento.
+- `"wall"` es un nombre para el tiempo que cada máquina ya mantiene. Dos nombres así son alias de una misma línea temporal, que es como un lanzador da al tiempo de pared un nombre descriptivo de qué lo lee.
+
+`wall` en sí no puede declararse: está integrado y cualquier instancia puede nombrarlo directamente.
+
+### Vincular una instancia a un dominio [#binding-an-instance-to-a-domain]
+
+Cualquier instancia en una entrada de `deployments` indica el dominio que lee:
+
+```json5
+{ instance_id: "backbone_inst", framework: { clock: "simulation" } },
+```
+
+Una instancia que omite `framework.clock` lee el reloj de pared. Nombrar un dominio que el lanzamiento no declara se rechaza, indicando la instancia, el reloj y los dominios existentes:
+
+```
+instance `backbone_inst` binds clock `sim`, which no `framework.clocks` entry declares. Declare it, or name one of `wall`, `operator_station`, `simulation`
+```
+
+Un [ajuste](/es/guides/launch_files/#adjustments) vincula una instancia desplegada por un fragmento, escrito en el lanzador bajo la opción que selecciona el fragmento; así es como un mismo fragmento de controlador sirve tanto a un robot físico como a uno simulado:
+
+```json5
+options: {
+  openarm_sim: {
+    fragments: ["openarm/fragments/openarm_sim.json5"],
+    adjustments: [
+      { target: "commander_inst", set_framework: { clock: "simulation" } },
+    ],
+  },
+},
+```
+
+Una instancia que el propio fragmento despliega declara su propio reloj allí donde está escrita, así que esto solo es necesario para las instancias que un lanzador comparte entre un robot físico y uno simulado.
+
+### Componer declaraciones [#composing-declarations]
+
+Los dominios de un lanzamiento son la fusión de los del lanzador raíz y los de cada fragmento seleccionado. Dos documentos pueden declarar un mismo dominio, y declaraciones idénticas concuerdan: un fragmento de robot y la simulación en la que corre pueden nombrar la misma línea temporal. Dos declaraciones distintas para un mismo nombre se rechazan, nombrando ambos documentos. Un fragmento que la selección deja fuera no aporta nada.
+
+Las [copias](/es/guides/launch_files/#copies) se vinculan a los dominios que declara la pila, nombrándolos exactamente como lo hace la pila, y los ajustes de una copia escriben esos enlaces sobre las instancias que crea. Una copia que además escriba sobre una instancia de la pila debe escribir lo mismo que ya corre allí, incluido su reloj.
+
+### Leer el reloj en un nodo [#reading-the-clock-in-a-node]
+
+Un nodo lee el reloj al que está vinculada su instancia mediante el módulo de reloj generado: `peppygen::clock` en Rust, `peppygen.clock` en Python. `init(node_runner)` es asíncrono y devuelve un manejador del reloj de la instancia: `peppygen::clock::PeppyClock` en Rust, `peppygen.clock.PeppyClock` en Python. Llámalo al principio de tu función de configuración y entrega el manejador a cada tarea que lea el tiempo. Cada llamada devuelve un manejador propio sobre el reloj de la instancia, y en Rust también lo hace cada `clone()`. En un dominio simulado, el primer `init` del nodo abre su única suscripción a los pulsos del dominio, de modo que la primera lectura tras llegar un pulso retorna sin latencia de inicialización. Inicializar otro nodo revincula el módulo, que es como arranques consecutivos del arnés de pruebas en un mismo proceso leen cada uno su propio reloj.
+
+El módulo también conserva funciones libres `now()` y `now_ns()` que leen el reloj vinculado por el `init` más reciente, para código que marca mensajes sin guardar un manejador. Antes de cualquier `init` devuelven un error (Rust) o lanzan `RuntimeError` (Python) nombrando `init` como la llamada a añadir.
+
+Una vez que `init` ha retornado, toda lectura y espera del manejador tiene éxito, con estas excepciones: `now()` y `now_ns()` antes del primer pulso de un dominio simulado devuelven `PeppyError::ClockNotReady` en Rust y lanzan `RuntimeError` en Python; `steps` con periodo cero devuelve `ZeroPeriod` en Rust, y en Python `steps` lanza `ValueError` ante un periodo que no sea un número finito de segundos mayor que cero; en Python `sleep_until` lanza `ValueError` ante un plazo no finito, una segunda tarea que espere en el `next_tick` de un mismo manejador o en el `next_step` de un mismo bucle lanza `RuntimeError`, y lo mismo ocurre con un segundo hilo que espere en el `next_step_blocking` de un mismo bucle y con `next_step_blocking` sobre los pasos de un dominio simulado.
+
+#### Qué tiempo lee un nodo [#which-time-a-node-reads]
+
+| Tipo de tiempo | Qué lee el nodo | Ejemplos |
+|---|---|---|
+| Una marca de tiempo en el cable | `now()`, o `now_ns()` en nanosegundos | cada campo `timestamp` que escribe un nodo; la antigüedad de un mensaje según su marca |
+| Comportamiento | `monotonic()`, y `sleep_until` sobre él | cuán fresco es un estado, un temporizador deadman de comandos, el tiempo de una trayectoria, una ventana de asentamiento o quietud, un límite de duración de un movimiento, la cuadrícula de fotogramas de una grabadora, el paso de un integrador |
+| El ritmo de un bucle de comportamiento | `steps(period)` | el bucle de un controlador, un integrador de jog, el bucle de una grabadora |
+| El ritmo de un bucle de dispositivo o interfaz de usuario | los pasos del reloj de la máquina: `PeppyClock::wall().steps(period)` en Rust, `PeppyClock.wall().steps(period_s)` en Python, y en Python `next_step_blocking()` sobre ellos desde un hilo | el bucle de E/S de un dispositivo, los fotogramas de una cámara, el refresco de una interfaz de usuario, un informe de progreso |
+| Transporte y máquina | el reloj monotónico de la máquina: `tokio::time` en Rust, `asyncio` y `time.monotonic()` en Python. Se obtiene un manejador con todos los métodos del manejador de la instancia mediante `PeppyClock::wall()` en Rust y `PeppyClock.wall()` en Python, para límites de transporte o cómputo | la espera de respuesta a una solicitud, reintentos y retroceso exponencial, limitación de registros |
+
+En un robot físico `monotonic()` es el reloj monotónico de la máquina; en una simulación es el tiempo simulado transcurrido. Un nodo que temporiza su comportamiento sobre él hace por segundo simulado lo mismo que hace por segundo real en el robot, sin importar cuán rápida o lenta corra la simulación. Un dispositivo, una interfaz de usuario y una red usan el tiempo de la máquina en ambos casos, por lo que las dos últimas filas leen el reloj de la máquina también en simulación.
+
+#### Qué ofrece el reloj [#what-the-clock-gives]
+
+| Método | Vínculo `wall` | Dominio simulado |
+|---|---|---|
+| `now()` | el reloj de pared del SO de la máquina, en el tipo de un campo [`time`](/es/reference/message_format/#primitive-types) de mensaje | el pulso más reciente, en el mismo tipo; `Err(PeppyError::ClockNotReady)` en Rust, `RuntimeError` en Python antes del primero |
+| `now_ns()` | el reloj de pared del SO de la máquina, en nanosegundos desde la época Unix | el pulso más reciente, en nanosegundos; no listo antes del primero, como `now()` |
+| `monotonic()` | el reloj monotónico de la máquina | el origen más el tiempo simulado transcurrido desde el primer pulso; el origen antes del primer pulso |
+| `origin()` | `None` | la lectura de `monotonic()` antes del primer pulso: `Some` de un `Instant` en Rust, `0.0` en Python |
+| `sleep_until(deadline)` | se resuelve al cumplirse el plazo | se resuelve en el primer pulso en que `monotonic()` alcanza el plazo (una lectura dentro de 1 µs cuenta como alcanzada), e inmediatamente si el plazo ya se cumplió |
+| `started()` | se resuelve de inmediato | se resuelve en el primer pulso del dominio, e inmediatamente después de él |
+| `steps_back()` | `0` | cuántos pulsos hasta ahora fueron anteriores al pulso previo |
+| `next_tick()` | nunca se resuelve | se resuelve con la hora en nanosegundos del pulso más reciente: de inmediato si llegó un pulso desde la última vez que retornó este manejador, o en el próximo pulso haya avanzado o no el tiempo |
+| `steps(period)` | los pasos de un bucle en plazos separados un periodo | los pasos de un bucle sobre una cuadrícula de tiempo simulado separada un periodo |
+
+En Rust `now()` devuelve `std::time::SystemTime`, `monotonic()` devuelve `std::time::Instant`, leído a través de tokio en un vínculo `wall` para que una prueba con tiempo de tokio pausado lo controle, y `steps` recibe un `Duration`. En Python `now()` devuelve segundos en punto flotante desde la época Unix, `monotonic()` segundos en punto flotante (`time.monotonic()` en un vínculo `wall` y `0.0` en el origen de un dominio), y `sleep_until` y `steps` reciben segundos; en un vínculo `wall` esperan sobre los temporizadores de asyncio.
+
+`next_tick` sirve a un nodo que sigue cada pulso por su cuenta, como un watchdog. Cada manejador lleva su propia posición en los pulsos, como un receptor `watch` de tokio, de modo que cada tarea que siga los pulsos conserva su propio manejador. En Python solo una tarea a la vez espera en `next_tick` de un manejador y en `next_step` de un bucle: una segunda tarea que espere lanza `RuntimeError` y debe obtener su propio manejador con `init`.
+
+#### Los pasos de un bucle [#the-steps-of-a-loop]
+
+`steps(period)` devuelve los pasos de un bucle que se ejecuta cada `period` según `monotonic()`. Un periodo cero se rechaza: `ZeroPeriod` en Rust («a step period must be longer than zero, such as 10 ms»), que `?` convierte en el `Error` del nodo, y `ValueError` en Python. Cada `next_step()` espera el siguiente paso del bucle y devuelve un `Step` con dos campos: `at`, el instante que representa el paso en la escala de `monotonic()`, y `late`, cuánto se retrasó el bucle respecto a su punto programado (cero si llegó a tiempo). Lee `step.at` como el «ahora» del paso: así cada límite, filtro e integrador dentro del paso cuenta exactamente un periodo por paso.
+
+- **En un vínculo `wall`**, los plazos están separados un periodo, empezando un periodo después de llamar a `steps`. Un paso puntual llega en su plazo, con `at` igual al plazo. Si el plazo ya pasó cuando el bucle pregunta, entrega el paso tras un turno del entorno de ejecución (el de tokio en Rust y el bucle de eventos de asyncio en Python), para que las demás tareas del nodo puedan ejecutarse mientras el bucle va retrasado. El paso tiene `at` igual al momento de la consulta y `late` igual al retraso acumulado, y los plazos se recalculan a partir de ese momento.
+- **En un dominio simulado**, la cuadrícula se sitúa a intervalos de un periodo desde la lectura en que se llamó a `steps`, y solo un pulso hace avanzar el reloj por ella. Cada llamada toma el siguiente punto de la cuadrícula que el reloj haya alcanzado, uno por llamada y en orden, con `at` en ese punto y `late` igual a cero, de modo que un bucle que corre rezagado respecto a sus pulsos ejecuta todos los pasos. Una lectura a 1 µs o menos de un punto cuenta como haberlo alcanzado. Aun así permite que se ejecuten las demás tareas del nodo. Los pasos consecutivos que toma sin pausa cubren como máximo 100 ms de tiempo simulado, o un solo paso si el periodo es mayor. Un bucle con más puntos pendientes toma un único paso en la lectura actual del reloj, con el intervalo saltado en `late`, y la cuadrícula vuelve a partir de allí. Un pulso que retrocede descarta los puntos pendientes y reinicia la cuadrícula desde la nueva lectura. Un pulso que repite el instante más reciente no descarta ninguno.
+- **Un periodo menor que el intervalo entre dos pulsos** produce varios pasos en un mismo pulso, que leen las mismas entregas. El bucle los ejecuta uno tras otro.
+- **Un `next_step` cancelado no pierde ningún paso**: en Rust la cuadrícula avanza solo cuando se devuelve un paso, y en Python el paso que tomó una llamada cancelada pasa a la siguiente llamada, así que un bucle puede seleccionar entre `next_step` y otros eventos sin perder pasos.
+- **Los pasos retrasados se notifican** automáticamente: cada paso cuyo `late` supera cero se acumula en una advertencia registrada como máximo una vez por segundo del reloj de la máquina (la primera un segundo después de llamar a `steps`), indicando cuántos pasos llegaron tarde desde el último aviso, el peor retraso y el periodo, por ejemplo `3 late step(s) of a 10ms loop since the last report (worst 4ms late)`. En Rust la advertencia es un evento `tracing`; en Python proviene del registrador `peppylib.clock`. Cada paso conserva su `late` para la propia lógica del bucle.
+- **Un hilo marca el paso con el reloj de la máquina** en Python mediante `next_step_blocking()` sobre los pasos de `PeppyClock.wall()`, por ejemplo en un hilo que regula la E/S bloqueante de un dispositivo. Bloquea el hilo hasta el siguiente paso según la regla de reloj de pared, y un plazo ya vencido entrega el paso de inmediato con su retraso. Solo un hilo a la vez puede esperarlo. Los pasos de un dominio simulado llegan con sus pulsos dentro del bucle de eventos del nodo, así que su `next_step_blocking()` lanza `RuntimeError` indicando `await steps.next_step()`.
+
+#### Tiempo que se detiene, retrocede o termina [#time-that-stands-still-steps-back-or-ends]
+
+- **El reloj de un dominio se detiene** mientras su simulación está en pausa o mientras su publicador está detenido o reiniciándose. `monotonic()` se mantiene fijo y cada `sleep_until`, `started` y `next_step` que espera en el dominio espera con él: un bucle no da ningún paso, así que un movimiento en curso ni avanza ni falla. Un nodo sigue respondiendo a solicitudes mientras su reloj está detenido si las atiende fuera de los pasos de su bucle, ya que una solicitud espera sobre el reloj de la máquina. El reloj no informa nada sobre un dominio que dejó de emitir pulsos; un nodo que necesite detectarlo sigue `next_tick` con un tiempo de espera basado en el reloj de la máquina.
+- **El reloj de un dominio retrocede** cuando su publicador suministra un instante anterior al más reciente, como hace un simulador al reiniciar su tiempo. `now()` y `now_ns()` siguen el retroceso del pulso, `monotonic()` no avanza en ese pulso y continúa contando a partir de él, y `steps_back()` suma uno. Un nodo que temporiza un movimiento con `monotonic()` lee `steps_back()` en cada paso y finaliza el movimiento cuando cambia el contador.
+- **La fuente de pulsos del reloj termina** cuando el nodo se apaga, y a partir de ese momento ninguna espera vuelve a resolverse. Una tarea que espera en el reloj termina junto con el nodo: en Rust selecciona sobre el [token de cancelación](/es/advanced_guides/shutdown/) del nodo, y en Python el entorno de ejecución cancela las tareas devueltas por `setup`. Una fuente que termina mientras el nodo sigue activo dejaría su tiempo detenido para siempre, así que el entorno de ejecución registra un error nombrando el dominio y finaliza el nodo con un fallo (`PeppyError::ClockTicksEnded` en Rust y `RuntimeError` desde `run` en Python): el proceso sale con código distinto de cero y su [política de reinicio](/es/guides/launch_files/#restart-policy) vuelve a arrancarlo con una nueva suscripción.
+
+#### Un bucle de control [#a-control-loop]
+
+El `arm_controller` de la [guía de emparejamiento](/es/advanced_guides/pairing/#example-robot-arm-control-loop) envía un comando a su brazo por cada estado articular que recibe. El siguiente ejemplo, con el mismo emparejamiento, controla el brazo con un bucle de pasos a 100 Hz. Espera a que arranque su reloj, anota en `monotonic()` cuándo llega cada estado articular y no envía comandos con un estado más antiguo de 100 ms, de modo que el brazo se mantiene quieto si se detienen los estados.
+
+<Tabs>
+  <TabItem label="Python">
+    ```python title="src/arm_controller/__main__.py"
+    import asyncio
+
+    from peppygen import NodeBuilder, NodeRunner, clock
+    from peppygen.paired_topics.arm import joint_commands, joint_states
+    from peppygen.parameters import Parameters
+
+    # The period of the control loop: 100 steps per second of the clock.
+    CONTROL_PERIOD_S = 0.01
+    # How long a joint state stays fresh after it arrives.
+    STATE_FRESH_FOR_S = 0.1
+
+
+    def compute_next_target(current: list[float]) -> list[float]:
+        # Trajectory planning logic
+        return [current[0] + 0.1, current[1], current[2]]
+
+
+    class ArmController:
+        def __init__(self, node_runner: NodeRunner, instance_clock: clock.PeppyClock) -> None:
+            self.node_runner = node_runner
+            self.clock = instance_clock
+            # The newest joint positions, with the monotonic reading at their arrival.
+            self.newest: tuple[list[float], float] | None = None
+
+        async def follow_states(self) -> None:
+            subscription = await joint_states.subscribe(self.node_runner)
+            while (received := await subscription.next()) is not None:
+                _peer, state = received
+                self.newest = (state.positions, self.clock.monotonic())
+
+        def fresh_positions(self, now: float) -> list[float] | None:
+            if self.newest is None:
+                return None
+            positions, arrived_at = self.newest
+            return positions if now - arrived_at < STATE_FRESH_FOR_S else None
+
+        async def control_loop(self) -> None:
+            publisher = await joint_commands.declare_publisher(self.node_runner)
+            # At once on a wall binding; at the first tick on a simulated domain.
+            await self.clock.started()
+            steps = self.clock.steps(CONTROL_PERIOD_S)
+            while True:
+                step = await steps.next_step()
+                positions = self.fresh_positions(step.at)
+                # A stale state commands nothing, so the arm holds its last command.
+                if positions is None:
+                    continue
+                target = compute_next_target(positions)
+                await publisher.publish(joint_commands.build_message(target, 1.0))
+
+
+    async def setup(_params: Parameters, node_runner: NodeRunner) -> list[asyncio.Task]:
+        controller = ArmController(node_runner, await clock.init(node_runner))
+        return [
+            asyncio.create_task(controller.follow_states()),
+            asyncio.create_task(controller.control_loop()),
+        ]
+
+
+    def main():
+        NodeBuilder().run(setup)
+
+
+    if __name__ == "__main__":
+        main()
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust title="src/main.rs"
+    use std::sync::{Arc, Mutex, PoisonError};
+    use std::time::{Duration, Instant};
+
+    use peppygen::clock::PeppyClock;
+    use peppygen::paired_topics::arm::{joint_commands, joint_states};
+    use peppygen::{NodeBuilder, NodeRunner, Parameters, Result};
+
+    /// The period of the control loop: 100 steps per second of the clock.
+    const CONTROL_PERIOD: Duration = Duration::from_millis(10);
+    /// How long a joint state stays fresh after it arrives.
+    const STATE_FRESH_FOR: Duration = Duration::from_millis(100);
+
+    /// The newest joint positions, with the monotonic reading at their arrival.
+    type NewestState = Arc<Mutex<Option<([f64; 3], Instant)>>>;
+
+    fn compute_next_target(current: &[f64; 3]) -> [f64; 3] {
+        // Trajectory planning logic
+        [current[0] + 0.1, current[1], current[2]]
+    }
+
+    async fn follow_states(
+        node_runner: Arc<NodeRunner>,
+        clock: PeppyClock,
+        newest: NewestState,
+    ) -> Result<()> {
+        let mut subscription = joint_states::subscribe(&node_runner).await?;
+        while let Some((_, state)) = subscription.next().await? {
+            let arrived_at = clock.monotonic();
+            *newest.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some((state.positions, arrived_at));
+        }
+        Ok(())
+    }
+
+    fn fresh_positions(newest: &NewestState, now: Instant) -> Option<[f64; 3]> {
+        let (positions, arrived_at) = (*newest.lock().unwrap_or_else(PoisonError::into_inner))?;
+        (now.saturating_duration_since(arrived_at) < STATE_FRESH_FOR).then_some(positions)
+    }
+
+    async fn control_loop(
+        node_runner: Arc<NodeRunner>,
+        clock: PeppyClock,
+        newest: NewestState,
+    ) -> Result<()> {
+        let publisher = joint_commands::declare_publisher(&node_runner).await?;
+        let token = node_runner.cancellation_token();
+        // At once on a wall binding; at the first tick on a simulated domain.
+        tokio::select! {
+            () = token.cancelled() => return Ok(()),
+            () = clock.started() => {}
+        }
+        let mut steps = clock.steps(CONTROL_PERIOD)?;
+        loop {
+            let step = tokio::select! {
+                () = token.cancelled() => return Ok(()),
+                step = steps.next_step() => step,
+            };
+            // A stale state commands nothing, so the arm holds its last command.
+            let Some(positions) = fresh_positions(&newest, step.at) else {
+                continue;
+            };
+            let target = compute_next_target(&positions);
+            publisher
+                .publish(joint_commands::build_message(target, 1.0)?)
+                .await?;
+        }
+    }
+
+    fn main() -> Result<()> {
+        NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+            let clock = peppygen::clock::init(&node_runner).await?;
+            let newest = NewestState::default();
+
+            let states = follow_states(node_runner.clone(), clock.clone(), newest.clone());
+            tokio::spawn(async move {
+                if let Err(error) = states.await {
+                    eprintln!("joint states stopped: {error}");
+                }
+            });
+            let control = control_loop(node_runner.clone(), clock, newest);
+            tokio::spawn(async move {
+                if let Err(error) = control.await {
+                    eprintln!("control loop stopped: {error}");
+                }
+            });
+            Ok(())
+        })
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+#### Un límite sobre un movimiento [#a-bound-on-a-motion]
+
+Un límite sobre cuánto puede durar un movimiento es tiempo de comportamiento, mientras que esperar el resultado del movimiento es una espera de transporte. Quien invoca fija un plazo en `monotonic()` más el límite y repite esperas por el resultado, compitiendo cada una contra ese plazo. Si vence primero el plazo, el movimiento excedió su tiempo y quien invoca cancela el objetivo. Cada espera de resultado mantiene su propio tiempo de espera según el reloj de la máquina (el límite de transporte), que acota a un servidor que no responde; si ese tiempo vence antes, el plazo aún no ha expirado y quien invoca vuelve a esperar el resultado. Una simulación en pausa detiene también el límite, y una simulación más lenta que el tiempo real estira el límite en la misma medida que estira el movimiento.
+
+En Rust, `clock.timeout_at(deadline, future)` ejecuta esa carrera: es el equivalente de `tokio::time::timeout_at` sobre el reloj de la instancia, y devuelve la salida del futuro si completa primero o `Err(Elapsed)` en cuanto `monotonic()` alcanza el plazo, de la misma forma que `sleep_until`. Evalúa primero el futuro, de modo que un resultado ya listo al cumplirse el plazo gana. `Elapsed` proviene de `peppygen::clock`. En Python, `await clock.timeout_at(deadline_s, awaitable)` ejecuta la misma carrera: devuelve el resultado del objeto esperable si completa primero (incluido si ya está listo al vencerse el plazo) y, en cuanto `monotonic()` alcanza el plazo, cancela el objeto esperable y lanza `TimeoutError`. Una espera de resultado agotada también lanza `TimeoutError`, por lo que quien invoca distingue ambos casos comprobando si `timeout_at` canceló la espera. El objetivo corresponde al `move_arm` de la [guía de acciones](/es/advanced_guides/actions/#consuming-an-action):
+
+<Tabs>
+  <TabItem label="Python">
+    ```python
+    import asyncio
+
+    from peppygen import NodeRunner
+    from peppygen.clock import PeppyClock
+    from peppygen.consumed_actions.brain import move_arm
+
+    # How long the move may take on the clock: simulated time in a simulation.
+    MOVE_BOUND_S = 10.0
+    # How long one wait for the result may take on the machine's clock.
+    RESULT_WAIT_S = 30.0
+    # How long a request to the action's server waits, on the machine's clock.
+    REQUEST_TIMEOUT_S = 5.0
+
+
+    async def move_within_bound(node_runner: NodeRunner, clock: PeppyClock) -> None:
+        arm = move_arm.bound_producer(node_runner)
+        request = move_arm.GoalRequest(arm_id=7, desired_position=[10, 20, 30])
+        action_handle = await move_arm.ActionHandle.fire_goal(
+            node_runner, arm, request, REQUEST_TIMEOUT_S, feedback_bound=None
+        )
+        if action_handle.refusal is not None:
+            print(f"goal refused: {action_handle.refusal.message}", flush=True)
+            return
+        motion_deadline_s = clock.monotonic() + MOVE_BOUND_S
+        while True:
+            result_wait = asyncio.ensure_future(action_handle.get_result(RESULT_WAIT_S))
+            try:
+                result = await clock.timeout_at(motion_deadline_s, result_wait)
+            except TimeoutError:
+                if not result_wait.cancelled():
+                    # The server has not answered yet, and the move is within its bound.
+                    continue
+                await action_handle.cancel_goal(REQUEST_TIMEOUT_S)
+                print("the move outlasted its bound and was cancelled", flush=True)
+                return
+            print(f"the move ended: {result.status}", flush=True)
+            return
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use std::time::Duration;
+
+    use peppygen::clock::{Elapsed, PeppyClock};
+    use peppygen::consumed_actions::brain::move_arm;
+    use peppygen::{DEFAULT_FEEDBACK_BOUND, Error, NodeRunner, Result};
+
+    /// How long the move may take on the clock: simulated time in a simulation.
+    const MOVE_BOUND: Duration = Duration::from_secs(10);
+    /// How long one wait for the result may take on the machine's clock.
+    const RESULT_WAIT: Duration = Duration::from_secs(30);
+    /// How long a request to the action's server waits, on the machine's clock.
+    const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+    async fn move_within_bound(node_runner: &NodeRunner, clock: &PeppyClock) -> Result<()> {
+        let arm = move_arm::bound_producer(node_runner);
+        let request = move_arm::GoalRequest {
+            arm_id: 7,
+            desired_position: [10, 20, 30],
+        };
+        let action_handle = move_arm::ActionHandle::fire_goal(
+            node_runner,
+            arm,
+            REQUEST_TIMEOUT,
+            request,
+            DEFAULT_FEEDBACK_BOUND,
+        )
+        .await?;
+        if let Some(refusal) = &action_handle.refusal {
+            println!("goal refused: {}", refusal.message);
+            return Ok(());
+        }
+        let motion_deadline = clock.monotonic() + MOVE_BOUND;
+        loop {
+            let result_wait = action_handle.get_result(RESULT_WAIT);
+            match clock.timeout_at(motion_deadline, result_wait).await {
+                Err(Elapsed) => {
+                    action_handle.cancel_goal(REQUEST_TIMEOUT).await?;
+                    println!("the move outlasted its bound and was cancelled");
+                    return Ok(());
+                }
+                Ok(Ok(result)) => {
+                    println!("the move ended: {:?}", result.outcome);
+                    return Ok(());
+                }
+                // The server has not answered yet, and the move is within its bound.
+                Ok(Err(Error::ActionResultTimeout { .. })) => {}
+                Ok(Err(error)) => return Err(error),
+            }
+        }
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+Prefiere `synchronize` frente al módulo generado cuando necesites un desfase con desactualización acotada, ya que observa un viaje de ida y vuelta e informa el RTT. `subscribe` es la elección adecuada si quieres cada pulso sin procesar.
+
+### Publicar un dominio [#publishing-a-domain]
+
+La instancia que una declaración nombra como `publisher` suministra el tiempo de su dominio. `ClockPublisher::for_node` devuelve `Some` (Rust) o el publicador (Python) exactamente en esa instancia y `None` en todas las demás, de modo que poseer un publicador ES serlo y un nodo que puede o no ser fuente se ramifica a partir de esa sola llamada. `domain` indica el dominio que suministra, y cada `publish` confirma el instante localmente y envía un pulso.
+
+<Tabs>
+  <TabItem label="Python">
+    ```python title="src/my_simulator/__main__.py"
+    import asyncio
+
+    from peppylib.clock import ClockPublisher
+
+
+    async def setup(_params, node_runner) -> None:
+        # None unless this deployment named the instance a domain's
+        # publisher. Build it once and keep the handle.
+        engine.clock_publisher = await ClockPublisher.for_node(node_runner)
+        if engine.clock_publisher is None:
+            return
+        print(f"supplying clock {engine.clock_publisher.domain}")
+
+
+    # Called from the engine's step callback. `publish` is async, so an engine
+    # running its physics on its own thread schedules it onto the node loop
+    # rather than awaiting it there.
+    def on_step(engine) -> None:
+        if engine.clock_publisher is None:
+            return
+        loop.call_soon_threadsafe(
+            lambda: asyncio.ensure_future(
+                engine.clock_publisher.publish(engine.time_ns())
+            )
+        )
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust title="src/main.rs"
+    use peppylib::clock::ClockPublisher;
+
+    // None unless this deployment named the instance a domain's publisher.
+    // Build it once and keep the handle.
+    if let Some(publisher) = ClockPublisher::for_node(&node_runner).await? {
+        println!("supplying clock {}", publisher.domain());
+        // Then publish the engine's own clock from each step. Every instance
+        // bound to the domain reads this instant, wherever it runs.
+        loop {
+            engine.step();
+            publisher.publish(engine.time_ns()).await?;
+        }
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+`publish` confirma el instante antes de enviarlo, de modo que el propio `now_ns()` del publicador informa el instante que está publicando y puede marcar los mismos datos que emite en ese paso. El resto del [reloj](#reading-the-clock-in-a-node) del publicador también lee lo que confirma: su `monotonic()` cuenta el tiempo simulado de sus propios pulsos, y sus esperas y pasos se resuelven conforme los confirma. Su propio bucle marca el ritmo con el reloj de la máquina, ya que su dominio solo avanza cuando publica.
+
+La frecuencia con que publica un publicador determina la granularidad con la que puede leerse su dominio: `now_ns` devuelve el último pulso, así que un publicador a 100 Hz da a cada lector una cuadrícula de 10 ms. Publica a la cadencia con la que los lectores comparan tiempos, no al paso de física, que suele ser mucho más fino que lo que nadie lee. También determina con qué granularidad avanzan los bucles de sus lectores: un bucle cuyo periodo sea menor que el tiempo entre dos pulsos ejecuta [varios pasos en un mismo pulso](#the-steps-of-a-loop).
+
+### Qué hace que dos relojes sean el mismo [#what-makes-two-clocks-the-same]
+
+Un dominio se identifica por tres elementos: su nombre, la máquina que aloja a su publicador y una **encarnación** generada para cada ciclo de vida de ese nombre. Al escribirlo, un dominio se lee como `simulation@cn-sim`. Dos dominios son la misma línea temporal solo cuando coinciden los tres, por lo que `simulation` en una máquina y `simulation` en otra son dos líneas temporales distintas, y relanzar bajo el mismo nombre crea una tercera: cualquier instancia que siga leyendo el ciclo de vida anterior permanece leyéndolo, congelado en su último pulso. Nunca tienes que escribir una encarnación; se genera automáticamente y aparece en `peppy clock list --json`.
+
+### Cada conexión lee un solo reloj [#every-connection-reads-one-clock]
+
+Los enlaces de productor, emparejamientos y observaciones llevan marcas de tiempo que un lado escribe y el otro interpreta, por lo que cada uno une dos instancias que leen el mismo reloj. Dos alias de reloj de pared son una misma línea temporal y se conectan libremente. Dos dominios simulados nunca lo son, por muy cerca que avancen sus instantes.
+
+Un lanzamiento verifica esto antes de iniciar nada y nombra ambos extremos y ambos relojes:
+
+```
+`viewer_inst` reads clock wall and `arm_inst` reads simulation@cn-sim, so their binding `camera` would carry timestamps neither side can read on its own clock. Bind both instances to one domain, or give each domain its own instance of the node
+```
+
+`peppy stack resolve` ejecuta la misma comprobación sin daemon, y un `peppy node run` que enlaza una instancia nueva con instancias en ejecución también está sujeto a ella.
+
+### En la línea de comandos [#on-the-command-line]
+
+`peppy node run` asigna una instancia a un reloj, que es la forma de usar un dominio fuera de un lanzador:
+
+```sh
+# Start the simulation as a new domain's publisher.
+peppy node run sim_mujoco:v1 -i simulation_inst --publish-clock simulation cameras_enabled=false state_rate_hz=100
+
+# Start a consumer on it. `peppy clock list` shows what is running.
+peppy node run openarm_sim_arm:v1 -i arm_inst --clock simulation
+
+# Qualify the name when one name runs on several machines.
+peppy node run openarm_sim_arm:v1 -i arm_inst --clock simulation@cn-sim
+```
+
+`--clock` acepta `wall`, un nombre corto o uno calificado `name@core_node`, y designa un dominio que ya está en ejecución: un nombre desconocido se rechaza apuntando a `peppy clock list`, a `--publish-clock` y a `peppy stack list` si el publicador se está reiniciando, y un nombre corto ambiguo entre máquinas se rechaza listando los nombres calificados entre los que elegir. `--publish-clock` declara un dominio y crea su ciclo de vida en el daemon al que apunta el comando. Ambas banderas son incompatibles entre sí, y ambas también las acepta `peppy node add --run`.
+
+`peppy clock list` imprime cada dominio que ejecuta la federación, recopilado de los daemons que los alojan:
+
+```
+$ peppy clock list
+┌───────────────────┬───────────┬─────────────────┬────────────────────────────────────┬───────┬───────────┐
+│ CLOCK             │ SOURCE    │ PUBLISHER       │ OWNER                              │ READY │ CONSUMERS │
+├───────────────────┼───────────┼─────────────────┼────────────────────────────────────┼───────┼───────────┤
+│ wall              │ built-in  │ -               │ -                                  │ ready │ -         │
+│ simulation@cn-sim │ simulated │ simulation_inst │ launch launch-brave-otter (cn-sim) │ ready │ 3         │
+└───────────────────┴───────────┴─────────────────┴────────────────────────────────────┴───────┴───────────┘
+```
+
+`OWNER` es el lanzamiento que inició el publicador, o `peppy node run` para un dominio declarado desde la línea de comandos. `READY` muestra `waiting` hasta que el primer pulso del dominio llega a su host y `ready` después, de modo que un publicador que aún no ha publicado resulta visible junto a la instancia que lo suministra. `CONSUMERS` cuenta las instancias que leen el dominio en cualquier punto de la federación. `--json` imprime el mismo listado con `name`, `core_node`, `incarnation`, `last_tick_ns` de cada dominio y el `instance@core_node` de cada consumidor.
+
+Otros dos comandos informan qué lee cada instancia: `peppy stack list` incluye una columna `CLOCK` por instancia que muestra `wall` o el dominio como `name@core_node`, y `peppy stack resolve` informa el reloj y la política de reinicio de cada instancia de un plan antes de ejecutar nada, una vez que la caché de nodos de esta máquina contiene los manifiestos del plan (`peppy repo refresh`):
+
+```
+simulation_inst: publishes clock `simulation`, restart on_failure (default)
+arm_inst: clock `simulation`, restart on_failure (default)
+viewer_inst: clock `wall`, restart on_failure (default)
+```
+
+Un lanzamiento nombra cada dominio y su publicador en sus mensajes de progreso al iniciar:
+
+```
+instance `simulation_inst` publishes clock `simulation` (simulation@cn-sim)
+```
+
+### Ciclo de vida, reemplazo y eliminación [#lifetime-replacement-and-removal]
+
+`peppy stack launch` crea un nuevo ciclo de vida para cada dominio que declara, así que relanzar una pila con los mismos nombres produce nuevas líneas temporales, exactamente igual que produce nuevas instancias. `peppy stack join` sigue los dominios que la pila ya está publicando, y las máquinas que suministran los relojes que lee una copia participan en la incorporación.
+
+`peppy stack remove` retira el ciclo de vida de un dominio junto con la instancia que lo suministraba, y se rechaza mientras algo siga leyéndolo:
+
+```
+`alpha` supplies clock `simulation` to copies `bravo`; remove them first
+```
+
+```
+`alpha` supplies clock `simulation` to `backbone_inst` and to copies `bravo`; run peppy stack reset, then launch without `alpha`: drop its deployments entry from the launcher, or leave it out of the copies you join
+```
+
+**Cuando un publicador se detiene o se reinicia:**
+
+- **Publicador detenido de forma permanente** (`peppy node stop`, o termina en `finished`/`failed` sin reinicio): el dominio se congela en su último instante confirmado, de modo que cada espera y paso de sus lectores [se detiene](#time-that-stands-still-steps-back-or-ends), desaparece de `peppy clock list` y libera su nombre para que un publicador de reemplazo pueda reclamarlo.
+- **Publicador reiniciándose bajo una [política de reinicio](/es/guides/launch_files/#restart-policy):** el publicador conserva la propiedad del dominio. Mientras espera su temporizador de retroceso, el dominio no aparece en `peppy clock list`, su nombre sigue reservado (impidiendo publicadores de reemplazo) y los lectores vinculados permanecen congelados en el último instante. Una vez que el publicador se reinicia, los lectores vuelven a recibir sus nuevos pulsos. Un simulador que reinicia su tiempo a cero reinicia también `now()` y `now_ns()` de sus lectores, mientras su `monotonic()` no deja pasar tiempo por el [retroceso](#time-that-stands-still-steps-back-or-ends) y su `steps_back()` lo contabiliza.
+- **Lectores en la misma máquina mientras el publicador se reinicia:** un lector en la máquina del publicador no puede reiniciarse mientras el publicador sigue esperando su reinicio; cada intento fallido cuenta para el `max_restarts` del lector, y tiene éxito en el primer intento tras volver a estar en ejecución el publicador. Iniciar un nuevo lector (`peppy node run --clock` o `peppy stack join`) durante esa espera se rechaza con un mensaje que nombra al publicador en estado `restarting` al que hay que esperar.
+- **Lectores en la misma máquina después de que un publicador termina permanentemente:** a un lector que sale después de que su publicador se detuviera o terminara sin reinicio se le rechaza el reinicio y permanece en `failed` (su registro de pila nombra el dominio finalizado y cualquier propietario actual de ese nombre; consulta [Volver a iniciar una instancia fallida](/es/guides/launch_files/#starting-a-failed-instance-again)).
+- **Lectores en máquinas remotas:** un lector en otra máquina se reinicia según su propia programación con independencia del estado del publicador. No lee nada mientras el publicador está caído (o detenido permanentemente) y retoma automáticamente cuando el publicador vuelve a publicar (o tras un relanzamiento de la pila).
+
+### Dominios entre máquinas [#domains-across-machines]
+
+Un publicador y las instancias que lo leen pueden estar en máquinas distintas. Los pulsos del dominio viajan por el tópico `clock` de la máquina que aloja al publicador, bajo una clave que contiene el nombre y la encarnación del dominio, y un consumidor se dirige a esa identidad completa, por lo que lee la misma línea temporal dondequiera que el lanzamiento lo ubique. La ubicación solo decide una cosa sobre un dominio: la máquina en su identidad, que es donde cayó su publicador. Consulta [Federación](/es/advanced_guides/federation/).

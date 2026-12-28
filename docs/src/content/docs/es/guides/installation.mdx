@@ -1,0 +1,186 @@
+---
+title: Instalación
+description: Cómo instalar Peppy en su sistema
+sidebar:
+  order: 2
+---
+
+import { Steps, Tabs, TabItem } from '@astrojs/starlight/components';
+
+Para instalar `peppy`, ejecute el siguiente comando en su terminal:
+
+```sh
+curl -fsSL https://peppy.bot/install.sh | sh
+```
+
+Plataformas compatibles:
+
+- **Linux (x86_64 o aarch64 de 64 bits, glibc 2.38+)**: Ubuntu 24.04 o posterior (y derivados identificados mediante `ID` o `ID_LIKE` en `/etc/os-release`), Debian 13 o posterior (solo `ID=debian`; los derivados de Debian como Devuan no son compatibles) y Raspberry Pi OS de 64 bits (consulte [Raspberry Pi](#raspberry-pi)). Probado en Ubuntu 24.04.
+- **macOS**: Apple Silicon.
+
+El instalador comprueba la arquitectura de paquetes (`dpkg --print-architecture`, ya que un kernel de 64 bits puede ejecutar un espacio de usuario de 32 bits) y la versión de glibc (`getconf GNU_LIBC_VERSION`, puesto que los derivados de Ubuntu usan números de versión independientes). En sistemas no compatibles (32 bits, glibc < 2.38 como Ubuntu 22.04 o Debian 12, Fedora, Arch Linux), el instalador sale limpiamente antes de modificar nada.
+
+Qué configura el instalador:
+
+- **Binario CLI**: coloca `peppy` en su `PATH`.
+- **Requisitos previos de contenedores (Linux)**: ejecuta `peppy container setup` para instalar `uidmap`, `squashfs-tools` y `fuse2fs`, además de un perfil de AppArmor cuando los espacios de nombres de usuario están restringidos ([Contenedores](/es/advanced_guides/containers/#setup-linux)). Esto también funciona dentro de imágenes mínimas de Docker o Podman (`ubuntu:24.04`, `debian:trixie`); dentro de un contenedor se omite la configuración del servicio del host (D-Bus/linger), y los daemons sin privilegios de root ejecutan los nodos en contenedor desde imágenes descomprimidas ([Imágenes de nodos en overlayfs](/es/advanced_guides/containers/#node-images-on-overlayfs)).
+- **Servicio en segundo plano e índice de repositorios**: instala el servicio de usuario `peppy` e indexa los repositorios predeterminados. Defina `PEPPY_NO_SERVICE_INSTALL=1` para omitir ambos; en ese caso, los lanzamientos por nombre fallarán con `nodes.json5 not found or empty` hasta que ejecute `peppy repo init` y `peppy repo update`.
+
+:::note
+Para instalar una versión específica, defina `PEPPY_VERSION`:
+
+```sh
+curl -fsSL https://peppy.bot/install.sh | PEPPY_VERSION="v0.20.0" sh
+```
+:::
+
+Para instalar desde un archivo de lanzamiento local en lugar de descargar uno:
+
+```sh
+curl -fsSL https://peppy.bot/install.sh | sh -s -- ./peppy-x86_64-unknown-linux-gnu.tgz
+```
+
+Si ya hay un daemon en ejecución, el instalador pide confirmación antes de reemplazarlo. Defina `PEPPY_FORCE_REINSTALL=1` para instalaciones no interactivas.
+
+Cada versión de Peppy lee las etiquetas de los hubs publicadas para esa versión (consulte [Repositorios](/es/advanced_guides/repositories/)). Actualizar o degradar Peppy actualiza automáticamente el contenido de los hubs predeterminados en el siguiente arranque del daemon.
+
+### Raspberry Pi [#raspberry-pi]
+
+Las placas compatibles son las que utilizan el SoC **BCM2712**: **Raspberry Pi 5**, **Raspberry Pi 500** y **Compute Module 5**. El instalador comprueba `/sys/firmware/devicetree/base` (`compatible` debe contener `raspberrypi,` y `brcm,bcm2712`). Las placas anteriores (Raspberry Pi 4, 3, etc.) se rechazan independientemente del sistema operativo.
+
+En las placas compatibles, instale **Raspberry Pi OS (64 bits)** basado en Debian 13 (`trixie`) o posterior mediante [Raspberry Pi Imager](https://www.raspberrypi.com/software/), o cualquiera de las distribuciones Ubuntu/Debian compatibles indicadas arriba. En Raspberry Pi OS (detectado mediante `/etc/rpi-issue`), el instalador se detiene antes de hacer cambios si:
+
+- El árbol de dispositivos no indica ninguna placa Raspberry Pi.
+- El sistema operativo es de 32 bits (espacio de usuario `armhf`, incluso sobre un kernel de 64 bits).
+- El sistema operativo se basa en Debian 12 (`bookworm`, listado como Legacy en Raspberry Pi Imager), que incluye glibc 2.36.
+
+### Variables de entorno del instalador [#installer-environment-variables]
+
+| Variable | Efecto |
+| --- | --- |
+| `PEPPY_VERSION` | Versión a instalar (predeterminado: la más reciente) |
+| `PEPPY_HOME` | Prefijo de instalación (predeterminado: `~/.peppy`) |
+| `PEPPY_BIN_DIR` | Directorio de instalación de binarios (predeterminado: `$PEPPY_HOME/bin`) |
+| `PEPPY_REPOURL` | URL base para las descargas (predeterminado: `https://peppy.bot`) |
+| `PEPPY_DOWNLOAD_URL` | Sobrescribe la URL completa de descarga |
+| `PEPPY_NO_PATH_UPDATE` | Omite la actualización de la configuración de `PATH` en el shell |
+| `PEPPY_FORCE_REINSTALL` | Omite el aviso de confirmación cuando hay un daemon en ejecución |
+| `PEPPY_NO_ROOT_INSTALL` | Nunca ejecuta `sudo` ni instala paquetes. Falla mostrando los comandos de instalación si faltan paquetes requeridos para contenedores (`fuse2fs` solo emite una advertencia). Deja la configuración de AppArmor para `peppy container setup`. |
+| `PEPPY_NO_SERVICE_INSTALL` | Omite la instalación del servicio y la inicialización/actualización de repositorios |
+| `PEPPY_NO_CONTAINER_SETUP` | Omite la configuración de contenedores Apptainer y la instalación de paquetes |
+
+## Actualizar Peppy [#updating-peppy]
+
+Para actualizar una instalación existente a la última versión:
+
+```sh
+peppy update
+```
+
+`peppy update` comprueba la última versión antes de descargar el archivo. Si su instalación ya se encuentra en la última versión, sale sin modificar el binario ni reiniciar el daemon. Cuando hay una versión más reciente disponible, `peppy update`:
+
+1. Descarga el archivo de la versión y comprueba su suma de verificación gzip.
+2. Ejecuta el nuevo `peppy --version` y se detiene antes de cambiar nada si el nuevo binario no funciona en esta máquina o no corresponde a la versión que instala.
+3. Detiene y desinstala el servicio en segundo plano si hay uno instalado al nivel de la actualización (a nivel de usuario, o a nivel de sistema si se ejecuta con sudo).
+4. Reemplaza `peppy`, `honezd` y los binarios integrados de Apptainer y Lima en el directorio de instalación. Si algún reemplazo falla, restaura los archivos anteriores y vuelve a iniciar el servicio.
+5. En Linux, ejecuta `peppy container setup`.
+6. Sincroniza los repositorios predeterminados (`peppy repo init`).
+7. Si detuvo el servicio en segundo plano: instala e inicia el servicio con el nuevo binario y luego actualiza los índices de repositorios (`peppy repo update`).
+
+Un fallo en el paso 5 o 6 no detiene el paso 7. Si falla algún paso del 5 al 7, `peppy update` indica cada paso que no se completó junto con los comandos para completarlo. Si hay un servicio a nivel de sistema instalado y ejecuta `peppy update` sin sudo, o si no hay ningún servicio instalado, `peppy update` no reinicia ningún daemon ni actualiza los índices de repositorios: reinicie el daemon en ejecución, si existe uno, y luego ejecute `peppy repo update`.
+
+`peppy update` lee las variables del instalador de la tabla anterior:
+
+- `PEPPY_NO_ROOT_INSTALL`: ejecuta `peppy container status --packages` en lugar de `peppy container setup`, no usa sudo y falla si falta algún paquete necesario para compilar contenedores.
+- `PEPPY_NO_CONTAINER_SETUP`: omite el paso 5.
+- `PEPPY_NO_SERVICE_INSTALL`: omite los pasos 3, 6 y 7.
+
+Si el daemon en segundo plano está ejecutando actualmente nodos de usuario, `peppy update` pide confirmación antes de detenerlo. Un daemon inactivo se reinicia sin pedir confirmación.
+
+Si una actualización se detiene antes de completarse (por ejemplo, con Ctrl-C), la siguiente ejecución de `peppy update` elimina los archivos que dejó en el directorio de instalación. No pueden ejecutarse dos comandos `peppy update` al mismo tiempo sobre una misma instalación.
+
+Opciones disponibles:
+
+| Opción | Efecto |
+| --- | --- |
+| `--check` | Comprueba la última versión sin descargar ni instalar nada |
+| `--version <version>` | Instala una versión específica (por ejemplo, `peppy update --version v0.39.0`) |
+| `--force` | Reinstala incluso si ya se encuentra en la versión objetivo |
+| `-y`, `--yes` | Omite los avisos de confirmación cuando hay nodos de usuario activos en ejecución |
+
+## Verificar la instalación [#verifying-the-installation]
+
+El servicio se instala a nivel de usuario de forma predeterminada; ejecute `peppy service install` con sudo para una instalación a nivel de sistema. Los fragmentos siguientes asumen la instalación predeterminada a nivel de usuario. Puede verificar que el servicio está en ejecución con:
+
+<Tabs>
+  <TabItem label="Linux">
+    ```sh
+    systemctl --user status peppy
+    ```
+  </TabItem>
+  <TabItem label="macOS">
+    ```sh
+    launchctl list bot.peppy
+    ```
+  </TabItem>
+</Tabs>
+
+<details>
+<summary>**Gestionar el servicio (opcional)**</summary>
+
+`peppy` incluye sus propios comandos de servicio independientes de la plataforma, que son los mismos que ejecuta el instalador:
+
+```sh
+peppy service install     # install the background service
+peppy service stop        # stop it
+peppy service uninstall   # remove it
+```
+
+Antes de instalar el servicio, `peppy service install` lee los archivos que el daemon lee al arrancar: la configuración del daemon (`~/.peppy/conf/peppy_config.json5`), la inscripción en la plataforma y el certificado de esta máquina. Si el daemon no puede arrancar con ellos, el comando se detiene mostrando el error del daemon y no instala nada. Por ejemplo, una clave de nivel superior inexistente en la configuración produce un error que indica la clave y el archivo, y una inscripción que no puede leerse muestra un error explicando cómo volver a inscribir esta máquina.
+
+Para controlar el servicio directamente a través del gestor de servicios propio de la plataforma:
+
+<Tabs>
+  <TabItem label="Linux">
+    Iniciar el servicio:
+    ```sh
+    systemctl --user start peppy
+    ```
+
+    Detener el servicio:
+    ```sh
+    systemctl --user stop peppy
+    ```
+
+    Reiniciar el servicio:
+    ```sh
+    systemctl --user restart peppy
+    ```
+  </TabItem>
+  <TabItem label="macOS">
+    Iniciar el servicio:
+    ```sh
+    launchctl load ~/Library/LaunchAgents/bot.peppy.plist
+    ```
+
+    Detener el servicio:
+    ```sh
+    launchctl unload ~/Library/LaunchAgents/bot.peppy.plist
+    ```
+
+    Reiniciar el servicio:
+    <Steps>
+    1. Descargar el servicio:
+       ```sh
+       launchctl unload ~/Library/LaunchAgents/bot.peppy.plist
+       ```
+
+    2. Volver a cargar el servicio:
+       ```sh
+       launchctl load ~/Library/LaunchAgents/bot.peppy.plist
+       ```
+    </Steps>
+  </TabItem>
+</Tabs>
+
+</details>

@@ -1,0 +1,112 @@
+---
+title: 노드와 공유 라이브러리 중 선택하기
+description: 로봇 코드를 독립된 노드로 실행할지, 호출하는 노드 내부의 공유 라이브러리로 둘지 결정하는 가이드
+sidebar:
+  order: 0
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+로봇의 여러 부분에서 함께 사용하는 코드는 두 가지 형태로 배치할 수 있습니다:
+
+- [**노드**](/ko/reference/concepts/#node)는 Peppy 데몬이 관리하는 독립적인 OS 프로세스입니다. 다른 노드는 [토픽](/ko/advanced_guides/topics/), [서비스](/ko/advanced_guides/services/), [액션](/ko/advanced_guides/actions/)을 통해 이 노드와 통신합니다.
+- **공유 라이브러리**는 호출하는 각 노드에 직접 컴파일되거나 임포트되는 일반 Rust 크레이트 또는 Python 패키지입니다.
+
+이 페이지에서 어떤 형태가 맞는지 판단해 보세요. 노드로 결정했다면 [통신 패턴 선택하기](/ko/advanced_guides/communication_patterns/)를 참고하세요.
+
+결정은 두 가지 질문으로 압축됩니다:
+
+1. **코드에 자체 생명주기가 필요한가요?** 노드는 독립적으로 시작, 중지, 충돌, 재시작되며 Peppy가 상태를 모니터링합니다. 라이브러리는 호출하는 노드의 생명주기와 프로세스를 그대로 공유합니다.
+2. **매 호출마다 메시징 오버헤드를 감당할 수 있나요?** 노드를 호출하면 전송 계층을 거쳐 메시지가 직렬화됩니다. 라이브러리를 호출하는 것은 프로세스 내부의 직접 함수 호출입니다.
+
+## 한눈에 비교하기 [#side-by-side]
+
+| | 노드 | 공유 라이브러리 |
+|---|---|---|
+| 실행 | 인스턴스당 전용 OS 프로세스 | 호출하는 각 노드의 프로세스 내부에서 실행 |
+| 인터페이스 | `peppy.json5`에 선언(토픽, 서비스, 액션) | 언어 네이티브 함수 및 타입 |
+| 호출자 | 모든 머신의 Rust 또는 Python 노드, `peppy node call`, [MCP](/ko/advanced_guides/mcp/) | 같은 프로그래밍 언어로 작성된 노드 |
+| 전달 데이터 | 선언된 [메시지 형식](/ko/reference/message_format/)(와이어 전송 시 복사) | 값 또는 참조로 전달되는 모든 언어 타입 |
+| 호출 비용 | 직렬화 + 메시징 홉 + 역직렬화 | 함수 호출 |
+| 장애 격리 | 격리됨. 자체 [재시작 정책](/ko/guides/launch_files/#restart-policy) 적용 | 호출한 노드가 함께 충돌 |
+| 관측성 | 상태, 헬스, 재시작 횟수, 실행 로그, OpenTelemetry 내보내기 | 별도 없음(호출자 로그의 일부) |
+| 상태 | 여러 컨슈머가 단일 상태 공유 | 호출하는 노드마다 별도 복사본 유지 |
+| 버전 관리 | 실행(launch)당 단일 해석 버전 | 노드별로 독립적인 버전 고정 |
+| 배포 | Peppy [리포지토리](/ko/advanced_guides/repositories/) | 언어 패키지 매니저(`cargo`, `uv` 등) |
+
+## 노드로 만들어야 하는 경우 [#make-it-a-node]
+
+다음 중 하나라도 해당하면 **노드**를 선택하세요:
+
+- **독립적인 로봇 서브시스템**: 카메라 드라이버, 암 컨트롤러, 모션 플래너는 입출력이 명확하고 독립적으로 실행할 수 있습니다. `peppy.json5`에 선언해 두면 추가 코드 없이도 검사(`peppy node describe`)와 호출(`peppy node call`)이 가능합니다.
+- **스택 간 재사용**: 런처가 [파라미터](/ko/guides/parameters/)와 바인딩으로 인스턴스를 구성하며, 여러 팀이 [리포지토리](/ko/advanced_guides/repositories/)에서 `name:tag`로 가져다 쓸 수 있습니다([노드 공유하기](/ko/guides/sharing_nodes/)).
+- **녹화, 모니터링, 벤치마크 필요**: 레코더와 대시보드는 Peppy 인터페이스를 통해 오가는 데이터만 수집할 수 있습니다([컨트랙트](/ko/advanced_guides/contract_implementation/), [옵저버](/ko/advanced_guides/pairing/#observers-watching-a-pairing-without-joining-it), [`peppy stack topics`](/ko/advanced_guides/stack_topics/), [`peppy stack benchmark`](/ko/advanced_guides/stack_benchmark/)). 프로세스 내부 라이브러리의 반환값은 다른 노드에서 보이지 않습니다.
+- **교차 언어 호출자**: Rust 노드와 Python 노드는 FFI 브리지를 직접 작성하지 않아도 자동 생성된 `peppygen` 바인딩을 통해 자연스럽게 메시지를 교환합니다.
+- **멀티 로봇 또는 교체 가능한 구성**: 하나의 범용 노드가 파라미터와 [컨트랙트](/ko/advanced_guides/contract_implementation/)를 통해 여러 로봇을 지원할 수 있습니다.
+- **장애 격리 또는 자동 재시작 필요**: 각 인스턴스는 자체 [재시작 정책](/ko/guides/launch_files/#restart-policy)(1초~60초 지수 백오프)과 헬스 체크(3회 연속 실패 시 `unhealthy`, 60초 무응답 시 `on_failure`/`always` 정책에서 강제 종료 후 재시작. [인스턴스 상태 및 생명주기](/ko/guides/node_stack/#instance-health-and-lifecycle) 참고)를 갖습니다. 컨슈머는 자동으로 다시 연결됩니다.
+- **컴포넌트별 관측성 필요**: [`peppy stack list`](/ko/guides/node_stack/#checking-node-status)에 표시되고, 자체 실행 로그를 가지며, [OpenTelemetry](/ko/advanced_guides/opentelemetry/#filtering-by-node-and-by-machine) 로그에 `service.name`(노드)과 `service.namespace`(머신) 태그가 붙습니다.
+- **별도의 런타임 환경 또는 호스트 필요**: 격리된 시스템 의존성을 갖춘 [컨테이너](/ko/advanced_guides/containers/) 내부에서 실행하거나 [페더레이션](/ko/advanced_guides/federation/)을 통해 GPU 호스트에 배치할 수 있습니다.
+- **배타적 리소스 소유**: 하드웨어 버스, 공유 맵, GPU 상주 모델은 여러 컨슈머에게 서비스를 제공하는 하나의 소유 노드에 두는 것이 적합합니다.
+
+## 공유 라이브러리로 만들어야 하는 경우 [#make-it-a-shared-library]
+
+다음 중 하나라도 해당하면 **공유 라이브러리**를 선택하세요:
+
+- **고속 제어 루프 내부**: 1 kHz 역기구학 같은 고주파 루프는 메시징 지연 시간을 감당할 수 없습니다. 실제 하드웨어에서의 메시징 오버헤드는 [`peppy stack benchmark`](/ko/advanced_guides/stack_benchmark/)로 측정해 확인하세요.
+- **전송 장애를 전혀 허용할 수 없는 경우**: 모터 안전 제한 같은 핵심 검사는 타임아웃이나 링크 끊김 위험 없이 프로세스 내부에서 동기적으로 실행되어야 합니다.
+- **생명주기가 없는 순수 계산**: 수학 유틸리티, 파서, 와이어 프로토콜, 로봇 기구학 정의는 독립적인 상태나 스트림을 갖지 않습니다.
+- **풍부한 인메모리 타입**: 대형 맵에 대한 참조, 클로저, 제네릭을 주고받는 함수는 직렬화된 [메시지 형식](/ko/reference/message_format/)에 맞지 않습니다.
+
+라이브러리의 트레이드오프는 다음과 같습니다. 호출자와 함께 충돌하고, Peppy 모니터링에 나타나지 않으며, (FFI 바인딩을 직접 유지하지 않는 한) 단일 언어로 제한되고, 각 노드가 저마다 상태와 고정된 버전을 링크합니다.
+
+## 라이브러리 위에 구축한 노드 [#a-node-built-on-a-library]
+
+두 방식을 결합할 수도 있습니다. 순수 로직은 전송 계층과 무관한 공유 라이브러리에 두고, `peppy.json5` 인터페이스와 파라미터를 처리하는 얇은 노드로 감싸는 구조입니다:
+
+- 고주파 노드는 라이브러리를 직접 링크하고, 속도가 덜 민감한 컨슈머는 래퍼 노드를 호출합니다.
+- 하드웨어 드라이버와 시뮬레이션 트윈이 같은 라이브러리를 공유하고 같은 [컨트랙트](/ko/advanced_guides/contract_implementation/)를 구현합니다.
+- 단위 테스트는 `cargo test` 또는 `pytest`로 라이브러리를 직접 검증하고, [테스트 하네스](/ko/advanced_guides/testing/)로 노드 래퍼를 검증합니다.
+
+Peppy 허브도 이 패턴을 따릅니다. [`public-peppy-libs`](https://github.com/Peppy-bot/public-peppy-libs)에는 전송 계층에 의존하지 않는 기구학, 충돌 기하, 모션 플래닝 라이브러리가 들어 있고, [`nodes-hub`](https://github.com/Peppy-bot/nodes-hub)는 이를 감싸 암 노드와 `motion_planner`로 제공합니다.
+
+## 노드가 공유 라이브러리를 가져오는 방법 [#how-a-node-takes-a-shared-library]
+
+노드는 각 언어의 네이티브 패키지 매니저(`cargo` 또는 `uv`)를 통해 라이브러리를 가져옵니다:
+
+- **노드 디렉터리 내부**: 해당 노드에서만 쓰는 비공개 코드라면 로컬 경로 의존성을 사용합니다.
+- **여러 노드 간 공유**: Git 리포지토리나 패키지 레지스트리에서 가져옵니다. [`peppy node add`](/ko/guides/node_stack/#adding-hello_world-to-the-stack)는 노드 디렉터리만 스냅샷으로 복사하고 심볼릭 링크를 따라가지 않으므로, 노드 디렉터리 바깥을 가리키는 상대 경로(`../shared`)는 빌드에 실패합니다.
+
+머신 간 빌드 재현성을 유지하려면 브랜치가 아니라 정확한 Git 커밋(`rev`)을 고정하세요:
+
+<Tabs>
+  <TabItem label="Python">
+    ```toml title="pyproject.toml"
+    [project]
+    dependencies = ["arm_kinematics"]
+
+    [tool.uv.sources.arm_kinematics]
+    git = "https://github.com/acme/robot-libs"
+    subdirectory = "arm_kinematics"
+    rev = "<commit>"
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```toml title="Cargo.toml"
+    [dependencies]
+    arm_kinematics = { git = "https://github.com/acme/robot-libs", rev = "<commit>" }
+    ```
+  </TabItem>
+</Tabs>
+
+서로 통신하는 두 노드가 단위 변환 같은 공통 계산에서 반드시 일치해야 한다면 동일한 커밋으로 고정하세요.
+
+## 실제 예시: 로봇 암 하나 구성하기 [#worked-example-one-arm]
+
+- **모터 프로토콜(라이브러리)**: 드라이버 내부의 매 제어 틱마다 호출되며 공유 상태가 없습니다.
+- **암 드라이버(노드)**: 모터 버스를 소유하고, 독립적으로 재시작되며, 컨트롤러와 대시보드, 레코더에 관절 상태를 발행합니다.
+- **기구학(라이브러리)**: 1 kHz 컨트롤러 루프와 모션 플래너 내부에서 호출됩니다.
+- **모션 플래너(노드)**: 요청당 약 1초가 걸리므로 메시징 비용이 무시할 만하며, 해당 컨트랙트를 구현하는 모든 로봇과 동작하고 원격 컴퓨트 머신에서도 실행할 수 있습니다.
+- **로봇 기술서(라이브러리)**: 드라이버, 시뮬레이터, 플래너가 일치하도록 관절 한계와 메시(mesh)를 하나의 커밋에 고정합니다.
+- **레코더(노드)**: 드라이버나 카메라 노드를 수정하지 않고 출력 데이터를 수집합니다.
+
+**경험 법칙:** 자체 생명주기나 외부 컨슈머가 있는 코드는 **노드**로, 호출자를 위해 계산만 수행하는 코드는 **라이브러리**로 만듭니다.

@@ -93,7 +93,14 @@ _TEMPLATES_DIR_NAME = "templates"
 # `docs/src/content/docs/<locale>/` are synced from the English pages separately
 # (`scripts/functions/docs_translations.py`).
 USER_DOCS_PREFIX = "docs/src/content/docs/"
-TRANSLATION_LOCALE_KEYS: tuple[str, ...] = ("fr", "zh-hant", "zh-hans", "ja")
+TRANSLATION_LOCALE_KEYS: tuple[str, ...] = (
+    "fr",
+    "es",
+    "zh-hant",
+    "zh-hans",
+    "ja",
+    "ko",
+)
 
 # The most diff one Claude run reads, in characters. The docs check judges a
 # larger code diff in parts of at most this size (`split_diff`); the release
@@ -480,9 +487,9 @@ site paired with Rust crates under `crates/`.
 Your task:
 1. Use Read/Grep/Glob to explore the English documentation pages under
    `docs/src/content/docs/` (ignore the translated subdirectories `fr/`,
-   `zh-hant/`, `zh-hans/`, and `ja/`, which are synced separately) and compare
-   them against the diff below. Judge only what this diff changes; this is not
-   a general documentation audit.
+   `es/`, `zh-hant/`, `zh-hans/`, `ja/`, and `ko/`, which are synced
+   separately) and compare them against the diff below. Judge only what this
+   diff changes; this is not a general documentation audit.
 2. Report every documentation gap the diff creates as an entry in
    `required_changes` (the doc file path, a one-sentence description of the
    edit needed, and a severity). The description is quoted in a pull request
@@ -531,10 +538,10 @@ Your task:
 2. If on inspection the docs already cover a listed gap, skip it and edit
    nothing for it.
 3. Only touch English pages under `docs/src/content/docs/` (never edit the
-   translated subdirectories `fr/`, `zh-hant/`, `zh-hans/`, or `ja/`, which are
-   synced separately after English edits settle). Do not reword, restructure,
-   or "improve" prose that is still accurate, and do not modify `.astro`
-   config, `package.json`, or anything outside `docs/`.
+   translated subdirectories `fr/`, `es/`, `zh-hant/`, `zh-hans/`, `ja/`, or
+   `ko/`, which are synced separately after English edits settle). Do not
+   reword, restructure, or "improve" prose that is still accurate, and do not
+   modify `.astro` config, `package.json`, or anything outside `docs/`.
 4. Never write an em-dash (U+2014): this documentation does not use one.
    Reword with a comma, a colon, parentheses, or a separate sentence, and
    never replace it with another dash (a hyphen, a double hyphen, or an
@@ -567,8 +574,8 @@ The slice the reviewer read changed these files:
 
 Your task:
 1. Read the English doc file under `docs/src/content/docs/` (ignore the
-   translated subdirectories `fr/`, `zh-hant/`, `zh-hans/`, and `ja/`) and
-   check it says, or lacks, what the claim says it does.
+   translated subdirectories `fr/`, `es/`, `zh-hant/`, `zh-hans/`, `ja/`, and
+   `ko/`) and check it says, or lacks, what the claim says it does.
 2. Find the code that decides the behaviour the claim is about, starting from
    the files above and following the calls down to the code that enforces it.
    A comment, a docstring, a test name or a log string is not evidence of

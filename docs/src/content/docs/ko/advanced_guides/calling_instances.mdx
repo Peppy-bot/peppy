@@ -1,0 +1,198 @@
+---
+title: 실행 중인 인스턴스 호출하기
+description: 별도의 코드를 작성하지 않고 명령줄에서 실행 중인 인스턴스의 서비스나 액션을 호출하고, 토픽 메시지를 출력하며, 인터페이스를 조회합니다
+sidebar:
+  order: 20
+---
+
+세 가지 CLI 명령을 사용하면 코드를 따로 작성하지 않고도 터미널이나 스크립트에서 실행 중인 노드 인스턴스를 직접 검사하고 상호 작용할 수 있습니다.
+
+- `peppy node describe <instance>`: 모든 인터페이스, 설명, 메시지 형식을 출력합니다.
+- `peppy node call <instance> <member>`: 서비스나 액션을 호출하고 구조화된 종료 코드와 함께 JSON 출력을 반환합니다.
+- `peppy node echo <instance> <topic>`: Ctrl+C를 누를 때까지 토픽 메시지를 JSON 라인 형식으로 스트리밍합니다.
+
+로컬 데몬 대신 원격 데몬을 대상으로 하려면 `--core-node <name>`을 전달하세요.
+
+## 명령어가 읽는 정보 [#what-the-commands-read]
+
+이 명령들은 디스크의 소스 파일이 아니라, 노드가 추가될 때 데몬이 저장한 **고정된 문서(pinned documents)**를 읽습니다.
+
+- 노드의 `peppy.json5` 매니페스트(`refine` 배열 길이 재정의 포함).
+- 해당 매니페스트가 참조하는 모든 컨트랙트 및 페어링 문서(코드 생성 시 사용된 것과 완전히 동일한 바이트, `name`, `tag`, `sha256` 포함). 문서 변경 사항을 반영하려면 노드를 다시 추가하세요.
+
+이를 통해 인스턴스에 노출된 모든 인터페이스, 즉 구현된 컨트랙트 멤버(`manifest.implements`), 고유 노드 멤버(`link_id` 없음), 그리고 [페어링](/ko/advanced_guides/pairing/) 슬롯으로 송출되는 토픽에 접근할 수 있습니다.
+
+## 멤버 이름 지정 [#naming-a-member]
+
+| 멤버 출처 | 전체 이름 | 예시 |
+| --- | --- | --- |
+| 구현된 컨트랙트 | `<slot>.<member>` | `motion.move_arm` |
+| 송출 페어링 토픽 | `<slot>.<topic>` | `controller.joint_states` |
+| 고유 노드 멤버 | `<member>` | `set_depth_gain` |
+
+해당 종류 내에서 짧은 이름이 모호하지 않다면 `<slot>.` 접두사를 생략할 수 있습니다(`call`은 서비스와 액션을 검색하고 `echo`는 토픽을 검색합니다). 서비스와 액션이 같은 전체 이름을 공유할 때는 `--kind service` 또는 `--kind action`으로 구분하세요.
+
+## `peppy node describe` [#peppy-node-describe]
+
+```sh
+peppy node describe arm_inst
+```
+
+```text
+Instance arm_inst of arm:v1 on core node robot-7
+Manifest sha256: 3629…a5a7
+  An arm with three joints on a bench. It needs the arm on a USB port of its machine.
+
+Contract limb_motion:v1 through slot `motion` (sha256: d2d4…e307)
+  The motions of the arms and the grippers of a robot.
+
+  Each joint position is in radians.
+
+  service motion.check_move
+    Check that the arm can reach the joint positions, with no motion.
+    request: {
+      joints: {
+        $type: "array",
+        $items: "f64",
+        $description: "The target position of each joint."
+      }
+    }
+    response: {
+      reachable: "bool"
+    }
+    failure kind unreachable: No plan to the target
+  action motion.move_to
+    Move the arm to the joint positions. The goal gives the positions, each feedback gives the progress from 0 to 1, and the result says if the arm reached them.
+    goal: {
+      joints: {
+        $type: "array",
+        $items: "f64",
+        $length: 3
+      }
+    }
+    goal_response: none
+    feedback: {
+      progress: "f64"
+    }
+    result: {
+      reached: "bool"
+    }
+    failure kind unreachable: No plan to the target
+
+Own members of arm:v1
+  service set_gain
+    Set the gain of the joint controllers, and give the gain that the arm applied.
+    request: {
+      value: "i32"
+    }
+    response: {
+      current_value: "i32"
+    }
+
+Pairing arm_link:v1 through slot `controller`, role `arm` (sha256: dbfa…d07c)
+  The link between one controller and one arm: the controller commands the joints of the arm, and the arm gives back the state of its joints.
+
+  topic controller.joint_states (qos: SensorData)
+    The measured position of each joint of the arm.
+    message: {
+      positions: {
+        $type: "array",
+        $items: "f64"
+      }
+    }
+```
+
+첫 몇 줄 아래에 노드의 [설명](/ko/reference/concepts/#descriptions)이 표시되고, 각 컨트랙트와 페어링의 제목 아래에는 해당 설명이 문단 단위로 출력됩니다. 각 멤버는 `call`과 `echo`에 전달할 전체 이름, 설명, 필드의 `$description`이 포함된 메시지 형식, 그리고 컨트랙트에 선언된 [실패 유형](/ko/advanced_guides/actions/#how-a-goal-ends)을 보여 줍니다. 모든 멤버는 Peppy의 기본 실패 유형도 반환할 수 있으며, 목록에서는 이를 중복 표시하지 않습니다. 설명 텍스트는 터미널 너비에 맞춰 줄바꿈됩니다. `--json`을 지정하면 프로그램에서 처리할 수 있도록 동일한 정보를 단일 JSON 문서로 출력합니다. 노드와 각 컨트랙트, 페어링에는 문단 목록인 `description`이 포함되며, 각 멤버에도 `description`이 포함됩니다.
+
+## `peppy node call` [#peppy-node-call]
+
+```sh
+peppy node call arm_inst move_to --set 'joints=[0.1, 0.2, 0.3]'
+```
+
+### 메시지 작성 [#the-message]
+
+세 가지 플래그를 사용해 서비스 요청이나 액션 목표 메시지를 구성합니다.
+
+- `--args <file.json5>`: JSON5 파일에서 기본 메시지를 불러옵니다.
+- `--set <field>=<value>`: 점으로 구분된 경로로 단일 필드를 설정합니다(예: `--set pose.position.x=0.2`). 문자열로 인코딩되는 JSON 타입(`string`, `bytes`, `time`, `i64`/`u64`)은 `<value>`를 리터럴 문자열 그대로 받아들이며, 그 외 타입은 `<value>`를 JSON5로 파싱합니다.
+- `--file <field>=@<path>`: 디스크 파일에서 필드 값을 채웁니다(`string`에는 UTF-8 텍스트, `bytes`에는 원시 바이트). `@<directory>`를 전달하면 해당 스키마에 맞는 필드에 상대 경로순으로 정렬된 `{ path, content }` 객체 목록을 채웁니다.
+
+`--set`과 `--file`은 `--args` 위에 병합되며, 같은 필드(또는 겹치는 상위/하위 경로)를 두 번 설정하면 거부됩니다. 인코딩 방식은 MCP JSON 스키마와 동일합니다. 64비트 정수는 10진수 문자열(`--set count=18446744073709551615`), 바이트는 base64, 타임스탬프는 RFC 3339(`--set stamp=2026-10-25T10:00:00Z`) 형식입니다. 맵을 JSON5 인코딩 문자열로 표현하는 컨트랙트 역시 `--set`을 리터럴 그대로 받습니다(예: `--set roles='{ arm: "openarm" }'`).
+
+CLI는 메시지를 전송하기 전에 고정된 매니페스트를 기준으로 메시지를 검사합니다. `--args`와 `--set`에서는 모든 객체 필드와 객체 배열의 각 요소에 JSON 객체를 사용해야 합니다. 어느 깊이에서든 알 수 없는 키가 있으면 호출이 중단됩니다. 오류 메시지에는 `poses[1].heding`과 같은 경로와 그 위치에서 사용할 수 있는 유효한 필드 목록이 표시됩니다. 메시지를 받지 않는 멤버를 호출할 때는 세 플래그를 모두 생략하세요.
+
+### 출력 형식 [#the-output]
+
+이 명령은 CLI 프로세스의 발신자 신원으로 호출을 직접 전송하며, 줄바꿈으로 구분된 JSON을 표준 출력(stdout)에, 진단 메시지를 표준 오류(stderr)에 출력합니다.
+
+- 액션 피드백 메시지마다 `{"feedback": ...}` 한 줄.
+- 최종 결과 한 줄:
+
+| `outcome` | 필드 | 종료 상태 |
+| --- | --- | --- |
+| `completed` | `response`(서비스) 또는 `result`(액션) | 0 |
+| `refused` | `failure_kind`, `message` | 3 |
+| `failed` | `failure_kind`, `message` | 4 |
+| `cancelled` | `reason`, `result` | 5 |
+| `abandoned` | `message` | 6 |
+| `expired` | `message` | 7 |
+
+```text
+{"feedback":{"progress":0.5}}
+{"feedback":{"progress":1.0}}
+{"outcome":"completed","result":{"reached":true}}
+```
+
+- 서비스 오류 응답은 `outcome: "refused"`(종료 코드 `3`)로 매핑됩니다. 반면에 페이로드 안에 오류 목록을 담아 반환하는 정상 응답(예: 검증기 서비스)은 종료 코드 `0`으로 종료합니다.
+- 프로바이더가 선언되지 않은 `failure_kind`를 반환하면 CLI는 stderr에 경고를 출력하면서도 결과와 해당 종료 코드를 그대로 반환합니다.
+- 로컬 명령 오류(알 수 없는 인스턴스/멤버, 잘못된 메시지)는 stdout에 아무것도 출력하지 않고 `1`로 종료합니다. CLI 문법 오류는 `2`로 종료합니다.
+
+### Ctrl+C [#ctrlc]
+
+- **액션(1번째 Ctrl+C):** 프로바이더에 취소 요청을 보내고 최종 결과를 기다립니다. 목표가 취소되면 `cancelled`를 출력하고 `5`로 종료합니다(`record_episode`처럼 취소가 정상적인 종료 및 저장 방식인 액션도 마찬가지입니다). 취소가 도착하기 전에 목표가 이미 끝났다면 그 결과를 그대로 유지합니다.
+- **액션(2번째 Ctrl+C 또는 프로세스 종료):** 즉시 `130`으로 종료합니다. 발신자 프로세스가 사라졌으므로 프로바이더가 목표를 자동으로 취소합니다.
+- **서비스(Ctrl+C):** 서비스는 취소할 수 없으므로 Ctrl+C를 누르면 즉시 `130`으로 종료합니다.
+
+### 로봇을 움직이는 멤버 [#members-that-move-a-robot]
+
+`moves_robot` 마크가 붙은 멤버([마크](/ko/advanced_guides/contract_implementation/#marks))에 대해 `peppy node call`은 MCP 서버와 동일한 [플리트 안전 규칙](/ko/advanced_guides/fleet/)을 적용합니다(호출자 본인의 신원으로 동작하며 스코프 제한은 없음).
+
+- 전송 전에 스택 코디네이터(`--core-node` 사용 시 대상 데몬의 스택 목록을 통해 탐색)에 `check_move`를 호출합니다. 거부되면 프로바이더에 아무것도 전송하지 않고 `refused` 라인(`halted`, `leased`, 또는 `not_leased`)을 출력한 뒤 `3`으로 종료합니다.
+- `moves_robot` 액션이 실행되는 동안 플리트 `changes`를 감시하다가 스택이 정지되면 목표를 취소하고 프로바이더의 최종 결과를 기다립니다.
+
+## `peppy node echo` [#peppy-node-echo]
+
+```sh
+peppy node echo arm_inst limb_states
+```
+
+```text
+{"joints":[0.1,0.2,0.3]}
+{"joints":[0.11,0.2,0.3]}
+```
+
+Ctrl+C를 누를 때까지(종료 코드 `0`) 발행되는 각 토픽 메시지를 한 줄의 JSON으로 출력합니다. 런처 슬롯 없이 토픽 키로 직접 구독합니다.
+
+- **컨트랙트 또는 고유 토픽:** 해당 인스턴스의 스트림을 수신합니다(토픽에 `retention`이 설정되어 있으면 보존된 메시지를 먼저 재생합니다).
+- **페어링 토픽:** 해당 슬롯의 활성 페어를 모두 관찰합니다(인스턴스가 페어링되기 전까지는 아무것도 출력하지 않습니다).
+
+스키마 검증에 실패한 메시지는 stderr에 경고를 기록합니다. stdout이 닫히면(예: `| head -n 5`) 종료 코드 `0`으로 깔끔하게 종료합니다. 느린 터미널이나 하위 파이프가 퍼블리셔를 멈추게 하는 일은 없으며, 처리 속도를 따라가기 위해 읽지 못한 오래된 메시지부터 버립니다.
+
+## 기타 명령어의 종료 상태 [#exit-statuses-of-the-other-commands]
+
+데몬 목표를 실행하는 CLI 명령(`peppy stack launch`, `build`, `join`, `remove`, `benchmark`; `peppy node add`, `build`, `run`; `peppy repo refresh`)도 동일한 종료 코드를 사용합니다.
+
+| 종료 상태 | 의미 |
+| --- | --- |
+| 0 | 목표 완료 |
+| 1 | 로컬 CLI 오류(예: 명령 타임아웃 만료) |
+| 2 | 잘못된 명령줄 인자 |
+| 3 | 데몬이 목표를 거부했거나 서비스 오류 응답을 반환함(예: 차단된 join/remove에서의 `leased`) |
+| 4 | 목표 실패 |
+| 5 | 목표 취소됨 |
+| 6 | 데몬이 목표를 중단(abandoned)함 |
+| 7 | CLI가 읽기 전에 목표 결과가 만료됨 |
+| 130 | 대기 중 2번째 Ctrl+C로 중단되었거나, 다단계 목표 사이(예: `peppy node add --run`)에 Ctrl+C로 중단됨 |
+
+각 목표 명령은 첫 번째 Ctrl+C에서 취소를 요청하고 최종 결과 코드로 종료합니다([Ctrl+C로 스택 명령 중지하기](/ko/guides/launch_files/#stopping-a-stack-command-with-ctrlc) 참고). 단일 요청 명령(`peppy node stop`, `remove`, `init`, `sync`; `peppy repo add`, `list`, `exclude`, `remove`)은 데몬 오류 응답 시 `3`으로 종료합니다.

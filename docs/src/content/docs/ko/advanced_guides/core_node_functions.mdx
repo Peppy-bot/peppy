@@ -1,0 +1,399 @@
+---
+title: 코어 노드 함수
+description: "자신의 코드에서 실행 중인 Peppy 스택을 조회합니다: 가동 시간, 호스트, 실시간 노드 그래프, 그리고 데몬 타깃의 데몬 인터페이스"
+sidebar:
+  order: 12
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+모든 Peppy 스택에는 추가된 노드, 실행 중인 인스턴스, 그리고 실행 중인 호스트에 대한 주요 정보를 추적하는 **코어 노드**가 있습니다.
+`peppylib`은 모든 노드가 런타임에 코어 노드를 조회할 수 있는 두 가지 헬퍼를 제공합니다.
+
+- `info`: 코어 노드의 타입이 지정된 스냅샷(가동 시간, 호스트명, 노드 수, git 버전, 컨테이너 런타임).
+- `stack.list`: 실시간 노드 그래프. 응답한 데몬의 호스트명과 각 노드의 소유 코어 노드, 단계, 실행 중인 인스턴스 정보를 포함합니다.
+
+`info`는 최상위 단일 호출이며, `stack.list`와 그 반환 타입인 `StackList`는 `stack` 하위 모듈에 있습니다. Rust에서는 `peppylib::info`, `peppylib::stack::list`, `peppylib::stack::StackList`로, Python에서는 `from peppylib import info`와 `from peppylib import stack`(이후 `stack.list`, `stack.StackList`)으로 사용할 수 있습니다. 이들은 `peppygen`에서 다시 내보내지 않으므로 `peppylib`에서 직접 임포트해야 합니다.
+
+두 헬퍼 모두 `NodeBuilder::new().run(...)`에서 노드가 전달받는 것과 동일한 핸들인 `NodeRunner`를 인자로 받습니다(일반적인 설정은 [서비스 가이드](/ko/advanced_guides/services/) 참고).
+
+또한 노드는 매니페스트의 [데몬 타깃](#daemon-targets)과 `peppygen`이 생성하는 클라이언트를 통해 플릿 목록이나 `robot_leases:v1`의 리스 같은 peppy 데몬 인터페이스를 호출할 수 있습니다.
+
+## 활용 사례 [#when-to-use-these]
+
+- **인스턴스의 런타임 인트로스펙션.** 노드는 `stack.list`를 호출해 런타임에 특정 의존성의 인스턴스가 몇 개 떠 있고 각각의 인스턴스 ID가 무엇인지 확인할 수 있습니다. 예를 들어 라우터나 로드 밸런서 노드는 `graph.nodes`를 순회하며 대상과 `name`이 일치하는 항목을 찾고, `instances` 중 `state`가 `"running"`인 항목만 골라 작업을 어디로 분배할지 결정할 수 있습니다.
+- **헬스 체크와 대시보드.** `info`는 가동 시간, 호스트명, 노드 수, git 버전, 컨테이너 런타임 버전을 반환하므로 로그를 파싱하지 않고도 상태 페이지나 라이브니스 프로브를 구성할 수 있습니다.
+- **토폴로지 검사.** `stack.list`는 노드와 의존성 간선을 구조화된 데이터로 반환하므로, CLI 출력을 파싱하지 않고도 도구가 그래프를 필터링, 렌더링, 분석할 수 있습니다.
+- **테스트와 도구.** 통합 테스트나 CLI 유틸리티에서 "노드 X가 N개 인스턴스로 실행 중인지" 또는 "그래프에 간선 A→B가 존재하는지" 검증할 때 프로덕션 코드와 동일한 헬퍼를 사용할 수 있습니다.
+
+## `info` [#info]
+
+`info`는 코어 노드의 `info` 서비스를 호출해 타입이 지정된 응답을 반환합니다.
+
+응답에는 다음 필드가 포함됩니다.
+
+- `uptime_secs`: 코어 노드가 실행된 시간(초).
+- `core_node_name`, `core_node_instance_id`: 코어 노드의 식별자.
+- `host_name`: 코어 노드가 실행 중인 머신의 호스트명.
+- `node_count`: 현재 스택에 들어 있는 노드 수.
+- `git_version`: 코어 노드가 컴파일된 Peppy 빌드 버전.
+- `container_info.apptainer_version`, `container_info.lima_version`: 컨테이너 런타임 버전.
+- `messaging_port`: 메시징 계층이 수신 대기 중인 포트.
+
+두 번째 인자는 타임아웃입니다. Rust는 `Option<Duration>`으로 변환 가능한 모든 값을 받고, Python은 초 단위 `float`를 받습니다. `None`을 전달하거나(Python에서는 생략 가능) 기본값인 10초를 사용할 수 있습니다.
+
+<Tabs>
+  <TabItem label="Python">
+    ```python title="src/my_node/__main__.py"
+    from peppygen import NodeBuilder, NodeRunner
+    from peppygen.parameters import Parameters
+    from peppylib import info
+
+
+    async def setup(_params: Parameters, node_runner: NodeRunner) -> None:
+        response = await info(node_runner, 3.0)
+        print(
+            f"{response.core_node_name} on {response.host_name}: "
+            f"{response.node_count} nodes, up {response.uptime_secs}s"
+        )
+
+
+    def main():
+        NodeBuilder().run(setup)
+
+
+    if __name__ == "__main__":
+        main()
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust title="src/main.rs"
+    use std::time::Duration;
+
+    use peppygen::{NodeBuilder, Parameters, Result};
+    use peppylib::info;
+
+    fn main() -> Result<()> {
+        NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+            let response = info(&node_runner, Duration::from_secs(3)).await?;
+            println!(
+                "{} on {}: {} nodes, up {}s",
+                response.core_node_name,
+                response.host_name,
+                response.node_count,
+                response.uptime_secs,
+            );
+            Ok(())
+        })
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+## `stack.list` [#stacklist]
+
+`stack.list`는 다음 여덟 개의 필드를 가진 `StackList`를 반환합니다.
+
+- `graph`: 모든 노드의 메타데이터와 추적 중인 인스턴스가 담긴 노드 그래프.
+- `copies`: 응답한 데몬이 실행 중인 카피 목록.
+- `copy_change`: 응답한 데몬의 스택을 현재 점유 중인 카피 합류(join) 또는 제거(remove) 작업 정보(`action`(`join` 또는 `remove`), 카피의 `name`과 `option`). 진행 중인 변경이 없으면 비어 있습니다. 합류 중인 카피는 합류가 완료된 뒤에만 `copies`에 포함됩니다.
+- `launch_copies`: 응답한 데몬 스택의 런치가 처음 시작한 카피 목록으로, 런치가 시작했을 때의 모습 그대로 `copies`와 같은 형태로 유지됩니다. 이후 합류나 제거가 발생해도 변하지 않습니다.
+- `shutdown_grace_secs`: 응답한 데몬의 협력적 종료 유예 시간.
+- `core_node`: 이 스택 스냅샷을 제공한 데몬의 코어 노드 이름.
+- `instance_id`: 응답한 데몬 자체의 세대(generation) 인스턴스 ID.
+- `host_name`: 이 스택 스냅샷을 제공한 데몬의 호스트명.
+
+각 노드 항목에는 `core_node`, `name`, `tag`, `config_path`, 선택적 `artifact_path`, `stage`(`Added`, `Building`, `Ready`, `Root`), `instances`가 포함됩니다.
+
+각 인스턴스에는 `instance_id`, `state`(`starting`, `running`, `restarting`, `finished`, `failed`), `healthy`, `slot_bindings`, `pairing_slots`와 함께 [재시작 상태](/ko/guides/launch_files/#restart-policy) 정보가 포함됩니다.
+- `restart` / `restart_origin`: 유효 재시작 정책(`"on_failure"` 또는 `{ policy, max_restarts }`)과 출처(`instance`, `flag`, `node`, `launcher_root`, `default`).
+- `restart_count`: 재시작된 프로세스가 `running` 상태에 도달한 횟수.
+- `attempt`: `max_restarts`로 제한되는 현재 연속 재시작 시도 횟수(정상 가동 시간이 2분 이상이면 1로 초기화되고, `peppy node remove` 시 0으로 초기화됨).
+- `last_exit`: 이전 프로세스가 종료된 이유(`{ code }`, `{ signal: { number, name, core_dumped } }`, `{ health_kill: { unanswered_secs } }`, `{ message }`, 또는 `null`).
+- `running_since_ms` / `next_start_ms`: 밀리초 단위 Unix 에포크 타임스탬프(해당하지 않으면 `null`).
+
+`graph.edges`의 각 간선은 의존하는 노드를 대상 의존성에 연결합니다([컨트랙트](/ko/advanced_guides/contract_implementation/) 간선은 `via_contract: "<name>:<tag>"`를 갖고, 직접 `depends_on.nodes` 간선은 `null`임).
+
+Rust와 Python은 그래프를 서로 다른 형태로 노출합니다.
+
+- Rust에서 `result.graph`는 `nodes: Vec<SerializedNode>`와 `edges: Vec<SerializedEdge>`를 가진 타입 구조체 `SerializedNodeGraph`입니다. 필드에 직접 접근할 수 있으며(`node.name`, `node.instances`), 인스턴스의 재시작 필드는 `restart_status` 아래에 위치합니다(`instance.restart_status.restart_count`). 정책은 `restart.policy()`와 `restart.max_restarts()`로 읽습니다.
+- Python에서 `result.graph`는 같은 구조의 일반 `dict`입니다(`{"nodes": [...], "edges": [...]}`). 키로 필드에 접근합니다(`node["name"]`, `node["instances"][0]["state"]`).
+
+아래 예제는 `stack.list`로 각 노드의 실행 중인 인스턴스 수를 세고 ID를 출력합니다. 의존성의 여러 인스턴스로 작업을 분배해야 하는 라우터나 로드 밸런서 노드에서 전형적으로 사용하는 패턴입니다.
+
+<Tabs>
+  <TabItem label="Python">
+    ```python title="src/my_node/__main__.py"
+    from peppygen import NodeBuilder, NodeRunner
+    from peppygen.parameters import Parameters
+    from peppylib import stack
+
+
+    async def setup(_params: Parameters, node_runner: NodeRunner) -> None:
+        result = await stack.list(node_runner, 3.0)
+
+        print(f"served by {result.host_name}")
+
+        for node in result.graph["nodes"]:
+            running = [i for i in node["instances"] if i["state"] == "running"]
+            print(
+                f"{node['name']} on {node['core_node']} ({node['stage']}): "
+                f"{len(running)} running instance(s)"
+            )
+            for instance in running:
+                print(f"  - {instance['instance_id']}")
+
+
+    def main():
+        NodeBuilder().run(setup)
+
+
+    if __name__ == "__main__":
+        main()
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust title="src/main.rs"
+    use std::time::Duration;
+
+    use peppygen::{NodeBuilder, Parameters, Result};
+    use peppylib::stack;
+
+    fn main() -> Result<()> {
+        NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+            let result = stack::list(&node_runner, Duration::from_secs(3)).await?;
+
+            println!("served by {}", result.host_name);
+
+            for node in &result.graph.nodes {
+                println!(
+                    "{} on {} ({:?}): {} running instance(s)",
+                    node.name,
+                    node.core_node,
+                    node.stage,
+                    node.running_instance_ids().len(),
+                );
+                for instance_id in node.running_instance_ids() {
+                    println!("  - {instance_id}");
+                }
+            }
+            Ok(())
+        })
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+### `(name, tag)`로 인스턴스 조회하기 [#looking-up-instances-by-name-tag]
+
+찾으려는 의존성을 이미 알고 있다면 직접 순회하는 대신 Python의 `StackList` 결과와 Rust의 `result.graph`에서 제공하는 `running_instance_ids_by_node(name, tag)`를 사용할 수 있습니다. Rust 시그니처는 `Result<Vec<&str>, NodeNotFound>`이고 Python은 같은 조건에서 `KeyError`를 발생시킵니다. 두 언어 모두 오류가 아닌 빈 리스트를 반환하면 노드는 존재하지만 `running` 상태인 인스턴스가 없음을 뜻합니다(모두 `starting`, `restarting`, 또는 영구적인 `finished`/`failed` 상태). 라우터는 인스턴스가 시작 중이거나 재시작 중일 때 잠시 백오프하고, 그래프의 상태를 읽어 복구 중인 노드와 그렇지 않은 노드를 구분할 수 있습니다.
+
+<Tabs>
+  <TabItem label="Python">
+    ```python title="src/my_node/__main__.py"
+    result = await stack.list(node_runner, 3.0)
+    try:
+        ids = result.running_instance_ids_by_node("router_target", "v1")
+    except KeyError as e:
+        print(e)
+    else:
+        if ids:
+            print(f"dispatch to {ids}")
+        else:
+            print("router_target:v1 is present but none of its instances is running")
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust title="src/main.rs"
+    let result = stack::list(&node_runner, Duration::from_secs(3)).await?;
+    match result.graph.running_instance_ids_by_node("router_target", "v1") {
+        Ok(ids) if !ids.is_empty() => println!("dispatch to {ids:?}"),
+        Ok(_) => println!("router_target:v1 is present but none of its instances is running"),
+        Err(err) => println!("{err}"),
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+:::note
+`info`와 `stack.list`는 모두 기본 타임아웃이 10초입니다. 지연에 민감한 경로에서 호출할 때는 느리거나 응답하지 않는 코어 노드가 노드를 멈추게 하지 않도록 명시적인 타임아웃을 전달하세요.
+:::
+
+## 데몬 타깃 [#daemon-targets]
+
+노드는 어떤 노드도 구현하지 않고 peppy 데몬이 직접 제공하는 인터페이스인 **데몬 인터페이스**를 매니페스트의 **데몬 타깃**을 통해 호출합니다. 데몬 인터페이스는 컨트랙트 형식의 문서로 `peppy` 안에 컴파일되어 있습니다. 전체 목록은 [peppy가 제공하는 인터페이스](/ko/advanced_guides/mcp/#the-interfaces-peppy-serves)에 정리되어 있습니다. 예를 들어 `robot_leases:v1`은 플릿 목록, 로봇 리스, 스택 정지를 담당합니다([로봇 리스와 정지](/ko/advanced_guides/fleet/) 참고).
+
+### 데몬 타깃 선언하기 [#declaring-a-daemon-target]
+
+`manifest.depends_on.daemon`에 노드의 데몬 타깃을 나열합니다. 각 항목은 `name`과 `tag`로 인터페이스를 지정하고 `link_id`로 타깃 슬롯 이름을 지정합니다. 노드는 [컨트랙트 슬롯](/ko/advanced_guides/contract_implementation/#3-a-consumer-that-depends-on-the-contract)과 마찬가지로 해당 `link_id`를 사용해 `interfaces`의 `consumes` 목록에 호출할 멤버를 선언합니다. 아래 리스 보유자 예제는 플릿을 조회하고 로봇을 확보하며 `lease` 목표를 유지합니다.
+
+<Tabs>
+  <TabItem label="Python">
+    ```json5 title="lease_holder/peppy.json5"
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "lease_holder",
+        tag: "v1",
+        description: ["A lease holder: it lists the robots of the fleet and leases them, through the daemon. It needs no device."],
+        depends_on: {
+          daemon: [{ name: "robot_leases", tag: "v1", link_id: "fleet" }],
+        },
+      },
+      interfaces: {
+        services: {
+          consumes: [
+            { link_id: "fleet", name: "list" },
+            { link_id: "fleet", name: "take" },
+          ],
+        },
+        actions: {
+          consumes: [{ link_id: "fleet", name: "lease" }],
+        },
+      },
+      execution: {
+        language: "python",
+        build_cmd: ["uv", "sync"],
+        run_cmd: ["uv", "run", "lease_holder"],
+      },
+    }
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```json5 title="lease_holder/peppy.json5"
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "lease_holder",
+        tag: "v1",
+        description: ["A lease holder: it lists the robots of the fleet and leases them, through the daemon. It needs no device."],
+        depends_on: {
+          daemon: [{ name: "robot_leases", tag: "v1", link_id: "fleet" }],
+        },
+      },
+      interfaces: {
+        services: {
+          consumes: [
+            { link_id: "fleet", name: "list" },
+            { link_id: "fleet", name: "take" },
+          ],
+        },
+        actions: {
+          consumes: [{ link_id: "fleet", name: "lease" }],
+        },
+      },
+      execution: {
+        language: "rust",
+        build_cmd: ["cargo", "build", "--release"],
+        run_cmd: ["./target/release/lease_holder"],
+      },
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+- **해시 고정 금지:** `sha256`은 생략합니다. 데몬 인터페이스 스키마는 `peppy`에 직접 컴파일되어 있으며 각 릴리스는 인터페이스당 하나의 태그를 제공합니다.
+- **단일 내장 프로듀서:** `cardinality`를 생략하고 런처의 `links`에 데몬 타깃 항목을 넣지 마세요(런치가 거부합니다). 데몬은 시작할 때마다(`launch`, `join`, `peppy node run`, 또는 재시작) 코어 노드 이름과 부팅별 인스턴스 ID를 사용해 슬롯을 스택의 코디네이터 데몬(런치 외부에서는 로컬 데몬)에 자동으로 바인딩합니다. 다른 머신에 있는 인스턴스는 코디네이터 데몬이 재시작되어도 기존 바인딩을 유지하므로, 새 부팅의 데몬에 연결하려면 `peppy stack join`으로 추가한 로봇은 `peppy stack launch LAUNCHER --join OPTION:NAME@CORE_NODE`로, 런처에 나열된 카피는 `--place NAME@CORE_NODE`로 해당 머신의 스택을 교체해야 합니다.
+- **인터페이스당 최대 1회:** 호출이 해당 단일 스코프를 사용하므로 노드는 각 데몬 인터페이스를 최대 한 번만 선언할 수 있습니다.
+- **공유 `link_id` 네임스페이스:** 데몬 타깃의 `link_id` 값은 `depends_on` 슬롯 및 `implements`와 동일한 네임스페이스를 공유합니다.
+
+`peppy node add`와 `peppy node sync`는 컨트랙트 캐시가 아니라 `peppy`에서 직접 데몬 인터페이스 스키마를 읽습니다. 매니페스트가 지원하지 않는 인터페이스, 태그 또는 멤버 이름을 요청하면 지원하는 인터페이스/태그 목록과 함께 실패합니다. `peppy node describe`는 (`instance_documents`를 통해) 고정된 컨트랙트 스키마 뒤에 데몬 타깃 스키마를 포함해 보여줍니다.
+
+### 데몬 타깃 클라이언트 [#the-client-of-a-daemon-target]
+
+코드 생성기는 컨트랙트 슬롯과 동일하게 타깃의 `link_id` 아래(`consumed_services/<link_id>/<member>` 및 `consumed_actions/<link_id>/<member>`)에 소비하는 각 멤버의 클라이언트를 생성합니다. `bound_producer()`는 데몬을 반환하며 각 호출은 인터페이스 제공자인 데몬으로 전달됩니다. 각 멤버는 peppy 기본 실패 종류 외에도 인터페이스에 선언된 실패 종류를 함께 제공합니다. 예를 들어 `robot_leases:v1`의 `take`는 `halted`와 `leased`를 제공합니다.
+
+<Tabs>
+  <TabItem label="Python">
+    ```python title="src/lease_holder/__main__.py"
+    from peppygen.consumed_actions.fleet import lease
+    from peppygen.consumed_services.fleet import list as fleet_list
+    from peppygen.consumed_services.fleet import take
+
+
+    async def hold_leases(node_runner) -> None:
+        daemon = fleet_list.bound_producer(node_runner)
+        fleet = await fleet_list.poll(node_runner, daemon, 5.0)
+        goal = await lease.ActionHandle.fire_goal(node_runner, daemon, 5.0)
+        if goal.refusal is not None:
+            print(f"the lease goal is refused: {goal.refusal.message}")
+            return
+        for robot in fleet.data.robots:
+            try:
+                await take.poll(node_runner, daemon, take.Request(robot=robot.name, name="a run"), 5.0)
+            except take.Failure as failure:
+                if failure.kind not in (take.FailureKind.LEASED, take.FailureKind.HALTED):
+                    raise
+                print(failure.message)
+        feedback = await goal.on_next_feedback_message()
+        print(feedback.event, feedback.robot, feedback.cause)
+        await goal.cancel_goal(5.0)
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust title="src/main.rs"
+    use peppygen::consumed_actions::fleet::lease;
+    use peppygen::consumed_services::fleet::{list, take};
+    use std::time::Duration;
+
+    async fn hold_leases(node_runner: &peppygen::NodeRunner) -> peppygen::Result<()> {
+        let daemon = list::bound_producer(node_runner);
+        let fleet = list::poll(node_runner, daemon, Duration::from_secs(5)).await?;
+        let mut goal = lease::ActionHandle::fire_goal(
+            node_runner,
+            daemon,
+            Duration::from_secs(5),
+            peppygen::DEFAULT_FEEDBACK_BOUND,
+        )
+        .await?;
+        if let Some(refusal) = &goal.refusal {
+            println!("the lease goal is refused: {}", refusal.message);
+            return Ok(());
+        }
+        for robot in &fleet.data.robots {
+            let request = take::Request::new(robot.name.clone(), "a run".to_owned());
+            match take::poll(node_runner, daemon, Duration::from_secs(5), request).await {
+                Ok(()) => println!("leased {}", robot.name),
+                Err(error) => match take::Failure::of(&error) {
+                    Some(take::Failure {
+                        kind: take::FailureKind::Leased | take::FailureKind::Halted,
+                        message,
+                    }) => println!("{message}"),
+                    _ => return Err(error),
+                },
+            }
+        }
+        let feedback = goal.on_next_feedback_message().await?;
+        println!("{} {} {}", feedback.event, feedback.robot, feedback.cause);
+        goal.cancel_goal(Duration::from_secs(5)).await?;
+        Ok(())
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+`robot_leases:v1`의 `changes`나 `lease` 같은 장기 실행 목표는 클라이언트가 취소할 때까지 계속 실행됩니다. 목표 핸들은 `fire_goal`에 지정한 피드백 상한까지 클라이언트가 읽지 않은 모든 피드백 메시지를 보관합니다. 피드백을 읽는 클라이언트가 상한보다 많은 메시지만큼 뒤처지면 목표가 취소되고 다음 읽기 호출에서 손실 오류가 반환됩니다([피드백 수신](/ko/advanced_guides/actions/#receiving-feedback) 참고).
+
+### 데몬 타깃 스코프 지정 [#scoping-a-daemon-target]
+
+런처는 [`daemon_scopes`](/ko/guides/launch_files/#daemon_scopes-optional)(`link_id`를 키로 사용) 또는 `set_daemon_scopes` 조정을 통해 각 데몬 타깃에 권한을 부여합니다. `{ vacant: "<reason>" }`를 전달하면 타깃이 비활성화되어 데몬이 스코프가 필요한 클라이언트 호출을 모두 거부합니다. `robot_leases:v1`에서 플릿을 읽기만 하는 멤버(`list`, `contract`, `check_move`, `changes`)는 스코프가 필요 없으며 모든 발신자에게 응답하므로, `changes`를 따르는 노드는 비어 있는 타깃을 통해서도 플릿을 읽을 수 있습니다. `robot_leases:v1`의 `members`에는 `list`, `contract`, `changes`, `lease`, `check_move`, `halt`, `clear_halt` 중 중복 없이 하나 이상을 지정합니다(`lease`에는 `take`, `release`, `offer`, `open`, `close`가 자동으로 포함됩니다).
+
+```json5 title="peppy_launcher.json5"
+{
+  peppy_schema: "launcher/v1",
+  description: ["A lease holder that may list the fleet, lease its robots and check a move. It needs no device."],
+  deployments: [
+    {
+      source: { name: "lease_holder", tag: "v1" },
+      instances: [
+        {
+          instance_id: "lease_holder",
+          daemon_scopes: { fleet: { members: ["list", "lease", "check_move"] } },
+        },
+      ],
+    },
+  ],
+}
+```
+
+`launch`, `join`, `peppy stack resolve`는 실행을 시작하기 전에 모든 데몬 타깃을 [데몬 스코프 규칙](/ko/guides/launch_files/#daemon_scopes-optional)에 따라 검증합니다. 스택을 변경하는 데몬 타깃을 가진 인스턴스는 [카피](/ko/guides/launch_files/#copies) 외부의 코디네이터에서 실행되어야 합니다(`core_node`를 설정하거나 카피 축으로 배포할 수 없음). 플릿을 읽기만 하는 `robot_leases:v1` 타깃은 어느 머신에서나 실행할 수 있으며, `list`, `contract`, `check_move`, `changes`만 호출하는 노드는 스코프가 필요 없습니다. 예를 들어 로봇의 백본은 스코프 없이 `changes`를 구독해 각 정지(halt)를 수신합니다. `peppy node run`으로 노드를 직접 시작하면 데몬 스코프가 부여되지 않지만, 노드는 여전히 자신 데몬의 플릿을 읽을 수 있습니다. 단, 다른 머신이 조율하는 런치의 슬라이스를 실행 중인 머신에서는 예외이며, 이 경우 해당 데몬은 모든 데몬 인터페이스 호출을 코디네이터 이름을 명시한 `precondition_failed`로 거부합니다.

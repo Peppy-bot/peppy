@@ -10,13 +10,14 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from functions.cli import ReleaseError
-from functions.docs import EM_DASH
+from functions.docs import EM_DASH, TRANSLATION_LOCALE_KEYS
 from functions.docs_translations import (
     _REPAIR_PROMPT,
     _TRANSLATE_PROMPT,
     _TRANSLATION_SCHEMA,
     LOCALE_SPECS,
     SOURCE_HASHES_FILE,
+    LocaleSpec,
     OrphanTranslation,
     TranslationFailure,
     TranslationPlan,
@@ -28,6 +29,10 @@ from functions.docs_translations import (
 )
 
 from .helpers import claude_answer
+
+
+def _spec(key: str) -> LocaleSpec:
+    return next(spec for spec in LOCALE_SPECS if spec.key == key)
 
 
 def _sha256(text: str) -> str:
@@ -73,6 +78,11 @@ def test_translation_schema_requires_summary() -> None:
     assert _TRANSLATION_SCHEMA["required"] == ["summary"]
 
 
+def test_locale_specs_match_translation_locale_keys_in_picker_order() -> None:
+    assert TRANSLATION_LOCALE_KEYS == ("fr", "es", "zh-hant", "zh-hans", "ja", "ko")
+    assert tuple(spec.key for spec in LOCALE_SPECS) == TRANSLATION_LOCALE_KEYS
+
+
 # --- plan_translation_sync ---
 
 
@@ -107,13 +117,13 @@ def test_plan_translation_sync_detects_modified_new_missing_and_orphaned_pages(
         },
     )
     docs = tmp_path / "docs/src/content/docs"
-    # Edit English index.md (all 4 locales stale).
+    # Edit English index.md (all 6 locales stale).
     _write(docs / "index.md", "---\ntitle: Home\n---\n\nUpdated.\n")
-    # Add a brand-new English page (all 4 locales missing).
+    # Add a brand-new English page (all 6 locales missing).
     _write(docs / "guides/new.mdx", "---\ntitle: New\n---\n\nBrand new.\n")
     # Delete a single locale copy of an unchanged page.
     (docs / "ja/guides/stable.mdx").unlink()
-    # Delete English guides/old.mdx (all 4 locale copies become orphans).
+    # Delete English guides/old.mdx (all 6 locale copies become orphans).
     (docs / "guides/old.mdx").unlink()
 
     plan = plan_translation_sync(tmp_path)
@@ -121,13 +131,17 @@ def test_plan_translation_sync_detects_modified_new_missing_and_orphaned_pages(
     stale_pairs = {(t.page, t.locale.key, t.is_new) for t in plan.stale}
     assert stale_pairs == {
         ("index.md", "fr", False),
+        ("index.md", "es", False),
         ("index.md", "zh-hant", False),
         ("index.md", "zh-hans", False),
         ("index.md", "ja", False),
+        ("index.md", "ko", False),
         ("guides/new.mdx", "fr", True),
+        ("guides/new.mdx", "es", True),
         ("guides/new.mdx", "zh-hant", True),
         ("guides/new.mdx", "zh-hans", True),
         ("guides/new.mdx", "ja", True),
+        ("guides/new.mdx", "ko", True),
         ("guides/stable.mdx", "ja", True),
     }
     orphan_pairs = {(o.page, o.locale.key) for o in plan.orphans}
@@ -233,7 +247,7 @@ def test_sync_translations_updates_stale_removes_orphans_and_writes_hashes(
         json.dumps({"old/deleted.mdx": {"fr": "deadbeef"}}, indent=2) + "\n",
     )
 
-    fr_spec = LOCALE_SPECS[0]
+    fr_spec = _spec("fr")
     plan = TranslationPlan(
         stale=(
             TranslationTarget(
@@ -284,8 +298,8 @@ def test_sync_translations_collects_failures_restores_failed_file_and_keeps_succ
         json.dumps({"index.md": {"fr": "oldhash"}}, indent=2) + "\n",
     )
 
-    fr_spec = LOCALE_SPECS[0]
-    ja_spec = LOCALE_SPECS[3]
+    fr_spec = _spec("fr")
+    ja_spec = _spec("ja")
     fr_target = TranslationTarget(
         page="index.md",
         locale=fr_spec,
@@ -404,13 +418,13 @@ def test_sync_translations_removes_copied_snippets_dir_without_aborting_other_ta
     _write(docs / "guides/demo.mdx", en_text)
     fr_target = TranslationTarget(
         page="guides/demo.mdx",
-        locale=LOCALE_SPECS[0],
+        locale=_spec("fr"),
         english_sha256=_sha256(en_text),
         is_new=True,
     )
     ja_target = TranslationTarget(
         page="guides/demo.mdx",
-        locale=LOCALE_SPECS[3],
+        locale=_spec("ja"),
         english_sha256=_sha256(en_text),
         is_new=True,
     )
@@ -491,12 +505,12 @@ def test_sync_translations_stops_queue_after_consecutive_claude_failures_and_res
 
     assert claude_calls == 2
     assert result.updated == ()
-    assert len(result.failed) == 4
-    assert sum("consecutive Claude CLI failures" in f.reason for f in result.failed) == 2
+    assert len(result.failed) == 6
+    assert sum("consecutive Claude CLI failures" in f.reason for f in result.failed) == 4
 
     # 2. Time budget cutoff preserves completed targets, caps per-run timeout,
     # and skips remaining targets.
-    ticks = iter([0.0, 4.0, 20.0, 20.0, 20.0, 20.0])
+    ticks = iter([0.0, 4.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0])
     seen_timeouts: list[float | None] = []
 
     def budget_run(cmd: list[str], *args: object, **kwargs: object) -> MagicMock:
@@ -522,7 +536,7 @@ def test_sync_translations_stops_queue_after_consecutive_claude_failures_and_res
     # Remaining budget at start of first run was 10.0 - 4.0 = 6.0s (< 300s cap).
     assert seen_timeouts == [6.0]
     assert budget_result.updated == (targets[0],)
-    assert len(budget_result.failed) == 3
+    assert len(budget_result.failed) == 5
     assert all("time budget reached" in f.reason for f in budget_result.failed)
 
 
@@ -536,7 +550,7 @@ def test_sync_translations_does_not_trip_outage_breaker_when_one_page_times_out(
     _write(docs / "b_short.md", "---\ntitle: Short\n---\n\nShort body.\n")
 
     plan = plan_translation_sync(tmp_path)
-    assert len(plan.stale) == 8
+    assert len(plan.stale) == 12
 
     def fake_run(cmd: list[str], *args: object, **kwargs: object) -> MagicMock:
         if cmd[:2] == ["git", "grep"]:
@@ -562,8 +576,8 @@ def test_sync_translations_does_not_trip_outage_breaker_when_one_page_times_out(
             max_consecutive_claude_failures=3,
         )
 
-    assert len(result.failed) == 4
+    assert len(result.failed) == 6
     assert all(f.target.page == "a_long.md" for f in result.failed)
     assert all("timed out" in f.reason for f in result.failed)
-    assert len(result.updated) == 4
+    assert len(result.updated) == 6
     assert all(t.page == "b_short.md" for t in result.updated)

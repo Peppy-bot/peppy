@@ -1,11 +1,11 @@
 export const LOCALE_STORAGE_KEY = 'peppy-locale';
 
-export type LocaleKey = 'root' | 'fr' | 'zh-hant' | 'zh-hans' | 'ja';
-export type LocaleCode = 'en' | 'fr' | 'zh-Hant' | 'zh-Hans' | 'ja';
+export type LocaleKey = 'root' | 'fr' | 'es' | 'zh-hant' | 'zh-hans' | 'ja' | 'ko';
+export type LocaleCode = 'en' | 'fr' | 'es' | 'zh-Hant' | 'zh-Hans' | 'ja' | 'ko';
 
 export interface LocaleDefinition {
 	readonly key: LocaleKey;
-	readonly routePrefix: '' | '/fr' | '/zh-hant' | '/zh-hans' | '/ja';
+	readonly routePrefix: '' | '/fr' | '/es' | '/zh-hant' | '/zh-hans' | '/ja' | '/ko';
 	readonly lang: LocaleCode;
 	readonly label: string;
 	readonly shortCode: string;
@@ -14,17 +14,23 @@ export interface LocaleDefinition {
 export const LOCALES: readonly LocaleDefinition[] = [
 	{ key: 'root', routePrefix: '', lang: 'en', label: 'English', shortCode: 'EN' },
 	{ key: 'fr', routePrefix: '/fr', lang: 'fr', label: 'Français', shortCode: 'FR' },
+	{ key: 'es', routePrefix: '/es', lang: 'es', label: 'Español', shortCode: 'ES' },
 	{ key: 'zh-hant', routePrefix: '/zh-hant', lang: 'zh-Hant', label: '繁體中文', shortCode: '繁中' },
 	{ key: 'zh-hans', routePrefix: '/zh-hans', lang: 'zh-Hans', label: '简体中文', shortCode: '简中' },
 	{ key: 'ja', routePrefix: '/ja', lang: 'ja', label: '日本語', shortCode: 'JA' },
+	{ key: 'ko', routePrefix: '/ko', lang: 'ko', label: '한국어', shortCode: 'KO' },
 ] as const;
 
 export const NON_DEFAULT_LOCALE_KEYS: readonly Exclude<LocaleKey, 'root'>[] = [
 	'fr',
+	'es',
 	'zh-hant',
 	'zh-hans',
 	'ja',
+	'ko',
 ];
+
+const LOCALIZED_404_RE = new RegExp(`^/(?:${NON_DEFAULT_LOCALE_KEYS.join('|')})/404/?$`);
 
 const LOCALES_BY_CODE = new Map<string, LocaleDefinition>(
 	LOCALES.map((locale) => [locale.lang.toLowerCase(), locale])
@@ -69,7 +75,7 @@ export function localizedPath(pathname: string, target: LocaleCode): string {
 		clean === '/404' ||
 		clean === '/404/' ||
 		clean === '/404.html' ||
-		/^\/(?:fr|zh-hant|zh-hans|ja)\/404\/?$/.test(clean)
+		LOCALIZED_404_RE.test(clean)
 	) {
 		return targetLocale.routePrefix ? `${targetLocale.routePrefix}/` : '/';
 	}

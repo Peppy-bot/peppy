@@ -1,0 +1,119 @@
+---
+title: 로봇 리스와 정지
+description: 데몬이 robot_leases:v1으로 제공하는 스택 플릿, 한 클라이언트에게 한 로봇의 제어 권한을 부여하는 리스, 동작 검사, 정지(halt), 변경 스트림을 설명합니다
+sidebar:
+  order: 24
+---
+
+**플릿**(fleet)은 스택의 코디네이터 데몬이 관리하는 로봇 집합입니다. 런치의 각 [카피](/ko/guides/launch_files/#copies)가 로봇 1대로 계산됩니다(스마트 가전이나 지그 같은 제어 가능한 장치 포함). 카피 외부의 단독 인스턴스는 플릿에 포함되지 않습니다.
+
+코디네이터 데몬은 내장 `robot_leases:v1` 데몬 인터페이스를 통해 플릿 관리 기능을 제공합니다.
+- **플릿 목록 조회** (`list`, `contract`): 실행 중인 로봇, 소속 인스턴스, 고정된 컨트랙트를 조회합니다.
+- **리스(lease)** (`lease`, `take`, `release`, `offer`, `open`, `close`): 한 클라이언트에게 로봇을 움직일 수 있는 독점 권한을 부여합니다.
+- **동작 검사** (`check_move`): 호출자가 동작 명령을 실행할 수 있는지 확인합니다.
+- **정지(halt)** (`halt`, `clear_halt`): 모든 리스를 즉시 회수하고 스택 전체의 동작 호출을 차단합니다.
+- **변경 스트림** (`changes`): 플릿 상태 전이를 실시간으로 순서대로 전달합니다.
+
+| 클라이언트 | `robot_leases:v1` 사용 방식 |
+| --- | --- |
+| 내장 MCP 서버 | `moves_robot` 도구를 호출하기 전에 `check_move`를 호출하고, `changes`를 구독해 정지(halt) 시 활성 목표를 취소합니다([로봇을 움직이는 멤버](/ko/advanced_guides/mcp/#members-that-move-a-robot)). |
+| `peppy node call` | 운영자를 대신해 직접 동작하며 MCP와 동일한 검사 및 정지 추적을 수행합니다([실행 중인 인스턴스 호출](/ko/advanced_guides/calling_instances/)). |
+| 리스 보유자 노드 (`depends_on.daemon`) | 런처 스코프 안에서 `lease`, `take`/`release`/`offer`/`open`/`close`를 실행하고, `changes`와 `check_move`를 사용합니다([데몬 타깃](/ko/advanced_guides/core_node_functions/#daemon-targets)). |
+| 로봇 자체의 노드 (백본 등 카피 내부 노드의 `depends_on.daemon`) | 로봇의 머신에서 스코프 없이 `changes`를 구독하여 각 `halt_start`와 `halt_end`를 수신합니다([`daemon_scopes`](/ko/guides/launch_files/#daemon_scopes-optional)). Peppy는 로봇에 어떠한 동작도 강제하지 않으며, 정지 중에 로봇이 무엇을 할지는 노드가 결정합니다. 코디네이터와 다른 머신에 있는 경우 이 노드는 자신을 시작한 부팅 세대의 코디네이터 데몬을 따릅니다. 해당 데몬이 재시작된 뒤에는 `peppy stack launch LAUNCHER --join OPTION:NAME@CORE_NODE`(또는 런처에 나열된 카피의 경우 `--place NAME@CORE_NODE`)로 해당 머신의 스택을 교체하면 다시 추적합니다. |
+| `peppy stack` CLI | 카피와 리스 목록을 조회하고, 스택을 정지하거나 정지를 해제합니다([명령줄](#the-command-line)). |
+
+:::caution
+리스와 정지(halt)는 여러 소프트웨어 클라이언트가 같은 로봇을 두고 충돌하지 않도록 막기 위한 **협력적 조정 도구**입니다. 이는 안전 시스템이 **아니며**, 안전에 대한 책임은 물리적 비상 정지 장치(e-stop)와 인증된 안전 계층에 있습니다.
+:::
+
+데몬으로 전송되는 모든 호출은 호출자에 의해 암호학적으로 서명됩니다. 데몬은 검증된 발신자 신원을 기준으로 스코프와 리스 소유권을 강제합니다([데몬 호출의 발신자](/ko/advanced_guides/call_senders/)).
+
+## 로봇을 움직이는 멤버 [#members-that-move-a-robot]
+
+컨트랙트는 로봇을 움직이거나 물리적 장치 상태를 변경하는 모든 멤버에 `marks: ["moves_robot"]` 태그를 붙입니다([마크](/ko/advanced_guides/contract_implementation/#marks)). 모든 MCP 서버, `peppy node call`, 리스 보유자는 이 마크가 붙은 멤버를 호출하기 전에 `check_move`를 호출합니다. 하위의 스킬 노드나 드라이버 노드는 호출자가 이미 검사했으므로 리스를 다시 검사하지 않습니다. 로봇의 노드는 `changes`에서 각 정지 이벤트를 읽습니다.
+
+`check_move`는 `instance`(대상 인스턴스 ID) 또는 `robot`(직접 스트리밍하는 클라이언트용 로봇 이름) 중 하나를 받으며, 플릿을 읽는 다른 모든 멤버와 마찬가지로 스코프 없이 어떤 발신자든 호출할 수 있습니다. 반환값은 현재 플릿의 `revision`과 선택적인 `refusal`입니다.
+
+| 플릿 상태 | `check_move` 결과 |
+| --- | --- |
+| 스택이 정지됨(halted) | `halted`로 거부됨(카피 외부 인스턴스 포함). |
+| 카피 외부의 인스턴스 | 허용됨. |
+| 로봇 리스가 `open` 상태 | 모든 클라이언트에게 허용됨. |
+| 호출자가 리스를 보유한 로봇 | 허용됨. |
+| 다른 클라이언트가 리스를 보유한 로봇 | `leased`로 거부됨(보유자와 리스 이름 포함). |
+| 리스가 없는 로봇 | 비리스 보유자(MCP, CLI)에게는 허용됨. 활성 리스 보유자에게는 `not_leased`로 거부됨(먼저 `take` 필요). |
+
+## 플릿 목록 [#the-fleet-listing]
+
+전체 플릿 목록을 조회하려면 `robot_leases:v1`의 `list` 서비스나 `fleet.list` MCP 도구를 사용합니다. 둘 다 다음 필드를 반환합니다.
+
+- **스택 메타데이터**: `version`(Peppy 릴리스 태그 또는 `unknown`), `core_node`(코디네이터), `launcher`, `halted`, `halted_by`.
+- **`robots`** (이름순 정렬): `name`, `option`, `core_node`, `kind`(모든 인스턴스가 시뮬레이션 클럭을 읽으면 `simulated`, 그렇지 않으면 `physical`), `clock`, `software`(모든 머신의 모든 인스턴스 프로세스가 실행 중이면 `running`, 아니면 `stopped`), `robot_commander`(`role: "robot_commander"`가 표시된 런처 축에서의 해당 카피 옵션으로, 리스 외부에서 로봇을 구동하며 스택이 정지된 동안에는 로봇의 백본이 로봇을 유지함), `instances`(프래그먼트 `name`, 런타임 `instance` ID, `core_node`, `node`, `node_tag`), `contracts`(`name`, `tag`, `sha256`, `instances`).
+- **`leases`** (로봇순 정렬): `robot`, `holder` + `holder_core_node`, `name`, `open`, 선택적 `giver` + `giver_core_node`(`offer`를 통해 양도된 경우), 선택적 `receiver` + `receiver_core_node`(대기 중인 제안).
+- **`options`, `documents`, `nodes`**: 합류 가능한 `robot_membership` 옵션/기능, 고정된 컨트랙트 문서, 모든 머신에 걸친 런치 노드 및 커밋 목록.
+
+`contract(name, tag, sha256)`는 고정된 컨트랙트 JSON5 문서 원문을 반환합니다(알 수 없는 경우 `rejected`로 거부됨). 클라이언트는 [코덱 API](/ko/advanced_guides/codec_api/#parse-a-contract)를 통해 이를 파싱하여 스키마와 설명을 읽을 수 있습니다.
+
+## 리스 [#leases]
+
+`robot_leases` 스코프에 `lease` 권한이 부여된 노드만 리스를 보유할 수 있습니다(MCP 서버와 CLI는 리스를 보유하지 않음).
+
+- **`lease` (장기 실행 액션)**: `lease` 목표 하나를 수립하면 해당 프로세스가 활성 리스 보유자가 됩니다(프로세스당 최대 1개이며, 재시작된 프로세스의 새 목표가 기존 목표를 대체함). 피드백으로 `offer`, `offer_end`, `lease_end`, `lease_back` 이벤트를 `robot`, `giver`, `cause`와 함께 스트리밍합니다.
+- **`take(robot, name)`**: 표시 이름 `name`으로 `robot`에 대한 독점 리스를 획득합니다. 이미 다른 클라이언트가 보유 중이면(자신에게 제안된 경우 제외) `leased`, 활성 `lease` 목표가 없거나 로봇이 제거 중이면 `precondition_failed`, 알 수 없는 로봇이면 `rejected`, 정지 상태면 `halted`로 거부됩니다.
+- **`release(robot)`**: 보유한 리스를 해제합니다. `offer`를 통해 넘겨받은 리스였다면 소유권이 원래의 `giver`에게 자동으로 돌아갑니다.
+- **`offer(robots, receiver)`**: 자신이 직접 획득한 리스를 다른 런치 인스턴스에게 제안합니다(양도받은 리스는 다시 제안할 수 없음). `receiver`가 `take`를 호출하면 소유권이 원자적으로 이전됩니다. 제안은 수락(`take`), 해제(`release`), 다른 수신자에게 재제안, 또는 양쪽 중 하나의 연결 종료 시 자동으로 끝납니다.
+- **`open(robot)` / `close(robot)`**: 리스를 유지한 상태에서 일시적으로 모든 클라이언트가 해당 로봇을 움직일 수 있도록 허용합니다(`close`로 독점 상태 복원).
+
+**리스 수명:** 리스는 `release`, `halt`, 프로세스 종료, `lease` 목표 종료, 새 런치, 또는 `peppy stack reset` 시 끝납니다(양도된 리스는 `giver`가 살아 있다면 `giver`에게 반환됨). 재시작 시 리스는 유지되지 않습니다. 반대로 로봇이 스택에서 제거되더라도 리스는 해제될 때까지 *유지됩니다*.
+
+**`join` 및 `remove`에 미치는 영향:** 리스된 로봇의 이름으로 합류하거나 다른 클라이언트가 리스 중인 로봇을 제거하려는 요청은 `leased`로 거부됩니다(보유자 또는 양도된 리스의 원래 `giver`만 제거할 수 있음). 리스 보유자가 `robot_membership:v1`을 통해 로봇을 합류시키면 해당 로봇의 리스를 자동으로 획득하며, 정지 상태에서는 합류할 수 없습니다.
+
+## 정지 [#the-halt]
+
+`halt`(또는 `peppy stack halt`)는 스택 전체의 조정된 동작을 즉시 중지합니다.
+
+1. 모든 리스를 회수하고(양도된 리스를 `giver`에게 돌려주지 않음) 모든 제안을 취소합니다.
+2. **데몬 재시작 후에도 유지되도록** 데몬의 데이터 루트에 정지 마커를 기록합니다(디스크 가득 참 등으로 쓰기에 실패하더라도 재시작 전까지 메모리상의 정지는 유지되며 호출은 `attempt_failed`를 반환함).
+3. 새 리스 획득을 모두 차단하고, `check_move`가 모든 `moves_robot` 호출을 `halted`로 거부하도록 합니다.
+4. 모든 MCP 서버, `peppy node call`, 리스 보유자는 진행 중인 `moves_robot` 목표를 즉시 취소하고 동작 명령 전송을 멈춥니다(텔레오퍼레이션 스트리머는 현재 측정된 자세를 유지하기 위한 짧은 정지 버스트를 보내 로봇의 안전 계층이 인계받도록 할 수 있음). 비동작 목표와 `lease`/`changes` 스트림은 열려 있는 상태를 유지합니다.
+
+정지를 해제하려면 `clear_halt`(또는 `peppy stack clear-halt`)를 실행합니다. 해제 후 클라이언트는 리스를 다시 획득해야 합니다.
+
+## 변경 스트림 [#changes]
+
+`changes`는 먼저 전체 플릿 목록(`change: "listing"`)을 보낸 뒤, 플릿 이벤트(`join`, `removal`, `software_stop`, `software_start`, `lease_start`, `lease_end`, `lease_open`, `lease_close`, `offer_start`, `offer_end`, `holder_change`, `halt_start`, `halt_end`)마다 단조 증가하는 **`revision`** 값과 함께 순서대로 업데이트를 방출하는 장기 실행 액션입니다.
+
+클라이언트는 `check_move`와 `changes`의 `revision` 번호를 비교하여, 목표의 동작 검사보다 *더 새로운* 리비전의 정지만 해당 목표를 취소하도록 합니다.
+
+스코프 유무와 관계없이 모든 발신자가 `changes`를 구독할 수 있습니다. 하나의 프로세스는 플릿을 한 번만 구독합니다. 같은 프로세스가 새 `changes` 목표를 시작하면 이전 목표는 취소되어 종료되며, 이는 같은 프로세스의 새 `lease` 목표가 이전 목표를 대체하는 방식과 같습니다([리스](#leases) 참고). 각 목표는 클라이언트가 취소하거나 연결이 끊어질 때까지 실행됩니다.
+
+## 스코프와 원시 호출 [#scopes-and-raw-calls]
+
+데몬은 각 호출의 검증된 발신자를 기준으로 접근 권한을 적용합니다.
+
+- **CLI**: 모든 `robot_leases:v1` 멤버와 모든 원시 데몬 서비스에 스코프 제한 없이 접근합니다.
+- **읽기(모든 발신자에게 개방)**: `list`, `contract`, `check_move`, `changes`는 스코프 유무와 상관없이 카피의 노드, MCP 서버, `peppy node run`으로 시작한 노드를 포함한 모든 호출자에게 응답합니다. 따라서 모든 발신자는 런치 스코프가 제공하는 옵션과 기능의 고정 컨트랙트 `documents`를 포함한 전체 목록을 읽을 수 있으며, `contract`를 통해 데몬 스택의 노드가 고정한 각 컨트랙트 문서를 조회할 수 있습니다.
+- **쓰기(스코프 필요)**: 런치 인스턴스는 [`daemon_scopes`](/ko/advanced_guides/core_node_functions/#scoping-a-daemon-target)가 허용한 범위 내에서만 `lease`(`take`, `release`, `offer`, `open`, `close` 포함), `halt`, `clear_halt`를 호출할 수 있습니다(원격 인스턴스는 런치가 그곳에 배치한 경우에만 해당). 카피의 인스턴스에서는 이러한 스코프가 거부됩니다.
+- **노드의 원시 변경 호출 금지**: 인스턴스는 상태를 변경하는 원시 데몬 액션/서비스(launch, join, remove, build, run, reset, stop, repo 편집)를 호출할 수 없으며, 호출 시 `rejected`로 거부됩니다. 노드는 읽기 전용 및 런타임 서비스(clock, datastore, health, info, stack list, node info, instance documents, repo list)에 대한 접근 권한만 유지합니다.
+
+## 페더레이션 [#federation]
+
+[페더레이션](/ko/advanced_guides/federation/) 런치에서는 **코디네이터**가 전체 플릿을 대상으로 `robot_leases:v1`과 `robot_membership:v1`을 제공합니다.
+
+- 모든 참가자 데몬은 인스턴스의 시작과 종료를 코디네이터에게 보고하며, 자신에게 직접 들어오는 `robot_leases:v1`/`robot_membership:v1` 호출은 코디네이터를 명시하는 `precondition_failed`로 거부합니다.
+- 어느 머신에서 실행되는 인스턴스든 데몬 타깃은 자동으로 코디네이터에 바인딩됩니다.
+- `--core-node`로 참가자를 지정하더라도 `peppy stack halt`와 `peppy stack clear-halt`는 코디네이터로 전달됩니다. `peppy node call`의 동작 검사도 같은 코디네이터를 사용합니다.
+
+## 명령줄 [#the-command-line]
+
+| 명령 | 동작 |
+| --- | --- |
+| `peppy stack list [--json]` | 각 코어 노드의 노드, 카피, 활성 리스 및 정지 상태를 표시합니다. |
+| `peppy stack halt` | 스택을 정지합니다. |
+| `peppy stack clear-halt` | 정지를 해제합니다. 자동으로 재시작되는 항목은 없습니다. |
+
+어느 머신에서든 `peppy stack list`를 실행하면 살아 있는 모든 코어 노드를 확인할 수 있습니다. 정지된 코디네이터나 단독 데몬은 스택 위에 **HALTED**를 표시하고 보고서 끝에 안내 문구를 출력합니다. 각 활성 리스는 해당 카피 아래에 표시되며, 제거된 카피에 남아 있는 리스는 별도로 표시됩니다.
+
+`peppy stack list --json`에서 `core_nodes`의 각 항목에는 `halted`, `halted_by`, `leases`가 포함됩니다. 코디네이터는 전체 스택에 대해 이 필드를 제공하며, 단독 데몬은 실행 중인 런치가 없더라도 이를 보고합니다. 각 리스는 [플릿 목록](#the-fleet-listing)과 동일한 필드를 갖습니다. 참가자는 이 세 필드를 모두 `null`로 보고합니다. `--core-node`로 참가자를 지정하면 해당 슬라이스만 표시됩니다. 리스 조회가 실패하면 세 필드가 `null`이 되고 `lease_error`에 이유가 담기며, 스택 그래프 또는 자체 `error`는 그대로 표시됩니다. 두 조회 중 하나라도 실패하면 명령은 0이 아닌 종료 코드로 끝납니다.
+
+리스나 정지 상태로 인해 작업이 거부되면 `peppy node call`, `peppy stack join`, `peppy stack remove`는 모두 종료 코드 `3`으로 종료합니다.

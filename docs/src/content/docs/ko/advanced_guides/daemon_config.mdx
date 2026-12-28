@@ -1,0 +1,358 @@
+---
+title: 데몬 설정
+description: peppy_config.json5를 통해 Peppy 관리형 또는 운영자 실행 Honez 라우터, 메시징 동작, 노드 수명 주기 유예 기간, Python 빌드용 PyPI 미러, 노드 게시 OCI 리포지토리, OpenTelemetry 로그 내보내기를 구성합니다
+sidebar:
+  order: 11
+---
+
+기본적으로 Peppy 데몬은 전역 설정 파일 하나(`~/.peppy/conf/peppy_config.json5`)를 읽습니다. 이 파일에서는 데몬의 코어 노드 이름을 설정하고, Peppy 관리형 또는 운영자가 직접 실행하는 Honez 라우터를 선택하며, 관리형 라우터의 메시징 동작과 노드 수명 주기를 제어하는 유예 기간을 정의합니다. 또한 Python 빌드용 PyPI 미러, 컨테이너 노드를 게시할 OCI 리포지토리, 데몬 로그 파일을 내보낼 OpenTelemetry 엔드포인트, 데몬이 자체 환경에서 노드로 전달할 런치 변수도 지정할 수 있습니다. 데몬은 이 설정을 자신의 코어 노드 세션과 자신이 생성하는 모든 노드에 적용합니다. 같은 파일에는 `peppy platform` 명령이 통신하는 백엔드 리소스 서버 URL도 기록되며, 해당 블록은 데몬이 아니라 CLI가 읽습니다. 읽기 전용 대체 소스를 제공하려면 [`PEPPY_CONFIG`](#override-with-peppy_config)를 사용할 수 있습니다.
+
+:::note
+데몬은 자신의 설정(`core_node_name`, `honez`, `lifecycle`, `pypi_mirror`, `publish_repository`, `otlp_endpoint`, `otlp_min_severity`, `launch_variables_from_environment` 및 여기에 나열된 변수들의 값)을 활성 소스에서 **데몬 시작 시 한 번만** 읽습니다. 이 값을 수정해도 실행 중인 스택에는 적용되지 않으므로, 변경 사항을 반영하려면 데몬을 재시작하세요(`peppy service serve` 재실행 또는 서비스에 대한 `systemctl restart`). 활성 소스의 `resource_servers` 블록은 매 `peppy platform` 명령 실행 시 새로 읽으므로, 이 블록을 수정하면 데몬 재시작 없이 다음 명령부터 바로 적용됩니다.
+:::
+
+## 파일 관리 방식 [#how-the-file-is-managed]
+
+일반적인 디스크 기반 흐름에서는 이 파일을 수동으로 만들거나 마이그레이션할 필요가 없습니다.
+
+- **최초 로드.** 파일이 존재하지 않으면 Peppy가 모든 설정을 기본값으로 채우고 설명 주석을 달아 파일을 생성합니다.
+- **누락된 설정.** 파일은 존재하지만 현재 릴리스가 정의하는 일부 설정이 빠져 있다면, Peppy가 누락된 항목을 모두 감지해 안전하게 배치할 수 있는 각 설정을 기본값과 주석과 함께 추가합니다. 사용자가 작성한 값, 주석, 서식은 그대로 유지되며, 기본값을 덧붙이는 과정에서 직전 마지막 항목 뒤에 구조 구분용 쉼표가 추가될 수 있습니다. Peppy는 추가된 각 설정을 로그에 남깁니다. 이스케이프된 섹션 키처럼 텍스트 스캐너가 해당 블록과 안전하게 짝지을 수 없는 특이한 JSON5 표기나 레이아웃이 있으면, 삽입하지 못한 모든 설정 이름을 경고로 기록하고 데몬은 메모리상의 기본값으로 계속 진행합니다. 비기본(non-default) 변형 내부의 필수 필드는 자동으로 만들어 내지 않으므로, `honez.external`을 선택했다면 `honez.external.endpoint`를 직접 입력해야 합니다.
+- **잘못된 형식의 파일.** 파일을 파싱할 수 없거나 값이 허용 범위를 벗어나면, Peppy는 조용히 기본값으로 대체하는 대신 오류를 보고하며 실행을 중단합니다. 로드에 실패한 파일은 절대 수정되지 않습니다.
+
+따라서 일반적인 표기의 섹션에서 기본값이 있는 설정을 삭제하면 다음 설정 로드 시 기본값으로 다시 채워집니다. 설정을 바꾸려면 항목을 삭제하지 말고 값을 수정하세요. 특이한 표기나 레이아웃 때문에 삽입하지 못했다는 경고가 나왔다면, 파일에 기록해 두고 싶은 경우 해당 설정을 수동으로 추가하세요(데몬은 이미 메모리에서 기본값을 사용합니다). 반대로 `external` 블록에서 `honez.external.endpoint`를 제거하면 파일이 유효하지 않은 상태가 되어 수정 없이 로드가 실패합니다.
+
+### `PEPPY_CONFIG`로 재정의하기 [#override-with-peppy_config]
+
+실행 시점에 완전한 데몬 설정을 주입하려면 `PEPPY_CONFIG`를 설정하세요. 비어 있지 않은 값은 두 가지 형식 중 하나를 취합니다. JSON5 설정 파일의 경로이거나 인라인 JSON5 문서입니다. 경로 형식에서는 `~`와 `~/`를 확장하며, 상대 경로는 해당 명령의 현재 작업 디렉터리(`peppy service serve`의 경우 데몬의 작업 디렉터리)를 기준으로 해석합니다.
+
+형식 판별 시 항상 먼저 파일 경로로 시도합니다. 파일을 읽을 수 있으면 파일 형식으로 확정되므로, 이후 파싱·검증·완전성 오류가 발생하더라도 경로 문자열을 인라인 JSON5로 재해석하지 않습니다. 파일 읽기나 경로 확장에 실패한 경우에만 인라인 파싱을 시도하며, 두 시도 모두 실패하면 오류 메시지에 두 가지 원인을 모두 보고합니다. 빈 값은 미설정으로 간주하여 일반 파일 흐름을 따릅니다. 공백 문자만 있는 값은 비어 있는 것으로 보지 않으며, 읽을 수 있는 파일 경로도 유효한 인라인 JSON5도 아니므로 오류가 발생합니다.
+
+재정의 소스는 읽기 전용입니다. Peppy는 `$PEPPY_HOME/conf/peppy_config.json5`를 무시하며, 그 파일이나 재정의 소스를 생성·보완·재작성하지 않습니다. 재정의 설정은 파싱과 검증을 통과해야 하며, 실행 중인 릴리스가 정의하는 모든 설정을 빠짐없이 명시해야 합니다. 누락된 설정이 있으면 해당 경로를 나열하고 재정의 소스에는 기본값을 자동 보완하지 않는다는 안내와 함께 시작 오류가 발생합니다. 이는 안전한 기본값을 덧붙이고 특이한 표기 시 경고를 내는 일반 디스크 파일 흐름과 다른 점입니다.
+
+이 재정의는 데몬 설정을 읽는 `peppy service serve`와 모든 `peppy platform` 명령에 적용됩니다. 자격 증명, 리포지토리 및 기타 모든 Peppy 상태는 여전히 `PEPPY_HOME`이 제어합니다. 파일 형식 재정의의 수정 사항은 기본 파일과 마찬가지로 데몬의 다음 재시작 시 적용됩니다.
+
+아래 두 예시는 동일한 전체 설정 파일을 사용합니다. 두 번째 예시는 선행 JSON5 주석을 포함해 파일 내용 전체를 인라인으로 전달합니다.
+
+```sh
+PEPPY_CONFIG=./deploy/peppy_config.json5 peppy service serve
+PEPPY_CONFIG="$(cat ./deploy/peppy_config.json5)" peppy service serve
+```
+
+## 기본 설정 파일 [#the-default-file]
+
+```json5
+// Daemon settings are read once at startup, so edits to them take effect only
+// after restart. resource_servers is refreshed by each CLI authentication command.
+{
+  // Fixed name for this daemon's core node, or null to derive a
+  // machine-specific default (cn-...). Names must be unique across all
+  // daemons reachable over the same router/federation: a daemon whose name is
+  // already in use refuses to boot. At most 63 characters from
+  // "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-".
+  // `peppy service serve --core-node-name` overrides this for one run.
+  core_node_name: null,
+
+  // The honez messaging transport. Configure exactly one of two blocks:
+  //   managed:  peppy starts, monitors, restarts, and stops its bundled
+  //             honezd router, and every knob inside `managed` applies.
+  //   external: you run the router and peppy only dials it; peppy never
+  //             starts, reconfigures, restarts, stops, or federates it,
+  //             local nodes always relay through it, and the managed knobs
+  //             do not exist. Spelled, in place of `managed`, as:
+  //               external: { endpoint: "tcp/<host>:<port>" },
+  honez: {
+    // Settings peppy can only honor because it owns the router process. Replace
+    // this whole block with `external` to use your own router.
+    managed: {
+      // How the nodes on this machine exchange data with each other. Traffic to
+      // and from other machines always relays through the local honezd router and
+      // its federation, regardless of this setting (each node seeds gossip from
+      // the local router, so direct peer links form only between co-located nodes).
+      //   "peer"   - Honez peer sessions with gossip: local nodes form direct
+      //              peer-to-peer links and data stops relaying through the router.
+      //              Each session binds a wildcard listener on an ephemeral port,
+      //              reachable from the network.
+      //   "router" - gossip off: all traffic relays through the central honezd
+      //              router, and a session binds no listener of its own.
+      // Container nodes in a separate network namespace (Lima on macOS) always use
+      // the router path regardless of this setting.
+      local_nodes_topology: "peer",
+
+      // Subscriber channel buffer sizes (number of in-flight messages) per QoS
+      // tier, used by local node sessions in both managed topologies. They matter
+      // most in peer mode, where no router relay buffers between a publisher and
+      // a subscriber. Defaults match peppy's built-in behavior; only edit to tune
+      // backpressure.
+      subscriber_buffers: {
+        standard_buffer_size: 128,
+        high_throughput_buffer_size: 1024,
+      },
+
+    },
+  },
+
+  lifecycle: {
+    // Node lifecycle knobs. `daemon_grace_secs` is the grace period a spawned node
+    // waits, after the daemon's heartbeat goes silent, before shutting itself down
+    // to avoid orphaning.
+    daemon_grace_secs: 180,
+
+    // How long a clean shutdown (ctrl+C / `systemctl stop`) and `peppy node
+    // stop` wait for a node to exit cooperatively before force-killing its
+    // process group. Seconds; minimum 1. A robot node uses this window to park
+    // actuators and release hardware before it is killed.
+    shutdown_grace_secs: 5,
+  },
+
+  // Packages base URL of a PyPI mirror, or null. When set, Python node builds
+  // download the PyPI files that their uv.lock pins from this mirror, and a file
+  // the mirror does not have still comes from files.pythonhosted.org. uv checks
+  // every file against the sha256 in the lock. Example:
+  // "https://pypi.tuna.tsinghua.edu.cn/packages/".
+  pypi_mirror: null,
+
+  // The OCI repository that `peppy node publish` and `peppy stack build
+  // --publish` push the .sif of container nodes to, for example
+  // "oci://ghcr.io/acme/peppy-nodes", or null to publish nothing.
+  publish_repository: null,
+
+  // OTLP/HTTP URL of an OpenTelemetry collector or an intake, or null. When set,
+  // the daemon exports the launch, add, build, run and stack logs to
+  // <otlp_endpoint>/v1/logs, or to the URL as written when its path already
+  // ends in /v1/logs. Request headers, such as an API key, go in
+  // ~/.peppy/conf/otlp_headers.json5. Example: "http://localhost:4318".
+  otlp_endpoint: null,
+
+  // Lowest severity the daemon exports, or null to export every line. One of
+  // "trace", "debug", "info", "warn". A line below it stays in its log file
+  // only. A line that prints no level is always exported.
+  otlp_min_severity: null,
+
+  // The certificate of this machine from a CA of the operator of its federation,
+  // or null. The daemons of a federation prove their calls to each other with
+  // it; null uses the platform certificate of an enrolled machine. Absolute
+  // paths, example: { trust_anchor: "/etc/peppy/ca.crt", certificate:
+  // "/etc/peppy/machine.crt", private_key: "/etc/peppy/machine.key" }.
+  machine_certificate: null,
+
+  // Launch variables this daemon gives the instances it runs, by name, from its
+  // own environment at start, or [] for none. An instance gets the value of
+  // each one that it takes and that its launch does not give it, so a node
+  // on a machine other than the coordinator can still get its key. Nothing
+  // else of the daemon's environment reaches a node. Example:
+  // ["GEMINI_API_KEY"].
+  launch_variables_from_environment: [],
+
+  // Backend resource-server URL the `peppy platform` commands talk to. Baked in
+  // at compile time (the dev backend in debug builds, prod in release);
+  // --api-url / PEPPY_API_URL override it at runtime.
+  resource_servers: {
+    api: "https://api.peppy.bot",
+  },
+}
+```
+
+## `core_node_name`: 데몬의 코어 노드 이름 [#core_node_name-the-daemons-core-node-name]
+
+`core_node_name`은 이 데몬의 [코어 노드](/ko/reference/concepts/#the-core-node) 이름을 고정합니다. 기본값인 `null`로 두면 데몬이 `cn-{adjective}-{animal}` 형식의 머신별 고정 기본 이름을 자동으로 도출하며, 문자열을 지정하면 그 이름을 명시적으로 고정합니다.
+
+코어 노드 이름은 **동일한 라우터나 페더레이션에서 도달 가능한 모든 데몬 사이에서 고유**해야 합니다. 각 데몬은 임시 프레즌스(presence) 토큰을 광고하며, 부팅 시 같은 이름이 이미 활성 상태이면 시작을 거부하고, 실행 도중 다른 데몬이 같은 이름을 선언하면 속도 제한이 적용된 충돌 경고를 로그에 기록합니다. 두 데몬의 이름이 겹친 경우 한쪽에 고유한 `core_node_name`을 부여하고(또는 단일 실행에 `peppy service serve --core-node-name <name>` 전달) 재시작하세요. 이는 주로 여러 머신을 하나의 프로젝트로 등록해 페더레이션할 때나, 디스크 이미지를 복제해 다른 머신의 자동 도출 이름이 그대로 재사용될 때 발생합니다.
+
+값은 비어 있지 않아야 하며, 최대 **63자**까지 노드 이름 문자 집합(영문자, 숫자, `_`, `-`)만 사용할 수 있습니다. 리터럴 이름 `self`는 예약되어 있어 거부됩니다. 잘못된 값은 나중에 코어 노드 부팅 시 실패하는 대신 데몬 시작 시점에 즉시 오류로 중단됩니다. `peppy service serve --core-node-name <name>`은 해당 실행에 한해 설정 파일을 재정의하며(플래그가 파일보다 우선), 둘 다 없으면 자동 도출된 기본 이름을 사용합니다.
+
+## `honez`: 관리형 또는 외부 라우터 [#honez-managed-or-external-router]
+
+`honez` 섹션에는 `managed`와 `external` 중 정확히 하나만 들어가며, 어떤 블록이 존재하는지에 따라 모드가 결정됩니다. 기본값은 `managed`입니다. `honez`를 생략하거나 `honez: {}`로 작성하면 모든 관리형 기본값이 로드되며, 일반 파일 보완 과정에서 명시적인 `managed` 블록이 기록됩니다.
+
+Peppy가 번들된 `honezd`를 직접 시작, 모니터링, 재시작, 중지하도록 하려면 `managed`를 사용하세요.
+
+```json5
+honez: {
+  managed: {
+    local_nodes_topology: "peer",
+    subscriber_buffers: {
+      standard_buffer_size: 128,
+      high_throughput_buffer_size: 1024,
+    },
+  },
+},
+```
+
+관리형 라우터는 루프백 인터페이스 `127.0.0.1`의 `PEPPY_MESSAGING_PORT` 포트에서 수신 대기합니다. 라우터의 모든 클라이언트는 같은 머신에 있습니다. CLI, 노드 프로세스, 호스트 네트워크를 공유하는 Linux의 [컨테이너](/ko/advanced_guides/containers/), 그리고 Lima VM이 Mac의 루프백 인터페이스에 접근하는 macOS의 컨테이너가 여기에 해당합니다. 다른 머신의 노드는 라우터가 프로젝트의 클라우드 라우터로 연결하는 링크를 통해 이 머신에 도달합니다([Platform](/ko/advanced_guides/platform/#enrolling) 참고). Honez 전송 계층에는 인증이 없으므로 네트워크상의 외부 호스트는 관리형 라우터에 접속할 수 없습니다. 네트워크에서 접근할 수 있는 라우터가 필요하다면 직접 라우터를 실행하고 `external`을 사용하세요.
+
+직접 실행하는 라우터에 Peppy가 접속하도록 하려면 `external`을 사용하세요.
+
+```json5
+honez: {
+  external: {
+    endpoint: "tcp/127.0.0.1:7448",
+  },
+},
+```
+
+관리형 설정 항목들은 Peppy가 라우터 프로세스를 직접 소유하기 때문에만 존재합니다. `external` 모드에서는 `local_nodes_topology`와 `subscriber_buffers`가 문서 구조에 포함되지 않으며, 이를 작성하면 오류가 발생합니다. 로컬 노드는 항상 외부 라우터를 경유해 중계되고, 로컬 구독자 큐는 Peppy 내장 기본 용량을 사용하며, 라우터 페더레이션은 전적으로 운영자가 관리합니다.
+
+## `honez.managed.local_nodes_topology`: 로컬 메시징 토폴로지 [#honezmanagedlocal_nodes_topology-local-messaging-topology]
+
+`honez.managed.local_nodes_topology`는 **이 머신 내부의 노드들**이 서로 데이터를 주고받는 방식을 선택합니다.
+
+- **`"peer"`**(기본값): 노드가 가십(gossip) 탐색이 활성화된 Honez 피어 세션을 실행합니다. 탐색 후 노드 간 직접 P2P 링크가 형성되어 데이터가 중앙 라우터를 거치지 않게 되므로 모든 메시지에서 네트워크 홉이 하나 줄어듭니다.
+- **`"router"`**: 가십을 끄고 모든 트래픽을 중앙 `honezd` 라우터로 중계합니다. 노드 간 직접 연결이 불안정하거나 바람직하지 않을 때, 또는 모든 트래픽을 단일 프로세스로 모아 디버깅을 단순화하고 싶을 때 사용하세요.
+
+이 설정은 구조상 로컬 범위에만 적용되므로 `local_nodes_` 접두사가 붙습니다. 각 노드는 로컬 라우터에서 가십 탐색을 시드하므로 피어 세션은 이 머신에 함께 위치한 세션만 탐색하고 직접 링크를 맺습니다. 다른 머신의 노드와 주고받는 트래픽은 선택한 토폴로지와 무관하게 항상 로컬 라우터와 프로젝트 클라우드 라우터 링크를 통해 중계됩니다([Platform](/ko/advanced_guides/platform/#enrolling) 참고).
+
+`"peer"` 모드에서는 Honez가 직접 링크용으로 호스트의 라우팅 가능한 인터페이스 주소를 광고할 수 있도록 세션이 와일드카드 리스너(`0.0.0.0`의 임시 포트)를 바인딩합니다. Honez는 피어에게 루프백 주소를 광고하지 않으므로 루프백 리스너만으로는 직접 링크가 맺어지지 않습니다. 따라서 해당 리스너는 루프백에 국한되지 않고 네트워크에서 도달 가능하며, Honez 전송에는 인증이 없으므로 노드 포트를 찾아낸 네트워크상의 호스트가 그 노드의 토픽을 구독하거나 서비스를 호출할 수 있습니다. 데몬에 대한 호출은 발신자 서명을 담아 데몬이 검증하므로 네트워크의 프로그램이 데몬 클라이언트인 척 호출할 수는 없지만([데몬 호출 발신자](/ko/advanced_guides/call_senders/) 참고), 토픽과 노드 간 호출에는 서명이 없습니다. `"router"` 모드에서는 가십이 꺼져 접속 가능한 주소를 광고할 필요가 없으므로 세션이 리스너를 전혀 열지 않습니다. 따라서 네트워크로부터의 인바운드 연결을 허용해서는 안 되는 배포 환경에서는 `"router"`를 선택하세요.
+
+별도의 네트워크 네임스페이스에 있는 [컨테이너 노드](/ko/advanced_guides/containers/)(예: macOS에서 Peppy가 사용하는 Lima VM)는 이 설정과 무관하게 항상 라우터 경로를 사용합니다. 가십은 네임스페이스 경계를 넘어 직접 링크를 만들 수 없기 때문입니다.
+
+## `honez.managed.subscriber_buffers`: 구독자 버퍼 크기 [#honezmanagedsubscriber_buffers-subscriber-buffer-sizes]
+
+각 Peppy 구독자는 전송 중인 메시지를 프로세스 내부의 제한된 큐에 버퍼링합니다. `honez.managed.subscriber_buffers` 블록은 QoS 계층별로 이 큐의 용량(바이트가 아니라 메시지 개수)을 설정합니다.
+
+- **`standard_buffer_size`**(기본값 `128`): 대부분의 토픽이 사용하는 표준 QoS 계층 토픽용 로컬 큐 크기입니다. 서비스 요청과 응답 뒤의 큐 크기도 이 값으로 정해집니다.
+- **`high_throughput_buffer_size`**(기본값 `1024`): 평균 전송률보다 훨씬 큰 순간 버스트가 흔한 센서 데이터 스트림 등 고처리량 QoS 계층 토픽용 로컬 큐 크기입니다.
+
+이 크기 설정은 [액션 피드백](/ko/advanced_guides/actions/#receiving-feedback)에는 적용되지 않습니다. 목표의 클라이언트는 `fire_goal`에 전달한 피드백 상한까지 읽지 않은 모든 피드백 메시지를 보관합니다.
+
+이 값들은 Honez 라우터 버퍼가 아닌 Peppy 로컬 큐 용량이며, 두 관리형 로컬 토폴로지 모두에 적용됩니다. 특히 피어 토폴로지에서는 퍼블리셔와 구독자 사이에 라우터 중계 버퍼가 없으므로 로컬 큐가 버스트를 흡수하는 유일한 완충 지대가 됩니다.
+
+**구독자가 처리 속도를 따라가지 못할 때의 동작:**
+
+1. 로컬 큐가 가득 차면 노드 세션은 구독자가 따라잡을 때까지 해당 연결에서의 읽기를 멈춥니다.
+2. 이로 인해 같은 연결로 들어오는 모든 트래픽이 일시 정지됩니다(`router` 모드에서는 모든 트래픽, `peer` 모드에서는 해당 피어 또는 라우터의 트래픽).
+3. OS 네트워크 버퍼까지 가득 차면 백프레셔가 퍼블리셔에 도달합니다. `standard`와 `sensor_data` 메시지는 송신 측에서 드롭되고, `reliable`과 `critical` 퍼블리셔는 공간이 생길 때까지 대기합니다(신뢰성 발행이 5초간 막히면 Honez가 연결을 닫습니다).
+
+**예외:** [액션 피드백](/ko/advanced_guides/actions/#receiving-feedback)은 세션을 멈추지 않으며, `feedback_bound`를 초과하면 읽지 않은 메시지를 버리고 호출자가 피드백을 읽고 있는 경우 목표를 취소합니다. [테스트 하네스](/ko/advanced_guides/testing/#emitted-topics) 구독은 최신 유지(keep-latest) 버퍼를 사용하므로 역시 멈추지 않습니다. [보존 토픽](/ko/advanced_guides/topics/#retaining-the-latest-value)은 항상 최소한 자신의 보존 깊이만큼 할당합니다.
+
+더 큰 버스트를 흡수하려면 버퍼 크기를 늘리고(메모리 사용량과 최악 지연 시간 증가), 백프레셔를 더 일찍 드러내려면 줄이세요. 두 값 모두 `> 0`이어야 합니다.
+
+## `honez.external`: 운영자가 실행하는 외부 라우터 사용 [#honezexternal-use-an-operator-run-router]
+
+직접 시작하는 라우터를 사용하려면 Peppy가 접속할 Honez 엔드포인트를 `honez.external`에 설정하세요.
+
+```json5
+honez: {
+  external: {
+    endpoint: "tcp/127.0.0.1:7448",
+  },
+},
+```
+
+`endpoint`는 리스너 바인드 주소가 아니라 **접속(dial) 주소**입니다. 호스트 이름, IPv4 주소 또는 대괄호로 감싼 IPv6 주소를 사용해 `tcp/<host>:<port>` 형식으로 작성해야 합니다(예: `tcp/router.internal:7448`, `tcp/[::1]:7448`). 포트는 필수이며 `1`부터 `65535` 사이여야 합니다. `0.0.0.0`, `[::]`, `*` 같은 리스너 와일드카드는 Peppy가 연결할 수 없으므로 거부됩니다. 메타데이터/설정 접미사 및 예약 구분자(`?`, `#`, `;`, `=`)도 거부되며, 지원되는 전송 프로토콜은 `tcp/`뿐입니다.
+
+Peppy는 이 호스트와 포트를 CLI 세션 및 생성된 노드로 전파하므로, 노드가 실행되는 모든 환경에서 도달 가능한 주소여야 합니다. macOS의 Lima 컨테이너에서는 `127.0.0.1` 같은 호스트 로컬 주소를 Peppy가 VM의 호스트 게이트웨이로 자동 치환하며, 실제 원격 호스트 이름이나 IP 주소는 그대로 유지합니다.
+
+Peppy보다 먼저 외부 라우터를 시작하세요. Peppy의 접속 엔드포인트는 연결 가능한 주소여야 하지만, 라우터 자체의 리스너는 와일드카드에 바인딩해도 됩니다. 예를 들어 같은 머신에서 라우터를 띄울 때는 다음과 같이 실행합니다.
+
+```sh
+honezd -l tcp/0.0.0.0:7448
+```
+
+시작 시 Peppy는 설정된 엔드포인트에서 응답하는 Honez 라우터가 반드시 있어야 합니다. 아무것도 수신 대기하지 않으면 시작 오류가 발생하고, 해당 주소에 Honez가 아닌 다른 서비스가 떠 있으면 별개의 시작 오류가 발생합니다. Peppy는 응답하는 라우터의 상태를 관찰하기만 할 뿐 데몬 종료 시 라우터를 종료하거나 장애 후 재시작하거나 클라우드 라우터에 페더레이션하도록 설정을 바꾸지 않습니다. 라우터의 수명 주기와 페더레이션은 전적으로 운영자의 몫입니다. 데몬 실행 중 라우터가 응답하지 않게 되면 워치독이 눈에 띄는 경고를 로그에 남기되 라우터를 건드리지 않으며, 운영자가 라우터를 복구하면 세션이 자동으로 재연결됩니다.
+
+`peppy platform enroll`과 `unenroll`은 외부 페더레이션을 건드리지 않고 데몬에 신호를 보내는 대신 안내 메시지를 출력합니다. 데몬을 재시작하지도 않으므로 등록 변경 사항은 다음 수동 데몬 재시작 시 세션에 반영됩니다. `PEPPY_MESSAGING_PORT`는 Peppy 관리형 라우터의 리스너 포트를 지정하며, 외부 모드에서는 `honez.external.endpoint`에 적힌 포트를 사용합니다.
+
+## `machine_certificate`: 머신 인증서 [#machine_certificate-the-certificate-of-the-machine]
+
+페더레이션된 데몬들은 머신 인증서를 사용해 서로 간의 호출을 인증합니다([페더레이션의 머신](/ko/advanced_guides/call_senders/#machines-of-a-federation) 참고). 플랫폼에 등록된 머신은 등록 인증서를 자동으로 사용합니다(`null`). 자체 관리형 페더레이션(`honez.external` 또는 고정 라우터 설정 사용)에서는 각 데몬에 직접 CA와 머신 인증서를 구성하세요.
+
+```json5
+machine_certificate: {
+  trust_anchor: "/etc/peppy/ca.crt",
+  certificate: "/etc/peppy/machine.crt",
+  private_key: "/etc/peppy/machine.key",
+},
+```
+
+모든 경로는 절대 경로여야 합니다.
+- **`trust_anchor`**: 피어 데몬을 검증할 PEM CA 인증서.
+- **`certificate`**: 이 머신의 PEM 인증서 체인(리프 인증서가 맨 앞). Common Name(`CN`)이 이 데몬의 코어 노드 이름과 일치해야 하며, Extended Key Usage가 포함된 경우 클라이언트 인증을 허용해야 합니다.
+- **`private_key`**: PKCS#8 PEM 개인 키(ECDSA P-256, ECDSA P-384, Ed25519 또는 RSA). 컨테이너 노드에 마운트되는 경로 밖에 보관하세요.
+
+인증서를 읽을 수 없거나 유효하지 않으면 데몬이 시작되지 않습니다. `machine_certificate`를 `null`로 두면 플랫폼 등록 인증서를 사용합니다(등록되지 않은 데몬에서 `null`로 두면 모든 원격 데몬 호출을 거부합니다).
+
+## `launch_variables_from_environment`: 데몬이 보유하는 런치 변수 [#launch_variables_from_environment-launch-variables-this-daemon-holds]
+
+스택의 [런치 변수](/ko/guides/launch_files/#env_from_launch-optional)는 코디네이터에만 머물므로 피어에 배치된 인스턴스는 이를 받지 못합니다. 대신 각 데몬이 자체 값을 보유할 수 있습니다. 여기에 변수 이름을 나열하고 데몬 자체의 환경(예: 서비스나 컨테이너의 환경 변수)에 해당 값을 설정하세요.
+
+```json5
+launch_variables_from_environment: ["GEMINI_API_KEY"],
+```
+
+데몬은 시작할 때 지정된 각 변수를 한 번 읽습니다. 이 데몬이 실행하는 인스턴스는 자신이 `env_from_launch`로 요구하는 런치 변수 중 실행(launch) 측에서 제공하지 않은 항목의 값을 데몬으로부터 받습니다. 코디네이터에서는 실행 측에서 제공한 값이 우선합니다. 이 목록에 없는 변수나 인스턴스가 요구하지 않은 변수를 포함해 데몬 환경의 그 밖의 어떤 값도 노드로 전달되지 않습니다. `add`와 `build` 단계에는 아무 변수도 전달되지 않습니다.
+
+모든 이름은 유효한 런치 변수 이름이어야 하며, 그렇지 않으면 데몬이 시작되지 않습니다. 데몬 환경에 없거나 비어 있거나 노드가 받을 수 없는 문자가 포함된 지정 변수는 데몬 시작 시 이름이 로그에 기록되며, 이 데몬으로부터 어떤 인스턴스에도 전달되지 않습니다. 필수 런치 변수를 요구하는 인스턴스는 여전히 코디네이터에서만 실행됩니다.
+
+## `lifecycle`: 유예 기간 [#lifecycle-grace-periods]
+
+`lifecycle` 블록은 어떤 노드도 데몬보다 오래 살아남지 않도록 Peppy가 사용하는 두 가지 시간 창을 조정합니다. 전체 동작 원리는 [데몬 종료 및 고아 프로세스 방지](/ko/guides/node_stack/#daemon-shutdown-and-orphan-prevention)를 참고하세요.
+
+- **`daemon_grace_secs`**(기본값 `180`, 최소 `30`): 생성된 모든 노드는 데몬이 5초마다 발행하는 주기적 하트비트를 감시하는 워치독을 실행합니다. 지정된 초 동안 하트비트가 끊기면 노드는 고아 프로세스로 남지 않고 스스로 종료합니다. 이 값은 **비정상** 데몬 종료(크래시, OOM, `SIGKILL`)에만 적용되며 정상 종료 시에는 기다리지 않습니다. 최소값은 일시적인 데몬 지연이나 데몬 메시징 라우터 재시작만으로 모든 노드의 워치독이 발동하는 것을 막기 위해 존재합니다. 이 타이머를 초기화하는 것은 해당 노드 자신의 데몬이 보내는 하트비트뿐입니다. 각 데몬 프로세스는 시작 시 고유 인스턴스 ID를 생성해 자신이 띄우는 모든 노드의 런타임 설정에 기록합니다. 새 데몬이 뜰 때는 이 유예 기간을 기다리지 않습니다. 기존 데몬이 더 이상 프레즌스 토큰을 보유하지 않는 상태에서 같은 코어 노드의 다른 데몬 하트비트가 처음 도착하면, 새 데몬은 빈 스택으로 시작하므로 기존 노드는 즉시 스스로 종료합니다.
+- **`shutdown_grace_secs`**(기본값 `5`, 최소 `1`): 노드의 협조적 정리 작업 시간 예산입니다. 정상 데몬 종료(`Ctrl+C`, `systemctl stop`), `peppy node stop`, 그리고 준비 완료를 응답한 시작 중 인스턴스의 중지는 이 유예 기간에 노드 런타임 정리용 고정 여유 시간(Rust의 비동기 런타임 드롭, Python의 이벤트 루프 조인 및 인터프리터 종료)을 더한 만큼 기다린 뒤 프로세스 그룹을 강제 종료합니다. 액추에이터를 안전한 위치에 정지시키거나 하드웨어를 해제하는 데 시간이 더 필요한 노드가 있다면 이 값을 늘리세요. 강제 종료 마감 시간도 함께 늘어납니다.
+
+## `pypi_mirror`: Python 빌드용 PyPI 미러 [#pypi_mirror-pypi-mirror-for-python-builds]
+
+Python 노드 빌드에 사용할 선택적 PyPI 패키지 미러입니다(기본값 `null`, PyPI에서 직접 다운로드).
+
+```json5
+pypi_mirror: "https://pypi.tuna.tsinghua.edu.cn/packages/",
+```
+
+설정하면 캐시되지 않은 Python 빌드가 `uv.lock`에 고정된 PyPI 파일을 이 미러에서 먼저 내려받고, 미러에 없는 파일만 PyPI에서 가져옵니다. `uv`는 여전히 모든 파일의 SHA-256을 `uv.lock`과 대조 검증하므로 미러가 설치되는 패키지를 변조할 수 없습니다. 자세한 내용과 알려진 미러 목록은 [Python 빌드용 PyPI 미러](/ko/advanced_guides/containers/#pypi-mirror-for-python-builds)를 참고하세요.
+
+값은 자격 증명, 쿼리, 프래그먼트가 없는 `packages/`로 끝나는 `https` **패키지 기본 URL**이어야 합니다(`https://files.pythonhosted.org/packages/`의 미러이며 `/simple/` 인덱스 URL이 **아닙니다**). 잘못된 값이 있으면 데몬이 시작되지 않습니다.
+
+## `publish_repository`: 노드 게시 대상 리포지토리 [#publish_repository-where-nodes-are-published]
+
+[`peppy node publish`](/ko/advanced_guides/publishing/#publish-a-node)와 [`peppy stack build --publish`](/ko/advanced_guides/publishing/#publish-the-nodes-of-a-stack)가 사용하는 선택적 OCI 리포지토리 URL입니다(기본값 `null`, 게시 비활성화).
+
+```json5
+publish_repository: "oci://ghcr.io/acme/peppy-nodes",
+```
+
+자격 증명, 쿼리, 프래그먼트 없이 `oci://<registry host>/<repository path>` 형식을 사용해야 합니다(자격 증명은 Apptainer 인증 파일에서 읽습니다. [레지스트리 자격 증명](/ko/advanced_guides/publishing/#registry-credentials) 참고). 잘못된 값이 있으면 데몬이 시작되지 않습니다. `peppy stack build --publish` 실행 시 참여하는 모든 머신이 명령을 호출한 데몬의 `publish_repository`로 푸시합니다.
+
+`publish_repository`를 설정해도 해당 리포지토리에서 자동으로 이미지를 내려받지는 않습니다. 게시된 이미지를 내려받으려면 [`peppy repo add`](/ko/advanced_guides/repositories/#add-a-repository)로 리포지토리를 추가하세요.
+
+## `otlp_endpoint`: 로그 파일 내보내기 [#otlp_endpoint-export-the-log-files]
+
+launch, add, build, run, stack 로그를 OpenTelemetry 로그 레코드로 내보내기 위한 선택적 OTLP/HTTP 엔드포인트 URL입니다(기본값 `null`, 내보내기 비활성화).
+
+```json5
+otlp_endpoint: "http://localhost:4318",
+```
+
+Peppy는 `<otlp_endpoint>/v1/logs`(경로가 이미 `/v1/logs`로 끝나면 해당 URL 그대로)로 POST 요청을 보냅니다. 자격 증명, 쿼리, 프래그먼트가 없는 `http` 또는 `https` URL이어야 하며, 잘못된 값이 있으면 데몬이 시작되지 않습니다. API 키나 인증 헤더는 `~/.peppy/conf/otlp_headers.json5`에 작성하세요([OpenTelemetry 로그 내보내기](/ko/advanced_guides/opentelemetry/) 참고).
+
+## `otlp_min_severity`: 최소 내보내기 심각도 [#otlp_min_severity-lowest-exported-severity]
+
+`otlp_endpoint`가 설정되었을 때 내보낼 최소 로그 심각도입니다. `"trace"`, `"debug"`, `"info"`, `"warn"` 중 하나 또는 `null`(기본값, 모든 줄 내보내기)을 지정합니다. 이 기준보다 낮은 줄은 로컬 로그 파일에만 남고, 심각도 수준이 감지되지 않은 줄은 항상 내보냅니다. 허용되는 최고 기준이 `"warn"`이므로 내보내기 폐기 경고는 항상 내보내집니다. `otlp_endpoint`가 `null`이면 무시되며, 잘못된 값이 있으면 데몬이 시작되지 않습니다([심각도](/ko/advanced_guides/opentelemetry/#severity) 참고).
+
+## `resource_servers`: 백엔드 URL [#resource_servers-backend-url]
+
+이 블록은 CLI 플랫폼 명령이 통신하는 플랫폼 백엔드 기본 URL을 보관합니다. 데몬은 이 블록을 무시하며, `peppy platform` 명령만 읽습니다. 로그인과 등록 흐름은 [Platform](/ko/advanced_guides/platform/)을 참고하세요.
+
+- **`api`**(릴리스 빌드 기본값 `https://api.peppy.bot`, 디버그 빌드 기본값 `https://api.dev.peppy.bot`): 인증 명령이 통신하는 백엔드입니다. 런타임 dev/prod 전환 옵션은 없으며, 파일에는 해당 빌드의 백엔드가 그대로 저장됩니다.
+
+URL은 `--api-url`, `PEPPY_API_URL`, 이 파일의 `api` 순서의 우선순위로 결정됩니다. 블록이 비어 있으면 빌드의 기본 백엔드로 폴백합니다. 릴리스 빌드에서는 로컬 백엔드(루프백 / `*.localhost`)에 한해 일반 `http`를 허용하며 그 외 호스트는 명령 실행 시 검증을 통해 반드시 `https`여야 합니다. 디버그 빌드에서는 원격 일반 `http`도 경고와 함께 허용합니다.
+
+## 레퍼런스 [#reference]
+
+| 설정 | 기본값 | 제약 조건 | 동작 |
+|---|---|---|---|
+| `core_node_name` | `null`(자동 도출 `cn-...`) | 비어 있지 않음, ≤ 63자, 노드 이름 문자 집합, `self` 예약 | 이 데몬의 코어 노드 고정 이름. 같은 라우터/페더레이션의 모든 데몬에서 고유해야 하며 중복 시 부팅이 거부됨. 단일 실행에서는 `--core-node-name`으로 재정의 가능. |
+| `honez.managed.local_nodes_topology` | `"peer"` | `"peer"` 또는 `"router"` | 이 머신 노드들의 토폴로지: 가십 기반 직접 피어 링크 또는 중앙 라우터 경유 중계. 머신 간 트래픽은 항상 라우터를 경유함. |
+| `honez.managed.subscriber_buffers.standard_buffer_size` | `128` | `> 0` | 표준 QoS 토픽용 로컬 Peppy 구독자 큐 용량(메시지 수). 서비스 요청/응답 큐 크기에도 적용됨. |
+| `honez.managed.subscriber_buffers.high_throughput_buffer_size` | `1024` | `> 0` | 센서 데이터 스트림 등 고처리량 QoS 토픽용 로컬 Peppy 구독자 큐 용량(메시지 수). |
+| `honez.external.endpoint` | 기본값 없음 | `external` 내부 필수; `tcp/<dial-host>:<port>`; 와일드카드 호스트 불가 | 운영자가 실행하는 라우터의 네트워크 엔드포인트. Peppy는 페더레이션을 변경하거나 수명 주기를 관리하지 않고 접속만 수행함. |
+| `machine_certificate` | `null`(등록된 머신의 플랫폼 인증서) | `null`, 또는 절대 경로 `trust_anchor`, `certificate`, `private_key` 블록 | 운영자 CA에서 발급한 이 머신의 인증서. 다른 머신의 데몬에 대한 이 머신의 호출을 증명하고, 상대 데몬 호출을 검증할 CA를 지정함. |
+| `launch_variables_from_environment` | `[]`(없음) | 런치 변수 이름 목록 | 데몬이 시작 시 자체 환경에서 읽어 두었다가, 해당 변수를 요구하지만 실행 측에서 받지 못한 인스턴스에 전달하는 런치 변수 목록. |
+| `lifecycle.daemon_grace_secs` | `180` | `>= 30` | 생성된 노드가 데몬 하트비트 없이 자체 종료하기 전까지 기다리는 시간(초, 비정상 데몬 종료에만 적용). |
+| `lifecycle.shutdown_grace_secs` | `5` | `>= 1` | 정상 종료 및 `peppy node stop` 시 강제 종료 전 협조적 종료를 기다리는 시간(초, 런타임 정리용 고정 여유 시간 추가). |
+| `pypi_mirror` | `null`(PyPI) | `null`, 또는 경로가 `packages/`로 끝나고 자격 증명·쿼리·프래그먼트가 없는 `https` URL | Python 빌드가 `uv.lock`의 PyPI 파일을 내려받는 PyPI 미러 패키지 기본 URL. 미러에 없는 파일은 PyPI에서 가져옴. |
+| `publish_repository` | `null`(게시 안 함) | `null`, 또는 자격 증명·쿼리·프래그먼트가 없는 `oci://<registry host>/<repository path>` URL | `peppy node publish`와 `peppy stack build --publish`가 컨테이너 노드의 `.sif`를 푸시하는 OCI 리포지토리. |
+| `otlp_endpoint` | `null`(내보내기 안 함) | `null`, 또는 자격 증명·쿼리·프래그먼트가 없는 `http`/`https` URL | 데몬이 로그 파일을 OpenTelemetry 로그 레코드로 내보내는 OTLP/HTTP 엔드포인트. |
+| `otlp_min_severity` | `null`(모든 줄) | `null`, 또는 `"trace"`, `"debug"`, `"info"`, `"warn"` 중 하나 | 데몬이 내보내는 최소 심각도. 심각도가 출력되지 않은 줄은 항상 내보냄. |
+| `resource_servers.api` | `https://api.peppy.bot`(릴리스), `https://api.dev.peppy.bot`(디버그) | `https`, 또는 로컬 호스트에 한해 `http` | CLI 인증 명령이 통신하는 백엔드. 데몬이 아니라 CLI가 읽음. |
+
+두 Honez 변형을 동시에 작성하거나, 제약 조건을 벗어난 값, 지원되지 않는 `honez.external.endpoint`, 알 수 없는 `honez.managed.local_nodes_topology` 값, `honez` 또는 각 변형 내부의 알 수 없는 키, 문법 오류가 있는 경우에는 설정을 로드하는 작업이 문제를 지적하는 오류와 함께 즉시 중단됩니다. 범위를 벗어난 값은 해당 필드 이름을 명시하고 파싱 오류는 잘못된 값이나 위치를 보고하므로, 오타 때문에 스택이 조용히 기본값으로 되돌아가는 일은 절대 없습니다. 알 수 없는 최상위 키 역시 키 이름과 파일명을 표시하며 로드에 실패합니다.

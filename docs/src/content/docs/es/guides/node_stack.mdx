@@ -1,0 +1,520 @@
+---
+title: La pila de nodos
+description: Aprende a añadir, iniciar, detener y gestionar nodos en la pila de Peppy
+sidebar:
+  order: 4
+---
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+La **pila de nodos** es el registro central que gestiona todos tus nodos y sus relaciones en Peppy. Piensa en ella como un grafo dirigido donde:
+
+- Los **nodos** son configuraciones registradas que pueden tener múltiples instancias en ejecución
+- Las **aristas** representan dependencias explícitas declaradas mediante `depends_on` en el manifiesto del nodo
+
+Cuando añades un nodo a la pila, Peppy verifica que sus dependencias requeridas ya estén en la pila y que expongan cada topic, servicio y acción que consume. Las ranuras que admiten cero vinculaciones (`cardinality: "zero_or_one"` o `"zero_or_more"`) son la excepción: si faltan en la pila, Peppy resuelve sus interfaces desde la [caché de repositorios](/es/advanced_guides/repositories/#syncing-against-repositories) para que la generación de código siga teniendo éxito (fallando solo si faltan en ambos sitios). Al momento del lanzamiento, las ranuras `zero_or_one` requieren una vinculación vacante explícita, mientras que las ranuras `zero_or_more` pueden omitirse. Validar las dependencias de antemano detecta errores de cableado antes de que arranque cualquier instancia.
+
+La pila siempre contiene un **nodo núcleo** y una instancia del mismo en su raíz, que coordina el ciclo de vida de todos los demás nodos. Puedes consultar la pila para ver qué nodos dependen de otros y gestionar las instancias de nodos.
+La **pila de nodos** se inicia como un demonio en tu sistema y el binario `peppy` se comunica con él para ejecutar las acciones del usuario.
+
+:::note
+Los comandos de ciclo de vida `peppy node` (`add`, `build`, `run`, `stop` y `remove`) se serializan con las operaciones de pila en el mismo demonio. Cada uno es rechazado mientras un `stack launch`, `stack build`, `stack join`, `stack remove` o `stack reset` retenga la pila, y cualquiera que ya esté en curso cuando comienza un `stack reset` se cancela una vez que el reinicio le ha concedido su ventana de limpieza.
+:::
+
+## Añadir `hello_world` a la pila [#adding-hello_world-to-the-stack]
+
+Dentro del directorio de tu nodo, añádelo a la pila de Peppy ejecutando:
+
+```sh
+peppy node add .
+```
+
+Este comando registra el nodo en el nodo núcleo preparando una instantánea del directorio fuente. Tras una adición exitosa, el nodo entra en la etapa `Added`: el demonio conoce su configuración, pero todavía no existe ningún artefacto ejecutable (ya que `build_cmd` aún no se ha ejecutado). Producirás ese artefacto en la sección siguiente con [`peppy node build`](#building-hello_world).
+
+La salida de este comando proporciona información útil:
+
+```
+Adding node from /private/tmp/hello_world...
+Log file: ~/.peppy/logs/add/hello_world_v1_20260121_224824_699Z.log
+Added node hello_world:v1 to the node stack
+```
+El archivo de registro guarda cada paso informado por el demonio y cualquier detalle en caso de fallo.
+
+Qué ocurre durante `peppy node add`:
+
+- **Preparación (staging)**: Peppy copia el directorio fuente en una instantánea temporal bajo `~/.peppy/tmp/` y genera allí los enlaces (sin modificar nunca tu árbol fuente). La copia temporal se limpia automáticamente si falla la adición o cuando ejecutas `peppy node remove`. Más tarde, `peppy node build` guarda el artefacto ejecutable en `~/.peppy/built_nodes/<name>_<tag>/`, nombrado con la huella de contenido de la instantánea.
+- **Reemplazo de un `name:tag` existente**: Solo puede existir una entrada por cada `name:tag` en la pila. Volver a añadir el mismo `name:tag` lo reemplaza, siguiendo tres reglas de seguridad:
+  1. Si otros nodos dependen de él y la nueva versión cambia sus interfaces, se rechaza la sobrescritura.
+  2. Si alguna instancia está actualmente en estado `starting`, se rechaza la sobrescritura sin detener nada.
+  3. Si hay instancias en ejecución o esperando para reiniciarse, `peppy node add` pide confirmación para directorios locales o fuentes `name:tag` (las adiciones desde git o URL proceden sin preguntar), luego detiene y limpia todas las instancias registradas (las ya finalizadas se limpian en silencio) antes de reemplazar el nodo.
+
+## Compilar `hello_world` [#building-hello_world]
+
+Un nodo añadido no tiene ningún artefacto ejecutable hasta que se compila. Compilar ejecuta el `build_cmd` del nodo (por ejemplo `uv sync` para Python o `cargo build --release` para Rust) sobre la instantánea que preparó `peppy node add`, salvo que ya exista en caché un artefacto compilado a partir de esa misma instantánea (consulta más abajo):
+
+```sh
+peppy node build hello_world:v1
+```
+
+El formato es `<node_name>:<tag>` para un nodo que ya forma parte de la pila de nodos. Mientras la compilación está en curso, el nodo permanece en la etapa `Building`; una vez completada, pasa a `Ready` y ya puede ejecutarse.
+
+<Tabs>
+  <TabItem label="Python">
+    :::caution
+    [uv](https://docs.astral.sh/uv/getting-started/installation/) debe estar instalado en tu sistema. Sin él, la compilación fallará con un error `No such file or directory`.
+    :::
+
+    :::note
+    Las compilaciones en contenedor sobre la imagen base Python de peppy almacenan automáticamente en caché los paquetes y los archivos del intérprete de Python que descarga uv, por lo que una recompilación no vuelve a descargar ninguno de los dos; consulta [Caché de compilación](/es/advanced_guides/containers/#build-caching).
+    :::
+  </TabItem>
+  <TabItem label="Rust">
+    :::caution
+    [cargo](https://doc.rust-lang.org/cargo/getting-started/installation.html) debe estar instalado en tu sistema. Sin él, la compilación fallará con un error `No such file or directory`.
+    :::
+
+    :::note
+    Para compilaciones de Rust más rápidas, instala [sccache](https://github.com/mozilla/sccache#installation). Cuando Peppy detecta `sccache` en el `PATH` del sistema y no has definido `RUSTC_WRAPPER` tú mismo, establece automáticamente `RUSTC_WRAPPER=sccache` para las compilaciones de nodos de proceso. Las compilaciones en contenedor sobre las imágenes base de peppy almacenan en caché automáticamente el registro de cargo y los artefactos de sccache, sin necesidad de instalación; consulta [Caché de compilación](/es/advanced_guides/containers/#build-caching).
+    :::
+  </TabItem>
+</Tabs>
+
+La salida tiene este aspecto:
+
+```
+Building node hello_world:v1...
+Log file: ~/.peppy/logs/build/hello_world_v1_20260121_224901_312Z.log
+Built node hello_world:v1. Artifact: ~/.peppy/built_nodes/hello_world_v1/3f9a1c2e5d7b8a4f.tar.zst
+```
+
+El artefacto es un archivo `.tar.zst`. Cuando inicias una instancia con `peppy node run`, el demonio lo extrae en un directorio por instancia y ejecuta allí `run_cmd`.
+
+El nombre del archivo es la huella de los archivos fuente preparados, combinada con la versión de peppy, la plataforma del host y el tipo de artefacto. Volver a compilar el nodo a partir de fuentes idénticas byte a byte con la misma versión de peppy en la misma plataforma reutiliza el artefacto en lugar de ejecutar `build_cmd`, y el registro de compilación lo indica así:
+
+```
+Reusing cached build of hello_world:v1 (fingerprint 3f9a1c2e5d7b8a4f) at ~/.peppy/built_nodes/hello_world_v1/3f9a1c2e5d7b8a4f.tar.zst
+```
+
+Pasa `peppy node build hello_world:v1 --rebuild` para compilar de todos modos desde las fuentes, por ejemplo tras un cambio de cadena de herramientas en el host; el resultado reemplaza al artefacto en caché. Consulta [Caché de compilación](/es/advanced_guides/containers/#build-caching) para ver qué cubre la huella.
+
+## Iniciar tu nodo [#starting-your-node]
+
+Inicia tu nodo:
+
+```sh
+peppy node run hello_world:v1
+```
+Esto ejecutará el comando `run_cmd` de la configuración de proceso de `peppy.json5`.
+El formato es `<node_name>:<tag>` para un nodo que ya forma parte de la pila de nodos.
+
+`peppy node run` también decide qué [reloj](/es/advanced_guides/system_clock/#clock-domains) lee la instancia. `--clock <DOMAIN>` la vincula a un dominio que ya está en ejecución, indicado como `wall`, un nombre corto o un nombre cualificado `name@core_node` cuando un mismo nombre se ejecuta en varias máquinas; `--publish-clock <DOMAIN>` declara un dominio e inicia esta instancia como su publicadora. Ambas opciones son excluyentes, y una instancia que no indique ninguna lee la hora real del sistema (`wall`):
+
+```sh
+peppy node run sim_mujoco:v1 -i simulation_inst --publish-clock simulation cameras_enabled=false state_rate_hz=100
+peppy node run openarm_sim_arm:v1 -i arm_inst --clock simulation
+```
+
+`--restart POLICY` establece la [política de reinicio](/es/guides/launch_files/#restart-policy) de la instancia, `never`, `on_failure` o `always`, anulando `framework.restart` del nodo; `--max-restarts N` limita los intentos de reinicio consecutivos, incluidos los arranques fallidos, y la siguiente salida o arranque fallido que supere ese límite deja la instancia en `failed`; requiere `--restart on_failure` o `--restart always`.
+
+Un nodo cuyo manifiesto declare [`execution.endpoints`](/es/guides/first_node/#serving-a-page-or-an-mcp-endpoint) finaliza `node run` mostrando las URL que sirve su instancia, una por cada dirección de la máquina que la aloja, comenzando por loopback:
+
+```
+Started node instance 'panel_inst' (pid: 12345)
+Web pages:
+  panel_inst (openarm_web_commander:v1) @cn-sweet-edison
+    panel  http://127.0.0.1:8765
+           http://100.123.58.116:8765
+```
+
+El comando `node run` muestra la ruta de un archivo de registro donde puedes inspeccionar la salida del nodo.
+Por ejemplo:
+```sh
+cat /home/ubuntu/.peppy/logs/run/elegant-solomon-5423_20260217_101523_412Z.log
+[2026-02-17T10:15:23.599+00:00] Executing run_cmd: uv run hello_world (working_dir: /home/ubuntu/.peppy/instances/elegant-solomon-5423)
+[2026-02-17T10:15:23.837+00:00] [stdout] hello world count 1
+[2026-02-17T10:15:26.848+00:00] [stdout] hello world count 2
+[2026-02-17T10:15:29.852+00:00] [stdout] hello world count 3
+```
+
+Cada línea comienza con la hora de la máquina, con precisión de milisegundos y su desplazamiento UTC, de modo que las líneas de dos máquinas en distintas zonas horarias puedan ordenarse entre sí. El nombre de un archivo de registro indica la hora UTC en que se creó el archivo (el sufijo `Z`), de forma que los nombres de los registros de una instancia quedan ordenados cronológicamente.
+
+### Cómo arranca una instancia [#how-an-instance-starts]
+
+`peppy node run`, `peppy stack launch` y `peppy stack join` inician una instancia en tres fases:
+
+1. **Listo (hasta 600 s):** El demonio inicia `run_cmd` (o el contenedor) como líder de un nuevo grupo de procesos y espera a que `peppylib` señalice que está listo. `peppylib` envía esa señal en cuanto se conecta a la mensajería y comienza a escuchar solicitudes de cierre, *antes* de que se ejecute tu función `setup`.
+2. **Setup (`setup_timeout_secs`, 15 s por defecto):** El demonio espera a que tu función `setup` termine. Los nodos que aguardan hardware externo, simuladores o servicios remotos pueden aumentar este valor en `peppy.json5` mediante `execution.setup_timeout_secs` (entre 1 y 540 segundos). Mantén un valor ajustado para que un `setup` colgado falle con prontitud. Si vence el tiempo, el error indica el límite aplicado y si provino del manifiesto o del valor por defecto.
+3. **Endpoints (hasta 15 s):** Si el manifiesto declara [`execution.endpoints`](/es/guides/first_node/#serving-a-page-or-an-mcp-endpoint), el demonio espera a que el nodo anuncie cada socket declarado.
+
+```json5 title="peppy.json5"
+{
+  // ...
+  execution: {
+    language: "rust",
+    run_cmd: ["./target/release/arm_driver"],
+    // The setup waits for the arm controller, which can take two minutes to boot.
+    setup_timeout_secs: 180,
+  },
+}
+```
+
+Los nodos pueden leer su tiempo límite efectivo de `setup` en ejecución (`node_runner.setup_timeout()` en Rust como `Duration`, `node_runner.setup_timeout_secs()` en Python como `int`) para informar un error más claro antes de que el demonio los interrumpa por tiempo agotado. Los nodos independientes y el [entorno de pruebas](/es/advanced_guides/testing/) leen el mismo valor del manifiesto.
+
+Cuando la instancia señaliza que está lista, el demonio emite una línea de progreso que reinicia el temporizador de inactividad de ejecución del lanzamiento ([Tiempos de espera de lanzamiento](/es/guides/launch_files/#launch-timeouts)). Como el presupuesto máximo de `setup` (540 s) es menor que el tiempo límite de inactividad de ejecución predeterminado (600 s), un `setup` colgado en silencio siempre informa el error específico de tiempo agotado de `setup` en lugar de un error genérico de inactividad.
+
+**Si el arranque se aborta** (tiempo agotado de `setup`, fallo al anunciar un endpoint, tiempo agotado de lanzamiento, `peppy stack reset` o Ctrl+C en la CLI):
+
+- **Antes de la señal de listo**: el nodo todavía no puede recibir solicitudes de cierre, por lo que el demonio termina de inmediato todo su grupo de procesos.
+- **Después de la señal de listo**: el demonio ejecuta la secuencia normal de detención ordenada seguida de forzada ([`peppy node stop`](#stopping-your-node)), enviando una solicitud de cierre, esperando el plazo de gracia y el desmontaje del entorno de ejecución, y finalmente terminando el grupo de procesos. Los [hooks de cierre](/es/guides/first_node/#graceful-shutdown) registrados se ejecutan para liberar limpiamente bloqueos a medio inicializar o estado de simulación. `peppy stack reset` espera a que esta detención termine antes de limpiar la pila.
+
+En Python, un `async def setup` se cancela en su siguiente `await`, mientras que un `setup` síncrono bloquea la gestión del cierre hasta que retorna (o es terminado por la fuerza al cumplirse el plazo). Consulta la [guía del ciclo de vida de cierre](/es/advanced_guides/shutdown/).
+
+### Encadenar add, build y run [#chaining-add-build-and-run]
+
+Ahora que has visto los tres pasos, `peppy node add` ofrece opciones que los encadenan por ti:
+
+- `--build` (`-b`) ejecuta `peppy node build` inmediatamente después de que la adición tenga éxito.
+- `--run` (`-r`) además lanza una instancia una vez completada la compilación, e implica `--build`.
+- `--sync` (`-s`) ejecuta `peppy node sync` **antes** de la adición, para que la instantánea recoja cualquier cambio que hayas hecho en `peppy.json5`. Solo es válido para fuentes del sistema de archivos local; las fuentes remotas git/HTTP se sincronizan en el servidor al obtenerlas.
+
+```sh
+peppy node add -sb .    # sync, then add, then build
+peppy node add -sr .    # sync, then add, then build, then run an instance
+```
+
+:::tip
+`-sb` y `-sr` son los atajos a los que recurrirás constantemente durante el desarrollo. El ciclo habitual de edición es: cambia `peppy.json5` o el código fuente, ejecuta `peppy node add -sr .`, revisa los registros e itera. Sin `-s`, un directorio `.peppy/` desactualizado puede hacer que el demonio vea una interfaz obsoleta; sin `-r`, tendrías que seguir cada adición y compilación con un `peppy node run` separado. Combinarlos reduce todo el ciclo «he editado algo, ahora ejecútalo» a un único comando.
+
+Las opciones exclusivas de ejecución (argumentos finales `key=value`, `--instance-id`, `--link KEY@VALUE`, `--vacant-link SLOT=<why>`, `--clock DOMAIN`, `--publish-clock DOMAIN`, `--restart POLICY` y `--max-restarts N`) solo se aceptan junto con `-r`/`--run`; combinarlas con un `peppy node add` simple se rechaza al analizar los argumentos para evitar que un argumento importante se descarte en silencio. Mantén los argumentos `key=value` **después** de la ruta fuente (p. ej. `peppy node add -sr . frequency=30`) para que el argumento posicional de origen no se confunda con los argumentos finales. `--link` refleja la opción `peppy node run --link` y ejecuta el mismo validador; consulta [Vinculaciones y enrutamiento](/es/advanced_guides/topics/#bindings-and-routing).
+:::
+
+### Cuando un comando de nodo termina antes de tiempo [#when-a-node-command-ends-early]
+
+`peppy node add`, `build` y `run` envían cada uno un objetivo al demonio y siguen su progreso hasta el final. Si el demonio rechaza o falla el objetivo, la CLI imprime el [tipo de fallo](/es/guides/launch_files/#how-a-stack-command-ends), el motivo y (en caso de fallo) la ruta del registro, y luego sale con código `3` (rechazado) o `4` (fallido). Consulta [Códigos de salida de los demás comandos](/es/advanced_guides/calling_instances/#exit-statuses-of-the-other-commands).
+
+```
+Error: Node add refused (busy): action already in progress (times out in 590s), use `--force` to force adding the node
+Error: Node build failed (attempt_failed): build_cmd `uv sync` failed with status exit status: 2. Log file: ~/.peppy/logs/build/hello_world_v1_20260121_224901_312Z.log
+```
+
+**Rechazos por ocupación (`busy`):** El demonio rechaza `add`, `build`, `run`, `stop` y `remove` con el tipo `busy` mientras otra operación incompatible retenga la pila (un cambio de pila, `peppy stack reset`, una reserva de lanzamiento remoto o un add/build/run simultáneo del mismo nodo). Reintenta cuando termine ese trabajo, o pasa `--force` en `peppy node add` / `peppy node build` para cancelar y sustituir una adición o compilación en curso de ese nodo (el comando sustituido sale con código `5`).
+
+**Ctrl+C y desconexión:**
+
+- **1.er Ctrl+C**: Envía una solicitud de cancelación al demonio. El demonio aborta en el paso actual (una adición cancelada no publica nada; una compilación cancelada mata `build_cmd` y deja el nodo en `Added`; una ejecución cancelada detiene la instancia que estaba arrancando). La CLI espera la limpieza bajo `--max-timeout` únicamente y sale con el resultado del objetivo (`5` cancelado, `0` si ya se completó, `4` si ya falló). En comandos encadenados (`peppy node add --run`, `--build` o `peppy node run` que dispara una compilación), Ctrl+C sale con `130` y omite todos los pasos posteriores aunque el paso activo haya terminado primero.
+- **2.º Ctrl+C**: Deja de esperar por la limpieza en cuanto la cancelación llega al demonio (la limpieza continúa en segundo plano) y sale con `130`.
+- **3.er Ctrl+C**: Sale de inmediato.
+- **Cierre de proceso/terminal**: Si la CLI desaparece sin enviar cancelación, el demonio detecta la ausencia de quien llamó y cancela el objetivo 1 minuto después (en línea con los [comandos de pila](/es/guides/launch_files/#how-a-stack-command-ends)).
+
+```
+Cancelling the node build; press Ctrl-C again to stop waiting for its end
+Error: Node build was cancelled by its caller. Log file: ~/.peppy/logs/build/hello_world_v1_20260121_224901_312Z.log
+```
+
+**Tiempos de espera y retraso en la salida:**
+
+- `--idle-timeout` y `--max-timeout` limitan cuánto tiempo espera la CLI. Al superarse, la CLI sale con código `1`, lo que hace que el demonio cancele el objetivo.
+- La CLI almacena en búfer hasta 65 536 líneas de salida sin leer. Si la salida se retrasa más allá de ese límite, la CLI cancela el objetivo, informa el retraso y sale con código `1`.
+
+## Comprobar el estado de los nodos [#checking-node-status]
+
+Consulta todos los nodos añadidos y en ejecución:
+
+```sh
+peppy stack list
+```
+
+Deberías ver algo parecido a esto:
+
+```
+$ peppy stack list
+┌─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ Core node: cn-funny-salamander (host: robot-host)                                                                               │
+├─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ Node stack                                                                                                                      │
+│                                                                                                                                 │
+│ ┌─────────────────────────────────────────┬───────┬───────────┬──────────────────────────────────────────────────────────────┐  │
+│ │ NODE                                    │ STAGE │ INSTANCES │ PATH                                                         │  │
+│ ├─────────────────────────────────────────┼───────┼───────────┼──────────────────────────────────────────────────────────────┤  │
+│ │ cn-funny-salamander:v0.10.0             │ Root  │ 1 running │ ~/.peppy/bin                                                 │  │
+│ │ hello_world:v1                          │ Ready │ 1 running │ ~/.peppy/built_nodes/hello_world_v1/3f9a1c2e5d7b8a4f.tar.zst │  │
+│ └─────────────────────────────────────────┴───────┴───────────┴──────────────────────────────────────────────────────────────┘  │
+│                                                                                                                                 │
+│ Instance bindings                                                                                                               │
+│                                                                                                                                 │
+│ ┌─────────────────────────────────────────┬─────────────────────────────────┬─────────┬─────────┬──────────┬───────┬──────────┐ │
+│ │ NODE                                    │ INSTANCE                        │ STATUS  │ HEALTH  │ RESTARTS │ CLOCK │ BINDINGS │ │
+│ ├─────────────────────────────────────────┼─────────────────────────────────┼─────────┼─────────┼──────────┼───────┼──────────┤ │
+│ │ cn-funny-salamander:v0.10.0             │ cn-funny-salamander             │ running │ healthy │ 0        │ wall  │ (none)   │ │
+│ ├─────────────────────────────────────────┼─────────────────────────────────┼─────────┼─────────┼──────────┼───────┼──────────┤ │
+│ │ hello_world:v1                          │ suspicious-swanson-5880         │ running │ healthy │ 0        │ wall  │ (none)   │ │
+│ └─────────────────────────────────────────┴─────────────────────────────────┴─────────┴─────────┴──────────┴───────┴──────────┘ │
+│                                                                                                                                 │
+│ Dependencies                                                                                                                    │
+│   (none)                                                                                                                        │
+└─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+Por defecto, `peppy stack list` descubre todos los nodos núcleo activos en el mismo espacio de nombres de mensajería e imprime un panel por nodo núcleo (primero el local, luego en orden alfabético):
+
+- **Filtrar por una máquina**: `peppy stack list --core-node <name>`.
+- **Comprobar una detención global o concesión** en el panel del coordinador o del demonio independiente. Muestra cada concesión activa bajo su copia y lista por separado las concesiones sobre copias eliminadas. Una detención global aparece en la parte superior del panel y al final del informe.
+- **Leer en JSON** con `peppy stack list --json`. Cada entrada de `core_nodes` entrega la identidad del demonio, `launch`, `reservation`, [`copies`, `copy_change`, `launch_copies`](/es/guides/launch_files/#copies), [`halted`, `halted_by`, `leases`](/es/advanced_guides/fleet/#the-command-line) y su grafo `stack` (`nodes`, `edges`) o bien `error`. Un participante devuelve `null` para los campos de detención y concesiones. Una consulta de concesiones fallida también deja esos campos en `null`, reporta un `lease_error` junto al grafo y hace que el comando salga con código distinto de cero.
+- **Paneles adicionales mostrados cuando existen**: `Instance endpoints` (páginas web y URL de MCP), `Instance pairings` y líneas de propiedad del lanzamiento (`Slice of launch ...`, o `Reserved for launch ...` con el comando de reinicio que la libera).
+- **Casos límite**: Si dos demonios activos coinciden en el mismo nombre, se agrupan en un solo panel de advertencia. Si un nodo núcleo desaparece a mitad de la consulta, los demás paneles igualmente se imprimen, el ausente muestra un error y el comando termina con código distinto de cero. Las tablas ajustan su ancho automáticamente al terminal y nunca se ajustan al pasar por tubería.
+
+La columna `STAGE` muestra el ciclo de vida de compilación de cada nodo:
+
+- **`Added`**: Registrado y preparado, pero todavía sin compilar.
+- **`Building`**: Compilación en curso. Un `peppy node build` simultáneo es rechazado salvo que se pase `--force` para cancelarlo y reemplazarlo. Los artefactos en caché coincidentes omiten `build_cmd` salvo que se pase `--rebuild`.
+- **`Ready`**: El artefacto compilado está en disco y listo para ejecutarse (cero o más instancias).
+- **`Root`**: El nodo núcleo integrado (siempre 1 instancia en ejecución).
+
+La columna `INSTANCES` resume los estados por instancia (`starting`, `running`, `restarting`, `finished`, `failed`). Usa [`peppy node info`](#inspecting-a-node-with-peppy-node-info) para ver los identificadores de instancia individuales y sus registros.
+
+La tabla **`Instance bindings`** muestra una fila por instancia (para los nodos con al menos una instancia) e indica sus vinculaciones resueltas de `depends_on`:
+
+- **Ranuras de productor** (`depends_on.nodes` / `depends_on.contracts`): se muestran como `link_id → producer` (las ranuras de cardinalidad múltiple listan todos los miembros en orden del plan; las ranuras `zero_or_more` vacías o `zero_or_one` vacantes muestran `(empty set)`).
+- **Objetivos del demonio** ([`depends_on.daemon`](/es/advanced_guides/core_node_functions/#daemon-targets)): se vinculan automáticamente al demonio anfitrión bajo su ID de instancia por arranque.
+- **`(none)`**: la instancia no tiene vinculaciones de productor (las ranuras de emparejamiento y observador aparecen en la tabla separada `Instance pairings`).
+
+Consulta [Vinculaciones y enrutamiento](/es/advanced_guides/topics/#bindings-and-routing) para conocer las reglas de ranuras y `--link`.
+
+### Salud y ciclo de vida de una instancia [#instance-health-and-lifecycle]
+
+La tabla `Instance bindings` muestra cuatro columnas en tiempo de ejecución para cada instancia:
+
+- **`STATUS`**:
+  - `starting`: el proceso está arrancando y superando su puerta de salud inicial.
+  - `running`: iniciado y activo.
+  - `restarting`: ha terminado y está esperando el temporizador de espera de su [política de reinicio](/es/guides/launch_files/#restart-policy). Un reinicio fallido vuelve a `restarting` hasta alcanzar `max_restarts` (o hasta que el demonio rechace el reinicio), dejando la instancia en `failed`.
+  - `finished` / `failed`: estados terminales tras una salida limpia (`finished`) o un fallo/terminación forzada (`failed`).
+- **`HEALTH`**: `healthy`, `degraded` o `unhealthy` para instancias en `running`; `-` cuando no hay ningún proceso en ejecución (`restarting`, `finished`, `failed`). Una instancia `degraded` responde a sus comprobaciones de salud, pero publica algún topic por debajo de su tasa declarada (consulta [Tasas de topics](#topic-rates)).
+- **`RESTARTS`**: número de veces que un proceso reiniciado alcanzó el estado `running`.
+- **`CLOCK`**: `wall`, o un dominio simulado (`name@core_node`). Consulta [Reloj del sistema](/es/advanced_guides/system_clock/).
+
+#### Supervisión de salud [#health-monitoring]
+
+Mientras una instancia está en `running`, el demonio la sondea cada **5 segundos** (con un límite de 3 segundos por comprobación):
+
+- **1 a 2 comprobaciones perdidas**: permanece `healthy` (pausas breves del host o de la máquina virtual se registran solo en nivel debug).
+- **3 comprobaciones consecutivas perdidas (~20 s)**: se marca como `unhealthy`. El proceso sigue vivo, pero no responde (bloqueado o desconectado de la mensajería).
+- **1 comprobación exitosa**: vuelve a `healthy`.
+- **60 segundos sin respuesta a ninguna comprobación (bajo `on_failure` o `always`)**: el demonio termina el proceso que no responde (`SIGTERM`, y luego `SIGKILL` a todo su grupo de procesos tras el plazo de gracia de cierre más el desmontaje del entorno de ejecución, 12 s por defecto) y trata la salida como un fallo a efectos de la política de reinicio.
+  - La terminación ocurre entre 52 y 68 segundos después de que el nodo quede en silencio (60 s desde la última comprobación respondida más la ventana de comprobación en curso), superando deliberadamente el reinicio por guardián de un router Honez gestionado (hasta 45,5 s más comprobaciones en curso) para que la recuperación del router nunca mate nodos sanos.
+  - **Protección frente a caídas generales**: si dos o más instancias que no son el nodo núcleo se ejecutan en el demonio y *ninguna* de ellas está sana, el demonio asume una interrupción local de la mensajería y detiene las terminaciones hasta que al menos una vuelva a responder. Una única instancia silenciosa sí se termina.
+  - Bajo `never`, una instancia `unhealthy` nunca se termina.
+
+#### Tasas de topics [#topic-rates]
+
+Un topic puede declarar la tasa que debe mantener, como `rate_hz`. Mientras una instancia está en `running`, el demonio compara la tasa a la que publica cada uno de esos topics con esa tasa declarada. Una instancia que publica alguno por debajo de ella aparece como `degraded` (en amarillo), y una sección `Flagged topics` debajo de las tablas enumera cada uno de esos topics con su tasa medida y su tasa declarada. El demonio evalúa un topic solo mientras el proceso de su instancia está en ejecución y no hay ninguna detención en curso para la instancia, de modo que una instancia sin proceso nunca tiene topics marcados:
+
+```
+Flagged topics
+
+  arm_inst
+    joint_state (contract arm:v1) at 31.2 Hz, declared 100 Hz
+```
+
+Una instancia `degraded` nunca se termina ni se reinicia por ello: la tasa de un topic y las comprobaciones de salud van por separado, y una instancia que no responde a las comprobaciones de salud aparece como `unhealthy` independientemente de lo que hagan sus topics. [`peppy node info`](#inspecting-a-node-with-peppy-node-info) muestra el mismo estado de salud, con una línea `below rate:` bajo la instancia por cada uno de esos topics. `peppy stack list --json` incluye en cada instancia su campo `health` (`healthy`, `degraded` o `unhealthy`, o `null` sin proceso), junto a `healthy` (el resultado de sus comprobaciones de salud por sí solas) y sus `flagged_topics`, cada uno con `topic`, `declared_hz` y `measured_hz`.
+
+[`peppy stack topics`](/es/advanced_guides/stack_topics/) muestra cada topic de la pila con sus tasas, sus pérdidas y su latencia de entrega, y [Topics de la pila](/es/advanced_guides/stack_topics/#a-topic-below-its-declared-rate) detalla la regla que marca un topic.
+
+#### Procesos finalizados y limpieza [#exited-processes-and-cleanup]
+
+Cuando un proceso termina por sí solo, el demonio detecta la salida directamente (sin esperar una comprobación de salud intermedia), termina cualquier proceso hijo restante de su grupo de procesos (hasta 30 s para contenedores Lima en macOS) y lo mueve a `restarting`, `finished` o `failed` según su política de reinicio.
+
+Las instancias **nunca se eliminan automáticamente** de la pila cuando pasan a `unhealthy`, `finished` o `failed`, para que puedas inspeccionar qué ocurrió. Límpialas con [`peppy node stop`](#stopping-your-node) (también cancela una instancia en `restarting`), [`peppy node remove`](#removing-your-node) o un nuevo lanzamiento. Consulta [Volver a iniciar una instancia fallida](/es/guides/launch_files/#starting-a-failed-instance-again) para los pasos de recuperación.
+
+Cada evento del ciclo de vida (cambios de salud, topics que caen por debajo de su tasa declarada o se recuperan, salidas, terminaciones por salud, pausas por caída general y reinicios) se registra en `~/.peppy/stack_log.log` y se exporta cuando la [exportación de registros por OpenTelemetry](/es/advanced_guides/opentelemetry/) está habilitada.
+
+### Apagado del demonio y prevención de procesos huérfanos [#daemon-shutdown-and-orphan-prevention]
+
+Peppy garantiza que ningún nodo (ni ningún subproceso creado por él) sobreviva al demonio:
+
+- **Limpieza del grupo de procesos al salir**: Cada vez que un nodo termina (limpiamente, por un fallo o mediante terminación por salud) o falla al arrancar, Peppy termina todo su grupo de procesos. (Los subprocesos que se desacoplan explícitamente creando un nuevo grupo de procesos o sesión quedan fuera de este grupo.)
+- **Apagado limpio del demonio (`Ctrl+C`, `systemctl stop`, `SIGTERM` o `SIGHUP` al cerrarse el terminal que ejecuta `peppy service serve`)**: El demonio envía una solicitud de cierre cooperativo a cada nodo lanzado (disparando tokens de cancelación y [hooks de cierre](/es/advanced_guides/shutdown/)), espera `shutdown_grace_secs` (**5 s** por defecto) más un breve desmontaje del entorno de ejecución, y luego termina por la fuerza cualquier grupo de procesos restante. **No** espera `daemon_grace_secs`. Un demonio iniciado con `nohup` mantiene `SIGHUP` ignorado y sobrevive a su terminal.
+- **Muerte abrupta del demonio (fallo grave, OOM, `SIGKILL`)**:
+  - **Comportamiento del router**: En Linux, el kernel detiene `honezd` cuando el demonio muere. En macOS, un demonio lanzado desde terminal puede dejar `honezd` atrás (detenlo con `pkill -f honezd_config_<port>.json5` si el siguiente arranque indica que el puerto está en uso); bajo el servicio `launchd` instalado en macOS, `launchd` limpia el grupo de procesos del demonio y lo reinicia. Bajo `systemd` en Linux, `systemd` termina todos los procesos de la unidad (incluidos los nodos) y reinicia el demonio.
+  - **Guardián (watchdog) del nodo**: Cada nodo iniciado registra el ID de arranque único del demonio que lo lanzó y se apaga por sí mismo si ocurre cualquiera de estas dos condiciones:
+    1. El latido de su propio demonio permanece en silencio durante `daemon_grace_secs` (**180 s** por defecto, mínimo 30 s). Esta amplia ventana evita apagados falsos durante pausas breves o reinicios del router gestionado (que conservan el mismo ID de arranque del demonio).
+    2. Un *nuevo* demonio para el mismo nodo núcleo envía un latido después de desaparecer la presencia del demonio anterior. Como un demonio nuevo arranca con la pila vacía, los nodos huérfanos se apagan de inmediato en lugar de esperar 3 minutos. (Los demonios en otros nodos núcleo, en otros puertos o demonios con colisión de nombre nunca detienen tus nodos.)
+  - **Salida del nodo**: El demonio lee la salida estándar y de error (stdout y stderr) de cada nodo, por lo que un nodo cuyo demonio murió tiene una salida que ningún proceso lee y cada escritura en ella falla. El nodo redirige esa salida a `/dev/null` para que sus líneas de registro no impidan su apagado. En Linux lo hace en cuanto desaparece el lector; en otros sistemas, antes de que el guardián o un `SIGINT`/`SIGTERM` inicie el apagado.
+
+Configura ambas ventanas en `~/.peppy/conf/peppy_config.json5` ([Configuración del demonio](/es/advanced_guides/daemon_config/)); reinicia el demonio para aplicar los cambios:
+
+```json5
+// peppy_config.json5
+{
+  lifecycle: {
+    // Seconds a node waits without a daemon heartbeat before it self-terminates
+    // to avoid orphaning. Default: 180 (3 minutes). Minimum: 30.
+    daemon_grace_secs: 180,
+
+    // Seconds a clean shutdown and `peppy node stop` wait for a node to exit
+    // cooperatively before force-killing it. Raise it for nodes that need longer
+    // to park actuators or release hardware. Default: 5. Minimum: 1.
+    shutdown_grace_secs: 5,
+  },
+}
+```
+
+:::caution
+`daemon_grace_secs` debe ser al menos de 30 segundos para que pausas breves o reinicios del router no disparen los guardianes de los nodos. `shutdown_grace_secs` debe ser al menos de 1 segundo.
+:::
+
+## Inspeccionar un nodo con `peppy node info` [#inspecting-a-node-with-peppy-node-info]
+
+Cuando necesitas más información que la vista de una sola línea de `stack list`, `peppy node info` muestra la [descripción](/es/reference/concepts/#descriptions) del nodo, su etapa, sus instancias registradas actualmente con sus estados individuales y su última salud conocida, y las rutas de su registro de adición y de los registros de ejecución de cada instancia. Recibe una referencia `<node_name>:<node_tag>` a un nodo **que ya ha sido añadido a la pila**; no accede al sistema de archivos ni a fuentes git/http, así que ejecuta primero `peppy node add` si el nodo todavía no está en la pila:
+
+```sh
+peppy node info hello_world:v1
+```
+
+```
+[INFO] Getting node info for hello_world:v1...
+
+Node Information
+==================================================
+
+Name:      hello_world
+Tag:       v1
+Language:  Python
+Build cmd:   uv sync
+Run cmd: uv run hello_world
+
+Description
+--------------------------------------------------
+A node that publishes a greeting with a count, every 3 seconds.
+
+Node Stack Status
+--------------------------------------------------
+Stage:     Ready
+Instances: 2 tracked
+           - suspicious-swanson-5880  [running]  healthy  restart on_failure (default), 0 restarts
+           - flamboyant-penrose-9622  [running]  healthy  restart on_failure (default), 0 restarts
+
+Logs
+--------------------------------------------------
+hello_world:v1
+  Add log: /home/ubuntu/.peppy/logs/add/hello_world_v1_20260416_101124_613Z.log
+  Run logs:
+    - suspicious-swanson-5880: /home/ubuntu/.peppy/logs/run/suspicious-swanson-5880_20260416_101131_207Z.log
+    - flamboyant-penrose-9622: /home/ubuntu/.peppy/logs/run/flamboyant-penrose-9622_20260416_101131_318Z.log
+
+Exposed Interfaces
+--------------------------------------------------
+Emitted Topics:
+  - message_stream (qos: SensorData)
+
+Integrity
+--------------------------------------------------
+Config SHA256: 67505086f8ac099d0861cb5dfa539b1c8c3c9354ad90ed7713a5147c7cb43342
+```
+
+Suele ser la forma más rápida de responder «¿mi nodo ya está compilado?» y «¿dónde está el registro de esta instancia concreta?». La ruta `Add log` es donde escribe `peppy node add`; un registro de ejecución es donde escribe un proceso concreto de una instancia, `<instance_id>_<timestamp>.log`, de modo que un reinicio abre un archivo nuevo y el listado muestra el más reciente. Los registros de compilación viven bajo `~/.peppy/logs/build/` y los muestra directamente `peppy node build` al ejecutarse.
+
+Cada línea de instancia termina con su [política de reinicio](/es/guides/launch_files/#restart-policy) y el nivel que la fijó, seguidos de los reinicios acumulados hasta el momento:
+
+- El nivel puede ser `instance entry` (la entrada del lanzador o un ajuste), `--restart` (la opción de `peppy node run` y `peppy node add --run`), `peppy.json5` (el `framework.restart` propio del nodo), `launcher root` o `default` (ningún nivel definió una, por lo que aplica `on_failure`). Si existe un límite, se imprime junto a la política como `max_restarts N`.
+- Una instancia en `restarting` añade el intento que aguarda y `next start in N s`, o bien ``next start due; it waits for the last exit's notices to other daemons, or for a stack launch, build, join or removal or a `peppy node remove` in progress on this daemon`` una vez pasado el tiempo de espera si el reinicio aún no ha comenzado.
+- Una instancia en `failed` añade ``attempt N refused: max_restarts M reached, failed starts included`` cuando el límite detuvo sus reinicios, o `attempt N refused` cuando el demonio rechazó volver a iniciarla (el registro de la pila explica el motivo).
+- Toda instancia que haya finalizado añade su última salida, como `last exit: exit code 1`, `last exit: signal 9 (SIGKILL)` o `last exit: killed after 60 s without an answered health check`, o bien el motivo por el cual falló un arranque.
+
+La sección `Description` aparece tras los datos básicos del nodo e imprime cada párrafo de su `manifest.description`, ajustado al ancho del terminal. `Exposed Interfaces` resume los topics, servicios y acciones que publica el nodo según su `peppy.json5`; las interfaces consumidas tienen su propia sección `Consumed Interfaces`, y una sección `Dependencies` enumera las ranuras (`link_id`) por las que pasan. Un nodo con parámetros incluye también una sección `Parameters`, y las etiquetas o un bloque de contenedor añaden una línea `Labels:` o `Container:` bajo `Node Information`; cada una se omite cuando está vacía, como en el listado anterior. Bajo `Emitted Topics`, un topic nativo (cuya forma declara el nodo en su propio `peppy.json5`) indica su QoS, como `message_stream` arriba. Un topic nativo que retiene sus mensajes más recientes para los suscriptores que se unen más tarde también indica su retención, por ejemplo `  - robot_mode (qos: Reliable, retention: latest 3)`. Un topic [respaldado por contrato](/es/advanced_guides/contract_implementation/) o [respaldado por emparejamiento](/es/advanced_guides/pairing/) nombra su ranura en lugar de una QoS, por ejemplo `  - video_stream (via implements slot: cam)`. Su QoS procede del contrato o del emparejamiento; un topic respaldado por contrato toma su retención del contrato, y un topic respaldado por emparejamiento es siempre solo en vivo. `Config SHA256` es la huella de la configuración que se pasó por peppygen; es lo que `peppy node add` comprueba para rechazar una instantánea obsoleta e indicarte que ejecutes `peppy node sync`.
+
+Una instancia de un nodo que declara [`execution.endpoints`](/es/guides/first_node/#serving-a-page-or-an-mcp-endpoint) enumera cada endpoint bajo su línea de instancia como `label (kind)  url`, una línea por URL:
+
+```
+Instances: 1 tracked
+           - panel_inst  [running]  healthy  restart on_failure (default), 0 restarts
+               panel (page)  http://127.0.0.1:8765
+               panel (page)  http://100.123.58.116:8765
+```
+
+## Llamar a una instancia en ejecución [#calling-a-running-instance]
+
+`peppy node describe <instance>` muestra los topics, servicios y acciones de una instancia en ejecución con sus descripciones y sus formatos de mensaje. `peppy node call <instance> <member>` invoca uno de sus servicios o acciones, y `peppy node echo <instance> <topic>` imprime los mensajes de uno de sus topics, sin escribir código propio:
+
+```sh
+peppy node call camera_inst camera.set_brightness --set value=12
+```
+
+```text
+{"outcome":"completed","response":{"applied":true}}
+```
+
+Consulta [Llamar a una instancia en ejecución](/es/advanced_guides/calling_instances/) para ver los nombres de los miembros, las opciones para proporcionar un mensaje, la salida y los códigos de salida.
+
+## Detener tu nodo [#stopping-your-node]
+
+Cuando hayas terminado, puedes detener tu nodo:
+
+```sh
+peppy node stop <instance-id>
+```
+
+Esto detiene **una instancia** del nodo `hello_world:v1`, pero el nodo en sí permanece en la pila de nodos. `peppy node stop` también limpia una instancia en estado `finished`, `failed` o `restarting`, y detiene el arranque de una instancia que su [política de reinicio](/es/guides/launch_files/#restart-policy) está volviendo a iniciar; un primer arranque en curso se rechaza hasta que se complete.
+
+La detención es una operación **ordenada seguida de forzada**, y el comando espera hasta que el proceso de la instancia haya terminado realmente:
+
+1. El demonio solicita a la instancia que se apague de forma cooperativa y le concede un plazo de gracia (`shutdown_grace_secs`, 5 segundos por defecto; consulta [Apagado del demonio y prevención de procesos huérfanos](#daemon-shutdown-and-orphan-prevention)) para que ejecute su limpieza. Para un nodo de robot es la oportunidad de aparcar actuadores, liberar hardware y volcar estado. Dentro del nodo, esta solicitud dispara el token de cancelación del entorno de ejecución y luego ejecuta los hooks de cierre registrados; consulta [Apagado ordenado](/es/guides/first_node/#graceful-shutdown) para un inicio rápido y la [guía del ciclo de vida de cierre](/es/advanced_guides/shutdown/) para el contrato completo del lado del nodo.
+2. Si la instancia no termina de forma cooperativa a tiempo (el plazo de gracia más el breve desmontaje posterior que necesita su entorno de ejecución), el demonio **termina por la fuerza todo su grupo de procesos** (el nodo y cualquier proceso hijo que haya creado), de modo que no quede nada ejecutándose.
+
+Si hubo que terminar la instancia por la fuerza, `peppy node stop` muestra una advertencia en lugar de informar una detención limpia:
+
+```
+WARN Node instance 'hello_world-...' did not shut down gracefully within the grace period and was force-killed
+```
+
+:::caution
+Una terminación forzada es abrupta: el nodo no tiene oportunidad de ejecutar su propia lógica de cierre. Un nodo que deba detener hardware de forma segura debe atender la señal de cierre cooperativo y salir con prontitud dentro del plazo de gracia. La misma secuencia ordenada seguida de forzada se ejecuta para cada nodo cuando el propio demonio se apaga; consulta [Apagado del demonio y prevención de procesos huérfanos](#daemon-shutdown-and-orphan-prevention).
+:::
+
+## Eliminar tu nodo [#removing-your-node]
+
+Para eliminar el nodo de la pila de nodos, ejecuta:
+```sh
+peppy node remove hello_world:v1
+```
+
+Si el nodo todavía tiene instancias registradas, pasa `--stop-instances` (de lo contrario el comando pide confirmación). Al detener instancias:
+
+- El demonio envía una solicitud de cierre cooperativo a cada instancia en ejecución (o `SIGTERM` en el caso de contenedores cuyo servicio de cierre no sea alcanzable) y espera hasta el límite de terminación forzada (`shutdown_grace_secs` más desmontaje del entorno de ejecución, 12 segundos por defecto).
+- Cualquier instancia que siga viva al vencerse el plazo sufre la terminación forzada de todo su grupo de procesos, imprimiendo una advertencia para cada una.
+- Si falla una solicitud de cierre en sí, la eliminación se aborta sin terminar por la fuerza las instancias restantes; detén manualmente la instancia con fallo mediante [`peppy node stop`](#stopping-your-node).
+- Si alguna instancia está actualmente en estado `starting` (o pasa a `running` después de comenzar la eliminación), la eliminación falla indicando esa instancia; vuelve a ejecutar `peppy node remove <name>:<tag> --stop-instances` una vez que termine el arranque.
+
+Si vuelves a ejecutar `peppy stack list`, verás que solo queda el nodo núcleo:
+```
+$ peppy stack list
+┌─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ Core node: cn-funny-salamander (host: robot-host)                                                                               │
+├─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ Node stack                                                                                                                      │
+│                                                                                                                                 │
+│ ┌─────────────────────────────────────────┬───────┬───────────┬──────────────┐                                                  │
+│ │ NODE                                    │ STAGE │ INSTANCES │ PATH         │                                                  │
+│ ├─────────────────────────────────────────┼───────┼───────────┼──────────────┤                                                  │
+│ │ cn-funny-salamander:v0.10.0             │ Root  │ 1 running │ ~/.peppy/bin │                                                  │
+│ └─────────────────────────────────────────┴───────┴───────────┴──────────────┘                                                  │
+│                                                                                                                                 │
+│ Instance bindings                                                                                                               │
+│                                                                                                                                 │
+│ ┌─────────────────────────────────────────┬─────────────────────────────────┬─────────┬─────────┬──────────┬───────┬──────────┐ │
+│ │ NODE                                    │ INSTANCE                        │ STATUS  │ HEALTH  │ RESTARTS │ CLOCK │ BINDINGS │ │
+│ ├─────────────────────────────────────────┼─────────────────────────────────┼─────────┼─────────┼──────────┼───────┼──────────┤ │
+│ │ cn-funny-salamander:v0.10.0             │ cn-funny-salamander             │ running │ healthy │ 0        │ wall  │ (none)   │ │
+│ └─────────────────────────────────────────┴─────────────────────────────────┴─────────┴─────────┴──────────┴───────┴──────────┘ │
+│                                                                                                                                 │
+│ Dependencies                                                                                                                    │
+│   (none)                                                                                                                        │
+└─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+## Próximos pasos [#next-steps]
+
+Ahora que sabes gestionar nodos en la pila, puedes:
+
+- Añadir [interfaces](/es/reference/concepts/#interfaces) para comunicarte con otros nodos
+- Configurar [parámetros](/es/reference/concepts/#manifest) para tu nodo
+- Iniciar múltiples nodos a la vez con [archivos de lanzamiento](/es/guides/launch_files/)

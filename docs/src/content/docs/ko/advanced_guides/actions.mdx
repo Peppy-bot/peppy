@@ -1,0 +1,914 @@
+---
+title: 액션
+description: Peppy에서 액션을 사용하는 방법
+sidebar:
+  order: 4
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+액션은 실행 도중 피드백이 필요하고 취소를 지원해야 하는 **장시간 실행 작업**을 위한 통신 방식입니다.
+클라이언트가 액션 노드에 목표(goal)를 전송하면, 액션 노드는 작업을 수행하는 동안 주기적으로 피드백을 보내고 완료 시 최종 결과를 전달합니다.
+
+내비게이션, 암 이동 등 시간에 걸쳐 진행되며 진행 상황 업데이트가 유용한 작업에 액션을 사용하세요. (끝이 정해진 개별 작업이 아니라 내부 제어 루프처럼 종료가 정의되지 않은 *연속* 양방향 교환이라면 대신 [페어링](/ko/advanced_guides/pairing/#pairing-vs-actions)을 사용하세요.) 전체 메커니즘 비교는 [통신 패턴 선택하기](/ko/advanced_guides/communication_patterns/)를 참고하세요.
+
+하나의 노드는 같은 액션에 대해 **여러 목표를 동시에** 처리할 수 있습니다. 수락된 각 목표는 자체 `GoalContext`(해당 목표의 피드백 스트림, 취소 신호, 결과를 소유)를 받으므로, 단일 서버가 요청의 구분자(예: `arm_id`)로 작업을 분기해 여러 독립 리소스를 병렬로 구동할 수 있습니다. 프레임워크는 `goal_id`로 각 클라이언트의 취소 및 결과 요청을 해당 목표에 라우팅하며, 두 번째 동시 목표를 수락할지 여부는 목표 핸들러가 결정합니다.
+
+## 액션 생명주기 [#action-lifecycle]
+
+액션은 서비스와 토픽 위에 구축된 네 개의 통신 채널로 구성됩니다:
+
+1. **목표(Goal)**(서비스): 클라이언트가 목표 요청을 보내고 서버가 이를 수락하거나 거부합니다.
+2. **피드백(Feedback)**(토픽): 서버가 목표를 수행하는 동안 진행 상황 업데이트를 발행합니다.
+3. **취소(Cancel)**(서비스): 클라이언트가 실행 중인 목표에 언제든 중단을 요청합니다. 전달되는 것은 신호이며, 워커는 이를 따르거나 무시할 수 있습니다.
+4. **결과(Result)**(서비스): 서버가 작업을 마친 뒤 클라이언트가 목표의 최종 종료 결과를 요청합니다.
+
+```
+Client                              Server
+  │                                    │
+  │──── fire_goal (request) ──────────>│
+  │<─── goal ack (+ GoalResponse) ─────│
+  │                                    │
+  │<─── feedback ──────────────────────│  (repeated)
+  │<─── feedback ──────────────────────│
+  │                                    │
+  │──── get_result (request) ─────────>│
+  │<─── ResultResponse ────────────────│
+```
+
+### 목표가 종료되는 방식 [#how-a-goal-ends]
+
+먼저 서버가 목표를 **수락**하거나 **거부**합니다. 수락된 모든 목표는 다음 종료 상태 중 하나로 끝납니다:
+
+| 상태 | 트리거 | 클라이언트가 받는 내용 |
+| --- | --- | --- |
+| `completed` | 워커가 `complete(...)` 호출 | 결과 페이로드(성공). |
+| `failed` | 워커가 `fail(kind, message)` 호출 | 타입이 지정된 `Failure`(`kind` + `message`), 결과 페이로드 없음. |
+| `cancelled` | 워커가 `complete_cancelled(reason, ...)` 호출 | 취소 사유 + 결과 페이로드. |
+| `abandoned` | 워커가 종료하지 않고 목표를 드롭하거나 프로듀서가 종료됨 | 없음. |
+| `expired` | 목표는 끝났지만 결과가 보존 기간을 초과해 만료됨 | 없음. |
+
+거부와 실패한 목표는 구조화된 **실패 유형(failure kind)**과 메시지를 함께 전달하므로, 호출자는 자유 형식 텍스트를 파싱하지 않고도 프로그래밍 방식으로 재시도, 재계획, 에스컬레이션을 결정할 수 있습니다. 허용되는 실패 유형은 Peppy의 기본 집합과 해당 액션의 [컨트랙트](/ko/advanced_guides/contract_implementation/#failure-kinds)에 선언된 사용자 정의 유형입니다:
+
+| `failure_kind` | 의미 |
+| --- | --- |
+| `attempt_failed` | 실행이 목표를 달성하지 못했습니다. |
+| `timeout` | 프로바이더의 내부 마감 시간이 초과되었습니다. |
+| `precondition_failed` | 필요한 시스템 상태나 사전 조건이 충족되지 않았습니다. |
+| `resource_unavailable` | 대상 로봇, 사지 또는 호스트가 오프라인이거나 없습니다. |
+| `rejected` | 그 밖의 이유로 목표가 거부되었습니다. |
+
+Peppy 데몬은 자체 인터페이스에 `busy`도 추가로 선언합니다(다른 스택/노드/리포지토리 작업이 이미 실행 중이므로 완료 후 재시도해야 합니다. [스택 명령의 종료 방식](/ko/guides/launch_files/#how-a-stack-command-ends) 참고).
+
+코드 생성기는 모든 액션에 대해 타입화된 `FailureKind` 열거형과 `Failure(kind, message)` 타입을 생성합니다. 프로바이더는 선언되지 않은 유형을 보낼 수 없으며(Rust에서는 컴파일 오류, Python에서는 `ValueError`, Python에서 `message`가 `str`이 아니면 `TypeError`), 클라이언트는 와이어를 통해 수신한 미선언 유형을 오류로 거부합니다. 실패는 결과 페이로드 바깥으로 전달되므로 액션 결과에 `success: false` 같은 필드를 추가하지 마세요.
+
+CLI에서 액션을 호출하고 종료 상태별 고유 종료 코드를 받으려면 [`peppy node call`](/ko/advanced_guides/calling_instances/)을 사용하세요.
+
+## 액션 공개하기 [#exposing-an-action]
+
+액션 목표를 처리하는 노드는 `peppy.json5`의 `interfaces.actions.exposes` 아래에 액션을 선언합니다.
+각 액션은 `name`과 목표, 피드백, 결과를 설명하는 [`description`](/ko/reference/concepts/#descriptions)을 정의하며, `goal_service`, `feedback_topic`, `result_service`를 정의할 수 있습니다:
+
+<Tabs>
+  <TabItem label="Python">
+    ```json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "brain",
+        tag: "v1",
+        description: ["The brain of a robot with arms: it moves an arm to a position on request. It needs no device."],
+      },
+      interfaces: {
+        actions: {
+          exposes: [
+            {
+              name: "move_arm",
+              description: "Move an arm to a position. The goal gives the arm and the position, each feedback gives the new position of the arm, and the result gives its final position.",
+              goal_service: {
+                request_message_format: {
+                  arm_id: "u16",
+                  desired_position: {
+                    $type: "array",
+                    $items: "i32",
+                    $length: 3
+                  }
+                }
+              },
+              feedback_topic: {
+                message_format: {
+                  new_position: {
+                    $type: "array",
+                    $items: "i32",
+                    $length: 3
+                  }
+                }
+              },
+              result_service: {
+                response_message_format: {
+                  final_position: {
+                    $type: "array",
+                    $items: "i32",
+                    $length: 3
+                  }
+                }
+              }
+            }
+          ],
+        },
+      },
+      execution: {
+        language: "python",
+        build_cmd: ["uv", "sync"],
+        run_cmd: ["uv", "run", "brain"]
+      },
+    }
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "brain",
+        tag: "v1",
+        description: ["The brain of a robot with arms: it moves an arm to a position on request. It needs no device."],
+      },
+      interfaces: {
+        actions: {
+          exposes: [
+            {
+              name: "move_arm",
+              description: "Move an arm to a position. The goal gives the arm and the position, each feedback gives the new position of the arm, and the result gives its final position.",
+              goal_service: {
+                request_message_format: {
+                  arm_id: "u16",
+                  desired_position: {
+                    $type: "array",
+                    $items: "i32",
+                    $length: 3
+                  }
+                }
+              },
+              feedback_topic: {
+                message_format: {
+                  new_position: {
+                    $type: "array",
+                    $items: "i32",
+                    $length: 3
+                  }
+                }
+              },
+              result_service: {
+                response_message_format: {
+                  final_position: {
+                    $type: "array",
+                    $items: "i32",
+                    $length: 3
+                  }
+                }
+              }
+            }
+          ],
+        },
+      },
+      execution: {
+        language: "rust",
+        build_cmd: ["cargo", "build", "--release"],
+        run_cmd: ["./target/release/brain"]
+      },
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+`goal_service` 페이로드와 `result_service` 응답은 모두 선택 사항입니다. 해당 페이로드에 전달할 필드가 없다면 `goal_service.request_message_format`, `goal_service.response_message_format`, `result_service.response_message_format` 중 무엇이든 생략할 수 있습니다. 예를 들어 `calibrate` 액션은 목표 파라미터가 없으므로 `goal_service.request_message_format`을 생략할 수 있고, 완료 여부만 알리는 `result_service`도 `response_message_format`을 생략할 수 있습니다. `result_service` 블록 자체도 선택 사항이며, 이 블록이 없는 액션의 목표도 빈 결과와 함께 `complete`, `fail`, `complete_cancelled`로 동일하게 종료됩니다.
+
+`result_service`에는 사용자 정의 요청을 둘 수 없습니다. `get_result` 호출은 프레임워크가 `fire_goal` 시점에 할당한 `goal_id`로 목표와 연결되므로 결과 측에 선언하는 유일한 페이로드는 프로듀서가 `complete` 또는 `complete_cancelled`로 전달하는 `response_message_format`입니다. 생성된 API, 와이어 메시지, 프로듀서 핸들러 어느 곳에서도 읽을 수 없으므로 `result_service.request_message_format`을 선언하면 설정 파싱 시점에 거부됩니다.
+
+`feedback_topic` 블록도 선택 사항이므로 진행 상황을 스트리밍하지 않는 액션은 통째로 생략할 수 있습니다. 다만 `feedback_topic`을 선언했다면 그 안의 `message_format`은 필수이며 비어 있을 수 없습니다. 빈 페이로드는 프레임워크가 목표별 스트림 종료 신호로 예약해 두었기 때문에([피드백 수신하기](#receiving-feedback) 참고) 모든 피드백 메시지는 비어 있지 않은 페이로드를 담아야 합니다. `message_format`이 없거나 비어 있는 `feedback_topic`은 Rust와 Python 노드 모두에서 설정 파싱 시점에 거부됩니다.
+
+피드백은 실시간 전용이므로 `feedback_topic`에는 `retention`을 지정할 수 없습니다. 서버는 항상 `reliable` 프로파일 설정으로 피드백을 발행하며 `feedback_topic`의 `qos_profile` 키는 생성된 코드가 읽지 않습니다. 클라이언트는 `fire_goal`의 피드백 상한(feedback bound)으로 핸들이 보관할 미읽음 피드백 메시지 수를 설정합니다([피드백 수신하기](#receiving-feedback) 참고).
+
+### 목표 처리하기 [#handling-goals]
+
+`peppy node sync`를 실행하면 코드 생성기가 공개된 각 액션에 대해 `peppygen::exposed_actions` 아래에 모듈을 생성합니다.
+`ActionHandle::expose`로 액션을 설정한 뒤 루프를 돌며 목표를 수락합니다. `handle_goal_next_request`는 다음 *수락된* 목표를 `GoalContext`로 반환하고, 거부된 목표는 자동으로 응답하고 건너뛰므로 수락 루프는 목표 스트림이 닫힐 때(노드가 종료될 때)만 끝납니다. 컨텍스트마다 워커를 생성해 목표가 동시에 실행되도록 하세요. 각 컨텍스트가 해당 목표의 피드백, 취소 신호, 결과를 소유하므로 목표 간에 데이터가 섞이지 않습니다:
+
+<Tabs>
+  <TabItem label="Python">
+```python
+import asyncio
+
+from peppygen import NodeBuilder
+from peppygen.exposed_actions import move_arm
+
+
+# Drive one accepted goal concurrently with any others already running. The
+# context owns this goal's feedback, cancel signal, and result.
+async def drive(ctx):
+    # Feedback goes through this goal's context, not a shared slot.
+    await ctx.publish_feedback([7, 31, 43])
+    # Deliver the result for this specific goal; the client's
+    # get_result(handle) is routed back here by goal_id.
+    await ctx.complete([98, 4, 26])
+
+
+async def run_action(node_runner):
+    action = await move_arm.ActionHandle.expose(node_runner)
+
+    # The decider sets the concurrency policy: e.g. refuse a goal for a busy
+    # arm_id. Refused goals are answered and skipped internally.
+    def decide(request):
+        print(
+            f"goal from {request.instance_id}: arm_id={request.data.arm_id} "
+            f"desired={request.data.desired_position}",
+            flush=True,
+        )
+        return move_arm.GoalDecision.accept()
+
+    while True:
+        ctx = await action.handle_goal_next_request(decide)
+        if ctx is None:
+            break  # goal stream closed (node shutting down)
+        asyncio.create_task(drive(ctx))
+
+
+async def setup(parameters, node_runner):
+    # Spawn the accept loop so setup returns and the node starts serving.
+    return [asyncio.create_task(run_action(node_runner))]
+
+
+def main():
+    NodeBuilder().run(setup)
+
+
+if __name__ == "__main__":
+    main()
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::exposed_actions::move_arm;
+use peppygen::{NodeBuilder, Parameters, Result};
+
+fn main() -> Result<()> {
+    NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+        let mut action = move_arm::ActionHandle::expose(&node_runner).await?;
+
+        // Spawn the accept loop so this setup closure returns and the node
+        // starts serving. The loop runs for the life of the node.
+        tokio::spawn(async move {
+            // Each call returns the next accepted goal; refused goals are
+            // answered and skipped, so the loop ends only when the stream
+            // closes (None) or errors.
+            while let Ok(Some(ctx)) = action
+                .handle_goal_next_request(|request| -> Result<move_arm::GoalDecision> {
+                    println!(
+                        "goal from {}: arm_id={} desired={:?}",
+                        request.instance_id, request.data.arm_id, request.data.desired_position
+                    );
+                    // The decider sets the concurrency policy: e.g. refuse a
+                    // goal for a busy `arm_id`.
+                    Ok(move_arm::GoalDecision::accept())
+                })
+                .await
+            {
+                // Drive this goal concurrently with any others already running.
+                tokio::spawn(async move {
+                    // Feedback goes through this goal's context, not a shared slot.
+                    ctx.publish_feedback([7, 31, 43]).await.ok();
+                    // Deliver the result for this specific goal; the client's
+                    // get_result(handle) is routed back here by goal_id.
+                    ctx.complete([98, 4, 26]).await.ok();
+                });
+            }
+        });
+
+        Ok(())
+    })
+}
+```
+  </TabItem>
+</Tabs>
+
+`GoalDecision`이 수락 여부를 제어합니다. 수락 결정과 거부 실패 정보는 목표 응답을 감싸는 프레임워크 소유 봉투(envelope)로 전달되므로 사용자 스키마에 나타나지 않습니다. `GoalResponse`에는 정확히 `goal_service.response_message_format`에 선언한 필드만 포함되며 프레임워크가 `accepted`나 오류 필드를 덧붙이지 않습니다.
+
+- `GoalDecision::accept()`(Python에서는 `GoalDecision.accept()`)는 목표를 수락해 클라이언트에 응답하고 `GoalContext`를 생성합니다. 액션이 `response_message_format`을 선언한 경우에는 생성자에 해당 응답을 넘깁니다(`GoalDecision::accept(response)`).
+- `GoalDecision::refuse(kind, message)`(Python에서는 `GoalDecision.refuse(kind, message)`)는 액션의 [실패 유형](#how-a-goal-ends)과 메시지로 목표를 거부합니다. 클라이언트는 핸들에서 `accepted == false`와 실패 정보를 받으며, 컨텍스트는 생성되지 않고 수락 루프는 투명하게 다음 목표로 넘어갑니다. 거부에는 목표 응답이 포함되지 않습니다. 리소스별 동시성 제한을 적용하는 지점이 바로 여기입니다.
+
+Python에서는 생성자 `GoalDecision(response, refusal)`가 선언된 응답을 동반한 수락 또는 응답 없는 거부만 허용하며, 그 외 조합에는 `ValueError`를 발생시킵니다. 서버는 목표에 응답하기 전에 결정자(decider)의 결정을 자신의 액션 결정으로 다시 구성하므로 두 액션이 공유하는 결정자가 어느 쪽 결정을 반환하든 동작합니다. 결정자가 예외를 발생시키거나, 서빙 중인 액션이 보낼 수 없는 결정(선언되지 않은 실패 유형의 거부, 선언된 응답이 빠진 수락)을 반환하면 `attempt_failed` 유형과 오류 텍스트로 목표를 거부합니다. 잘못된 결정은 와이어로 나가지 않으며 클라이언트는 응답을 받고 서버는 다음 목표를 계속 처리합니다. Rust에서도 결정자가 `Err`를 반환하면 동일하게 동작합니다. 목표는 `attempt_failed`와 `the goal decider failed: <error>` 텍스트로 거부되고 `handle_goal_next_request`는 계속 폴링합니다.
+
+요청 바이트가 선언된 `request_message_format`으로 디코딩되지 않는 목표(필드 누락, 고정 길이 배열의 길이 불일치)는 결정자에 도달하지 않습니다. 생성된 서버가 이를 `rejected` 유형과 디코딩 오류 메시지로 거부하고 다음 목표를 계속 처리합니다. 클라이언트가 이 서버 형식에 맞지 않는 데이터를 보낸 것은 클라이언트가 알아야 할 문제이지 서버가 서빙을 멈출 이유가 아니기 때문입니다.
+
+결정자에 전달되는 `GoalRequest`에는 다음 항목이 들어 있습니다:
+- `instance_id`: 목표를 보낸 클라이언트 인스턴스. 프로듀서는 바인딩을 알지 못하므로 이 목표가 클라이언트의 어느 슬롯으로 향하는지는 알 수 없습니다.
+- `core_node`: 호출자의 코어 노드.
+- `data`: 역직렬화된 목표 파라미터(`request_message_format`이 정의된 경우에만 존재).
+
+목표를 구동하는 데 필요한 유일한 핸들은 `GoalContext`(`ctx`)입니다:
+- `ctx.request()`: 디코딩된 `GoalRequest`.
+- `ctx.goal_id()`: 이 목표의 상관관계 ID.
+- `ctx.sender()`(Rust): 목표를 보낸 프로세스([전송자와 함께 종료되는 목표](#goals-that-end-with-their-sender) 참고).
+- `ctx.publish_feedback(...)`: 이 목표의 스트림에 피드백 메시지 발행.
+- `ctx.cancel_signal()` / `ctx.is_cancelled()` / `ctx.cancel_cause()`: 취소 여부 및 취소 원인 관찰(아래 참고). Python에서는 `ctx.cancel_reason()`이 그 원인을 문자열로 반환합니다.
+- `ctx.complete(...)`: 성공 결과와 함께 목표 종료.
+- `ctx.fail(kind, message)`: 액션의 실패 유형과 메시지로(결과 없이) 목표 실패 종료.
+- `ctx.complete_cancelled(reason, ...)`: `reason` 사유와 결과로 목표 취소 종료.
+
+`complete`, `fail`, `complete_cancelled` 중 가장 먼저 호출된 것이 목표를 종료하며, 그 이후의 호출은 무시됩니다.
+
+프로듀서는 액션을 한 번 공개하고 자신에게 목표를 보내는 모든 클라이언트를 처리합니다. 프로듀서를 클라이언트보다 먼저 시작하든 나중에 시작하든 모두 유효합니다.
+
+동시성 제한(예: 암당 동시에 하나의 목표만 허용)을 적용하려면 이미 사용 중인 암에 대한 목표를 거부하고 목표가 끝날 때 암을 해제하면 됩니다. 결정자와 목표별 워커가 `busy` 집합을 공유합니다:
+
+<Tabs>
+  <TabItem label="Python">
+```python
+# Arms currently driving a goal. Shared by the decider and the workers;
+# asyncio is single-threaded, so a plain set is safe here.
+busy: set[int] = set()
+
+
+async def drive(ctx):
+    arm_id = ctx.request().data.arm_id
+    await ctx.complete([98, 4, 26])
+    # Release the arm so future goals for it are accepted again.
+    busy.discard(arm_id)
+
+
+def decide(request):
+    arm_id = request.data.arm_id
+    if arm_id in busy:
+        # The failure rides back to the client in the goal ack.
+        return move_arm.GoalDecision.refuse(
+            move_arm.FailureKind.REJECTED, f"arm {arm_id} is already moving"
+        )
+    busy.add(arm_id)
+    return move_arm.GoalDecision.accept()
+
+
+while True:
+    ctx = await action.handle_goal_next_request(decide)
+    if ctx is None:
+        break
+    asyncio.create_task(drive(ctx))
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
+
+// Arms currently driving a goal. Shared by the decider and the workers.
+let busy: Arc<Mutex<HashSet<u16>>> = Arc::new(Mutex::new(HashSet::new()));
+
+while let Ok(Some(ctx)) = action
+    .handle_goal_next_request({
+        let busy = Arc::clone(&busy);
+        move |request| -> Result<move_arm::GoalDecision> {
+            // `HashSet::insert` returns false when the arm is already busy.
+            if busy.lock().unwrap().insert(request.data.arm_id) {
+                Ok(move_arm::GoalDecision::accept())
+            } else {
+                // The failure rides back to the client in the goal ack.
+                Ok(move_arm::GoalDecision::refuse(
+                    move_arm::FailureKind::Rejected,
+                    format!("arm {} is already moving", request.data.arm_id),
+                ))
+            }
+        }
+    })
+    .await
+{
+    let busy = Arc::clone(&busy);
+    tokio::spawn(async move {
+        let arm_id = ctx.request().data.arm_id;
+        ctx.complete([98, 4, 26]).await.ok();
+        // Release the arm so future goals for it are accepted again.
+        busy.lock().unwrap().remove(&arm_id);
+    });
+}
+```
+  </TabItem>
+</Tabs>
+
+### 목표 실패 처리하기 [#failing-a-goal]
+
+목표를 완수할 수 없는 워커는 액션의 실패 유형과 메시지를 지정해 `fail`로 종료합니다. 실패한 목표는 결과를 반환하지 않으므로 클라이언트가 실패만을 보고하는 결과 페이로드를 읽을 일이 없습니다:
+
+<Tabs>
+  <TabItem label="Python">
+```python
+async def drive(ctx):
+    plan = await plan_motion(ctx.request().data.desired_position)
+    if plan is None:
+        await ctx.fail(move_arm.FailureKind.ATTEMPT_FAILED, "no plan to the target")
+        return
+    await ctx.complete(plan.final_position)
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+tokio::spawn(async move {
+    let Some(plan) = plan_motion(ctx.request().data.desired_position).await else {
+        ctx.fail(move_arm::FailureKind::AttemptFailed, "no plan to the target")
+            .await
+            .ok();
+        return;
+    };
+    ctx.complete(plan.final_position).await.ok();
+});
+```
+  </TabItem>
+</Tabs>
+
+컨트랙트는 "목표 지점까지의 경로가 없음"을 뜻하는 `unreachable` 같은 고유 실패 유형을 선언할 수 있습니다. 해당 컨트랙트를 구현하는 노드의 액션에도 이 유형이 함께 생성됩니다(Rust에서는 `FailureKind::Unreachable`, Python에서는 `FailureKind.UNREACHABLE`).
+
+### 취소 처리하기 [#handling-cancellation]
+
+워커는 **자기** 목표의 취소에 `ctx.cancel_signal()`로 반응합니다. 이 신호는 해당 `goal_id`에 대한 호출자의 취소 요청이 도착하거나 [전송자가 사라졌을 때](#goals-that-end-with-their-sender) 완료됩니다. `ctx.cancel_cause()`로 어느 쪽인지 확인할 수 있으며, Rust에서는 `CancelCause::Caller` 또는 `CancelCause::SenderGone`(`CancelCause::reason()`으로 문자열 사유 조회), Python에서는 `"caller"` 또는 `"sender_gone"`(`ctx.cancel_reason()`으로 문자열 사유 조회)을 반환합니다. 이 신호를 목표 작업과 함께 대기하다가 취소 시 사유와 결과를 담아 `complete_cancelled`로 목표를 종료하세요:
+
+<Tabs>
+  <TabItem label="Python">
+```python
+async def drive(ctx):
+    cancel_task = asyncio.ensure_future(ctx.cancel_signal())
+    work_task = asyncio.ensure_future(run_arm(ctx.request().data.arm_id))
+    done, pending = await asyncio.wait(
+        [cancel_task, work_task], return_when=asyncio.FIRST_COMPLETED
+    )
+    for task in pending:
+        task.cancel()
+
+    if cancel_task in done:
+        # This goal received its cancel signal; wind down and report it.
+        await ctx.complete_cancelled(
+            ctx.cancel_reason(), False, None, last_known_position
+        )
+    else:
+        outcome = work_task.result()
+        for position in outcome.steps:
+            await ctx.publish_feedback(position)
+        await ctx.complete(outcome.final_position)
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+tokio::spawn(async move {
+    tokio::select! {
+        outcome = run_arm(ctx.request().data.arm_id) => {
+            for position in outcome.steps {
+                ctx.publish_feedback(position).await.ok();
+            }
+            ctx.complete(outcome.final_position).await.ok();
+        }
+        _ = ctx.cancel_signal() => {
+            // This goal received its cancel signal; wind down and report it.
+            let reason = ctx.cancel_cause().map_or("cancelled", |cause| cause.reason());
+            ctx.complete_cancelled(reason, false, None, last_known_position)
+                .await
+                .ok();
+        }
+    }
+});
+```
+  </TabItem>
+</Tabs>
+
+취소는 프레임워크가 **자동으로 수신 확인(auto-acknowledged)**합니다. 클라이언트의 `cancel_goal`은 타입화된 `CancelState`를 반환합니다. 해당 `goal_id`의 목표가 진행 중이라면 `Signalled`(신호 전달됨), 이미 끝났다면 `AlreadyTerminal`, 알 수 없으면 `Unknown`입니다. `Signalled`는 *전달되었다*는 뜻이지 *반드시 멈춘다*는 뜻은 아니며, 워커는 신호를 무시하고 계속 실행할 수도 있습니다. 목표의 최종 운명은 워커가 결정합니다. 이후 `get_result`가 반환하는 값은 워커가 호출한 `complete_cancelled`(또는 `complete`, `fail`)입니다. 먼저 실행된 종료 호출이 우선하며, 목표가 종료되면 프레임워크가 해당 목표의 피드백 스트림을 닫아 클라이언트의 `on_next_feedback_message` 루프가 깔끔하게 끝납니다. 정상 종료가 스트림이 끝나는 유일한 경우는 아닙니다. 목표 도중 프로듀서 인스턴스가 죽으면 클라이언트의 루프는 대신 프로듀서 유실 오류로 끝납니다([피드백 수신하기](#receiving-feedback) 참고). 한 목표의 취소는 동시에 실행 중인 다른 목표에 전혀 영향을 주지 않습니다.
+
+실행 중인 모든 이동을 중단시키는 `stop`처럼 다른 클라이언트의 목표를 종료시키는 멤버는 각 목표를 `"stopped by a stop request"` 같은 고유 사유와 함께 `complete_cancelled`로 종료합니다. 해당 목표의 클라이언트들은 `Cancelled` 결과와 함께 그 사유를 읽습니다.
+
+### 전송자와 함께 종료되는 목표 [#goals-that-end-with-their-sender]
+
+목표를 전송한 클라이언트 프로세스가 죽거나 연결이 끊어지면, 사라진 호출자를 위해 로봇이 계속 움직이지 않도록 Peppy가 해당 클라이언트의 활성 목표를 자동으로 취소합니다. 각 클라이언트는 프레즌스(presence) 토큰을 알리며, 그 프레즌스가 사라지고(두 번의 프로브로 확인) 액션의 **전송자 유예 기간(sender grace)**이 경과하면 서버가 그 전송자의 모든 활성 목표에 `SenderGone`(Python에서는 `"sender_gone"`) 원인으로 취소 신호를 전달합니다.
+
+전송자 유예 기간의 기본값은 `0`(즉시 취소)입니다. 로봇 초기화 노드처럼 클라이언트가 잠깐 재시작된 뒤 목표 추적을 재개할 것으로 예상되는 경우에만 이 값을 늘리세요:
+
+<Tabs>
+  <TabItem label="Python">
+```python
+action = await move_arm.ActionHandle.expose(node_runner)
+await action.set_sender_grace(5.0)  # seconds
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+let action = move_arm::ActionHandle::expose(&node_runner).await?;
+action.set_sender_grace(std::time::Duration::from_secs(5));
+```
+  </TabItem>
+</Tabs>
+
+새 유예 기간은 이 호출 이후에 유실이 감지된 전송자부터 적용됩니다.
+
+## 액션 소비하기 [#consuming-an-action]
+
+목표를 전송하는 노드는 `interfaces.actions.consumes` 아래에 소비할 액션을 선언합니다.
+의존성은 `manifest.depends_on`에 선언하고 인터페이스에서 `link_id`로 참조합니다:
+
+<Tabs>
+  <TabItem label="Python">
+    ```json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "controller",
+        tag: "v1",
+        description: ["A controller that sends the goals of its arm motions to a brain. It needs no device."],
+        depends_on: {
+          nodes: [
+            { name: "brain", tag: "v1", link_id: "brain" },
+          ]
+        },
+      },
+      interfaces: {
+        actions: {
+          consumes: [
+            {
+              link_id: "brain",  // References depends_on.nodes[].link_id
+              name: "move_arm",        // Action name on that node
+            },
+          ],
+        },
+      },
+      execution: {
+        language: "python",
+        build_cmd: ["uv", "sync"],
+        run_cmd: ["uv", "run", "controller"]
+      },
+    }
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "controller",
+        tag: "v1",
+        description: ["A controller that sends the goals of its arm motions to a brain. It needs no device."],
+        depends_on: {
+          nodes: [
+            { name: "brain", tag: "v1", link_id: "brain" },
+          ]
+        },
+      },
+      interfaces: {
+        actions: {
+          consumes: [
+            {
+              link_id: "brain",  // References depends_on.nodes[].link_id
+              name: "move_arm",        // Action name on that node
+            },
+          ],
+        },
+      },
+      execution: {
+        language: "rust",
+        build_cmd: ["cargo", "build", "--release"],
+        run_cmd: ["./target/release/controller"]
+      },
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+:::note
+기본적으로 `node add`와 `node sync` 명령은 올바른 인터페이스를 생성하기 위해 모든 의존성 노드가 이미 노드 스택에 있어야 합니다. 의존성 노드가 스택에 없는 경우에는 `peppy node sync --include-repositories`(`-r`)를 전달해 데몬이 스택에 없는 의존성을 [리포지토리 캐시](/ko/advanced_guides/repositories/#syncing-against-repositories)에서 찾도록 할 수 있습니다.
+:::
+
+### 목표 전송하기 [#firing-a-goal]
+
+코드 생성기는 소비하는 각 액션에 대해 `peppygen::consumed_actions` 아래에 모듈을 생성합니다.
+`fire_goal`로 목표를 전송한 뒤 피드백을 수신하고 결과를 요청합니다:
+
+<Tabs>
+  <TabItem label="Python">
+```python
+import asyncio
+
+from peppygen import NodeBuilder
+from peppygen.consumed_actions.brain import move_arm
+
+
+async def run(node_runner):
+    # `one`: the accessor returns the slot's sole producer directly.
+    arm = move_arm.bound_producer(node_runner)
+    request = move_arm.GoalRequest(arm_id=7, desired_position=[10, 20, 30])
+    action_handle = await move_arm.ActionHandle.fire_goal(
+        node_runner,
+        arm,                    # which bound instance executes the goal
+        request,
+        5.0,                    # timeout (seconds)
+        feedback_bound=None,    # unread feedback messages kept; None: 1024
+    )
+    if action_handle.refusal is not None:
+        print(
+            f"goal refused kind={action_handle.refusal.kind.value} "
+            f"message={action_handle.refusal.message}",
+            flush=True,
+        )
+
+
+async def setup(parameters, node_runner):
+    return [asyncio.create_task(run(node_runner))]
+
+
+def main():
+    NodeBuilder().run(setup)
+
+
+if __name__ == "__main__":
+    main()
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::consumed_actions::brain::move_arm;
+use peppygen::{DEFAULT_FEEDBACK_BOUND, NodeBuilder, Parameters, Result};
+use std::time::Duration;
+
+fn main() -> Result<()> {
+    NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+        // `one`: the accessor returns the slot's sole producer directly.
+        let arm = move_arm::bound_producer(&node_runner);
+        let request = move_arm::GoalRequest {
+            arm_id: 7,
+            desired_position: [10, 20, 30],
+        };
+        let action_handle = move_arm::ActionHandle::fire_goal(
+            &node_runner,
+            arm,                    // which bound instance executes the goal
+            Duration::from_secs(5), // timeout
+            request,
+            DEFAULT_FEEDBACK_BOUND, // unread feedback messages kept: 1024
+        )
+        .await?;
+
+        if let Some(refusal) = &action_handle.refusal {
+            println!("goal refused kind={} message={}", refusal.kind, refusal.message);
+        }
+
+        Ok(())
+    })
+}
+```
+  </TabItem>
+</Tabs>
+
+`fire_goal`은 기본값 `one`을 포함한 모든 [카디널리티](/ko/advanced_guides/topics/#dependency-cardinality)에서 호출자가 명시적인 단일 대상을 전달하도록 요구합니다. 대상은 슬롯의 카디널리티별 접근자에서 얻습니다(`one` 슬롯에서는 실패하지 않는 단수 `bound_producer()`, `zero_or_one` 슬롯에서는 같은 이름이지만 `Option`을 반환하여 비어 있을 때 분기할 수 있게 하며, 다중 카디널리티에서는 `bound_producers()`를 반환하고 `one_or_more`에서는 비어 있지 않습니다). 전달된 대상은 해당 슬롯의 집합에 속해야 하며, 그 외 대상은 와이어로 나가기 전에 런타임 오류로 실패합니다. 다중 카디널리티 슬롯에 바인딩된 모든 프로듀서에 목표를 보내려면 `bound_producers()`를 단순히 순회하면 되며, 반환된 각 핸들은 단일 목표와 똑같이 각자의 피드백 스트림, 취소, 결과를 구동합니다.
+
+`fire_goal`은 `ActionHandle`을 반환합니다. `accepted` 플래그와 `refusal`은 프레임워크 목표 응답에서 디코딩됩니다. `refusal`은 거부된 목표의 `Failure`(액션의 [실패 유형](#how-a-goal-ends)인 `kind`와 `message`)이며 수락된 목표에서는 비어 있습니다. 액션이 `response_message_format`을 선언했다면 수락된 목표의 선언된 응답이 `data` 필드에 담기며 거부된 목표에는 없습니다. 핸들은 선택한 대상을 계속 기억합니다. 목표 제출, 피드백, 결과 조회, 취소 모두 그 프로듀서에 고정되며 어느 단계에서도 와일드카드, 대체 프로듀서, 자동 탐색, 자동 재지정을 사용하지 않습니다. 이후 피드백, 결과, 취소 호출에는 이 핸들을 사용합니다. 여러 목표를 동시에 전송할 수도 있으며 각 호출이 고유 핸들을 반환하므로 서버가 이를 병렬로 처리할 수 있습니다.
+
+### 피드백 수신하기 [#receiving-feedback]
+
+핸들의 `on_next_feedback_message`로 피드백을 수신합니다. 관용적인 패턴은 스트림을 종료하는 종단 오류가 나올 때까지 피드백을 비우는 루프입니다:
+
+<Tabs>
+  <TabItem label="Python">
+```python
+import peppylib
+
+while True:
+    try:
+        feedback = await action_handle.on_next_feedback_message()
+        print(f"new_position={feedback.new_position}", flush=True)
+    except ConnectionError:
+        break  # producer instance died; get_result yields ABANDONED
+    except peppylib.FeedbackOverflowError:
+        break  # this caller fell behind its bound; the handle cancelled the goal
+    except Exception:
+        break  # the goal ended
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::Error;
+
+loop {
+    match action_handle.on_next_feedback_message().await {
+        Ok(feedback) => println!("new_position={:?}", feedback.new_position),
+        Err(Error::ActionFeedbackProducerGone { .. }) => {
+            break; // producer instance died; get_result yields Abandoned
+        }
+        Err(Error::ActionFeedbackOverflow { bound, .. }) => {
+            // This caller fell behind by more than `bound` unread messages;
+            // the handle cancelled the goal.
+            println!("lost feedback beyond {bound} unread messages");
+            break;
+        }
+        Err(_) => break, // the goal ended
+    }
+}
+```
+  </TabItem>
+</Tabs>
+
+핸들이 아직 읽지 않은 피드백은 핸들의 버퍼에 대기합니다. 버퍼는 `fire_goal`에 전달한 피드백 상한(미읽음 메시지 수로 Rust에서는 `DEFAULT_FEEDBACK_BOUND`(1024), Python에서는 같은 기본값을 뜻하는 `feedback_bound=None`)까지 **모든** 메시지를 보관합니다. 스트림 종료 신호는 항상 보존됩니다. 수신 경로는 핸들을 기다리지 않으므로 피드백을 늦게 읽거나 아예 읽지 않더라도 `get_result`나 노드로 오는 다른 메시지를 막지 않습니다.
+
+핸들이 상한을 초과하는 미읽음 메시지만큼 뒤처지면 **오버플로**가 발생합니다. 버퍼가 미읽음 메시지를 버리고 이후 메시지도 받지 않습니다. 피드백을 읽는 핸들은 목표를 추적 중이므로 첫 번째 읽기 이후 오버플로가 나면 즉시 목표를 취소하고 다음 읽기에서 손실을 오류(`ActionFeedbackOverflow`, Python에서는 `peppylib.FeedbackOverflowError`)로 반환합니다. 덕분에 클라이언트가 알림 없이 피드백 메시지를 놓치는 일이 없습니다. 반면 피드백을 한 번도 읽지 않는 핸들은 목표를 취소하지 않습니다. 버퍼만 상한에서 멈추고 `get_result`는 평소처럼 결과를 반환합니다. 클라이언트가 뒤처질 수 있는 최대치만큼 상한을 잡거나 도착하는 대로 피드백을 읽으세요.
+
+각 목표는 `goal_id`로 주소가 지정된 자체 피드백 스트림을 가지므로 같은 서버에서 여러 목표가 동시에 실행되더라도 한 목표의 피드백이 다른 핸들에 섞이지 않습니다. 피드백 수신 루프는 다음 세 가지 종단 오류 중 하나로 종료됩니다:
+
+- **정상 종료**(`ActionFeedbackChannelClosed`, Python에서는 `RuntimeError`): 서버가 이 목표의 스트림을 닫았습니다. 워커가 목표를 종료(`complete`, `fail`, `complete_cancelled`)했거나 종료 호출 없이 포기(조기 반환 또는 패닉)한 경우입니다. `get_result`를 호출해 결과를 확인하세요.
+- **프로듀서 유실**(`ActionFeedbackProducerGone`, Python에서는 `ConnectionError`): 이 목표가 고정된 프로듀서 인스턴스가 스트림을 닫지 못한 채 죽었습니다(프로세스 강제 종료, 호스트 유실). 이미 전송 중이던 피드백(도달한 정상 종료 신호 포함)이 먼저 비워지므로 정상 종료가 프로듀서 유실로 잘못 보고되지 않습니다. 이 오류 이후 `get_result`는 `Abandoned` 결과를 반환합니다.
+- **오버플로**(`ActionFeedbackOverflow`, Python에서는 `peppylib.FeedbackOverflowError`): 호출자가 상한을 초과해 뒤처졌고 핸들이 목표를 취소했습니다. 이후 `get_result`는 워커가 목표를 끝낸 결과(보통 `Cancelled`)를 반환합니다.
+
+어느 경우든 피드백을 읽는 클라이언트는 무한 대기에 빠지지 않고 반드시 종료됩니다. Python에서 정상 종료와 구분하려면 일반 예외 핸들러보다 앞에서 `ConnectionError`와 `peppylib.FeedbackOverflowError`를 잡으세요. 단순한 `except Exception`은 세 경우 모두를 스트림 종료로 처리합니다.
+
+:::note
+프로듀서 종료 여부는 활성(liveliness) 프로브로 확인되므로, 확인 창보다 오래 지속되는 전송 장애(예: 라우터 재시작)가 발생하면 프로세스가 실제로는 살아 있더라도 프로듀서 유실로 보고될 수 있습니다. 이 경우에도 `Abandoned`는 컨슈머 측에서 목표 결과에 도달할 수 없다는 올바른 해석입니다.
+:::
+
+### 결과 가져오기 [#getting-the-result]
+
+핸들의 `get_result`로 최종 결과를 요청합니다. 이 호출은 `goal_id`로 해당 목표에 라우팅되며 **목표가 확정적인 종료 상태에 도달할 때까지 대기(park)**한 뒤 타입화된 결과를 반환합니다:
+
+<Tabs>
+  <TabItem label="Python">
+```python
+result = await action_handle.get_result(5.0)
+
+if result.status == move_arm.ResultStatus.COMPLETED:
+    print(f"completed at {result.data.final_position}", flush=True)
+elif result.status == move_arm.ResultStatus.FAILED:
+    print(
+        f"failed: kind={result.failure.kind.value} message={result.failure.message}",
+        flush=True,
+    )
+elif result.status == move_arm.ResultStatus.CANCELLED:
+    print(
+        f"cancelled ({result.cancel_reason}) at {result.data.final_position}",
+        flush=True,
+    )
+elif result.status == move_arm.ResultStatus.ABANDONED:
+    print("the worker abandoned the goal without producing a result", flush=True)
+elif result.status == move_arm.ResultStatus.EXPIRED:
+    print("the result expired before it was fetched", flush=True)
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+let result = action_handle.get_result(Duration::from_secs(5)).await?;
+
+match result.outcome {
+    move_arm::ResultOutcome::Completed(data) => {
+        println!("completed at {:?}", data.final_position)
+    }
+    move_arm::ResultOutcome::Failed(failure) => {
+        println!("failed: kind={} message={}", failure.kind, failure.message)
+    }
+    move_arm::ResultOutcome::Cancelled { reason, data } => {
+        println!("cancelled ({reason}) at {:?}", data.final_position)
+    }
+    move_arm::ResultOutcome::Abandoned => {
+        println!("the worker abandoned the goal without producing a result")
+    }
+    move_arm::ResultOutcome::Expired => {
+        println!("the result expired before it was fetched")
+    }
+}
+```
+  </TabItem>
+</Tabs>
+
+아직 실행 중인 목표에 대한 폴링은 목표가 종료 상태에 이를 때까지 **대기**했다가 타입화된 결과를 반환하므로 언제든 `get_result`를 호출할 수 있습니다. 요청을 전달/중계하는 노드가 워커의 생명주기에 맞춰 폴링 시점을 계산할 필요가 없습니다. 반환된 결과(Rust에서는 `ResultOutcome` 열거형, Python에서는 `result.status`와 `result.data`, `result.failure`, `result.cancel_reason`)는 정확히 어떤 일이 일어났는지 알려 줍니다:
+
+- **`Completed`**: 워커가 `complete`로 결과를 전달했습니다. 목표는 성공이며 페이로드는 `data`에 있습니다.
+- **`Failed`**: 워커가 `fail`로 목표를 종료했습니다. `Failure`에 유형과 메시지가 담기며 결과 페이로드는 없습니다.
+- **`Cancelled`**: 워커가 `complete_cancelled`로 목표를 종료했습니다. 결과에 `reason`(Python에서는 `cancel_reason`)과 함께 `data` 페이로드가 담깁니다.
+- **`Abandoned`**: 워커가 결과를 전달하지 않고 목표를 드롭했거나(조기 반환 또는 패닉) 목표 도중 프로듀서 인스턴스 자체가 죽었습니다. 프로듀서 유실이 확인된 목표에 대한 폴링은 영원히 대기하지 않고 `Abandoned`로 완료됩니다.
+- **`Expired`**: 목표는 끝났지만 제한된 보존 기간(기본 30초)이 이미 지났거나 결과가 이미 축출되었습니다.
+
+종료된 결과는 보존 기간 동안 계속 조회할 수 있고 그 안에서 여러 번 가져와도 되므로 결과 중계가 안정적입니다. 폴링이 호출자 자신의 `timeout`을 넘기면 다른 요청과 마찬가지로 일반 타임아웃 오류가 발생합니다.
+
+### 목표 취소하기 [#cancelling-a-goal]
+
+핸들의 `cancel_goal`로 해당 특정 목표의 취소를 요청합니다. 반환값은 타입화된 `CancelState`입니다:
+
+<Tabs>
+  <TabItem label="Python">
+```python
+cancel_response = await action_handle.cancel_goal(5.0)
+
+if cancel_response.state == move_arm.CancelState.SIGNALLED:
+    print("cancel delivered to a live goal", flush=True)
+elif cancel_response.state == move_arm.CancelState.ALREADY_TERMINAL:
+    print("goal had already finished", flush=True)
+elif cancel_response.state == move_arm.CancelState.UNKNOWN:
+    print("no goal with that id is known", flush=True)
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+let cancel_response = action_handle.cancel_goal(Duration::from_secs(5)).await?;
+
+match cancel_response.state {
+    move_arm::CancelState::Signalled => println!("cancel delivered to a live goal"),
+    move_arm::CancelState::AlreadyTerminal => println!("goal had already finished"),
+    move_arm::CancelState::Unknown => println!("no goal with that id is known"),
+}
+```
+  </TabItem>
+</Tabs>
+
+`CancelState`는 취소 요청이 발견한 상태를 보고합니다:
+
+- **`Signalled`**: 실행 중인 목표에 취소 신호가 전달되었습니다. *전달되었다*는 뜻이지 반드시 *멈춘다*는 뜻은 아니며, 워커가 이를 무시할 수 있습니다.
+- **`AlreadyTerminal`**: 목표가 이미 종료 상태에 도달해 취소할 대상이 없습니다. 이 응답은 결과가 축출된 뒤에도 유지됩니다. 제한된 크기의 툼스톤(tombstone) 집합이 결과 삭제 후에도 종료된 목표를 기억하기 때문입니다.
+- **`Unknown`**: 해당 `goal_id`를 가진 목표를 알 수 없습니다(존재한 적이 없거나 툼스톤이 제한 집합에서 만료됨).
+
+취소는 이 목표에만 적용되며 동시에 실행 중인 다른 목표에는 영향을 주지 않습니다. 목표의 최종 상태를 확인하려면 `get_result`를 호출하세요. 워커가 `complete_cancelled`로 응답했다면 사유가 담긴 `Cancelled` 결과를 받고, 취소를 무시하고 정상 완료했다면 `Completed` 결과를 받습니다.
+
+## 바인딩과 라우팅 [#bindings-and-routing]
+
+액션 라우팅은 토픽 및 서비스와 동일한 컨슈머 측 모델을 사용합니다. 바인딩 `KEY: VALUE`는 프로듀서 인스턴스 `VALUE`에서 클라이언트의 선언된 슬롯 중 하나로 향하는 전용 채널을 만들며, 액션 서버 자체는 바인딩을 알지 못합니다.
+
+액션 슬롯은 바인딩을 통해 해석됩니다. 생성된 `fire_goal`은 호출자가 선택한 대상이 슬롯의 바인딩 집합에 속하는지 확인하고 목표, 취소, 결과, 피드백 채널을 해당 프로듀서의 전체 `(core_node, instance_id)` 와이어 주소에 고정합니다. 슬롯에 바인딩할 수 있는 프로듀서 수는 선언된 [카디널리티](/ko/advanced_guides/topics/#dependency-cardinality)(생략 시 `one`)로 정해집니다. 전체 목표 사이클에는 정확히 하나의 서버가 필요하므로 전송되는 모든 목표는 바인딩 집합에서 정확히 하나의 멤버를 선택하며, 바인딩이 없는 `one` / `one_or_more` 슬롯은 아무것도 실행되기 전에 런처 검증에서 거부됩니다.
+
+런처 / 스택 설정에서는 다음과 같이 적습니다:
+
+```json5
+{
+  source: { name: "consumer:v1" },
+  instances: [{
+    instance_id: "my_consumer",
+    links: { brain: "left-arm-1" },
+  }],
+}
+```
+
+개발 중 단일 노드를 실행할 때는 다음과 같이 지정합니다:
+
+```sh
+peppy node run --link brain@left-arm-1 consumer:v1
+```
+
+### 실제 예시: `openarm01_backbone` [#worked-example-openarm01_backbone]
+
+두 대의 뎁스 카메라를 두 전용 슬롯에 연결하는 클라이언트 예시입니다:
+
+```json5
+// openarm01_backbone/peppy.json5
+{
+  manifest: {
+    name: "openarm01_backbone",
+    tag: "v1",
+    description: ["The backbone of an OpenArm with a depth camera on each wrist."],
+    depends_on: {
+      contracts: [
+        { name: "depth_camera", tag: "v1", link_id: "wrist_left_camera" },
+        { name: "depth_camera", tag: "v1", link_id: "wrist_right_camera" },
+      ],
+    },
+  },
+  // ...
+}
+```
+
+```json5
+// peppy_launcher.json5
+{
+  description: ["An OpenArm backbone with a depth camera on each wrist. It needs the arm and the two cameras."],
+  deployments: [
+    { source: { name: "depth_camera:v1" }, instances: [
+      { instance_id: "left_cam" },
+      { instance_id: "right_cam" },
+    ]},
+    { source: { name: "openarm01_backbone:v1" }, instances: [
+      { instance_id: "backbone_inst_1", links: {
+        wrist_left_camera: "left_cam",
+        wrist_right_camera: "right_cam",
+      }},
+    ]},
+  ],
+}
+```
+
+이 매니페스트로부터 세 가지 계약이 보장됩니다:
+
+1. 중첩된 `wrist_left_camera.<action>`(Python) / `wrist_left_camera::<action>`(Rust) 모듈의 `fire_goal`은 `left_cam`에 도달합니다.
+2. 중첩된 `wrist_right_camera.<action>`(Python) / `wrist_right_camera::<action>`(Rust) 모듈의 `fire_goal`은 `right_cam`에 도달합니다.
+3. `wrist_right_camera` 바인딩 줄을 제거하면 검증이 실행을 거부합니다(선언된 슬롯에는 바인딩이 있거나 카디널리티가 `zero_or_one`인 경우 명시적 공석 선언이 있어야 합니다). 목표 사이클에는 와일드카드 폴백이 없습니다.
+
+### 왜 명시적인 단일 대상을 지정하나요? [#why-an-explicit-single-target]
+
+고정된 대상이 없다면 목표 요청이 일치하는 모든 프로듀서에 브로드캐스트되어 각각 동시에 목표를 실행하게 되고, 모터 명령이나 파일 쓰기, 결제 전송처럼 상태를 변경하는 액션에서는 심각한 실제 위험이 됩니다. 모든 `fire_goal`이 슬롯의 검증된 바인딩 집합 중 하나의 멤버를 명시하도록 요구하면 이 위험이 구조적으로 제거됩니다. 선택한 대상은 프로듀서의 전체 `(core_node, instance_id)` 와이어 주소를 가지므로 탐색 왕복 없이 정확히 하나의 프로듀서로 목표를 전송하고, 목표, 취소, 결과, 피드백 채널이 전체 목표 사이클 동안 그 프로듀서에 유지되며, 집합에 없는 대상(계획 시점 바인딩 검증을 거치지 않은 대상)은 와이어에 도달하기 전에 거부됩니다. 선택한 프로듀서가 사이클 도중 죽으면 단계별로 실패가 드러납니다. `fire_goal`과 `cancel_goal`은 `ServiceUnreachable`, `get_result`는 `ActionResultUnreachable`(또는 프로듀서 유실이 확인되면 `Abandoned`), 피드백 스트림은 `ActionFeedbackProducerGone`으로 끝납니다. 프로듀서가 죽더라도 바인딩 집합 자체는 바뀌지 않으므로 프로듀서가 복구되면 호출자가 다시 시도할 수 있습니다. 반면 `one_or_more`나 `zero_or_more` 슬롯에서는 [복사본의 합류나 제거](/ko/guides/launch_files/#copies)로 집합이 바뀔 수 있으므로 사용할 시점에 `bound_producers()`를 읽으세요.
+
+### 검증기 규칙 [#validator-rules]
+
+런처 검증기는 스택을 시작하기 전에 다음 검사를 수행합니다:
+
+1. **모든 `KEY`는 선언된 슬롯을 가리켜야 하며, 선언된 모든 슬롯은 해석되어야 합니다.** 어떤 `depends_on` `link_id`와도 일치하지 않는 `KEY` 바인딩은 거부되며 임의의 자유 키는 허용되지 않습니다. `links` 항목이 없는 `one` / `zero_or_one` / `one_or_more` 슬롯은 아무것도 생성되기 전에 실행을 실패시킵니다. 항목이 없는 `zero_or_more` 슬롯과 배포가 공석으로 선언한 `zero_or_one` 슬롯은 빈 집합으로 해석됩니다.
+2. **값의 형태는 슬롯의 카디널리티와 일치해야 합니다.** 스칼라 슬롯(`one` 또는 `zero_or_one`)은 스칼라 값을, 다중 슬롯은 배열을 받으며, 빈 배열은 `zero_or_more`에서만 허용되고 한 슬롯 안의 중복 대상은 거부됩니다. 반복된 `--link KEY@…` 플래그는 다중 슬롯에서는 누적되고 스칼라 슬롯에서는 오류입니다.
+3. **모든 대상은 바인딩된 인스턴스별로 슬롯 조건을 충족해야 합니다.** 슬롯이 기대하는 것과 다른 노드를 배포하는 대상 `instance_id`(또는 요청된 컨트랙트를 구현하지 않은 노드)는 거부됩니다.
+4. **스택 전체의 `instance_id` 고유성.** 모든 `instance_id`는 `(node_name, node_tag)` 그룹 내부가 아니라 스택 전체에서 고유해야 합니다. `--link` 문법이 `instance_id`로 프로듀서를 지정하므로 중복이 있으면 바인딩이 모호해집니다.
+5. **바인딩에 프로듀서의 `core_node`가 기록됩니다.** 와이어는 전체 `(core_node, instance_id)` 쌍으로 프로듀서를 지정합니다. 검증기는 각 대상 프로듀서 인스턴스의 해석된 `core_node`(단일 머신인 경우에만 실행 데몬과 동일)를 계획 순서를 보존하며 바인딩에 기록하므로, 생성된 호출이 `instance_id`만으로 매칭하지 않고 정확히 선택한 프로듀서에 도달합니다. 계획 순서는 런처의 배열 순서 뒤에 합류한 각 복사본이 추가한 멤버를 복사본이 합류한 순서대로 이어 붙인 것입니다([검증기 규칙 5](/ko/advanced_guides/topics/#validator-rules) 참고).
+
+## 동시 처리 [#concurrent-processing]
+
+단일 액션 서버는 여러 목표를 동시에 처리할 수 있습니다. 수락 루프는 다음 목표만 기다리며, 수락된 각 목표는 자체 `GoalContext`를 가지고 별도의 태스크에서 실행됩니다. 프레임워크는 `goal_id`로 모든 취소 및 결과 요청을 올바른 목표에 라우팅하고 각 목표에 고유한 피드백 스트림을 제공하므로 목표들이 서로 간섭하지 않습니다.
+
+덕분에 "하나의 서버, 여러 리소스" 패턴을 자연스럽게 구현할 수 있습니다. 목표 요청에 구분자(예: `arm_id` 또는 `device_id`)를 포함하고 리소스별 워커로 분기하세요. 동시성 정책은 목표 핸들러가 결정합니다. 병렬 실행을 위해 목표를 수락하거나, 대상 리소스가 이미 사용 중이면 `GoalDecision::refuse(kind, message)`로 거부하세요. 수락되지 않은 목표는 `GoalContext`를 생성하지 않으며 취소하거나 종료할 수 없습니다.

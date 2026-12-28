@@ -31,7 +31,11 @@ test('a block with no text gets a generic name', () => {
 
 test('copy button labels localize for each supported locale', () => {
 	assert.equal(copyButtonLabel('peppy.json5', '{}', 'fr'), 'Copier peppy.json5');
+	assert.equal(copyButtonLabel('peppy.json5', '{}', 'es'), 'Copiar peppy.json5');
+	assert.equal(copyButtonLabel(undefined, 'peppy info', 'es'), 'Copiar código: peppy info');
 	assert.equal(copyButtonLabel(undefined, 'peppy info', 'zh-Hant'), '複製程式碼：peppy info');
 	assert.equal(copyButtonLabel(undefined, 'peppy info', 'zh-Hans'), '复制代码：peppy info');
 	assert.equal(copyButtonLabel('peppy.json5', '{}', 'ja'), 'peppy.json5 をコピー');
+	assert.equal(copyButtonLabel('peppy.json5', '{}', 'ko'), 'peppy.json5 복사');
+	assert.equal(copyButtonLabel(undefined, 'peppy info', 'ko'), '코드 복사: peppy info');
 });

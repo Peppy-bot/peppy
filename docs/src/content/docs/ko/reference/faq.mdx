@@ -1,0 +1,105 @@
+---
+title: 자주 묻는 질문
+description: Peppy에 대해 자주 묻는 질문
+---
+
+<details>
+<summary>Peppy는 어떤 프로그래밍 언어를 지원하나요?</summary>
+
+Peppy는 Rust와 Python을 지원합니다. 데몬과 각종 도구는 Rust로 구현되어 있으며, 두 언어의 노드 모두 생성된 `peppygen` 코드와 `peppylib` 런타임을 통해 동일한 `peppy.json5` 인터페이스를 사용합니다.
+
+</details>
+
+<details>
+<summary>내부적으로 어떤 기술을 사용하나요?</summary>
+
+Peppy는 [Rust](https://rust-lang.org/)로 작성되었습니다. 노드 간 통신에는 [honez](https://github.com/Peppy-bot/honez)([Zenoh](https://zenoh.io/)의 Peppy 포크)를 사용하고, 메시지는 [Cap'n Proto](https://capnproto.org/)로 인코딩하며, 컨테이너 노드는 [Apptainer](https://apptainer.org/) 위에서 실행됩니다(macOS에서는 Lima가 Linux VM을 제공합니다).
+
+</details>
+
+<details>
+<summary>서로 다른 머신의 Peppy 인스턴스끼리 통신할 수 있나요?</summary>
+
+네, 가능합니다. 코어 노드는 [페더레이션](/ko/advanced_guides/federation/)을 통해 하나의 통합 네트워크로 연결됩니다. 각 코어 노드가 자신의 머신을 관리하며, 한 번의 실행으로 여러 머신에 노드를 배치할 수 있습니다. 코디네이터가 모든 배포 구성을 한 번만 해석하고, 다른 머신들은 해석된 결과 그대로 실행합니다. 각 머신은 [`peppy platform enroll`](/ko/advanced_guides/platform/)로 동일한 프로젝트에 등록하여 같은 네트워크에 참여합니다.
+</details>
+
+<details>
+<summary>Peppy는 하위 호환성을 유지하나요?</summary>
+
+버전 1.0 전까지는 유지하지 않습니다. Peppy는 아직 알파/베타 단계에 있으므로, 하위 호환성을 유지하면 불필요한 복잡성이 늘어나고 핵심 개발에 집중할 여력이 분산되기 때문입니다.
+
+</details>
+
+<details>
+<summary>Peppy가 Windows를 지원할 계획이 있나요?</summary>
+
+없습니다. 공식 지원 대상은 Linux(x86_64 및 ARM64)와 macOS(Apple Silicon)로 제한됩니다.
+</details>
+
+<details>
+<summary>Peppy는 무료로 사용할 수 있나요?</summary>
+
+네. Peppy는 ROS 2와 동일한 [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0) 라이선스의 오픈 소스 소프트웨어입니다. 상용 제품이나 서비스를 포함해 무료로 사용, 수정, 배포할 수 있습니다.
+오픈 소스 코드와 함께 제공되는 [Peppy Platform](/ko/advanced_guides/platform/)을 사용하면 `peppy platform login`으로 로그인해 머신을 프로젝트에 등록할 수 있으며, `peppy platform peers`(프로젝트 클라우드 라우터의 피어 목록)와 `peppy platform status`(현재 머신의 등록 상태 및 라우터 연결 상태)로 머신을 모니터링할 수 있습니다.
+
+</details>
+
+<details>
+<summary>내가 변경한 내용과 무관해 보이는 오류로 실행이 실패했습니다. 어디서부터 확인해야 하나요?</summary>
+
+먼저 실행 명령을 내린 머신에서 `peppy repo list`를 실행하세요.
+
+- **기본 리포지토리**는 설치된 Peppy 릴리스(`peppy-release/<version>`)에 고정되어 있으므로 Peppy를 업그레이드하거나 다운그레이드할 때만 내용이 바뀝니다.
+- **브랜치 추적 리포지토리**는 `peppy repo refresh`를 실행할 때마다 갱신되므로, Peppy를 업그레이드하지 않았더라도 업스트림 병합에 의해 실행 구성이 달라질 수 있습니다.
+- **페더레이션 실행**은 항상 실행을 요청한 머신의 캐시에서 문서를 해석한 뒤 고정된 바이트를 다른 머신으로 전달합니다. 원격 머신의 오래되었거나 서로 다른 캐시는 실제 실행 내용에 영향을 주지 않습니다.
+- 단일 리포지토리 내의 **중복 식별자**는 게시 시점에 검출됩니다. `peppy repo index`는 중복된 `name:tag` 항목을 거부하고 충돌하는 두 매니페스트를 모두 표시합니다.
+
+자세한 내용은 [리포지토리 실패 시 동작](/ko/advanced_guides/repositories/#when-a-repository-fails)을 참고하세요.
+
+</details>
+
+<details>
+<summary><code>peppy repo refresh</code>가 업데이트하지 못한 리포지토리를 보고하는데, 계속 작업할 수 있나요?</summary>
+
+네, 대부분의 경우 계속 작업할 수 있습니다. 새로고침 실패는 문제가 발생한 리포지토리에만 격리됩니다.
+
+- 다른 모든 리포지토리는 정상적으로 새로고침됩니다.
+- 실패한 리포지토리는 **마지막으로 유효했던 항목을 유지**하므로 기존 실행은 계속 동작합니다.
+- 명령 자체는 성공으로 종료되며, 실패한 모든 리포지토리를 하나의 요약으로 보여 주고 `peppy repo refresh` 재시도를 안내합니다.
+
+출력에 표시된 실패 원인을 확인하세요.
+
+- **`unreachable`**: Peppy가 리포지토리를 읽지 못했습니다(네트워크 장애, 잘못된 ref, 마운트되지 않은 경로, 또는 커밋된 `peppy_repository.json5` 누락). 인덱스가 누락된 경우 해당 리포지토리에서 `peppy repo index`를 실행하고 생성된 파일을 커밋하세요.
+- **`conflict`**: Peppy가 리포지토리를 읽었지만, 커밋된 인덱스가 잘못되었거나 트리 내 파일과 일치하지 않습니다. 오류 메시지에 수정해야 할 파일이 표시됩니다.
+
+`peppy repo list`는 유지된 항목을 `[retained, last read <date>]`로 표시합니다. 몇 주 전의 오래된 구성을 모른 채 실행하지 않도록 이 날짜를 확인하세요.
+
+머신에서 해당 리포지토리를 한 번도 정상적으로 읽은 적이 없다면 대체할 캐시 항목이 없습니다. 리포지토리를 제외하면 문제가 해결될 때까지 해당 리포지토리가 제공하는 모든 항목이 제거됩니다.
+
+</details>
+
+<details>
+<summary><code>peppy</code> 명령이 데몬을 기다리는 동안 Ctrl+C를 누르면 어떻게 되나요?</summary>
+
+장시간 실행되는 CLI 명령(`peppy stack launch`, `build`, `join`, `remove`, `benchmark`; `peppy node add`, `build`, `run`; `peppy repo refresh`)은 각각 데몬의 목표(goal)를 추적합니다.
+
+| 입력 | 동작 | 종료 코드 |
+| --- | --- | --- |
+| **1번째 Ctrl+C** | 데몬에 취소 요청을 보냅니다. 데몬은 현재 단계에서 멈추고 정리 작업을 수행합니다(취소된 launch는 스택을 정리하고, 취소된 join은 롤백합니다). CLI는 정리가 끝날 때까지 대기하며(최대 타임아웃만 상한으로 적용) 결과를 보고합니다. | `5`(취소됨), `0`(이미 완료됨), 또는 `4`(실패). `peppy node add --run`처럼 연쇄 실행되는 명령은 항상 `130`으로 종료하고 남은 단계를 건너뜁니다. |
+| **2번째 Ctrl+C** | 취소가 데몬에 전달된 뒤 정리 작업 대기를 중단합니다(정리 작업은 백그라운드에서 계속 진행됩니다). | `130` |
+| **3번째 Ctrl+C** | CLI를 즉시 종료합니다. | `130` |
+
+터미널을 닫거나 CLI 프로세스를 종료해도 데몬 측 취소가 트리거됩니다.
+
+**타임아웃:** 각 명령은 클라이언트 측 워치독을 실행합니다. 워치독 시간 내에 데몬으로부터 출력이 없으면 CLI는 종료 코드 `1`로 종료하며, 이에 따라 데몬도 해당 목표를 취소합니다. 스택 명령은 단계별 유휴 타임아웃 예산(예: `--node-add-idle-timeout-secs`)도 데몬에 전달하며, 이를 초과하면 실패 유형 `timeout`으로 목표가 실패합니다.
+
+자세한 내용은 [Ctrl+C로 스택 명령 중지하기](/ko/guides/launch_files/#stopping-a-stack-command-with-ctrlc), [노드 명령이 조기 종료되는 경우](/ko/guides/node_stack/#when-a-node-command-ends-early), [기타 명령어의 종료 상태](/ko/advanced_guides/calling_instances/#exit-statuses-of-the-other-commands)를 참고하세요.
+
+</details>
+
+<details>
+<summary>LLM 친화적인 문서 버전이 있나요?</summary>
+
+네! LLM에 최적화된 문서 버전이 [`/llms.txt`](/llms.txt)(링크가 포함된 색인)와 [`/llms-full.txt`](/llms-full.txt)(전체 본문)로 제공됩니다. 이 파일들은 항상 최신 문서와 동기화됩니다.
+
+</details>

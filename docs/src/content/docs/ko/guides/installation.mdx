@@ -1,0 +1,186 @@
+---
+title: 설치
+description: 시스템에 Peppy를 설치하는 방법
+sidebar:
+  order: 2
+---
+
+import { Steps, Tabs, TabItem } from '@astrojs/starlight/components';
+
+`peppy`를 설치하려면 터미널에서 다음 명령을 실행하십시오.
+
+```sh
+curl -fsSL https://peppy.bot/install.sh | sh
+```
+
+지원 플랫폼:
+
+- **Linux (64비트 x86_64 또는 aarch64, glibc 2.38+)**: Ubuntu 24.04 이상(및 `/etc/os-release`의 `ID` 또는 `ID_LIKE`로 식별되는 파생 배포판), Debian 13 이상(`ID=debian`만 지원하며 Devuan 같은 Debian 파생 배포판은 지원하지 않음), 64비트 Raspberry Pi OS([Raspberry Pi](#raspberry-pi) 참조). Ubuntu 24.04에서 테스트되었습니다.
+- **macOS**: Apple Silicon.
+
+설치 스크립트는 패키지 아키텍처(64비트 커널에서도 32비트 유저랜드가 실행될 수 있으므로 `dpkg --print-architecture` 사용)와 glibc 버전(Ubuntu 파생 배포판은 독립적인 릴리스 번호를 사용하므로 `getconf GNU_LIBC_VERSION` 사용)을 확인합니다. 지원되지 않는 시스템(32비트, Ubuntu 22.04나 Debian 12처럼 glibc 2.38 미만인 환경, Fedora, Arch Linux 등)에서는 아무것도 변경하지 않고 정상 종료합니다.
+
+설치 스크립트가 구성하는 항목:
+
+- **CLI 바이너리**: `peppy`를 `PATH`에 배치합니다.
+- **컨테이너 사전 요구 사항 (Linux)**: `peppy container setup`을 실행하여 `uidmap`, `squashfs-tools`, `fuse2fs`를 설치하고, 사용자 네임스페이스가 제한된 환경에서는 AppArmor 프로필도 설정합니다([컨테이너](/ko/advanced_guides/containers/#setup-linux)). 이 과정은 최소 Docker 또는 Podman 이미지(`ubuntu:24.04`, `debian:trixie`) 내부에서도 동작합니다. 컨테이너 내부에서는 호스트 서비스 설정(D-Bus/linger)이 건너뛰어지며, 비-root 데몬은 압축이 해제된 이미지에서 컨테이너 노드를 실행합니다([overlayfs의 노드 이미지](/ko/advanced_guides/containers/#node-images-on-overlayfs)).
+- **백그라운드 서비스 및 리포지토리 인덱스**: `peppy` 사용자 서비스를 설치하고 기본 리포지토리를 인덱싱합니다. `PEPPY_NO_SERVICE_INSTALL=1`을 설정하면 두 단계를 모두 건너뛰며, 이 경우 `peppy repo init`과 `peppy repo update`를 실행하기 전까지 이름 기반 런치가 `nodes.json5 not found or empty` 오류로 실패합니다.
+
+:::note
+특정 버전을 설치하려면 `PEPPY_VERSION`을 설정하십시오.
+
+```sh
+curl -fsSL https://peppy.bot/install.sh | PEPPY_VERSION="v0.20.0" sh
+```
+:::
+
+다운로드하는 대신 로컬 릴리스 아카이브에서 설치하려면 다음과 같이 실행합니다.
+
+```sh
+curl -fsSL https://peppy.bot/install.sh | sh -s -- ./peppy-x86_64-unknown-linux-gnu.tgz
+```
+
+데몬이 이미 실행 중이면 설치 스크립트는 교체 전에 확인을 요청합니다. 비대화형 설치를 원하면 `PEPPY_FORCE_REINSTALL=1`을 설정하십시오.
+
+각 Peppy 릴리스는 해당 버전에 맞춰 게시된 허브 태그를 읽습니다([리포지토리](/ko/advanced_guides/repositories/) 참조). Peppy를 업그레이드하거나 다운그레이드하면 다음 데몬 시작 시 기본 허브 콘텐츠가 자동으로 업데이트됩니다.
+
+### Raspberry Pi [#raspberry-pi]
+
+지원되는 보드는 **BCM2712** SoC를 사용하는 **Raspberry Pi 5**, **Raspberry Pi 500**, **Compute Module 5**입니다. 설치 스크립트는 `/sys/firmware/devicetree/base`를 확인합니다(`compatible`에 `raspberrypi,`와 `brcm,bcm2712`가 모두 포함되어야 합니다). 구형 보드(Raspberry Pi 4, 3 등)는 OS와 무관하게 거부됩니다.
+
+지원되는 보드에서는 [Raspberry Pi Imager](https://www.raspberrypi.com/software/)를 통해 Debian 13(`trixie`) 이상 기반의 **Raspberry Pi OS (64-bit)**를 설치하거나, 위에 나열된 지원 Ubuntu/Debian 배포판을 설치하십시오. Raspberry Pi OS(`/etc/rpi-issue`로 감지)에서는 다음 중 하나에 해당하면 설치 스크립트가 변경 없이 중단됩니다.
+
+- 디바이스 트리에 Raspberry Pi 보드 정보가 없는 경우.
+- OS가 32비트인 경우(64비트 커널 위라도 `armhf` 유저랜드인 경우).
+- OS가 glibc 2.36을 포함하는 Debian 12(`bookworm`, Raspberry Pi Imager에서 Legacy로 표시됨) 기반인 경우.
+
+### 설치 스크립트 환경 변수 [#installer-environment-variables]
+
+| 변수 | 효과 |
+| --- | --- |
+| `PEPPY_VERSION` | 설치할 버전 (기본값: 최신 버전) |
+| `PEPPY_HOME` | 설치 경로 접두사 (기본값: `~/.peppy`) |
+| `PEPPY_BIN_DIR` | 바이너리 설치 디렉터리 (기본값: `$PEPPY_HOME/bin`) |
+| `PEPPY_REPOURL` | 다운로드 기본 URL (기본값: `https://peppy.bot`) |
+| `PEPPY_DOWNLOAD_URL` | 전체 다운로드 URL 재정의 |
+| `PEPPY_NO_PATH_UPDATE` | 셸 `PATH` 설정 업데이트 건너뛰기 |
+| `PEPPY_FORCE_REINSTALL` | 데몬이 실행 중일 때 확인 프롬프트 건너뛰기 |
+| `PEPPY_NO_ROOT_INSTALL` | `sudo`를 실행하거나 패키지를 설치하지 않음. 필수 컨테이너 패키지가 누락된 경우 설치 명령과 함께 실패(`fuse2fs`는 경고만 출력). AppArmor 설정은 `peppy container setup`으로 넘김. |
+| `PEPPY_NO_SERVICE_INSTALL` | 서비스 설치 및 리포지토리 초기화/새로 고침 건너뛰기 |
+| `PEPPY_NO_CONTAINER_SETUP` | Apptainer 컨테이너 설정 및 패키지 설치 건너뛰기 |
+
+## Peppy 업데이트 [#updating-peppy]
+
+기존 설치를 최신 릴리스로 업데이트하려면 다음 명령을 실행하십시오.
+
+```sh
+peppy update
+```
+
+`peppy update`는 아카이브를 다운로드하기 전에 최신 릴리스를 확인합니다. 이미 최신 릴리스가 설치되어 있으면 바이너리를 변경하거나 데몬을 재시작하지 않고 종료합니다. 새 릴리스가 있으면 `peppy update`는 다음 단계를 수행합니다.
+
+1. 릴리스 아카이브를 다운로드하고 gzip 체크섬을 검증합니다.
+2. 새 `peppy --version`을 실행하여, 새 바이너리가 이 머신에서 실행되지 않거나 설치하려는 릴리스가 아닌 경우 아무것도 변경하기 전에 중단합니다.
+3. 업데이트 범위(사용자 수준, 또는 sudo로 실행한 경우 시스템 전체)에 백그라운드 서비스가 설치되어 있으면 서비스를 중지하고 제거합니다.
+4. 설치 디렉터리의 `peppy`, `honezd`, 그리고 내장된 Apptainer 및 Lima를 교체합니다. 교체에 실패하면 이전 파일을 복원하고 서비스를 다시 시작합니다.
+5. Linux에서는 `peppy container setup`을 실행합니다.
+6. 기본 리포지토리를 동기화합니다(`peppy repo init`).
+7. 백그라운드 서비스를 중지했던 경우, 새 바이너리로 서비스를 다시 설치 및 시작한 뒤 리포지토리 인덱스를 새로 고칩니다(`peppy repo update`).
+
+5단계 또는 6단계에서 실패하더라도 7단계는 중단되지 않습니다. 5단계부터 7단계 중 실패한 단계가 있으면 `peppy update`는 완료되지 않은 각 단계와 이를 완료하기 위한 명령을 표시합니다. 시스템 전체 서비스가 설치되어 있는데 sudo 없이 `peppy update`를 실행했거나 설치된 서비스가 없는 경우, `peppy update`는 데몬을 재시작하거나 리포지토리 인덱스를 새로 고치지 않습니다. 실행 중인 데몬이 있다면 직접 재시작한 뒤 `peppy repo update`를 실행하십시오.
+
+`peppy update`는 위 표의 설치 스크립트 환경 변수를 읽습니다.
+
+- `PEPPY_NO_ROOT_INSTALL`: `peppy container setup` 대신 `peppy container status --packages`를 실행하고 sudo를 사용하지 않으며, 컨테이너 빌드에 필요한 패키지가 누락된 경우 실패합니다.
+- `PEPPY_NO_CONTAINER_SETUP`: 5단계를 건너뜁니다.
+- `PEPPY_NO_SERVICE_INSTALL`: 3, 6, 7단계를 건너뜁니다.
+
+백그라운드 데몬이 현재 사용자 노드를 실행 중인 경우 `peppy update`는 데몬을 중지하기 전에 확인을 요청합니다. 유휴 상태의 데몬은 확인 없이 재시작됩니다.
+
+업데이트가 완료되기 전에 중단된 경우(예: Ctrl-C), 다음 `peppy update` 실행 시 설치 디렉터리에 남은 파일들을 정리합니다. 하나의 설치에 대해 두 개의 `peppy update` 명령을 동시에 실행할 수 없습니다.
+
+사용 가능한 플래그:
+
+| 플래그 | 효과 |
+| --- | --- |
+| `--check` | 다운로드하거나 설치하지 않고 최신 릴리스만 확인 |
+| `--version <version>` | 특정 릴리스 버전 설치 (예: `peppy update --version v0.39.0`) |
+| `--force` | 이미 대상 버전이 설치되어 있어도 재설치 |
+| `-y`, `--yes` | 활성 사용자 노드가 실행 중일 때 확인 프롬프트 건너뛰기 |
+
+## 설치 확인 [#verifying-the-installation]
+
+서비스는 기본적으로 사용자 수준으로 설치됩니다. 시스템 전체에 설치하려면 sudo와 함께 `peppy service install`을 실행하십시오. 아래 예시는 기본 사용자 수준 설치를 전제로 합니다. 서비스가 실행 중인지 다음 명령으로 확인할 수 있습니다.
+
+<Tabs>
+  <TabItem label="Linux">
+    ```sh
+    systemctl --user status peppy
+    ```
+  </TabItem>
+  <TabItem label="macOS">
+    ```sh
+    launchctl list bot.peppy
+    ```
+  </TabItem>
+</Tabs>
+
+<details>
+<summary>**서비스 관리하기 (선택 사항)**</summary>
+
+`peppy`는 플랫폼에 독립적인 자체 서비스 관리 명령을 제공하며, 설치 스크립트 자체도 이 명령들을 실행합니다.
+
+```sh
+peppy service install     # install the background service
+peppy service stop        # stop it
+peppy service uninstall   # remove it
+```
+
+서비스를 설치하기 전에 `peppy service install`은 데몬이 시작 시 읽는 파일들, 즉 데몬 설정(`~/.peppy/conf/peppy_config.json5`), 플랫폼 등록 정보, 그리고 이 머신의 인증서를 먼저 읽습니다. 해당 파일들로 데몬을 시작할 수 없으면 데몬의 오류를 출력하며 중단하고 아무것도 설치하지 않습니다. 예를 들어 설정에 존재하지 않는 최상위 키가 있으면 해당 키와 파일 이름을 알리는 오류가 표시되고, 등록 정보를 읽을 수 없으면 이 머신을 다시 등록하는 방법을 안내하는 오류가 표시됩니다.
+
+플랫폼 자체 서비스 관리자를 통해 서비스를 직접 제어하려면 다음 명령을 사용하십시오.
+
+<Tabs>
+  <TabItem label="Linux">
+    서비스 시작:
+    ```sh
+    systemctl --user start peppy
+    ```
+
+    서비스 중지:
+    ```sh
+    systemctl --user stop peppy
+    ```
+
+    서비스 재시작:
+    ```sh
+    systemctl --user restart peppy
+    ```
+  </TabItem>
+  <TabItem label="macOS">
+    서비스 시작:
+    ```sh
+    launchctl load ~/Library/LaunchAgents/bot.peppy.plist
+    ```
+
+    서비스 중지:
+    ```sh
+    launchctl unload ~/Library/LaunchAgents/bot.peppy.plist
+    ```
+
+    서비스 재시작:
+    <Steps>
+    1. 서비스 언로드:
+       ```sh
+       launchctl unload ~/Library/LaunchAgents/bot.peppy.plist
+       ```
+
+    2. 서비스 다시 로드:
+       ```sh
+       launchctl load ~/Library/LaunchAgents/bot.peppy.plist
+       ```
+    </Steps>
+  </TabItem>
+</Tabs>
+
+</details>

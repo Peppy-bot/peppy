@@ -1,0 +1,150 @@
+---
+title: Inicio rápido
+description: Instala peppy y controla un OpenArm bimanual simulado desde tu navegador en tres pasos
+---
+
+import { Steps } from '@astrojs/starlight/components';
+import OpenArmStackGraph from '../../../components/OpenArmStackGraph.astro';
+import YouTubeEmbed from '../../../components/YouTubeEmbed.astro';
+import conceptsVideo from '../../../../concepts_video/upload.json';
+
+Tres pasos te llevan desde no tener nada instalado hasta controlar un [OpenArm](https://openarm.dev/) bimanual desde tu navegador. No hay ningún repositorio que clonar ni hardware robótico que conectar: los brazos, las pinzas y la física se ejecutan íntegramente en una simulación de MuJoCo en tu máquina.
+
+Esta página es una demostración, no un tutorial. Existe para que puedas ver una pila de peppy funcionando de extremo a extremo antes de aprender cómo se construye. Para aprender a montarla, empieza en [Instalación](/es/guides/installation/) y sigue las [guías](/es/guides/first_node/), que construyen una pila nodo a nodo a partir de un directorio vacío.
+
+Peppy funciona en Ubuntu 24.04 o posterior y las distribuciones de Linux basadas en él, en Debian 13 o posterior (x86_64/aarch64, probado en Ubuntu 24.04), en Raspberry Pi OS (64 bits, basado en Debian 13 o posterior) y en macOS (Apple Silicon). Entre las placas Raspberry Pi, funciona en Raspberry Pi 5, Pi 500 y Compute Module 5. Otras distribuciones de Linux, como Fedora y Arch Linux, no están soportadas, como tampoco Ubuntu 22.04, Debian 12, sistemas de 32 bits ni placas Raspberry Pi anteriores: el instalador se detiene en ellas antes de realizar ningún cambio.
+
+## Paso 1: Instala peppy [#step-1-install-peppy]
+
+<Steps>
+1. Ejecuta el instalador:
+
+   ```sh
+   curl -fsSL https://peppy.bot/install.sh | sh
+   ```
+
+   Coloca la CLI `peppy` en tu `PATH`, registra el servicio en segundo plano que compila y supervisa los nodos, y configura el entorno de contenedores [Apptainer](https://apptainer.org/) sobre el que se ejecutan los nodos de simulación.
+
+2. Confirma que tanto la CLI como el servicio están disponibles:
+
+   ```sh
+   peppy info
+   ```
+
+   Imprime la versión de la CLI y la configuración de contenedores, seguidas de un bloque `Daemon Info`. Ese bloque es la respuesta del servicio en segundo plano, por lo que verlo significa que todo está activo.
+
+   Para consultar únicamente la versión de la CLI sin contactar con el demonio, ejecuta `peppy --version` (o `-V`); imprime solo la versión directamente desde el binario.
+
+   Si tu shell indica `peppy: command not found`, aplica la actualización del `PATH` que imprimió el instalador (`source ~/.bashrc`, o el archivo que haya indicado) y vuelve a ejecutarlo. Los shells que abras después la recogerán automáticamente.
+</Steps>
+
+La guía de [Instalación](/es/guides/installation/) cubre la fijación de versiones, cómo omitir el servicio y cómo gestionarlo después.
+
+## Paso 2: Lanza el robot simulado [#step-2-launch-the-simulated-robot]
+
+Un lanzador es un único archivo que enumera todos los nodos de una pila robótica. Las piezas variables (como el simulador o la interfaz de control) se seleccionan en el momento del lanzamiento con `--with`.
+
+El instalador indexa el repositorio predeterminado `launchers-hub`, así que puedes lanzar [`openarm_simulation`](https://github.com/Peppy-bot/launchers-hub/blob/main/openarm/openarm_simulation.json5) por nombre y elegir MuJoCo como simulador. Por defecto, este lanzador despliega un OpenArm v2 simulado llamado `alpha` junto con el panel de control web:
+
+```sh
+peppy stack launch openarm_simulation --with mujoco
+```
+
+Este único comando añade, compila e inicia cuatro instancias de nodos en orden de dependencias:
+
+- **Simulación MuJoCo**: ejecuta la física y renderiza el mundo simulado.
+- **Inicializador del robot**: genera el modelo OpenArm v2 en la simulación y señala que está listo en cuanto se cargan todas las extremidades.
+- **Backbone**: coordina ambos brazos y empareja cada brazo y cada pinza con la simulación.
+- **Panel de control web**: sirve la interfaz web para pilotar el robot.
+
+`alpha` es el nombre de esta copia del robot y actúa como prefijo de sus identificadores de instancia (por ejemplo, `alpha_backbone_inst`). Cuando la pila está lista, el comando imprime `Launch complete` y termina. Reemplazar la pila es el comportamiento predeterminado de `launch`; usa `peppy stack join` más adelante para añadir más [copias](/es/guides/launch_files/#copies) a la pila en ejecución.
+
+Los nodos siguen ejecutándose bajo el servicio en segundo plano de Peppy, por lo que puedes cerrar este terminal sin detenerlos.
+
+:::note[Esta es la pila de nodos que acabas de lanzar]
+Cada círculo es una instancia en ejecución y cada flecha es una conexión entre dos instancias. Juntos forman la [pila de nodos](/es/reference/concepts/#node-stack): el conjunto de nodos gestionados por el servicio en segundo plano. Ejecuta `peppy stack list` para ver el mismo grafo en forma de tablas.
+
+<OpenArmStackGraph />
+:::
+
+:::note
+El primer lanzamiento descarga la imagen de contenedor de MuJoCo (unos cientos de megabytes) y la convierte en una imagen local de Apptainer, por lo que tarda unos minutos. Los lanzamientos posteriores reutilizan la imagen en caché.
+
+El progreso de descarga, las escrituras en disco, el uso de CPU y el progreso de Cargo reinician el temporizador de inactividad de compilación, de modo que una red lenta o una compilación larga no vencerán por sí solas. Si una compilación personalizada permanece legítimamente en silencio durante varios minutos (sin salida, sin escrituras en disco y sin uso de CPU), aumenta el límite con `--node-build-idle-timeout-secs`.
+:::
+
+## Paso 3: Controla los brazos [#step-3-drive-the-arms]
+
+El lanzamiento termina mostrando las páginas que sirve la pila bajo `Web pages:`, con una URL por cada dirección de la máquina:
+
+```
+Web pages:
+  alpha_commander_inst (openarm_web_commander:v1) @cn-sweet-edison
+    panel   http://127.0.0.1:8765
+            http://100.123.58.116:8765
+  simulation_inst (sim_mujoco:v1) @cn-sweet-edison
+    viewer  http://127.0.0.1:23818
+            http://100.123.58.116:23818
+```
+
+Abre ambas páginas, cada una en una pestaña del navegador:
+
+| Página | Dirección | Qué es |
+|---|---|---|
+| `viewer` | **http://localhost:23818** | el visor de MuJoCo, que muestra ambos brazos en el mundo simulado |
+| `panel` | **http://localhost:8765** | el panel de control `openarm_web_commander` |
+
+Colócalas una al lado de la otra. El panel se abre en modo **Streaming**, con una tarjeta por brazo: pulsa **Enable** en uno, desliza cualquiera de sus controles articulares o el control de la pinza y ese lado seguirá tus entradas en directo en el visor. El selector de modo ofrece otros tres modos para probar cuando los brazos ya se muevan: **Actions** para un movimiento controlado hacia un objetivo que tú compones, **Gestures** para una coreografía predefinida y **Motors** para una vista de solo lectura del estado de salud de cada motor.
+
+Un gesto no requiere pulsar **Enable**: abre **Gestures** y haz clic en **Wave**. El robot levanta su brazo derecho y saluda, mientras la biblioteca de gestos muestra el progreso hasta volver al reposo.
+
+![El visor de MuJoCo junto al panel web commander: al hacer clic en Wave en la pestaña Gestures, el OpenArm v2 simulado levanta el brazo derecho y saluda](../../../assets/openarm_wave.webp)
+
+Para apagarlo todo, detén las instancias una por una:
+
+```sh
+peppy node stop alpha_commander_inst
+```
+
+O desmonta toda la pila de una vez, lo que detiene cada instancia y vacía la pila:
+
+```sh
+peppy stack reset
+```
+
+<details>
+<summary>**Si algo no arranca**</summary>
+
+**El visor o el panel no cargan.** La simulación continúa inicializándose durante unos instantes después de `Launch complete`. Espera unos segundos y luego ejecuta `peppy stack list`: cada instancia debe mostrar `running` en `STATUS` y `healthy` en `HEALTH`. Para investigar una de ellas:
+
+```sh
+peppy node info sim_mujoco:v1
+```
+
+Imprime el estado y la salud de la instancia junto con la ruta a su registro de ejecución, que es el archivo que debes consultar cuando el estado por sí solo no explica el problema.
+
+**El panel no carga y `alpha_commander_inst` no está en ejecución.** El puerto 8765 está ocupado, normalmente por una instancia anterior que sigue activa. Encuéntrala con `peppy stack list` y detenla con `peppy node stop <instance_id>`; después vuelve a lanzar.
+
+**El visor no está en el puerto 23818.** Otro proceso ocupa ese puerto, así que la simulación tomó uno elegido por el sistema operativo. Las líneas `viewer` bajo `Web pages:` muestran las direcciones en las que sirve, y `peppy node info sim_mujoco:v1` las vuelve a listar. Para fijar un puerto, establece `viewer_port` en los `arguments` de la instancia de simulación (resuelve el lanzador a un archivo con `peppy stack resolve openarm_simulation --with mujoco`, edítalo y lanza ese archivo).
+
+**Una compilación falla en Linux.** Apptainer necesita paquetes de la distribución y espacios de nombres de usuario sin privilegios, que el instalador suele configurar. Compruébalo con `peppy container status` y repáralo con `peppy container setup` (consulta [Contenedores](/es/advanced_guides/containers/)).
+
+**El lanzamiento falla con `Dependencies missing from nodes cache` o `nodes.json5 not found or empty`.** El índice local está desactualizado o nunca se generó. Ejecuta `peppy repo refresh` y vuelve a lanzar.
+
+</details>
+
+## Los conceptos de Peppy [#the-concepts-of-peppy]
+
+Este vídeo de diez minutos explica la pila que acabas de lanzar: qué es un nodo y cómo un único archivo lo declara, cómo los nodos forman una pila, para qué sirven los contratos y los lanzadores, y cómo la misma pila pasa de una simulación a un robot real, en una sola máquina o en varias. [Conceptos](/es/reference/concepts/) define los mismos términos por escrito.
+
+<YouTubeEmbed id={conceptsVideo.youtube_id} title="Los conceptos de Peppy" />
+
+## Cómo continuar [#where-to-go-next]
+
+Acabas de ejecutar una pila ensamblada por otra persona. Para construir la tuya propia:
+
+- [Instalación](/es/guides/installation/): la referencia completa de instalación, incluida la gestión del servicio
+- [Crear tu primer nodo](/es/guides/first_node/): escribe y ejecuta un nodo desde cero, en Rust o en Python
+- [Archivos de lanzamiento](/es/guides/launch_files/): el formato de lanzador detrás del comando que acabas de ejecutar
+- [Repositorios](/es/advanced_guides/repositories/): de dónde resuelve peppy los nombres de nodos y lanzadores, y cómo añadir los tuyos
+- [Conceptos](/es/reference/concepts/): definición de nodos, instancias, contratos y la pila

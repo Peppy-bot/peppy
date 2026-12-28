@@ -1,0 +1,225 @@
+---
+title: OpenTelemetry 로그 내보내기
+description: 데몬의 launch, add, build, run, stack 로그를 OTLP/HTTP를 통해 OpenTelemetry 로그 레코드로 내보내는 방법을 설명합니다
+sidebar:
+  order: 22
+---
+
+데몬은 자신의 머신에 로그 파일을 기록합니다. 각 `peppy stack launch`, `build`, `join`, `remove`에 대한 런치 로그, 각 노드의 add 로그와 build 로그, 각 인스턴스의 run 로그, 그리고 스택 로그입니다. `otlp_endpoint`를 설정하면 데몬은 이 파일들에 기록하는 각 줄을 표준 OTLP/HTTP를 통해 [OpenTelemetry](https://opentelemetry.io/) 로그 레코드로도 내보냅니다. 이를 통해 모든 머신의 로그를 한곳에 모아 노드별 및 머신별로 필터링할 수 있습니다.
+
+내보내기 기능은 기본적으로 꺼져 있습니다. 이를 켜는 유일한 설정은 `otlp_endpoint`이며, 레코드는 오직 해당 URL로만 전송됩니다. 데몬은 `OTEL_*` 환경 변수를 읽지 않고, 리디렉션을 따르지 않으며, 환경의 프록시도 사용하지 않습니다.
+
+## 내보내기 켜기 [#turning-it-on]
+
+[데몬 설정](/ko/advanced_guides/daemon_config/#otlp_endpoint-export-the-log-files)에서 `otlp_endpoint`를 OpenTelemetry 콜렉터 또는 수집기(intake)의 OTLP/HTTP URL로 설정하고 데몬을 재시작하십시오.
+
+```json5
+otlp_endpoint: "http://localhost:4318",
+```
+
+이 값은 콜렉터 또는 수집기의 기본 URL이며, 데몬은 `<otlp_endpoint>/v1/logs`로 POST 요청을 보냅니다. 경로가 이미 `/v1/logs`로 끝나는 URL은 후행 슬래시 없이 해당 URL 그대로 전송 대상이 됩니다. 요청에는 protobuf 본문(`Content-Type: application/x-protobuf`)이 담깁니다.
+
+내보내기가 켜져 있으면 `peppy service serve`는 시작 시 다른 출력 줄과 동일한 접두사를 붙여 다음 한 줄을 출력합니다.
+
+```
+Exporting the log files to localhost:4318 over OTLP/HTTP
+```
+
+### 같은 머신에서 OpenTelemetry Collector 실행하기 [#an-opentelemetry-collector-on-the-same-machine]
+
+일반적인 구성은 로봇에 콜렉터를 두는 것입니다. 콜렉터는 루프백으로 레코드를 받아 로그를 보관할 곳으로 전달합니다. 다음 설정은 수신한 각 레코드를 그대로 출력하므로 내보내기 동작을 확인하기에 충분합니다.
+
+```yaml
+# collector.yaml
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 127.0.0.1:4318
+
+exporters:
+  debug:
+    verbosity: detailed
+
+service:
+  pipelines:
+    logs:
+      receivers: [otlp]
+      exporters: [debug]
+```
+
+```sh
+docker run --rm --network host \
+  -v "$PWD/collector.yaml:/etc/otelcol-contrib/config.yaml" \
+  otel/opentelemetry-collector-contrib:latest
+```
+
+레코드를 외부로 전달하려면 콜렉터에 백엔드용 익스포터를 설정하십시오. `file_storage` 확장을 함께 사용하면 콜렉터가 아직 전달하지 못한 레코드를 디스크에 보관하므로, 백엔드 장애나 콜렉터 재시작이 발생해도 유실되지 않습니다. 컨테이너로 실행하는 콜렉터는 해당 디렉터리를 호스트에서 마운트해야 합니다.
+
+```yaml
+# collector.yaml
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 127.0.0.1:4318
+
+extensions:
+  file_storage:
+    directory: /var/lib/otelcol/storage
+    create_directory: true
+
+exporters:
+  otlphttp:
+    endpoint: https://otlp.example.com
+    headers:
+      x-api-key: ${env:OTLP_API_KEY}
+    sending_queue:
+      storage: file_storage
+
+service:
+  extensions: [file_storage]
+  pipelines:
+    logs:
+      receivers: [otlp]
+      exporters: [otlphttp]
+```
+
+콜렉터는 레코드를 드롭하거나 샘플링하고, 환경 이름 같은 속성을 추가하며, 머신 외부로 나가기 전에 노드 출력에서 민감 정보를 마스킹하고, 프록시를 통해 백엔드에 도달하기 위한 지점이기도 합니다.
+
+## 내보내지는 항목 [#what-is-exported]
+
+로그 파일의 각 항목은 하나의 OpenTelemetry 로그 레코드가 됩니다. 일반적으로 항목은 한 줄입니다. 명령이 실패하면 파일 항목에 `--- stderr (last lines) ---` 아래로 마지막 stderr 줄들이 인용되어 붙지만, 해당 줄들은 명령 자체의 로그에서 이미 개별적으로 내보내지므로 내보내는 레코드에서는 이 인용 줄들이 생략됩니다.
+
+| 로그 | 파일 | 레코드에 포함되는 내용 |
+|---|---|---|
+| Launch | `~/.peppy/logs/launch/` | `peppy stack launch`, `build`, `join`, `remove`의 단계, 경고 및 오류 |
+| Add | `~/.peppy/logs/add/` | `peppy node add`가 출력하는 단계 및 실패 오류 |
+| Build | `~/.peppy/logs/build/` | 빌드 명령과 그 출력 |
+| Run | `~/.peppy/logs/run/` | 실행 명령과 인스턴스 출력 |
+| Stack | `~/.peppy/stack_log.log` | 인스턴스 수명 주기 이벤트: 예기치 않은 종료(`finished` 또는 `failed`), `healthy`/`unhealthy` 전환, [선언된 주기 미만으로 떨어진 토픽](/ko/advanced_guides/stack_topics/#a-topic-below-its-declared-rate) 및 복구, 헬스 강제 종료(및 메시징 장애로 보류된 강제 종료), 재시작 이벤트(예약, 완료, 시작 실패, 거부 또는 `max_restarts` 도달), 그리고 내보내기 폐기 보고 |
+
+`peppy node stop`, `peppy node add`를 통한 덮어쓰기, 스택 런치/제거/리셋, 데몬 종료, 또는 (인스턴스 소유권을 확보한 이후의) `peppy node remove`로 인한 의도된 종료는 스택 로그에 기록되지 않습니다. 단, `peppy node remove`가 인스턴스 소유권을 확보하기 전 종료 요청 중에 발생한 종료는 여전히 기록됩니다.
+
+로컬 로그 파일은 내보내기 설정과 무관하게 원래의 경로, 형식 및 전체 내용을 그대로 유지합니다. 다음 줄들은 로컬 파일에만 남고 내보내지 **않습니다**.
+
+- **런치 로그에 반복된 노드 줄:** 런치 로그는 시작하는 노드들의 add/build/run 줄을 함께 담습니다. 이 줄들은 각 노드의 자체 로그에서 한 번 내보내집니다.
+- **다른 머신에서 중계된 줄:** [페더레이션 런치](/ko/advanced_guides/federation/)에서는 코디네이터의 런치 로그에 원격 데몬의 줄이 포함됩니다. 각 데몬은 자신의 `otlp_endpoint`가 설정되어 있을 때 자신의 로컬 로그를 직접 내보냅니다.
+- **진행률 덮어쓰기 및 빈 줄:** 덮어써진 진행 표시줄 조각과 터미널 이스케이프 시퀀스를 제거한 뒤 공백만 남는 줄.
+- **`otlp_min_severity` 미만의 줄:** `otlp_min_severity`가 설정된 경우 필터링됩니다.
+
+반복되는 전송 및 빌드 진행률 샘플(예: `received 120/480 objects`, `Build progress: 463.6 MB written`)은 터미널에만 표시되며 로그 파일에도 기록되지 않고 내보내지지도 않습니다. 데몬 stdout(`peppy service serve`)과 Honez 라우터 로그 역시 내보내지지 않습니다.
+
+## 레코드의 필드 [#the-fields-of-a-record]
+
+각 레코드는 하나의 리소스에 속합니다. 한 데몬의 모든 레코드는 `service.name`을 제외한 모든 리소스 속성이 동일합니다.
+
+| 리소스 속성 | 값 |
+|---|---|
+| `service.name` | 해당 줄이 속한 노드의 이름, 또는 어떤 노드에도 속하지 않는 줄의 경우 `peppy` |
+| `service.namespace` | 데몬의 코어 노드 이름 |
+| `host.name` | 머신의 호스트 이름, 데몬이 읽을 수 없는 경우 `unknown` |
+| `peppy.core_node.name` | 데몬의 코어 노드 이름 |
+| `peppy.version` | peppy 버전 |
+
+로그가 노드에 속하면 해당 줄도 그 노드에 속합니다. build 로그와 run 로그의 모든 줄, 특정 인스턴스에 관한 stack 로그의 각 줄, 그리고 데몬이 노드를 식별한 이후의 add 로그 줄이 여기에 해당합니다. 디렉터리, 리포지토리 항목 또는 런처에서 수행하는 add는 첫 줄부터 노드를 알고 있으며, 의존성이 있는 노드의 add 로그는 의존성에 관한 줄까지 포함해 해당 노드에 속합니다. git 또는 HTTP URL에서의 add는 노드 설정을 읽은 시점에 노드를 알게 되며, 그 이전 단계의 줄들은 `service.name`으로 `peppy`를 가집니다.
+
+| 레코드 필드 | 값 |
+|---|---|
+| Body | 타임스탬프, 파일 마커, 터미널 이스케이프 시퀀스를 제거한 줄 텍스트. 본문은 16 KiB에서 잘립니다 |
+| Severity number, severity text | [심각도](#severity) 참조 |
+| Observed time | 데몬이 해당 줄을 기록하거나 읽은 시각(UTC, 데몬 클록 기준) |
+| Time | 데몬이 직접 작성한 줄의 경우 Observed time과 동일한 시각. 데몬이 자체 클록을 알 수 없는 노드 출력 및 빌드 출력에서는 설정되지 않음 |
+| `peppy.log` | `launch`, `add`, `build`, `run` 또는 `stack` |
+| `peppy.stack.action` | 런치 로그 레코드에 설정되며 `launch`, `build`, `join` 또는 `remove` |
+| `peppy.node.name`, `peppy.node.tag` | 로그가 노드에 속하는 경우 해당 노드 정보 |
+| `peppy.instance.id` | run 로그 레코드와 인스턴스에 관한 stack 로그 레코드에 설정되는 인스턴스 ID |
+| `peppy.launch.id` | 특정 런치를 위해 작성된 로그인 경우 해당 런치 ID |
+| `log.iostream` | 노드 및 빌드 출력에서 `stdout` 또는 `stderr` |
+| `log.file.path` | 로그 파일 경로 |
+| `peppy.body.truncated` | 본문이 잘린 레코드에서 `true` |
+
+### 노드별 및 머신별 필터링 [#filtering-by-node-and-by-machine]
+
+`service.name`은 해당 노드에 관한 모든 레코드(add, build, 인스턴스 출력 및 상태 변화)에서 노드 이름을 나타냅니다. `service.namespace`는 머신을 나타냅니다. 모든 네임스페이스에 걸쳐 하나의 `service.name`을 조회하면 플릿 전체에서 특정 노드를 추적할 수 있고, 하나의 `service.namespace`를 조회하면 해당 머신이 기록한 모든 로그를 볼 수 있습니다.
+
+### 심각도 [#severity]
+
+데몬이 직접 기록한 줄은 고정된 심각도를 가집니다.
+
+- **`ERROR`**: 오류, `failed` 종료, `start failed`, `restart refused`, `` `max_restarts` reached ``.
+- **`WARN`**: 경고, `unhealthy` 인스턴스, 선언된 주기 미만의 토픽, `restarting` 이벤트, 헬스 강제 종료, 장애로 보류된 강제 종료.
+- **`INFO`**: 데몬이 직접 작성한 그 외 모든 줄.
+
+노드 출력과 빌드 출력에서는 선택적 타임스탬프 뒤에 나오는 첫 단어를 파싱합니다.
+
+| 줄 | 심각도 |
+|---|---|
+| `2026-09-21T23:33:54.318976Z  WARN node::control: scouting delay elapsed` (Rust `tracing`) | `WARN` |
+| `2026-09-21 16:33:46,774 - ERROR - the arm stopped` (Python `logging`) | `ERROR` |
+| `WARNING:root:battery low` (Python `logging`, 기본 형식) | `WARN` |
+| `error[E0308]: mismatched types` 및 `warning: unused variable` (cargo) | `ERROR` 및 `WARN` |
+| `FATAL:   could not open image` (Apptainer) | `FATAL` |
+| `hello world count 3` | 없음 |
+
+뒤에 `:` 또는 `[`가 오는 단어는 대소문자를 구분하지 않고 일치시키며, 뒤에 공백이나 `]`가 오는 단어는 `Error handling is on` 같은 일반 문장이 오분류되지 않도록 모두 대문자일 때만 일치시킵니다. `WARNING`은 `WARN`으로, `CRITICAL`은 `FATAL`로 매핑됩니다. 실제 출력된 원래 단어는 `severity_text`로 유지되며, 인식된 레벨이 없는 줄은 severity number를 설정하지 않습니다.
+
+## `otlp_min_severity`: 내보낼 최소 심각도 [#otlp_min_severity-the-lowest-severity-exported]
+
+[데몬 설정](/ko/advanced_guides/daemon_config/#otlp_min_severity-lowest-exported-severity)의 `otlp_min_severity`는 데몬이 내보낼 최소 심각도를 지정합니다. `"trace"`, `"debug"`, `"info"`, `"warn"` 중 하나이거나, 모든 줄을 내보내는 `null`(기본값)입니다.
+
+```json5
+otlp_min_severity: "info",
+```
+
+`otlp_min_severity`보다 낮은 줄은 노드가 출력했든 데몬이 기록했든 로컬 로그 파일에만 남습니다. 레벨을 출력하지 않는 줄은 항상 내보내집니다. 노드가 고속 루프에서 debug 레벨 로그를 다량 출력할 때 다른 로그를 위해 내보내기 큐의 여유 공간을 확보하려면 이 옵션을 설정하십시오.
+
+## 요청 헤더 [#request-headers]
+
+API 키나 테넌트 정보가 필요한 수집기는 이를 요청 헤더로 받습니다. 헤더는 `~/.peppy/conf/otlp_headers.json5`에 헤더 이름과 값으로 이루어진 JSON5 객체로 작성합니다.
+
+```json5
+{
+  "x-api-key": "<key>",
+}
+```
+
+이 파일은 소유자만 읽을 수 있게 생성하십시오. 데몬은 `credentials.json5`와 마찬가지로 파일을 읽을 때마다 권한을 소유자 전용(`0600`)으로 설정하며, `otlp_endpoint`가 설정되어 있을 때만 파일을 읽습니다. 헤더 값은 어떠한 로그 파일이나 오류 메시지, `peppy service serve` 출력에도 나타나지 않습니다. 파일을 파싱할 수 없으면 데몬은 시작 시 파일 이름과 오류 원인(구문 오류의 줄과 열, 유효하지 않은 헤더 이름, 헤더에 담을 수 없는 값, 또는 중복된 헤더 이름)을 알리며 중지합니다.
+
+엔드포인트가 `401` 또는 `403`으로 응답하면 데몬은 파일을 다시 읽습니다. 헤더가 변경되었다면 새 헤더로 요청을 다시 보내므로 데몬을 재시작하지 않고도 키를 교체(rotate)할 수 있습니다. 파일에 새 키를 기록하면 이전 키가 거부되는 첫 요청에서 새 키가 즉시 반영됩니다.
+
+헤더는 반드시 `https`로 전송하십시오. `otlp_endpoint`가 다른 머신을 가리키는 일반 `http`이면서 헤더 파일에 헤더가 들어 있으면 `peppy service serve`가 시작 시 경고를 출력합니다. 같은 머신의 콜렉터로 보내는 일반 `http`는 루프백에 머무릅니다.
+
+## 엔드포인트에 연결할 수 없는 경우 [#when-the-endpoint-is-unreachable]
+
+엔드포인트의 상태와 무관하게 `peppy node add`, `build`, `run` 및 `peppy stack launch`는 정상적으로 진행됩니다. 로그 파일이 먼저 기록되며 내보내기를 기다리지 않습니다.
+
+- **재시도.** 응답이 없거나 `429`, `502`, `503`, `504` 응답을 받은 요청은 대기 후 재전송됩니다. 첫 대기 시간은 0.5초에서 1초 사이이며, 이후 매번 최대 두 배씩 늘어나 최대 30초까지 증가합니다. 초 단위 숫자가 담긴 `Retry-After` 헤더가 있으면 최대 30초 범위 내에서 대기 시간을 늘립니다. 응답이 없던 요청이 재전송되므로 네트워크 장애 이후 콜렉터나 수집기가 동일한 레코드를 두 번 받을 수 있습니다.
+- **큐.** 아직 전송되지 않은 레코드는 메모리에 최대 16 MiB까지 대기합니다. 스택 로그는 별도의 여유 공간을 추가로 가지므로 빌드 출력이나 노드 출력 때문에 인스턴스의 `failed` 레코드가 밀려나지 않습니다.
+- **폐기.** 큐가 가득 찬 상태에서 도착한 레코드는 폐기됩니다. 엔드포인트가 영구적으로 거부한 요청의 레코드도 폐기됩니다(헤더 파일이 변경되지 않았거나 다시 읽을 수 없는 상태에서의 `401` 또는 `403`, 그리고 `400`, `404`, 리디렉션 등 성공이 아닌 기타 모든 응답). 다음 요청이 전달되거나 거부될 때 데몬은 스택 로그에 다음 한 줄을 기록하고 이를 내보냅니다.
+
+  ```
+  [2026-10-02T14:03:11.209+00:00] Log export discarded 4096 records while the queue was full or the endpoint refused requests
+  ```
+
+  데몬은 이 줄을 최대 1분에 한 번 기록하며, 종료 시 이전 기록 이후 폐기된 레코드에 대해 한 번 더 기록합니다(마지막 줄은 스택 로그 파일에만 기록됩니다). 이 줄은 경고 심각도를 가지며 `otlp_min_severity`의 최댓값이 `"warn"`이므로 어떤 설정에서도 내보내집니다.
+- **데몬 중지.** 데몬이 중지되거나 재시작될 때는 큐에 남아 있는 레코드를 요청당 1회 시도로 최대 3초 동안 전송하고 나머지는 폐기합니다.
+
+한번 폐기된 레코드는 나중에 다시 내보내지 않으며, 내보내기가 꺼져 있던 동안 작성된 줄도 내보내지 않습니다. 해당 내용은 로컬 로그 파일에 남아 있습니다.
+
+`peppy service serve`는 내보내기 중 발생한 문제를 요청이 다시 성공할 때까지 오류 유형별로 한 번씩 출력합니다.
+
+```
+OTLP log export to collector.lan:4318: cannot connect (Connection refused (os error 111)); retrying
+OTLP log export to collector.lan:4318 recovered
+OTLP log export to otlp.example.com: the endpoint refused the request (401) and its records are discarded; check /home/ubuntu/.peppy/conf/otlp_headers.json5
+OTLP log export to otlp.example.com: the endpoint refused the request (404) and its records are discarded; set otlp_endpoint to the base URL of the collector, such as http://localhost:4318
+```
+
+## 머신 외부로 전송되는 내용 [#what-leaves-the-machine]
+
+노드 출력과 빌드 출력은 출력된 그대로 내보내집니다. 비밀 값을 출력하는 노드는 그 비밀 값을 내보내게 되고, 토큰을 출력하는 빌드 역시 토큰을 내보냅니다. 민감 정보가 중요하다면 머신 내부의 콜렉터에서 마스킹하십시오.
+
+데몬이 직접 기록하는 줄에는 git 또는 HTTP 소스의 자격 증명이 포함되지 않습니다. 데몬은 로그 파일과 레코드 모두에서 이러한 URL의 비밀번호와 쿼리 문자열을 제거하고, `ssh` URL이 아닌 경우 사용자 이름도 제거하여 기록합니다. 노드의 `build_cmd`와 `run_cmd` 명령은 노드 설정에 적힌 그대로 기록됩니다.
+
+빌드 로그는 다른 로그에 비해 압도적으로 크기가 큽니다. 컨테이너 빌드는 몇 초 만에 수만 줄을 출력하며 대부분 심각도 레벨이 없습니다. 빌드 출력을 원격에 보관할 필요가 없다면 콜렉터에서 `peppy.log` 기준으로 필터링하십시오.

@@ -1,0 +1,108 @@
+---
+title: Parámetros de nodos
+description: Aprende a pasar parámetros de inicio a los nodos
+sidebar:
+  order: 5
+---
+import { Code, Steps, Tabs, TabItem } from '@astrojs/starlight/components';
+
+import helloWorldParamRust from '../../guides/snippets/rust/hello_world_param/src/main.rs?raw';
+import helloWorldParamRustConfig from '../../guides/snippets/rust/hello_world_param/peppy.json5?raw';
+
+import helloWorldParamPython from '../../guides/snippets/python/hello_world_param/src/hello_world_param/__main__.py?raw';
+import helloWorldParamPythonConfig from '../../guides/snippets/python/hello_world_param/peppy.json5?raw';
+
+A veces querrás ejecutar varias instancias del mismo nodo con diferentes parámetros de entrada. Por ejemplo, un nodo de cámara podría apuntar a `/dev/video0` en tu sistema mientras otro apunta a `/dev/video1`.
+Los parámetros te permiten ejecutar varias instancias del mismo nodo con diferentes ajustes de entrada.
+
+## Agregar parámetros [#adding-parameters]
+
+En una nueva carpeta, inicializa un nuevo nodo:
+
+<Steps>
+1. Inicializa el nodo:
+   <Tabs>
+     <TabItem label="Python">
+       ```sh
+       peppy node init --toolchain uv hello_world_param "A node that publishes a greeting to the name that its parameter gives, with a count, every 3 seconds."
+       ```
+     </TabItem>
+     <TabItem label="Rust">
+       ```sh
+       peppy node init --toolchain cargo hello_world_param "A node that publishes a greeting to the name that its parameter gives, with a count, every 3 seconds."
+       ```
+     </TabItem>
+   </Tabs>
+
+2. Entra en el directorio:
+   ```sh
+   cd hello_world_param
+   ```
+</Steps>
+
+Luego modifica la configuración de `peppy.json5` para que quede así:
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={helloWorldParamPythonConfig} lang="json5" title="peppy.json5" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={helloWorldParamRustConfig} lang="json5" title="peppy.json5" />
+  </TabItem>
+</Tabs>
+
+Observa la nueva clave `parameters` dentro de la sección `execution`, que declara el esquema de parámetros que el nodo acepta en tiempo de ejecución.
+
+## Sincronizar las interfaces [#synchronizing-the-interfaces]
+
+Ahora intentemos crear una nueva instantánea de nuestro nodo en la pila de nodos:
+```sh
+peppy node add .
+```
+
+Obtendrás un error similar a este:
+```text
+Error: Codegen fingerprint verification failed: Node config fingerprint mismatch: expected 9a58e1936c52c83d47d31621108e32bb78d2197c2d1989f0001e945a754e29a8, got ca1b1d51711a782db3152a723c6cdc255191c2a1721c7a19088e878fc9879c39. 
+The config may have been modified after code generation. Run `node sync` to update the peppygen lib on your node.
+```
+
+Este error ocurre porque cualquier cambio en `peppy.json5` debe sincronizarse primero con las interfaces generadas. Esta protección garantiza que `peppy.json5` se mantenga **siempre** sincronizado con el comportamiento real del nodo.
+Para actualizar las interfaces, ejecuta:
+```sh
+peppy node sync
+```
+
+Esto garantiza que `peppy node add .` tendrá éxito en la próxima ejecución. Como alternativa, pasa `--sync` (o `-s`) directamente a `peppy node add` para ejecutar la sincronización como parte de la adición: `peppy node add . --sync`. Antes de hacerlo, modifiquemos primero el código fuente.
+
+## Usar el parámetro [#using-the-parameter]
+
+Ahora que hemos sincronizado nuestro proyecto, podemos usar el nuevo parámetro en el archivo principal modificándolo así:
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={helloWorldParamPython} lang="python" title="src/hello_world_param/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={helloWorldParamRust} lang="rust" title="src/main.rs" />
+  </TabItem>
+</Tabs>
+
+A continuación, agrega el nodo a la pila:
+```sh
+peppy node add .
+```
+
+:::note
+Si un nodo en la pila comparte el mismo nombre y etiqueta, volver a ejecutar `peppy node add` lo sobrescribe; la sobrescritura solo se rechaza cuando la nueva adición cambia las interfaces del nodo mientras otros nodos dependen de él. Esto hace que iterar durante el desarrollo sea directo y sencillo.
+:::
+
+Para verificar que el nodo se agregó correctamente, inspecciona la pila:
+```sh
+peppy stack list
+```
+
+:::note
+Si abres el proyecto del nodo en tu IDE, deberías ver autocompletado para las interfaces generadas. Esto se debe a que Peppy transforma la configuración `peppy.json5` en enlaces para el lenguaje de programación objetivo.
+:::
+
+Para la sintaxis completa del esquema de parámetros (declaraciones en forma larga, valores `$default`, semántica de completado de grupos y arreglos), consulta la [Referencia de parámetros](/es/reference/parameters/).
