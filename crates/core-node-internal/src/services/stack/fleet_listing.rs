@@ -3,8 +3,8 @@
 //! coordinates with its kind, its clock, its robot commander, its instances
 //! and its contracts; the contracts of each option and feature that a
 //! `robot_membership` scope of the launch names, with their pinned documents
-//! as the nodes of the stack hold them; and each node with the manifest and
-//! the commit that each machine runs.
+//! as the nodes of the stack hold them; and each node with the endpoints it
+//! serves and the manifest and the commit that each machine runs.
 //!
 //! The daemon reads it each time it writes the record of the launch, and
 //! gives it to the book of the fleet, which adds the halt, the leases and
@@ -17,7 +17,7 @@ use config::runtime::ClockBinding;
 use daemon_config::consts::peppy_build;
 use daemon_config::daemon_interface::robot_leases::{
     ContractPin, FleetDocument, FleetFeature, FleetInstance, FleetListing, FleetNode, FleetOption,
-    FleetRobot, NodeInstance, NodeMachine, RobotContract, RobotKind, SoftwareState,
+    FleetRobot, NodeEndpoint, NodeInstance, NodeMachine, RobotContract, RobotKind, SoftwareState,
 };
 use daemon_config::daemon_interface::{DaemonInterface, DaemonScope, ScopedOption, TargetScope};
 use daemon_config::launcher::Deployment;
@@ -57,7 +57,7 @@ pub(crate) fn launch_listing(active: &ActiveLaunch, node_stack: &NodeStack) -> F
 fn robot_entry(active: &ActiveLaunch, copy: &super::state::StackCopy) -> FleetRobot {
     let record = &copy.record;
     let mut listed = Vec::new();
-    let mut contracts: BTreeMap<(String, String, String), Vec<String>> = BTreeMap::new();
+    let mut contracts: BTreeMap<ContractPin, Vec<String>> = BTreeMap::new();
     let mut clocks: BTreeSet<String> = BTreeSet::new();
     let mut every_simulated = true;
     for owned in &record.instances {
@@ -73,9 +73,9 @@ fn robot_entry(active: &ActiveLaunch, copy: &super::state::StackCopy) -> FleetRo
         let (node, node_tag) =
             planned.map_or_default(|planned| (planned.node_name.clone(), planned.node_tag.clone()));
         if let Some(planned) = planned {
-            for (name, tag, sha256) in implemented_contracts(planned) {
+            for pin in implemented_contracts(planned) {
                 contracts
-                    .entry((name, tag, sha256))
+                    .entry(pin)
                     .or_default()
                     .push(owned.in_copy.as_str().to_owned());
             }
@@ -134,10 +134,10 @@ fn robot_entry(active: &ActiveLaunch, copy: &super::state::StackCopy) -> FleetRo
         instances: listed,
         contracts: contracts
             .into_iter()
-            .map(|((name, tag, sha256), instances)| RobotContract {
-                name,
-                tag,
-                sha256,
+            .map(|(pin, instances)| RobotContract {
+                name: pin.name,
+                tag: pin.tag,
+                sha256: pin.sha256,
                 instances,
             })
             .collect(),
@@ -146,9 +146,7 @@ fn robot_entry(active: &ActiveLaunch, copy: &super::state::StackCopy) -> FleetRo
 
 /// The contracts that the node of `planned` implements, each with the
 /// sha256 of the document the launch pinned for it.
-fn implemented_contracts(
-    planned: &super::launch::PlannedDeployment,
-) -> Vec<(String, String, String)> {
+fn implemented_contracts(planned: &super::launch::PlannedDeployment) -> BTreeSet<ContractPin> {
     planned
         .config
         .manifest
@@ -166,7 +164,11 @@ fn implemented_contracts(
                 .map(|pin| pin.sha256.to_string())
                 .or_else(|| entry.sha256.clone())
                 .unwrap_or_default();
-            (entry.name.as_str().to_owned(), entry.tag.clone(), sha256)
+            ContractPin {
+                name: entry.name.as_str().to_owned(),
+                tag: entry.tag.clone(),
+                sha256,
+            }
         })
         .collect()
 }
@@ -285,7 +287,6 @@ fn contracts_of_deployments(
                 .find(|planned| planned.deployment.source == deployment.source)
         })
         .flat_map(implemented_contracts)
-        .map(|(name, tag, sha256)| ContractPin { name, tag, sha256 })
         .collect()
 }
 
@@ -341,8 +342,9 @@ pub(crate) fn pinned_document(
     })
 }
 
-/// Each node of the launch, with the manifest and the commit that each
-/// machine runs, and its instances.
+/// Each node of the launch, with the endpoints that each of its instances
+/// serves, the manifest and the commit that each machine runs, and its
+/// instances.
 fn nodes_of(active: &ActiveLaunch) -> Vec<FleetNode> {
     active
         .planned
@@ -376,6 +378,18 @@ fn nodes_of(active: &ActiveLaunch) -> Vec<FleetNode> {
             FleetNode {
                 name: planned.node_name.clone(),
                 tag: planned.node_tag.clone(),
+                endpoints: planned
+                    .config
+                    .manifest
+                    .implements
+                    .iter()
+                    .filter(|slot| !slot.has_members())
+                    .map(|slot| NodeEndpoint {
+                        slot: slot.link_id.to_string(),
+                        contract: slot.name.to_string(),
+                        contract_tag: slot.tag.clone(),
+                    })
+                    .collect(),
                 machines: machines
                     .into_iter()
                     .map(|machine| NodeMachine {

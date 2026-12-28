@@ -33,6 +33,16 @@ const ALPHA_FOLLOWER: &str = "alpha_follower_inst";
 /// `robot_leases:v1`.
 const FLEET_TARGET: &str = r#"{ daemon: [{ name: "robot_leases", tag: "v1", link_id: "fleet" }] }"#;
 
+/// The contract that the robots of these tests implement.
+const POSES: &str = r#"{
+    peppy_schema: "contract/v1",
+    manifest: { name: "poses", tag: "v1", description: ["The pose of a part of a robot."] },
+    interfaces: { topics: [{
+        name: "pose", description: "A test topic.", qos_profile: "standard",
+        message_format: { x: "f64" },
+    }] },
+}"#;
+
 /// Writes the node `follower:v1` under `directory`: a node that lists and
 /// follows the fleet through its daemon target `fleet`, members that read it
 /// alone, and runs `sleep`. Returns the directory of the node.
@@ -249,7 +259,8 @@ async fn next_change(follow: &mut GoalHandle) -> FleetChange {
 /// The fleet of these tests, written under a new directory: the director, a
 /// lease holder with the daemon target `fleet` of `robot_leases:v1` scoped to
 /// `scope`, outside any copy, and the axis `robot`, whose option `real`
-/// deploys `named_robot` as the instance `arm_inst` of each copy, and whose
+/// deploys `named_robot`, which implements `poses:v1` at three slots, as the
+/// instance `arm_inst` of each copy, and whose
 /// option `followed` deploys the follower as the instance `follower_inst` of
 /// each copy, with no scope.
 fn fleet_with_a_director(started: &StartedCoreNode, scope: &str) -> (tempfile::TempDir, PathBuf) {
@@ -278,12 +289,33 @@ fn fleet_with_a_director_and_copies(
             ..Default::default()
         },
     );
-    let named_robot = write_node_config(directory.path(), "named_robot", "v1", &["sleep", "300"]);
+    let named_robot = write_node_config_with_options(
+        directory.path(),
+        "named_robot",
+        "v1",
+        NodeConfigOptions {
+            run_cmd: &["sleep", "300"],
+            implements: r#"[
+                { name: "poses", tag: "v1", link_id: "left" },
+                { name: "poses", tag: "v1", link_id: "right" },
+                { name: "poses", tag: "v1", link_id: "fingers", cardinality: "zero_or_more" },
+            ]"#,
+            interfaces: r#"{ topics: { emits: [
+                { link_id: "left", name: "pose" },
+                { link_id: "right", name: "pose" },
+                { link_id: "fingers", name: "pose" },
+            ] } }"#,
+            ..Default::default()
+        },
+    );
+    let poses = directory.path().join("poses.json5");
+    fs::write(&poses, POSES).unwrap();
     let follower = write_follower(directory.path());
     TestPackagesCache::new()
         .fs_entry("director", "v1", &director)
         .fs_entry("named_robot", "v1", &named_robot)
         .fs_entry("follower", "v1", &follower)
+        .contract_fs_entry("poses", "v1", &poses, POSES)
         .write(&started.peppy_dirs);
     let launcher = directory.path().join("fleet.json5");
     fs::write(
@@ -469,6 +501,26 @@ async fn the_fleet_lists_each_robot_and_the_halt_refuses_every_move_until_cleare
         "every instance of the copy runs"
     );
     assert_eq!(listing.robots[0].instances[0].instance, ALPHA_ARM);
+    let [poses] = listing.robots[0].contracts.as_slice() else {
+        panic!("alpha implements one contract: {:?}", listing.robots[0]);
+    };
+    assert_eq!((poses.name.as_str(), poses.tag.as_str()), ("poses", "v1"));
+    assert_eq!(poses.instances, ["arm_inst"]);
+    let named_robot = listing
+        .nodes
+        .iter()
+        .find(|node| node.name == "named_robot")
+        .expect("the listing gives the node of alpha");
+    let endpoints: Vec<(&str, &str)> = named_robot
+        .endpoints
+        .iter()
+        .map(|endpoint| (endpoint.slot.as_str(), endpoint.contract.as_str()))
+        .collect();
+    assert_eq!(
+        endpoints,
+        [("left", "poses"), ("right", "poses")],
+        "the slot of named endpoints is not listed"
+    );
 
     let refusal = director.refusal(RobotLeasesMember::Halt, json!({})).await;
     assert_eq!(refusal.kind().as_str(), "rejected");

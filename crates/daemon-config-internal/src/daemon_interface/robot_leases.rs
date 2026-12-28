@@ -344,8 +344,17 @@ pub struct FleetDocument {
 pub struct FleetNode {
     pub name: String,
     pub tag: String,
+    pub endpoints: Vec<NodeEndpoint>,
     pub machines: Vec<NodeMachine>,
     pub instances: Vec<NodeInstance>,
+}
+
+/// An implementation slot of a node that offers one endpoint of a contract.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeEndpoint {
+    pub slot: String,
+    pub contract: String,
+    pub contract_tag: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

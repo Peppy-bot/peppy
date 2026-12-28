@@ -117,11 +117,21 @@
           },
           nodes: {
             $type: "array",
-            $description: "Each node of the stack, with the pinned manifest and the commit of each machine that runs it, and its instances.",
+            $description: "Each node of the stack, with the endpoints at which each of its instances serves a contract, the pinned manifest and the commit of each machine that runs it, and its instances.",
             $items: {
               $type: "object",
               name: "string",
               tag: "string",
+              endpoints: {
+                $type: "array",
+                $description: "Each implementation slot of the node with the cardinality `one`: its `link_id` and the contract it serves. A call of the contract on an instance of the node names the slot. A slot with another cardinality offers named endpoints, which come and go while the instance runs, so it is not listed.",
+                $items: {
+                  $type: "object",
+                  slot: "string",
+                  contract: "string",
+                  contract_tag: "string",
+                },
+              },
               machines: {
                 $type: "array",
                 $items: {
@@ -334,6 +344,15 @@
                   $type: "object",
                   name: "string",
                   tag: "string",
+                  endpoints: {
+                    $type: "array",
+                    $items: {
+                      $type: "object",
+                      slot: "string",
+                      contract: "string",
+                      contract_tag: "string",
+                    },
+                  },
                   machines: {
                     $type: "array",
                     $items: {
