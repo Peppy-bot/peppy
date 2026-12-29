@@ -54,7 +54,7 @@ This single command adds, builds, and starts four node instances in dependency o
 
 - **MuJoCo simulation**: runs the physics and renders the simulated world.
 - **Robot initializer**: spawns the OpenArm v2 model in the simulation and signals ready once all limbs are loaded.
-- **Backbone**: coordinates both arms and pairs each arm and gripper with the simulation.
+- **Backbone**: coordinates both arms and links to each arm and gripper of the simulation, to command it and read its measured state.
 - **Browser control panel**: serves the web UI to drive the robot.
 
 `alpha` is the name of this robot copy and prefixes its instance IDs (for example, `alpha_backbone_inst`). When the stack is ready, the command prints `Launch complete` and returns. Replacing the stack is the default behavior of `launch`; use `peppy stack join` later to add more [copies](/guides/launch_files/#copies) to the running stack.

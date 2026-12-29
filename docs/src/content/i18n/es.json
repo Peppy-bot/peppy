@@ -45,10 +45,10 @@
   "peppy.switchToDark": "Cambiar al tema oscuro",
   "peppy.switchToLight": "Cambiar al tema claro",
   "peppy.languageLabel": "Idioma",
-  "peppy.stackGraph.ariaLabel": "Grafo de nodos del lanzador openarm_simulation con la opción mujoco, dibujado como un robot bimanual. alpha_commander_inst, el panel de control en el navegador, está arriba y envía comandos hacia alpha_backbone_inst, el coordinador. El backbone mantiene cuatro pares de extremidades con simulation_inst, la simulación MuJoCo en la base: un par de brazos y un par de pinzas por lado, trazados desde los hombros hasta la simulación. alpha_init_inst en la columna incorpora el robot a la simulación e informa al backbone cuando está listo. Cada par devuelve el estado medido en sentido inverso, y el panel observa los cuatro pares en el backbone.",
+  "peppy.stackGraph.ariaLabel": "Grafo de nodos del lanzador openarm_simulation con la opción mujoco, dibujado como un robot bimanual. alpha_commander_inst, el panel de control en el navegador, está arriba y envía comandos hacia alpha_backbone_inst, el coordinador. El backbone mantiene cuatro enlaces de extremidad con simulation_inst, la simulación MuJoCo en la base: un enlace de brazo y un enlace de pinza por lado, trazados desde los hombros hasta la simulación. alpha_init_inst en la columna incorpora el robot a la simulación e informa al backbone cuando está listo. Cada enlace de extremidad devuelve el estado medido en sentido inverso, y el panel lee ese mismo estado medido desde la simulación.",
   "peppy.stackGraph.legendCommands": "comandos",
   "peppy.stackGraph.legendReadiness": "disponibilidad",
   "peppy.stackGraph.legendEngineLinks": "enlaces del motor",
-  "peppy.stackGraph.caption": "Cada par de extremidades devuelve el estado medido en sentido inverso; el panel observa los cuatro pares en el backbone.",
+  "peppy.stackGraph.caption": "Cada enlace de extremidad devuelve el estado medido en sentido inverso; el panel lee ese mismo estado medido desde la simulación.",
   "peppy.stackGraph.pauseAnimation": "Pausar animación"
 }
