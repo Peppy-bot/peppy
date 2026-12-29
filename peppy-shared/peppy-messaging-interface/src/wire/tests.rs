@@ -59,7 +59,7 @@ fn contract_new_rejects_reserved_sentinel() {
 
 #[test]
 fn segment_try_from_rejects_at_sign() {
-    let err = Segment::try_from("foo@bar").unwrap_err();
+    let err = "foo@bar".parse::<Segment>().unwrap_err();
     assert_matches!(err, SegmentError::ReservedChar { segment, reserved: '@' } if segment == "foo@bar");
 }
 
@@ -95,7 +95,7 @@ fn segment_refuses_each_character_of_the_shared_wire_segment_rule() {
                 segment: segment.clone(),
                 reserved,
             };
-            assert_eq!(Segment::try_from(segment.as_str()), Err(expected.clone()));
+            assert_eq!(segment.as_str().parse::<Segment>(), Err(expected.clone()));
             assert_eq!(Segment::try_link_id(&segment), Err(expected));
         }
     }

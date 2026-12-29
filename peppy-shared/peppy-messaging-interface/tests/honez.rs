@@ -804,8 +804,12 @@ mod honez_tests {
             .await
             .expect("observer start_session");
 
-        let core_node = Segment::try_from("daemon_a").expect("valid core-node segment");
-        let instance_id = Segment::try_from("generation_1").expect("valid instance segment");
+        let core_node = "daemon_a"
+            .parse::<Segment>()
+            .expect("valid core-node segment");
+        let instance_id = "generation_1"
+            .parse::<Segment>()
+            .expect("valid instance segment");
         let expected = CoreNodePresence::new("daemon_a", "generation_1");
         let _token = producer
             .declare_core_node_presence(&core_node, &instance_id)
@@ -1392,10 +1396,18 @@ mod honez_tests {
         let host = instance.host.clone();
         let port = instance.port;
 
-        let daemon_a = Segment::try_from("daemon_a").expect("valid core-node segment");
-        let daemon_b = Segment::try_from("daemon_b").expect("valid core-node segment");
-        let generation_a = Segment::try_from("generation_a").expect("valid instance segment");
-        let generation_b = Segment::try_from("generation_b").expect("valid instance segment");
+        let daemon_a = "daemon_a"
+            .parse::<Segment>()
+            .expect("valid core-node segment");
+        let daemon_b = "daemon_b"
+            .parse::<Segment>()
+            .expect("valid core-node segment");
+        let generation_a = "generation_a"
+            .parse::<Segment>()
+            .expect("valid instance segment");
+        let generation_b = "generation_b"
+            .parse::<Segment>()
+            .expect("valid instance segment");
         let declaring_a = open_peer(&host, port, Some("workspace-a")).await;
         let declaring_b = open_peer(&host, port, Some("workspace-b")).await;
         let _token_a = declaring_a
@@ -1459,11 +1471,18 @@ mod honez_tests {
         let host = instance.host.clone();
         let port = instance.port;
 
-        let daemon = Segment::try_from("daemon_a").expect("valid core-node segment");
-        let generation = Segment::try_from("generation_a").expect("valid instance segment");
-        let neighbour_daemon = Segment::try_from("daemon_b").expect("valid core-node segment");
-        let neighbour_generation =
-            Segment::try_from("generation_b").expect("valid instance segment");
+        let daemon = "daemon_a"
+            .parse::<Segment>()
+            .expect("valid core-node segment");
+        let generation = "generation_a"
+            .parse::<Segment>()
+            .expect("valid instance segment");
+        let neighbour_daemon = "daemon_b"
+            .parse::<Segment>()
+            .expect("valid core-node segment");
+        let neighbour_generation = "generation_b"
+            .parse::<Segment>()
+            .expect("valid instance segment");
 
         let workspace_a = open_peer(&host, port, Some("workspace-a")).await;
         // `workspace-a` is a string prefix of `workspace-ab`. A selector that

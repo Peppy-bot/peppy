@@ -16,7 +16,7 @@ use std::assert_matches;
 use std::{
     cell::Cell,
     future::{poll_fn, ready},
-    pin::Pin,
+    pin::{Pin, pin},
     sync::Arc,
     task::{Context, Poll},
 };
@@ -167,7 +167,7 @@ async fn a_ready_future_completes_after_the_deadline_has_passed() {
 async fn pending_issuance_is_cancelled_at_the_deadline() {
     let (tx, rx) = oneshot::channel::<()>();
     let deadline = Instant::now() + BUDGET;
-    let mut issuance = Box::pin(within_service_deadline(Some(deadline), rx));
+    let mut issuance = pin!(within_service_deadline(Some(deadline), rx));
     assert!(poll!(issuance.as_mut()).is_pending());
     sleep_until(deadline).await;
     assert_matches!(poll!(issuance.as_mut()), Poll::Ready(None));
@@ -215,7 +215,7 @@ async fn mutex_wait_expires_without_issuing_even_if_released_late() {
         let sender = sender();
         let mut guard = Some(handle.messenger.lock().await);
         let deadline = Instant::now() + BUDGET;
-        let mut call = Box::pin(handle.poll_service(
+        let mut call = pin!(handle.poll_service(
             &sender,
             Payload::new(),
             ServiceQueryKind::UserRequest,
@@ -307,7 +307,7 @@ async fn pending_reply_expiry_preserves_ack_classification() {
         let sender = sender();
         let deadline = Instant::now() + BUDGET;
         let wake = Arc::new(CallWake::default());
-        let mut call = Box::pin(handle.poll_service(
+        let mut call = pin!(handle.poll_service(
             &sender,
             Payload::new(),
             ServiceQueryKind::UserRequest,
@@ -334,7 +334,7 @@ async fn a_terminal_reply_in_hand_wins_when_the_caller_resumes_after_expiry() {
             let queryable = listen(&handle).await;
             let sender = sender();
             let wake = Arc::new(CallWake::default());
-            let mut call = Box::pin(handle.poll_service(
+            let mut call = pin!(handle.poll_service(
                 &sender,
                 Payload::new(),
                 ServiceQueryKind::UserRequest,
@@ -388,7 +388,7 @@ async fn timely_terminal_replies_preserve_payloads_and_handler_errors() {
             let queryable = listen(&handle).await;
             let sender = sender();
             let started = Instant::now();
-            let mut call = Box::pin(handle.poll_service(
+            let mut call = pin!(handle.poll_service(
                 &sender,
                 Payload::new(),
                 ServiceQueryKind::UserRequest,
@@ -428,7 +428,7 @@ async fn stream_closure_without_a_retry_preserves_ack_classification() {
         let sender = sender();
         let started = Instant::now();
         let wake = Arc::new(CallWake::default());
-        let mut call = Box::pin(handle.poll_service(
+        let mut call = pin!(handle.poll_service(
             &sender,
             Payload::new(),
             ServiceQueryKind::UserRequest,
@@ -456,7 +456,7 @@ async fn cold_start_retry_reaches_a_new_producer_after_backoff() {
     let sender = sender();
     let started = Instant::now();
     let wake = Arc::new(CallWake::default());
-    let mut call = Box::pin(handle.poll_service(
+    let mut call = pin!(handle.poll_service(
         &sender,
         Payload::new(),
         ServiceQueryKind::UserRequest,
@@ -495,7 +495,7 @@ async fn cold_start_retries_share_one_deadline_and_cap_the_final_backoff() {
     let started = Instant::now();
     let budget = Duration::from_millis(125);
     let wake = Arc::new(CallWake::default());
-    let mut call = Box::pin(handle.poll_service(
+    let mut call = pin!(handle.poll_service(
         &sender,
         Payload::new(),
         ServiceQueryKind::UserRequest,
@@ -610,7 +610,7 @@ async fn discovery_and_the_user_request_share_the_tokio_budget() {
     let queryable = listen(&handle).await;
     let guard = handle.messenger.lock().await;
     let started = Instant::now();
-    let mut call = Box::pin(ServiceMessenger::poll(
+    let mut call = pin!(ServiceMessenger::poll(
         &handle,
         CORE,
         "deadline_caller",
@@ -643,7 +643,7 @@ async fn discovery_that_spends_the_whole_budget_times_out_without_a_user_request
     let queryable = listen(&handle).await;
     let started = Instant::now();
     let wake = Arc::new(CallWake::default());
-    let mut call = Box::pin(ServiceMessenger::poll(
+    let mut call = pin!(ServiceMessenger::poll(
         &handle,
         CORE,
         "deadline_caller",

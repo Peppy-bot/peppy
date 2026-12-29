@@ -4,6 +4,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::str::FromStr;
 
 use crate::command::run_command_streaming;
 use crate::fs::{CleanupDir, acquire_file_lock};
@@ -104,10 +105,10 @@ impl fmt::Display for UnsupportedCapnpTarget {
 
 impl std::error::Error for UnsupportedCapnpTarget {}
 
-impl TryFrom<&str> for CapnpPlatform {
-    type Error = UnsupportedCapnpTarget;
+impl FromStr for CapnpPlatform {
+    type Err = UnsupportedCapnpTarget;
 
-    fn try_from(target: &str) -> Result<Self, Self::Error> {
+    fn from_str(target: &str) -> Result<Self, Self::Err> {
         match target {
             "x86_64-unknown-linux-gnu" => Ok(Self::LinuxX86_64),
             "aarch64-unknown-linux-gnu" => Ok(Self::LinuxAarch64),
@@ -163,7 +164,7 @@ pub fn host_capnp_for_execution() -> PathBuf {
 /// and panics when the target is supported but the binary file is absent from
 /// `bundled_tools_dir`, because that means the checkout itself is broken.
 pub fn bundled_capnp_for_embedding(target: &str) -> Result<PathBuf, UnsupportedCapnpTarget> {
-    let platform = CapnpPlatform::try_from(target)?;
+    let platform = target.parse::<CapnpPlatform>()?;
     Ok(existing_bundled_capnp(platform))
 }
 
@@ -807,7 +808,7 @@ mod tests {
             ("aarch64-unknown-linux-gnu", CapnpPlatform::LinuxAarch64),
             ("aarch64-apple-darwin", CapnpPlatform::MacosAarch64),
         ] {
-            assert_eq!(CapnpPlatform::try_from(target), Ok(expected), "{target}");
+            assert_eq!(target.parse(), Ok(expected), "{target}");
         }
     }
 
@@ -820,7 +821,7 @@ mod tests {
             "arm-unknown-linux-gnueabihf",
             "linux-x86_64",
         ] {
-            let error = CapnpPlatform::try_from(target).expect_err(target);
+            let error = target.parse::<CapnpPlatform>().expect_err(target);
             assert_eq!(error.target(), target);
         }
     }

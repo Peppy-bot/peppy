@@ -568,8 +568,12 @@ impl MessengerHandle {
         instance_id: &str,
     ) -> Result<ClientPresence> {
         let client = ClientPresence {
-            core_node: Segment::try_from(core_node).map_err(SenderTargetError::from)?,
-            instance_id: Segment::try_from(instance_id).map_err(SenderTargetError::from)?,
+            core_node: core_node
+                .parse::<Segment>()
+                .map_err(SenderTargetError::from)?,
+            instance_id: instance_id
+                .parse::<Segment>()
+                .map_err(SenderTargetError::from)?,
             generation: self.client_presence.generation.clone(),
         };
         let identity = (client.core_node.clone(), client.instance_id.clone());

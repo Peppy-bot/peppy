@@ -7,6 +7,7 @@
 //! tag, so any value type accepted by Honez round-trips faithfully.
 
 use std::fmt;
+use std::str::FromStr;
 
 use capnp::message::Builder;
 
@@ -22,7 +23,7 @@ use super::{capnp_list_len, decode_message, encode_message};
 /// slashes, dots, spaces and Unicode all round-trip. The only requirement is
 /// that the key is non-empty.
 ///
-/// Construct one with [`DatastoreKey::try_from`]; an empty key yields a
+/// Construct one with [`DatastoreKey::try_from`] or `str::parse`; an empty key yields a
 /// [`DatastoreKeyError`]. Following the "parse, don't validate" pattern, once a
 /// `DatastoreKey` exists it is guaranteed non-empty, so request types carry it
 /// directly rather than a raw `String`.
@@ -52,10 +53,10 @@ impl TryFrom<String> for DatastoreKey {
     }
 }
 
-impl TryFrom<&str> for DatastoreKey {
-    type Error = DatastoreKeyError;
+impl FromStr for DatastoreKey {
+    type Err = DatastoreKeyError;
 
-    fn try_from(key: &str) -> core::result::Result<Self, Self::Error> {
+    fn from_str(key: &str) -> core::result::Result<Self, Self::Err> {
         Self::try_from(key.to_owned())
     }
 }
@@ -126,7 +127,7 @@ impl DatastoreStoreRequest {
         let reader = decode_message(data)?;
         let request = reader.get_root::<datastore_capnp::datastore_store_request::Reader<'_>>()?;
         Ok(Self {
-            key: DatastoreKey::try_from(request.get_key()?.to_str()?)?,
+            key: request.get_key()?.to_str()?.parse()?,
             value: request.get_value()?.to_vec(),
             encoding: request.get_encoding()?.to_str()?.to_owned(),
         })
@@ -187,7 +188,7 @@ impl DatastoreGetRequest {
         let reader = decode_message(data)?;
         let request = reader.get_root::<datastore_capnp::datastore_get_request::Reader<'_>>()?;
         Ok(Self {
-            key: DatastoreKey::try_from(request.get_key()?.to_str()?)?,
+            key: request.get_key()?.to_str()?.parse()?,
         })
     }
 }
@@ -365,7 +366,7 @@ impl DatastoreRemoveRequest {
         let reader = decode_message(data)?;
         let request = reader.get_root::<datastore_capnp::datastore_remove_request::Reader<'_>>()?;
         Ok(Self {
-            key: DatastoreKey::try_from(request.get_key()?.to_str()?)?,
+            key: request.get_key()?.to_str()?.parse()?,
         })
     }
 }
@@ -686,7 +687,7 @@ mod tests {
             "café",
             "日本語",
         ] {
-            DatastoreKey::try_from(key)
+            key.parse::<DatastoreKey>()
                 .unwrap_or_else(|e| panic!("`{key}` should be a valid datastore key: {e}"));
         }
     }
@@ -694,7 +695,8 @@ mod tests {
     #[test]
     fn datastore_key_rejects_empty() {
         assert_eq!(
-            DatastoreKey::try_from("").expect_err("empty key should be rejected"),
+            "".parse::<DatastoreKey>()
+                .expect_err("empty key should be rejected"),
             DatastoreKeyError::Empty
         );
     }

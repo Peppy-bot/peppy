@@ -1582,14 +1582,12 @@ mod tests {
     /// apart from the one that ended.
     #[tokio::test]
     async fn mock_client_presence_tells_one_process_from_the_next() {
-        use crate::wire::Segment;
-
         let mut adapter = MockAdapter::default();
         adapter.start_session().await.expect("session should start");
         let process = |generation: &str| ClientPresence {
-            core_node: Segment::try_from("robot_a").unwrap(),
-            instance_id: Segment::try_from("brain").unwrap(),
-            generation: Segment::try_from(generation).unwrap(),
+            core_node: "robot_a".parse().unwrap(),
+            instance_id: "brain".parse().unwrap(),
+            generation: generation.parse().unwrap(),
         };
         let (first, second) = (process("gen1"), process("gen2"));
         let probe = |client: ClientPresence| {

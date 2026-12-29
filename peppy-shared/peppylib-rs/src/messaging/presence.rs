@@ -74,7 +74,8 @@ impl CoreNodePresenceMessenger {
 }
 
 fn validated_segment(value: &str) -> Result<Segment> {
-    Segment::try_from(value)
+    value
+        .parse::<Segment>()
         .map_err(SenderTargetError::from)
         .map_err(Into::into)
 }

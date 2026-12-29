@@ -2219,8 +2219,8 @@ mod tests {
         let action_sender =
             ActionWireSender::new("caller_core", "caller_instance", None, node, "move")
                 .expect("valid action sender");
-        let core_node = Segment::try_from("core").expect("valid segment");
-        let instance = Segment::try_from("instance").expect("valid segment");
+        let core_node = "core".parse::<Segment>().expect("valid segment");
+        let instance = "instance".parse::<Segment>().expect("valid segment");
         let timeout = std::time::Duration::from_secs(1);
         let payload = || Payload::from_bytes(bytes::Bytes::from_static(b"payload"));
 

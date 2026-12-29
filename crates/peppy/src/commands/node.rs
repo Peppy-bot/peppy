@@ -163,7 +163,8 @@ fn parse_key_value_arg(s: &str) -> Result<(String, String), String> {
 /// the manifests, so the validators of a launch check that part.
 fn parse_link_kv(raw: &str) -> Result<(String, LinkTarget), String> {
     let (key, target) = parse_key_at_target(raw, "--link", "KEY@TARGET")?;
-    pmi::Segment::try_from(key.as_str()).map_err(|e| format!("invalid --link KEY '{key}': {e}"))?;
+    key.parse::<pmi::Segment>()
+        .map_err(|e| format!("invalid --link KEY '{key}': {e}"))?;
     let target = target.parse().map_err(|e| {
         format!(
             "invalid --link TARGET '{target}': {e}. Expected INSTANCE_ID, INSTANCE_ID/SLOT or \
@@ -216,7 +217,8 @@ pub(crate) fn parse_key_at_target(
 fn parse_vacant_link(raw: &str) -> Result<(String, VacantReason), String> {
     let (link_id, reason) = parse_key_value_arg(raw)
         .map_err(|_| format!("invalid --vacant-link value '{raw}': expected SLOT=<why>"))?;
-    pmi::Segment::try_from(link_id.as_str())
+    link_id
+        .parse::<pmi::Segment>()
         .map_err(|e| format!("invalid --vacant-link SLOT '{link_id}': {e}"))?;
     let reason =
         VacantReason::new(&reason).map_err(|e| format!("invalid --vacant-link '{raw}': {e}"))?;

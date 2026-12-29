@@ -2525,7 +2525,9 @@ fn parse_goal_request(
         )));
     }
     let segment = |value: &str| -> Result<Segment> {
-        Segment::try_from(value).map_err(|err| pmi::SenderTargetError::from(err).into())
+        value
+            .parse::<Segment>()
+            .map_err(|err| pmi::SenderTargetError::from(err).into())
     };
     let sender = ClientPresence {
         core_node: segment(context.message().core_node())?,
@@ -3383,9 +3385,9 @@ mod envelope_tests {
 
     fn client(instance_id: &str) -> ClientPresence {
         ClientPresence {
-            core_node: Segment::try_from("core").unwrap(),
-            instance_id: Segment::try_from(instance_id).unwrap(),
-            generation: Segment::try_from("gen").unwrap(),
+            core_node: "core".parse().unwrap(),
+            instance_id: instance_id.parse().unwrap(),
+            generation: "gen".parse().unwrap(),
         }
     }
 
@@ -3719,9 +3721,9 @@ mod engine_tests {
         let mut action = expose_on(&provider).await;
         action.set_sender_grace(grace);
         let client = ClientPresence {
-            core_node: Segment::try_from(CORE).unwrap(),
-            instance_id: Segment::try_from(CALLER).unwrap(),
-            generation: Segment::try_from("bouncing_process").unwrap(),
+            core_node: CORE.parse().unwrap(),
+            instance_id: CALLER.parse().unwrap(),
+            generation: "bouncing_process".parse().unwrap(),
         };
         let token = session
             .lock()

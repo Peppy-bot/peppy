@@ -9,6 +9,7 @@ use crate::types::TopicMessage;
 use config::consts::wire_segment_reserved_char;
 use config::runtime::{EndpointRef, ProducerRef};
 use std::fmt;
+use std::str::FromStr;
 
 /// A validated keyexpr segment. The wire format builds keyexprs by joining
 /// segments with `/`, so a segment is non-empty, holds none of the characters
@@ -56,7 +57,7 @@ impl Segment {
         }
     }
 
-    /// Non-allocating equivalent of `Segment::try_from(s).is_ok()`, for wire
+    /// Non-allocating equivalent of `s.parse::<Segment>().is_ok()`, for wire
     /// parsers that classify observed keyexpr segments without needing an
     /// owned `Segment`.
     pub(crate) fn is_valid(s: &str) -> bool {
@@ -90,10 +91,10 @@ impl PartialEq<&str> for Segment {
     }
 }
 
-impl TryFrom<&str> for Segment {
-    type Error = SegmentError;
+impl FromStr for Segment {
+    type Err = SegmentError;
 
-    fn try_from(s: &str) -> Result<Self, SegmentError> {
+    fn from_str(s: &str) -> Result<Self, SegmentError> {
         if is_reserved_sentinel(s) {
             return Err(SegmentError::ReservedSentinel(s.to_string()));
         }
@@ -102,7 +103,7 @@ impl TryFrom<&str> for Segment {
     }
 }
 
-/// The full sentinel set rejected by [`Segment::try_from`] (unlike
+/// The full sentinel set rejected by [`Segment::from_str`] (unlike
 /// [`Segment::try_link_id`], which admits the `link_id` default `_`).
 fn is_reserved_sentinel(s: &str) -> bool {
     matches!(s, "*" | "**") || s == DEFAULT_LINK_ID
@@ -111,7 +112,7 @@ fn is_reserved_sentinel(s: &str) -> bool {
 /// Shared char-level validation: non-empty, and no character that
 /// [`wire_segment_reserved_char`] finds, the rule the config parser holds a
 /// pairing `link_id` to as well. The reserved sentinel check differs between
-/// [`Segment::try_link_id`] (rejects only `*`/`**`) and [`Segment::try_from`]
+/// [`Segment::try_link_id`] (rejects only `*`/`**`) and [`Segment::from_str`]
 /// (also rejects `_`), so callers apply that check first, on its own.
 fn validate_segment_chars(s: &str) -> Result<(), SegmentError> {
     if s.is_empty() {
@@ -130,7 +131,7 @@ impl TryFrom<String> for Segment {
     type Error = SegmentError;
 
     fn try_from(s: String) -> Result<Self, SegmentError> {
-        Self::try_from(s.as_str())
+        s.parse()
     }
 }
 
@@ -140,7 +141,7 @@ impl fmt::Display for Segment {
     }
 }
 
-/// Returned by [`Segment::try_from`] when a candidate string violates the
+/// Returned by [`Segment::from_str`] when a candidate string violates the
 /// keyexpr-segment invariants.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SegmentError {
@@ -187,13 +188,13 @@ pub(crate) const NODE_DISCRIMINATOR: &str = "node";
 pub(crate) const PAIRING_DISCRIMINATOR: &str = "pairing";
 
 fn validated_name_tag(name: &str, tag: &str) -> Result<(Segment, Segment), SenderTargetError> {
-    let name_segment = Segment::try_from(name)?;
+    let name_segment = name.parse()?;
     // Hyphen-to-underscore tag normalization: the generator emits tags with
     // hyphens (config-side identifier rule); the wire form requires
     // identifier-safe segments. Shared with the config layer's parse-time
     // implements-collision check, which predicts this exact transformation.
     let normalized_tag = config::consts::normalize_tag(tag);
-    let tag_segment = Segment::try_from(normalized_tag.as_str())?;
+    let tag_segment = normalized_tag.as_str().parse()?;
     Ok((name_segment, tag_segment))
 }
 
@@ -498,8 +499,8 @@ pub struct WirePeer {
 impl WirePeer {
     pub fn new(core_node: &str, instance_id: &str, link_id: &str) -> crate::error::Result<Self> {
         Ok(Self {
-            core_node: Segment::try_from(core_node)?,
-            instance_id: Segment::try_from(instance_id)?,
+            core_node: core_node.parse()?,
+            instance_id: instance_id.parse()?,
             link_id: Segment::try_link_id(link_id)?,
         })
     }
@@ -532,8 +533,8 @@ pub struct WireDevice {
 impl WireDevice {
     pub fn new(device: &ProducerRef) -> crate::error::Result<Self> {
         Ok(Self {
-            core_node: Segment::try_from(device.core_node.as_str())?,
-            instance_id: Segment::try_from(device.instance_id.as_str())?,
+            core_node: device.core_node.as_str().parse()?,
+            instance_id: device.instance_id.as_str().parse()?,
             endpoint: device
                 .endpoint
                 .clone()
@@ -560,7 +561,7 @@ impl WireDevice {
 
 /// The `link_id` wire slot that names `endpoint`.
 fn endpoint_segment(endpoint: &EndpointRef) -> crate::error::Result<Segment> {
-    Ok(Segment::try_from(endpoint.to_wire_segment())?)
+    Ok(endpoint.to_wire_segment().parse()?)
 }
 
 /// Who a topic emission is for.
@@ -635,11 +636,11 @@ impl TopicWireSender {
             return Err(crate::error::Error::ContractNamesNoEndpoint);
         }
         Ok(Self {
-            as_core_node: Segment::try_from(as_core_node)?,
-            as_instance_id: Segment::try_from(as_instance_id)?,
+            as_core_node: as_core_node.parse()?,
+            as_instance_id: as_instance_id.parse()?,
             as_target,
             link_id: Segment::link_id_or_default(link_id)?,
-            as_topic_name: Segment::try_from(as_topic_name)?,
+            as_topic_name: as_topic_name.parse()?,
             recipient: TopicRecipient::Subscribers,
         })
     }
@@ -658,11 +659,11 @@ impl TopicWireSender {
             return Err(crate::error::Error::PeerOnNonPairingPublish);
         }
         Ok(Self {
-            as_core_node: Segment::try_from(as_core_node)?,
-            as_instance_id: Segment::try_from(as_instance_id)?,
+            as_core_node: as_core_node.parse()?,
+            as_instance_id: as_instance_id.parse()?,
             as_target,
             link_id: Segment::try_link_id(link_id)?,
-            as_topic_name: Segment::try_from(as_topic_name)?,
+            as_topic_name: as_topic_name.parse()?,
             recipient: TopicRecipient::Peer(peer),
         })
     }
@@ -681,11 +682,11 @@ impl TopicWireSender {
         }
         let device = WireDevice::new(device)?;
         Ok(Self {
-            as_core_node: Segment::try_from(as_core_node)?,
-            as_instance_id: Segment::try_from(as_instance_id)?,
+            as_core_node: as_core_node.parse()?,
+            as_instance_id: as_instance_id.parse()?,
             as_target: contract,
             link_id: device.link_id()?,
-            as_topic_name: Segment::try_from(as_topic_name)?,
+            as_topic_name: as_topic_name.parse()?,
             recipient: TopicRecipient::Device(device),
         })
     }
@@ -794,13 +795,13 @@ impl TopicWireReceiver {
             return Err(crate::error::Error::PairingSubscriptionNamesNoRecipient);
         }
         Ok(Self {
-            as_core_node: Segment::try_from(as_core_node)?,
-            as_instance_id: Segment::try_from(as_instance_id)?,
-            from_core_node: from_core_node.map(Segment::try_from).transpose()?,
-            from_instance_id: from_instance_id.map(Segment::try_from).transpose()?,
+            as_core_node: as_core_node.parse()?,
+            as_instance_id: as_instance_id.parse()?,
+            from_core_node: from_core_node.map(str::parse).transpose()?,
+            from_instance_id: from_instance_id.map(str::parse).transpose()?,
             from_target,
             from_link_id: from_link_id.map(Segment::try_link_id).transpose()?,
-            to_topic: Segment::try_from(to_topic)?,
+            to_topic: to_topic.parse()?,
             recipient: SubscriptionRecipient::Subscribers,
         })
     }
@@ -821,13 +822,13 @@ impl TopicWireReceiver {
         }
         let device = WireDevice::new(device)?;
         Ok(Self {
-            as_core_node: Segment::try_from(as_core_node)?,
-            as_instance_id: Segment::try_from(as_instance_id)?,
+            as_core_node: as_core_node.parse()?,
+            as_instance_id: as_instance_id.parse()?,
             from_core_node: None,
             from_instance_id: None,
             from_target: Some(contract),
             from_link_id: Some(device.link_id()?),
-            to_topic: Segment::try_from(to_topic)?,
+            to_topic: to_topic.parse()?,
             recipient: SubscriptionRecipient::Device(device),
         })
     }
@@ -903,13 +904,13 @@ impl TopicWireReceiver {
             return Err(crate::error::Error::RecipientOnNonPairingSubscription);
         }
         Ok(Self {
-            as_core_node: Segment::try_from(as_core_node)?,
-            as_instance_id: Segment::try_from(as_instance_id)?,
+            as_core_node: as_core_node.parse()?,
+            as_instance_id: as_instance_id.parse()?,
             from_core_node: Some(producer.core_node.clone()),
             from_instance_id: Some(producer.instance_id.clone()),
             from_target: Some(pairing),
             from_link_id: Some(producer.link_id.clone()),
-            to_topic: Segment::try_from(to_topic)?,
+            to_topic: to_topic.parse()?,
             recipient: SubscriptionRecipient::Pairing(recipient),
         })
     }
@@ -953,8 +954,8 @@ impl ProducerSlots {
             (Some(_), false) => return Err(crate::error::Error::EndpointOnNonContract),
         };
         Ok(Self {
-            core_node: Some(Segment::try_from(producer.core_node.as_str())?),
-            instance_id: Some(Segment::try_from(producer.instance_id.as_str())?),
+            core_node: Some(producer.core_node.as_str().parse()?),
+            instance_id: Some(producer.instance_id.as_str().parse()?),
             link_id,
         })
     }
@@ -990,11 +991,11 @@ impl ServiceWireSender {
         kind: ServiceKind,
     ) -> crate::error::Result<Self> {
         Ok(Self {
-            bound_core_node: Segment::try_from(bound_core_node)?,
-            as_instance_id: Segment::try_from(as_instance_id)?,
+            bound_core_node: bound_core_node.parse()?,
+            as_instance_id: as_instance_id.parse()?,
             producer: ProducerSlots::of(target, &to_target)?,
             to_target,
-            to_service_name: Segment::try_from(to_service_name)?,
+            to_service_name: to_service_name.parse()?,
             kind,
             signing: None,
         })
@@ -1033,7 +1034,7 @@ impl ServiceWireSender {
     /// core node, regardless of their per-boot `instance_id`.
     pub fn scoped_to_core_node(mut self, target_core_node: &str) -> crate::error::Result<Self> {
         self.producer = ProducerSlots {
-            core_node: Some(Segment::try_from(target_core_node)?),
+            core_node: Some(target_core_node.parse()?),
             ..ProducerSlots::default()
         };
         Ok(self)
@@ -1078,11 +1079,11 @@ impl ServiceWireReceiver {
         let served = served.into();
         let service_root_prefix = service_root_prefix(&served.identity, kind);
         Ok(Self {
-            bound_core_node: Segment::try_from(bound_core_node)?,
-            as_instance_id: Segment::try_from(as_instance_id)?,
+            bound_core_node: bound_core_node.parse()?,
+            as_instance_id: as_instance_id.parse()?,
             link_id: served.link_id()?,
             as_identity: served.identity,
-            as_service_name: Segment::try_from(as_service_name)?,
+            as_service_name: as_service_name.parse()?,
             kind,
             service_root_prefix,
         })
@@ -1117,11 +1118,11 @@ impl ActionWireSender {
         to_action_name: &str,
     ) -> crate::error::Result<Self> {
         Ok(Self {
-            as_core_node: Segment::try_from(as_core_node)?,
-            as_instance_id: Segment::try_from(as_instance_id)?,
+            as_core_node: as_core_node.parse()?,
+            as_instance_id: as_instance_id.parse()?,
             producer: ProducerSlots::of(target, &to_target)?,
             to_target,
-            to_action_name: Segment::try_from(to_action_name)?,
+            to_action_name: to_action_name.parse()?,
         })
     }
 
@@ -1157,8 +1158,8 @@ impl ActionWireSender {
     pub fn pinned_to(&self, response: &TopicMessage) -> crate::error::Result<Self> {
         let mut out = self.clone();
         out.producer = ProducerSlots {
-            core_node: Some(Segment::try_from(response.core_node())?),
-            instance_id: Some(Segment::try_from(response.instance_id())?),
+            core_node: Some(response.core_node().parse()?),
+            instance_id: Some(response.instance_id().parse()?),
             link_id: Some(Segment::try_link_id(response.link_id())?),
         };
         Ok(out)
@@ -1198,11 +1199,11 @@ impl ActionWireReceiver {
     ) -> crate::error::Result<Self> {
         let served = served.into();
         Ok(Self {
-            bound_core_node: Segment::try_from(bound_core_node)?,
-            as_instance_id: Segment::try_from(as_instance_id)?,
+            bound_core_node: bound_core_node.parse()?,
+            as_instance_id: as_instance_id.parse()?,
             link_id: served.link_id()?,
             as_identity: served.identity,
-            as_action_name: Segment::try_from(as_action_name)?,
+            as_action_name: as_action_name.parse()?,
         })
     }
 
@@ -1248,7 +1249,9 @@ pub(crate) mod test_support {
     /// A segment from a test value. Panics on invalid input, so tests use
     /// known-good values only.
     pub(crate) fn seg(value: &str) -> Segment {
-        Segment::try_from(value).expect("test segment value should be valid")
+        value
+            .parse::<Segment>()
+            .expect("test segment value should be valid")
     }
 
     /// A node-shaped target from test values. Panics on invalid input.
