@@ -243,10 +243,10 @@ pub(crate) async fn reindex_after_change(
 }
 
 /// Refreshes the repositories `scope` names, as a peppy of `version` reads
-/// them, and publishes the caches of the result, under
-/// [`refresh_lock`](crate::services::repo::refresh_lock). Runs on tokio's
-/// blocking pool: a refresh clones repositories over the network. A panic
-/// of the refresh is returned as an error.
+/// them, and publishes the caches of the result, under the
+/// [`refresh_lock`](crate::services::repo::refresh_lock) of `peppy_dirs`.
+/// Runs on tokio's blocking pool: a refresh clones repositories over the
+/// network. A panic of the refresh is returned as an error.
 ///
 /// The caches are written whether or not a repository failed: the whole
 /// point of containing a failure is that the repositories that did update
@@ -269,7 +269,8 @@ pub(crate) async fn refresh_and_write_caches(
     let peppy_dirs = peppy_dirs.clone();
     let cancel = cancel.cloned();
     tokio::task::spawn_blocking(move || {
-        let _guard = crate::services::repo::refresh_lock().lock();
+        let lock = crate::services::repo::refresh_lock(&peppy_dirs);
+        let _guard = lock.lock();
         let refreshed = process_refresh(
             &peppy_dirs,
             &version,
@@ -384,7 +385,8 @@ pub(crate) async fn refresh_release_repositories_for_this_version(
     now: SystemTime,
 ) -> Result<VersionRefresh> {
     let ids = {
-        let _guard = crate::services::repo::repos_file_lock().lock();
+        let lock = crate::services::repo::repos_file_lock(peppy_dirs);
+        let _guard = lock.lock();
         let repos = read_or_create_repos(peppy_dirs)?;
         release_repositories_read_for_another_version(
             &repos,
@@ -691,7 +693,8 @@ pub(crate) fn process_refresh(
     cancel: Option<&CancellationToken>,
 ) -> Result<RefreshedRepos> {
     let (repos, exclusions) = {
-        let _guard = crate::services::repo::repos_file_lock().lock();
+        let lock = crate::services::repo::repos_file_lock(peppy_dirs);
+        let _guard = lock.lock();
         let repos = read_or_create_repos(peppy_dirs)?;
         let exclusions = ExclusionSet::load(peppy_dirs);
         (repos, exclusions)

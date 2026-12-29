@@ -186,7 +186,8 @@ fn exclude_repository(
 
     let repos_path = peppy_dirs.conf_dir().join(EXCLUDED_REPOS_FILE);
 
-    let _guard = crate::services::repo::repos_file_lock().lock();
+    let lock = crate::services::repo::repos_file_lock(peppy_dirs);
+    let _guard = lock.lock();
 
     let mut repos = read_excluded_repos(peppy_dirs)
         .map_err(|error| failure(PeppyFailureKind::AttemptFailed, error))?;

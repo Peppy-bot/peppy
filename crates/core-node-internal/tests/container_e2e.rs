@@ -9,17 +9,19 @@ mod container_e2e_tests {
     mod common;
 
     use common::{
-        GoalEnd, NodeRunTestTimeouts, send_logged_node_build, send_node_add_and_wait,
-        send_node_build_and_wait, send_node_build_and_wait_forced, send_node_run_and_wait,
-        setup_budget, start_core_node_with_real_messenger_and_timeouts, write_peppy_json5,
+        GoalEnd, NodeRunTestTimeouts, StartedCoreNode, send_logged_node_build,
+        send_node_add_and_wait, send_node_build_and_wait, send_node_build_and_wait_forced,
+        send_node_run_and_wait, setup_budget, start_core_node_with_real_messenger_and_timeouts,
+        write_peppy_json5,
     };
     use config::node::Toolchain;
     use config::runtime::{Name as NodeName, RuntimeConfig};
     use core_node_api::encoding::{NodeBuildResult, NodeInitRequest};
-    use daemon_config::consts::{DEFAULT_ALPINE_BASE_IMAGE, DEFAULT_PYTHON_BASE_IMAGE};
-    use node_stack::NodeStack;
+    use daemon_config::consts::{DEFAULT_ALPINE_BASE_IMAGE, DEFAULT_PYTHON_BASE_IMAGE, PeppyDirs};
+    use log_export::{LogExporter, LogKind};
+    use node_stack::{ActionLog, Announcer, NodeStack};
     use std::collections::HashSet;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::time::Duration;
     use tempfile::tempdir;
     use tokio::task::JoinHandle;
@@ -173,7 +175,7 @@ mod container_e2e_tests {
         // to remove what it wrote there, so the daemon removes the directory
         // once it has reaped the process. The directory of a later process
         // of the instance has another name.
-        let scratch_dirs: Vec<std::path::PathBuf> =
+        let scratch_dirs: Vec<PathBuf> =
             std::fs::read_dir(started.peppy_dirs.container_scratch_dir())
                 .expect("the scratch directories of the container commands")
                 .map(|entry| entry.expect("a scratch directory").path())
@@ -386,18 +388,88 @@ From: {DEFAULT_ALPINE_BASE_IMAGE}
         );
     }
 
+    /// The archive of [`write_orphan_archive`].
+    const ORPHAN_ARCHIVE: &str = "peppy-e2e-orphan";
+
+    /// Writes an archive that no cache entry names into the uv cache of
+    /// `peppy_dirs`, and gives its directory. A prune removes it.
+    fn write_orphan_archive(peppy_dirs: &PeppyDirs) -> PathBuf {
+        let archive = peppy_dirs
+            .container_build_cache_dir()
+            .join("uv-cache")
+            .join("archive-v0")
+            .join(ORPHAN_ARCHIVE);
+        std::fs::create_dir_all(&archive).expect("create the orphan archive");
+        std::fs::write(archive.join("marker"), b"").expect("write into the orphan archive");
+        archive
+    }
+
+    /// Builds `base_image` as it is into a local `.sif`, and gives its path.
+    /// The node of the build is `node_name`, a Rust one, so the build neither
+    /// uses nor prunes the uv cache.
+    async fn build_base_image(
+        started: &StartedCoreNode,
+        node_name: &str,
+        base_image: &str,
+    ) -> PathBuf {
+        const NODE_TAG: &str = "v1";
+        let source_dir = tempdir().expect("base source dir");
+        write_peppy_json5(
+            source_dir.path(),
+            &format!(
+                r#"{{
+                    peppy_schema: "node/v1",
+                    manifest: {{ name: "{node_name}", tag: "{NODE_TAG}", description: ["A test node."] }},
+                    execution: {{ language: "rust", container: {{ def_file: "apptainer.def" }} }}
+                }}"#
+            ),
+        );
+        std::fs::write(
+            source_dir.path().join("apptainer.def"),
+            format!("Bootstrap: docker\nFrom: {base_image}\n"),
+        )
+        .expect("write base apptainer.def");
+
+        send_node_add_and_wait(
+            &started.caller_handle,
+            &started.core_node_name,
+            source_dir.path(),
+            Duration::from_secs(30),
+            Duration::from_secs(300),
+            None,
+        )
+        .await
+        .expect("base node_add request should complete")
+        .completed();
+
+        let build = send_node_build_and_wait(
+            &started.caller_handle,
+            &started.core_node_name,
+            node_name,
+            NODE_TAG,
+            Duration::from_secs(30),
+            Duration::from_secs(600),
+            None,
+        )
+        .await
+        .expect("base node_build request should complete");
+        build.completed().artifact_path.expect("an artifact")
+    }
+
     /// End-to-end test: a Python container build runs with the uv cache. The
     /// `%post` sees the variables of the Python profile, sees the uv cache
     /// directory of the host through the bind, and writes into the cache of
     /// the host, which outlives the build. After the build, the uv of the
     /// image prunes the uv cache: an archive that no cache entry names is gone
-    /// from the host. The node's apt package cache, which the `%post` writes
-    /// into, is gone too.
+    /// from the host. On a slow host the time limit can stop the prune: the
+    /// build says so and succeeds
+    /// ([`the_uv_of_a_python_image_prunes_the_uv_cache`] has no such limit).
+    /// The node's apt package cache, which the `%post` writes into, is gone
+    /// too.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn python_container_build_post_runs_with_the_uv_cache() {
         const NODE_NAME: &str = "uv_cache_e2e_node";
         const NODE_TAG: &str = "v1";
-        const ORPHAN_ARCHIVE: &str = "peppy-e2e-orphan";
 
         let started = start_core_node_with_real_messenger_and_timeouts(
             Duration::from_mins(2),
@@ -405,14 +477,7 @@ From: {DEFAULT_ALPINE_BASE_IMAGE}
         )
         .await;
 
-        let orphan_archive = started
-            .peppy_dirs
-            .container_build_cache_dir()
-            .join("uv-cache")
-            .join("archive-v0")
-            .join(ORPHAN_ARCHIVE);
-        std::fs::create_dir_all(&orphan_archive).expect("create the orphan archive");
-        std::fs::write(orphan_archive.join("marker"), b"").expect("write into the orphan archive");
+        let orphan_archive = write_orphan_archive(&started.peppy_dirs);
 
         let source_dir = tempdir().expect("source dir");
         write_peppy_json5(
@@ -497,12 +562,19 @@ From: {DEFAULT_ALPINE_BASE_IMAGE}
             written.display()
         );
         assert!(
-            log.contains("Container build cache: uv cache pruned: Removed"),
-            "the build must prune the uv cache and say so, got:\n{log}"
+            log.contains("Container build cache: pruning the uv cache"),
+            "the build must say that it prunes the uv cache, got:\n{log}"
+        );
+        let pruned = log.contains("Container build cache: uv cache pruned: Removed");
+        let out_of_time =
+            log.contains("Container build cache: uv cache not pruned: the prune did not end in");
+        assert!(
+            pruned != out_of_time,
+            "the build must prune the uv cache or say that the time limit stopped it, got:\n{log}"
         );
         assert!(
-            !orphan_archive.exists(),
-            "the prune must remove {} from the host",
+            out_of_time || !orphan_archive.exists(),
+            "a prune that ended must remove {} from the host",
             orphan_archive.display()
         );
         // The apt package cache of a build serves the build after a failed
@@ -515,6 +587,52 @@ From: {DEFAULT_ALPINE_BASE_IMAGE}
             !apt_cache_dir.exists(),
             "the successful build must remove {}",
             apt_cache_dir.display()
+        );
+    }
+
+    /// End-to-end test: the uv of a Python image prunes the uv cache of the
+    /// host, as the end of a Python build does. An archive that no cache entry
+    /// names is gone. The prune has no time limit here, so a slow host changes
+    /// nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_uv_of_a_python_image_prunes_the_uv_cache() {
+        let started = start_core_node_with_real_messenger_and_timeouts(
+            Duration::from_mins(2),
+            setup_budget(60),
+        )
+        .await;
+        let image =
+            build_base_image(&started, "uv_prune_e2e_base", DEFAULT_PYTHON_BASE_IMAGE).await;
+        let orphan_archive = write_orphan_archive(&started.peppy_dirs);
+        let log_dir = tempdir().expect("log dir");
+        let log = ActionLog::create(
+            log_dir.path(),
+            "prune.log",
+            LogKind::Build,
+            LogExporter::disabled(),
+        )
+        .expect("create the log of the prune");
+        let (feedback_tx, _feedback_rx) = tokio::sync::mpsc::unbounded_channel();
+        let announcer = Announcer::new(log, feedback_tx);
+
+        node_stack::prune_uv_cache_without_time_limit(
+            containers::Apptainer::new().expect("apptainer facade should init"),
+            &image,
+            &started.peppy_dirs,
+            &announcer,
+        )
+        .await
+        .expect("the prune should run");
+
+        let log = std::fs::read_to_string(announcer.log().path()).expect("read the prune log");
+        assert!(
+            log.contains("Container build cache: uv cache pruned: Removed"),
+            "the prune must remove entries and say so, got:\n{log}"
+        );
+        assert!(
+            !orphan_archive.exists(),
+            "the prune must remove {} from the host, got:\n{log}",
+            orphan_archive.display()
         );
     }
 
@@ -627,7 +745,6 @@ From: {DEFAULT_ALPINE_BASE_IMAGE}
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn container_force_build_kills_displaced_guest_build() {
         const NODE_NAME: &str = "zombie_e2e_node";
-        const BASE_NODE_NAME: &str = "zombie_e2e_base";
         const NODE_TAG: &str = "v1";
         // Each `--force` supersedes the prior in-flight build. The first build is
         // cold (its PGID write always succeeds), so we need several reuse builds
@@ -656,45 +773,8 @@ From: {DEFAULT_ALPINE_BASE_IMAGE}
         // fails takes its build's entity out of the stack with it, and every
         // later `--force` goal is then rejected. Doing it once, up front, in a
         // build whose only job is the fetch, keeps that failure legible.
-        let base_dir = tempdir().expect("base source dir");
-        write_peppy_json5(
-            base_dir.path(),
-            r#"{
-                peppy_schema: "node/v1",
-                manifest: { name: "zombie_e2e_base", tag: "v1", description: ["A test node."] },
-                execution: { language: "rust", container: { def_file: "apptainer.def" } }
-            }"#,
-        );
-        std::fs::write(
-            base_dir.path().join("apptainer.def"),
-            format!("Bootstrap: docker\nFrom: {DEFAULT_ALPINE_BASE_IMAGE}\n"),
-        )
-        .expect("write base apptainer.def");
-
-        send_node_add_and_wait(
-            &started.caller_handle,
-            &started.core_node_name,
-            base_dir.path(),
-            Duration::from_secs(30),
-            Duration::from_secs(300),
-            None,
-        )
-        .await
-        .expect("base node_add request should complete")
-        .completed();
-
-        let base_build = send_node_build_and_wait(
-            &started.caller_handle,
-            &started.core_node_name,
-            BASE_NODE_NAME,
-            NODE_TAG,
-            Duration::from_secs(30),
-            Duration::from_secs(600),
-            None,
-        )
-        .await
-        .expect("base node_build request should complete");
-        let base_sif = base_build.completed().artifact_path.expect("an artifact");
+        let base_sif =
+            build_base_image(&started, "zombie_e2e_base", DEFAULT_ALPINE_BASE_IMAGE).await;
 
         // A container node whose apptainer build blocks forever in `%post`,
         // leaving a uniquely-named process (`sh /PEPPY_ZOMBIE_E2E_MARKER`, so the

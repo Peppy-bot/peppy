@@ -418,7 +418,16 @@ pub(super) async fn build_container_image(
         cache.clear_apt_cache().await;
     }
     if let Some(uv_cache_use) = uv_cache_use {
-        prune_uv_cache(uv_cache_use, apptainer, &output_path, &inputs, build_key).await?;
+        let prune = UvCachePrune {
+            apptainer,
+            image: &output_path,
+            build_key,
+            lima_shell_extra_args: inputs.lima_shell_extra_args,
+            announcer: inputs.announcer,
+            peppy_dirs: inputs.peppy_dirs,
+            cancel_token: inputs.cancel_token,
+        };
+        prune_uv_cache(uv_cache_use, prune, tokio::time::sleep).await?;
     }
     Ok(output_path)
 }
@@ -482,12 +491,51 @@ async fn begin_uv_cache_use(
     }
 }
 
-/// Prunes `uv-cache/` after a Python build has written `image`, unless
+/// What the prune of the uv cache after a Python build needs.
+struct UvCachePrune<'a> {
+    apptainer: containers::Apptainer,
+    /// The image the build has written, whose uv prunes the cache.
+    image: &'a Path,
+    /// The key of the guest process group of the build, which the prune
+    /// takes over (see [`kill_guest_process_group`]).
+    build_key: Option<String>,
+    lima_shell_extra_args: &'a [String],
+    announcer: &'a Announcer,
+    peppy_dirs: &'a PeppyDirs,
+    cancel_token: &'a CancellationToken,
+}
+
+/// Prunes the uv cache of `peppy_dirs` with the uv of `image`, as the end of
+/// a Python build does, with no limit on the time of the prune.
+#[cfg(feature = "test-support")]
+pub async fn prune_uv_cache_without_time_limit(
+    apptainer: containers::Apptainer,
+    image: &Path,
+    peppy_dirs: &PeppyDirs,
+    announcer: &Announcer,
+) -> Result<(), String> {
+    let uv_cache_use = UvCacheUse::begin(&peppy_dirs.container_build_cache_dir()).await;
+    let prune = UvCachePrune {
+        apptainer,
+        image,
+        build_key: None,
+        lima_shell_extra_args: &[],
+        announcer,
+        peppy_dirs,
+        cancel_token: &CancellationToken::new(),
+    };
+    prune_uv_cache(uv_cache_use, prune, |_| std::future::pending()).await
+}
+
+/// Prunes `uv-cache/` after a Python build has written the image, unless
 /// another build uses the cache, and reports the outcome as a line of build
 /// output (see [`UvCachePruneOutcome`]). A line also comes before the prune,
 /// which starts the build idle clock again.
 ///
-/// The prune runs `uv cache prune` inside `image`, with the cache bound as
+/// `deadline` gives the future that ends when a prune with the given time
+/// limit has had its time.
+///
+/// The prune runs `uv cache prune` inside the image, with the cache bound as
 /// for the build: the uv of the image is the uv that wrote the entries of
 /// this build. A uv removes the entries of a cache layout it does not know,
 /// such as the layout of another uv version, so a uv from elsewhere could
@@ -505,36 +553,31 @@ async fn begin_uv_cache_use(
 ///
 /// A failed prune does not fail the build: this returns `Err` only when the
 /// build is cancelled while the prune runs.
-async fn prune_uv_cache(
+async fn prune_uv_cache<D: Future<Output = ()>>(
     uv_cache_use: UvCacheUse,
-    apptainer: containers::Apptainer,
-    image: &Path,
-    inputs: &ContainerBuildInputs<'_>,
-    build_key: Option<String>,
+    prune: UvCachePrune<'_>,
+    deadline: impl FnOnce(Duration) -> D,
 ) -> Result<(), String> {
+    let announcer = prune.announcer;
     let outcome = match uv_cache_use.end() {
         Some(sole_use) => {
-            inputs
-                .announcer
-                .line(container_build_cache::prune_start_line());
-            run_uv_cache_prune(&sole_use, apptainer, image, inputs, build_key).await?
+            announcer.line(container_build_cache::prune_start_line());
+            run_uv_cache_prune(&sole_use, prune, deadline).await?
         }
         None => UvCachePruneOutcome::InUseByAnotherBuild,
     };
-    inputs.announcer.line(outcome.line());
+    announcer.line(outcome.line());
     Ok(())
 }
 
 /// Runs the prune of [`prune_uv_cache`] with the sole use of the cache.
-async fn run_uv_cache_prune(
+async fn run_uv_cache_prune<D: Future<Output = ()>>(
     sole_use: &SoleUvCacheUse,
-    apptainer: containers::Apptainer,
-    image: &Path,
-    inputs: &ContainerBuildInputs<'_>,
-    build_key: Option<String>,
+    prune: UvCachePrune<'_>,
+    deadline: impl FnOnce(Duration) -> D,
 ) -> Result<UvCachePruneOutcome, String> {
     // Where apptainer unpacks the image when it does not mount it.
-    let scratch = match ContainerScratch::create(inputs.peppy_dirs) {
+    let scratch = match ContainerScratch::create(prune.peppy_dirs) {
         Ok(scratch) => scratch,
         Err(e) => {
             return Ok(UvCachePruneOutcome::Failed {
@@ -542,15 +585,7 @@ async fn run_uv_cache_prune(
             });
         }
     };
-    let outcome = run_uv_cache_prune_in(
-        scratch.path(),
-        sole_use,
-        apptainer,
-        image,
-        inputs,
-        build_key,
-    )
-    .await;
+    let outcome = run_uv_cache_prune_in(scratch.path(), sole_use, prune, deadline).await;
     // The prune is over. A prune that was killed leaves the unpacked image in
     // the directory, and its removal can take seconds: it runs on a thread
     // that can block. The guard removes the directory of a prune whose
@@ -561,14 +596,21 @@ async fn run_uv_cache_prune(
 
 /// Runs the prune of [`run_uv_cache_prune`], whose apptainer command has the
 /// scratch directory `scratch_dir`.
-async fn run_uv_cache_prune_in(
+async fn run_uv_cache_prune_in<D: Future<Output = ()>>(
     scratch_dir: &Path,
     sole_use: &SoleUvCacheUse,
-    apptainer: containers::Apptainer,
-    image: &Path,
-    inputs: &ContainerBuildInputs<'_>,
-    build_key: Option<String>,
+    prune: UvCachePrune<'_>,
+    deadline: impl FnOnce(Duration) -> D,
 ) -> Result<UvCachePruneOutcome, String> {
+    let UvCachePrune {
+        apptainer,
+        image,
+        build_key,
+        lima_shell_extra_args,
+        announcer,
+        cancel_token,
+        ..
+    } = prune;
     let command = container_build_cache::uv_cache_prune_command();
     let command: Vec<&str> = command.iter().map(String::as_str).collect();
     let mut cmd_builder = apptainer
@@ -579,7 +621,7 @@ async fn run_uv_cache_prune_in(
         .raw_flag("--no-home")
         .raw_flag("--cwd")
         .raw_flag("/")
-        .lima_shell_extra_args(inputs.lima_shell_extra_args);
+        .lima_shell_extra_args(lima_shell_extra_args);
     cmd_builder = bind_build_cache(cmd_builder, sole_use.cache_root());
     if let Some(key) = &build_key {
         cmd_builder = cmd_builder.cancel_pgid(key);
@@ -600,10 +642,10 @@ async fn run_uv_cache_prune_in(
     let outcome = run_uv_cache_prune_child(
         std_cmd,
         time_limit,
-        tokio::time::sleep(time_limit),
+        deadline(time_limit),
         container_build_cache::UV_CACHE_PRUNE_STOP_GRACE,
-        inputs.announcer.log().clone(),
-        inputs.cancel_token,
+        announcer.log().clone(),
+        cancel_token,
     )
     .await;
     // The host process group of the prune is dead; under Lima, its guest

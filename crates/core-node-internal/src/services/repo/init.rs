@@ -55,7 +55,8 @@ pub fn ensure_default_repos(peppy_dirs: &PeppyDirs) -> Result<InitOutcome> {
     std::fs::create_dir_all(&conf_dir)?;
     let repos_path = conf_dir.join(REPOS_FILE);
 
-    let _guard = crate::services::repo::repos_file_lock().lock();
+    let lock = crate::services::repo::repos_file_lock(peppy_dirs);
+    let _guard = lock.lock();
 
     if !repos_path.exists() {
         write_default_repos(&conf_dir)?;

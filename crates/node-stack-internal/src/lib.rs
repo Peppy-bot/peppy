@@ -72,6 +72,8 @@ pub use core_node_api::InstanceState;
 pub use instance_tasks::InstanceTasks;
 pub use node_stack::add_steps;
 pub use node_stack::container_scratch;
+#[cfg(feature = "test-support")]
+pub use node_stack::prune_uv_cache_without_time_limit;
 pub use node_stack::{
     Artifact, Attempt, BuildContext, BuiltInLaunch, CACHED_BUILD_REUSE_PREFIX, CommittedProcess,
     EntityHandle, FirstStart, HealthKill, InstanceClock, KeptRelations, NodeEntity, NodeStack,

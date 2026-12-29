@@ -147,22 +147,26 @@ fn node_writing_pid_to(
     )
 }
 
+/// The pid that a process records in `pidfile`, once it wrote it whole: a
+/// process is `running` once its probes answer, which the mocks can do before
+/// its shell writes the file.
 fn read_pid(pidfile: &Path) -> u32 {
-    try_read_pid(pidfile).expect("the pidfile holds a pid")
+    poll_file(pidfile, parse_pid)
 }
 
-/// The pid in `pidfile`, once the process wrote it whole.
-fn try_read_pid(pidfile: &Path) -> Option<u32> {
-    std::fs::read_to_string(pidfile).ok()?.trim().parse().ok()
+fn parse_pid(text: &str) -> Option<u32> {
+    text.trim().parse().ok()
 }
 
-/// The pid the next process recorded in `pidfile` over `previous`: a
-/// restarted process is `running` once its probes answer, which the mocks
-/// do before its shell writes the file.
+/// The pid the next process recorded in `pidfile` over `previous`, which the
+/// file holds until the shell of that process writes it (see [`read_pid`]).
 async fn wait_for_new_pid(h: &Harness, pidfile: &Path, previous: u32) -> u32 {
     let mut recorded = None;
     wait_until(h, "the next process recorded its pid", async || {
-        recorded = try_read_pid(pidfile).filter(|pid| *pid != previous);
+        recorded = std::fs::read_to_string(pidfile)
+            .ok()
+            .and_then(|text| parse_pid(&text))
+            .filter(|pid| *pid != previous);
         recorded.is_some()
     })
     .await;
@@ -252,6 +256,15 @@ async fn wait_for_restarts(h: &Harness, instance_id: &str, restarts: u32) {
                 && instance.restart_status.restart_count == restarts
         },
     )
+    .await;
+}
+
+/// Waits until the stack log holds `needle`: an instance shows its new state
+/// before the daemon writes the line of the change.
+async fn wait_for_line(h: &Harness, needle: &str) {
+    wait_until(h, &format!("the stack log holds `{needle}`"), async || {
+        stack_log(h).contains(needle)
+    })
     .await;
 }
 
@@ -414,11 +427,11 @@ async fn node_run_restart_flag_and_manifest_policy() {
         .expect("the instance's row");
     assert!(row.contains("running"), "{row}");
     assert_eq!(cells(row)[restarts_column], "1", "{row}");
-    assert!(
-        stack_log(&h).contains("Instance 'plain_inst' of node 'plain:v1' restarted (attempt 1)"),
-        "{}",
-        stack_log(&h)
-    );
+    wait_for_line(
+        &h,
+        "Instance 'plain_inst' of node 'plain:v1' restarted (attempt 1)",
+    )
+    .await;
 
     h.emulate_startup("declared", "declared_inst").await;
     node_run_command("declared_inst", "declared", Vec::new(), Vec::new())
@@ -432,12 +445,11 @@ async fn node_run_restart_flag_and_manifest_policy() {
     assert_eq!(listed.restart_status.restart_origin, RestartOrigin::Node);
     kill(read_pid(&pid_dir.path().join("declared_inst.pid")));
     wait_for_restarts(&h, "declared_inst", 1).await;
-    assert!(
-        stack_log(&h)
-            .contains("Instance 'declared_inst' of node 'declared:v1' restarted (attempt 1)"),
-        "{}",
-        stack_log(&h)
-    );
+    wait_for_line(
+        &h,
+        "Instance 'declared_inst' of node 'declared:v1' restarted (attempt 1)",
+    )
+    .await;
 
     // The flag wins over the manifest.
     h.emulate_startup("declared", "declared_never").await;
@@ -599,11 +611,7 @@ async fn node_run_max_restarts_flag() {
         ),
         "{info}"
     );
-    assert!(
-        stack_log(&h).contains("`max_restarts` reached: 2 attempts in a row"),
-        "{}",
-        stack_log(&h)
-    );
+    wait_for_line(&h, "`max_restarts` reached: 2 attempts in a row").await;
 }
 
 async fn node_info(h: &Harness, node: &str) -> String {

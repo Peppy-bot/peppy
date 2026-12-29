@@ -27,6 +27,7 @@ pub use search::{
     search_repo_items, show_repo_items,
 };
 
+use crate::services::keyed_lock::KeyedLocks;
 use crate::services::repo::cache::{EntryOrigin, NodeCacheEntry, UNOWNED_REPO_ID};
 use crate::services::repo::exclude::ExclusionSet;
 use crate::services::repo::refresh::read_or_create_repos;
@@ -35,10 +36,12 @@ use core_node_api::encoding::{
     RepoSource,
 };
 use daemon_config::consts::{NoArtifactVersion, PeppyDirs, peppy_build};
+use parking_lot::Mutex;
 use serde_json::Value;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use tracing::{debug, warn};
 
 /// The file in `conf/` that lists the repositories peppy reads.
@@ -67,21 +70,23 @@ pub(crate) fn repository_noun(count: usize) -> &'static str {
     }
 }
 
-/// Guards read-modify-write cycles on repositories.json5 and
-/// `excluded_repositories.json5` to prevent concurrent corruption.
-pub(crate) fn repos_file_lock() -> &'static parking_lot::Mutex<()> {
-    static LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
-    &LOCK
+/// Guards read-modify-write cycles on the `repositories.json5` and the
+/// `excluded_repositories.json5` of `peppy_dirs` to prevent concurrent
+/// corruption.
+pub(crate) fn repos_file_lock(peppy_dirs: &PeppyDirs) -> Arc<Mutex<()>> {
+    static LOCKS: KeyedLocks = KeyedLocks::new();
+    LOCKS.lock_for(&peppy_dirs.root().to_string_lossy())
 }
 
-/// Serializes `process_refresh` + `write_all_caches` so the user-facing `repo_refresh`
-/// action and the post-remove refresh in `repo_remove` cannot race on
-/// nodes.json5. The `ActionState` single-flight inside `repo_refresh` rejects
-/// concurrent *user* refreshes with a friendly error; this mutex is the
-/// correctness backstop that also covers the remove-triggered path.
-pub(crate) fn refresh_lock() -> &'static parking_lot::Mutex<()> {
-    static LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
-    &LOCK
+/// Serializes `process_refresh` + `write_all_caches` on the caches of
+/// `peppy_dirs` so the user-facing `repo_refresh` action and the post-remove
+/// refresh in `repo_remove` cannot race on nodes.json5. The `ActionState`
+/// single-flight inside `repo_refresh` rejects concurrent *user* refreshes
+/// with a friendly error; this mutex is the correctness backstop that also
+/// covers the remove-triggered path.
+pub(crate) fn refresh_lock(peppy_dirs: &PeppyDirs) -> Arc<Mutex<()>> {
+    static LOCKS: KeyedLocks = KeyedLocks::new();
+    LOCKS.lock_for(&peppy_dirs.root().to_string_lossy())
 }
 
 /// Serialize a `RepoSource` with an assigned id into a JSON object for
