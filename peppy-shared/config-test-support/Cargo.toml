@@ -27,6 +27,9 @@ askama = { version = "0.16", optional = true }
 # draw the JSON of a format in the order its fields are drawn.
 hegeltest = { workspace = true, optional = true }
 serde_json = { version = "1", features = ["preserve_order"], optional = true }
+# The socket that holds a loopback port. Its constructor and its bind use no
+# runtime, so a test that runs no tokio runtime can hold a port.
+tokio = { version = "1", features = ["net"], optional = true }
 
 [dev-dependencies]
 tempfile = "3"
@@ -35,3 +38,4 @@ tempfile = "3"
 default = []
 git_fixtures = ["dep:git2", "dep:askama"]
 generators = ["dep:hegeltest", "dep:serde_json"]
+loopback_port = ["dep:tokio"]
