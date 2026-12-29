@@ -575,9 +575,11 @@ fn config_with_grace(shutdown_grace_secs: u64) -> daemon_config::peppy_config::P
     }
 }
 
-/// Variant of [`start_core_node_with_mock_messenger`] whose log files export
-/// their lines at `min_severity` and above. Returns the receiving end of the
-/// exporter's queue, which the daemon's export worker holds in production.
+/// A core node on a [`ManualTime`] whose log files export their lines at
+/// `min_severity` and above. Returns the receiving end of the exporter's
+/// queue, which the daemon's export worker holds in production. The logs hold
+/// the whole output of a process that failed, however slow the disk is: the
+/// bound on the wait for that output is on the manual time.
 pub(crate) async fn start_core_node_with_log_export(
     min_severity: Option<daemon_config::peppy_config::OtlpMinSeverity>,
 ) -> (StartedCoreNode, log_export::LogRecordReceiver) {
@@ -586,7 +588,7 @@ pub(crate) async fn start_core_node_with_log_export(
     let (log_exporter, records) = log_export::LogExporter::channel(min_severity);
     let started = start_core_node(
         shared_messenger,
-        default_node_arguments(),
+        manual_time_arguments(),
         data_dir,
         peppy_dirs,
         daemon_config::peppy_config::PeppyConfig::default(),

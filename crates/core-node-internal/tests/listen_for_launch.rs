@@ -2350,7 +2350,10 @@ async fn a_launch_logs_every_line_of_a_node_before_the_failure_of_its_start() {
         .expect("the launch log holds the failure");
     let (before, after) = entries.split_at(failure);
     let printed = |entries: &[String]| entries.iter().filter(|entry| *entry == PRINTED).count();
-    assert!(printed(before) > 0, "the launch log holds the output");
+    assert!(
+        printed(before) > 0,
+        "the launch log holds the output: {entries:#?}"
+    );
     assert_eq!(printed(after), 0, "lines printed before the failure");
 }
 
