@@ -10,7 +10,7 @@ sidebar:
 - **ノード**（内容で識別）：ファイル名にかかわらず、本体で `peppy_schema: "node/v1"` を宣言するすべての `.json5` ファイルをノード設定として扱い、マニフェストで宣言された `name:tag` をキーとします。
 - **ランチャー**（内容で識別）：ファイル名にかかわらず、本体で `peppy_schema: "launcher/v1"` を宣言するすべての `.json5` ファイルをランチャーとして扱います。キーはファイルのステム名です（例：`openarm01_sim_teleop.json5` は `openarm01_sim_teleop` というランチャーになります）。
 - **コントラクト**（内容で識別）：ファイル名にかかわらず、本体で `peppy_schema: "contract/v1"` を宣言するすべての `.json5` ファイルをコントラクトとして扱います。コントラクトはトピック、サービス、アクションの再利用可能な宣言であり、マニフェストの `name:tag` をキーとします。ノードは `manifest.implements` で `name:tag` によりコントラクト実装を宣言します。
-- **ペアリング**（内容で識別）：ファイル名にかかわらず、本体で `peppy_schema: "pairing/v1"` を宣言するすべての `.json5` ファイルをペアリングとして扱います。ペアリングは 2 つのノードインスタンスが 1 対 1 でペアリングする 2 ロール・トピック専用のコントラクトであり、マニフェストの `name:tag` をキーとします（[ペアリング](/ja/advanced_guides/pairing/)を参照）。
+- **ペアリング**（内容で識別）：ファイル名にかかわらず、本体で `peppy_schema: "pairing/v1"` を宣言するすべての `.json5` ファイルをペアリングとして扱います。ペアリングは 2 つのノードインスタンスが 1 対 1 でペアリングする 2 ロール・トピック専用のコントラクトであり、マニフェストの `name:tag` をキーとします（[ペアリング](/ja/advanced_guides/two_way_contracts/)を参照）。
 - **MCP エクスポージャー**（内容で識別）：ファイル名にかかわらず、本体で `peppy_schema: "mcp_exposure/v1"` を宣言するすべての `.json5` ファイルを MCP エクスポージャーとして扱います。キーはマニフェストの `name:tag` です。エクスポージャーはコントラクトのメンバーを選択し、安定した公開名、MCP 向けの説明文、および運用ポリシーを付与します。ランチャーが `name:tag` でエクスポージャーを列挙すると `peppy` 内蔵サーバーがそれらを提供し、[`peppy repo index --check --validate-mcp-exposures`](#check-the-exposures-a-repository-publishes) が参照先コントラクトおよびデーモンインターフェースとの整合性を検証します（[MCP エクスポージャー](/ja/advanced_guides/mcp/)を参照）。
 
 初期設定では次の 5 つのリポジトリが構成されています。
@@ -19,7 +19,7 @@ sidebar:
 - **`launchers-hub`**（`https://github.com/Peppy-bot/launchers-hub.git`、`ref: "@{peppy-release}"`、id `1001`）：各ハブのノードを組み合わせたコミュニティ起動ファイル。
 - **`contracts-hub`**（`https://github.com/Peppy-bot/contracts-hub.git`、`ref: "@{peppy-release}"`、id `1002`）：ノードが `manifest.implements` で `name:tag` 参照する共有コントラクト定義。
 - **`mcp-hub`**（`https://github.com/Peppy-bot/mcp-hub.git`、`ref: "@{peppy-release}"`、id `1003`）：ランチャーが `name:tag` で指定し `peppy` 内蔵サーバーが提供する [MCP エクスポージャー](/ja/advanced_guides/mcp/)ドキュメント。
-- **`pairings-hub`**（`https://github.com/Peppy-bot/pairings-hub.git`、`ref: "@{peppy-release}"`、id `1004`）：ノードが `depends_on.pairings` で `name:tag` 参照してロールを担う共有ペアリング定義（[ペアリング](/ja/advanced_guides/pairing/)を参照）。
+- **`pairings-hub`**（`https://github.com/Peppy-bot/pairings-hub.git`、`ref: "@{peppy-release}"`、id `1004`）：ノードが `depends_on.pairings` で `name:tag` 参照してロールを担う共有ペアリング定義（[ペアリング](/ja/advanced_guides/two_way_contracts/)を参照）。
 
 Peppy のリリースビルドは、各デフォルトハブにおいて `peppy-release/<its version>` タグを読み取ります。たとえば Peppy `v0.32.0` は `peppy-release/v0.32.0` を読み取ります。Peppy のリリース処理はタグを打つ前にこれらのハブコミットをそのバージョンと組み合わせてテストしており、タグを移動したり削除したりすることはできません。そのためデフォルトハブの内容は別の Peppy バージョンをインストールしたときにのみ変わります。リリースバージョンを持たない Peppy ビルドはハブの `main` ブランチを読み取ります。
 

@@ -10,7 +10,7 @@ sidebar:
 - **節點（Nodes）**，依內容識別：凡內容宣告了 `peppy_schema: "node/v1"` 的 `.json5` 檔案皆視為節點設定，不限檔名，並以其資訊清單中宣告的 `name:tag` 作為鍵值。
 - **啟動器（Launchers）**，依內容識別：凡內容宣告了 `peppy_schema: "launcher/v1"` 的 `.json5` 檔案皆視為啟動器，不限檔名，並以檔名主體（不含副檔名）作為鍵值（例如 `openarm01_sim_teleop.json5` 對應名為 `openarm01_sim_teleop` 的啟動器）。
 - **合約（Contracts）**，依內容識別：凡內容宣告了 `peppy_schema: "contract/v1"` 的 `.json5` 檔案皆視為合約，不限檔名。合約是可重複使用的主題、服務與動作宣告，以其資訊清單的 `name:tag` 作為鍵值；節點透過 `manifest.implements` 以 `name:tag` 宣告實作合約。
-- **配對（Pairings）**，依內容識別：凡內容宣告了 `peppy_schema: "pairing/v1"` 的 `.json5` 檔案皆視為配對，不限檔名。配對是一種雙角色、僅含主題的合約，讓兩個節點執行個體進行 1:1 配對，以其資訊清單的 `name:tag` 作為鍵值；請參閱[配對](/zh-hant/advanced_guides/pairing/)。
+- **配對（Pairings）**，依內容識別：凡內容宣告了 `peppy_schema: "pairing/v1"` 的 `.json5` 檔案皆視為配對，不限檔名。配對是一種雙角色、僅含主題的合約，讓兩個節點執行個體進行 1:1 配對，以其資訊清單的 `name:tag` 作為鍵值；請參閱[配對](/zh-hant/advanced_guides/two_way_contracts/)。
 - **MCP 公開定義（MCP exposures）**，依內容識別：凡內容宣告了 `peppy_schema: "mcp_exposure/v1"` 的 `.json5` 檔案皆視為 MCP 公開定義，不限檔名，以其資訊清單的 `name:tag` 作為鍵值。公開定義從合約中挑選成員，賦予穩定的公開名稱、面向 MCP 的描述與維運政策；啟動器以 `name:tag` 列出公開定義並由 `peppy` 內建的伺服器提供服務，且 [`peppy repo index --check --validate-mcp-exposures`](#check-the-exposures-a-repository-publishes) 會針對其參照的合約與常駐程式介面驗證每一份定義。請參閱 [MCP 公開定義](/zh-hant/advanced_guides/mcp/)。
 
 開箱即用時，系統預設已設定五個儲存庫：
@@ -19,7 +19,7 @@ sidebar:
 - **`launchers-hub`**（`https://github.com/Peppy-bot/launchers-hub.git`，`ref: "@{peppy-release}"`，id `1001`）：組合各 hub 節點的社群啟動檔。
 - **`contracts-hub`**（`https://github.com/Peppy-bot/contracts-hub.git`，`ref: "@{peppy-release}"`，id `1002`）：供節點於 `manifest.implements` 以 `name:tag` 宣告實作的共享合約定義。
 - **`mcp-hub`**（`https://github.com/Peppy-bot/mcp-hub.git`，`ref: "@{peppy-release}"`，id `1003`）：供啟動器以 `name:tag` 列出並由 `peppy` 內建伺服器提供的 [MCP 公開定義](/zh-hant/advanced_guides/mcp/)文件。
-- **`pairings-hub`**（`https://github.com/Peppy-bot/pairings-hub.git`，`ref: "@{peppy-release}"`，id `1004`）：供節點於 `depends_on.pairings` 以 `name:tag` 扮演角色的共享配對定義；請參閱[配對](/zh-hant/advanced_guides/pairing/)。
+- **`pairings-hub`**（`https://github.com/Peppy-bot/pairings-hub.git`，`ref: "@{peppy-release}"`，id `1004`）：供節點於 `depends_on.pairings` 以 `name:tag` 扮演角色的共享配對定義；請參閱[配對](/zh-hant/advanced_guides/two_way_contracts/)。
 
 Peppy 的發行版建置在每個預設 hub 中都會讀取對應的 `peppy-release/<its version>` 標籤：例如 Peppy `v0.32.0` 會讀取 `peppy-release/v0.32.0`。每次 Peppy 發佈前都會先將這些 hub 提交與該版本一起通過測試再打上標籤，且任何人都無法移動或刪除這些標籤。因此，預設 hub 的內容只會在你安裝不同版本的 Peppy 時改變。未具發行版本的 Peppy 建置則會讀取各 hub 的 `main` 分支。
 

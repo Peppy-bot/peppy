@@ -26,7 +26,7 @@ description: Peppy における各種コンセプト
 | `description` | ノードの機能および実行に必要な要件を段落のリストで記述します。最初の段落が概要になります。必須項目です。詳しくは[説明](#descriptions)を参照してください。 |
 | `labels` | 任意のメタデータラベル |
 | `implements` | このノードが実装するコントラクトの任意リスト。指定することでコントラクトスロットに割り当て可能になります。詳しくは[コントラクト実装](/ja/advanced_guides/contract_implementation/)を参照してください。 |
-| `depends_on` | 任意の依存関係宣言。`nodes`、`contracts`、`daemon`、`pairings`、`pairing_observers` の 5 つのリストで構成されます。詳しくは[コントラクト実装](/ja/advanced_guides/contract_implementation/)、[デーモンターゲット](/ja/advanced_guides/core_node_functions/#daemon-targets)、[ペアリング](/ja/advanced_guides/pairing/)を参照してください。 |
+| `depends_on` | 任意の依存関係宣言。`nodes`、`contracts`、`daemon`、`pairings`、`pairing_observers` の 5 つのリストで構成されます。詳しくは[コントラクト実装](/ja/advanced_guides/contract_implementation/)、[デーモンターゲット](/ja/advanced_guides/core_node_functions/#daemon-targets)、[ペアリング](/ja/advanced_guides/two_way_contracts/)を参照してください。 |
 
 ノードは `name:tag` の組み合わせによって一意に識別されます。
 
@@ -69,8 +69,8 @@ description: Peppy における各種コンセプト
 これらを基盤として、さらに 3 つの高レベルパターンが構築されています。
 
 - [**コントラクト実装**](/ja/advanced_guides/contract_implementation/): 独立したコントラクトでインターフェースを定義し、そのコントラクトを実装する任意のノードをコンシューマーのスロットに割り当てられます。
-- [**ペアリング**](/ja/advanced_guides/pairing/): 特定の 2 つのインスタンス間で確立する排他的な 1 対 1 の双方向トピック接続です。
-- [**オブザーバースロット**](/ja/advanced_guides/pairing/#observers-watching-a-pairing-without-joining-it): 既存のペアリングの片側を読み取り専用で監視するタップです。
+- [**ペアリング**](/ja/advanced_guides/two_way_contracts/): 特定の 2 つのインスタンス間で確立する排他的な 1 対 1 の双方向トピック接続です。
+- [**オブザーバースロット**](/ja/advanced_guides/two_way_contracts/): 既存のペアリングの片側を読み取り専用で監視するタップです。
 
 各パターンの比較については[通信パターンの選び方](/ja/advanced_guides/communication_patterns/)を参照してください。
 

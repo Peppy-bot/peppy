@@ -45,7 +45,7 @@ flagged: joint_state (contract arm:v1) from arm_1@core_a to viewer_1@core_b: som
 
 Un topic comporte une ligne pour chaque instance qui le reçoit, et une ligne avec `-` dans `TO` lorsqu'aucune instance ne le reçoit. Les lignes sont triées par ordre alphabétique des noms de topics. Un abonné conserve les compteurs d'un producteur qui s'est arrêté ou qui a quitté la fédération avec sa machine, mais le tableau n'affiche aucune ligne pour lui : une ligne nécessite un producteur toujours exécuté par le démon de son nœud central.
 
-- **`TOPIC`** : le nom du topic. Un topic de [contrat](/fr/advanced_guides/contract_implementation/) ou d'[appairage](/fr/advanced_guides/pairing/) indique son document sur une deuxième ligne, et un topic d'appairage précise le pair destinataire sur une troisième ligne. Le nom s'affiche en jaune tant que le topic est en dessous de sa fréquence déclarée.
+- **`TOPIC`** : le nom du topic. Un topic de [contrat](/fr/advanced_guides/contract_implementation/) ou d'[appairage](/fr/advanced_guides/two_way_contracts/) indique son document sur une deuxième ligne, et un topic d'appairage précise le pair destinataire sur une troisième ligne. Le nom s'affiche en jaune tant que le topic est en dessous de sa fréquence déclarée.
 - **`FROM`** / **`TO`** : l'instance qui publie le topic et l'instance qui le reçoit, chacune accompagnée de son nœud central.
 - **`DECLARED`** : la fréquence que le topic doit maintenir (voir [Déclarer la fréquence d'un topic](#declaring-the-rate-of-a-topic)) ; `-` pour un topic qui n'en déclare aucune.
 - **`PUBLISHED`** : la fréquence à laquelle le producteur publie. La mention `below rate` en dessous signale un topic en dessous de sa fréquence déclarée.
@@ -81,7 +81,7 @@ interfaces: {
 },
 ```
 
-Un [contrat](/fr/advanced_guides/contract_implementation/#1-the-contract-document) et un [appairage](/fr/advanced_guides/pairing/#define-the-pairing) le déclarent de la même manière, sur le topic dans leur liste `topics` : chaque nœud qui émet ce topic hérite alors de cette fréquence.
+Un [contrat](/fr/advanced_guides/contract_implementation/#1-the-contract-document) et un [appairage](/fr/advanced_guides/two_way_contracts/) le déclarent de la même manière, sur le topic dans leur liste `topics` : chaque nœud qui émet ce topic hérite alors de cette fréquence.
 
 Lorsque la fréquence dépend du périphérique ou du déploiement, trois emplacements peuvent remplacer la fréquence du document, du moins prioritaire au plus prioritaire :
 

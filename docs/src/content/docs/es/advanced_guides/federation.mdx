@@ -189,7 +189,7 @@ links: { scene: "wrist_cam_inst" }
 
 Nada en el punto de uso registra en qué máquina se encuentra el productor. La ubicación se declara una sola vez, en la instancia. Consulte [Stack de nodos](/es/guides/node_stack/).
 
-**Emparejamiento.** `deliberation` conecta la política y el planificador. Es un emparejamiento en lugar de dos enlaces de productor porque la relación es genuinamente bidireccional y exclusiva: la política envía su situación hacia arriba y escala lo que no puede resolver, el planificador envía subobjetivos hacia abajo, y cada lado mantiene una vista fijada del otro. Declarar el par en uno de los lados cubre las ranuras de ambos extremos. Consulte [Emparejamiento](/es/advanced_guides/pairing/).
+**Emparejamiento.** `deliberation` conecta la política y el planificador. Es un emparejamiento en lugar de dos enlaces de productor porque la relación es genuinamente bidireccional y exclusiva: la política envía su situación hacia arriba y escala lo que no puede resolver, el planificador envía subobjetivos hacia abajo, y cada lado mantiene una vista fijada del otro. Declarar el par en uno de los lados cubre las ranuras de ambos extremos. Consulte [Emparejamiento](/es/advanced_guides/two_way_contracts/).
 
 Un par se registra en ambas máquinas, porque solo el daemon que aloja un nodo puede entregarle a ese nodo su par. El lado que arranca más tarde establece el par y solicita al otro daemon que registre su mitad; si esa solicitud es rechazada, el primer lado deshace la suya, de modo que un par nunca queda establecido en una máquina y ausente en la otra.
 

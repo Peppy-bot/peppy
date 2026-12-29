@@ -14,7 +14,7 @@ sidebar:
 - **直接**相依（`depends_on.nodes`），以細箭頭 `→` 標示；以及
 - 透過**合約實作**解析的相依（`depends_on.contracts` 對應至生產者的 `manifest.implements`），以粗箭頭 `➔` 標示。請參閱[合約實作](/zh-hant/advanced_guides/contract_implementation/)。
 
-由[配對或觀察者插槽](/zh-hant/advanced_guides/pairing/)（`depends_on.pairings` / `depends_on.pairing_observers`）支撐的主題不在基準測試範圍內，不會出現在表格中。
+由[配對或觀察者插槽](/zh-hant/advanced_guides/two_way_contracts/)（`depends_on.pairings` / `depends_on.pairing_observers`）支撐的主題不在基準測試範圍內，不會出現在表格中。
 
 每份報告涵蓋單一常駐程式所負責的那部分堆疊：基準測試目標只會送往一台常駐程式，且只列舉該常駐程式自己的節點堆疊。在跨機聯邦啟動中，請使用全域 `--core-node <name>` 旗標指定參與機器，分別對每台機器執行基準測試。
 

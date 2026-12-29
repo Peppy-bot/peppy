@@ -470,7 +470,7 @@ let other = base.device.writer_as("other", WriteAccess::OnDemand).await?;
 
 ### Pairs d'appairage [#pairing-peers]
 
-Le mock d'un emplacement d'[appairage](/fr/advanced_guides/pairing/) joue le rôle d'un pair : il publie les topics que votre nœud consomme sur l'emplacement et s'abonne aux topics que votre nœud y émet, épinglé à l'identité de votre nœud exactement comme un vrai pair appairé. Le harnais injecte l'épinglage de pair, de sorte que du point de vue du nœud, l'appairage est établi dès le démarrage : `paired()` / `wait_paired()` se résolvent immédiatement sur l'identité du mock, exposée via `peer_info()` sur le module du mock.
+Le mock d'un emplacement d'[appairage](/fr/advanced_guides/two_way_contracts/) joue le rôle d'un pair : il publie les topics que votre nœud consomme sur l'emplacement et s'abonne aux topics que votre nœud y émet, épinglé à l'identité de votre nœud exactement comme un vrai pair appairé. Le harnais injecte l'épinglage de pair, de sorte que du point de vue du nœud, l'appairage est établi dès le démarrage : `paired()` / `wait_paired()` se résolvent immédiatement sur l'identité du mock, exposée via `peer_info()` sur le module du mock.
 
 <Tabs>
   <TabItem label="Python">
@@ -522,7 +522,7 @@ assert!((command.max_velocity - 0.5).abs() < f64::EPSILON);
 
 Les deux sens bénéficient des garanties déterministes de livraison : dans le sens consommé, la première publication attend l'abonnement épinglé du nœud, et dans le sens émis, l'abonnement a été ouvert avant le démarrage du nœud. Les abonnements du mock conservent les messages les plus récents que votre test n'a pas encore lus, comme les [abonnements aux topics émis](#emitted-topics), permettant à un test de ne pas les lire sans bloquer la session du mock.
 
-Un [emplacement multiple](/fr/advanced_guides/pairing/#pairing-with-several-peers-through-one-slot) reçoit un mock par membre, livrés sous forme de liste dans l'ordre indiqué par la configuration, chacun avec son propre identifiant d'instance et la copie assignée par la configuration ; `peer_info_for(instance_id)` renvoie l'`info` que le `peers()` du nœud liste pour ce membre. Le `publish_to` du nœud atteint l'unique mock désigné :
+Un [emplacement multiple](/fr/advanced_guides/two_way_contracts/) reçoit un mock par membre, livrés sous forme de liste dans l'ordre indiqué par la configuration, chacun avec son propre identifiant d'instance et la copie assignée par la configuration ; `peer_info_for(instance_id)` renvoie l'`info` que le `peers()` du nœud liste pour ce membre. Le `publish_to` du nœud atteint l'unique mock désigné :
 
 <Tabs>
   <TabItem label="Python">
@@ -553,7 +553,7 @@ let command = mocks.pairings.limbs[0].joint_commands.next().await?;
 
 ### Sources observées [#observed-sources]
 
-Le mock d'un [emplacement d'observateur](/fr/advanced_guides/pairing/#observing-several-pairings-through-one-slot) joue le rôle d'une source : il publie les topics observés sous l'identité injectée par le harnais dans l'emplacement, de sorte que l'accesseur `source()` / `sources()` et l'abonnement d'observation du nœud le voient comme un membre actif.
+Le mock d'un [emplacement d'observateur](/fr/advanced_guides/two_way_contracts/) joue le rôle d'une source : il publie les topics observés sous l'identité injectée par le harnais dans l'emplacement, de sorte que l'accesseur `source()` / `sources()` et l'abonnement d'observation du nœud le voient comme un membre actif.
 
 <Tabs>
   <TabItem label="Python">

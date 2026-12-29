@@ -26,7 +26,7 @@ description: Peppy의 핵심 개념 정리
 | `description` | 노드가 수행하는 일과 실행에 필요한 환경을 단락 목록으로 작성합니다. 첫 번째 단락이 요약이 됩니다. 필수 항목입니다. [설명](#descriptions) 참고 |
 | `labels` | 선택적 메타데이터 레이블 |
 | `implements` | 이 노드가 구현하는 컨트랙트 목록(선택 사항). 이를 선언하면 해당 컨트랙트 슬롯을 채울 수 있습니다. [컨트랙트 구현](/ko/advanced_guides/contract_implementation/) 참고 |
-| `depends_on` | 선택적 의존성 선언으로 `nodes`, `contracts`, `daemon`, `pairings`, `pairing_observers` 다섯 가지 목록으로 구성됩니다. [컨트랙트 구현](/ko/advanced_guides/contract_implementation/), [데몬 대상](/ko/advanced_guides/core_node_functions/#daemon-targets), [페어링](/ko/advanced_guides/pairing/) 참고 |
+| `depends_on` | 선택적 의존성 선언으로 `nodes`, `contracts`, `daemon`, `pairings`, `pairing_observers` 다섯 가지 목록으로 구성됩니다. [컨트랙트 구현](/ko/advanced_guides/contract_implementation/), [데몬 대상](/ko/advanced_guides/core_node_functions/#daemon-targets), [페어링](/ko/advanced_guides/two_way_contracts/) 참고 |
 
 노드는 `name:tag` 조합으로 고유하게 식별됩니다.
 
@@ -69,8 +69,8 @@ description: Peppy의 핵심 개념 정리
 이 위에서 세 가지 상위 패턴이 동작합니다:
 
 - [**컨트랙트 구현**](/ko/advanced_guides/contract_implementation/): 독립된 컨트랙트가 인터페이스를 정의하고, 이를 구현하는 모든 노드가 컨슈머의 슬롯을 채울 수 있습니다.
-- [**페어링**](/ko/advanced_guides/pairing/): 특정 두 인스턴스 간의 배타적인 1:1 양방향 토픽 연결입니다.
-- [**옵저버 슬롯**](/ko/advanced_guides/pairing/#observers-watching-a-pairing-without-joining-it): 기존 페어링의 한쪽을 읽기 전용으로 관찰하는 탭입니다.
+- [**페어링**](/ko/advanced_guides/two_way_contracts/): 특정 두 인스턴스 간의 배타적인 1:1 양방향 토픽 연결입니다.
+- [**옵저버 슬롯**](/ko/advanced_guides/two_way_contracts/): 기존 페어링의 한쪽을 읽기 전용으로 관찰하는 탭입니다.
 
 패턴별 비교는 [통신 패턴 선택하기](/ko/advanced_guides/communication_patterns/)를 참고하세요.
 

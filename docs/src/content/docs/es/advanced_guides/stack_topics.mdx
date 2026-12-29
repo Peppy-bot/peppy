@@ -45,7 +45,7 @@ flagged: joint_state (contract arm:v1) from arm_1@core_a to viewer_1@core_b: som
 
 Un tópico tiene una fila por cada instancia que lo recibe, y una fila con `-` en `TO` cuando ninguna instancia lo recibe. Las filas se muestran ordenadas por nombre de tópico. Un suscriptor conserva los contadores de un productor que se detuvo o que salió de la federación junto con su máquina, pero la tabla no muestra fila para él: una fila requiere un productor que el daemon de su nodo principal siga ejecutando.
 
-- **`TOPIC`**: el nombre del tópico. Un tópico de un [contrato](/es/advanced_guides/contract_implementation/) o de un [emparejamiento](/es/advanced_guides/pairing/) indica su documento en una segunda línea, y un tópico de emparejamiento indica el par al que va dirigido en una tercera línea. El nombre aparece en amarillo mientras el tópico está por debajo de su frecuencia declarada.
+- **`TOPIC`**: el nombre del tópico. Un tópico de un [contrato](/es/advanced_guides/contract_implementation/) o de un [emparejamiento](/es/advanced_guides/two_way_contracts/) indica su documento en una segunda línea, y un tópico de emparejamiento indica el par al que va dirigido en una tercera línea. El nombre aparece en amarillo mientras el tópico está por debajo de su frecuencia declarada.
 - **`FROM`** / **`TO`**: la instancia que publica el tópico y la instancia que lo recibe, cada una con su nodo principal.
 - **`DECLARED`**: la frecuencia que debe mantener el tópico (consulta [Declarar la frecuencia de un tópico](#declaring-the-rate-of-a-topic)); `-` para un tópico sin frecuencia declarada.
 - **`PUBLISHED`**: la frecuencia a la que publica el productor. `below rate` debajo indica que el tópico está por debajo de su frecuencia declarada.
@@ -81,7 +81,7 @@ interfaces: {
 },
 ```
 
-Un [contrato](/es/advanced_guides/contract_implementation/#1-the-contract-document) y un [emparejamiento](/es/advanced_guides/pairing/#define-the-pairing) la declaran del mismo modo, en el tópico dentro de su lista `topics`: cada nodo que emite el tópico hereda esa frecuencia.
+Un [contrato](/es/advanced_guides/contract_implementation/#1-the-contract-document) y un [emparejamiento](/es/advanced_guides/two_way_contracts/) la declaran del mismo modo, en el tópico dentro de su lista `topics`: cada nodo que emite el tópico hereda esa frecuencia.
 
 Cuando la frecuencia depende del dispositivo o del despliegue, tres ubicaciones prevalecen sobre la frecuencia del documento, de menor a mayor prioridad:
 

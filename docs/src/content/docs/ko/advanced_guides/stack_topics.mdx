@@ -45,7 +45,7 @@ flagged: joint_state (contract arm:v1) from arm_1@core_a to viewer_1@core_b: som
 
 토픽은 이를 수신하는 인스턴스마다 한 행씩 표시되며, 수신하는 인스턴스가 없으면 `TO`가 `-`인 행 하나가 표시됩니다. 행은 토픽 이름순으로 정렬됩니다. 서브스크라이버는 중지되었거나 머신과 함께 페더레이션을 떠난 프로듀서의 카운터도 보관하지만, 테이블에는 코어 노드의 데몬에서 여전히 실행 중인 프로듀서가 있는 행만 표시됩니다.
 
-- **`TOPIC`**: 토픽 이름입니다. [컨트랙트](/ko/advanced_guides/contract_implementation/)나 [페어링](/ko/advanced_guides/pairing/)의 토픽은 둘째 줄에 해당 문서를 표시하고, 페어링 토픽은 셋째 줄에 대상 피어를 표시합니다. 토픽이 선언된 발행률 미만인 동안에는 이름이 노란색으로 표시됩니다.
+- **`TOPIC`**: 토픽 이름입니다. [컨트랙트](/ko/advanced_guides/contract_implementation/)나 [페어링](/ko/advanced_guides/two_way_contracts/)의 토픽은 둘째 줄에 해당 문서를 표시하고, 페어링 토픽은 셋째 줄에 대상 피어를 표시합니다. 토픽이 선언된 발행률 미만인 동안에는 이름이 노란색으로 표시됩니다.
 - **`FROM`** / **`TO`**: 토픽을 발행하는 인스턴스와 수신하는 인스턴스를 각각의 코어 노드와 함께 표시합니다.
 - **`DECLARED`**: 토픽이 유지해야 하는 발행률입니다([토픽 발행률 선언](#declaring-the-rate-of-a-topic) 참고). 선언이 없으면 `-`입니다.
 - **`PUBLISHED`**: 프로듀서가 발행 중인 속도입니다. 선언된 발행률 미만인 토픽은 아래에 `below rate`가 표시됩니다.
@@ -81,7 +81,7 @@ interfaces: {
 },
 ```
 
-[컨트랙트](/ko/advanced_guides/contract_implementation/#1-the-contract-document)와 [페어링](/ko/advanced_guides/pairing/#define-the-pairing)도 동일한 방식으로 `topics` 목록의 각 토픽에 `rate_hz`를 선언할 수 있으며, 그러면 해당 토픽을 발행하는 모든 노드가 그 발행률을 따릅니다.
+[컨트랙트](/ko/advanced_guides/contract_implementation/#1-the-contract-document)와 [페어링](/ko/advanced_guides/two_way_contracts/)도 동일한 방식으로 `topics` 목록의 각 토픽에 `rate_hz`를 선언할 수 있으며, 그러면 해당 토픽을 발행하는 모든 노드가 그 발행률을 따릅니다.
 
 발행률이 장치나 배포 환경에 따라 달라지는 경우, 다음 세 위치가 약한 우선순위부터 강한 우선순위 순으로 문서의 발행률을 덮어쓸 수 있습니다.
 

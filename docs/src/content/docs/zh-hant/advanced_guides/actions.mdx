@@ -10,7 +10,7 @@ import { Tabs, TabItem } from '@astrojs/starlight/components';
 動作（Actions）適用於執行期間需要進度回饋並支援取消的**長時間執行任務**。
 用戶端向動作節點送出目標（goal），節點在執行過程中可定期發送回饋（feedback），並在完成時回傳最終結果（result）。
 
-動作適用於導航、機械手臂移動，或任何需要隨時間推進並適合回報進度的操作。（若需要沒有明確終點的*持續性*雙向交換，例如內層控制迴圈而非獨立工作，請改用[配對](/zh-hant/advanced_guides/pairing/#pairing-vs-actions)。）完整通訊機制對照請參閱[選擇通訊模式](/zh-hant/advanced_guides/communication_patterns/)。
+動作適用於導航、機械手臂移動，或任何需要隨時間推進並適合回報進度的操作。（若需要沒有明確終點的*持續性*雙向交換，例如內層控制迴圈而非獨立工作，請改用[配對](/zh-hant/advanced_guides/two_way_contracts/)。）完整通訊機制對照請參閱[選擇通訊模式](/zh-hant/advanced_guides/communication_patterns/)。
 
 單一節點可以同時**並行驅動同一個動作的多個目標**。每個獲准接受的目標都會取得專屬的 `GoalContext`（獨立擁有該目標的回饋串流、取消訊號與結果），因此單一伺服端可依據請求中的區分欄位（例如 `arm_id`）分派請求，並平行驅動多組獨立資源。框架會依 `goal_id` 將各用戶端的取消與結果請求路由至對應目標；至於是否接受第二個並行目標，則由您的目標處理器自行決定。
 

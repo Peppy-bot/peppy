@@ -19,7 +19,7 @@ import optionalReceiverPython from '../../guides/snippets/python/optional_receiv
 主题适用于持续、单向的数据流，例如传感器读数、相机视频帧、状态更新，或任何随时间持续流动的信息。
 多个消费者可以同时监听同一个主题。
 
-主题同样支撑了另外两种更高层的通信结构：[契约实现](/zh-hans/advanced_guides/contract_implementation/)（主题的契约定义在独立契约文档中，由生产者去实现）以及[配对（Pairing）](/zh-hans/advanced_guides/pairing/)（两个节点实例通过双角色契约以 1:1 方式双向交换主题）。有关全部通信机制的横向选型指南，请参见[选择通信模式](/zh-hans/advanced_guides/communication_patterns/)。
+主题同样支撑了另外两种更高层的通信结构：[契约实现](/zh-hans/advanced_guides/contract_implementation/)（主题的契约定义在独立契约文档中，由生产者去实现）以及[配对（Pairing）](/zh-hans/advanced_guides/two_way_contracts/)（两个节点实例通过双角色契约以 1:1 方式双向交换主题）。有关全部通信机制的横向选型指南，请参见[选择通信模式](/zh-hans/advanced_guides/communication_patterns/)。
 
 ## 发布主题 [#emitting-a-topic]
 
@@ -182,7 +182,7 @@ interfaces: {
 - **按生产者隔离且存于内存**：每个生产者实例在进程运行期间各自保留其最新消息（即使已释放发布者句柄）。首次发布前没有保留数据，重启后也不会跨进程保留；需要比生产者存活更久的数据请存入[数据存储](/zh-hans/advanced_guides/datastore/)。
 - **顺序保证与断线重连**：后加入的订阅者先按发布顺序收到保留消息，再无缝衔接实时更新（如果一条在途实时消息先到达，更旧的保留消息会被跳过；跨机顺序依赖各机器时钟偏差不超过 500 ms）。短暂断线重连后，仍在保留缓冲区中的遗漏消息会自动重放，且不会重复投递已读消息。重新进入动态槽位的生产者会再次重放其保留消息。
 - **QoS 与内存开销**：保留消息沿用该主题的 `qos_profile`（`reliable`/`critical` 拥塞时阻塞，`standard`/`sensor_data` 可能丢包）。对于大载荷消息，请将保留数量保持在较小值，因为生产者和消费者内存中都至少会缓存对应条数的消息，且新订阅会拉取两次保留历史（启动时与发现生产者时）。如果关注消息时效性，请在载荷中附带时间戳。
-- **不适用范围**：[配对](/zh-hans/advanced_guides/pairing/)主题、配对观察者、[动作](/zh-hans/advanced_guides/actions/)反馈和 [MCP 资源](/zh-hans/advanced_guides/mcp/)始终为仅实时模式。
+- **不适用范围**：[配对](/zh-hans/advanced_guides/two_way_contracts/)主题、配对观察者、[动作](/zh-hans/advanced_guides/actions/)反馈和 [MCP 资源](/zh-hans/advanced_guides/mcp/)始终为仅实时模式。
 
 :::caution
 请仅将保留策略用于**状态（state）**，切勿用于**事件或命令（events or commands）**。带有保留策略的命令会被重放给每一个后加入或重连的消费者，导致命令被重复执行。
@@ -527,7 +527,7 @@ Python 通过函数名和类型注解镜像了同样的划分：`one` 槽位生�
 
 `one_or_more` 或 `zero_or_more` 槽位中的每个成员都是一个 `BoundMember`：其 `producer` 字段即该槽位订阅用来标记消息的 `ProducerRef`，其 `copy` 字段则是该生产者实例所属的[副本](/zh-hans/guides/launch_files/#copies)（若实例由启动器文件部署在所有副本之外，则为 `None`）。`copy` 包含副本名称 `name` 以及该副本片段中声明的 `instance_id`（即实例在副本内部的名称）。同时持有来自多个副本成员的节点可以按 `copy.name` 分组，并用 `copy.instance_id` 识别副本内的各实例；需要向某个成员发起服务或动作调用时，直接传入它的 `producer` 即可。`peppy stack list` 也会在每个成员旁打印所属副本（如 `alpha_arm_inst@cn-robot [copy alpha]`）。
 
-[观察者槽位](/zh-hans/advanced_guides/pairing/#observing-several-pairings-through-one-slot)同样按这四种基数为其 `source()` / `sources()` 访问器生成对应返回类型。
+[观察者槽位](/zh-hans/advanced_guides/two_way_contracts/)同样按这四种基数为其 `source()` / `sources()` 访问器生成对应返回类型。
 
 共享同一个 `link_id` 的所有模块都会以完全相同的顺序返回相同的集合。该集合由部署方案决定：生产者断线不会缩小该集合、不会触发服务发现，也不会引发自动重绑。在 `one_or_more` 或 `zero_or_more` 槽位上，当[副本加入或离开](/zh-hans/guides/launch_files/#copies)时，部署会在节点运行期间更新该集合，此时访问器返回调用时刻的最新集合，`subscribe` 也会自动同步跟进。正因如此，修改槽位基数会在消费节点的编译期或类型检查期立刻显现：访问器类型发生变化，依赖旧约束的每一处调用点都必须重新审视。这是刻意为之的设计，因为基数变更本质上属于节点的语义变更。
 
@@ -696,7 +696,7 @@ fn main() -> Result<()> {
 
 ## 绑定与路由 [#bindings-and-routing]
 
-路由**完全由消费者侧决定**。生产者只管无条件发布消息，对绑定一无所知；只有消费者声明的 `depends_on` 槽位以及填充这些槽位的应用绑定，决定了哪些生产者实例连接到哪些槽位。（[配对](/zh-hans/advanced_guides/pairing/)主题是唯一的例外：配对槽位由实例启动时用 `--link` 建立的配对关系本身路由，而非单向绑定。）
+路由**完全由消费者侧决定**。生产者只管无条件发布消息，对绑定一无所知；只有消费者声明的 `depends_on` 槽位以及填充这些槽位的应用绑定，决定了哪些生产者实例连接到哪些槽位。（[配对](/zh-hans/advanced_guides/two_way_contracts/)主题是唯一的例外：配对槽位由实例启动时用 `--link` 建立的配对关系本身路由，而非单向绑定。）
 
 绑定的格式为 `KEY: VALUE`，其中 `KEY` 是消费者 `depends_on` 中声明的 `link_id`，`VALUE` 指定该槽位的目标生产者实例。每个绑定目标都会在该生产者实例与消费者槽位之间建立一条私有单向通道；多基数槽位会展开为 N 条共享同一 `link_id`、由应用显式选定的独立绑定边。槽位允许接收多少个目标取决于其声明的[基数](#dependency-cardinality)，不存在通配符回退或动态发现，仅连接显式绑定的生产者。
 
@@ -724,7 +724,7 @@ peppy node run --link uvc_camera@my-camera-instance web_video_stream:v1
 
 ### 依赖基数 [#dependency-cardinality]
 
-`depends_on.contracts`、`depends_on.nodes`、`depends_on.pairing_observers` 和 `depends_on.pairings` 中的每一项都可以声明 `cardinality`（基数），用来约束应用可以绑定到该槽位的源数量：前两者约束生产者数量，第三者约束[被观察配对](/zh-hans/advanced_guides/pairing/#observing-several-pairings-through-one-slot)数量，第四者约束[配对](/zh-hans/advanced_guides/pairing/#pairing-with-several-peers-through-one-slot)数量。
+`depends_on.contracts`、`depends_on.nodes`、`depends_on.pairing_observers` 和 `depends_on.pairings` 中的每一项都可以声明 `cardinality`（基数），用来约束应用可以绑定到该槽位的源数量：前两者约束生产者数量，第三者约束[被观察配对](/zh-hans/advanced_guides/two_way_contracts/)数量，第四者约束[配对](/zh-hans/advanced_guides/two_way_contracts/)数量。
 
 ```json5
 depends_on: {

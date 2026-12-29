@@ -45,7 +45,7 @@ flagged: joint_state (contract arm:v1) from arm_1@core_a to viewer_1@core_b: som
 
 每个话题会为接收它的每一个实例显示一行；如果没有任何实例订阅，则显示一行且 `TO` 列为 `-`。各行按话题名称排序。即使某个生产者已经停止，或随其所在机器离开了联邦，订阅者仍会保留针对该生产者的计数，但表格中不会再为其显示行：只有当生产者仍由其所属核心节点的守护进程运行时，才会出现在表格中。
 
-- **`TOPIC`**：话题名称。属于[契约](/zh-hans/advanced_guides/contract_implementation/)或[配对](/zh-hans/advanced_guides/pairing/)的话题会在第二行注明其所属文档，配对话题还会在第三行注明目标对端。当话题低于其声明频率时，名称会以黄色显示。
+- **`TOPIC`**：话题名称。属于[契约](/zh-hans/advanced_guides/contract_implementation/)或[配对](/zh-hans/advanced_guides/two_way_contracts/)的话题会在第二行注明其所属文档，配对话题还会在第三行注明目标对端。当话题低于其声明频率时，名称会以黄色显示。
 - **`FROM`** / **`TO`**：发布该话题的实例与接收该话题的实例，均附带各自所在的核心节点名称。
 - **`DECLARED`**：话题必须维持的声明频率（参见[声明话题频率](#declaring-the-rate-of-a-topic)）；未声明时显示 `-`。
 - **`PUBLISHED`**：生产者的实际发布频率。低于声明频率时，下方会标注 `below rate`。
@@ -81,7 +81,7 @@ interfaces: {
 },
 ```
 
-[契约](/zh-hans/advanced_guides/contract_implementation/#1-the-contract-document)和[配对](/zh-hans/advanced_guides/pairing/#define-the-pairing)也可以用同样的方式在其 `topics` 列表的话题条目上声明 `rate_hz`：届时所有发布该话题的节点都会继承这一频率要求。
+[契约](/zh-hans/advanced_guides/contract_implementation/#1-the-contract-document)和[配对](/zh-hans/advanced_guides/two_way_contracts/)也可以用同样的方式在其 `topics` 列表的话题条目上声明 `rate_hz`：届时所有发布该话题的节点都会继承这一频率要求。
 
 当频率取决于具体设备或部署环境时，共有三个位置可以逐级覆盖文档中的频率，优先级从低到高依次为：
 

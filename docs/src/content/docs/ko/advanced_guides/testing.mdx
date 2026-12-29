@@ -470,7 +470,7 @@ let other = base.device.writer_as("other", WriteAccess::OnDemand).await?;
 
 ### 페어링 피어 [#pairing-peers]
 
-[페어링](/ko/advanced_guides/pairing/) 슬롯의 목은 피어 역할을 합니다. 실제 페어링된 피어와 마찬가지로 노드의 식별자에 고정된 상태에서 노드가 해당 슬롯으로 소비하는 토픽을 발행하고 노드가 발행하는 토픽을 구독합니다. 하네스가 피어 핀을 시드하므로 노드 관점에서는 부팅 시점에 이미 페어링이 수립된 상태이며, `paired()` / `wait_paired()`는 목 모듈의 `peer_info()`로 노출되는 목의 식별자로 즉시 완료됩니다.
+[페어링](/ko/advanced_guides/two_way_contracts/) 슬롯의 목은 피어 역할을 합니다. 실제 페어링된 피어와 마찬가지로 노드의 식별자에 고정된 상태에서 노드가 해당 슬롯으로 소비하는 토픽을 발행하고 노드가 발행하는 토픽을 구독합니다. 하네스가 피어 핀을 시드하므로 노드 관점에서는 부팅 시점에 이미 페어링이 수립된 상태이며, `paired()` / `wait_paired()`는 목 모듈의 `peer_info()`로 노출되는 목의 식별자로 즉시 완료됩니다.
 
 <Tabs>
   <TabItem label="Python">
@@ -522,7 +522,7 @@ assert!((command.max_velocity - 0.5).abs() < f64::EPSILON);
 
 양방향 모두 페어링의 결정적 전달 보장을 갖춥니다. 소비 방향의 첫 번째 발행은 노드의 고정 구독을 기다리고, 발행 방향의 구독은 노드가 부팅되기 전에 열립니다. 목의 구독은 [발행 토픽 구독](#emitted-topics)과 마찬가지로 테스트가 아직 읽지 않은 최신 메시지를 보관하므로, 테스트가 이를 읽지 않고 두더라도 목의 세션이 막히지 않습니다.
 
-[다중 슬롯](/ko/advanced_guides/pairing/#pairing-with-several-peers-through-one-slot)은 구성원마다 목 하나씩을 받으며, 설정에 나열된 순서대로 리스트로 전달됩니다. 각 목은 자체 인스턴스 ID와 설정에 지정된 복사본을 가지며, `peer_info_for(instance_id)`가 노드의 `peers()`가 해당 구성원에 대해 나열하는 `info`와 일치합니다. 노드의 `publish_to`는 지정한 목 하나에 도달합니다.
+[다중 슬롯](/ko/advanced_guides/two_way_contracts/)은 구성원마다 목 하나씩을 받으며, 설정에 나열된 순서대로 리스트로 전달됩니다. 각 목은 자체 인스턴스 ID와 설정에 지정된 복사본을 가지며, `peer_info_for(instance_id)`가 노드의 `peers()`가 해당 구성원에 대해 나열하는 `info`와 일치합니다. 노드의 `publish_to`는 지정한 목 하나에 도달합니다.
 
 <Tabs>
   <TabItem label="Python">
@@ -553,7 +553,7 @@ let command = mocks.pairings.limbs[0].joint_commands.next().await?;
 
 ### 관찰 대상 소스 [#observed-sources]
 
-[옵저버 슬롯](/ko/advanced_guides/pairing/#observing-several-pairings-through-one-slot)의 목은 소스 역할을 합니다. 하네스가 슬롯에 시드한 식별자로 관찰 대상 토픽을 발행하므로, 노드의 `source()` / `sources()` 접근자와 옵저베이션 구독이 이를 활성 구성원으로 인식합니다.
+[옵저버 슬롯](/ko/advanced_guides/two_way_contracts/)의 목은 소스 역할을 합니다. 하네스가 슬롯에 시드한 식별자로 관찰 대상 토픽을 발행하므로, 노드의 `source()` / `sources()` 접근자와 옵저베이션 구독이 이를 활성 구성원으로 인식합니다.
 
 <Tabs>
   <TabItem label="Python">

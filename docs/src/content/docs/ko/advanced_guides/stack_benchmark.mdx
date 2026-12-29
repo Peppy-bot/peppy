@@ -14,7 +14,7 @@ sidebar:
 - 얇은 화살표 `→`로 표시되는 **직접** 의존성(`depends_on.nodes`)
 - 굵은 화살표 `➔`로 표시되는 **컨트랙트 구현**을 통해 해석된 의존성(`depends_on.contracts`가 프로듀서의 `manifest.implements`와 매칭됨). [컨트랙트 구현](/ko/advanced_guides/contract_implementation/)을 참고하세요.
 
-[페어링 또는 옵저버 슬롯](/ko/advanced_guides/pairing/)(`depends_on.pairings` / `depends_on.pairing_observers`)으로 연결된 토픽은 벤치마크 대상이 아니므로 해당 엣지에 대한 행은 생성되지 않습니다.
+[페어링 또는 옵저버 슬롯](/ko/advanced_guides/two_way_contracts/)(`depends_on.pairings` / `depends_on.pairing_observers`)으로 연결된 토픽은 벤치마크 대상이 아니므로 해당 엣지에 대한 행은 생성되지 않습니다.
 
 보고서는 단일 데몬이 담당하는 스택 구간만 다룹니다. 벤치마크 목표는 하나의 데몬으로 전송되며 그 데몬 자신의 노드 스택만 열거합니다. 페더레이션 환경에서 실행한 경우에는 전역 `--core-node <name>` 플래그로 참여 머신을 지정해 각 머신을 개별적으로 벤치마크하세요.
 
