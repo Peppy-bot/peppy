@@ -38,6 +38,8 @@ struct Attempts {
 #[derive(Debug, Default)]
 struct Endpoint {
     sequence: u64,
+    /// The sequence that the last start or end of an offer gave.
+    renewed_at: u64,
     /// In the order they were made.
     links: Vec<Link>,
     held: Option<Held>,
@@ -153,6 +155,7 @@ impl WriteBook {
         entry.held = None;
         self.last_sequence += 1;
         entry.sequence = self.last_sequence;
+        entry.renewed_at = self.last_sequence;
     }
 
     pub(super) fn state(&self, endpoint: &ContractEndpoint) -> EndpointState {
@@ -221,12 +224,16 @@ impl WriteBook {
         self.standing(endpoint) == Standing::Offered
     }
 
-    /// The sequence of an endpoint that its device offers now, which each later
-    /// withdrawal and offer changes; `None` while the device offers none.
+    /// Which offer of an endpoint stands now: each later withdrawal and offer
+    /// changes it. `None` while the device offers none.
     pub(super) fn offered_at(&mut self, endpoint: &ContractEndpoint) -> Option<u64> {
-        // Only an endpoint on record gets the next sequence with an offer.
-        let sequence = self.endpoints.entry(endpoint.clone()).or_default().sequence;
-        self.is_offered(endpoint).then_some(sequence)
+        // Only an endpoint on record is renewed with an offer.
+        let renewed_at = self
+            .endpoints
+            .entry(endpoint.clone())
+            .or_default()
+            .renewed_at;
+        self.is_offered(endpoint).then_some(renewed_at)
     }
 
     fn endpoints(&self) -> Vec<ContractEndpoint> {
@@ -337,8 +344,8 @@ impl WriteBook {
         });
     }
 
-    /// Records the link as [`Self::link`] does, when the endpoint is as it was
-    /// at `offered_at`. Answers whether it is.
+    /// Records the link as [`Self::link`] does, when the offer `offered_at`
+    /// still stands, or still none does. Answers whether that is so.
     pub(super) fn link_at(
         &mut self,
         endpoint: &ContractEndpoint,

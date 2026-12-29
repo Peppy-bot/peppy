@@ -746,6 +746,46 @@ async fn a_robot_that_comes_back_while_it_is_asked_about_a_writer_is_asked_again
 }
 
 #[tokio::test]
+async fn a_waiting_writer_gets_no_turn_from_the_answer_of_an_earlier_robot() {
+    let (world, authority) = robot();
+    let left = arm("alpha.left");
+    let navigator = writer("navigator");
+    let alpha = |id| arms_of(id, Some("alpha"), &["left"]);
+    authority
+        .link(&left, &navigator, WHILE_LINKED)
+        .await
+        .unwrap();
+
+    let asked = world.admission.write().await;
+    let mut first = authority.offer("simulation", alpha(1)).boxed();
+    assert!(first.as_mut().now_or_never().is_none());
+    let mut second = authority.offer("simulation", alpha(2)).boxed();
+    assert!(second.as_mut().now_or_never().is_none());
+    let mut asked_again = world.admission.write().boxed();
+    assert!(asked_again.as_mut().now_or_never().is_none());
+    drop(asked);
+    assert_eq!(first.await, [], "the first robot takes the writer");
+    assert!(second.as_mut().now_or_never().is_none());
+    assert_eq!(world.told_writers().into_iter().flatten().next(), None);
+
+    world
+        .refusals
+        .lock()
+        .unwrap()
+        .insert("simulation".to_owned(), "another robot".to_owned());
+    drop(asked_again.await);
+    let refused = second.await;
+    assert_eq!(
+        refused
+            .iter()
+            .map(|link| link.reason.as_str())
+            .collect::<Vec<_>>(),
+        ["another robot"]
+    );
+    assert_eq!(world.told_writers().into_iter().flatten().next(), None);
+}
+
+#[tokio::test]
 async fn the_end_of_a_process_withdraws_what_it_offered() {
     let (_world, authority) = robot();
     let left = arm("alpha.left");

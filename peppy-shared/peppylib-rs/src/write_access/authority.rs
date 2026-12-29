@@ -220,8 +220,12 @@ impl<P: WritePorts> WriteAuthority<P> {
                 self.ports.admit(endpoint, writer, access).await?;
             }
         }
-        if access == WriteAccess::WhileLinked {
-            return self.grant_with_link(&mut progress, endpoint, writer).await;
+        if access == WriteAccess::WhileLinked
+            && let Some(admitted_at) = admitted_at
+        {
+            return self
+                .grant_with_link(&mut progress, endpoint, writer, admitted_at)
+                .await;
         }
         // A turn is given only once the device confirmed what came before it.
         self.settle_or_warn(&mut progress, endpoint).await;
@@ -400,14 +404,14 @@ impl<P: WritePorts> WriteAuthority<P> {
         let mut refused = Vec::new();
         let progress = self.progress_of(endpoint);
         let mut progress = progress.lock().await;
-        let links = if self.book().is_offered(endpoint) {
-            self.book().links(endpoint)
-        } else {
-            Vec::new()
-        };
+        let links = self.book().links(endpoint);
         for Link { consumer, access } in links {
             let LinkAccess::Write(access) = access else {
                 continue;
+            };
+            let offered_at = self.book().offered_at(endpoint);
+            let Some(offered_at) = offered_at else {
+                break;
             };
             let admitted = self.ports.admit(endpoint, &consumer, access).await;
             if !self.book().has_link(endpoint, &consumer) {
@@ -415,7 +419,7 @@ impl<P: WritePorts> WriteAuthority<P> {
             }
             let taken = match admitted {
                 Ok(()) if access == WriteAccess::WhileLinked => {
-                    self.grant_with_link(&mut progress, endpoint, &consumer)
+                    self.grant_with_link(&mut progress, endpoint, &consumer, offered_at)
                         .await
                 }
                 taken => taken,
@@ -663,17 +667,19 @@ impl<P: WritePorts> WriteAuthority<P> {
     }
 
     /// Gives a `while_linked` writer the turn that comes with its link, and
-    /// removes the link when the device does not take the turn. The link waits
-    /// for its turn while the device does not offer the endpoint.
+    /// removes the link when the device does not take the turn. The device
+    /// admitted the writer for the offer `admitted_at`: once that offer is over,
+    /// the link waits for its turn, which the next offer gives.
     async fn grant_with_link(
         &self,
         progress: &mut Progress,
         endpoint: &ContractEndpoint,
         writer: &WriterRef,
+        admitted_at: u64,
     ) -> Result<(), String> {
         {
             let mut book = self.book();
-            if book.is_offered(endpoint) {
+            if book.offered_at(endpoint) == Some(admitted_at) {
                 book.grant(endpoint, writer, WriteAccess::WhileLinked, None);
             }
         }
