@@ -99,7 +99,8 @@ async fn handle_repo_add_request(
 
     let repos_path = repositories_list_path(&peppy_dirs);
 
-    let guard = crate::services::repo::repos_file_lock().lock();
+    let lock = crate::services::repo::repos_file_lock(&peppy_dirs);
+    let guard = lock.lock();
 
     let mut repos = read_or_create_repos(&peppy_dirs)
         .map_err(|error| failure(PeppyFailureKind::AttemptFailed, error))?;

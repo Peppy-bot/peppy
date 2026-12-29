@@ -6,7 +6,8 @@
 //! libgit2 + askama and so live behind the `git_fixtures` feature, so consumers
 //! that only need a scratch dir (e.g. `containers`, `generator`) don't link
 //! libgit2. The generators of message formats for property tests need
-//! `hegeltest` and live behind the `generators` feature.
+//! `hegeltest` and live behind the `generators` feature. The held loopback
+//! port needs a tokio socket and lives behind the `loopback_port` feature.
 
 #![forbid(unsafe_code)]
 
@@ -29,3 +30,8 @@ pub use fixtures::*;
 mod generators;
 #[cfg(feature = "generators")]
 pub use generators::*;
+
+#[cfg(feature = "loopback_port")]
+mod loopback_port;
+#[cfg(feature = "loopback_port")]
+pub use loopback_port::*;

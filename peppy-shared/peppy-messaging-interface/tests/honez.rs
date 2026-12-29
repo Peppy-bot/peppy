@@ -4,11 +4,12 @@ mod common;
 
 mod honez_tests {
     use crate::common::{
-        HONEZ_SERIAL, RECV_TIMEOUT, hold_dead_loopback_port, next_message, open_client, open_peer,
-        receiver, sender, started, wait_for_queryable, wait_for_subscriber,
+        HONEZ_SERIAL, RECV_TIMEOUT, next_message, open_client, open_peer, receiver, sender,
+        started, wait_for_queryable, wait_for_subscriber,
     };
     use bytes::Bytes;
     use config::node::TopicRetention;
+    use config_test_support::hold_dead_loopback_port;
     use pmi::{
         DeliverySamples, DropWait, HonezAdapter, HonezNetProtocol, LinkEvent, LinkWatch,
         LinkedNode, LivelinessEvent, LivelinessWatch, MessengerBackend, NodeRole, Payload,
@@ -1582,8 +1583,8 @@ mod honez_tests {
     /// [`hold_dead_loopback_port`], until the returned task is aborted. It
     /// accepts each connection and drops it at once, so each honez handshake
     /// on the port fails, and sends one event for each connection on the
-    /// returned channel. Linux lets it listen on the held port for the same
-    /// reason that it lets a router listen there.
+    /// returned channel. It can listen on the held port for the same reason
+    /// that a router can.
     fn count_connection_attempts(
         port: u16,
     ) -> (

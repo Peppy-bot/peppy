@@ -106,7 +106,17 @@ pub(crate) fn check_dir_writable(dir: &Path) -> Result<()> {
 /// holds at a time. The lock ends when the value drops (or the process
 /// ends).
 pub(crate) struct InstallDirLock {
-    _directory: fs::File,
+    directory: fs::File,
+}
+
+/// The lock belongs to the open file, not to this descriptor: a child that
+/// this process starts holds a copy of the descriptor until it runs its own
+/// program, and the lock outlives a close of this one until then. An unlock
+/// ends it for every copy.
+impl Drop for InstallDirLock {
+    fn drop(&mut self) {
+        let _ = self.directory.unlock();
+    }
 }
 
 /// Takes the lock of `install_bin_dir`, or fails when another `peppy update`
@@ -119,9 +129,7 @@ pub(crate) fn lock_install_dir(install_bin_dir: &Path) -> Result<InstallDirLock>
         ))
     })?;
     match directory.try_lock() {
-        Ok(()) => Ok(InstallDirLock {
-            _directory: directory,
-        }),
+        Ok(()) => Ok(InstallDirLock { directory }),
         Err(fs::TryLockError::WouldBlock) => Err(Error::ExecutionFailed(format!(
             "Another `peppy update` is updating `{}`. Wait for it to end, then try again.",
             install_bin_dir.display()
@@ -777,6 +785,20 @@ mod tests {
         assert!(err.to_string().contains("Another `peppy update`"), "{err}");
 
         drop(first);
+        lock_install_dir(install_dir.path()).expect("the lock is free again");
+    }
+
+    /// A process that starts a child holds a second descriptor of every open
+    /// file until the child runs its own program, and an `flock` belongs to
+    /// the open file. The copy stands in for the descriptor of such a child.
+    #[test]
+    fn the_install_dir_lock_ends_at_its_drop_while_a_copy_of_its_descriptor_is_open() {
+        let install_dir = tempfile::tempdir().unwrap();
+        let first = lock_install_dir(install_dir.path()).expect("the first update locks");
+        let _descriptor_of_a_child = first.directory.try_clone().expect("copy the descriptor");
+
+        drop(first);
+
         lock_install_dir(install_dir.path()).expect("the lock is free again");
     }
 }

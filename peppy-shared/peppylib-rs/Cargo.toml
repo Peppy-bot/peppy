@@ -57,7 +57,7 @@ build-helpers = { path = "../build-helpers" }
 capnpc = "0.28"
 
 [dev-dependencies]
-config-test-support = { path = "../config-test-support" }
+config-test-support = { path = "../config-test-support", features = ["loopback_port"] }
 hegeltest = { workspace = true }
 # Cyclic self-dependency: the standard way to enable a crate's own feature for
 # its test targets. `cargo build` ignores it; `cargo test` builds this library

@@ -80,6 +80,8 @@ libc = "0.2"
 build-helpers = { path = "../build-helpers", optional = true }
 
 [dev-dependencies]
+# The loopback port that a test holds until its router listens on it.
+config-test-support = { path = "../config-test-support", features = ["loopback_port"] }
 tokio = { version = "1", features = [
     "sync",
     "rt",

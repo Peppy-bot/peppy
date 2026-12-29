@@ -17,12 +17,12 @@ mod common;
 
 mod honez_tls_tests {
     use crate::common::{
-        HONEZ_SERIAL, RECV_TIMEOUT, hold_dead_loopback_port, next_message, next_request,
-        open_client, open_peer, receiver, sender, started, test_node_target, wait_for_queryable,
-        wait_for_subscriber,
+        HONEZ_SERIAL, RECV_TIMEOUT, next_message, next_request, open_client, open_peer, receiver,
+        sender, started, test_node_target, wait_for_queryable, wait_for_subscriber,
     };
     use bytes::Bytes;
     use config::node::TopicRetention;
+    use config_test_support::hold_dead_loopback_port;
     use pmi::{
         ConnectIdentity, HonezAdapter, HonezNetProtocol, Messenger, MessengerAdapter,
         MessengerBackend, MessengerPublisher, Payload, ProducerRef, PublisherQoS, RouterId,

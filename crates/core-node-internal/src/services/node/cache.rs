@@ -7,7 +7,6 @@
 
 pub(crate) mod git;
 mod key;
-mod keyed_lock;
 pub(super) mod materialize;
 
 pub(crate) use materialize::{MaterializeFeedback, materialize_entry};
