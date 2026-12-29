@@ -220,15 +220,10 @@ pub async fn probe_tls_reachable(
         }
     }
 
-    // Select the crypto backend explicitly rather than relying on rustls's
-    // process-default provider. In this dependency tree rustls is built with BOTH
-    // its `ring` and `aws-lc-rs` features enabled (honez's stack pulls `aws-lc-rs`
-    // via tokio-rustls's default, while quinn/tls-listener pull `ring`), so rustls
-    // cannot auto-determine a single default provider and a bare
-    // `ClientConfig::builder()` would panic. tokio-rustls's default features
-    // guarantee `ring` is available, so we name it directly.
+    // The provider that honez installs for its own links, so that the probe
+    // accepts the certificates that the router accepts, and no others.
     let builder = ClientConfig::builder_with_provider(Arc::new(
-        tokio_rustls::rustls::crypto::ring::default_provider(),
+        tokio_rustls::rustls::crypto::aws_lc_rs::default_provider(),
     ))
     .with_safe_default_protocol_versions()
     .map_err(|e| format!("TLS provider setup failed: {e}"))?

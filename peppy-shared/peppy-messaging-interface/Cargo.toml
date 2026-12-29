@@ -33,8 +33,8 @@ tempfile = "3"
 # (peppylib-rs, peppylib-py), so this adds no new crate to the tree.
 rand = "0.10"
 # The Ed25519 keys and signatures of the proofs of the calls to a daemon
-# (`call_proof`), and their random nonces. honez's TLS links already build
-# ring 0.17, so this adds no new crate to the tree.
+# (`call_proof`), and their random nonces. honez already builds ring 0.17
+# (through rcgen), so this adds no new crate to the tree.
 ring = "0.17"
 # The text of a key file of a client (`call_proof::ClientCredential`).
 base64 = "0.23"
@@ -59,12 +59,11 @@ honez-ext = { git = "https://github.com/Peppy-bot/honez", branch = "main", featu
 ], optional = true }
 # Raw-TLS reachability probe (`probe_tls_reachable`): a real rustls handshake to
 # verify a federation link validates (honez client-mode `open` is not a usable
-# signal). Versions match what honez 1.10 already resolves (rustls 0.23.46,
-# tokio-rustls 0.26.6, rustls-pemfile 2.2.0, rustls-native-certs 0.8.5) so no
-# duplicate `rustls` enters the tree. tokio-rustls's default `ring` feature
-# provides the crypto provider, so `ClientConfig::builder()` works without
-# installing a process-default provider. rustls types are reached through
-# tokio-rustls's re-export (no direct `rustls` dependency).
+# signal). The versions are those that honez 1.10 takes, so no duplicate
+# `rustls` enters the tree. The default features of tokio-rustls bring the
+# crypto provider `aws-lc-rs`, the one of honez's TLS links, which the probe
+# names. rustls types are reached through tokio-rustls's re-export (no direct
+# `rustls` dependency).
 tokio-rustls = { version = "0.26", optional = true }
 rustls-pemfile = { version = "2", optional = true }
 rustls-native-certs = { version = "0.8", optional = true }
