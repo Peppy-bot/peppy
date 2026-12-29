@@ -245,9 +245,9 @@ pub(crate) trait RepoCacheEntry:
     }
 }
 
-/// Writes the [`RepoCacheEntry`] impl for one kind. The five differ only in
+/// Writes the [`RepoCacheEntry`] impl for one kind. The four differ only in
 /// their constants and in which field holds the name and the tag, so
-/// spelling the accessors out five times would be five chances to wire one
+/// spelling the accessors out four times would be four chances to wire one
 /// to the wrong field.
 /// The tag field is omitted for launchers, the one untagged kind, and the
 /// descriptions field for MCP exposures.
@@ -502,7 +502,7 @@ impl std::fmt::Display for RepoAmbiguity {
 /// `(name, tag)`, `None` when nothing matches, or an error when the
 /// winning repository claims the identity more than once.
 ///
-/// The repo-priority tiebreak lives here so all five caches resolve
+/// The repo-priority tiebreak lives here so all four caches resolve
 /// cross-repo name collisions identically. Untagged kinds (launchers)
 /// match with `tag = ""`.
 ///

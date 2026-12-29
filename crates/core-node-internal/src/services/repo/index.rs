@@ -21,8 +21,10 @@ use crate::services::repo::cache::{
 };
 use crate::services::repo::descriptions::CachedDescriptions;
 use crate::services::repo::refresh::RepoReadFailure;
+use config::consts::PAIRING_REPLACEMENT;
 use config::node::NodeConfigParser;
-use config::schema::PeppySchema;
+use config::schema::{PAIRING_TAG, PeppySchema};
+use config::{ConfigError, ParsingError};
 use core_node_api::encoding::{ReadRef, RepoItemKind};
 use daemon_config::launcher::PeppyLauncherParser;
 use daemon_config::mcp_exposure::PeppyMcpExposureParser;
@@ -66,6 +68,7 @@ pub(crate) struct WalkedItem {
 }
 
 /// Items found by walking one repository's working tree.
+#[derive(Default)]
 pub(crate) struct WalkResult {
     pub items: Vec<WalkedItem>,
     /// Identities claimed by more than one manifest in this repository.
@@ -76,6 +79,11 @@ pub(crate) struct WalkResult {
     /// They declare no item and never enter an index; a check that must
     /// not let a broken document pass unnoticed reads them from here.
     pub malformed: Vec<MalformedDocument>,
+    /// Repository-relative paths of the documents that use pairings: the
+    /// `pairing/v1` documents and the node manifests with a pairing section.
+    /// Non-empty means the author has to rewrite them, so generation refuses
+    /// rather than leaving their items out of the index.
+    pub uses_pairings: Vec<String>,
 }
 
 /// A `.json5` file whose schema tag names a kind it fails to parse as.
@@ -430,6 +438,11 @@ pub enum IndexError {
     /// while the item is invisible to peppy.
     #[error("{0}")]
     Unrepresentable(String),
+    #[error(
+        "Peppy has no pairings, and these documents use them:{}\nFor each of them, {PAIRING_REPLACEMENT}",
+        daemon_config::format_bulleted(.0)
+    )]
+    UsesPairings(Vec<String>),
     /// A composed launcher that cannot deliver what it declares: a missing
     /// or malformed fragment, an option that does not provide its axis's
     /// interface, or a legal selection that does not flatten. Author-time,
@@ -504,6 +517,9 @@ impl std::fmt::Display for IndexDrift {
 /// Walks `root` and produces the index it should contain.
 pub(crate) fn generate_repository_index(root: &Path) -> Result<RepositoryIndex, IndexError> {
     let walked = walk_directory(root);
+    if !walked.uses_pairings.is_empty() {
+        return Err(IndexError::UsesPairings(walked.uses_pairings));
+    }
     if !walked.conflicts.is_empty() {
         return Err(IndexError::ContestedIdentity(walked.conflicts));
     }
@@ -624,6 +640,25 @@ struct Declaration {
     content: DeclaredContent,
 }
 
+/// Why a document does not declare an item of the kind it is read as.
+#[derive(Debug, thiserror::Error)]
+enum DeclarationError {
+    /// A node manifest with a pairing section.
+    #[error(transparent)]
+    UsesPairings(ConfigError),
+    #[error("{0}")]
+    Unusable(String),
+}
+
+impl From<ConfigError> for DeclarationError {
+    fn from(error: ConfigError) -> Self {
+        match error {
+            ConfigError::Parsing(ParsingError::PairingSection { .. }) => Self::UsesPairings(error),
+            other => Self::Unusable(other.to_string()),
+        }
+    }
+}
+
 /// The declaration a document makes when read as `kind`: its `(name, tag)`,
 /// with an empty tag for a launcher, plus what it records beyond them.
 ///
@@ -634,10 +669,14 @@ struct Declaration {
 /// disagree. `Err` carries why the file is not a usable `kind`: it does not
 /// parse as one, carries a `peppy_schema` that is not this kind's, or (for a
 /// launcher) has no usable file stem to take a name from.
-fn declaration_of(kind: RepoItemKind, content: &str, path: &Path) -> Result<Declaration, String> {
+fn declaration_of(
+    kind: RepoItemKind,
+    content: &str,
+    path: &Path,
+) -> Result<Declaration, DeclarationError> {
     match kind {
         RepoItemKind::Node => {
-            let parsed = NodeConfigParser::from_content(content).map_err(|e| e.to_string())?;
+            let parsed = NodeConfigParser::from_content(content)?;
             Ok(Declaration {
                 name: parsed.manifest.name.as_str().to_owned(),
                 tag: parsed.manifest.tag.clone(),
@@ -648,9 +687,10 @@ fn declaration_of(kind: RepoItemKind, content: &str, path: &Path) -> Result<Decl
             })
         }
         RepoItemKind::Launcher => {
-            let parsed = PeppyLauncherParser::from_content(content).map_err(|e| e.to_string())?;
+            let parsed = PeppyLauncherParser::from_content(content)
+                .map_err(|e| DeclarationError::Unusable(e.to_string()))?;
             if parsed.peppy_schema != PeppySchema::LauncherV1 {
-                return Err("wrong schema tag".to_owned());
+                return Err(DeclarationError::Unusable("wrong schema tag".to_owned()));
             }
             // Launcher name = basename without `.json5` (launcher documents
             // carry no manifest name). This matches `resolve_launcher_path`,
@@ -660,7 +700,7 @@ fn declaration_of(kind: RepoItemKind, content: &str, path: &Path) -> Result<Decl
                 .file_stem()
                 .and_then(|s| s.to_str())
                 .filter(|stem| !stem.is_empty())
-                .ok_or_else(|| "has no usable file stem".to_owned())?;
+                .ok_or_else(|| DeclarationError::Unusable("has no usable file stem".to_owned()))?;
             Ok(Declaration {
                 name: stem.to_owned(),
                 tag: String::new(),
@@ -670,7 +710,8 @@ fn declaration_of(kind: RepoItemKind, content: &str, path: &Path) -> Result<Decl
             })
         }
         RepoItemKind::Contract => {
-            let parsed = PeppyContractParser::from_content(content).map_err(|e| e.to_string())?;
+            let parsed = PeppyContractParser::from_content(content)
+                .map_err(|e| DeclarationError::Unusable(e.to_string()))?;
             Ok(Declaration {
                 name: parsed.manifest.name.as_str().to_owned(),
                 tag: parsed.manifest.tag.clone(),
@@ -680,8 +721,8 @@ fn declaration_of(kind: RepoItemKind, content: &str, path: &Path) -> Result<Decl
             })
         }
         RepoItemKind::McpExposure => {
-            let parsed =
-                PeppyMcpExposureParser::from_content(content).map_err(|e| e.to_string())?;
+            let parsed = PeppyMcpExposureParser::from_content(content)
+                .map_err(|e| DeclarationError::Unusable(e.to_string()))?;
             Ok(Declaration {
                 name: parsed.manifest.name.as_str().to_owned(),
                 tag: parsed.manifest.tag.clone(),
@@ -847,8 +888,7 @@ pub(crate) fn walk_directory(root: &Path) -> WalkResult {
         .build();
 
     let mut claims = ClaimMap::new();
-    let mut items: Vec<WalkedItem> = Vec::new();
-    let mut malformed: Vec<MalformedDocument> = Vec::new();
+    let mut found = WalkResult::default();
 
     for entry in walker.flatten() {
         let config_path = entry.path();
@@ -867,22 +907,30 @@ pub(crate) fn walk_directory(root: &Path) -> WalkResult {
                 continue;
             }
         };
-        let Some(kind) = peek_peppy_schema(&bytes).and_then(declared_item_kind) else {
+        let Some(tag) = peek_schema_tag(&bytes) else {
+            continue;
+        };
+        let relative_path = config_path
+            .strip_prefix(&root)
+            .map_or_default(|p| p.to_string_lossy().into_owned());
+        if tag == PAIRING_TAG {
+            found.uses_pairings.push(relative_path);
+            continue;
+        }
+        let Some(kind) = PeppySchema::from_tag(&tag).and_then(declared_item_kind) else {
             continue;
         };
         let ctx = EntryContext {
-            root: &root,
             config_path,
+            relative_path,
             bytes: &bytes,
         };
-        collect_item(&ctx, kind, &mut claims, &mut items, &mut malformed);
+        collect_item(ctx, kind, &mut claims, &mut found);
     }
 
-    WalkResult {
-        items,
-        conflicts: conflicts_from_claims(claims),
-        malformed,
-    }
+    found.conflicts = conflicts_from_claims(claims);
+    found.uses_pairings.sort();
+    found
 }
 
 /// The kind of item a document of `schema` declares, or `None` for a
@@ -909,13 +957,12 @@ fn has_json5_extension(path: &Path) -> bool {
     path.extension().is_some_and(|ext| ext == "json5")
 }
 
-/// Cheap schema sniff over the raw bytes. Returns `None` when the file
-/// either doesn't declare a `peppy_schema` field or declares one we
-/// don't know about; the caller treats both as "skip silently".
-fn peek_peppy_schema(bytes: &[u8]) -> Option<PeppySchema> {
+/// Cheap schema sniff over the raw bytes: the `peppy_schema` that the file
+/// declares, or `None` when it declares none.
+fn peek_schema_tag(bytes: &[u8]) -> Option<String> {
     #[derive(Deserialize)]
     struct SchemaPeek {
-        peppy_schema: PeppySchema,
+        peppy_schema: String,
     }
     let content = std::str::from_utf8(bytes).ok()?;
     json5::from_str::<SchemaPeek>(content)
@@ -923,12 +970,12 @@ fn peek_peppy_schema(bytes: &[u8]) -> Option<PeppySchema> {
         .map(|p| p.peppy_schema)
 }
 
-/// The file [`collect_item`] reads: where it lies under the walked root,
-/// and its bytes. Bundled so the collector's signature stays on the walk's
-/// own state (claims, items, malformed documents).
+/// The file [`collect_item`] reads: where it lies, also under the walked
+/// root, and its bytes. Bundled so the collector's signature stays on the
+/// walk's own state.
 struct EntryContext<'a> {
-    root: &'a Path,
     config_path: &'a Path,
+    relative_path: String,
     bytes: &'a [u8],
 }
 
@@ -936,27 +983,24 @@ struct EntryContext<'a> {
 /// `kind`, records the claim and pushes the item.
 ///
 /// Every claimant is recorded in `claims`, including the second and later ones
-/// that are not pushed to `out`; the caller turns identities with several
+/// that are not pushed to `found.items`; the caller turns identities with several
 /// claimants into [`RepoConflict`]s and refuses the whole repository. Which
-/// claimant reaches `out` is walk-order dependent and deliberately not relied
+/// claimant reaches the items is walk-order dependent and deliberately not relied
 /// upon.
 ///
 /// A file that does not name a usable identity (non-UTF-8 bytes, a parse
 /// failure, a launcher with no usable stem) is skipped with a debug line
 /// rather than failing the walk: the strict parse in [`declaration_of`] catches
 /// structural problems the cheap schema peek can't, and a repository is free
-/// to hold `.json5` files that declare nothing.
+/// to hold `.json5` files that declare nothing. A node manifest with a
+/// pairing section goes to `found.uses_pairings` instead.
 fn collect_item(
-    ctx: &EntryContext<'_>,
+    ctx: EntryContext<'_>,
     kind: RepoItemKind,
     claims: &mut ClaimMap,
-    out: &mut Vec<WalkedItem>,
-    malformed: &mut Vec<MalformedDocument>,
+    found: &mut WalkResult,
 ) {
-    let relative_path = ctx
-        .config_path
-        .strip_prefix(ctx.root)
-        .map_or_default(|p| p.to_string_lossy().into_owned());
+    let relative_path = ctx.relative_path;
     let mut skip = |reason: String| {
         debug!(
             "Skipping {} .json5 at {}: {}",
@@ -964,7 +1008,7 @@ fn collect_item(
             ctx.config_path.display(),
             reason
         );
-        malformed.push(MalformedDocument {
+        found.malformed.push(MalformedDocument {
             kind,
             path: relative_path.clone(),
             reason,
@@ -981,8 +1025,12 @@ fn collect_item(
     // a node's links are not carried into the index.
     let Declaration { name, tag, .. } = match declaration_of(kind, content, ctx.config_path) {
         Ok(declaration) => declaration,
-        Err(e) => {
-            skip(e);
+        Err(DeclarationError::UsesPairings(_)) => {
+            found.uses_pairings.push(relative_path);
+            return;
+        }
+        Err(DeclarationError::Unusable(reason)) => {
+            skip(reason);
             return;
         }
     };
@@ -993,7 +1041,7 @@ fn collect_item(
         return;
     }
 
-    out.push(WalkedItem {
+    found.items.push(WalkedItem {
         kind,
         name,
         tag,
@@ -1513,14 +1561,23 @@ mod tests {
     /// know without failing its walk.
     #[test]
     fn an_unrecognized_schema_tag_is_skipped_rather_than_refused() {
-        assert_eq!(
-            peek_peppy_schema(br#"{ peppy_schema: "repository/v99" }"#),
-            None
-        );
-        assert_eq!(peek_peppy_schema(br"{ unrelated: true }"), None);
-        assert_eq!(
-            peek_peppy_schema(br#"{ peppy_schema: "repository/v1" }"#),
-            Some(PeppySchema::RepositoryV1)
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        std::fs::write(
+            repo.join("later.json5"),
+            r#"{ peppy_schema: "repository/v99" }"#,
+        )
+        .unwrap();
+        std::fs::write(repo.join("other.json5"), "{ unrelated: true }").unwrap();
+
+        let walked = walk_directory(repo);
+
+        assert!(walked.items.is_empty(), "{:?}", walked.items);
+        assert!(walked.malformed.is_empty(), "{:?}", walked.malformed);
+        assert!(
+            walked.uses_pairings.is_empty(),
+            "{:?}",
+            walked.uses_pairings
         );
     }
 
@@ -1617,6 +1674,71 @@ mod tests {
         let message = err.to_string();
         assert!(message.contains("dotted/peppy.json5"), "{message}");
         assert!(message.contains("v0.1.0"), "{message}");
+    }
+
+    /// Every document that uses pairings is named, so its author learns what to
+    /// rewrite instead of publishing an index that leaves the item out.
+    #[test]
+    fn generate_names_every_document_that_uses_pairings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        write_node_json5(&repo.join("nodes/sensor"), "sensor", "v1");
+        std::fs::write(
+            repo.join("arm_link.json5"),
+            r#"{ peppy_schema: "pairing/v1", manifest: { name: "arm_link", tag: "v1" } }"#,
+        )
+        .unwrap();
+        for section in ["pairings", "pairing_observers"] {
+            let dir = repo.join("nodes").join(section);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join(NODE_CONFIG_FILE),
+                format!(
+                    r#"{{
+  peppy_schema: "node/v1",
+  manifest: {{
+    name: "{section}",
+    tag: "v1",
+    description: ["A test node."],
+    depends_on: {{ {section}: [] }},
+  }},
+  interfaces: {{}},
+  execution: {{ language: "rust", build_cmd: ["true"], run_cmd: ["true"] }},
+}}"#
+                ),
+            )
+            .unwrap();
+        }
+
+        let refusal = publish_repository_index(&repo).unwrap_err().to_string();
+
+        assert_eq!(
+            refusal,
+            format!(
+                "Peppy has no pairings, and these documents use them:\
+                 \n  - arm_link.json5\
+                 \n  - nodes/pairing_observers/peppy.json5\
+                 \n  - nodes/pairings/peppy.json5\
+                 \nFor each of them, {PAIRING_REPLACEMENT}"
+            )
+        );
+        assert!(
+            !repo
+                .join(daemon_config::consts::REPOSITORY_INDEX_FILE)
+                .exists(),
+            "a refused index is not written"
+        );
+
+        std::fs::write(
+            repo.join(daemon_config::consts::REPOSITORY_INDEX_FILE),
+            r#"{ peppy_schema: "repository/v1", nodes: { "sensor": { "v1": { path: "nodes/sensor/peppy.json5" } } } }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            check_repository_index(&repo).unwrap_err().to_string(),
+            refusal,
+            "the check refuses the repository for the same reason"
+        );
     }
 
     /// A repository that publishes nothing gets an index with no sections,

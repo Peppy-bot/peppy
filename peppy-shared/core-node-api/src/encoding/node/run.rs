@@ -122,8 +122,8 @@ impl NodeRunGoal {
 
     /// The goal of the next process of a `restarting` instance: this goal's
     /// arguments, environment, clock and restart request, with what the slot
-    /// holds now: its bindings and the watchers its last exit took, as joins
-    /// and removals edited them.
+    /// holds now: its bindings, which joins and removals edit, and the
+    /// watchers its last exit took.
     #[must_use]
     pub fn for_respawn(&self, slot_bindings: SlotBindings, watchers: Vec<String>) -> Self {
         let mut goal = self.clone();

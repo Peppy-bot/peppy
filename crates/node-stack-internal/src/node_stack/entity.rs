@@ -1783,9 +1783,9 @@ impl NodeEntity {
     /// is never shown as a crash), or the entity is not `Ready`. The
     /// `stopping` check and the state flip happen together under the write
     /// lock, so they cannot race a concurrent stop. `take_watchers` runs under
-    /// the same write lock: it takes the instance's lifecycle watchers off the
-    /// registry, so an edit of them that lands after the flip finds the record
-    /// on the slot. The process exited at `now`.
+    /// the same write lock: it moves the instance's lifecycle watchers off the
+    /// registry and onto the slot, which keeps them for the next process. The
+    /// process exited at `now`.
     pub fn mark_instance_exited(
         handle: &Arc<RwLock<Self>>,
         instance_id: &Name,

@@ -84,8 +84,8 @@ pub struct Supervision {
     /// Cancels a restart the instance waits for. Made with the slot, never
     /// replaced, cancelled by the slot's claim (`claim_once`).
     pub restart_token: CancellationToken,
-    /// The lifecycle watchers of the last process, taken at its exit and
-    /// edited by joins and removals while the instance is `restarting`.
+    /// The lifecycle watchers of the last process, taken at its exit for the
+    /// next process of a `restarting` instance.
     pub(crate) watchers: Vec<String>,
 }
 

@@ -177,7 +177,7 @@ impl GoalHandler for RepoRefreshGoalHandler {
 }
 
 /// What one refresh reports back: the unique identities in each of the
-/// five caches, and the repositories that failed.
+/// four caches, and the repositories that failed.
 ///
 /// A repository that could not be read does not fail the run. The refresh
 /// did everything it could: it published the caches, every other
@@ -466,7 +466,7 @@ pub(crate) struct RepoFailure {
     pub(crate) read_failure: RepoReadFailure,
     pub(crate) detail: String,
     /// Previous entries kept in place for this repository, across all
-    /// five kinds. Zero on a machine that has never read it successfully.
+    /// four kinds. Zero on a machine that has never read it successfully.
     pub(crate) retained: usize,
 }
 
@@ -508,13 +508,13 @@ pub(crate) struct RefreshedRepos {
     pub(crate) statuses: Vec<RepoStatus>,
 }
 
-/// The five caches as they stood before this refresh. A repository that
+/// The four caches as they stood before this refresh. A repository that
 /// fails its read keeps serving what it last published, so its
 /// identities do not vanish out from under launchers that reference
 /// them, and a repository outside the scope of the refresh keeps what it
 /// holds.
 ///
-/// `None` when one of the five is missing or does not parse, as a cache
+/// `None` when one of the four is missing or does not parse, as a cache
 /// that an older peppy wrote: the caches then hold nothing that a
 /// repository can keep. That is not fatal: this runs on the recovery path,
 /// where refusing to start because the fallback is also broken helps
@@ -563,7 +563,7 @@ fn retained_items(previous: &RepoItems, owners: &RepoOwners, repo_id: u64) -> Re
     }
 }
 
-/// Publishes every cache file from one refresh result. The five entry
+/// Publishes every cache file from one refresh result. The four entry
 /// caches must always move together: rewriting only a subset leaves the
 /// untouched files still listing items from repositories that are no
 /// longer configured. The status file moves with them so it always
@@ -587,7 +587,7 @@ pub(crate) fn write_all_caches(peppy_dirs: &PeppyDirs, refreshed: &RefreshedRepo
     Ok(())
 }
 
-/// Every `(repo_url, commit)` the five caches still resolve through the
+/// Every `(repo_url, commit)` the four caches still resolve through the
 /// checkout cache.
 fn live_checkouts(items: &RepoItems) -> impl Iterator<Item = (&str, &GitCommit)> {
     fn checkouts<E: RepoCacheEntry>(entries: &[E]) -> impl Iterator<Item = (&str, &GitCommit)> {
@@ -706,7 +706,7 @@ pub(crate) fn process_refresh(
         (RepoItems::default(), &RefreshScope::Every)
     };
     // Resolved once for the whole refresh: retention asks which repository
-    // owns an entry for every previous entry of all five kinds, of every
+    // owns an entry for every previous entry of all four kinds, of every
     // repository that failed.
     let owners = RepoOwners::new(&repos);
     let previous_statuses = status::read(peppy_dirs);
@@ -1559,7 +1559,7 @@ mod tests {
     }
 
     /// A repository outside the scope of a refresh keeps its entries from
-    /// the previous caches. When one of the five does not parse, as a cache
+    /// the previous caches. When one of the four does not parse, as a cache
     /// that an older peppy wrote, there is nothing to keep, so the refresh
     /// reads every repository and the repository loses nothing.
     #[test]

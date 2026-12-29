@@ -1,12 +1,15 @@
 use crate::consts::PAIRING_REPLACEMENT;
 use serde::{
     Deserialize, Serialize, Serializer,
-    de::{self, Deserializer, IntoDeserializer},
+    de::{
+        self, Deserializer, IntoDeserializer,
+        value::{self, StrDeserializer},
+    },
 };
 use std::fmt;
 
-/// The tag of a document kind that Peppy refuses by name.
-const PAIRING_TAG: &str = "pairing/v1";
+/// The tag of the pairing documents, which Peppy refuses by name.
+pub const PAIRING_TAG: &str = "pairing/v1";
 
 /// Schema identifier embedded at the root of every Peppy `.json5` document.
 /// The schema tag tells the daemon which document shape it is reading so the
@@ -73,6 +76,13 @@ impl<'de> Deserialize<'de> for PeppySchema {
 }
 
 impl PeppySchema {
+    /// The schema that `tag` names, or `None` when Peppy reads no document of
+    /// that tag.
+    pub fn from_tag(tag: &str) -> Option<Self> {
+        let deserializer: StrDeserializer<'_, value::Error> = tag.into_deserializer();
+        <Self as Deserialize>::deserialize(deserializer).ok()
+    }
+
     /// Deserialize a `peppy_schema` field and reject any value other
     /// than `expected`. Used as the core of the strict per-document-shape
     /// `#[serde(deserialize_with = ...)]` guards, both here and in
@@ -115,6 +125,16 @@ mod tests {
             assert_eq!(wire, format!("\"{schema}\""));
             let parsed: PeppySchema = serde_json::from_str(&wire).expect("round trips");
             assert_eq!(parsed, *schema);
+        }
+    }
+
+    #[test]
+    fn a_tag_names_a_schema_only_when_peppy_reads_its_documents() {
+        for schema in EVERY_SCHEMA {
+            assert_eq!(PeppySchema::from_tag(&schema.to_string()), Some(*schema));
+        }
+        for tag in ["repository/v2", PAIRING_TAG] {
+            assert_eq!(PeppySchema::from_tag(tag), None);
         }
     }
 

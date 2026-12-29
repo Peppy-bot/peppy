@@ -191,7 +191,7 @@ pub mod peppy_config {
 
 // -- schema --
 pub mod schema {
-    pub use crate::internal::schema::PeppySchema;
+    pub use crate::internal::schema::{PAIRING_TAG, PeppySchema};
 }
 
 // -- write access --

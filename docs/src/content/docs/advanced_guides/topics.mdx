@@ -135,7 +135,7 @@ A topic that must arrive at a known rate declares it as `rate_hz`, a number of h
 }
 ```
 
-The rate changes nothing in how the node publishes: the code of the node sets the pace. It is the promise the daemon checks. Every node counts the messages of each topic it publishes and receives, and the daemon flags a topic published below 75 % of its declared rate: its instance shows as `degraded` in `peppy stack list`. [`peppy stack topics`](/advanced_guides/stack_topics/) shows the rate, the losses and the delivery latency of every topic, with or without a declared rate, and [Stack topics](/advanced_guides/stack_topics/#declaring-the-rate-of-a-topic) gives where else a rate can be declared: a contract, a pairing and a launcher.
+The rate changes nothing in how the node publishes: the code of the node sets the pace. It is the promise the daemon checks. Every node counts the messages of each topic it publishes and receives, and the daemon flags a topic published below 75 % of its declared rate: its instance shows as `degraded` in `peppy stack list`. [`peppy stack topics`](/advanced_guides/stack_topics/) shows the rate, the losses and the delivery latency of every topic, with or without a declared rate, and [Stack topics](/advanced_guides/stack_topics/#declaring-the-rate-of-a-topic) gives where else a rate can be declared: a contract and a launcher.
 
 ### Retaining the latest value
 
