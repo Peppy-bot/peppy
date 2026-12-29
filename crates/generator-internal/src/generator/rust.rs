@@ -562,7 +562,7 @@ impl RustGenerator {
 
     /// Builds the `on_next_feedback_message` method for consumed actions.
     ///
-    /// `schema_key` is the producer-scoped key from
+    /// `schema_key` is the key of the slot from
     /// [`consumed_action_schema_keys`][`crate::generator::naming::consumed_action_schema_keys`]
     /// and determines both the artifact name (drives the cap'n proto `schema_id`)
     /// and the registered `file_stem`.
@@ -1331,17 +1331,16 @@ impl LanguageGenerator for RustGenerator {
             response_arguments,
             dependency,
         );
-        let dependency_node_name = dependency.producer_name.as_str();
         let request_arguments = non_empty_message_format(Some(request_arguments));
         let response_arguments = non_empty_message_format(Some(response_arguments));
 
         let method_label = crate::generator::naming::consumed_service_request_schema_key(
-            dependency_node_name,
-            service.name.as_str(),
+            &service.link_id,
+            &service.name,
         );
         let response_schema_key = crate::generator::naming::consumed_service_response_schema_key(
-            dependency_node_name,
-            service.name.as_str(),
+            &service.link_id,
+            &service.name,
         );
 
         // Mapped under the exact keys they are registered under so the
@@ -1494,7 +1493,7 @@ impl LanguageGenerator for RustGenerator {
 
         let mut service_tokens = context.into_tokens();
         let service_name_literal = Literal::string(service.name.as_str());
-        let node_name_literal = Literal::string(dependency_node_name);
+        let node_name_literal = Literal::string(&dependency.producer_name);
         let link_id_literal = Literal::string(&dependency.link_id);
 
         let node_name_constant =
@@ -1656,12 +1655,10 @@ impl LanguageGenerator for RustGenerator {
         // (e.g. `UvcCameraEnableActionGoalMessage`). The cap'n proto schema
         // keys (file_stems) are produced separately via the shared helper so
         // both the Rust and Python generators emit the same file_stems for
-        // the same `(producer, action)` input.
+        // the same `(link_id, action)` input.
         let action_struct_name = format!("{action_prefix}Action");
-        let action_schema_keys = crate::generator::naming::consumed_action_schema_keys(
-            dependency_node_name,
-            action.name.as_str(),
-        );
+        let action_schema_keys =
+            crate::generator::naming::consumed_action_schema_keys(&action.link_id, &action.name);
 
         let mut context = GenerationContext::default();
         let mut methods: Vec<TokenStream> = Vec::new();

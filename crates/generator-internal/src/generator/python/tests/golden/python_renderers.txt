@@ -2042,12 +2042,12 @@ import peppylib
 import types
 
 @lru_cache(maxsize=1)
-def _poll_uvc_camera_enable_camera_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "poll_uvc_camera_enable_camera_message.capnp"))
+def _poll_2_uvc_camera_enable_camera_request_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "poll_2_uvc_camera_enable_camera_request_message.capnp"))
 
 @lru_cache(maxsize=1)
-def _poll_uvc_camera_enable_camera_response_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "poll_uvc_camera_enable_camera_response_message.capnp"))
+def _poll_2_uvc_camera_enable_camera_response_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "poll_2_uvc_camera_enable_camera_response_message.capnp"))
 
 NODE_NAME = "uvc_camera"
 SERVICE_NAME = "enable_camera"
@@ -2122,7 +2122,7 @@ class Response:
 
 
 def _deserialize_response(payload: bytes) -> ResponseData:
-    with _poll_uvc_camera_enable_camera_response_message_capnp().PollUvcCameraEnableCameraResponseMessage.from_bytes(payload) as capnp_msg:
+    with _poll_2_uvc_camera_enable_camera_response_message_capnp().Poll2UvcCameraEnableCameraResponseMessage.from_bytes(payload) as capnp_msg:
         enabled_0 = capnp_msg.enabled
         if capnp_msg._has("errorMsg"):
             error_msg_1 = capnp_msg.errorMsg
@@ -2154,7 +2154,7 @@ async def poll(node_runner: peppylib.NodeRunner, target: peppylib.ProducerRef, r
     keeps call sites uniform across cardinalities.
     """
     node_runner.ensure_target_bound(LINK_ID, target)
-    capnp_msg = _poll_uvc_camera_enable_camera_message_capnp().PollUvcCameraEnableCameraMessage.new_message()
+    capnp_msg = _poll_2_uvc_camera_enable_camera_request_message_capnp().Poll2UvcCameraEnableCameraRequestMessage.new_message()
     capnp_msg.enable = request.enable
     request_payload = capnp_msg.to_bytes()
     try:
@@ -2271,12 +2271,12 @@ import peppylib
 import types
 
 @lru_cache(maxsize=1)
-def _poll_uvc_camera_enable_camera_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "poll_uvc_camera_enable_camera_message.capnp"))
+def _poll_2_spare_camera_enable_camera_request_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "poll_2_spare_camera_enable_camera_request_message.capnp"))
 
 @lru_cache(maxsize=1)
-def _poll_uvc_camera_enable_camera_response_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "poll_uvc_camera_enable_camera_response_message.capnp"))
+def _poll_2_spare_camera_enable_camera_response_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "poll_2_spare_camera_enable_camera_response_message.capnp"))
 
 NODE_NAME = "uvc_camera"
 SERVICE_NAME = "enable_camera"
@@ -2351,7 +2351,7 @@ class Response:
 
 
 def _deserialize_response(payload: bytes) -> ResponseData:
-    with _poll_uvc_camera_enable_camera_response_message_capnp().PollUvcCameraEnableCameraResponseMessage.from_bytes(payload) as capnp_msg:
+    with _poll_2_spare_camera_enable_camera_response_message_capnp().Poll2SpareCameraEnableCameraResponseMessage.from_bytes(payload) as capnp_msg:
         enabled_0 = capnp_msg.enabled
         if capnp_msg._has("errorMsg"):
             error_msg_1 = capnp_msg.errorMsg
@@ -2385,7 +2385,7 @@ async def poll(node_runner: peppylib.NodeRunner, target: peppylib.ProducerRef, r
     accessor before it has a call to make.
     """
     node_runner.ensure_target_bound(LINK_ID, target)
-    capnp_msg = _poll_uvc_camera_enable_camera_message_capnp().PollUvcCameraEnableCameraMessage.new_message()
+    capnp_msg = _poll_2_spare_camera_enable_camera_request_message_capnp().Poll2SpareCameraEnableCameraRequestMessage.new_message()
     capnp_msg.enable = request.enable
     request_payload = capnp_msg.to_bytes()
     try:
@@ -2514,12 +2514,12 @@ import peppylib
 import types
 
 @lru_cache(maxsize=1)
-def _poll_uvc_camera_enable_camera_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "poll_uvc_camera_enable_camera_message.capnp"))
+def _poll_2_camera_bank_enable_camera_request_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "poll_2_camera_bank_enable_camera_request_message.capnp"))
 
 @lru_cache(maxsize=1)
-def _poll_uvc_camera_enable_camera_response_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "poll_uvc_camera_enable_camera_response_message.capnp"))
+def _poll_2_camera_bank_enable_camera_response_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "poll_2_camera_bank_enable_camera_response_message.capnp"))
 
 NODE_NAME = "uvc_camera"
 SERVICE_NAME = "enable_camera"
@@ -2594,7 +2594,7 @@ class Response:
 
 
 def _deserialize_response(payload: bytes) -> ResponseData:
-    with _poll_uvc_camera_enable_camera_response_message_capnp().PollUvcCameraEnableCameraResponseMessage.from_bytes(payload) as capnp_msg:
+    with _poll_2_camera_bank_enable_camera_response_message_capnp().Poll2CameraBankEnableCameraResponseMessage.from_bytes(payload) as capnp_msg:
         enabled_0 = capnp_msg.enabled
         if capnp_msg._has("errorMsg"):
             error_msg_1 = capnp_msg.errorMsg
@@ -2639,7 +2639,7 @@ async def poll(node_runner: peppylib.NodeRunner, target: peppylib.ProducerRef, r
     site.
     """
     node_runner.ensure_target_bound(LINK_ID, target)
-    capnp_msg = _poll_uvc_camera_enable_camera_message_capnp().PollUvcCameraEnableCameraMessage.new_message()
+    capnp_msg = _poll_2_camera_bank_enable_camera_request_message_capnp().Poll2CameraBankEnableCameraRequestMessage.new_message()
     capnp_msg.enable = request.enable
     request_payload = capnp_msg.to_bytes()
     try:
@@ -2768,12 +2768,12 @@ import peppylib
 import types
 
 @lru_cache(maxsize=1)
-def _poll_uvc_camera_enable_camera_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "poll_uvc_camera_enable_camera_message.capnp"))
+def _poll_2_camera_pool_enable_camera_request_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "poll_2_camera_pool_enable_camera_request_message.capnp"))
 
 @lru_cache(maxsize=1)
-def _poll_uvc_camera_enable_camera_response_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "poll_uvc_camera_enable_camera_response_message.capnp"))
+def _poll_2_camera_pool_enable_camera_response_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "poll_2_camera_pool_enable_camera_response_message.capnp"))
 
 NODE_NAME = "uvc_camera"
 SERVICE_NAME = "enable_camera"
@@ -2848,7 +2848,7 @@ class Response:
 
 
 def _deserialize_response(payload: bytes) -> ResponseData:
-    with _poll_uvc_camera_enable_camera_response_message_capnp().PollUvcCameraEnableCameraResponseMessage.from_bytes(payload) as capnp_msg:
+    with _poll_2_camera_pool_enable_camera_response_message_capnp().Poll2CameraPoolEnableCameraResponseMessage.from_bytes(payload) as capnp_msg:
         enabled_0 = capnp_msg.enabled
         if capnp_msg._has("errorMsg"):
             error_msg_1 = capnp_msg.errorMsg
@@ -2893,7 +2893,7 @@ async def poll(node_runner: peppylib.NodeRunner, target: peppylib.ProducerRef, r
     site.
     """
     node_runner.ensure_target_bound(LINK_ID, target)
-    capnp_msg = _poll_uvc_camera_enable_camera_message_capnp().PollUvcCameraEnableCameraMessage.new_message()
+    capnp_msg = _poll_2_camera_pool_enable_camera_request_message_capnp().Poll2CameraPoolEnableCameraRequestMessage.new_message()
     capnp_msg.enable = request.enable
     request_payload = capnp_msg.to_bytes()
     try:
@@ -2928,20 +2928,20 @@ import peppylib
 import types
 
 @lru_cache(maxsize=1)
-def _arm_control_move_arm_fire_goal_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "arm_control_move_arm_fire_goal_message.capnp"))
+def _action_2_left_arm_move_arm_fire_goal_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "action_2_left_arm_move_arm_fire_goal_message.capnp"))
 
 @lru_cache(maxsize=1)
-def _arm_control_move_arm_fire_goal_response_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "arm_control_move_arm_fire_goal_response_message.capnp"))
+def _action_2_left_arm_move_arm_fire_goal_response_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "action_2_left_arm_move_arm_fire_goal_response_message.capnp"))
 
 @lru_cache(maxsize=1)
-def _arm_control_move_arm_feedback_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "arm_control_move_arm_feedback_message.capnp"))
+def _action_2_left_arm_move_arm_feedback_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "action_2_left_arm_move_arm_feedback_message.capnp"))
 
 @lru_cache(maxsize=1)
-def _arm_control_move_arm_get_result_response_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "arm_control_move_arm_get_result_response_message.capnp"))
+def _action_2_left_arm_move_arm_get_result_response_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "action_2_left_arm_move_arm_get_result_response_message.capnp"))
 
 TARGET_NODE_NAME = "arm_control"
 TARGET_ACTION_NAME = "move_arm"
@@ -3050,19 +3050,19 @@ class FeedbackMessage:
 
 
 def _deserialize_goal_response(payload: bytes) -> GoalResponseData:
-    with _arm_control_move_arm_fire_goal_response_message_capnp().ArmControlMoveArmFireGoalResponseMessage.from_bytes(payload) as capnp_msg:
+    with _action_2_left_arm_move_arm_fire_goal_response_message_capnp().Action2LeftArmMoveArmFireGoalResponseMessage.from_bytes(payload) as capnp_msg:
         accepted_0 = capnp_msg.accepted
         return GoalResponseData(accepted=accepted_0)
 
 def _deserialize_feedback_payload(payload: bytes) -> FeedbackMessage:
-    with _arm_control_move_arm_feedback_message_capnp().ArmControlMoveArmFeedbackMessage.from_bytes(payload) as capnp_msg:
+    with _action_2_left_arm_move_arm_feedback_message_capnp().Action2LeftArmMoveArmFeedbackMessage.from_bytes(payload) as capnp_msg:
         new_position_0 = list(capnp_msg.newPosition)
         if len(new_position_0) != 3:
             raise ValueError("invalid fixed list length for field 'new_position': expected 3, got " + str(len(new_position_0)))
         return FeedbackMessage(new_position=new_position_0)
 
 def _deserialize_result_response(payload: bytes) -> ResultResponseData:
-    with _arm_control_move_arm_get_result_response_message_capnp().ArmControlMoveArmGetResultResponseMessage.from_bytes(payload) as capnp_msg:
+    with _action_2_left_arm_move_arm_get_result_response_message_capnp().Action2LeftArmMoveArmGetResultResponseMessage.from_bytes(payload) as capnp_msg:
         success_0 = capnp_msg.success
         if capnp_msg._has("errorMsg"):
             error_msg_1 = capnp_msg.errorMsg
@@ -3101,7 +3101,7 @@ class ActionHandle:
         keeps call sites uniform across cardinalities.
         """
         node_runner.ensure_target_bound(LINK_ID, target)
-        capnp_msg = _arm_control_move_arm_fire_goal_message_capnp().ArmControlMoveArmFireGoalMessage.new_message()
+        capnp_msg = _action_2_left_arm_move_arm_fire_goal_message_capnp().Action2LeftArmMoveArmFireGoalMessage.new_message()
         capnp_msg.armId = request.arm_id
         if len(request.desired_position) != 3:
             raise ValueError("invalid fixed list length for field 'desired_position': expected 3, got " + str(len(request.desired_position)))
@@ -3747,23 +3747,23 @@ EnableCameraFailureKind = _enable_camera.FailureKind
 EnableCameraFailure = _enable_camera.Failure
 
 @lru_cache(maxsize=1)
-def _poll_uvc_camera_enable_camera_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "poll_uvc_camera_enable_camera_message.capnp"))
+def _poll_2_uvc_camera_enable_camera_request_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "poll_2_uvc_camera_enable_camera_request_message.capnp"))
 
 
 def _deserialize_enable_camera_request(payload: bytes) -> _enable_camera.Request:
-    with _poll_uvc_camera_enable_camera_message_capnp().PollUvcCameraEnableCameraMessage.from_bytes(payload) as capnp_msg:
+    with _poll_2_uvc_camera_enable_camera_request_message_capnp().Poll2UvcCameraEnableCameraRequestMessage.from_bytes(payload) as capnp_msg:
         enable_0 = capnp_msg.enable
         return _enable_camera.Request(enable=enable_0)
 
 EnableCameraRequest = _enable_camera.Request
 
 @lru_cache(maxsize=1)
-def _poll_uvc_camera_enable_camera_response_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "poll_uvc_camera_enable_camera_response_message.capnp"))
+def _poll_2_uvc_camera_enable_camera_response_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "poll_2_uvc_camera_enable_camera_response_message.capnp"))
 
 def _serialize_enable_camera_response(value: _enable_camera.ResponseData) -> bytes:
-    capnp_msg = _poll_uvc_camera_enable_camera_response_message_capnp().PollUvcCameraEnableCameraResponseMessage.new_message()
+    capnp_msg = _poll_2_uvc_camera_enable_camera_response_message_capnp().Poll2UvcCameraEnableCameraResponseMessage.new_message()
     capnp_msg.enabled = value.enabled
     if value.error_msg is not None:
         capnp_msg.errorMsg = value.error_msg
@@ -3934,23 +3934,23 @@ EnableCameraFailureKind = _enable_camera.FailureKind
 EnableCameraFailure = _enable_camera.Failure
 
 @lru_cache(maxsize=1)
-def _poll_uvc_camera_enable_camera_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "poll_uvc_camera_enable_camera_message.capnp"))
+def _poll_2_spare_camera_enable_camera_request_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "poll_2_spare_camera_enable_camera_request_message.capnp"))
 
 
 def _deserialize_enable_camera_request(payload: bytes) -> _enable_camera.Request:
-    with _poll_uvc_camera_enable_camera_message_capnp().PollUvcCameraEnableCameraMessage.from_bytes(payload) as capnp_msg:
+    with _poll_2_spare_camera_enable_camera_request_message_capnp().Poll2SpareCameraEnableCameraRequestMessage.from_bytes(payload) as capnp_msg:
         enable_0 = capnp_msg.enable
         return _enable_camera.Request(enable=enable_0)
 
 EnableCameraRequest = _enable_camera.Request
 
 @lru_cache(maxsize=1)
-def _poll_uvc_camera_enable_camera_response_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "poll_uvc_camera_enable_camera_response_message.capnp"))
+def _poll_2_spare_camera_enable_camera_response_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "poll_2_spare_camera_enable_camera_response_message.capnp"))
 
 def _serialize_enable_camera_response(value: _enable_camera.ResponseData) -> bytes:
-    capnp_msg = _poll_uvc_camera_enable_camera_response_message_capnp().PollUvcCameraEnableCameraResponseMessage.new_message()
+    capnp_msg = _poll_2_spare_camera_enable_camera_response_message_capnp().Poll2SpareCameraEnableCameraResponseMessage.new_message()
     capnp_msg.enabled = value.enabled
     if value.error_msg is not None:
         capnp_msg.errorMsg = value.error_msg
@@ -4121,23 +4121,23 @@ EnableCameraFailureKind = _enable_camera.FailureKind
 EnableCameraFailure = _enable_camera.Failure
 
 @lru_cache(maxsize=1)
-def _poll_uvc_camera_enable_camera_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "poll_uvc_camera_enable_camera_message.capnp"))
+def _poll_2_camera_bank_enable_camera_request_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "poll_2_camera_bank_enable_camera_request_message.capnp"))
 
 
 def _deserialize_enable_camera_request(payload: bytes) -> _enable_camera.Request:
-    with _poll_uvc_camera_enable_camera_message_capnp().PollUvcCameraEnableCameraMessage.from_bytes(payload) as capnp_msg:
+    with _poll_2_camera_bank_enable_camera_request_message_capnp().Poll2CameraBankEnableCameraRequestMessage.from_bytes(payload) as capnp_msg:
         enable_0 = capnp_msg.enable
         return _enable_camera.Request(enable=enable_0)
 
 EnableCameraRequest = _enable_camera.Request
 
 @lru_cache(maxsize=1)
-def _poll_uvc_camera_enable_camera_response_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "poll_uvc_camera_enable_camera_response_message.capnp"))
+def _poll_2_camera_bank_enable_camera_response_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "poll_2_camera_bank_enable_camera_response_message.capnp"))
 
 def _serialize_enable_camera_response(value: _enable_camera.ResponseData) -> bytes:
-    capnp_msg = _poll_uvc_camera_enable_camera_response_message_capnp().PollUvcCameraEnableCameraResponseMessage.new_message()
+    capnp_msg = _poll_2_camera_bank_enable_camera_response_message_capnp().Poll2CameraBankEnableCameraResponseMessage.new_message()
     capnp_msg.enabled = value.enabled
     if value.error_msg is not None:
         capnp_msg.errorMsg = value.error_msg
@@ -4308,23 +4308,23 @@ EnableCameraFailureKind = _enable_camera.FailureKind
 EnableCameraFailure = _enable_camera.Failure
 
 @lru_cache(maxsize=1)
-def _poll_uvc_camera_enable_camera_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "poll_uvc_camera_enable_camera_message.capnp"))
+def _poll_2_camera_pool_enable_camera_request_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "poll_2_camera_pool_enable_camera_request_message.capnp"))
 
 
 def _deserialize_enable_camera_request(payload: bytes) -> _enable_camera.Request:
-    with _poll_uvc_camera_enable_camera_message_capnp().PollUvcCameraEnableCameraMessage.from_bytes(payload) as capnp_msg:
+    with _poll_2_camera_pool_enable_camera_request_message_capnp().Poll2CameraPoolEnableCameraRequestMessage.from_bytes(payload) as capnp_msg:
         enable_0 = capnp_msg.enable
         return _enable_camera.Request(enable=enable_0)
 
 EnableCameraRequest = _enable_camera.Request
 
 @lru_cache(maxsize=1)
-def _poll_uvc_camera_enable_camera_response_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "poll_uvc_camera_enable_camera_response_message.capnp"))
+def _poll_2_camera_pool_enable_camera_response_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "poll_2_camera_pool_enable_camera_response_message.capnp"))
 
 def _serialize_enable_camera_response(value: _enable_camera.ResponseData) -> bytes:
-    capnp_msg = _poll_uvc_camera_enable_camera_response_message_capnp().PollUvcCameraEnableCameraResponseMessage.new_message()
+    capnp_msg = _poll_2_camera_pool_enable_camera_response_message_capnp().Poll2CameraPoolEnableCameraResponseMessage.new_message()
     capnp_msg.enabled = value.enabled
     if value.error_msg is not None:
         capnp_msg.errorMsg = value.error_msg
@@ -4452,12 +4452,12 @@ MoveArmFailureKind = _move_arm.FailureKind
 MoveArmFailure = _move_arm.Failure
 
 @lru_cache(maxsize=1)
-def _arm_control_move_arm_fire_goal_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "arm_control_move_arm_fire_goal_message.capnp"))
+def _action_2_left_arm_move_arm_fire_goal_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "action_2_left_arm_move_arm_fire_goal_message.capnp"))
 
 
 def _deserialize_move_arm_goal_request(payload: bytes) -> _move_arm.GoalRequest:
-    with _arm_control_move_arm_fire_goal_message_capnp().ArmControlMoveArmFireGoalMessage.from_bytes(payload) as capnp_msg:
+    with _action_2_left_arm_move_arm_fire_goal_message_capnp().Action2LeftArmMoveArmFireGoalMessage.from_bytes(payload) as capnp_msg:
         arm_id_0 = capnp_msg.armId
         desired_position_1 = list(capnp_msg.desiredPosition)
         if len(desired_position_1) != 3:
@@ -4467,22 +4467,22 @@ def _deserialize_move_arm_goal_request(payload: bytes) -> _move_arm.GoalRequest:
 MoveArmGoalRequest = _move_arm.GoalRequest
 
 @lru_cache(maxsize=1)
-def _arm_control_move_arm_fire_goal_response_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "arm_control_move_arm_fire_goal_response_message.capnp"))
+def _action_2_left_arm_move_arm_fire_goal_response_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "action_2_left_arm_move_arm_fire_goal_response_message.capnp"))
 
 def _serialize_move_arm_goal_response(value: _move_arm.GoalResponseData) -> bytes:
-    capnp_msg = _arm_control_move_arm_fire_goal_response_message_capnp().ArmControlMoveArmFireGoalResponseMessage.new_message()
+    capnp_msg = _action_2_left_arm_move_arm_fire_goal_response_message_capnp().Action2LeftArmMoveArmFireGoalResponseMessage.new_message()
     capnp_msg.accepted = value.accepted
     return capnp_msg.to_bytes()
 
 MoveArmGoalResponseData = _move_arm.GoalResponseData
 
 @lru_cache(maxsize=1)
-def _arm_control_move_arm_feedback_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "arm_control_move_arm_feedback_message.capnp"))
+def _action_2_left_arm_move_arm_feedback_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "action_2_left_arm_move_arm_feedback_message.capnp"))
 
 def _serialize_move_arm_feedback(value: _move_arm.FeedbackMessage) -> bytes:
-    capnp_msg = _arm_control_move_arm_feedback_message_capnp().ArmControlMoveArmFeedbackMessage.new_message()
+    capnp_msg = _action_2_left_arm_move_arm_feedback_message_capnp().Action2LeftArmMoveArmFeedbackMessage.new_message()
     if len(value.new_position) != 3:
         raise ValueError("invalid fixed list length for field 'new_position': expected 3, got " + str(len(value.new_position)))
     capnp_msg.newPosition = value.new_position
@@ -4491,11 +4491,11 @@ def _serialize_move_arm_feedback(value: _move_arm.FeedbackMessage) -> bytes:
 MoveArmFeedbackMessage = _move_arm.FeedbackMessage
 
 @lru_cache(maxsize=1)
-def _arm_control_move_arm_get_result_response_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "arm_control_move_arm_get_result_response_message.capnp"))
+def _action_2_left_arm_move_arm_get_result_response_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "action_2_left_arm_move_arm_get_result_response_message.capnp"))
 
 def _serialize_move_arm_result(value: _move_arm.ResultResponseData) -> bytes:
-    capnp_msg = _arm_control_move_arm_get_result_response_message_capnp().ArmControlMoveArmGetResultResponseMessage.new_message()
+    capnp_msg = _action_2_left_arm_move_arm_get_result_response_message_capnp().Action2LeftArmMoveArmGetResultResponseMessage.new_message()
     capnp_msg.success = value.success
     if value.error_msg is not None:
         capnp_msg.errorMsg = value.error_msg
@@ -8369,8 +8369,8 @@ import peppylib
 import types
 
 @lru_cache(maxsize=1)
-def _poll_optional_producer_optional_service_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "poll_optional_producer_optional_service_message.capnp"))
+def _poll_2_optional_link_optional_service_request_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "poll_2_optional_link_optional_service_request_message.capnp"))
 
 NODE_NAME = "optional_producer"
 SERVICE_NAME = "optional_service"
@@ -8468,7 +8468,7 @@ async def poll(node_runner: peppylib.NodeRunner, target: peppylib.ProducerRef, r
     keeps call sites uniform across cardinalities.
     """
     node_runner.ensure_target_bound(LINK_ID, target)
-    capnp_msg = _poll_optional_producer_optional_service_message_capnp().PollOptionalProducerOptionalServiceMessage.new_message()
+    capnp_msg = _poll_2_optional_link_optional_service_request_message_capnp().Poll2OptionalLinkOptionalServiceRequestMessage.new_message()
     if request.armed is not None:
         capnp_msg.init("armed").value = request.armed
     if request.max_effort is not None:
@@ -8528,12 +8528,12 @@ OptionalServiceFailureKind = _optional_service.FailureKind
 OptionalServiceFailure = _optional_service.Failure
 
 @lru_cache(maxsize=1)
-def _poll_optional_producer_optional_service_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "poll_optional_producer_optional_service_message.capnp"))
+def _poll_2_optional_link_optional_service_request_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "poll_2_optional_link_optional_service_request_message.capnp"))
 
 
 def _deserialize_optional_service_request(payload: bytes) -> _optional_service.Request:
-    with _poll_optional_producer_optional_service_message_capnp().PollOptionalProducerOptionalServiceMessage.from_bytes(payload) as capnp_msg:
+    with _poll_2_optional_link_optional_service_request_message_capnp().Poll2OptionalLinkOptionalServiceRequestMessage.from_bytes(payload) as capnp_msg:
         if capnp_msg._has("armed"):
             armed_0 = capnp_msg.armed.value
         else:

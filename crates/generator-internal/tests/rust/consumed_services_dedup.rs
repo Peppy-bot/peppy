@@ -1,16 +1,16 @@
 //! Regression guard: consumed services scope their cap'n proto schema by
-//! producer node, so two consumers depending on services that share a
-//! `name` but come from different producer nodes don't collide.
+//! slot, so two consumers depending on services that share a `name` but come
+//! from different producer nodes don't collide.
 //!
 //! Concretely, `RustGenerator::add_consumed_service` registers each schema
-//! under `method_label = "poll_{producer_node}_{service_name}"`, NOT under
-//! the bare `service_name`, so the cross-producer same-service-name scenario
-//! produces two distinct capnp files (one per producer) and the consumers'
-//! deserializers can each reference their own producer's exact message
-//! shape, even when the two producers' formats diverge.
+//! under a key that names the slot, NOT under the bare `service_name`, so the
+//! cross-producer same-service-name scenario produces two distinct capnp
+//! files (one per slot) and the consumers' deserializers can each reference
+//! their own producer's exact message shape, even when the two producers'
+//! formats diverge.
 //!
-//! If the schema key loses the producer-node prefix, the assertion on the
-//! per-producer capnp file pair, or the build itself, fails.
+//! If the schema key loses the slot, the assertion on the per-slot capnp file
+//! pair, or the build itself, fails.
 //!
 //! The Python counterpart lives in
 //! `tests/python/consumed_services_dedup.rs`.
@@ -132,14 +132,14 @@ fn rust_cross_producer_same_service_name_keeps_schemas_separate() {
         );
     }
 
-    // The producer-node-scoped schema keys give each producer its own capnp
-    // files. If both producers shared one file, one consumer's payload shape
-    // would replace the other's.
+    // The slot-scoped schema keys give each slot its own capnp files. If both
+    // slots shared one file, one consumer's payload shape would replace the
+    // other's.
     let capnp_dir = peppygen_dir.join("src/capnp");
-    let front_request_capnp = capnp_dir.join("poll_uvc_camera_enable_message.capnp");
-    let front_response_capnp = capnp_dir.join("poll_uvc_camera_enable_response_message.capnp");
-    let rear_request_capnp = capnp_dir.join("poll_rtsp_camera_enable_message.capnp");
-    let rear_response_capnp = capnp_dir.join("poll_rtsp_camera_enable_response_message.capnp");
+    let front_request_capnp = capnp_dir.join("poll_2_front_cam_enable_request_message.capnp");
+    let front_response_capnp = capnp_dir.join("poll_2_front_cam_enable_response_message.capnp");
+    let rear_request_capnp = capnp_dir.join("poll_2_rear_cam_enable_request_message.capnp");
+    let rear_response_capnp = capnp_dir.join("poll_2_rear_cam_enable_response_message.capnp");
     for path in [
         &front_request_capnp,
         &front_response_capnp,
@@ -148,7 +148,7 @@ fn rust_cross_producer_same_service_name_keeps_schemas_separate() {
     ] {
         assert!(
             path.exists(),
-            "expected producer-scoped capnp file at {}",
+            "expected slot-scoped capnp file at {}",
             path.display()
         );
     }

@@ -279,36 +279,47 @@ pub(crate) fn consumed_topic_schema_key(link_id: &str, topic_name: &str) -> Stri
     format!("on_next_{link}_{topic}")
 }
 
-/// Request-message schema key for a consumed service. Includes the producer
-/// node so two consumers of a same-named service from different producers
-/// each get their own capnp file (and never silently share a deduplicated
-/// schema).
-///
-/// Shared between the Rust and Python generators.
-pub(crate) fn consumed_service_request_schema_key(
-    producer_name: &str,
-    service_name: &str,
-) -> String {
-    let producer = sanitize_or(producer_name, "node");
-    let service = sanitize_or(service_name, "service");
-    format!("poll_{producer}_{service}")
+/// The part of a schema key that names one member of one slot:
+/// `<words>_<link_id>_<member>`, where `<words>` is the number of words in
+/// the `link_id`. The number marks where the `link_id` ends, so the slot
+/// `left` with the member `arm_state` (`1_left_arm_state`) and the slot
+/// `left_arm` with the member `state` (`2_left_arm_state`) stay apart.
+fn slot_member_key(link_id: &str, member: &str) -> String {
+    let words = link_id.split('_').filter(|word| !word.is_empty()).count();
+    format!("{words}_{link_id}_{member}")
 }
 
-/// Response-message schema key for a consumed service. Always
-/// `{request_schema_key}_response` so the pair stays consistent.
-pub(crate) fn consumed_service_response_schema_key(
-    producer_name: &str,
-    service_name: &str,
-) -> String {
+/// Schema key for the request of a consumed service, one file per slot: two
+/// slots of one contract can refine the same service differently, and two
+/// tags of one contract can declare it differently.
+///
+/// Shared by the Rust and Python generators and by both mock generators, so
+/// the consumer of a slot and the mock of that same slot resolve one file.
+pub(crate) fn consumed_service_request_schema_key(link_id: &str, service_name: &str) -> String {
+    format!(
+        "{}_request",
+        consumed_service_key_prefix(link_id, service_name)
+    )
+}
+
+/// Schema key for the response of a consumed service, by the rule of
+/// [`consumed_service_request_schema_key`].
+pub(crate) fn consumed_service_response_schema_key(link_id: &str, service_name: &str) -> String {
     format!(
         "{}_response",
-        consumed_service_request_schema_key(producer_name, service_name)
+        consumed_service_key_prefix(link_id, service_name)
     )
+}
+
+fn consumed_service_key_prefix(link_id: &str, service_name: &str) -> String {
+    let link = sanitize_or(link_id, "slot");
+    let service = sanitize_or(service_name, "service");
+    format!("poll_{}", slot_member_key(&link, &service))
 }
 
 /// The cap'n proto schema keys a consumed action needs (one per wire message
 /// type that carries a user-defined payload). Bundled so callers don't have to
-/// re-derive the `(producer, action)` tuple for each kind. The cancel reply has
+/// re-derive the `(link_id, action)` tuple for each kind. The cancel reply has
 /// no per-action schema; it is the framework cancel-ack decoded by peppylib.
 pub(crate) struct ConsumedActionSchemaKeys {
     pub goal_request: String,
@@ -317,19 +328,17 @@ pub(crate) struct ConsumedActionSchemaKeys {
     pub result_response: String,
 }
 
-/// Schema keys for every cap'n proto message a consumed action produces.
-/// Includes the producer node so cross-producer same-action-name doesn't
-/// collide on the deduplicated `file_stem`.
-///
-/// Shared between the Rust and Python generators so the same input produces
-/// matching `file_stems` in both languages.
+/// Schema keys for every cap'n proto message of a consumed action, one file
+/// per slot by the rule of [`consumed_service_request_schema_key`]. The
+/// prefix keeps them apart from the keys of the actions that the node itself
+/// exposes.
 pub(crate) fn consumed_action_schema_keys(
-    producer_name: &str,
+    link_id: &str,
     action_name: &str,
 ) -> ConsumedActionSchemaKeys {
-    let producer = sanitize_or(producer_name, "node");
+    let link = sanitize_or(link_id, "slot");
     let action = sanitize_or(action_name, "action");
-    let prefix = format!("{producer}_{action}");
+    let prefix = format!("action_{}", slot_member_key(&link, &action));
     ConsumedActionSchemaKeys {
         goal_request: format!("{prefix}_fire_goal"),
         goal_response: format!("{prefix}_fire_goal_response"),
@@ -535,5 +544,73 @@ mod tests {
             consumed_topic_schema_key("wrist", "   "),
             "on_next_wrist_topic"
         );
+    }
+
+    /// Every schema key of the service `member` and of the action `member` on
+    /// the slot `link_id`.
+    fn consumed_member_schema_keys(link_id: &str, member: &str) -> [String; 6] {
+        let action = consumed_action_schema_keys(link_id, member);
+        [
+            consumed_service_request_schema_key(link_id, member),
+            consumed_service_response_schema_key(link_id, member),
+            action.goal_request,
+            action.goal_response,
+            action.feedback,
+            action.result_response,
+        ]
+    }
+
+    #[test]
+    fn consumed_service_and_action_schema_keys_name_the_slot() {
+        assert_eq!(
+            consumed_member_schema_keys("left_arm", "move_joints"),
+            [
+                "poll_2_left_arm_move_joints_request",
+                "poll_2_left_arm_move_joints_response",
+                "action_2_left_arm_move_joints_fire_goal",
+                "action_2_left_arm_move_joints_fire_goal_response",
+                "action_2_left_arm_move_joints_feedback",
+                "action_2_left_arm_move_joints_get_result_response",
+            ]
+        );
+    }
+
+    #[test]
+    fn consumed_service_and_action_schema_keys_sanitize_and_fall_back() {
+        assert_eq!(
+            consumed_member_schema_keys("Left-Arm", "Move Joints"),
+            consumed_member_schema_keys("left_arm", "move_joints")
+        );
+        assert_eq!(
+            consumed_service_request_schema_key("--", " "),
+            "poll_1_slot_service_request"
+        );
+        assert_eq!(
+            consumed_action_schema_keys("", "").feedback,
+            "action_1_slot_action_feedback"
+        );
+    }
+
+    /// The names of the first pair read the same once joined to their slot.
+    /// The others end in a word that a key or a file stem adds by itself.
+    #[test]
+    fn distinct_consumed_members_never_share_a_schema_file() {
+        let members = [
+            ("left", "arm_state"),
+            ("left_arm", "state"),
+            ("left", "arm_state_request"),
+            ("left", "arm_state_response"),
+            ("left", "arm_state_fire_goal"),
+            ("left", "arm_state_message"),
+            ("1_left", "arm_state"),
+        ];
+        let mut owners = HashMap::new();
+        for (link_id, member) in members {
+            for key in consumed_member_schema_keys(link_id, member) {
+                let file_stem = resolve_schema_file_stem(&key).file_stem;
+                let previous = owners.insert(file_stem, key.clone());
+                assert_eq!(previous, None, "`{key}` of `{link_id}/{member}`");
+            }
+        }
     }
 }

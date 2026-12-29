@@ -45,7 +45,7 @@ Enregistrez les hooks pendant `setup`, dès que la ressource qu'ils libèrent ex
 
 <Tabs>
   <TabItem label="Python">
-    Le rappel peut être une fonction ordinaire ou un `async def` ; un objet awaitable retourné s'exécute sur la boucle d'événements du nœud. Les exceptions levées par un hook sont affichées et les hooks suivants s'exécutent tout de même :
+    Le rappel peut être une fonction ordinaire, un `async def` ou une méthode asynchrone de la bibliothèque elle-même, comme `rig.withdraw` d'un [groupe d'endpoints](/fr/advanced_guides/named_endpoints/). Le runtime l'appelle sur la boucle d'événements du nœud et y attend ce qu'il retourne. Les exceptions levées par un hook sont affichées et les hooks suivants s'exécutent tout de même :
 
     ```python
     async def setup(params, node_runner: NodeRunner):
@@ -118,9 +118,9 @@ La fenêtre est appliquée aux points `await`. Un hook qui bloque de façon sync
 
 Les nœuds Python suivent la même séquence avec quelques mécanismes propres :
 
-- Les coroutines de hook s'exécutent sur la propre boucle d'événements asyncio du nœud, qui continue à ce stade de faire tourner les tâches d'arrière-plan. Les tâches ne sont annulées qu'**après** la fin du dernier hook, ce qui permet à un hook d'attendre encore des résultats produits par le reste du nœud.
+- Les hooks s'exécutent sur la propre boucle d'événements asyncio du nœud, fonctions ordinaires comprises, et la boucle continue à ce stade de faire tourner les tâches d'arrière-plan. Un hook qui bloque retient la boucle : attendez donc le travail bloquant dans un thread (`asyncio.to_thread`). Les tâches ne sont annulées qu'**après** la fin du dernier hook, ce qui permet à un hook d'attendre encore des résultats produits par le reste du nœud.
 - Après les hooks, le runtime annule les tâches restantes et les rassemble : les blocs `try`/`finally` s'exécutent, mais en tant que code annulé en concurrence avec la fin du processus, ils restent de l'ordre du meilleur effort. Tout nettoyage indispensable (ou nécessitant la messagerie) doit figurer dans `on_shutdown`, pas dans `finally`.
-- Un nœud dont la fonction `setup` est synchrone n'a pas de boucle d'événements persistante ; ses hooks asynchrones s'exécutent à la place sur une boucle ponctuelle dédiée (`asyncio.run`). Les hooks synchrones sont appelés directement dans les deux cas.
+- Un nœud dont la fonction `setup` est synchrone n'a pas de boucle d'événements persistante. Chacun de ses hooks, fonctions ordinaires comprises, s'exécute à la place sur une boucle ponctuelle dédiée (`asyncio.run`), dans un autre thread que `setup`.
 - Le thread de la boucle d'événements est rejoint (dans la limite d'un garde-fou interne de 5 secondes) avant que `run()` ne retourne, afin qu'aucune frame Python n'exécute de code natif lorsque l'interpréteur se finalise.
 - Un arrêt dans la bande, un signal, le chien de garde du démon ou une annulation du jeton survenant pendant qu'un **`setup` asynchrone** est encore en cours annule `setup` à son prochain `await`. Le runner attend que `setup` se déroule (que ses blocs `except` et `finally` s'exécutent), puis lance les hooks enregistrés avant l'arrêt et quitte sans achever `setup`. Les autres tâches du nœud continuent de tourner jusqu'à la fin des hooks. L'attente de `setup` fait partie de la phase des hooks et partage sa fenêtre de grâce : un `setup` qui intercepte l'annulation et continue d'attendre retarde les hooks jusqu'à expiration de la fenêtre.
 - Une limitation : un **`setup` synchrone** retient le runner jusqu'à son retour, de sorte qu'un arrêt reçu pendant son exécution ne prend effet qu'une fois `setup` terminé. Un `setup` synchrone qui ne retourne pas avant l'échéance d'arrêt forcé est terminé par l'arrêt forcé du démon.

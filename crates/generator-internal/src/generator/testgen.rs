@@ -172,9 +172,9 @@ pub(crate) struct DepActionSpec {
 /// `stop()` is the realistic whole-producer loss.
 #[derive(Debug, Clone)]
 pub(crate) struct DepLinkSpec {
-    /// The dependency's producer node name, which feeds the schema-key naming
-    /// functions even for contract-routed links (whose wire target is the
-    /// contract).
+    /// The name of the dependency's node, or of its contract for a
+    /// contract-routed link: the Rust backend names the types of a consumed
+    /// action after it.
     pub producer_name: String,
     pub target: TargetSpec,
     pub cardinality: Cardinality,
