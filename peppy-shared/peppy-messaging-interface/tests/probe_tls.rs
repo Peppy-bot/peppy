@@ -41,11 +41,8 @@ mod probe_tls_tests {
         let key = rustls_pemfile::private_key(&mut &SERVER_KEY_PEM[..])
             .expect("read server key")
             .expect("server key present");
-        // Name the `ring` crypto provider explicitly: rustls is built with both
-        // its `ring` and `aws-lc-rs` features in this tree, so it cannot pick a
-        // process-default provider and a bare `ServerConfig::builder()` panics.
         let config = ServerConfig::builder_with_provider(Arc::new(
-            tokio_rustls::rustls::crypto::ring::default_provider(),
+            tokio_rustls::rustls::crypto::aws_lc_rs::default_provider(),
         ))
         .with_safe_default_protocol_versions()
         .expect("default protocol versions")

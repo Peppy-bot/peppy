@@ -8,7 +8,8 @@
 //! compiled `honezd` binary). Fixture certs live in `tests/fixtures/` and were
 //! lifted verbatim from honez 1.10's own `tests/authentication.rs` (a `minica`
 //! CA, a `localhost` server leaf, and a client leaf signed by the same CA for
-//! the mutual-TLS cases); see that file for provenance.
+//! the mutual-TLS cases); see that file for provenance. The `p521_*` files are
+//! a root and a `localhost` leaf made with `openssl`, with P-521 keys.
 
 #![cfg(feature = "build_honez")]
 
@@ -38,6 +39,9 @@ mod honez_tls_tests {
     const SERVER_KEY_PEM: &[u8] = include_bytes!("fixtures/server_localhost.key");
     const CLIENT_CERT_PEM: &[u8] = include_bytes!("fixtures/client_side.pem");
     const CLIENT_KEY_PEM: &[u8] = include_bytes!("fixtures/client_side.key");
+    const P521_CA_PEM: &[u8] = include_bytes!("fixtures/p521_ca.pem");
+    const P521_CERT_PEM: &[u8] = include_bytes!("fixtures/p521_localhost.pem");
+    const P521_KEY_PEM: &[u8] = include_bytes!("fixtures/p521_localhost.key");
 
     /// Cert files materialized into a tempdir for a single test. honez's TLS
     /// config takes filesystem paths, so the embedded fixtures are written out.
@@ -51,7 +55,25 @@ mod honez_tls_tests {
         client_key: PathBuf,
     }
 
+    /// The RSA certificates of the `minica` CA.
     fn write_certs() -> Certs {
+        write_cert_files(
+            CA_PEM,
+            [SERVER_CERT_PEM, SERVER_KEY_PEM],
+            [CLIENT_CERT_PEM, CLIENT_KEY_PEM],
+        )
+    }
+
+    /// A chain whose keys are all on the curve P-521: the root, and one leaf
+    /// for `localhost` that the server and the client both present.
+    fn write_p521_certs() -> Certs {
+        let leaf = [P521_CERT_PEM, P521_KEY_PEM];
+        write_cert_files(P521_CA_PEM, leaf, leaf)
+    }
+
+    /// Writes the PEM of a CA, and the certificate and the key of a server and
+    /// of a client.
+    fn write_cert_files(ca: &[u8], server: [&[u8]; 2], client: [&[u8]; 2]) -> Certs {
         let dir = tempfile::tempdir().expect("create cert tempdir");
         let put = |name: &str, bytes: &[u8]| {
             let path = dir.path().join(name);
@@ -59,11 +81,11 @@ mod honez_tls_tests {
             f.write_all(bytes).expect("write cert file");
             path
         };
-        let ca = put("ca.pem", CA_PEM);
-        let cert = put("server.pem", SERVER_CERT_PEM);
-        let key = put("server.key", SERVER_KEY_PEM);
-        let client_cert = put("client.pem", CLIENT_CERT_PEM);
-        let client_key = put("client.key", CLIENT_KEY_PEM);
+        let ca = put("ca.pem", ca);
+        let cert = put("server.pem", server[0]);
+        let key = put("server.key", server[1]);
+        let client_cert = put("client.pem", client[0]);
+        let client_key = put("client.key", client[1]);
         Certs {
             _dir: dir,
             ca,
@@ -928,5 +950,28 @@ mod honez_tls_tests {
             .expect_err("a probe that does not trust the router's CA fails the handshake");
 
         drop(remote);
+    }
+
+    /// The probe accepts the certificates that the router accepts. Of the two
+    /// crypto providers of rustls, only `aws-lc-rs` has the curve P-521, so a
+    /// chain on this curve shows whether the probe and the router use the same
+    /// provider.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_router_and_the_probe_accept_a_p521_certificate_chain() {
+        let _lock = HONEZ_SERIAL.lock().await;
+        let certs = write_p521_certs();
+        let upstream_tls = identified_client_tls(&certs);
+
+        let federation = federate(mtls_server_tls(&certs), upstream_tls.clone()).await;
+        assert!(federation.linked, "the routers link over the P-521 chain");
+
+        probe_tls_reachable(
+            "localhost",
+            federation.remote_port,
+            &upstream_tls,
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("the probe accepts the P-521 chain");
     }
 }
