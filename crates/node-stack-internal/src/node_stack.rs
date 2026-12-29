@@ -13,6 +13,8 @@ mod supervision;
 pub use build_artifact_cache::{
     CACHED_BUILD_REUSE_PREFIX, prune_siblings, pulled_artifact_path, source_digest,
 };
+#[cfg(feature = "test-support")]
+pub use build_steps::prune_uv_cache_without_time_limit;
 use entity::serialize_node_entity;
 pub use entity::{
     Artifact, BuildContext, BuiltInLaunch, CommittedProcess, NodeEntity, NodeStage, OutputSinks,

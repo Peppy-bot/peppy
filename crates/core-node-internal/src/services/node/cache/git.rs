@@ -22,7 +22,7 @@ use super::super::git_utils::{
     fetch_commit_shallow, fetch_with_progress, head_commit, init_empty_repository,
 };
 use super::key;
-use super::keyed_lock::KeyedLocks;
+use crate::services::keyed_lock::KeyedLocks;
 use crate::services::node::Report;
 use crate::source_url::SourceUrl;
 use daemon_config::consts::PeppyDirs;
