@@ -184,6 +184,7 @@ impl AnnouncedEndpoints {
 mod tests {
     use super::*;
     use std::assert_matches;
+    use tokio::net::TcpSocket;
 
     fn declared(labels: &[&str]) -> AnnouncedEndpoints {
         AnnouncedEndpoints::new(
@@ -331,15 +332,29 @@ mod tests {
         (listener, address)
     }
 
+    /// A port that is free for the listener that asks for it, while the
+    /// returned socket lives. The socket sets `SO_REUSEADDR` and never
+    /// listens: Linux gives its port to no socket that lets the system pick,
+    /// and to one listener that names the port, since `TcpListener::bind`
+    /// sets the option too. A port that is taken and let go has no such
+    /// guard, and another test can get it.
+    fn reserved() -> (TcpSocket, SocketAddr) {
+        let socket = TcpSocket::new_v4().expect("a TCP socket opens");
+        socket.set_reuseaddr(true).expect("SO_REUSEADDR is set");
+        socket
+            .bind(loopback(ANY_PORT))
+            .expect("an operating-system port is always available");
+        let address = socket.local_addr().expect("a bound socket has an address");
+        (socket, address)
+    }
+
     fn loopback(port: u16) -> SocketAddr {
         SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), port)
     }
 
     #[tokio::test]
     async fn a_free_preferred_port_is_taken_as_asked() {
-        // A port known to be free: the holder took it and let it go.
-        let (held, preferred) = holder().await;
-        drop(held);
+        let (_reservation, preferred) = reserved();
         let (listener, fell_back) = bind_preferred(preferred).await.expect("the port is free");
         assert!(!fell_back);
         assert_eq!(listener.local_addr().expect("bound"), preferred);
@@ -360,8 +375,7 @@ mod tests {
 
     #[tokio::test]
     async fn two_binds_preferring_one_port_both_hold_a_socket() {
-        let (held, preferred) = holder().await;
-        drop(held);
+        let (_reservation, preferred) = reserved();
         let (first, first_fell_back) = bind_preferred(preferred).await.expect("first");
         let (second, second_fell_back) = bind_preferred(preferred).await.expect("second");
         assert!(!first_fell_back);
