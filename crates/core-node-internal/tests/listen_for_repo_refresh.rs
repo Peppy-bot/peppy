@@ -15,7 +15,9 @@ use core_node_api::encoding::{
 };
 use daemon_config::consts::PeppyDirs;
 use git2::Repository;
+use peppylib::messaging::ActionGoalHandle;
 use std::ops::ControlFlow;
+use std::path::PathBuf;
 
 struct RefreshTestResult {
     feedbacks: Vec<RepoRefreshFeedback>,
@@ -51,14 +53,10 @@ impl RefreshTestResult {
     }
 }
 
-/// Send a refresh goal and wait for the result of the completed refresh.
-/// Panics when the daemon refuses the goal or the refresh does not complete.
-/// The server publishes feedback
-/// with wildcards at caller positions, so a concrete caller identity still
-/// receives feedback over a real messenger; the mock adapter just doesn't
-/// deliver feedback.
-async fn send_refresh_and_wait(started: &StartedCoreNode) -> RefreshTestResult {
-    let mut action_handle = send_daemon_goal(
+/// Sends a refresh goal that the daemon accepts, and does not wait for its
+/// end.
+async fn start_refresh(started: &StartedCoreNode) -> ActionGoalHandle {
+    let action_handle = send_daemon_goal(
         &started.caller_handle,
         &started.core_node_name,
         &RepoRefreshGoal,
@@ -66,7 +64,6 @@ async fn send_refresh_and_wait(started: &StartedCoreNode) -> RefreshTestResult {
     )
     .await
     .expect("send goal should succeed");
-
     goal_answer(
         &action_handle,
         RepoRefreshGoalResponse::decode,
@@ -74,7 +71,88 @@ async fn send_refresh_and_wait(started: &StartedCoreNode) -> RefreshTestResult {
     )
     .unwrap_or_else(|err| panic!("{err}"))
     .unwrap_or_else(|refusal| panic!("the daemon refused the refresh: {refusal}"));
+    action_handle
+}
 
+/// A file as a named pipe: a refresh that reads it waits for the test, which
+/// knows that the read started when the pipe has its reader.
+struct PipedFile {
+    opened: std::sync::mpsc::Receiver<()>,
+    write: std::sync::mpsc::Sender<()>,
+    writer: std::thread::JoinHandle<()>,
+}
+
+impl PipedFile {
+    /// Puts a pipe in the place of the file at `path`. The file is back at
+    /// its path once the pipe has its reader, so the pipe holds one read.
+    fn replace(path: PathBuf) -> Self {
+        let content = std::fs::read(&path).expect("read the file");
+        std::fs::remove_file(&path).expect("remove the file");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .expect("mkfifo runs");
+        assert!(made.success(), "mkfifo makes the pipe");
+
+        let (opened_tx, opened) = std::sync::mpsc::channel();
+        let (write, write_rx) = std::sync::mpsc::channel::<()>();
+        let writer = std::thread::spawn(move || {
+            use std::io::Write;
+            // This open waits for the reader of the pipe.
+            let mut pipe = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .expect("open the pipe");
+            std::fs::remove_file(&path).expect("remove the pipe");
+            std::fs::write(&path, &content).expect("put the file back");
+            opened_tx.send(()).expect("the test waits for the reader");
+            write_rx.recv().expect("the test ends the read");
+            pipe.write_all(&content).expect("write the content");
+        });
+        Self {
+            opened,
+            write,
+            writer,
+        }
+    }
+
+    /// Waits until a refresh reads the file.
+    async fn wait_until_read(self) -> PipedRead {
+        let Self {
+            opened,
+            write,
+            writer,
+        } = self;
+        tokio::task::spawn_blocking(move || opened.recv_timeout(WAIT))
+            .await
+            .expect("the wait does not panic")
+            .expect("the refresh reads the file");
+        PipedRead { write, writer }
+    }
+}
+
+/// The read of a [`PipedFile`], which lasts until the test ends it.
+struct PipedRead {
+    write: std::sync::mpsc::Sender<()>,
+    writer: std::thread::JoinHandle<()>,
+}
+
+impl PipedRead {
+    /// Gives the reader the content of the file.
+    fn end(self) {
+        self.write.send(()).expect("the writer waits");
+        self.writer.join().expect("the writer does not panic");
+    }
+}
+
+/// Send a refresh goal and wait for the result of the completed refresh.
+/// Panics when the daemon refuses the goal or the refresh does not complete.
+/// The server publishes feedback
+/// with wildcards at caller positions, so a concrete caller identity still
+/// receives feedback over a real messenger; the mock adapter just doesn't
+/// deliver feedback.
+async fn send_refresh_and_wait(started: &StartedCoreNode) -> RefreshTestResult {
+    let mut action_handle = start_refresh(started).await;
     let mut feedbacks = Vec::new();
     let deadline = tokio::time::Instant::now() + RESULT_TIMEOUT;
 
@@ -899,9 +977,8 @@ async fn refresh_discovers_launchers() {
 /// A refresh accepts a cancel from its client. The read in progress ends
 /// first, and the refresh then publishes nothing, as a refresh that fails:
 /// the caches keep what the last refresh published. The goal ends cancelled
-/// with the reason of the cancel. The index of the repository is a named
-/// pipe: the test knows the read started when the pipe has its reader, and
-/// writes the index only after the cancel.
+/// with the reason of the cancel. The index of the repository is written only
+/// after the cancel, so the refresh is in its read when the cancel comes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_cancelled_refresh_publishes_nothing_and_ends_cancelled() {
     let started = start_core_node_with_mock_messenger().await;
@@ -913,57 +990,16 @@ async fn a_cancelled_refresh_publishes_nothing_and_ends_cancelled() {
     let cache_path = nodes_repo_cache_path(&started.peppy_dirs);
     let published = std::fs::read_to_string(&cache_path).expect("the first refresh publishes");
 
-    // The repository gains a node, and its index becomes a named pipe.
     create_node_dir(&repo_dir, "new_node", "v1");
     common::publish_repo_index(&repo_dir);
-    let index_path = repo_dir.join(daemon_config::consts::REPOSITORY_INDEX_FILE);
-    let index = std::fs::read_to_string(&index_path).expect("read the index");
-    std::fs::remove_file(&index_path).expect("remove the index");
-    let made = std::process::Command::new("mkfifo")
-        .arg(&index_path)
-        .status()
-        .expect("mkfifo runs");
-    assert!(made.success(), "mkfifo makes the pipe");
+    let index = PipedFile::replace(repo_dir.join(daemon_config::consts::REPOSITORY_INDEX_FILE));
 
-    // Opening the pipe for writing waits for its reader: the read of the
-    // refresh. The writer then waits for the cancel before it writes.
-    let (opened_tx, opened_rx) = std::sync::mpsc::channel();
-    let (write_tx, write_rx) = std::sync::mpsc::channel::<()>();
-    let writer = std::thread::spawn(move || {
-        use std::io::Write;
-        let mut pipe = std::fs::OpenOptions::new()
-            .write(true)
-            .open(&index_path)
-            .expect("open the pipe");
-        opened_tx.send(()).expect("the test waits for the reader");
-        write_rx.recv().expect("the test lets the writer write");
-        pipe.write_all(index.as_bytes()).expect("write the index");
-    });
-
-    let mut action_handle = send_daemon_goal(
-        &started.caller_handle,
-        &started.core_node_name,
-        &RepoRefreshGoal,
-        GOAL_TIMEOUT,
-    )
-    .await
-    .expect("send goal should succeed");
-    goal_answer(
-        &action_handle,
-        RepoRefreshGoalResponse::decode,
-        "repo_refresh goal response",
-    )
-    .unwrap_or_else(|err| panic!("{err}"))
-    .unwrap_or_else(|refusal| panic!("the daemon refused the refresh: {refusal}"));
-    tokio::task::spawn_blocking(move || opened_rx.recv_timeout(WAIT))
-        .await
-        .expect("the wait does not panic")
-        .expect("the refresh reads the index");
+    let mut action_handle = start_refresh(&started).await;
+    let read = index.wait_until_read().await;
     peppylib::ActionMessenger::cancel_goal(&started.caller_handle, &action_handle, GOAL_TIMEOUT)
         .await
         .expect("the daemon answers the cancel");
-    write_tx.send(()).expect("the writer waits");
-    writer.join().expect("the writer does not panic");
+    read.end();
     common::wait_until_action_completes(&mut action_handle, RESULT_TIMEOUT).await;
     let end = fetch_end(
         &started.caller_handle,
@@ -980,5 +1016,35 @@ async fn a_cancelled_refresh_publishes_nothing_and_ends_cancelled() {
         std::fs::read_to_string(&cache_path).expect("the cache stays"),
         published,
         "the cancelled refresh publishes nothing"
+    );
+}
+
+/// The locks of a refresh guard the files of one data root: a refresh of
+/// another data root completes while the first one holds both of them, the
+/// one of the caches and the one of the repository list, which it reads.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refresh_does_not_wait_for_a_refresh_of_another_data_root() {
+    let blocked = start_core_node_with_mock_messenger().await;
+    let other = start_core_node_with_mock_messenger().await;
+    for (started, node_name) in [(&blocked, "blocked_node"), (&other, "other_node")] {
+        let repo_dir = started.peppy_dirs.root().join("repo");
+        create_node_dir(&repo_dir, node_name, "v1");
+        common::publish_repo_index(&repo_dir);
+        write_repositories_json5(started, &fs_repositories_json(&[&repo_dir]));
+    }
+    let list = PipedFile::replace(core_node::repositories_list_path(&blocked.peppy_dirs));
+    let mut blocked_refresh = start_refresh(&blocked).await;
+    let read = list.wait_until_read().await;
+
+    let refreshed = send_refresh_and_wait(&other).await;
+
+    assert_eq!(refreshed.result.total_nodes_found, 1);
+    let blocked_cache = nodes_repo_cache_path(&blocked.peppy_dirs);
+    assert!(!blocked_cache.exists(), "the first refresh still reads");
+    read.end();
+    common::wait_until_action_completes(&mut blocked_refresh, RESULT_TIMEOUT).await;
+    assert_eq!(
+        read_json5_array(&blocked_cache)[0]["node_name"],
+        "blocked_node"
     );
 }
