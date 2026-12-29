@@ -374,12 +374,14 @@ mod tests {
 
     #[tokio::test]
     async fn a_failure_other_than_a_held_port_is_returned() {
-        // 192.0.2.0/24 is reserved for documentation, so no interface of the
-        // host carries it and the bind is refused for the address itself.
-        let foreign: SocketAddr = "192.0.2.1:0".parse().expect("a socket address");
-        let error = bind_preferred(foreign)
+        // A link-local address names no interface without a scope, so the bind
+        // is refused for the address itself. An address that no interface
+        // carries is not: a host can be set to bind those
+        // (`net.ipv4.ip_nonlocal_bind`).
+        let no_interface: SocketAddr = "[fe80::dead:beef]:0".parse().expect("a socket address");
+        let error = bind_preferred(no_interface)
             .await
-            .expect_err("the host has no such address");
+            .expect_err("the address names no interface");
         assert_ne!(error.kind(), ErrorKind::AddrInUse, "{error}");
     }
 
