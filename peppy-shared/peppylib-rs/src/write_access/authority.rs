@@ -211,12 +211,16 @@ impl<P: WritePorts> WriteAuthority<P> {
         if let Some(blocker) = self.book().blocker(endpoint, writer, link) {
             return Err(exclusion(endpoint, &blocker, access));
         }
-        let is_offered = self.book().is_offered(endpoint);
-        if is_offered {
-            self.ports.admit(endpoint, writer, access).await?;
+        // A link is recorded together with the check of the offer that its
+        // admission belongs to: an offer that comes later finds the link.
+        let mut admitted_at = None;
+        while !self.book().link_at(endpoint, writer, link, admitted_at) {
+            admitted_at = self.book().offered_at(endpoint);
+            if admitted_at.is_some() {
+                self.ports.admit(endpoint, writer, access).await?;
+            }
         }
-        self.book().link(endpoint, writer, link);
-        if is_offered && access == WriteAccess::WhileLinked {
+        if access == WriteAccess::WhileLinked {
             return self.grant_with_link(&mut progress, endpoint, writer).await;
         }
         // A turn is given only once the device confirmed what came before it.
@@ -659,15 +663,20 @@ impl<P: WritePorts> WriteAuthority<P> {
     }
 
     /// Gives a `while_linked` writer the turn that comes with its link, and
-    /// removes the link when the device does not take the turn.
+    /// removes the link when the device does not take the turn. The link waits
+    /// for its turn while the device does not offer the endpoint.
     async fn grant_with_link(
         &self,
         progress: &mut Progress,
         endpoint: &ContractEndpoint,
         writer: &WriterRef,
     ) -> Result<(), String> {
-        self.book()
-            .grant(endpoint, writer, WriteAccess::WhileLinked, None);
+        {
+            let mut book = self.book();
+            if book.is_offered(endpoint) {
+                book.grant(endpoint, writer, WriteAccess::WhileLinked, None);
+            }
+        }
         let installed = self.settle(progress, endpoint).await;
         if installed.is_err() {
             self.book().unlink(endpoint, writer);

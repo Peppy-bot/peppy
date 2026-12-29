@@ -112,8 +112,6 @@ pub enum Error {
     // -- virtual deptree errors
     #[error("Virtual dependency tree contains a cycle involving: {nodes:?}")]
     VirtualDeptreeCycle { nodes: Vec<String> },
-
-    // -- caller-driven (service/action) cycle errors
     #[error("Duplicate local node `{name}:{tag}` discovered at `{first}` and `{second}`")]
     DuplicateLocalNode {
         name: String,

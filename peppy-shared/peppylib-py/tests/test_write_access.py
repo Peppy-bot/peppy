@@ -361,17 +361,21 @@ async def test_a_reader_sees_the_commands_that_the_device_takes_and_who_sends_th
         )
         writers = await node_runner.watch_writer("base", mock.device)
         assert writers.writer() is None
+        busy = await node_runner.watch_writer("base", mock.device)
 
         headset = await mock.writer_as("headset", WriteAccess.OnDemand)
         commands = await headset.publisher(TOPIC, QoSProfile.Reliable)
         grant = await headset.acquire()
         assert await _soon(writers.changed()) == headset.identity()
+        assert busy.writer() == headset.identity()
+        after_headset = busy.changed()
         await commands.publish_in_turn(grant.turn, b"forward")
         device, message = await _soon(written.on_next_message())
         assert (device, message.payload) == (mock.device, b"forward")
 
         await grant.release()
         assert await _soon(writers.changed()) is None
+        assert await _soon(after_headset) is None
         await commands.publish_in_turn(grant.turn, b"late")
         async with await headset.acquire() as next_grant:
             await commands.publish_in_turn(next_grant.turn, b"back")

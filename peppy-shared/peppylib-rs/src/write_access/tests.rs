@@ -691,6 +691,61 @@ async fn a_robot_that_leaves_ends_its_own_turns_and_gets_its_links_again() {
 }
 
 #[tokio::test]
+async fn a_robot_that_leaves_while_it_is_asked_about_a_writer_gives_no_turn() {
+    let (world, authority) = robot();
+    let left = arm("alpha.left");
+    let navigator = writer("navigator");
+    let alpha = |id| arms_of(id, Some("alpha"), &["left"]);
+    authority.offer("simulation", alpha(1)).await;
+
+    let asked = world.admission.write().await;
+    let mut link = authority.link(&left, &navigator, WHILE_LINKED).boxed();
+    assert!(link.as_mut().now_or_never().is_none());
+    let copy = name("alpha");
+    let mut leave = authority.withdraw("simulation", Some(&copy), 1).boxed();
+    assert!(leave.as_mut().now_or_never().is_none());
+    drop(asked);
+    link.await.unwrap();
+    leave.await;
+    let left_alone = authority.state(&left).await;
+    assert_eq!(left_alone.standing, Standing::Waiting);
+    assert_eq!(left_alone.turn, None);
+
+    assert_eq!(authority.offer("simulation", alpha(2)).await, []);
+    let turn = authority.state(&left).await.turn;
+    assert_eq!(turn.map(|turn| turn.writer), Some(navigator));
+}
+
+#[tokio::test]
+async fn a_robot_that_comes_back_while_it_is_asked_about_a_writer_is_asked_again() {
+    let (world, authority) = robot();
+    let left = arm("alpha.left");
+    let navigator = writer("navigator");
+    let alpha = |id| arms_of(id, Some("alpha"), &["left"]);
+    authority.offer("simulation", alpha(1)).await;
+
+    let asked = world.admission.write().await;
+    let mut link = authority.link(&left, &navigator, WHILE_LINKED).boxed();
+    assert!(link.as_mut().now_or_never().is_none());
+    assert_eq!(authority.offer("simulation", alpha(2)).await, []);
+    let mut asked_again = world.admission.write().boxed();
+    assert!(asked_again.as_mut().now_or_never().is_none());
+    drop(asked);
+    assert!(
+        link.as_mut().now_or_never().is_none(),
+        "the first robot takes the writer, and the second one has not answered"
+    );
+    world
+        .refusals
+        .lock()
+        .unwrap()
+        .insert("simulation".to_owned(), "another robot".to_owned());
+    drop(asked_again.await);
+    assert_eq!(link.await, Err("another robot".to_owned()));
+    assert_eq!(authority.state(&left).await.turn, None);
+}
+
+#[tokio::test]
 async fn the_end_of_a_process_withdraws_what_it_offered() {
     let (_world, authority) = robot();
     let left = arm("alpha.left");

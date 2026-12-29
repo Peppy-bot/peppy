@@ -19,7 +19,7 @@ use peppylib::write_access::{
 };
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 pyo3::create_exception!(
     peppylib,
@@ -368,39 +368,53 @@ impl PyEndpointGroup {
     }
 }
 
+/// A watch that knows what its caller has seen. A call that waits for a change
+/// waits on a copy, so that the watch answers other calls meanwhile, and a call
+/// that is cancelled has seen nothing.
+#[derive(Debug, Clone)]
+struct SharedWatch<W>(Arc<Mutex<W>>);
+
+impl<W> From<W> for SharedWatch<W> {
+    fn from(watch: W) -> Self {
+        Self(Arc::new(Mutex::new(watch)))
+    }
+}
+
+impl<W> SharedWatch<W> {
+    fn held(&self) -> MutexGuard<'_, W> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 /// Whether a consumer is linked to one endpoint of this node, and every change
 /// of it.
 #[pyclass(name = "LinkWatch", frozen)]
 #[derive(Debug)]
-pub struct PyLinkWatch {
-    current: LinkWatch,
-    changes: Arc<tokio::sync::Mutex<LinkWatch>>,
-}
+pub struct PyLinkWatch(SharedWatch<LinkWatch>);
 
 impl From<LinkWatch> for PyLinkWatch {
     fn from(watch: LinkWatch) -> Self {
-        Self {
-            current: watch.clone(),
-            changes: Arc::new(tokio::sync::Mutex::new(watch)),
-        }
+        Self(SharedWatch::from(watch))
     }
 }
 
 #[pymethods]
 impl PyLinkWatch {
-    /// Whether a consumer is linked to the endpoint now.
+    /// Whether a consumer is linked to the endpoint now. The answer counts as
+    /// seen: `changed()` waits for what comes after it.
     fn is_linked(&self) -> bool {
-        self.current.is_linked()
+        self.0.held().is_linked()
     }
 
     /// Waits until the first consumer is linked or the last one is gone, and
     /// answers whether one is linked. Waits forever once the endpoint is gone.
     fn changed<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let changes = Arc::clone(&self.changes);
-        crate::py_future::future_into_py(
-            py,
-            async move { Ok(changes.lock().await.changed().await) },
-        )
+        let shared = self.0.clone();
+        let mut watch = shared.held().clone();
+        crate::py_future::future_into_py(py, async move {
+            watch.changed().await;
+            Ok(shared.held().is_linked())
+        })
     }
 }
 
@@ -469,34 +483,31 @@ impl PyWrittenSubscription {
 /// The writer of one device and every change of it.
 #[pyclass(name = "WriterWatch", frozen)]
 #[derive(Debug)]
-pub struct PyWriterWatch {
-    current: WriterWatch,
-    changes: Arc<tokio::sync::Mutex<WriterWatch>>,
-}
+pub struct PyWriterWatch(SharedWatch<WriterWatch>);
 
 impl From<WriterWatch> for PyWriterWatch {
     fn from(watch: WriterWatch) -> Self {
-        Self {
-            current: watch.clone(),
-            changes: Arc::new(tokio::sync::Mutex::new(watch)),
-        }
+        Self(SharedWatch::from(watch))
     }
 }
 
 #[pymethods]
 impl PyWriterWatch {
-    /// The writer that has the device now, or `None`.
+    /// The writer that has the device now, or `None`. It counts as seen:
+    /// `changed()` waits for what comes after it.
     fn writer(&self) -> Option<PyWriterRef> {
-        self.current.writer().map(PyWriterRef::from)
+        self.0.held().writer().map(PyWriterRef::from)
     }
 
     /// Waits for the next change of the turn, and answers the writer that has
     /// the device after it, or `None`. One writer that ends its turn and
     /// begins another one is a change too. Waits forever once the node stops.
     fn changed<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let changes = Arc::clone(&self.changes);
+        let shared = self.0.clone();
+        let mut watch = shared.held().clone();
         crate::py_future::future_into_py(py, async move {
-            Ok(changes.lock().await.changed().await.map(PyWriterRef::from))
+            watch.changed().await;
+            Ok(shared.held().writer().map(PyWriterRef::from))
         })
     }
 }

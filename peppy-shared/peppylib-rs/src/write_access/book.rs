@@ -221,6 +221,14 @@ impl WriteBook {
         self.standing(endpoint) == Standing::Offered
     }
 
+    /// The sequence of an endpoint that its device offers now, which each later
+    /// withdrawal and offer changes; `None` while the device offers none.
+    pub(super) fn offered_at(&mut self, endpoint: &ContractEndpoint) -> Option<u64> {
+        // Only an endpoint on record gets the next sequence with an offer.
+        let sequence = self.endpoints.entry(endpoint.clone()).or_default().sequence;
+        self.is_offered(endpoint).then_some(sequence)
+    }
+
     fn endpoints(&self) -> Vec<ContractEndpoint> {
         self.endpoints.keys().cloned().collect()
     }
@@ -327,6 +335,22 @@ impl WriteBook {
                 access,
             });
         });
+    }
+
+    /// Records the link as [`Self::link`] does, when the endpoint is as it was
+    /// at `offered_at`. Answers whether it is.
+    pub(super) fn link_at(
+        &mut self,
+        endpoint: &ContractEndpoint,
+        consumer: &ConsumerRef,
+        access: LinkAccess,
+        offered_at: Option<u64>,
+    ) -> bool {
+        let is_as_it_was = self.offered_at(endpoint) == offered_at;
+        if is_as_it_was {
+            self.link(endpoint, consumer, access);
+        }
+        is_as_it_was
     }
 
     /// Removes the link of `consumer` and ends its turn. Answers whether it
