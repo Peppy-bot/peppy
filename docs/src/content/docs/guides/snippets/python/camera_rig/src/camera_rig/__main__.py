@@ -50,11 +50,7 @@ async def setup(_params: Parameters, node_runner: NodeRunner) -> list[asyncio.Ta
     tasks += [asyncio.create_task(camera.answer()) for camera in cameras]
     # The consumers reach the cameras from here on.
     await rig.offer()
-
-    async def withdraw() -> None:
-        await rig.withdraw()
-
-    node_runner.on_shutdown(withdraw)
+    node_runner.on_shutdown(rig.withdraw)
     return tasks
 
 

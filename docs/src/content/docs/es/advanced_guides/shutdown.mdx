@@ -45,7 +45,7 @@ Registre los hooks durante la configuración, tan pronto como exista el recurso 
 
 <Tabs>
   <TabItem label="Python">
-    La función callback puede ser una función normal o un `async def`; un objeto awaitable devuelto se ejecuta en el bucle de eventos del nodo. Las excepciones lanzadas por un hook se imprimen y los hooks restantes siguen ejecutándose:
+    La función callback puede ser una función normal, un `async def` o un método asíncrono de la propia biblioteca, como `rig.withdraw` de un [grupo de endpoints](/es/advanced_guides/named_endpoints/). El entorno de ejecución la llama en el bucle de eventos del nodo y espera allí lo que devuelve. Las excepciones lanzadas por un hook se imprimen y los hooks restantes siguen ejecutándose:
 
     ```python
     async def setup(params, node_runner: NodeRunner):
@@ -118,9 +118,9 @@ La ventana se aplica en los puntos de `await`. Un hook que se bloquea de forma s
 
 Los nodos en Python siguen la misma secuencia con algunos detalles mecánicos adicionales:
 
-- Las corrutinas de hook se ejecutan en el propio bucle de eventos asyncio del nodo, que en ese momento sigue atendiendo las tareas en segundo plano. Las tareas se cancelan únicamente **después** de que termine el último hook, de modo que un hook todavía puede esperar resultados producidos por el resto del nodo.
+- Los hooks se ejecutan en el propio bucle de eventos asyncio del nodo, incluidas las funciones normales, y en ese momento el bucle sigue atendiendo las tareas en segundo plano. Un hook que bloquea retiene el bucle, así que espere el trabajo bloqueante en un hilo (`asyncio.to_thread`). Las tareas se cancelan únicamente **después** de que termine el último hook, de modo que un hook todavía puede esperar resultados producidos por el resto del nodo.
 - Después de los hooks, el entorno de ejecución cancela las tareas restantes y las reúne: los bloques `try`/`finally` se ejecutan, pero como código cancelado en carrera con la salida del proceso, son de mejor esfuerzo. La limpieza obligatoria (o la que necesita mensajería) pertenece a `on_shutdown`, no a `finally`.
-- Un nodo cuya función `setup` es síncrona no tiene un bucle de eventos persistente; sus hooks asíncronos se ejecutan en su lugar en un bucle puntual dedicado (`asyncio.run`). Los hooks síncronos se llaman directamente en ambos casos.
+- Un nodo cuya función `setup` es síncrona no tiene un bucle de eventos persistente. Cada uno de sus hooks, incluidas las funciones normales, se ejecuta en su lugar en un bucle puntual dedicado (`asyncio.run`), en un hilo distinto del de `setup`.
 - El hilo del bucle de eventos se une (acotado por un respaldo interno de 5 segundos) antes de que `run()` retorne, de modo que ningún marco de Python esté ejecutando código nativo cuando el intérprete finaliza.
 - Una detención en banda, una señal, el watchdog del daemon o una cancelación del token que llegue mientras una **configuración asíncrona** aún está en marcha cancela la configuración en su siguiente `await`. El ejecutor espera a que la configuración se desenrolle (que se ejecuten sus bloques `except` y `finally`), luego ejecuta los hooks registrados antes de la detención y sale sin que la configuración se complete. Las demás tareas del nodo siguen ejecutándose hasta que terminen los hooks. La espera por la configuración forma parte de la fase de hooks y comparte su ventana de gracia, por lo que una configuración que capture la cancelación y continúe esperando retiene a los hooks hasta que la ventana expira.
 - Una limitación: una **configuración síncrona** retiene al ejecutor hasta que retorna, por lo que una detención que llegue mientras se ejecuta solo surte efecto cuando `setup` retorna. Una configuración síncrona que no retorne dentro del plazo de terminación forzada es finalizada por la terminación forzada del daemon.

@@ -154,41 +154,47 @@ fn is_awaitable(value: &Bound<'_, PyAny>) -> PyResult<bool> {
     value.hasattr("__await__")
 }
 
-/// Coerce an awaitable into a coroutine object.
+/// The coroutine that runs a shutdown hook: it calls `callback` and awaits what
+/// it returns when that is awaitable, so both steps happen on the loop that
+/// runs the coroutine. A native async method (see
+/// [`crate::py_future::future_into_py`]) needs the running loop when it is
+/// called, before it returns anything to await.
 ///
-/// Both schedulers used for shutdown hooks (`asyncio.run_coroutine_threadsafe`
-/// and `asyncio.run`) reject awaitables that are not coroutine objects, such
-/// as Tasks, Futures, and custom `__await__` classes. Anything that
-/// `asyncio.iscoroutine` does not accept is wrapped in a pure-Python coroutine
-/// that simply awaits it. Pure Python (not a `PyCFunction`) for the same reason
-/// as `create_event_loop_helpers`: the wrapper body runs on an event loop
-/// thread and must not put `catch_unwind` in the call path.
-fn coerce_to_coroutine<'py>(
+/// Every exception ends here, printed. A `SystemExit` that left the coroutine
+/// would end the loop, and the hooks after this one with it.
+///
+/// Pure Python (not a `PyCFunction`) for the same reason as
+/// [`create_event_loop_helpers`].
+fn shutdown_hook_coroutine<'py>(
     py: Python<'py>,
-    awaitable: Bound<'py, PyAny>,
+    callback: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let asyncio = py.import("asyncio")?;
-    if asyncio
-        .call_method1("iscoroutine", (&awaitable,))?
-        .is_truthy()?
-    {
-        return Ok(awaitable);
-    }
-    let wrapper = PyModule::from_code(
+    PyModule::from_code(
         py,
         c"
-async def wrap_awaitable(awaitable):
-    return await awaitable
+import inspect
+import sys
+import traceback
+
+async def run_shutdown_hook(callback):
+    try:
+        outcome = callback()
+        if inspect.isawaitable(outcome):
+            await outcome
+    except GeneratorExit:
+        raise
+    except BaseException:
+        print(f'peppy: shutdown hook raised:\\n{traceback.format_exc()}', end='', file=sys.stderr, flush=True)
 ",
-        c"_peppy_awaitable_wrapper.py",
-        c"_peppy_awaitable_wrapper",
-    )?;
-    wrapper.call_method1("wrap_awaitable", (awaitable,))
+        c"_peppy_shutdown_hook.py",
+        c"_peppy_shutdown_hook",
+    )?
+    .call_method1("run_shutdown_hook", (callback,))
 }
 
-/// Print a Python error raised by a shutdown hook. Hooks are contained: one
-/// failing hook must not stop the remaining ones, so errors are printed (with
-/// traceback) rather than propagated.
+/// Print a Python error that kept a shutdown hook from running. Hooks are
+/// contained: one failing hook must not stop the remaining ones, so errors are
+/// printed (with traceback) rather than propagated.
 fn print_shutdown_hook_error(py: Python<'_>, err: &PyErr) {
     eprintln!("peppy: shutdown hook raised:");
     err.print(py);
@@ -219,110 +225,80 @@ fn notify_on_future_done(
     Ok(rx)
 }
 
-/// Where (and whether) a hook callback's returned awaitable still needs to be
-/// driven after the initial GIL-attached call.
-enum HookContinuation {
-    /// Synchronous callback (or scheduling failed): nothing left to do.
-    Done,
-    /// Awaitable scheduled on the node's running asyncio loop; wait for the
-    /// returned `concurrent.futures.Future` and then surface its exception.
+/// Where the coroutine of a shutdown hook runs.
+enum HookRun {
+    /// On the node's running asyncio loop. The receiver resolves when the
+    /// coroutine ends. The `concurrent.futures.Future` of the coroutine keeps
+    /// its task alive meanwhile: the loop itself holds a task weakly.
     OnNodeLoop(tokio::sync::oneshot::Receiver<()>, Py<PyAny>),
-    /// No running node loop (synchronous-setup node): the awaitable must be
-    /// driven on a dedicated one-off loop via `asyncio.run`.
-    NeedsOwnLoop(Py<PyAny>),
+    /// The node has no running loop (synchronous-setup node): the coroutine
+    /// waits for a one-off loop, via `asyncio.run`.
+    OnOwnLoop(Py<PyAny>),
+}
+
+/// The node's asyncio loop, when the node has one and it runs.
+fn running_node_loop<'py>(
+    py: Python<'py>,
+    event_loop_slot: &SharedEventLoopSlot,
+) -> Option<Bound<'py, PyAny>> {
+    let node_loop = event_loop_slot
+        .lock()
+        .ok()?
+        .as_ref()?
+        .clone_ref(py)
+        .into_bound(py);
+    let is_running = node_loop
+        .call_method0("is_running")
+        .and_then(|running| running.is_truthy())
+        .unwrap_or(false);
+    is_running.then_some(node_loop)
+}
+
+fn start_shutdown_hook(
+    py: Python<'_>,
+    callback: &Py<PyAny>,
+    event_loop_slot: &SharedEventLoopSlot,
+) -> PyResult<HookRun> {
+    let coroutine = shutdown_hook_coroutine(py, callback.bind(py))?;
+    let Some(node_loop) = running_node_loop(py, event_loop_slot) else {
+        return Ok(HookRun::OnOwnLoop(coroutine.unbind()));
+    };
+    let future = py
+        .import("asyncio")?
+        .call_method1("run_coroutine_threadsafe", (coroutine, node_loop))?;
+    let done_rx = notify_on_future_done(py, &future)?;
+    Ok(HookRun::OnNodeLoop(done_rx, future.unbind()))
 }
 
 /// Run one registered Python shutdown hook to completion.
 ///
-/// Calls the callback under the GIL; if it returns an awaitable, drives it on
-/// the node's asyncio event loop when one is running (async-setup nodes, where
-/// the loop outlives user hooks by design: the loop drain is the final hook),
-/// or on a one-off `asyncio.run` loop otherwise. The GIL is released while
-/// waiting, so the loop thread can execute the coroutine. Errors are printed
-/// and swallowed; the surrounding hook phase is bounded by the runner's grace
-/// window.
+/// The callback is called and awaited on the node's asyncio event loop when one
+/// is running (async-setup nodes, where the loop outlives user hooks by design:
+/// the loop drain is the final hook), or on a one-off `asyncio.run` loop
+/// otherwise; see [`shutdown_hook_coroutine`]. The GIL is released while
+/// waiting, so the loop thread can execute the coroutine. The surrounding hook
+/// phase is bounded by the runner's grace window.
 async fn run_python_shutdown_hook(callback: Py<PyAny>, event_loop_slot: SharedEventLoopSlot) {
-    let continuation = crate::py_future::try_attach_gated(|py| {
-        let result = match callback.bind(py).call0() {
-            Ok(result) => result,
-            Err(err) => {
-                print_shutdown_hook_error(py, &err);
-                return HookContinuation::Done;
-            }
-        };
-        match is_awaitable(&result) {
-            Ok(false) => return HookContinuation::Done,
-            Ok(true) => {}
-            Err(err) => {
-                print_shutdown_hook_error(py, &err);
-                return HookContinuation::Done;
-            }
-        }
-        // Both scheduling branches below require a coroutine object, so wrap
-        // any other awaitable (Task, Future, custom __await__) first.
-        let result = match coerce_to_coroutine(py, result) {
-            Ok(coroutine) => coroutine,
-            Err(err) => {
-                print_shutdown_hook_error(py, &err);
-                return HookContinuation::Done;
-            }
-        };
-
-        let node_loop = event_loop_slot
-            .lock()
+    let hook_run = crate::py_future::try_attach_gated(|py| {
+        start_shutdown_hook(py, &callback, &event_loop_slot)
+            .inspect_err(|err| print_shutdown_hook_error(py, err))
             .ok()
-            .and_then(|slot| slot.as_ref().map(|l| l.clone_ref(py)));
-        let Some(node_loop) = node_loop else {
-            return HookContinuation::NeedsOwnLoop(result.unbind());
-        };
-        let node_loop = node_loop.into_bound(py);
-        let loop_is_running = node_loop
-            .call_method0("is_running")
-            .and_then(|v| v.is_truthy())
-            .unwrap_or(false);
-        if !loop_is_running {
-            return HookContinuation::NeedsOwnLoop(result.unbind());
-        }
+    })
+    .flatten();
 
-        let scheduled = (|| -> PyResult<HookContinuation> {
-            let asyncio = py.import("asyncio")?;
-            let future = asyncio.call_method1("run_coroutine_threadsafe", (&result, &node_loop))?;
-            let done_rx = notify_on_future_done(py, &future)?;
-            Ok(HookContinuation::OnNodeLoop(done_rx, future.unbind()))
-        })();
-        scheduled.unwrap_or_else(|err| {
-            print_shutdown_hook_error(py, &err);
-            HookContinuation::Done
-        })
-    });
-
-    match continuation {
-        None | Some(HookContinuation::Done) => {}
-        Some(HookContinuation::OnNodeLoop(done_rx, future)) => {
+    match hook_run {
+        None => {}
+        Some(HookRun::OnNodeLoop(done_rx, _future)) => {
             let _ = done_rx.await;
-            let _ = crate::py_future::try_attach_gated(|py| {
-                // `exception()` itself raises if the future was cancelled
-                // (loop torn down mid-hook); both shapes are just printed.
-                match future.bind(py).call_method0("exception") {
-                    Ok(exc) if !exc.is_none() => {
-                        eprintln!("peppy: shutdown hook raised:");
-                        let _ = py
-                            .import("traceback")
-                            .and_then(|tb| tb.call_method1("print_exception", (exc,)));
-                    }
-                    Ok(_) => {}
-                    Err(err) => print_shutdown_hook_error(py, &err),
-                }
-            });
         }
-        Some(HookContinuation::NeedsOwnLoop(awaitable)) => {
+        Some(HookRun::OnOwnLoop(coroutine)) => {
             // A blocking task keeps the GIL wait off the runtime worker that
             // is driving the hook phase.
             let _ = tokio::task::spawn_blocking(move || {
                 let _ = crate::py_future::try_attach_gated(|py| {
                     let outcome = py
                         .import("asyncio")
-                        .and_then(|asyncio| asyncio.call_method1("run", (awaitable.bind(py),)));
+                        .and_then(|asyncio| asyncio.call_method1("run", (coroutine.bind(py),)));
                     if let Err(err) = outcome {
                         print_shutdown_hook_error(py, &err);
                     }
@@ -1027,17 +1003,22 @@ impl PyNodeRunner {
     /// The callback is called with no arguments after the node's cancellation
     /// token fires, on every stop path: `peppy node stop`, daemon teardown,
     /// SIGINT/SIGTERM (handled by the runtime), daemon-liveness loss, and a
-    /// setup error. It may be a plain function or a coroutine function
-    /// (`async def`); a returned awaitable is run to completion on the node's
-    /// asyncio event loop. Messaging is still connected while hooks run, so
-    /// cleanup can use the datastore and messenger. This is the guaranteed
-    /// place for hardware teardown, lock release, and state flushing.
+    /// setup error. It may be a plain function, a coroutine function
+    /// (`async def`), or an async method of peppylib itself, such as
+    /// `EndpointGroup.withdraw`. The callback is called on the node's asyncio
+    /// event loop, and an awaitable that it returns is run to completion there.
+    /// A node whose setup is a plain function has no such loop: each of its
+    /// hooks runs on a loop of its own, in another thread than setup. Messaging
+    /// is still connected while hooks run, so cleanup can use the datastore and
+    /// messenger. This is the guaranteed place for hardware teardown, lock
+    /// release, and state flushing.
     ///
     /// Hooks run sequentially in reverse registration order, all bounded by
     /// one grace window (`peppy_config.lifecycle.shutdown_grace_secs`). The
     /// window is enforced at await points: a callback that blocks without
-    /// awaiting cannot be interrupted, so keep synchronous work brief. The
-    /// node's background tasks are cancelled only after every hook has
+    /// awaiting cannot be interrupted and holds the event loop, so keep
+    /// synchronous work brief, or await it in a thread (`asyncio.to_thread`).
+    /// The node's background tasks are cancelled only after every hook has
     /// finished. An exception raised by a hook is printed and the remaining
     /// hooks still run. Register hooks during setup; a hook registered after
     /// shutdown has begun may never run.

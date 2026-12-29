@@ -11,6 +11,7 @@ import queue
 import sys
 import tempfile
 import threading
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -1361,54 +1362,167 @@ async def test_async_node_shuts_down_promptly_not_at_grace_boundary(monkeypatch)
     )
 
 
-@pytest.mark.asyncio
-async def test_sync_setup_shutdown_hooks_run(monkeypatch):
-    """A node with synchronous setup has no persistent asyncio loop; sync
-    hooks run directly and async hooks run on a one-off asyncio.run loop,
-    including hooks returning non-coroutine awaitables (coerced before
-    asyncio.run, which accepts only coroutines)."""
+async def _stop_node_with_hooks(
+    register_hooks: Callable[[NodeRunner], None],
+    setup_is_async: bool,
+    temp_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    manifest: str = PEPPY_CONFIG,
+) -> None:
+    """Run a standalone node whose setup calls `register_hooks`, stop it, and
+    wait until its runner returned. A node whose setup is async has a running
+    asyncio loop for its hooks; a node whose setup is a plain function has
+    none."""
     monkeypatch.delenv(RUNTIME_CONFIG_VAR_NAME, raising=False)
+    peppy_config_path = temp_dir / NODE_CONFIG_FILE
+    peppy_config_path.write_text(manifest)
+    token_queue: queue.Queue = queue.Queue()
+
+    def plain_setup(_params, node_runner):
+        register_hooks(node_runner)
+        token_queue.put(node_runner.cancellation_token())
+
+    async def async_setup(params, node_runner):
+        plain_setup(params, node_runner)
+
     async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
-        with tempfile.TemporaryDirectory() as temp_dir:
-            peppy_config_path = _write_node_config(temp_dir)
-            standalone_config = _standalone_config(router)
-
-            token_queue: queue.Queue = queue.Queue()
-            hook_markers: list = []
-
-            def run_node():
-                def setup_fn(params, node_runner):
-                    def sync_hook():
-                        hook_markers.append("sync")
-
-                    async def async_hook():
-                        await asyncio.sleep(0.05)
-                        hook_markers.append("async")
-
-                    def awaitable_hook():
-                        return NonCoroutineAwaitable(hook_markers, "awaitable")
-
-                    node_runner.on_shutdown(sync_hook)
-                    node_runner.on_shutdown(async_hook)
-                    node_runner.on_shutdown(awaitable_hook)
-                    token_queue.put(node_runner.cancellation_token())
-
-                (
-                    NodeBuilder()
-                    .with_config_path(peppy_config_path)
-                    .standalone(standalone_config)
-                    .run(setup_fn)
-                )
-
-            runner_thread, error_queue = start_runner_thread(run_node)
-
-            cancellation_token: CancellationToken = await asyncio.to_thread(
-                token_queue.get, timeout=5.0
-            )
-            cancellation_token.cancel()
-            runner_thread.join(timeout=10.0)
+        builder = (
+            NodeBuilder()
+            .with_config_path(str(peppy_config_path))
+            .standalone(_standalone_config(router))
+        )
+        setup_fn = async_setup if setup_is_async else plain_setup
+        runner_thread, error_queue = start_runner_thread(lambda: builder.run(setup_fn))
+        cancellation_token: CancellationToken = await asyncio.to_thread(
+            token_queue.get, timeout=5.0
+        )
+        cancellation_token.cancel()
+        await asyncio.to_thread(runner_thread.join, timeout=10.0)
 
     assert not runner_thread.is_alive(), "Runner should have exited"
     assert error_queue.empty(), f"Runner error: {error_queue.get_nowait()}"
+
+
+with_and_without_node_loop = pytest.mark.parametrize(
+    "setup_is_async", [True, False], ids=["async_setup", "plain_setup"]
+)
+
+
+@with_and_without_node_loop
+@pytest.mark.asyncio
+async def test_shutdown_hook_may_be_any_kind_of_callable(
+    setup_is_async, tmp_path, monkeypatch
+):
+    """Every kind of callback is called on a running loop, and what it returns
+    is awaited there, be it a coroutine or another awaitable."""
+    hook_markers: list = []
+
+    def register_hooks(node_runner):
+        def plain_hook():
+            asyncio.get_running_loop()
+            hook_markers.append("plain")
+
+        async def async_hook():
+            await asyncio.sleep(0)
+            hook_markers.append("async")
+
+        def awaitable_hook():
+            return NonCoroutineAwaitable(hook_markers, "awaitable")
+
+        node_runner.on_shutdown(plain_hook)
+        node_runner.on_shutdown(async_hook)
+        node_runner.on_shutdown(awaitable_hook)
+
+    await _stop_node_with_hooks(register_hooks, setup_is_async, tmp_path, monkeypatch)
+
     # Reverse registration order: the hook registered last runs first.
-    assert hook_markers == ["awaitable", "async", "sync"]
+    assert hook_markers == ["awaitable", "async", "plain"]
+
+
+RIG_CONFIG = """{
+  peppy_schema: "node/v1",
+  manifest: {
+    name: "test_node",
+    tag: "v1",
+    description: ["A test node with named endpoints."],
+    implements: [
+      { name: "camera", tag: "v1", link_id: "cameras", cardinality: "zero_or_more" },
+    ],
+  },
+  interfaces: { topics: { emits: [{ link_id: "cameras", name: "frames" }] } },
+  execution: {
+    language: "python",
+    parameters: { frequency_hz: "f64" },
+    run_cmd: ["uv", "run"],
+  },
+}"""
+
+
+@with_and_without_node_loop
+@pytest.mark.asyncio
+async def test_shutdown_hook_may_be_a_native_async_method(
+    setup_is_async, tmp_path, monkeypatch
+):
+    """An async method of peppylib needs the running loop as soon as it is
+    called. `withdraw` is over before the next hook runs, which then opens the
+    same endpoints again: a group that is not withdrawn refuses that."""
+    cameras = {"cameras": ["left", "right"]}
+    # The end of the last reference to a group also withdraws it.
+    groups: list = []
+
+    def register_hooks(node_runner):
+        def open_again():
+            groups.append(node_runner.open_endpoints(None, cameras))
+
+        rig = node_runner.open_endpoints(None, cameras)
+        groups.append(rig)
+        node_runner.on_shutdown(open_again)
+        node_runner.on_shutdown(rig.withdraw)
+
+    await _stop_node_with_hooks(
+        register_hooks, setup_is_async, tmp_path, monkeypatch, RIG_CONFIG
+    )
+
+    assert len(groups) == 2, "the endpoints were not withdrawn by the hook"
+
+
+@with_and_without_node_loop
+@pytest.mark.asyncio
+async def test_shutdown_hook_that_raises_is_reported_and_the_others_run(
+    setup_is_async, tmp_path, monkeypatch, capfd
+):
+    """The error of a hook is printed and ends there, also a `SystemExit`,
+    which asyncio passes on to the loop that runs the hook."""
+    last_hook_ran = threading.Event()
+
+    def register_hooks(node_runner):
+        def plain_hook_raises():
+            raise RuntimeError("plain failure")
+
+        async def async_hook_raises():
+            raise RuntimeError("async failure")
+
+        def plain_hook_exits():
+            sys.exit("plain exit")
+
+        async def async_hook_exits():
+            sys.exit("async exit")
+
+        node_runner.on_shutdown(last_hook_ran.set)
+        node_runner.on_shutdown(plain_hook_raises)
+        node_runner.on_shutdown(async_hook_raises)
+        node_runner.on_shutdown(plain_hook_exits)
+        node_runner.on_shutdown(async_hook_exits)
+
+    await _stop_node_with_hooks(register_hooks, setup_is_async, tmp_path, monkeypatch)
+
+    assert last_hook_ran.is_set()
+    reported = capfd.readouterr().err
+    assert reported.count("peppy: shutdown hook raised:") == 4
+    for error in (
+        "RuntimeError: plain failure",
+        "RuntimeError: async failure",
+        "SystemExit: plain exit",
+        "SystemExit: async exit",
+    ):
+        assert error in reported
