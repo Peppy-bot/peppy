@@ -38,8 +38,8 @@ url = "2"
 # bundle format and the MCP server runtime share; `mcp_exposure` re-exports the
 # types the daemon's crates name through it.
 peppy-mcp-catalog = { workspace = true }
-# The parser of contract documents, which the daemon interfaces, the MCP
-# deployments and the pairing manifests build on.
+# The parser of contract documents, which the daemon interfaces and the MCP
+# deployments build on.
 peppy-codec = { workspace = true }
 
 [features]

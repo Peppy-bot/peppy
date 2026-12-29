@@ -1,11 +1,11 @@
-//! Typed loaders for the five repo caches written by `repo_refresh`:
-//! `~/.peppy/cache/nodes.json5`, `launchers.json5`, `contracts.json5`,
-//! `pairings.json5` and `mcp_exposures.json5`. Each file lists every item
-//! of its kind that the configured repositories publish. This module gives
+//! Typed loaders for the four repo caches written by `repo_refresh`:
+//! `~/.peppy/cache/nodes.json5`, `launchers.json5`, `contracts.json5` and
+//! `mcp_exposures.json5`. Each file lists every item of its kind that the
+//! configured repositories publish. This module gives
 //! the rest of the daemon a typed view over those entries so callers don't
 //! have to dig through `serde_json::Value` every time.
 //!
-//! The five caches share one pipeline: every cache concern (atomic
+//! The four caches share one pipeline: every cache concern (atomic
 //! write, load-time `repo_id` tagging, repo-priority lookup, refresh-side
 //! collection) is implemented once, generic over [`RepoCacheEntry`]. The
 //! entry structs stay distinct types because each cache file has its own
@@ -17,16 +17,15 @@
 //! repositories are kept side by side (the fingerprint tells them apart);
 //! lookup picks the entry from the lowest-id repository.
 //!
-//! A node entry also carries the contract and pairing links its manifest
-//! declares ([`DeclaredLinks`]), so "who implements, consumes, participates
-//! in, or observes `x:v1`" is answered from the cache without reading a
-//! manifest or materializing a checkout. A node, launcher, contract and
-//! pairing entry carries the descriptions of its document
+//! A node entry also carries the contract links its manifest declares
+//! ([`DeclaredLinks`]), so "who implements or consumes `x:v1`" is answered
+//! from the cache without reading a manifest or materializing a checkout. A
+//! node, launcher and contract entry carries the descriptions of its document
 //! ([`CachedDescriptions`]), so a search and a show print them the same way.
 //!
 //! Each cache file is parsed once per text it holds: a read compares the
 //! text of the file with the text it parsed last, so a daemon that
-//! resolves many contracts, pairings and nodes in a row, as a sync and a
+//! resolves many contracts and nodes in a row, as a sync and a
 //! launch do, parses a cache once until a refresh rewrites it.
 
 use crate::Result;
@@ -52,10 +51,10 @@ use std::sync::{Arc, LazyLock};
 // what a cache records and what a coordinator ships cannot drift.
 pub use daemon_config::repository::EntryOrigin;
 
-/// The contract and pairing links a node manifest declares, as the cache
-/// records them: every `manifest.implements` claim and every
-/// `depends_on.{contracts,pairings,pairing_observers}` slot, each with the
-/// identity, the slot and the pin exactly as the manifest spells them. The
+/// The contract links a node manifest declares, as the cache records them:
+/// every `manifest.implements` claim and every `depends_on.contracts` slot,
+/// each with the identity, the slot and the pin exactly as the manifest spells
+/// them. The
 /// `link_id` is what a launcher author writes in `links:` to bind the slot,
 /// and the pin is what a sync checks against the published document, so
 /// both are kept. `depends_on.nodes` is node-to-node wiring and is not
@@ -69,8 +68,6 @@ pub use daemon_config::repository::EntryOrigin;
 pub struct DeclaredLinks {
     pub implements: Vec<ImplementsClaim>,
     pub contracts: Vec<ContractSlot>,
-    pub pairings: Vec<PairingSlot>,
-    pub pairing_observers: Vec<ObserverSlot>,
 }
 
 /// One `manifest.implements` entry: the node provides the contract through
@@ -92,31 +89,6 @@ pub struct ImplementsClaim {
 pub struct ContractSlot {
     pub name: config::runtime::Name,
     pub tag: String,
-    pub link_id: String,
-    pub sha256: Option<String>,
-    pub cardinality: Cardinality,
-}
-
-/// One `depends_on.pairings` entry: the node plays `role` in the pairing
-/// through the slot named `link_id`, holding `cardinality` pairs.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct PairingSlot {
-    pub name: config::runtime::Name,
-    pub tag: String,
-    pub role: String,
-    pub link_id: String,
-    pub sha256: Option<String>,
-    pub cardinality: Cardinality,
-}
-
-/// One `depends_on.pairing_observers` entry: the node observes the topics
-/// the pairing's `role` emits through the slot named `link_id`, over
-/// `cardinality` pairings.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct ObserverSlot {
-    pub name: config::runtime::Name,
-    pub tag: String,
-    pub role: String,
     pub link_id: String,
     pub sha256: Option<String>,
     pub cardinality: Cardinality,
@@ -151,32 +123,6 @@ impl From<&config::node::Manifest> for DeclaredLinks {
                     })
                     .collect()
             }),
-            pairings: depends_on.map_or_default(|deps| {
-                deps.pairings
-                    .iter()
-                    .map(|slot| PairingSlot {
-                        name: slot.name.clone(),
-                        tag: slot.tag.clone(),
-                        role: slot.role.clone(),
-                        link_id: slot.link_id.clone(),
-                        sha256: slot.sha256.clone(),
-                        cardinality: slot.cardinality,
-                    })
-                    .collect()
-            }),
-            pairing_observers: depends_on.map_or_default(|deps| {
-                deps.pairing_observers
-                    .iter()
-                    .map(|slot| ObserverSlot {
-                        name: slot.name.clone(),
-                        tag: slot.tag.clone(),
-                        role: slot.role.clone(),
-                        link_id: slot.link_id.clone(),
-                        sha256: slot.sha256.clone(),
-                        cardinality: slot.cardinality,
-                    })
-                    .collect()
-            }),
         }
     }
 }
@@ -190,7 +136,7 @@ pub struct NodeCacheEntry {
     /// `(name, tag)` across repositories are told apart by this.
     pub sha256: ManifestFingerprint,
     pub origin: EntryOrigin,
-    /// The contract and pairing links the manifest declares.
+    /// The contract links the manifest declares.
     pub links: DeclaredLinks,
     pub descriptions: CachedDescriptions,
     /// The id of the repository entry this node was discovered under (as
@@ -228,20 +174,6 @@ pub(crate) struct ContractCacheEntry {
     pub repo_id: u32,
 }
 
-/// One entry as it appears in `pairings.json5`. Pairings are stand-alone
-/// JSON5 documents (`peppy_schema: "pairing/v1"`) describing a two-role,
-/// topics-only conversation contract.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct PairingCacheEntry {
-    pub pairing_name: ItemName,
-    pub tag: ItemTag,
-    pub sha256: ManifestFingerprint,
-    pub origin: EntryOrigin,
-    pub descriptions: CachedDescriptions,
-    #[serde(skip)]
-    pub repo_id: u32,
-}
-
 /// One entry as it appears in `mcp_exposures.json5`. MCP exposures are
 /// stand-alone JSON5 documents (`peppy_schema: "mcp_exposure/v1"`)
 /// selecting the contract members the built-in MCP server makes public.
@@ -263,22 +195,17 @@ pub(crate) struct RepoItems {
     pub nodes: Vec<NodeCacheEntry>,
     pub launchers: Vec<LauncherCacheEntry>,
     pub contracts: Vec<ContractCacheEntry>,
-    pub pairings: Vec<PairingCacheEntry>,
     pub mcp_exposures: Vec<McpExposureCacheEntry>,
 }
 
 impl RepoItems {
-    /// How many entries there are, across the five kinds.
+    /// How many entries there are, across the four kinds.
     pub(crate) fn len(&self) -> usize {
-        self.nodes.len()
-            + self.launchers.len()
-            + self.contracts.len()
-            + self.pairings.len()
-            + self.mcp_exposures.len()
+        self.nodes.len() + self.launchers.len() + self.contracts.len() + self.mcp_exposures.len()
     }
 }
 
-/// Uniform view over the five cache-entry kinds, so the cache plumbing
+/// Uniform view over the four cache-entry kinds, so the cache plumbing
 /// (write/load/lookup here, collection and cross-repo merging in
 /// `refresh.rs`) exists once instead of once per kind.
 pub(crate) trait RepoCacheEntry:
@@ -384,15 +311,6 @@ repo_cache_entry!(
     descriptions: descriptions
 );
 repo_cache_entry!(
-    PairingCacheEntry,
-    "pairing",
-    "pairings.json5",
-    Pairing,
-    name: pairing_name,
-    tag: tag,
-    descriptions: descriptions
-);
-repo_cache_entry!(
     McpExposureCacheEntry,
     "mcp exposure",
     "mcp_exposures.json5",
@@ -440,7 +358,6 @@ macro_rules! pinnable_cache_entry {
 
 pinnable_cache_entry!(NodeCacheEntry, Node, node_name, node_tag);
 pinnable_cache_entry!(ContractCacheEntry, Contract, contract_name, tag);
-pinnable_cache_entry!(PairingCacheEntry, Pairing, pairing_name, tag);
 pinnable_cache_entry!(McpExposureCacheEntry, McpExposure, exposure_name, tag);
 
 /// Path of `E`'s cache file under the peppy cache dir.
@@ -729,10 +646,6 @@ pub fn contracts_repo_cache_path(peppy_dirs: &PeppyDirs) -> PathBuf {
     repo_cache_path::<ContractCacheEntry>(peppy_dirs)
 }
 
-pub fn pairings_repo_cache_path(peppy_dirs: &PeppyDirs) -> PathBuf {
-    repo_cache_path::<PairingCacheEntry>(peppy_dirs)
-}
-
 pub fn repositories_list_path(peppy_dirs: &PeppyDirs) -> PathBuf {
     peppy_dirs
         .conf_dir()
@@ -741,11 +654,6 @@ pub fn repositories_list_path(peppy_dirs: &PeppyDirs) -> PathBuf {
 
 /// Reads `contracts.json5`.
 pub(crate) fn load_contract_cache(peppy_dirs: &PeppyDirs) -> Result<Vec<ContractCacheEntry>> {
-    load_repo_cache(peppy_dirs)
-}
-
-/// Reads `pairings.json5`.
-pub(crate) fn load_pairing_cache(peppy_dirs: &PeppyDirs) -> Result<Vec<PairingCacheEntry>> {
     load_repo_cache(peppy_dirs)
 }
 
@@ -829,10 +737,9 @@ pub(crate) fn resolve_cached_artifact_path(
 /// and hands the UTF-8 content to `parse`.
 ///
 /// The whole path from what a manifest states to a parsed document lives
-/// here, generic over the cache kind, so contracts and pairings cannot
+/// here, generic over the cache kind, so contracts and MCP exposures cannot
 /// drift in how a pin is validated, which entry wins, or how a miss is
-/// worded. Errors are labelled with [`RepoCacheEntry::KIND`], so a fifth
-/// kind cannot inherit a fourth's wording by copy-paste.
+/// worded. Errors are labelled with [`RepoCacheEntry::KIND`].
 pub(crate) fn resolve_cached_doc<E: RepoCacheEntry, T>(
     peppy_dirs: &PeppyDirs,
     entries: &[E],
@@ -1105,7 +1012,7 @@ fn read_cached_artifact(
     Ok((path, bytes))
 }
 
-/// Resolves a pinned contract or pairing document to a parsed value, through
+/// Resolves a pinned document to a parsed value, through
 /// [`resolve_pin_to_bytes`]. The pinned counterpart of [`resolve_cached_doc`]:
 /// where that function turns a manifest's `name:tag[@sha256]` reference into
 /// a document via this machine's own cache rules, this one consumes a
@@ -1286,44 +1193,6 @@ pub(crate) mod test_support {
         }
     }
 
-    /// A `depends_on.pairings` slot playing `role` in `name:tag`.
-    pub(crate) fn participates(
-        name: &str,
-        tag: &str,
-        role: &str,
-        link_id: &str,
-        cardinality: Cardinality,
-        sha256: Option<&str>,
-    ) -> PairingSlot {
-        PairingSlot {
-            name: link_name(name),
-            tag: tag.to_owned(),
-            role: role.to_owned(),
-            link_id: link_id.to_owned(),
-            sha256: sha256.map(ToOwned::to_owned),
-            cardinality,
-        }
-    }
-
-    /// A `depends_on.pairing_observers` slot observing `role` of `name:tag`.
-    pub(crate) fn observes(
-        name: &str,
-        tag: &str,
-        role: &str,
-        link_id: &str,
-        cardinality: Cardinality,
-        sha256: Option<&str>,
-    ) -> ObserverSlot {
-        ObserverSlot {
-            name: link_name(name),
-            tag: tag.to_owned(),
-            role: role.to_owned(),
-            link_id: link_id.to_owned(),
-            sha256: sha256.map(ToOwned::to_owned),
-            cardinality,
-        }
-    }
-
     pub(crate) fn launcher_entry(name: &str, origin: EntryOrigin) -> LauncherCacheEntry {
         LauncherCacheEntry {
             launcher_name: ItemName::parse(name).expect("test launcher name is valid"),
@@ -1355,17 +1224,6 @@ pub(crate) mod test_support {
             tag: ItemTag::parse(tag).expect("test exposure tag is valid"),
             sha256: fingerprint(&format!("mcp exposure {name}:{tag}")),
             origin,
-            repo_id: 0,
-        }
-    }
-
-    pub(crate) fn pairing_entry(name: &str, tag: &str, origin: EntryOrigin) -> PairingCacheEntry {
-        PairingCacheEntry {
-            pairing_name: ItemName::parse(name).expect("test pairing name is valid"),
-            tag: ItemTag::parse(tag).expect("test pairing tag is valid"),
-            sha256: fingerprint(&format!("pairing {name}:{tag}")),
-            origin,
-            descriptions: descriptions(&format!("pairing {name}:{tag}")),
             repo_id: 0,
         }
     }
@@ -1644,22 +1502,6 @@ mod tests {
                         "depth_in",
                         Cardinality::ZeroOrMore,
                         None,
-                    )],
-                    pairings: vec![participates(
-                        "arm_link",
-                        "v1",
-                        "arm",
-                        "arm",
-                        Cardinality::ZeroOrOne,
-                        None,
-                    )],
-                    pairing_observers: vec![observes(
-                        "arm_link",
-                        "v1",
-                        "controller",
-                        "watch",
-                        Cardinality::OneOrMore,
-                        Some("b".repeat(64).as_str()),
                     )],
                 },
             ),

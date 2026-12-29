@@ -2,7 +2,7 @@ use peppy::commands::stack::{
     LaunchSelection, LauncherArgs, StackTimeouts, resolve_rendered, write_selection_records,
 };
 use peppy::context::AppContext;
-use peppy::test_support::{InstanceLifetime, ServeCommandEmulation};
+use peppy::test_support::ServeCommandEmulation;
 use peppylib::MessengerHandle;
 use peppylib::messaging::SenderTarget;
 use std::io::{BufRead, BufReader};
@@ -800,7 +800,7 @@ pub(crate) fn link_target(target: &str) -> config::runtime::LinkTarget {
     target.parse().expect("a link target")
 }
 
-/// Builds the standard `node run` command used by pairing/observer e2e tests.
+/// Builds the standard `node run` command of a test.
 pub(crate) fn node_run_command(
     instance_id: &str,
     node: &str,
@@ -929,261 +929,12 @@ pub(crate) async fn emulate_cooperative_shutdown(
     });
 }
 
-/// A node declaring one `arm_link/v1` participant slot of the given
-/// `cardinality`, with the `interfaces.topics` entries the role owes: `emits`
-/// must cover the role's topics exactly, `consumes` names the counterpart's.
-/// `run_cmd` is a keep-alive so the daemon has a real process to own; the
-/// node's services are emulated in-process by the test. The keep-alive lasts
-/// as long as `instances`: the pairing tests drive long
-/// establish/stop/repair/remove sequences and every step needs its instances
-/// still in the stack.
-pub(crate) fn pairing_node_config(
-    name: &str,
-    role: &str,
-    link_id: &str,
-    cardinality: config::node::Cardinality,
-    instances: &InstanceLifetime,
-    pidfile: &std::path::Path,
-) -> String {
-    pairing_node_config_writing_pid_to(
-        name,
-        role,
-        link_id,
-        cardinality,
-        instances,
-        &format!("'{}'", pidfile.display()),
-    )
-}
-
-/// [`pairing_node_config`] with the pidfile as a shell word, so a node whose
-/// instances share one manifest can key the file on the instance: the
-/// working directory's name is the instance id, so
-/// `'<dir>/'$(basename \"$PWD\")'.pid'` names one file per instance.
-pub(crate) fn pairing_node_config_writing_pid_to(
-    name: &str,
-    role: &str,
-    link_id: &str,
-    cardinality: config::node::Cardinality,
-    instances: &InstanceLifetime,
-    pidfile_word: &str,
-) -> String {
-    let cardinality = cardinality.as_str();
-    let (emits, consumes) = arm_link_topics(role);
-    // Records the daemon-tracked pid ($$ is the shell it spawned) before
-    // waiting, so `emulate_cooperative_shutdown` can end this exact process.
-    let run_cmd = format!(
-        r#"["sh", "-c", "echo $$ > {pidfile_word}; {}"]"#,
-        instances.keep_alive_script()
-    );
-    format!(
-        r#"{{
-            peppy_schema: "node/v1",
-            manifest: {{
-                name: "{name}",
-                tag: "{TEST_NODE_TAG}",
-                description: ["A test node."],
-                depends_on: {{
-                    pairings: [
-                        {{ name: "arm_link", tag: "v1", role: "{role}", link_id: "{link_id}", cardinality: "{cardinality}" }}
-                    ]
-                }}
-            }},
-            interfaces: {{
-                topics: {{
-                    emits: [{{ link_id: "{link_id}", name: "{emits}" }}],
-                    consumes: [{{ link_id: "{link_id}", name: "{consumes}" }}]
-                }}
-            }},
-            execution: {{ language: "rust", run_cmd: {run_cmd} }}
-        }}"#
-    )
-}
-
-/// The `(emitted, consumed)` topic names of [`ARM_LINK_PAIRING`] for a role,
-/// so a manifest's entries stay in step with the document.
-pub(crate) fn arm_link_topics(role: &str) -> (&'static str, &'static str) {
-    match role {
-        "controller" => ("joint_commands", "joint_states"),
-        "arm" => ("joint_states", "joint_commands"),
-        other => panic!("arm_link declares no role `{other}`"),
-    }
-}
-
-/// Starts the in-process services an emulated pairing instance exposes (ready,
-/// health, shutdown) plus its `peer_update` endpoint, and hands back the
-/// pairing slot's set watch. For tests that drive several pairing instances
-/// through one launch and read the set each one is delivered.
-pub(crate) async fn emulate_pairing_node_services(
-    messenger: &MessengerHandle,
-    core_node_name: &str,
-    node_name: &str,
-    instance_id: &str,
-    link_id: &str,
-    cardinality: config::node::Cardinality,
-) -> tokio::sync::watch::Receiver<peppylib::messaging::PeerSetState> {
-    emulate_node_services(messenger, core_node_name, node_name, instance_id).await;
-
-    serve_peer_update(
-        messenger,
-        core_node_name,
-        node_name,
-        instance_id,
-        link_id,
-        cardinality,
-    )
-    .await
-}
-
-/// Emulates a spawned pairing instance's in-process services (ready, health,
-/// shutdown, `peer_update`) and hands back the pairing slot's set watch. Unlike
-/// [`emulate_pairing_node_services`] its shutdown ends the `run_cmd` process
-/// whose pid `pidfile` holds.
-pub(crate) async fn emulate_pairing_instance(
-    messenger: &MessengerHandle,
-    core_node_name: &str,
-    node_name: &str,
-    instance_id: &str,
-    link_id: &str,
-    cardinality: config::node::Cardinality,
-    pidfile: &std::path::Path,
-) -> tokio::sync::watch::Receiver<peppylib::messaging::PeerSetState> {
-    emulate_startup_services(messenger, core_node_name, node_name, instance_id).await;
-    emulate_cooperative_shutdown(
-        messenger,
-        core_node_name,
-        node_name,
-        instance_id,
-        pidfile.to_path_buf(),
-    )
-    .await;
-
-    serve_peer_update(
-        messenger,
-        core_node_name,
-        node_name,
-        instance_id,
-        link_id,
-        cardinality,
-    )
-    .await
-}
-
-/// The channels a node's processor hands a slot-update service, one per
-/// declared slot.
-pub(crate) type SlotChannels<S> =
-    Arc<std::collections::BTreeMap<String, peppylib::services::slot_update::SlotChannel<S>>>;
-
-/// The watches that read those channels, keyed by the slot's link id.
-pub(crate) type SlotWatches<S> =
-    std::collections::BTreeMap<String, tokio::sync::watch::Receiver<S>>;
-
-/// Serves `peer_update` for one pairing slot of the given cardinality and
-/// hands back the watch that reads what the daemon delivers to it.
-pub(crate) async fn serve_peer_update(
-    messenger: &MessengerHandle,
-    core_node_name: &str,
-    node_name: &str,
-    instance_id: &str,
-    link_id: &str,
-    cardinality: config::node::Cardinality,
-) -> tokio::sync::watch::Receiver<peppylib::messaging::PeerSetState> {
-    let (slots, rx) = pairing_slot_channel(link_id, cardinality);
-    peppylib::services::peer_update::listen_for_peer_update(
-        messenger,
-        core_node_name,
-        instance_id,
-        test_node_target(node_name),
-        slots,
-    )
-    .await
-    .expect("peer_update service should start");
-    rx
-}
-
-/// One pairing slot's channel, declared `cardinality` as a node's processor
-/// seeds it from the manifest, and the watch that reads it.
-pub(crate) fn pairing_slot_channel(
-    link_id: &str,
-    cardinality: config::node::Cardinality,
-) -> (
-    SlotChannels<peppylib::messaging::PeerSetState>,
-    tokio::sync::watch::Receiver<peppylib::messaging::PeerSetState>,
-) {
-    let (tx, rx) = tokio::sync::watch::channel(peppylib::messaging::PeerSetState::empty());
-    let slots = Arc::new(std::collections::BTreeMap::from([(
-        link_id.to_string(),
-        peppylib::services::slot_update::SlotChannel::new(cardinality, tx),
-    )]));
-    (slots, rx)
-}
-
-/// One `zero_or_more` observer slot channel per link id, as a node's
-/// processor seeds them, and the watches that read them, keyed by link id.
-pub(crate) fn observer_slot_channels(
-    link_ids: &[&str],
-) -> (
-    SlotChannels<peppylib::messaging::ObservationState>,
-    SlotWatches<peppylib::messaging::ObservationState>,
-) {
-    let mut senders = std::collections::BTreeMap::new();
-    let mut receivers = std::collections::BTreeMap::new();
-    for link_id in link_ids {
-        let (tx, rx) =
-            tokio::sync::watch::channel(peppylib::messaging::ObservationState::unregistered());
-        senders.insert(
-            link_id.to_string(),
-            peppylib::services::slot_update::SlotChannel::new(
-                config::node::Cardinality::ZeroOrMore,
-                tx,
-            ),
-        );
-        receivers.insert(link_id.to_string(), rx);
-    }
-    (Arc::new(senders), receivers)
-}
-
-/// A minimal two-role pairing document, shared by the pairing e2e tests
-/// (`node_pair`, `node_observe`, `repo_refresh`, `node_sync`).
-pub(crate) const ARM_LINK_PAIRING: &str = r#"{
-    peppy_schema: "pairing/v1",
-    manifest: { name: "arm_link", tag: "v1", description: ["A test pairing."] },
-    roles: ["controller", "arm"],
-    topics: [
-        {
-            emitted_by: "controller",
-            name: "joint_commands",
-            description: "A test topic.",
-            qos_profile: "reliable",
-            message_format: { target_positions: { $type: "array", $items: "f64", $length: 3 } }
-        },
-        {
-            emitted_by: "arm",
-            name: "joint_states",
-            description: "A test topic.",
-            qos_profile: "sensor_data",
-            message_format: { positions: { $type: "array", $items: "f64", $length: 3 } }
-        }
-    ]
-}"#;
-
 /// Publishes `root`'s `peppy_repository.json5`, which is what a repository
 /// offers a daemon. Call it once the repository holds every item the test
 /// expects refresh to find.
 pub(crate) fn publish_repo_index(root: &std::path::Path) {
     core_node::publish_repository_index(root)
         .expect("a well-formed test repository can be published");
-}
-
-/// Seeds the daemon's `repositories.json5` with one fs repo containing the
-/// `arm_link` pairing doc and refreshes, so the doc lands in the daemon's
-/// pairing cache.
-pub(crate) fn seed_pairing_repo(
-    serve: &ServeCommandEmulation,
-    ctx: &Arc<AppContext>,
-    repo_dir: &std::path::Path,
-) {
-    std::fs::write(repo_dir.join("arm_link.json5"), ARM_LINK_PAIRING).expect("write pairing doc");
-    seed_docs_repo(serve, ctx, repo_dir);
 }
 
 /// `repo add SOURCE [--ref REF]` at the default priority and id.
@@ -1222,7 +973,7 @@ pub(crate) fn write_fs_repositories(serve: &ServeCommandEmulation, repo_dirs: &[
     std::fs::write(conf_dir.join("repositories.json5"), repos_content).expect("write repos");
 }
 
-/// The general form of [`seed_pairing_repo`]: publishes whatever documents
+/// Publishes whatever documents
 /// the caller already wrote into `repo_dir`, points the daemon at it as its
 /// single fs repo, and refreshes so every doc lands in the daemon's caches.
 pub(crate) fn seed_docs_repo(

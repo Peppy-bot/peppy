@@ -1,21 +1,18 @@
 use crate::Result;
 use crate::services::federation::SliceOwnership;
-use crate::services::node::ObservationCoordinator;
 use crate::services::node::gate::StackBusy;
 use crate::services::node::topic_watch::consumed_owner;
 use crate::services::response::failure;
 use config::failure_kind::PeppyFailureKind;
 use config::node::{InterfaceKind as ConfigKind, NodeConfig};
-use config::runtime::{ObservedPeer, ProducerRef};
+use config::runtime::ProducerRef;
 use core_node_api::encoding::{
-    InterfaceKind, ObservationTargets, PairingTopic, StackLink, StackLinksRequest,
-    StackLinksResponse, TopicOwnerKind,
+    InterfaceKind, StackLink, StackLinksRequest, StackLinksResponse, TopicOwnerKind,
 };
 use core_node_api::{InstanceState, ServiceId, names};
-use node_stack::{NodeStack, Pairing, TrackedNodeInstance, pairing_slot_view};
+use node_stack::{NodeStack, TrackedNodeInstance};
 use peppylib::messaging::{SenderTarget, ServiceAnswer, ServiceRequestContext};
 use peppylib::{MessengerHandle, ServiceMessenger};
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use tokio::task::JoinHandle;
 use tracing::debug;
@@ -26,7 +23,6 @@ pub(crate) async fn listen_for_stack_links(
     instance_id: &str,
     node_name: &str,
     node_stack: Arc<NodeStack>,
-    observation: Arc<ObservationCoordinator>,
     ownership: Arc<SliceOwnership>,
 ) -> Result<JoinHandle<Result<()>>> {
     let mut endpoint = ServiceMessenger::listen(
@@ -46,7 +42,6 @@ pub(crate) async fn listen_for_stack_links(
                     &core_node,
                     &instance_id,
                     &node_stack,
-                    &observation,
                     &ownership,
                     &context,
                 ))
@@ -60,7 +55,6 @@ fn answer(
     core_node: &str,
     instance_id: &str,
     node_stack: &NodeStack,
-    observation: &ObservationCoordinator,
     ownership: &SliceOwnership,
     context: &ServiceRequestContext,
 ) -> ServiceAnswer {
@@ -72,7 +66,7 @@ fn answer(
     );
     let links = ownership
         .stack
-        .read_unchanged(|| stack_links(core_node, node_stack, observation))
+        .read_unchanged(|| stack_links(core_node, node_stack))
         .map_err(StackBusy::failure)?;
     StackLinksResponse {
         core_node: core_node.to_owned(),
@@ -83,28 +77,12 @@ fn answer(
     .map_err(|e| failure(PeppyFailureKind::AttemptFailed, e))
 }
 
-fn stack_links(
-    core_node: &str,
-    node_stack: &NodeStack,
-    observation: &ObservationCoordinator,
-) -> Vec<StackLink> {
-    let pairs = node_stack.live_pairs();
-    let observations = observation.snapshot();
-    let empty = BTreeMap::new();
+fn stack_links(core_node: &str, node_stack: &NodeStack) -> Vec<StackLink> {
     let mut links = Vec::new();
     for handle in node_stack.snapshot() {
         let entity = handle.read();
         for instance in entity.instances() {
-            let slots = observations
-                .get(instance.instance_id().as_str())
-                .unwrap_or(&empty);
-            links.extend(instance_links(
-                core_node,
-                entity.config(),
-                instance,
-                &pairs,
-                slots,
-            ));
+            links.extend(instance_links(core_node, entity.config(), instance));
         }
     }
     links
@@ -114,19 +92,13 @@ fn instance_links(
     core_node: &str,
     config: &NodeConfig,
     instance: &TrackedNodeInstance,
-    pairs: &[Pairing],
-    observations: &BTreeMap<String, ObservationTargets>,
 ) -> Vec<StackLink> {
     let mut links = Vec::new();
     let manifest = &config.manifest;
-    let Some(deps) = &manifest.depends_on else {
-        return links;
-    };
     if instance.state() != InstanceState::Running {
         return links;
     }
     let consumer = ProducerRef::new(core_node, instance.instance_id().as_str());
-    let slots = pairing_slot_view(core_node, &consumer.instance_id, &deps.pairings, pairs);
     for (section, kind) in [
         (ConfigKind::Topic, InterfaceKind::Topic),
         (ConfigKind::Service, InterfaceKind::Service),
@@ -137,7 +109,10 @@ fn instance_links(
             else {
                 continue;
             };
-            let mut connect = |producer: &ProducerRef, pairing| {
+            let Some(bound) = instance.slot_bindings().get(link_id) else {
+                continue;
+            };
+            for producer in bound.producers() {
                 let (source, target) = match kind {
                     InterfaceKind::Topic => (producer, &consumer),
                     InterfaceKind::Service | InterfaceKind::Action => (&consumer, producer),
@@ -151,41 +126,7 @@ fn instance_links(
                     owner_tag: owner_tag.to_owned(),
                     name: name.trim().to_owned(),
                     link_id: link_id.to_owned(),
-                    pairing,
                 });
-            };
-            if owner_kind != TopicOwnerKind::Pairing {
-                let Some(bound) = instance.slot_bindings().get(link_id) else {
-                    continue;
-                };
-                for producer in bound.producers() {
-                    connect(producer, None);
-                }
-                continue;
-            }
-            if let Some(slot) = slots.get(link_id) {
-                for peer in &slot.peers {
-                    connect(
-                        &peer.peer,
-                        Some(PairingTopic {
-                            source_link_id: peer.peer_link_id.clone(),
-                            peer: Some(ObservedPeer {
-                                peer: consumer.clone(),
-                                peer_link_id: link_id.to_owned(),
-                            }),
-                        }),
-                    );
-                }
-            } else if let Some(targets) = observations.get(link_id) {
-                for target in targets {
-                    connect(
-                        &target.source,
-                        Some(PairingTopic {
-                            source_link_id: target.source_link_id.clone(),
-                            peer: target.peer.clone(),
-                        }),
-                    );
-                }
             }
         }
     }
@@ -226,7 +167,6 @@ fn command_links(
                     owner_tag: slot.tag.clone(),
                     name: topic.name().to_owned(),
                     link_id: slot.link_id.clone(),
-                    pairing: None,
                 })
             })
         })

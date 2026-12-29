@@ -3,15 +3,13 @@
 //! Ctrl-C.
 //!
 //! The command subscribes to the topic by its key, as a client with no node,
-//! so it needs no slot that a launcher binds: a contract topic or a topic of
-//! the node's own from the instance alone, and a pairing topic as an
-//! observer of every pair that the instance's slot holds. It decodes each
-//! message with the format of the pinned manifest. A topic that retains its
-//! newest messages gives them first. An echo that writes slower than the
-//! topic publishes, for example on a paused terminal, skips the oldest
-//! messages it did not print, so it never holds up the instance.
+//! so it needs no slot that a launcher binds. It decodes each message with
+//! the format of the pinned manifest. A topic that retains its newest messages
+//! gives them first. An echo that writes slower than the topic publishes, for
+//! example on a paused terminal, skips the oldest messages it did not print,
+//! so it never holds up the instance.
 
-use super::interfaces::{Member, MemberAddress, SelectedMember};
+use super::interfaces::{Member, SelectedMember};
 use super::json_lines::{is_closed_by_reader, write_json_line};
 use crate::commands::action_poll::{CtrlC, Interrupts};
 use crate::context::AppContext;
@@ -20,7 +18,7 @@ use config::node::{InterfaceKind, NativeEmittedTopic};
 use config::runtime::LinkTarget;
 use peppy_codec::MessageCodec;
 use peppy_codec::consumer::{ConsumerIdentity, MemberBinding, TopicConsumer};
-use peppylib::messaging::{MessengerHandle, ProducerRef};
+use peppylib::messaging::{MessengerHandle, ProducerRef, SenderTarget};
 use std::io::Write;
 use std::sync::Arc;
 use tracing::warn;
@@ -97,7 +95,7 @@ pub(crate) struct TopicEcho {
     /// The full name of the topic, which the messages of the command name.
     name: String,
     topic: NativeEmittedTopic,
-    address: MemberAddress,
+    target: SenderTarget,
     producer: ProducerRef,
     codec: MessageCodec,
 }
@@ -119,7 +117,7 @@ impl TopicEcho {
         Ok(Self {
             name,
             topic: topic.clone(),
-            address: selected.address.clone(),
+            target: selected.target.clone(),
             producer: selected.producer.clone(),
             codec,
         })
@@ -131,42 +129,23 @@ impl TopicEcho {
         messenger: &MessengerHandle,
         caller: &ConsumerIdentity,
     ) -> Result<TopicConsumer> {
-        let subscribed = match &self.address {
-            MemberAddress::Interface { target } => {
-                TopicConsumer::of_producer(
-                    messenger,
-                    caller,
-                    &self.binding(target),
-                    &self.producer,
-                    self.topic.qos_profile.clone(),
-                    self.topic.retention,
-                    self.codec.clone(),
-                )
-                .await
-            }
-            MemberAddress::Pairing { target, link_id } => {
-                TopicConsumer::of_pairing_producer(
-                    messenger,
-                    caller,
-                    &self.binding(target),
-                    &self.producer,
-                    link_id,
-                    self.topic.qos_profile.clone(),
-                    self.codec.clone(),
-                )
-                .await
-            }
+        let binding = MemberBinding {
+            target: self.target.clone(),
+            member: self.topic.name.clone(),
         };
+        let subscribed = TopicConsumer::of_producer(
+            messenger,
+            caller,
+            &binding,
+            &self.producer,
+            self.topic.qos_profile.clone(),
+            self.topic.retention,
+            self.codec.clone(),
+        )
+        .await;
         subscribed.map_err(|error| {
             Error::ExecutionFailed(format!("Cannot subscribe to `{}`: {error}", self.name))
         })
-    }
-
-    fn binding(&self, target: &peppylib::messaging::SenderTarget) -> MemberBinding {
-        MemberBinding {
-            target: target.clone(),
-            member: self.topic.name.clone(),
-        }
     }
 
     /// Writes each message `consumer` receives to `out` as a JSON line until
@@ -221,7 +200,7 @@ mod tests {
     use crate::commands::action_poll::test_support::presses_on_demand;
     use config::node::{QoSProfile, TopicRetention};
     use peppylib::Payload;
-    use peppylib::messaging::{PeerInfo, SenderTarget, TopicMessenger, TopicPublisher};
+    use peppylib::messaging::{TopicMessenger, TopicPublisher};
     use serde_json::{Value, json};
     use tokio::sync::mpsc;
 
@@ -355,43 +334,6 @@ mod tests {
         .await;
 
         assert_eq!(lines, [json!({"count": "18446744073709551615"})]);
-    }
-
-    /// A pairing topic is received as an observer of the pairs that the
-    /// instance's slot holds, with no slot of a node of its own: it hears
-    /// the emissions to the peer of each pair.
-    #[tokio::test]
-    async fn the_echo_of_a_pairing_topic_prints_each_message() {
-        let messenger = mock_messenger().await;
-        let peer = PeerInfo {
-            producer: ProducerRef::new("robot-8", "controller_inst"),
-            peer_link_id: "arm".to_owned(),
-        };
-        let publisher = TopicMessenger::declare_pairing_publisher(
-            &messenger,
-            CORE_NODE,
-            INSTANCE,
-            SenderTarget::pairing("arm_link", "v1").expect("a target"),
-            "controller",
-            "joint_states",
-            QoSProfile::SensorData,
-            &peer,
-        )
-        .await
-        .expect("the publisher is declared");
-
-        let lines = echoed(
-            &echo_of("joint_states"),
-            &messenger,
-            &publisher,
-            vec![payload(
-                r#"{ positions: { $type: "array", $items: "f64" } }"#,
-                &json!({"positions": [1.0, 2.0]}),
-            )],
-        )
-        .await;
-
-        assert_eq!(lines, [json!({"positions": [1.0, 2.0]})]);
     }
 
     #[test]

@@ -50,11 +50,6 @@ use testcontainers::runners::AsyncBuilder;
 use tokio::sync::OnceCell;
 
 const TIMEOUT: Duration = Duration::from_mins(1);
-/// How long a check that a restart asks for no pair waits once the restart
-/// is listed running. A restart asks for its held pairs after it tells its
-/// observers and watchers it runs; every daemon of the fixture answers both
-/// at once, so a request's run-log line lands well inside this wait.
-const PAIR_REQUEST_QUIET: Duration = Duration::from_secs(5);
 
 const IMAGE_OVERRIDE_ENV: &str = "PEPPY_MULTI_DAEMON_E2E_IMAGE";
 const MANAGED_ROUTER_PORT: u16 = 7447;
@@ -1559,22 +1554,23 @@ const COPIES_ONLY_LAUNCHER: &str = r#"{
 
 const PARTS_FLEET_LAUNCHER_FILE: &str = "parts_fleet.json5";
 /// A station robot whose parts can run away from its base: the base is an
-/// arm and a leader that pairs into the stack's hub, the `commander` axis
-/// brings the pad commander that drives the arm, which the option deploys,
-/// and the `watcher` axis brings an observer of the leader's pair.
+/// arm and a limb that joins the set of the stack's limb driver, the
+/// `commander` axis brings the pad commander that drives the arm, which the
+/// option deploys, and the `watcher` axis brings a reader of the limb.
 const PARTS_FLEET_LAUNCHER: &str = r#"{
   peppy_schema: "launcher/v1",
   description: ["A test launcher."],
-  deployments: [{ source: { name: "pairing_hub", tag: "v1" },
-    instances: [{ instance_id: "hub_inst" }] }],
+  deployments: [{ source: { name: "limb_driver", tag: "v1" },
+    instances: [{ instance_id: "driver_inst" }] }],
   components: [{ name: "robot", cardinality: "zero_or_more", options: {
     station: {
       deployments: [
         { source: { name: "isolation_arm", tag: "v1" }, instances: [{ instance_id: "arm_inst" }] },
-        { source: { name: "pairing_leader", tag: "v1" },
-          instances: [{ instance_id: "leader_inst", arguments: { value: 1.0 }, links: { hub: "hub_inst" } }] },
+        { source: { name: "driven_limb", tag: "v1" },
+          instances: [{ instance_id: "limb_inst", arguments: { value: 1.0 } }] },
         { commander: "pad" }
       ],
+      adjustments: [{ target: "driver_inst", add_links: { limbs: ["limb_inst"] } }],
       components: [
         { name: "commander", provides: ["commander_inst"], options: {
           pad: { deployments: [{ source: { name: "isolation_commander", tag: "v1" },
@@ -1582,7 +1578,7 @@ const PARTS_FLEET_LAUNCHER: &str = r#"{
         } },
         { name: "watcher", cardinality: "zero_or_one", options: {
           watch: { deployments: [{ source: { name: "set_watch", tag: "v1" },
-            instances: [{ instance_id: "watch_inst", links: { arms: [], leaders: ["leader_inst/hub"] } }] }] }
+            instances: [{ instance_id: "watch_inst", links: { arms: [], limbs: ["limb_inst"] } }] }] }
         } }
       ]
     }
@@ -1615,21 +1611,54 @@ const WATCHED_COPY_LAUNCHER: &str = r#"{
   } }]
 }"#;
 
-const PAIRING_FLEET_LAUNCHER_FILE: &str = "pairing_fleet.json5";
-const RESTART_FLEET_LAUNCHER_FILE: &str = "restart_fleet.json5";
-/// The pairing fleet under a stack-wide `on_failure` policy: the hub and
-/// every leader that joins come back after a crash, under the same ids.
-const RESTART_FLEET_LAUNCHER: &str = r#"{
+const LATER_PLANNER_LAUNCHER_FILE: &str = "later_planner.json5";
+/// The policy of the split-compute launcher with its recorder on the cloud
+/// machine, and a planner that joins the running stack.
+const LATER_PLANNER_LAUNCHER: &str = r#"{
   peppy_schema: "launcher/v1",
   description: ["A test launcher."],
-  framework: { restart: "on_failure" },
-  deployments: [{ source: { name: "pairing_hub", tag: "v1" },
-    instances: [{ instance_id: "hub_inst" }] }],
-  components: [{ name: "leader", cardinality: "zero_or_more", options: {
-    limb: { deployments: [{ source: { name: "pairing_leader", tag: "v1" },
-      instances: [{ instance_id: "leader_inst", links: { hub: "hub_inst" } }] }] }
+  core_nodes: ["cloud_inference"],
+  deployments: [
+    { source: { name: "uvc_camera_python_mock", tag: "v1" }, instances: [{ instance_id: "wrist_cam_inst" }] },
+    { source: { name: "my_python_robot_arm", tag: "v1" }, instances: [{ instance_id: "arm_inst" }] },
+    { source: { name: "reactive_policy", tag: "v1" },
+      instances: [{ instance_id: "reflex_inst", links: { camera: "wrist_cam_inst", arm: "arm_inst" } }] },
+    { source: { name: "episode_recorder", tag: "v1" },
+      instances: [{ instance_id: "recorder_inst", core_node: "cloud_inference",
+                    links: { execution: "reflex_inst" } }] }
+  ],
+  components: [{ name: "planner", cardinality: "zero_or_more", options: {
+    vla: { deployments: [{ source: { name: "deliberative_planner", tag: "v1" },
+      instances: [{ instance_id: "planner_inst",
+                    links: { scene: "wrist_cam_inst", deliberation: "reflex_inst" } }] }] }
   } }]
 }"#;
+
+const LIMB_FLEET_LAUNCHER_FILE: &str = "limb_fleet.json5";
+const RESTART_FLEET_LAUNCHER_FILE: &str = "restart_fleet.json5";
+/// One driver that writes to every limb of a `zero_or_more` slot, and a limb
+/// axis whose copies join that set from whichever machine they are placed on.
+/// Every limb needs a value of its own, which the join sets. `framework` is
+/// the stack-wide policy of the launch.
+fn limb_fleet_launcher(framework: &str) -> String {
+    format!(
+        r#"{{
+  peppy_schema: "launcher/v1",
+  description: ["A test launcher."],
+  framework: {framework},
+  deployments: [{{ source: {{ name: "limb_driver", tag: "v1" }},
+    instances: [{{ instance_id: "driver_inst" }}] }}],
+  components: [{{ name: "limb", cardinality: "zero_or_more", options: {{
+    driven: {{
+      deployments: [{{ source: {{ name: "driven_limb", tag: "v1" }},
+        instances: [{{ instance_id: "limb_inst" }}] }}],
+      adjustments: [{{ target: "driver_inst", add_links: {{ limbs: ["limb_inst"] }} }}]
+    }}
+  }} }}]
+}}"#
+    )
+}
+
 const RESTART_BOUND_LAUNCHER_FILE: &str = "restart_bound.json5";
 /// The camera of [`RESTART_BOUND_LAUNCHER`].
 const BOUND_CAMERA: &str = "bound_cam_inst";
@@ -1650,19 +1679,6 @@ const RESTART_BOUND_LAUNCHER: &str = r#"{
                     arguments: { video_duration_seconds: 20 },
                     links: { camera: "bound_cam_inst" } }] },
   ],
-}"#;
-/// One hub holding a pair per leader through a `zero_or_more` slot, and a
-/// leader axis whose copies pair into it from whichever machine they are
-/// placed on. Every leader needs a value of its own, which the join sets.
-const PAIRING_FLEET_LAUNCHER: &str = r#"{
-  peppy_schema: "launcher/v1",
-  description: ["A test launcher."],
-  deployments: [{ source: { name: "pairing_hub", tag: "v1" },
-    instances: [{ instance_id: "hub_inst" }] }],
-  components: [{ name: "leader", cardinality: "zero_or_more", options: {
-    limb: { deployments: [{ source: { name: "pairing_leader", tag: "v1" },
-      instances: [{ instance_id: "leader_inst", links: { hub: "hub_inst" } }] }] }
-  } }]
 }"#;
 
 /// A launch that starts one idle gate per daemon, deploys the copy the test
@@ -2110,77 +2126,40 @@ fn instance_restarts(listed: &str, core_node: &str, instance_id: &str) -> Option
 /// Polls `daemon`'s own section until `instance_id` is `running` with
 /// `restarts` restarts.
 async fn wait_for_restarts(daemon: &Daemon, core_node: &str, instance_id: &str, restarts: u64) {
-    wait_for_listed_restarts(
-        daemon,
-        Some(core_node),
-        core_node,
-        instance_id,
-        restarts,
-        TIMEOUT,
-    )
-    .await;
+    wait_for_listed_restarts(daemon, Some(core_node), core_node, instance_id, restarts).await;
 }
 
-/// Waits up to `bound` until `stack list --json` on `daemon`, aimed at
-/// `target` or at the whole federation, shows `instance_id` of `core_node`
-/// running with `restarts` restarts.
+/// Waits until `stack list --json` on `daemon`, aimed at `target` or at the
+/// whole federation, shows `instance_id` of `core_node` running with
+/// `restarts` restarts, or panics after `TIMEOUT`.
 async fn wait_for_listed_restarts(
     daemon: &Daemon,
     target: Option<&str>,
     core_node: &str,
     instance_id: &str,
     restarts: u64,
-    bound: Duration,
 ) {
     let args: Vec<&str> = match target {
         Some(target) => vec!["stack", "list", "--json", "--core-node", target],
         None => vec!["stack", "list", "--json"],
     };
-    wait_for_listing_within(
-        daemon,
-        &args,
-        &format!("`{instance_id}` to run with {restarts} restarts"),
-        bound,
-        |listed| {
-            instance_restarts(listed, core_node, instance_id)
-                == Some(("running".to_owned(), restarts))
-        },
-    )
-    .await;
-}
-
-/// Runs `peppy` with `args` on `daemon` until it succeeds with an output
-/// `ready` accepts, or panics after `TIMEOUT` naming `what` it waited for.
-async fn wait_for_listing(
-    daemon: &Daemon,
-    args: &[&str],
-    what: &str,
-    ready: impl Fn(&str) -> bool,
-) {
-    wait_for_listing_within(daemon, args, what, TIMEOUT, ready).await;
-}
-
-/// [`wait_for_listing`] for as long as `bound`.
-async fn wait_for_listing_within(
-    daemon: &Daemon,
-    args: &[&str],
-    what: &str,
-    bound: Duration,
-    ready: impl Fn(&str) -> bool,
-) {
     let started = Instant::now();
     let mut last = String::new();
-    while started.elapsed() < bound {
-        let listed = daemon.peppy(args).await;
+    while started.elapsed() < TIMEOUT {
+        let listed = daemon.peppy(&args).await;
         let succeeded = listed.success();
         last = listed.text;
-        if succeeded && ready(&last) {
+        if succeeded
+            && instance_restarts(&last, core_node, instance_id)
+                == Some(("running".to_owned(), restarts))
+        {
             return;
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
     panic!(
-        "timed out waiting for {what} on {}; last listing:\n{last}",
+        "timed out waiting for `{instance_id}` to run with {restarts} restarts on {}; last \
+         listing:\n{last}",
         daemon.name
     );
 }
@@ -2284,12 +2263,13 @@ impl Substrate {
             (NAMED_FLEET_LAUNCHER_FILE, NAMED_FLEET_LAUNCHER.to_owned()),
             (COPIES_ONLY_LAUNCHER_FILE, COPIES_ONLY_LAUNCHER.to_owned()),
             (
-                PAIRING_FLEET_LAUNCHER_FILE,
-                PAIRING_FLEET_LAUNCHER.to_owned(),
+                LATER_PLANNER_LAUNCHER_FILE,
+                LATER_PLANNER_LAUNCHER.to_owned(),
             ),
+            (LIMB_FLEET_LAUNCHER_FILE, limb_fleet_launcher("{}")),
             (
                 RESTART_FLEET_LAUNCHER_FILE,
-                RESTART_FLEET_LAUNCHER.to_owned(),
+                limb_fleet_launcher(r#"{ restart: "on_failure" }"#),
             ),
             (
                 RESTART_BOUND_LAUNCHER_FILE,
@@ -2810,17 +2790,17 @@ async fn a_federated_launch_places_each_instance_on_its_wired_core_node() {
         .cloud
         .wait_for_node_log("planner_inst", "first frame received across the boundary")
         .await;
-    // Pairing: the policy and the planner hold each other across the boundary,
-    // and each side sees what the other sent.
+    // Two-way contract: the planner has the write access of the policy on the
+    // other machine, and the policy takes its subgoals.
     federation
         .robot
         .wait_for_node_log("reflex_inst", "adopted subgoal")
         .await;
-    // Observation: the recorder taps the executor side of that pairing from a
-    // third machine-local vantage, without joining it.
+    // Reader: the recorder reads the policy across the same boundary, next to
+    // the planner that writes to it.
     federation
         .cloud
-        .wait_for_node_log("recorder_inst", "observing execution")
+        .wait_for_node_log("recorder_inst", "recording execution")
         .await;
 
     // A `stack reset` on the coordinator tears down both slices, because the
@@ -2841,6 +2821,44 @@ async fn a_federated_launch_places_each_instance_on_its_wired_core_node() {
     ] {
         daemon.wait_until_holding_none(instances).await;
     }
+}
+
+/// A recorder on the cloud machine counts the situations of the policy on the
+/// robot while the stack has no planner, and the policy takes the subgoals of a
+/// planner that joins the cloud machine after that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recorder_counts_situations_across_machines_before_a_planner_starts() {
+    let federation = start_federation("peppy-fed-reader").await;
+    let cloud = federation.cloud_core_node.as_str();
+    require_success(
+        federation
+            .robot
+            .peppy(&[
+                "stack",
+                "launch",
+                "--place",
+                &format!("cloud_inference@{cloud}"),
+                &container_launcher(LATER_PLANNER_LAUNCHER_FILE),
+            ])
+            .await,
+        "launch the policy and its recorder",
+    );
+    federation
+        .cloud
+        .wait_for_node_log("recorder_inst", "servoing on subgoal none")
+        .await;
+
+    require_success(
+        federation
+            .robot
+            .peppy(&["stack", "join", &format!("vla:later@{cloud}")])
+            .await,
+        "join the planner",
+    );
+    federation
+        .robot
+        .wait_for_node_log("reflex_inst", "adopted subgoal 1 of later_planner_inst")
+        .await;
 }
 
 /// The nodes the split-compute launcher runs on the robot and on the cloud
@@ -5190,10 +5208,10 @@ fn growing_gates_launcher() -> String {
     )
 }
 
-/// A hub every leader pairs into, a consuming instance on the coordinator and
-/// an observing instance on the peer, both `set_watch` with empty
-/// `zero_or_more` slots, and a `fleet` axis whose copies bring a leader and an
-/// arm and add them to the two watches' sets.
+/// A driver of every limb, a watch on the coordinator and a watch on the peer,
+/// both `set_watch` with empty `zero_or_more` slots, and a `fleet` axis whose
+/// copies bring a limb and an arm and add them to the sets of the driver and
+/// of the two watches.
 fn set_watch_launcher() -> String {
     format!(
         r#"{{
@@ -5201,27 +5219,28 @@ fn set_watch_launcher() -> String {
   description: ["A test launcher."],
   core_nodes: ["{PEER_LABEL}"],
   deployments: [
-    {{ source: {{ name: "pairing_hub", tag: "v1" }}, instances: [{{ instance_id: "hub_inst" }}] }},
+    {{ source: {{ name: "limb_driver", tag: "v1" }}, instances: [{{ instance_id: "driver_inst" }}] }},
     {{ source: {{ name: "my_python_robot_arm", tag: "v1" }},
       instances: [{{ instance_id: "fixed_arm_inst" }}] }},
     {{ source: {{ name: "set_watch", tag: "v1" }}, instances: [
-      {{ instance_id: "consumer_inst", links: {{ arms: ["fixed_arm_inst"] }} }},
-      {{ instance_id: "observer_inst", core_node: "{PEER_LABEL}", links: {{ arms: ["fixed_arm_inst"] }} }}
+      {{ instance_id: "near_watch_inst", links: {{ arms: ["fixed_arm_inst"] }} }},
+      {{ instance_id: "far_watch_inst", core_node: "{PEER_LABEL}", links: {{ arms: ["fixed_arm_inst"] }} }}
     ] }}
   ],
   components: [{{ name: "fleet", cardinality: "zero_or_more", options: {{
     member: {{
       deployments: [
-        {{ source: {{ name: "pairing_leader", tag: "v1" }},
-          instances: [{{ instance_id: "leader_inst", arguments: {{ value: 1.0 }}, links: {{ hub: "hub_inst" }} }}] }},
+        {{ source: {{ name: "driven_limb", tag: "v1" }},
+          instances: [{{ instance_id: "limb_inst", arguments: {{ value: 1.0 }} }}] }},
         {{ source: {{ name: "my_python_robot_arm", tag: "v1" }},
           instances: [{{ instance_id: "arm_inst" }}] }}
       ],
       adjustments: [
-        {{ target: "consumer_inst",
-           add_links: {{ arms: ["arm_inst"], leaders: ["leader_inst/hub"] }} }},
-        {{ target: "observer_inst",
-           add_links: {{ arms: ["arm_inst"], leaders: ["leader_inst/hub"] }} }}
+        {{ target: "driver_inst", add_links: {{ limbs: ["limb_inst"] }} }},
+        {{ target: "near_watch_inst",
+           add_links: {{ arms: ["arm_inst"], limbs: ["limb_inst"] }} }},
+        {{ target: "far_watch_inst",
+           add_links: {{ arms: ["arm_inst"], limbs: ["limb_inst"] }} }}
       ]
     }}
   }} }}]
@@ -5753,36 +5772,38 @@ mod copy_traffic_oracle {
     }
 }
 
-/// How many states a leader has heard carrying `value`, from its log.
-async fn hearings(daemon: &Daemon, instance_id: &str, value: f64) -> usize {
+/// How many setpoints of `value` a limb has taken, from its log.
+async fn setpoints_taken(daemon: &Daemon, instance_id: &str, value: f64) -> usize {
     daemon
         .node_log(instance_id)
         .await
-        .matches(&format!("heard positions=[{value:?}, "))
+        .matches(&format!("took positions=[{value:?}, "))
         .count()
 }
 
-/// Polls until `instance_id` has heard more states carrying `value` than
-/// `before`: the pair is still carrying that leader's own stream.
-async fn wait_for_more_hearings(daemon: &Daemon, instance_id: &str, value: f64, before: usize) {
+/// Polls until `instance_id` has taken more setpoints of `value` than it had
+/// at the call: the driver drives that limb now.
+async fn wait_for_more_setpoints(daemon: &Daemon, instance_id: &str, value: f64) {
+    let before = setpoints_taken(daemon, instance_id, value).await;
     let started = Instant::now();
     while started.elapsed() < TIMEOUT {
-        if hearings(daemon, instance_id, value).await > before {
+        if setpoints_taken(daemon, instance_id, value).await > before {
             return;
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
-    panic!("{instance_id} heard no state carrying {value:?} after its neighbour left");
+    panic!("{instance_id} takes no further setpoint of {value:?}");
 }
 
-/// Across machines: a `zero_or_more` follower slot starts empty on the
-/// coordinator, three leaders pair into it one at a time, two of them from the
-/// second daemon, the hub lists them in join order and each leader hears only
-/// the states answered to it, removing the second leaves the other two paired
-/// and streaming, and rejoining under the same name pairs once.
+/// Across machines: the `zero_or_more` slot of a `while_linked` writer starts
+/// empty on the coordinator, three limbs join it one at a time, two of them
+/// from the second daemon, the driver holds them in join order and each limb
+/// takes only the setpoints sent to it, removing the second leaves the other
+/// two driven, and rejoining under the same name adds it once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_multi_slot_holds_one_pair_per_leader_across_daemons() {
-    let federation = start_federation("peppy-pairing-fleet").await;
+async fn one_writer_drives_the_limbs_of_copies_on_two_machines() {
+    let federation = start_federation("peppy-limb-fleet").await;
+    let robot = federation.robot_core_node.as_str();
     let cloud = federation.cloud_core_node.as_str();
     require_success(
         federation
@@ -5790,48 +5811,48 @@ async fn a_multi_slot_holds_one_pair_per_leader_across_daemons() {
             .peppy(&[
                 "stack",
                 "launch",
-                &container_launcher(PAIRING_FLEET_LAUNCHER_FILE),
+                &container_launcher(LIMB_FLEET_LAUNCHER_FILE),
             ])
             .await,
-        "launch the hub",
+        "launch the driver",
     );
     // The slot starts empty, with no link and no vacancy written.
     federation
         .robot
-        .wait_for_node_log("hub_inst", "[pairing-hub] up, peers=\n")
+        .wait_for_node_log("driver_inst", "[limb-driver] up, limbs=\n")
         .await;
 
-    let leaders: [(&str, f64, Option<&str>); 3] = [
+    let limbs: [(&str, f64, Option<&str>); 3] = [
         ("alpha", 1.0, None),
         ("bravo", 2.0, Some(cloud)),
         ("charlie", 3.0, Some(cloud)),
     ];
-    for (name, value, place) in leaders {
-        let argument = format!("leader_inst.value={value}");
+    for (name, value, place) in limbs {
+        let argument = format!("limb_inst.value={value}");
         let copy = match place {
-            Some(core_node) => format!("limb:{name}@{core_node}"),
-            None => format!("limb:{name}"),
+            Some(core_node) => format!("driven:{name}@{core_node}"),
+            None => format!("driven:{name}"),
         };
         let args = vec!["stack", "join", &copy, "--set-arguments", &argument];
-        require_success(federation.robot.peppy(&args).await, "join a leader");
-        // The hub hears this leader on a pair tagged with its copy.
+        require_success(federation.robot.peppy(&args).await, "join a limb");
+        // The driver hears this limb as a member of its copy.
         federation
             .robot
             .wait_for_node_log(
-                "hub_inst",
-                &format!("setpoint from {name}_leader_inst copy={name} positions=[{value:?}, "),
+                "driver_inst",
+                &format!("state from {name}_limb_inst copy={name} positions=[{value:?}, "),
             )
             .await;
     }
     federation
         .robot
         .wait_for_node_log(
-            "hub_inst",
-            "peers=alpha_leader_inst/alpha,bravo_leader_inst/bravo,charlie_leader_inst/charlie",
+            "driver_inst",
+            "limbs=alpha_limb_inst/alpha,bravo_limb_inst/bravo,charlie_limb_inst/charlie",
         )
         .await;
 
-    // Every leader hears its own value back, and nothing of another's.
+    // Every limb takes its own value back, and nothing of another's.
     let daemon_of = |name: &str| {
         if name == "alpha" {
             &federation.robot
@@ -5839,99 +5860,83 @@ async fn a_multi_slot_holds_one_pair_per_leader_across_daemons() {
             &federation.cloud
         }
     };
-    for (name, value, _) in leaders {
-        let instance = format!("{name}_leader_inst");
+    for (name, value, _) in limbs {
+        let instance = format!("{name}_limb_inst");
         let log = daemon_of(name)
-            .wait_for_node_log(&instance, &format!("heard positions=[{value:?}, "))
+            .wait_for_node_log(&instance, &format!("took positions=[{value:?}, "))
             .await;
-        for (other, other_value, _) in leaders {
+        assert!(
+            log.contains("from driver_inst\n"),
+            "{instance} names its writer:\n{log}"
+        );
+        for (other, other_value, _) in limbs {
             if other == name {
                 continue;
             }
             assert!(
-                !log.contains(&format!("heard positions=[{other_value:?}, ")),
-                "{instance} heard {other}'s states:\n{log}"
+                !log.contains(&format!("took positions=[{other_value:?}, ")),
+                "{instance} took the setpoints of {other}:\n{log}"
             );
         }
     }
 
-    // The coordinator lists every pair of the slot, each with the machine
-    // its leader runs on.
-    let listed = require_success(
-        federation
-            .robot
-            .stack_list(Some(&federation.robot_core_node))
-            .await,
-        "list the hub's pairs",
+    // The coordinator lists every limb of the slot, each with the machine it
+    // runs on.
+    let driven = async |what: &str| {
+        let listed = federation.robot.stack_list_json(what).await;
+        recorded_bindings(&coordinator_section(&listed, robot), "driver_inst", "limbs")
+    };
+    let bravo = format!("bravo_limb_inst@{cloud} [copy bravo/limb_inst]");
+    let alpha = format!("alpha_limb_inst@{robot} [copy alpha/limb_inst]");
+    let charlie = format!("charlie_limb_inst@{cloud} [copy charlie/limb_inst]");
+    assert_eq!(
+        driven("the driver's limbs").await,
+        [alpha.as_str(), &bravo, &charlie]
     );
-    for (name, place) in [
-        ("alpha", federation.robot_core_node.as_str()),
-        ("bravo", cloud),
-        ("charlie", cloud),
-    ] {
-        let row = format!("limbs ⇌ {name}_leader_inst:hub@{place}");
-        assert_eq!(listed.matches(&row).count(), 1, "{row} in:\n{listed}");
-    }
 
-    // Removing the second leaves the other two paired and streaming.
-    let alpha_before = hearings(&federation.robot, "alpha_leader_inst", 1.0).await;
-    let charlie_before = hearings(&federation.cloud, "charlie_leader_inst", 3.0).await;
+    // Removing the second leaves the other two driven.
     require_success(
         federation.robot.peppy(&["stack", "remove", "bravo"]).await,
-        "remove a leader",
+        "remove a limb",
     );
     federation
         .robot
         .wait_for_node_log(
-            "hub_inst",
-            "peers=alpha_leader_inst/alpha,charlie_leader_inst/charlie\n",
+            "driver_inst",
+            "limbs=alpha_limb_inst/alpha,charlie_limb_inst/charlie\n",
         )
         .await;
-    wait_for_more_hearings(&federation.robot, "alpha_leader_inst", 1.0, alpha_before).await;
-    wait_for_more_hearings(
-        &federation.cloud,
-        "charlie_leader_inst",
-        3.0,
-        charlie_before,
-    )
-    .await;
+    wait_for_more_setpoints(&federation.robot, "alpha_limb_inst", 1.0).await;
+    wait_for_more_setpoints(&federation.cloud, "charlie_limb_inst", 3.0).await;
 
-    // Rejoining under the same name pairs once, at the end of the set.
+    // Rejoining under the same name adds the limb once, at the end of the set.
     require_success(
         federation
             .robot
             .peppy(&[
                 "stack",
                 "join",
-                &format!("limb:bravo@{cloud}"),
+                &format!("driven:bravo@{cloud}"),
                 "--set-arguments",
-                "leader_inst.value=2",
+                "limb_inst.value=2",
             ])
             .await,
-        "rejoin a leader",
+        "rejoin a limb",
     );
     federation
         .robot
         .wait_for_node_log(
-            "hub_inst",
-            "peers=alpha_leader_inst/alpha,charlie_leader_inst/charlie,bravo_leader_inst/bravo",
+            "driver_inst",
+            "limbs=alpha_limb_inst/alpha,charlie_limb_inst/charlie,bravo_limb_inst/bravo",
         )
         .await;
     federation
         .cloud
-        .wait_for_node_log("bravo_leader_inst", "heard positions=[2.0, ")
+        .wait_for_node_log("bravo_limb_inst", "took positions=[2.0, ")
         .await;
-    let listed = require_success(
-        federation
-            .robot
-            .stack_list(Some(&federation.robot_core_node))
-            .await,
-        "list the hub's pairs after the rejoin",
-    );
     assert_eq!(
-        listed.matches("limbs ⇌ bravo_leader_inst:hub@").count(),
-        1,
-        "the rejoined leader holds one pair:\n{listed}"
+        driven("the driver's limbs after the rejoin").await,
+        [alpha.as_str(), &charlie, &bravo]
     );
 
     require_success(
@@ -5939,7 +5944,7 @@ async fn a_multi_slot_holds_one_pair_per_leader_across_daemons() {
             .robot
             .peppy(&["stack", "reset", "--federated"])
             .await,
-        "reset the pairing fleet",
+        "reset the limb fleet",
     );
 }
 
@@ -6023,8 +6028,7 @@ async fn copies_grow_and_shrink_sets_on_both_machines() {
                         && link.link_id == slot
                         && link.owner_kind == TopicOwnerKind::Node
                         && link.owner_name == owner
-                        && link.owner_tag == "v1"
-                        && link.pairing.is_none()),
+                        && link.owner_tag == "v1"),
                     "missing {source:?} to {target:?} via {name} on {host}: {links:?}"
                 );
                 expected += 1;
@@ -6121,75 +6125,41 @@ async fn copies_grow_and_shrink_sets_on_both_machines() {
     );
 }
 
-/// FRAMEWORK-137 across machines: under a stack-wide `on_failure` policy, a
-/// cross-daemon pair comes back after the leader restarts, after the hub
-/// restarts, and after both are killed at once. Each restart is a new
-/// process under the same id, counted in the listing, and the hub's log
-/// names the pair again each time. Once the leader is stopped on purpose,
-/// the hub's daemon forgets the pair, and the hub's next restart asks for
-/// none.
+/// Under a stack-wide `on_failure` policy, a writer drives its limb on another
+/// machine again after the limb restarts, after the writer restarts, and after
+/// both are killed at once. Each restart is a new process under the same id,
+/// counted in the listing. The writer also comes back while its limb is stopped
+/// on purpose.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_cross_daemon_pair_comes_back_after_either_or_both_respawn() {
-    let federation = start_federation("peppy-restart-pair").await;
+async fn a_writer_drives_its_limb_on_another_machine_after_either_or_both_respawn() {
+    let federation = start_federation("peppy-restart-limb").await;
     let robot = federation.robot_core_node.as_str();
     let cloud = federation.cloud_core_node.as_str();
-    launch_the_hub_and_join_a_leader(&federation).await;
-    let paired = HUB_PAIRED_WITH_THE_LEADER;
+    launch_the_driver_and_join_a_limb(&federation).await;
 
-    // The leader crashes: the hub sees the pair go, and the restarted leader
-    // requests it again.
-    federation.cloud.kill_node_process("pairing_leader").await;
-    wait_for_restarts(&federation.cloud, cloud, "bravo_leader_inst", 1).await;
-    wait_for_log_count(&federation.robot, "hub_inst", paired, 2).await;
-    let before = hearings(&federation.cloud, "bravo_leader_inst", 2.0).await;
-    wait_for_more_hearings(&federation.cloud, "bravo_leader_inst", 2.0, before).await;
+    federation.cloud.kill_node_process("driven_limb").await;
+    wait_for_restarts(&federation.cloud, cloud, "bravo_limb_inst", 1).await;
+    wait_for_more_setpoints(&federation.cloud, "bravo_limb_inst", 2.0).await;
 
-    // The hub crashes: the restarted hub requests the pair it held with the
-    // leader on the other machine.
-    federation.robot.kill_node_process("pairing_hub").await;
-    wait_for_restarts(&federation.robot, robot, "hub_inst", 1).await;
-    federation.robot.wait_for_node_log("hub_inst", paired).await;
-    let before = hearings(&federation.cloud, "bravo_leader_inst", 2.0).await;
-    wait_for_more_hearings(&federation.cloud, "bravo_leader_inst", 2.0, before).await;
+    federation.robot.kill_node_process("limb_driver").await;
+    wait_for_restarts(&federation.robot, robot, "driver_inst", 1).await;
+    wait_for_more_setpoints(&federation.cloud, "bravo_limb_inst", 2.0).await;
 
-    // Both crash at once: whichever runs first finds the other, and the pair
-    // is back.
-    federation.cloud.kill_node_process("pairing_leader").await;
-    federation.robot.kill_node_process("pairing_hub").await;
-    wait_for_restarts(&federation.cloud, cloud, "bravo_leader_inst", 2).await;
-    wait_for_restarts(&federation.robot, robot, "hub_inst", 2).await;
-    federation.robot.wait_for_node_log("hub_inst", paired).await;
-    let before = hearings(&federation.cloud, "bravo_leader_inst", 2.0).await;
-    wait_for_more_hearings(&federation.cloud, "bravo_leader_inst", 2.0, before).await;
+    federation.cloud.kill_node_process("driven_limb").await;
+    federation.robot.kill_node_process("limb_driver").await;
+    wait_for_restarts(&federation.cloud, cloud, "bravo_limb_inst", 2).await;
+    wait_for_restarts(&federation.robot, robot, "driver_inst", 2).await;
+    wait_for_more_setpoints(&federation.cloud, "bravo_limb_inst", 2.0).await;
 
-    let listed = require_success(
-        federation.robot.stack_list(Some(robot)).await,
-        "list the hub's pair after the restarts",
-    );
-    assert_eq!(
-        listed.matches("limbs ⇌ bravo_leader_inst:hub@").count(),
-        1,
-        "the restarted endpoints hold one pair:\n{listed}"
-    );
-
-    // The leader is stopped on purpose on its own machine: the hub's daemon
-    // hears the stop and forgets the pair, so the hub's next restart asks
-    // the leader's daemon for nothing.
     require_success(
         federation
             .cloud
-            .peppy(&["node", "stop", "bravo_leader_inst"])
+            .peppy(&["node", "stop", "bravo_limb_inst"])
             .await,
-        "stop the leader",
+        "stop the limb",
     );
-    federation.robot.kill_node_process("pairing_hub").await;
-    wait_for_restarts(&federation.robot, robot, "hub_inst", 3).await;
-    tokio::time::sleep(PAIR_REQUEST_QUIET).await;
-    let after_restart = federation.robot.node_log("hub_inst").await;
-    assert!(
-        !after_restart.contains("bravo_leader_inst"),
-        "the restarted hub asks for no pair with the stopped leader:\n{after_restart}"
-    );
+    federation.robot.kill_node_process("limb_driver").await;
+    wait_for_restarts(&federation.robot, robot, "driver_inst", 3).await;
     require_success(
         federation
             .robot
@@ -6263,68 +6233,22 @@ fn line_time(log: &str, marker: &str) -> jiff::Timestamp {
 }
 
 /// FRAMEWORK-137 with the coordinator down: a participant restarts its own
-/// instance while the coordinator's daemon is stopped, keeping the pair the
-/// unreachable hub did not take, and the coordinator, once started again,
-/// lists the participant's instance with the count in its `stack list
-/// --json`. The coordinator's daemon comes back without the hub, so the next
-/// restart asks for the pair again and the hub's daemon refuses it, which
-/// forgets it: a restart after that asks for nothing.
+/// instance while the coordinator's daemon is stopped, and the coordinator,
+/// once started again, lists the participant's instance with the count in its
+/// `stack list --json`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_participant_respawns_while_the_coordinator_is_down() {
     let federation = start_federation("peppy-restart-down").await;
     let cloud = federation.cloud_core_node.as_str();
-    launch_the_hub_and_join_a_leader(&federation).await;
+    launch_the_driver_and_join_a_limb(&federation).await;
 
     federation.robot.stop().await;
-    federation.cloud.kill_node_process("pairing_leader").await;
-    wait_for_restarts(&federation.cloud, cloud, "bravo_leader_inst", 1).await;
-    // The hub's daemon is down, so the pair the leader held is not made
-    // again; it stays held for the next restart.
-    let leader_log = federation
-        .cloud
-        .wait_for_node_log(
-            "bravo_leader_inst",
-            "; requested again when either end restarts",
-        )
-        .await;
-    assert!(
-        leader_log.contains("did not answer"),
-        "the pair waits on the hub's daemon:\n{leader_log}"
-    );
+    federation.cloud.kill_node_process("driven_limb").await;
+    wait_for_restarts(&federation.cloud, cloud, "bravo_limb_inst", 1).await;
 
     federation.robot.start().await;
     federation.robot.wait_until_serving().await;
-    wait_for_listed_restarts(
-        &federation.robot,
-        None,
-        cloud,
-        "bravo_leader_inst",
-        1,
-        TIMEOUT,
-    )
-    .await;
-
-    federation.cloud.kill_node_process("pairing_leader").await;
-    wait_for_restarts(&federation.cloud, cloud, "bravo_leader_inst", 2).await;
-    federation
-        .cloud
-        .wait_for_node_log("bravo_leader_inst", "; the pair is forgotten")
-        .await;
-    // The latest restart's own log, whatever attempt the backoff gives it.
-    let second_restart = federation.cloud.node_log("bravo_leader_inst").await;
-    assert!(
-        second_restart.contains("refused the pair"),
-        "the hub's daemon refuses the held pair:\n{second_restart}"
-    );
-
-    federation.cloud.kill_node_process("pairing_leader").await;
-    wait_for_restarts(&federation.cloud, cloud, "bravo_leader_inst", 3).await;
-    tokio::time::sleep(PAIR_REQUEST_QUIET).await;
-    let third_restart = federation.cloud.node_log("bravo_leader_inst").await;
-    assert!(
-        !third_restart.contains("not made again"),
-        "a forgotten pair is not asked for again:\n{third_restart}"
-    );
+    wait_for_listed_restarts(&federation.robot, None, cloud, "bravo_limb_inst", 1).await;
     require_success(
         federation
             .cloud
@@ -6334,39 +6258,9 @@ async fn a_participant_respawns_while_the_coordinator_is_down() {
     );
 }
 
-/// The hub's log line once it holds its pair with the leader
-/// [`launch_the_hub_and_join_a_leader`] joins.
-const HUB_PAIRED_WITH_THE_LEADER: &str = "peers=bravo_leader_inst/bravo\n";
-
-/// The file whose presence fails every start of the fixture `pairing_hub`
-/// on its machine (`START_GATE` in its `__main__.py`).
-const HUB_START_GATE: &str = "/tmp/pairing_hub_start_gate";
-
-/// How long the hub can take to run again once its start gate opens: the
-/// backoff's attempts its gate failed leave a wait of up to its 60 s
-/// ceiling, then its start.
-const GATED_RESTART_WAIT: Duration = Duration::from_mins(2);
-
-/// Waits until the hub on the coordinator runs with `restarts` restarts, up
-/// to [`GATED_RESTART_WAIT`], which a restart whose start gate held its
-/// attempts off needs.
-async fn wait_for_the_gated_hub(federation: &Federation, restarts: u64) {
-    let robot = federation.robot_core_node.as_str();
-    wait_for_listed_restarts(
-        &federation.robot,
-        Some(robot),
-        robot,
-        "hub_inst",
-        restarts,
-        GATED_RESTART_WAIT,
-    )
-    .await;
-}
-
-/// Launches the restart fleet's hub on the coordinator and joins a leader on
-/// the peer, and waits until the two are paired and carrying the leader's
-/// values.
-async fn launch_the_hub_and_join_a_leader(federation: &Federation) {
+/// Launches the restart fleet's driver on the coordinator and joins a limb on
+/// the peer, and waits until the limb takes the driver's setpoints.
+async fn launch_the_driver_and_join_a_limb(federation: &Federation) {
     require_success(
         federation
             .robot
@@ -6376,7 +6270,7 @@ async fn launch_the_hub_and_join_a_leader(federation: &Federation) {
                 &container_launcher(RESTART_FLEET_LAUNCHER_FILE),
             ])
             .await,
-        "launch the hub",
+        "launch the driver",
     );
     require_success(
         federation
@@ -6384,234 +6278,31 @@ async fn launch_the_hub_and_join_a_leader(federation: &Federation) {
             .peppy(&[
                 "stack",
                 "join",
-                &format!("limb:bravo@{}", federation.cloud_core_node),
+                &format!("driven:bravo@{}", federation.cloud_core_node),
                 "--set-arguments",
-                "leader_inst.value=2",
+                "limb_inst.value=2",
             ])
             .await,
-        "join a leader on the peer",
-    );
-    federation
-        .robot
-        .wait_for_node_log("hub_inst", HUB_PAIRED_WITH_THE_LEADER)
-        .await;
-    federation
-        .cloud
-        .wait_for_node_log("bravo_leader_inst", "heard positions=[2.0, ")
-        .await;
-}
-
-/// Closes the hub's start gate on `daemon`, so each start of its hub fails,
-/// or opens it again.
-async fn set_hub_start_gate(daemon: &Daemon, closed: bool) {
-    let command = if closed {
-        vec!["touch", HUB_START_GATE]
-    } else {
-        vec!["rm", "-f", HUB_START_GATE]
-    };
-    require_success(daemon.exec(command).await, "set the hub's start gate");
-}
-
-/// Polls `daemon`'s own section until `instance_id` shows a state other than
-/// `running`: its exit was recorded.
-async fn wait_until_not_running(daemon: &Daemon, core_node: &str, instance_id: &str) {
-    wait_for_listing(
-        daemon,
-        &["stack", "list", "--json", "--core-node", core_node],
-        &format!("`{instance_id}` to leave `running`"),
-        |listed| {
-            instance_restarts(listed, core_node, instance_id)
-                .is_some_and(|(state, _)| state != "running")
-        },
-    )
-    .await;
-}
-
-/// FRAMEWORK-137 across machines: a held pair whose peer is itself
-/// restarting stays held. The hub's starts fail while its gate is closed,
-/// so the leader's restart asks the hub's daemon for the pair while the hub
-/// waits for its next attempt or is in one the gate fails, and keeps the
-/// pair; the hub's own restart, once the gate opens, makes it again.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_held_pair_whose_peer_is_restarting_stays_held_across_machines() {
-    let federation = start_federation("peppy-restart-held").await;
-    let robot = federation.robot_core_node.as_str();
-    let cloud = federation.cloud_core_node.as_str();
-    launch_the_hub_and_join_a_leader(&federation).await;
-
-    set_hub_start_gate(&federation.robot, true).await;
-    federation.robot.kill_node_process("pairing_hub").await;
-    wait_until_not_running(&federation.robot, robot, "hub_inst").await;
-    federation.cloud.kill_node_process("pairing_leader").await;
-    wait_for_restarts(&federation.cloud, cloud, "bravo_leader_inst", 1).await;
-    federation
-        .cloud
-        .wait_for_node_log(
-            "bravo_leader_inst",
-            "; requested again when either end restarts",
-        )
-        .await;
-    let asked = federation.cloud.node_log("bravo_leader_inst").await;
-    let restarting = [
-        "pairing endpoint instance `hub_inst` is restarting, with no process to pair",
-        "`hub_inst` is starting again under its restart policy and asks for its pairs once it \
-         is running",
-    ];
-    assert!(
-        restarting.iter().any(|reason| asked.contains(reason))
-            && asked.contains("requested again when either end restarts"),
-        "the hub's daemon answers that the hub is restarting, and the leader keeps the pair:\n\
-         {asked}"
-    );
-
-    set_hub_start_gate(&federation.robot, false).await;
-    wait_for_the_gated_hub(&federation, 1).await;
-    federation
-        .robot
-        .wait_for_node_log("hub_inst", HUB_PAIRED_WITH_THE_LEADER)
-        .await;
-    let before = hearings(&federation.cloud, "bravo_leader_inst", 2.0).await;
-    wait_for_more_hearings(&federation.cloud, "bravo_leader_inst", 2.0, before).await;
-    require_success(
-        federation
-            .robot
-            .peppy(&["stack", "reset", "--federated"])
-            .await,
-        "reset the restart fleet",
-    );
-}
-
-/// FRAMEWORK-137 across machines: a held pair another link displaced is not
-/// taken back. While the hub's gate holds its restarts off, a second hub on
-/// the leader's machine links to the leader's one-peer slot; the hub's
-/// restart then asks the leader's daemon for its pair, which refuses it
-/// since the leader keeps it no longer, and the hub forgets it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_held_pair_another_link_displaced_is_refused_across_machines() {
-    const SPARE_HUB: &str = "spare_hub_inst";
-    let federation = start_federation("peppy-restart-displaced").await;
-    let robot = federation.robot_core_node.as_str();
-    let cloud = federation.cloud_core_node.as_str();
-    launch_the_hub_and_join_a_leader(&federation).await;
-    // The fixture tree is mounted read-only, and an add syncs its source, so
-    // the second hub is added from a copy.
-    let hub_source = "/tmp/spare_pairing_hub";
-    require_success(
-        federation
-            .cloud
-            .exec(vec![
-                "cp",
-                "-r",
-                &format!("{CONTAINER_FIXTURE_REPO}/nodes/pairing_hub"),
-                hub_source,
-            ])
-            .await,
-        "copy the fixture hub on the leader's machine",
-    );
-    // Its sync reads the pairing contract from this machine's cache.
-    require_success(
-        federation.cloud.peppy(&["repo", "refresh"]).await,
-        "refresh the leader's machine's repositories",
-    );
-    require_success(
-        federation
-            .cloud
-            .peppy(&["node", "add", hub_source, "--build"])
-            .await,
-        "add a second hub on the leader's machine",
-    );
-    let held_by_the_hub = "hub ⇌ hub_inst:limbs@";
-    let listed = require_success(
-        federation.cloud.stack_list(Some(cloud)).await,
-        "list the leader's pair",
-    );
-    assert!(
-        listed.contains(held_by_the_hub),
-        "the leader is paired with the hub:\n{listed}"
-    );
-
-    set_hub_start_gate(&federation.robot, true).await;
-    federation.robot.kill_node_process("pairing_hub").await;
-    wait_until_not_running(&federation.robot, robot, "hub_inst").await;
-    // The hub's exit dissolves the pair on the leader's daemon, which frees
-    // the leader's slot for another link.
-    wait_for_listing(
-        &federation.cloud,
-        &["stack", "list", "--core-node", cloud],
-        "the leader's daemon to dissolve the pair of the exited hub",
-        |listed| !listed.contains(held_by_the_hub),
-    )
-    .await;
-    require_success(
-        federation
-            .cloud
-            .peppy(&[
-                "node",
-                "run",
-                "pairing_hub:v1",
-                "-i",
-                SPARE_HUB,
-                "--link",
-                "limbs@bravo_leader_inst/hub",
-            ])
-            .await,
-        "link a second hub to the leader",
+        "join a limb on the peer",
     );
     federation
         .cloud
-        .wait_for_node_log(SPARE_HUB, "peers=bravo_leader_inst/")
+        .wait_for_node_log("bravo_limb_inst", "took positions=[2.0, ")
         .await;
-
-    set_hub_start_gate(&federation.robot, false).await;
-    wait_for_the_gated_hub(&federation, 1).await;
-    federation
-        .robot
-        .wait_for_node_log("hub_inst", "; the pair is forgotten")
-        .await;
-    let asked = federation.robot.node_log("hub_inst").await;
-    assert!(
-        asked.contains("`bravo_leader_inst` keeps no pair with `hub_inst` to make again"),
-        "the leader's daemon refuses the pair the second hub displaced:\n{asked}"
-    );
-    let listed = require_success(
-        federation.cloud.stack_list(Some(cloud)).await,
-        "list the leader's pair after the refusal",
-    );
-    assert!(
-        listed.contains(&format!("hub ⇌ {SPARE_HUB}:limbs@")) && !listed.contains(held_by_the_hub),
-        "the second hub keeps the leader's slot:\n{listed}"
-    );
-    // The hub forgot the pair: its next restart asks the leader's daemon for
-    // nothing.
-    federation.robot.kill_node_process("pairing_hub").await;
-    wait_for_the_gated_hub(&federation, 2).await;
-    tokio::time::sleep(PAIR_REQUEST_QUIET).await;
-    let asked_again = federation.robot.node_log("hub_inst").await;
-    assert!(
-        !asked_again.contains("bravo_leader_inst"),
-        "the hub's next restart asks for no pair with the leader:\n{asked_again}"
-    );
-    require_success(
-        federation
-            .robot
-            .peppy(&["stack", "reset", "--federated"])
-            .await,
-        "reset the restart fleet",
-    );
 }
 
-/// With real nodes on two machines: a consuming instance on the coordinator and
-/// an observing instance on the peer both start with empty `zero_or_more`
-/// slots; two copies join, one of them on the peer, and both instances read the
-/// copies' members in join order and receive their emissions tagged with the
-/// member that sent them; removing one copy leaves the other; rejoining under
+/// With real nodes on two machines: a watch on the coordinator and a watch on
+/// the peer both start with empty `zero_or_more` slots; two copies join, one of
+/// them on the peer, and both watches read the copies' members in join order,
+/// receive what each arm emits and what each limb is commanded, each tagged with
+/// the member; removing one copy leaves the other; rejoining under
 /// the same name appears once, at the end, and is heard again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn joined_copies_grow_the_sets_a_consumer_and_an_observer_read() {
+async fn joined_copies_grow_the_sets_that_watches_on_two_machines_read() {
     let federation = start_federation("peppy-set-watch").await;
     let cloud = federation.cloud_core_node.clone();
-    let consumer = &federation.robot;
-    let observer = &federation.cloud;
+    let near = &federation.robot;
+    let far = &federation.cloud;
     require_success(
         federation
             .robot
@@ -6625,11 +6316,11 @@ async fn joined_copies_grow_the_sets_a_consumer_and_an_observer_read() {
             .await,
         "launch the watches",
     );
-    for (daemon, instance) in [(consumer, "consumer_inst"), (observer, "observer_inst")] {
+    for (daemon, instance) in [(near, "near_watch_inst"), (far, "far_watch_inst")] {
         daemon
             .wait_for_node_log(
                 instance,
-                "[set-watch] members arms=[fixed_arm_inst:none] leaders=[]\n",
+                "[set-watch] members arms=[fixed_arm_inst:none] limbs=[]\n",
             )
             .await;
         // The member the boot config seeded is subscribed like any other.
@@ -6654,23 +6345,23 @@ async fn joined_copies_grow_the_sets_a_consumer_and_an_observer_read() {
     );
     // Each member names the copy its instance belongs to, on both machines;
     // the launcher-bound arm belongs to none.
-    consumer
+    near
         .wait_for_node_log(
-            "consumer_inst",
+            "near_watch_inst",
             "members arms=[fixed_arm_inst:none,alpha_arm_inst:alpha/arm_inst,bravo_arm_inst:bravo/arm_inst] \
-              leaders=[alpha_leader_inst,bravo_leader_inst]\n",
+              limbs=[alpha_limb_inst:alpha/limb_inst,bravo_limb_inst:bravo/limb_inst]\n",
         )
         .await;
-    observer
+    far
         .wait_for_node_log(
-            "observer_inst",
+            "far_watch_inst",
             "members arms=[fixed_arm_inst:none,alpha_arm_inst:alpha/arm_inst,bravo_arm_inst:bravo/arm_inst] \
-              leaders=[alpha_leader_inst,bravo_leader_inst]\n",
+              limbs=[alpha_limb_inst:alpha/limb_inst,bravo_limb_inst:bravo/limb_inst]\n",
         )
         .await;
     for name in ["alpha", "bravo"] {
-        for (daemon, instance) in [(consumer, "consumer_inst"), (observer, "observer_inst")] {
-            for member in [format!("{name}_arm_inst"), format!("{name}_leader_inst")] {
+        for (daemon, instance) in [(near, "near_watch_inst"), (far, "far_watch_inst")] {
+            for member in [format!("{name}_arm_inst"), format!("{name}_limb_inst")] {
                 daemon
                     .wait_for_node_log(instance, &format!("received from {member}\n"))
                     .await;
@@ -6682,16 +6373,16 @@ async fn joined_copies_grow_the_sets_a_consumer_and_an_observer_read() {
         federation.robot.peppy(&["stack", "remove", "alpha"]).await,
         "remove alpha",
     );
-    consumer
+    near
         .wait_for_node_log(
-            "consumer_inst",
-            "members arms=[fixed_arm_inst:none,bravo_arm_inst:bravo/arm_inst] leaders=[bravo_leader_inst]\n",
+            "near_watch_inst",
+            "members arms=[fixed_arm_inst:none,bravo_arm_inst:bravo/arm_inst] limbs=[bravo_limb_inst:bravo/limb_inst]\n",
         )
         .await;
-    observer
+    far
         .wait_for_node_log(
-            "observer_inst",
-            "members arms=[fixed_arm_inst:none,bravo_arm_inst:bravo/arm_inst] leaders=[bravo_leader_inst]\n",
+            "far_watch_inst",
+            "members arms=[fixed_arm_inst:none,bravo_arm_inst:bravo/arm_inst] limbs=[bravo_limb_inst:bravo/limb_inst]\n",
         )
         .await;
 
@@ -6702,34 +6393,22 @@ async fn joined_copies_grow_the_sets_a_consumer_and_an_observer_read() {
             .await,
         "rejoin alpha on the coordinator",
     );
-    consumer
+    near
         .wait_for_node_log(
-            "consumer_inst",
+            "near_watch_inst",
             "members arms=[fixed_arm_inst:none,bravo_arm_inst:bravo/arm_inst,alpha_arm_inst:alpha/arm_inst] \
-              leaders=[bravo_leader_inst,alpha_leader_inst]\n",
+              limbs=[bravo_limb_inst:bravo/limb_inst,alpha_limb_inst:alpha/limb_inst]\n",
         )
         .await;
-    observer
+    far
         .wait_for_node_log(
-            "observer_inst",
+            "far_watch_inst",
             "members arms=[fixed_arm_inst:none,bravo_arm_inst:bravo/arm_inst,alpha_arm_inst:alpha/arm_inst] \
-              leaders=[bravo_leader_inst,alpha_leader_inst]\n",
+              limbs=[bravo_limb_inst:bravo/limb_inst,alpha_limb_inst:alpha/limb_inst]\n",
         )
         .await;
-    wait_for_log_count(
-        consumer,
-        "consumer_inst",
-        "received from alpha_arm_inst\n",
-        2,
-    )
-    .await;
-    wait_for_log_count(
-        observer,
-        "observer_inst",
-        "received from alpha_leader_inst\n",
-        2,
-    )
-    .await;
+    wait_for_log_count(near, "near_watch_inst", "received from alpha_arm_inst\n", 2).await;
+    wait_for_log_count(far, "far_watch_inst", "received from alpha_limb_inst\n", 2).await;
 
     require_success(
         federation
@@ -6738,7 +6417,7 @@ async fn joined_copies_grow_the_sets_a_consumer_and_an_observer_read() {
             .await,
         "reset the federation",
     );
-    for (daemon, instance) in [(consumer, "consumer_inst"), (observer, "observer_inst")] {
+    for (daemon, instance) in [(near, "near_watch_inst"), (far, "far_watch_inst")] {
         daemon.wait_until_holding_none(&[instance]).await;
     }
 }
@@ -6955,8 +6634,8 @@ async fn a_copy_runs_a_part_on_another_machine_and_lists_itself_as_its_recipe() 
     assert_holds_exactly(
         &local,
         robot,
-        &["hub_inst", "alpha_commander_inst"],
-        &["alpha_arm_inst", "alpha_leader_inst"],
+        &["driver_inst", "alpha_commander_inst"],
+        &["alpha_arm_inst", "alpha_limb_inst"],
     );
     let remote = require_success(
         federation.cloud.stack_list(Some(cloud)).await,
@@ -6965,8 +6644,8 @@ async fn a_copy_runs_a_part_on_another_machine_and_lists_itself_as_its_recipe() 
     assert_holds_exactly(
         &remote,
         cloud,
-        &["alpha_arm_inst", "alpha_leader_inst"],
-        &["alpha_commander_inst", "hub_inst"],
+        &["alpha_arm_inst", "alpha_limb_inst"],
+        &["alpha_commander_inst", "driver_inst"],
     );
     let listed = federation
         .robot
@@ -7001,7 +6680,7 @@ async fn a_copy_runs_a_part_on_another_machine_and_lists_itself_as_its_recipe() 
     );
     for (instance, on) in [
         ("alpha_commander_inst", String::new()),
-        ("alpha_leader_inst", format!(" on `{cloud}`")),
+        ("alpha_limb_inst", format!(" on `{cloud}`")),
         ("alpha_arm_inst", format!(" on `{cloud}`")),
     ] {
         assert!(
@@ -7017,7 +6696,7 @@ async fn a_copy_runs_a_part_on_another_machine_and_lists_itself_as_its_recipe() 
         .await;
     federation
         .cloud
-        .wait_until_holding_none(&["alpha_arm_inst", "alpha_leader_inst"])
+        .wait_until_holding_none(&["alpha_arm_inst", "alpha_limb_inst"])
         .await;
 
     // The listed line is the recipe: the copy it adds again is the same copy
@@ -7061,7 +6740,7 @@ async fn a_copy_runs_a_part_on_another_machine_and_lists_itself_as_its_recipe() 
         federation.robot.stack_list(Some(robot)).await,
         "robot stack",
     );
-    assert_holds_exactly(&local, robot, &["hub_inst"], &["gamma_arm_inst"]);
+    assert_holds_exactly(&local, robot, &["driver_inst"], &["gamma_arm_inst"]);
 }
 
 /// A join whose part cannot start rolls back on every machine it reached:
@@ -7088,7 +6767,7 @@ async fn a_failed_part_rolls_the_base_back_on_the_peer() {
     assert!(!failed.text.contains("cleanup failed"), "{}", failed.text);
     federation
         .cloud
-        .wait_until_holding_none(&["beta_arm_inst", "beta_leader_inst"])
+        .wait_until_holding_none(&["beta_arm_inst", "beta_limb_inst"])
         .await;
     let listed = federation.robot.stack_list_json("after the rollback").await;
     assert!(
@@ -7134,7 +6813,7 @@ async fn a_removal_stops_what_it_reaches_when_a_machine_of_the_copy_is_gone() {
     );
     federation
         .robot
-        .wait_until_holding_none(&["bravo_arm_inst", "bravo_leader_inst"])
+        .wait_until_holding_none(&["bravo_arm_inst", "bravo_limb_inst"])
         .await;
 
     // The part's machine, then the base's machine, goes away.
@@ -7174,7 +6853,7 @@ async fn a_removal_stops_what_it_reaches_when_a_machine_of_the_copy_is_gone() {
     );
     federation
         .robot
-        .wait_until_holding_none(&["alpha_arm_inst", "alpha_leader_inst"])
+        .wait_until_holding_none(&["alpha_arm_inst", "alpha_limb_inst"])
         .await;
 
     let removed = require_success(
@@ -7225,19 +6904,19 @@ async fn a_launch_places_a_copy_and_its_part_on_two_stations() {
     assert_holds_exactly(
         &held(&fleet.station_a, FLEET_STATION_A_CORE_NODE).await,
         FLEET_STATION_A_CORE_NODE,
-        &["alpha_arm_inst", "alpha_leader_inst"],
+        &["alpha_arm_inst", "alpha_limb_inst"],
         &["alpha_commander_inst"],
     );
     assert_holds_exactly(
         &held(&fleet.station_b, FLEET_STATION_B_CORE_NODE).await,
         FLEET_STATION_B_CORE_NODE,
         &["alpha_commander_inst"],
-        &["alpha_arm_inst", "alpha_leader_inst"],
+        &["alpha_arm_inst", "alpha_limb_inst"],
     );
     assert_holds_exactly(
         &held(&fleet.coordinator, FLEET_COORDINATOR_CORE_NODE).await,
         FLEET_COORDINATOR_CORE_NODE,
-        &["hub_inst"],
+        &["driver_inst"],
         &["alpha_arm_inst", "alpha_commander_inst"],
     );
 
@@ -7255,7 +6934,7 @@ async fn a_launch_places_a_copy_and_its_part_on_two_stations() {
     );
     fleet
         .station_a
-        .wait_until_holding_none(&["alpha_arm_inst", "alpha_leader_inst"])
+        .wait_until_holding_none(&["alpha_arm_inst", "alpha_limb_inst"])
         .await;
     fleet
         .station_b

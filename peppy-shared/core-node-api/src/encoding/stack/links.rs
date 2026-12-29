@@ -2,11 +2,9 @@
 //! consumers, including sources on other daemons and silent publishers.
 
 use capnp::message::Builder;
-use config::runtime::{ObservedPeer, ProducerRef};
+use config::runtime::ProducerRef;
 
-use crate::encoding::node::{
-    read_instance_address, read_observed_peer, write_instance_address, write_observed_peer,
-};
+use crate::encoding::node::{read_instance_address, write_instance_address};
 use crate::encoding::{
     InterfaceKind, TopicOwnerKind, Wire, capnp_list_len, decode_message, encode_message,
     required_text,
@@ -60,11 +58,6 @@ pub struct StackLinksResponse {
 ///
 /// For a topic, match `source` and the owner kind, name, tag and topic
 /// name to the publisher in [`StackTopicsResponse`](crate::encoding::StackTopicsResponse).
-/// For a pairing, parse the publisher's `keyexpr` with `pmi::TopicPublishKey::parse`.
-/// Match the key's `link_id` to [`PairingTopic::source_link_id`].
-/// If [`PairingTopic::peer`] is `None`, include every recipient of that slot.
-/// Otherwise, match the key's `to_peer` to the selected recipient by core
-/// node, instance ID and slot.
 ///
 /// At `target`, read `rate_hz` from each subscription source with that
 /// `keyexpr`. A missing rate is distinct from a measured zero.
@@ -78,15 +71,6 @@ pub struct StackLink {
     pub owner_tag: String,
     pub name: String,
     pub link_id: String,
-    pub pairing: Option<PairingTopic>,
-}
-
-/// A participant receives publications addressed to its own slot. An
-/// observer follows one such peer or every peer of the source slot (`None`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PairingTopic {
-    pub source_link_id: String,
-    pub peer: Option<ObservedPeer>,
 }
 
 impl StackLink {
@@ -101,19 +85,11 @@ impl StackLink {
         link.set_owner_kind(match self.owner_kind {
             TopicOwnerKind::Node => stack_link::OwnerKind::Node,
             TopicOwnerKind::Contract => stack_link::OwnerKind::Contract,
-            TopicOwnerKind::Pairing => stack_link::OwnerKind::Pairing,
         });
         link.set_owner_name(&self.owner_name);
         link.set_owner_tag(&self.owner_tag);
         link.set_name(&self.name);
         link.set_link_id(&self.link_id);
-        if let Some(pairing) = &self.pairing {
-            let mut wire = link.init_pairing();
-            wire.set_source_link_id(&pairing.source_link_id);
-            if let Some(peer) = &pairing.peer {
-                write_observed_peer(wire.init_peer(), peer);
-            }
-        }
     }
 
     fn read(link: stack_link::Reader<'_>) -> Result<Self> {
@@ -125,28 +101,6 @@ impl StackLink {
         let owner_kind = match link.get_owner_kind()? {
             stack_link::OwnerKind::Node => TopicOwnerKind::Node,
             stack_link::OwnerKind::Contract => TopicOwnerKind::Contract,
-            stack_link::OwnerKind::Pairing => TopicOwnerKind::Pairing,
-        };
-        let pairing = match (owner_kind, kind, link.has_pairing()) {
-            (TopicOwnerKind::Pairing, InterfaceKind::Topic, true) => {
-                let wire = link.get_pairing()?;
-                Some(PairingTopic {
-                    source_link_id: required_text(
-                        wire.get_source_link_id()?.to_str()?,
-                        "sourceLinkId",
-                    )?,
-                    peer: wire
-                        .has_peer()
-                        .then(|| read_observed_peer(wire.get_peer()?, "StackLink"))
-                        .transpose()?,
-                })
-            }
-            (TopicOwnerKind::Pairing, _, _) | (_, _, true) => {
-                return Err(Error::Decoding(
-                    "only pairing topics must carry a source slot".into(),
-                ));
-            }
-            _ => None,
         };
         Ok(Self {
             source: read_instance_address(link.get_source()?, "StackLink source")?,
@@ -157,7 +111,6 @@ impl StackLink {
             owner_tag: required_text(link.get_owner_tag()?.to_str()?, "ownerTag")?,
             name: required_text(link.get_name()?.to_str()?, "name")?,
             link_id: required_text(link.get_link_id()?.to_str()?, "linkId")?,
-            pairing,
         })
     }
 }
@@ -225,51 +178,31 @@ mod tests {
     }
 
     #[test]
-    fn links_preserve_the_call_direction_and_pairing_recipient() {
-        let source = ProducerRef::new("alpha", "arm");
-        let target = ProducerRef::new("bravo", "arm");
-        let link = StackLink {
-            source,
-            target,
-            kind: InterfaceKind::Topic,
-            owner_kind: TopicOwnerKind::Pairing,
-            owner_name: "joint_link".into(),
-            owner_tag: "v1".into(),
-            name: "command".into(),
-            link_id: "watch".into(),
-            pairing: Some(PairingTopic {
-                source_link_id: "leader".into(),
-                peer: Some(ObservedPeer {
-                    peer: ProducerRef::new("bravo", "motor"),
-                    peer_link_id: "control".into(),
-                }),
-            }),
-        };
-        let call = |kind| StackLink {
-            source: link.target.clone(),
-            target: link.source.clone(),
+    fn links_preserve_the_direction_of_a_topic_and_of_a_call() {
+        let writer = ProducerRef::new("alpha", "commander");
+        let device = ProducerRef::new("bravo", "arm").at("arms/left".parse().unwrap());
+        let link = |kind| StackLink {
+            source: writer.clone(),
+            target: device.clone(),
             kind,
             owner_kind: TopicOwnerKind::Contract,
-            owner_name: "motion".into(),
+            owner_name: "arm_motion".into(),
             owner_tag: "v2".into(),
             name: "move_arm".into(),
             link_id: "arm".into(),
-            pairing: None,
         };
-        let mut response = StackLinksResponse {
+        let response = StackLinksResponse {
             core_node: "bravo".into(),
             instance_id: "daemon".into(),
             links: vec![
-                call(InterfaceKind::Service),
-                call(InterfaceKind::Action),
-                link,
+                link(InterfaceKind::Topic),
+                link(InterfaceKind::Service),
+                link(InterfaceKind::Action),
             ],
         };
         assert_eq!(
             StackLinksResponse::decode(&response.encode().unwrap()).unwrap(),
             response
         );
-        response.links.last_mut().unwrap().pairing = None;
-        StackLinksResponse::decode(&response.encode().unwrap()).unwrap_err();
     }
 }

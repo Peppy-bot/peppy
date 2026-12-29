@@ -49,7 +49,4 @@ mod capnp_generated;
 
 // capnpc writes paths that start at the crate root (`crate::<name>_capnp`), so
 // the generated modules are in scope here.
-use capnp_generated::{
-    action_cancel_capnp, binding_update_capnp, endpoints_capnp, health_capnp,
-    observation_update_capnp, peer_update_capnp, slot_update_capnp,
-};
+use capnp_generated::{action_cancel_capnp, binding_update_capnp, endpoints_capnp, health_capnp};

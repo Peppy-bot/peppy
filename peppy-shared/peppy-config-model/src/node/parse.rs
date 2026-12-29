@@ -1,10 +1,10 @@
 use super::types::{
-    ContractDependency, DependsOn, DocumentKind, Execution, InterfaceKind, Interfaces, Manifest,
-    NodeConfig, writer_slots,
+    ContractDependency, DependsOn, Execution, InterfaceKind, Interfaces, Manifest, NodeConfig,
+    writer_slots,
 };
 use crate::{
     common::ParameterSchema,
-    consts::{normalize_tag, wire_segment_reserved_char},
+    consts::normalize_tag,
     error::{ParsingError, Result},
     internal::fingerprint::ManifestFingerprint,
     parsing::read_non_empty_file,
@@ -15,25 +15,15 @@ use std::path::Path;
 /// Validates the manifest's link namespace and implements claims:
 ///
 /// - Rejects duplicate `link_id`s across the combined
-///   nodes/contracts/daemon/pairings/implements set. `link_id` is the shared
-///   identity for all of them: consumed topics/services/actions resolve their
-///   producer by `link_id` alone, produced entries resolve their implements
-///   slot the same way, pairing slots are addressed by `link_id` in
-///   `--link`/`pairings:`, and a daemon target is scoped by `link_id` in
-///   `daemon_scopes`, so a collision either silently overwrites a resolution
-///   or binds the wrong slot.
+///   nodes/contracts/daemon/implements set. `link_id` is the shared identity
+///   for all of them: consumed topics/services/actions resolve their producer
+///   by `link_id` alone, produced entries resolve their slot the same way,
+///   and a daemon target is scoped by `link_id` in `daemon_scopes`, so a
+///   collision either silently overwrites a resolution or binds the wrong
+///   slot.
 /// - Rejects two daemon targets of one daemon interface: a call names no
 ///   daemon target, so the daemon reads each call of an interface against
 ///   the one scope of that interface that the instance has.
-/// - Rejects pairing `link_ids` that are not wire-safe segments. A participant
-///   slot `link_id` is stamped verbatim into the producer-side `link_id` segment
-///   of every publish keyexpr, so it holds no character that a wire segment
-///   refuses ([`wire_segment_reserved_char`], the rule `pmi::wire::Segment`
-///   applies too). The field deserializer refuses a `link_id` with no ASCII
-///   letter or digit before this check, which covers the wire sentinels `*`,
-///   `**` and `_`. An observer `link_id` is a local resolution name only (never
-///   stamped on the wire), but it is held to the same rule so both pairing
-///   forms share one parser.
 /// - Rejects two contracts in `manifest.implements` whose tags differ and
 ///   sanitize to one (`v1` and `v-1`): the wire and the generated code name a
 ///   contract by its sanitized tag. One contract in several slots is fine, since
@@ -49,15 +39,6 @@ fn validate_manifest_links(manifest: &Manifest) -> Result<()> {
     }
 
     if let Some(depends_on) = &manifest.depends_on {
-        for link_id in depends_on.pairing_link_ids() {
-            if let Some(reserved) = wire_segment_reserved_char(link_id) {
-                return Err(ParsingError::PairingLinkIdReservedChar {
-                    link_id: link_id.to_owned(),
-                    reserved,
-                }
-                .into());
-            }
-        }
         validate_daemon_targets(depends_on)?;
     }
 
@@ -102,23 +83,22 @@ fn validate_daemon_targets(depends_on: &DependsOn) -> Result<()> {
 /// `sha256` resolves when the node is added, so only the add can find that
 /// it resolves to other bytes than a pinned one. A `sha256` that does not
 /// parse is left to the add, which names it.
-fn validate_document_pins(manifest: &Manifest) -> Result<()> {
-    let mut pinned: HashMap<(DocumentKind, &str, &str), ManifestFingerprint> = HashMap::new();
-    for reference in manifest.document_references() {
+fn validate_contract_pins(manifest: &Manifest) -> Result<()> {
+    let mut pinned: HashMap<(&str, &str), ManifestFingerprint> = HashMap::new();
+    for reference in manifest.contract_references() {
         let Some(sha256) = reference
             .sha256
             .and_then(|sha256| ManifestFingerprint::parse(sha256).ok())
         else {
             continue;
         };
-        match pinned.entry((reference.kind, reference.name, reference.tag)) {
+        match pinned.entry((reference.name, reference.tag)) {
             Entry::Vacant(slot) => {
                 slot.insert(sha256);
             }
             Entry::Occupied(first) if *first.get() == sha256 => {}
             Entry::Occupied(first) => {
-                return Err(ParsingError::DocumentPinnedTwice {
-                    kind: reference.kind,
+                return Err(ParsingError::ContractPinnedTwice {
                     name: reference.name.to_owned(),
                     tag: reference.tag.to_owned(),
                     first: first.get().to_string(),
@@ -135,14 +115,11 @@ fn validate_document_pins(manifest: &Manifest) -> Result<()> {
 /// produced/consumed interface entries:
 ///
 /// - A `topics.emits` entry's `link_id` must name a `manifest.implements`
-///   slot, a `depends_on.contracts` slot or a participant
-///   `depends_on.pairings` slot: a node declares the topics that its side of a
-///   contract, or its role of a pairing, emits. An observer slot plays no role
-///   and emits nothing, so naming one gets a targeted error.
-///   `services.exposes` and `actions.exposes` admit implements slots only,
-///   because the implementer alone serves the services and actions of a
-///   contract and a pairing document declares topics only. Naming any other
-///   `depends_on` slot, or nothing at all, gets a dedicated error each.
+///   slot or a `depends_on.contracts` slot: a node declares the topics that
+///   its side of a contract emits. `services.exposes` and `actions.exposes`
+///   admit implements slots only, because the implementer alone serves the
+///   services and actions of a contract. Naming any other `depends_on` slot,
+///   or nothing at all, gets a dedicated error each.
 /// - A consumed service or action must not name an implements slot (those are
 ///   produced, not consumed). A consumed topic may: it is a topic that the
 ///   consumers of the contract emit. Resolution against `depends_on` stays in
@@ -153,9 +130,8 @@ fn validate_document_pins(manifest: &Manifest) -> Result<()> {
 ///   document-backed entry may share a name (they are namespaced apart in
 ///   modules, schema keys, and wire keys).
 ///
-/// Membership of an entry in its contract or pairing document, the side that
-/// emits it, and per-slot coverage need the document and are checked at node
-/// add/sync.
+/// Membership of an entry in its contract, the side that emits it, and
+/// per-slot coverage need the document and are checked at node add/sync.
 fn validate_interfaces(manifest: &Manifest, interfaces: &Interfaces) -> Result<()> {
     const KINDS: [(InterfaceKind, &str); 3] = [
         (InterfaceKind::Topic, crate::node::EmittedTopic::SECTION),
@@ -169,30 +145,7 @@ fn validate_interfaces(manifest: &Manifest, interfaces: &Interfaces) -> Result<(
         .map(|e| e.link_id.as_str())
         .collect();
     let mut topic_emit_link_ids = implements_link_ids.clone();
-    topic_emit_link_ids.extend(participant_pairing_link_ids(manifest));
     topic_emit_link_ids.extend(contract_dependencies(manifest).map(|c| c.link_id.as_str()));
-
-    // An observer plays no role and emits nothing, which is knowable from the
-    // manifest alone, so a `topics.emits` entry naming an observer slot is
-    // rejected here with a targeted error (the observed role's topics belong
-    // in `topics.consumes`). A linear scan of the (tiny) slot list, like
-    // `depends_list_containing`.
-    let observer_link_ids: Vec<&str> = manifest
-        .depends_on
-        .iter()
-        .flat_map(|d| d.pairing_observers.iter())
-        .map(|o| o.link_id.as_str())
-        .collect();
-    for (link_id, _) in interfaces.produced(InterfaceKind::Topic) {
-        if let Some(link_id) = link_id
-            && observer_link_ids.contains(&link_id)
-        {
-            return Err(ParsingError::EmitsOnObserverSlot {
-                link_id: link_id.to_owned(),
-            }
-            .into());
-        }
-    }
 
     for (kind, section) in KINDS {
         let allowed = match kind {
@@ -248,23 +201,6 @@ fn validate_interfaces(manifest: &Manifest, interfaces: &Interfaces) -> Result<(
         }
     }
 
-    // An observer slot that nothing consumes resolves a source and taps
-    // nothing, which is always a mistake. A participant slot may consume
-    // nothing legitimately (it still emits its role's topics), so this rule
-    // applies to observers only.
-    let consumed_topic_link_ids: HashSet<&str> = interfaces
-        .consumed(InterfaceKind::Topic)
-        .map(|(link_id, _, _)| link_id)
-        .collect();
-    for link_id in &observer_link_ids {
-        if !consumed_topic_link_ids.contains(link_id) {
-            return Err(ParsingError::ObserverLinkNeverConsumed {
-                link_id: (*link_id).to_owned(),
-            }
-            .into());
-        }
-    }
-
     Ok(())
 }
 
@@ -274,8 +210,6 @@ enum DependsOnList {
     Nodes,
     Contracts,
     Daemon,
-    Pairings,
-    PairingObservers,
 }
 
 impl DependsOnList {
@@ -285,8 +219,6 @@ impl DependsOnList {
             Self::Nodes => "nodes",
             Self::Contracts => "contracts",
             Self::Daemon => "daemon",
-            Self::Pairings => "pairings",
-            Self::PairingObservers => "pairing_observers",
         }
     }
 }
@@ -305,16 +237,6 @@ fn depends_list_containing(depends_on: Option<&DependsOn>, link_id: &str) -> Opt
     if depends_on.daemon.iter().any(|d| d.link_id == link_id) {
         return Some(DependsOnList::Daemon);
     }
-    if depends_on.pairings.iter().any(|p| p.link_id == link_id) {
-        return Some(DependsOnList::Pairings);
-    }
-    if depends_on
-        .pairing_observers
-        .iter()
-        .any(|o| o.link_id == link_id)
-    {
-        return Some(DependsOnList::PairingObservers);
-    }
     None
 }
 
@@ -322,24 +244,9 @@ fn contract_dependencies(manifest: &Manifest) -> impl Iterator<Item = &ContractD
     manifest.depends_on.iter().flat_map(|d| d.contracts.iter())
 }
 
-/// The `depends_on.pairings` slot `link_ids` of a manifest. A produced topic
-/// entry may reference a participant slot: its role is a producer of the
-/// pairing document's topics. An observer plays no role and
-/// emits nothing, so `depends_on.pairing_observers` is excluded and a
-/// `topics.emits` entry naming one is rejected with a targeted error. Which
-/// topics a participant's role actually emits needs the pairing document and is
-/// enforced at node add/sync.
-fn participant_pairing_link_ids(manifest: &Manifest) -> impl Iterator<Item = &str> {
-    manifest
-        .depends_on
-        .iter()
-        .flat_map(|d| d.pairings.iter())
-        .map(|p| p.link_id.as_str())
-}
-
 /// `allowed_link_ids` is the set a document-backed entry of this section may
-/// reference: `manifest.implements` slots, plus contract dependencies and
-/// participant pairing slots for `topics.emits`.
+/// reference: `manifest.implements` slots, plus contract dependencies for
+/// `topics.emits`.
 fn validate_produced_section<'a>(
     section: &'static str,
     entries: impl Iterator<Item = (Option<&'a str>, &'a str)>,
@@ -463,7 +370,7 @@ impl NodeConfigParser {
         let config: NodeConfig = crate::error::deserialize_json5_with_path(content)?;
         validate_execution(&config.execution)?;
         validate_manifest_links(&config.manifest)?;
-        validate_document_pins(&config.manifest)?;
+        validate_contract_pins(&config.manifest)?;
         validate_interfaces(&config.manifest, &config.interfaces)?;
         validate_topic_rates(&config.interfaces, &config.execution.parameters)?;
         Ok(config)
@@ -820,304 +727,6 @@ mod tests {
                 "`from_any` must be rejected as an unknown field in: {deps_block}"
             );
         }
-    }
-
-    #[test]
-    fn test_pairing_dependency_parses_with_defaults() {
-        let json5 = r#"{
-            peppy_schema: "node/v1",
-            manifest: {
-                name: "robot_arm",
-                tag: "v1",
-                description: ["A test node."],
-                depends_on: {
-                    pairings: [
-                        { name: "arm_link", tag: "v1", role: "arm", link_id: "controller" },
-                    ],
-                },
-            },
-            execution: {
-                language: "rust",
-                run_cmd: ["./bin"],
-            },
-        }"#;
-        let config = NodeConfigParser::from_content(json5).unwrap();
-        let deps = config.manifest.depends_on.unwrap();
-        assert_eq!(deps.pairings.len(), 1);
-        let pairing = &deps.pairings[0];
-        assert_eq!(pairing.name.as_str(), "arm_link");
-        assert_eq!(pairing.role, "arm");
-        assert_eq!(pairing.link_id, "controller");
-        assert!(pairing.sha256.is_none());
-    }
-
-    #[test]
-    fn test_same_pairing_twice_under_distinct_link_ids_parses() {
-        // The two-arm commander shape: one pairing contract, two slots.
-        let json5 = r#"{
-            peppy_schema: "node/v1",
-            manifest: {
-                name: "two_arm_commander",
-                tag: "v1",
-                description: ["A test node."],
-                depends_on: {
-                    pairings: [
-                        { name: "arm_link", tag: "v1", role: "controller", link_id: "left_arm" },
-                        { name: "arm_link", tag: "v1", role: "controller", link_id: "right_arm" },
-                    ],
-                },
-            },
-            execution: {
-                language: "rust",
-                run_cmd: ["./bin"],
-            },
-        }"#;
-        let config = NodeConfigParser::from_content(json5).unwrap();
-        assert_eq!(config.manifest.depends_on.unwrap().pairings.len(), 2);
-    }
-
-    #[test]
-    fn observer_slot_consumed_in_topics_parses() {
-        // The recorder observes the arm role and taps one of its topics,
-        // declared under interfaces.topics.consumes keyed by the slot link_id.
-        let json5 = r#"{
-            peppy_schema: "node/v1",
-            manifest: {
-                name: "lerobot_recorder",
-                tag: "v1",
-                description: ["A test node."],
-                depends_on: {
-                    pairing_observers: [
-                        { name: "arm_link", tag: "v1", role: "arm", link_id: "observed_arm" },
-                    ],
-                },
-            },
-            interfaces: {
-                topics: {
-                    consumes: [
-                        { link_id: "observed_arm", name: "joint_states" },
-                    ],
-                },
-            },
-            execution: { language: "rust", run_cmd: ["./bin"] },
-        }"#;
-        let config = NodeConfigParser::from_content(json5).expect("observer node should parse");
-        let deps = config.manifest.depends_on.unwrap();
-        let observed = &deps.pairing_observers[0];
-        assert_eq!(observed.role, "arm");
-        assert_eq!(observed.link_id, "observed_arm");
-    }
-
-    #[test]
-    fn observer_slot_never_consumed_is_rejected() {
-        // An observer that resolves a source but taps no topic is always a
-        // mistake, so a slot with no matching consumes entry is rejected.
-        // (A participant may legitimately consume nothing.)
-        let json5 = r#"{
-            peppy_schema: "node/v1",
-            manifest: {
-                name: "lerobot_recorder",
-                tag: "v1",
-                description: ["A test node."],
-                depends_on: {
-                    pairing_observers: [
-                        { name: "arm_link", tag: "v1", role: "arm", link_id: "observed_arm" },
-                    ],
-                },
-            },
-            execution: { language: "rust", run_cmd: ["./bin"] },
-        }"#;
-        let err = parse_error(json5);
-        assert_matches!(
-                &err,
-                ParsingError::ObserverLinkNeverConsumed { link_id } if link_id == "observed_arm",
-            "expected ObserverLinkNeverConsumed(\"observed_arm\"), got: {err:?}"
-        );
-    }
-
-    #[test]
-    fn observer_slot_in_topics_emits_is_rejected() {
-        // An observer plays no role and emits nothing, which is knowable from
-        // the manifest alone, so a topics.emits entry naming an observer slot
-        // is rejected at parse time even when the slot is consumed correctly.
-        let json5 = r#"{
-            peppy_schema: "node/v1",
-            manifest: {
-                name: "lerobot_recorder",
-                tag: "v1",
-                description: ["A test node."],
-                depends_on: {
-                    pairing_observers: [
-                        { name: "arm_link", tag: "v1", role: "arm", link_id: "observed_arm" },
-                    ],
-                },
-            },
-            interfaces: {
-                topics: {
-                    consumes: [
-                        { link_id: "observed_arm", name: "joint_states" },
-                    ],
-                    emits: [
-                        { link_id: "observed_arm", name: "joint_states" },
-                    ],
-                },
-            },
-            execution: { language: "rust", run_cmd: ["./bin"] },
-        }"#;
-        let err = parse_error(json5);
-        assert_matches!(
-                &err,
-                ParsingError::EmitsOnObserverSlot { link_id } if link_id == "observed_arm",
-            "expected EmitsOnObserverSlot(\"observed_arm\"), got: {err:?}"
-        );
-    }
-
-    #[test]
-    fn test_duplicate_link_id_across_contracts_and_pairings_rejected() {
-        let json5 = r#"{
-            peppy_schema: "node/v1",
-            manifest: {
-                name: "dup_node",
-                tag: "v1",
-                description: ["A test node."],
-                depends_on: {
-                    contracts: [
-                        { name: "depth_camera", tag: "v1", link_id: "shared" },
-                    ],
-                    pairings: [
-                        { name: "arm_link", tag: "v1", role: "arm", link_id: "shared" },
-                    ],
-                },
-            },
-            execution: {
-                language: "rust",
-                run_cmd: ["./bin"],
-            },
-        }"#;
-        let error = parse_error(json5);
-        assert_matches!(
-                &error,
-                ParsingError::DuplicateLinkId(id) if id == "shared",
-            "expected DuplicateLinkId(\"shared\") across contracts+pairings, got: {error:?}"
-        );
-    }
-
-    #[test]
-    fn test_pairing_link_id_with_at_sign_rejected_as_wire_unsafe() {
-        // Node/contract link_ids never travel the wire, but a pairing slot
-        // link_id is stamped into publish keyexprs, so wire-unsafe characters
-        // must be rejected at parse time.
-        let json5 = r#"{
-            peppy_schema: "node/v1",
-            manifest: {
-                name: "bad_pairing_node",
-                tag: "v1",
-                description: ["A test node."],
-                depends_on: {
-                    pairings: [
-                        { name: "arm_link", tag: "v1", role: "arm", link_id: "ctrl@home" },
-                    ],
-                },
-            },
-            execution: {
-                language: "rust",
-                run_cmd: ["./bin"],
-            },
-        }"#;
-        let error = parse_error(json5);
-        assert_matches!(
-            &error,
-            ParsingError::PairingLinkIdReservedChar { link_id, reserved: '@' }
-                if link_id == "ctrl@home",
-            "expected PairingLinkIdReservedChar for \"ctrl@home\", got: {error:?}"
-        );
-        assert_eq!(
-            error.to_string(),
-            "Pairing link_id `ctrl@home` in manifest.depends_on.pairings or \
-             manifest.depends_on.pairing_observers holds `@`, which the producer-side link_id \
-             segment on the wire cannot hold: write the link_id without any of `/@*$#?`"
-        );
-    }
-
-    #[test]
-    fn test_pairing_link_id_keyexpr_wildcards_rejected() {
-        // Like the `_` sentinel below, bare `*` / `**` are caught by the
-        // field deserializer's alphanumeric rule before the wire-safety
-        // check; the parse must fail one way or another.
-        for wildcard in ["*", "**"] {
-            let json5 = format!(
-                r#"{{
-                peppy_schema: "node/v1",
-                manifest: {{
-                    name: "bad_pairing_node",
-                    tag: "v1",
-                    description: ["A test node."],
-                    depends_on: {{
-                        pairings: [
-                            {{ name: "arm_link", tag: "v1", role: "arm", link_id: "{wildcard}" }},
-                        ],
-                    }},
-                }},
-                execution: {{
-                    language: "rust",
-                    run_cmd: ["./bin"],
-                }},
-            }}"#
-            );
-            assert!(
-                NodeConfigParser::from_content(&json5).is_err(),
-                "pairing link_id {wildcard:?} must fail parse"
-            );
-        }
-    }
-
-    #[test]
-    fn test_pairing_link_id_sentinel_rejected() {
-        // The bare `_` sentinel never reaches the wire-safety check (the field
-        // deserializer's alphanumeric rule rejects it first), but it must fail
-        // parse one way or another.
-        let json5 = r#"{
-            peppy_schema: "node/v1",
-            manifest: {
-                name: "bad_pairing_node",
-                tag: "v1",
-                description: ["A test node."],
-                depends_on: {
-                    pairings: [
-                        { name: "arm_link", tag: "v1", role: "arm", link_id: "_" },
-                    ],
-                },
-            },
-            execution: {
-                language: "rust",
-                run_cmd: ["./bin"],
-            },
-        }"#;
-        NodeConfigParser::from_content(json5).unwrap_err();
-    }
-
-    #[test]
-    fn test_pairing_entry_with_unknown_field_rejected() {
-        // Pairing entries are deny_unknown_fields; a stray key must not
-        // silently pass.
-        let json5 = r#"{
-            peppy_schema: "node/v1",
-            manifest: {
-                name: "bad_pairing_node",
-                tag: "v1",
-                description: ["A test node."],
-                depends_on: {
-                    pairings: [
-                        { name: "arm_link", tag: "v1", role: "arm", link_id: "controller", extra: true },
-                    ],
-                },
-            },
-            execution: {
-                language: "rust",
-                run_cmd: ["./bin"],
-            },
-        }"#;
-        NodeConfigParser::from_content(json5).unwrap_err();
     }
 
     #[test]
@@ -2059,44 +1668,22 @@ mod tests {
             ),
         );
         let error = parse_error(&json5);
-        let ParsingError::DocumentPinnedTwice {
-            kind,
+        let ParsingError::ContractPinnedTwice {
             name,
             tag,
             first,
             second,
         } = &error
         else {
-            panic!("expected DocumentPinnedTwice, got: {error:?}");
+            panic!("expected ContractPinnedTwice, got: {error:?}");
         };
-        assert_eq!(
-            (*kind, name.as_str(), tag.as_str()),
-            (DocumentKind::Contract, "uvc_camera", "v1")
-        );
+        assert_eq!((name.as_str(), tag.as_str()), ("uvc_camera", "v1"));
         assert_eq!((first.as_str(), second.as_str()), (SHA_A, SHA_B));
     }
 
-    #[test]
-    fn a_pairing_that_a_participant_and_an_observer_pin_to_two_sha256_values_is_rejected() {
-        let json5 = node_depending_on(&format!(
-            r#"{{
-                pairings: [{{ name: "arm_link", tag: "v1", role: "controller", link_id: "arm", sha256: "{SHA_A}" }}],
-                pairing_observers: [{{ name: "arm_link", tag: "v1", role: "arm", link_id: "watch", sha256: "{SHA_B}" }}],
-            }}"#
-        ));
-        let error = parse_error(&json5);
-        assert_matches!(
-                &error,
-                ParsingError::DocumentPinnedTwice { kind: DocumentKind::Pairing, name, .. }
-                    if name == "arm_link",
-            "expected DocumentPinnedTwice, got: {error:?}"
-        );
-    }
-
     /// Two references agree when their sha256 values name one fingerprint,
-    /// whatever the case of the letters. A reference without a sha256, and
-    /// a document of another kind with the same name and tag, pin nothing
-    /// that the rule compares.
+    /// whatever the case of the letters. A reference without a sha256 pins
+    /// nothing that the rule compares.
     #[test]
     fn references_that_agree_on_the_content_of_each_document_parse() {
         let upper = SHA_A.to_ascii_uppercase();
@@ -2107,24 +1694,15 @@ mod tests {
                     {{ name: "arm_link", tag: "v1", link_id: "b", sha256: "{upper}" }},
                     {{ name: "arm_link", tag: "v1", link_id: "c" }},
                 ],
-                pairings: [{{ name: "arm_link", tag: "v1", role: "controller", link_id: "arm", sha256: "{SHA_B}" }}],
             }}"#
         ));
         let config = NodeConfigParser::from_content(&json5).expect("the references agree");
         let references: Vec<_> = config
             .manifest
-            .document_references()
-            .map(|r| (r.kind, r.sha256))
+            .contract_references()
+            .map(|r| r.sha256)
             .collect();
-        assert_eq!(
-            references,
-            [
-                (DocumentKind::Contract, Some(SHA_A)),
-                (DocumentKind::Contract, Some(upper.as_str())),
-                (DocumentKind::Contract, None),
-                (DocumentKind::Pairing, Some(SHA_B)),
-            ]
-        );
+        assert_eq!(references, [Some(SHA_A), Some(upper.as_str()), None]);
     }
 
     #[test]
@@ -2267,117 +1845,6 @@ mod tests {
                 "{section}: {error:?}"
             );
         }
-    }
-
-    /// Wraps a pairing slot + interfaces block in a minimal node config. The
-    /// slot is always `arm_link/v1` under `link_id` `arm`.
-    fn node_with_pairing(interfaces: &str) -> String {
-        format!(
-            r#"{{
-            peppy_schema: "node/v1",
-            manifest: {{
-                name: "arm_controller",
-                tag: "v1",
-                description: ["A test node."],
-                depends_on: {{
-                    pairings: [{{ name: "arm_link", tag: "v1", role: "controller", link_id: "arm" }}],
-                }},
-            }},
-            interfaces: {interfaces},
-            execution: {{ language: "rust", run_cmd: ["./bin"] }},
-        }}"#
-        )
-    }
-
-    #[test]
-    fn test_pairing_link_id_in_topics_emits_parses() {
-        let json5 = node_with_pairing(
-            r#"{ topics: { emits: [{ link_id: "arm", name: "joint_commands" }] } }"#,
-        );
-        let config = NodeConfigParser::from_content(&json5).expect("pairing-backed emit parses");
-        let emits = config.interfaces.topics.unwrap().emits.unwrap();
-        assert_eq!(
-            emits[0].link_id(),
-            Some("arm"),
-            "a pairing slot is a legal emits target"
-        );
-        assert_eq!(emits[0].name(), "joint_commands");
-    }
-
-    #[test]
-    fn test_pairing_link_id_in_topics_consumes_parses() {
-        let json5 = node_with_pairing(
-            r#"{ topics: { consumes: [{ link_id: "arm", name: "joint_states" }] } }"#,
-        );
-        let config = NodeConfigParser::from_content(&json5).expect("pairing-backed consume parses");
-        let consumes = config.interfaces.topics.unwrap().consumes.unwrap();
-        assert_eq!(consumes[0].link_id, "arm");
-        assert_eq!(consumes[0].name, "joint_states");
-    }
-
-    /// A pairing document declares topics only, so its slot may not be named
-    /// by a service or action entry in either direction.
-    #[test]
-    fn test_pairing_link_id_in_service_and_action_exposes_rejected() {
-        for (section, interfaces) in [
-            (
-                "services.exposes",
-                r#"{ services: { exposes: [{ link_id: "arm", name: "calibrate" }] } }"#,
-            ),
-            (
-                "actions.exposes",
-                r#"{ actions: { exposes: [{ link_id: "arm", name: "home" }] } }"#,
-            ),
-        ] {
-            let error = parse_error(&node_with_pairing(interfaces));
-            assert_matches!(
-                    &error,
-                    ParsingError::EmitsLinkIdNotImplements { section: s, link_id, found_in }
-                        if s == section && link_id == "arm" && found_in == "pairings",
-                "expected EmitsLinkIdNotImplements({section}) naming depends_on.pairings, got: {error:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn test_pairing_backed_entry_with_inline_shape_rejected() {
-        for (section, field, interfaces) in [
-            (
-                "topics.emits",
-                "qos_profile",
-                r#"{ topics: { emits: [{ link_id: "arm", name: "joint_commands", qos_profile: "reliable" }] } }"#,
-            ),
-            (
-                "topics.emits",
-                "message_format",
-                r#"{ topics: { emits: [{ link_id: "arm", name: "joint_commands", message_format: { fields: { x: "f64" } } }] } }"#,
-            ),
-        ] {
-            let error = parse_error(&node_with_pairing(interfaces));
-            assert_matches!(
-                    &error,
-                    ParsingError::LinkedEntryWithInlineShape { section: s, field: f, link_id, .. }
-                        if s == section && f == field && link_id == "arm",
-                "expected LinkedEntryWithInlineShape({field}), got: {error:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn test_duplicate_pairing_backed_emit_rejected() {
-        let json5 = node_with_pairing(
-            r#"{ topics: { emits: [
-                { link_id: "arm", name: "joint_commands" },
-                { link_id: "arm", name: "joint_commands" },
-            ] } }"#,
-        );
-        let error = parse_error(&json5);
-        assert_matches!(
-                &error,
-                ParsingError::DuplicateInterfaceEntry { key, .. }
-                    if key == "arm:joint_commands",
-            "expected DuplicateInterfaceEntry, got: {error:?}"
-        );
     }
 
     #[test]
@@ -2721,10 +2188,10 @@ mod tests {
 
     // ─── `refine` on document-backed entries ────────────────────────────────
 
-    /// A node that implements a contract, consumes another, and plays a
-    /// pairing role, with a `refine` block on every document-backed entry
-    /// kind in both directions. `{refine}` is spliced in as the block's
-    /// body where the test needs a variation.
+    /// A node that implements a contract and consumes another as a writer,
+    /// with a `refine` block on every document-backed entry kind in both
+    /// directions. `{refine}` is spliced in as the block's body where the
+    /// test needs a variation.
     fn node_with_refinements() -> String {
         r#"{
             peppy_schema: "node/v1",
@@ -2735,18 +2202,17 @@ mod tests {
                 implements: [{ name: "limb_motion", tag: "v1", link_id: "moves" }],
                 depends_on: {
                     contracts: [{ name: "limb_motion", tag: "v1", link_id: "upstream" }],
-                    pairings: [{ name: "joint_link", tag: "v1", role: "follower", link_id: "leader" }],
                 },
             },
             interfaces: {
                 topics: {
                     emits: [
                         { link_id: "moves", name: "joint_states", refine: { message_format: { positions: { $length: 7 } } } },
-                        { link_id: "leader", name: "joint_states", refine: { message_format: { positions: { $length: 7 } } } },
+                        { link_id: "upstream", name: "joint_setpoints", refine: { message_format: { positions: { $length: 7 } } } },
                     ],
                     consumes: [
                         { link_id: "upstream", name: "joint_states", refine: { message_format: { positions: { $length: 7 } } } },
-                        { link_id: "leader", name: "joint_setpoints", refine: { message_format: { positions: { $length: 7 } } } },
+                        { link_id: "moves", name: "joint_setpoints", refine: { message_format: { positions: { $length: 7 } } } },
                     ],
                 },
                 services: {
@@ -2999,7 +2465,7 @@ mod tests {
             "the daemon is the one producer of a daemon target"
         );
         assert!(
-            config.manifest.document_references().next().is_none(),
+            config.manifest.contract_references().next().is_none(),
             "the document of a daemon interface ships with peppy, so no pin names it"
         );
         let errors = crate::node::validate_dependency_specs(
@@ -3063,7 +2529,6 @@ mod tests {
         for other in [
             r#"nodes: [{ name: "arm", tag: "v1", link_id: "fleet" }]"#,
             r#"contracts: [{ name: "fleet_view", tag: "v1", link_id: "fleet" }]"#,
-            r#"pairings: [{ name: "arm_link", tag: "v1", role: "arm", link_id: "fleet" }]"#,
         ] {
             let error = parse_error(&daemon_target_node(
                 &format!(

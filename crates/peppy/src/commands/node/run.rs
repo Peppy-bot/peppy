@@ -1,17 +1,16 @@
 use config::AnyType;
 use config::node::ImplementsEntry;
 use config::node::{RestartDeclaration, RestartPolicy, RestartRequest};
-use config::runtime::{ClockBinding, ClockDomainId, CoreNodeName, Name, ProducerRef};
+use config::runtime::{ClockBinding, ClockDomainId, CoreNodeName, Name, ProducerRef, SlotBindings};
 use core_node_api::duplicate_instance_id_message;
 use core_node_api::encoding::{
     ClockDomainInfo, ClockListRequest, InstanceEndpoints, NodeInfoRequest, NodeInfoResponse,
-    NodeRunFeedback, NodeRunGoal, NodeRunGoalResponse, NodeRunResult, ObservationTarget,
-    ObservationTargets, PairTarget, StackListRequest,
+    NodeRunFeedback, NodeRunGoal, NodeRunGoalResponse, NodeRunResult, StackListRequest,
 };
 use core_node_api::{InstanceState, NodeStage};
 use daemon_config::launcher::{
-    BindingValidationItem, CopyMembership, DeploymentInstance, LinkValue, PairingValidationItem,
-    Placements, SETS_READ_WHOLE, Selection, WALL_CLOCK, validate_link_plan,
+    BindingValidationItem, CopyMembership, DeploymentInstance, LinkValue, Placements,
+    SETS_READ_WHOLE, Selection, WALL_CLOCK, validate_link_plan,
 };
 use names_generator2::get_random;
 use peppylib::core_node::transport::{poll, send_goal};
@@ -577,21 +576,6 @@ pub(super) async fn resolve_clock_choice(
     consumer_binding(reference, &found)
 }
 
-/// The resolved preflight plan for one instance's `--link` flags: the
-/// producer-binding slots resolved to concrete producer sets, the
-/// participant-pairing links extracted into the `PairTarget` map the daemon's
-/// `node_run` re-plans, and the observer links resolved into the
-/// `ObservationTargets` map the daemon registers with its observation
-/// coordinator. Carrying observations on the goal is what makes a lone
-/// `node run` observer receive its source pin exactly like a launcher would;
-/// without it the observer would boot validated but silent.
-struct PreflightPlan {
-    slot_bindings: config::runtime::SlotBindings,
-    requested_pairs: BTreeMap<String, Vec<PairTarget>>,
-    vacant_pairs: BTreeMap<String, String>,
-    requested_observations: BTreeMap<String, ObservationTargets>,
-}
-
 /// Pre-flight bind validation. Snapshots the running stack via
 /// `stack_list` + `node_info`, feeds it together with the consumer
 /// being launched into the launcher's `validate_bindings`, and returns
@@ -629,7 +613,7 @@ async fn validate_links_against_stack(
     target_instance_id: &str,
     links: &BTreeMap<String, LinkValue>,
     clock: &ClockBinding,
-) -> Result<PreflightPlan> {
+) -> Result<SlotBindings> {
     let stack_response = poll(
         &StackListRequest::new(),
         messenger,
@@ -660,8 +644,6 @@ async fn validate_links_against_stack(
         tag: String,
         instances: Vec<DeploymentInstance>,
         implements: Vec<ImplementsEntry>,
-        pairing_deps: Vec<config::node::PairingParticipantDependency>,
-        observer_deps: Vec<config::node::PairingObserverDependency>,
     }
 
     let stack_nodes: Vec<_> = graph
@@ -699,11 +681,6 @@ async fn validate_links_against_stack(
     let mut target_implements: Vec<ImplementsEntry> = Vec::new();
     let mut target_seen_in_stack = false;
 
-    // Pairing slots of running instances that are exclusively claimed right
-    // now, fed to `validate_pairings` so a `--link` at a taken slot fails
-    // in the preflight with the existing peer named.
-    let mut already_paired = daemon_config::launcher::AlreadyPairedSlots::new();
-
     // The clock each running instance reads, so this instance's connections
     // are held to the same rule a launch applies: both ends of a
     // clock-dependent connection read one clock.
@@ -717,14 +694,6 @@ async fn validate_links_against_stack(
         };
         for inst in &info.instances {
             running_clocks.push((inst.instance_id.clone(), inst.clock.clone()));
-            for (link_id, slot) in &inst.pairing_slots {
-                for pair in &slot.peers {
-                    already_paired
-                        .entry((inst.instance_id.clone(), link_id.clone()))
-                        .or_default()
-                        .push((pair.peer.instance_id.clone(), pair.peer_link_id.clone()));
-                }
-            }
         }
         // Harvest the target's manifest/interfaces from its snapshot
         // entry so we don't need a second `node_info` call below.
@@ -753,18 +722,7 @@ async fn validate_links_against_stack(
             name: node.name.clone(),
             tag: node.tag.clone(),
             instances,
-            implements: info.config.manifest.implements.clone(),
-            pairing_deps: info
-                .config
-                .manifest
-                .depends_on
-                .as_ref()
-                .map_or_default(|d| d.pairings.clone()),
-            observer_deps: info
-                .config
-                .manifest
-                .depends_on
-                .map_or_default(|d| d.pairing_observers),
+            implements: info.config.manifest.implements,
         });
     }
 
@@ -830,43 +788,10 @@ async fn validate_links_against_stack(
         addressing: SETS_READ_WHOLE,
     });
 
-    // Build the pairing/observation view over the same snapshot. Running
-    // instances are valid targets but exempt from coverage (their slots were
-    // covered at their own start).
-    let target_pairing_deps: Vec<config::node::PairingParticipantDependency> = target_depends_on
-        .as_ref()
-        .map_or_default(|d| d.pairings.clone());
-    let target_observer_deps: Vec<config::node::PairingObserverDependency> = target_depends_on
-        .as_ref()
-        .map_or_default(|d| d.pairing_observers.clone());
-    let mut pairing_items: Vec<PairingValidationItem<'_>> = snapshot
-        .iter()
-        .map(|s| PairingValidationItem {
-            node_name: &s.name,
-            node_tag: &s.tag,
-            instances: &s.instances,
-            pairing_deps: &s.pairing_deps,
-            observer_deps: &s.observer_deps,
-            preexisting: true,
-        })
-        .collect();
-    pairing_items.push(PairingValidationItem {
-        node_name: target_name,
-        node_tag: target_tag,
-        instances: &synthetic_instances,
-        pairing_deps: &target_pairing_deps,
-        observer_deps: &target_observer_deps,
-        preexisting: false,
-    });
     let mut clocks = daemon_config::launcher::ResolvedClocks::of_running(running_clocks);
     clocks.insert(target_instance_id, clock.clone());
     let mut validated = validate_link_plan(
         &items,
-        &pairing_items,
-        &already_paired,
-        // A `node run` preflight sees the whole stack it validates against, so
-        // nothing is covered outside the validator's view.
-        &daemon_config::launcher::ExternallyCoveredSlots::new(),
         // `node run` targets one daemon, so every instance it can see is on it.
         &Placements::all_on(CoreNodeName::new(core_node_name).map_err(|reason| {
             Error::ExecutionFailed(format!(
@@ -884,80 +809,10 @@ async fn validate_links_against_stack(
         )));
     }
 
-    // Extract the participant-pairing links into the pair map the goal
-    // carries: the daemon's `node_run` re-plans them exactly as a launcher
-    // deployment would. Each target parses into
-    // `<peer_instance>[/<peer_link_id>]`. Observer links produce no goal state.
-    let participant_link_ids: std::collections::BTreeSet<&str> = target_pairing_deps
-        .iter()
-        .map(|d| d.link_id.as_str())
-        .collect();
-    // A vacancy on a participant slot rides to the daemon as the reason it
-    // carries; observer vacancies produce no goal state, exactly as observer
-    // links do, and a producer vacancy rides as the empty set its resolved
-    // `slot_bindings` entry carries rather than as a reason.
-    let vacant_pairs = daemon_config::launcher::participant_vacancies(links, &participant_link_ids);
-    let mut requested_pairs: BTreeMap<String, Vec<PairTarget>> = BTreeMap::new();
-    for (link_id, value) in links {
-        if !participant_link_ids.contains(link_id.as_str()) {
-            continue;
-        }
-        let Some(selection) = value.selection() else {
-            continue;
-        };
-        // Every target of a participant link is one pair, in the order
-        // written: a scalar slot names one, a multi slot one per peer.
-        let targets = selection
-            .targets()
-            .iter()
-            .map(|target| {
-                let peer_instance = target.instance_id.as_str();
-                match &target.endpoint {
-                    Some(endpoint) => {
-                        PairTarget::pinned(peer_instance, endpoint.slot().as_str(), core_node_name)
-                    }
-                    None => PairTarget::new(peer_instance, core_node_name),
-                }
-            })
-            .collect();
-        requested_pairs.insert(link_id.clone(), targets);
-    }
-
-    // Extract the observer links into the `ObservationTargets` map the goal
-    // carries, keyed by the observer's own slot link_id and holding that slot's
-    // whole member set in `--link` occurrence order. Only observations for THIS
-    // instance go on its goal (a preexisting instance's observers were
-    // registered at its own start); the daemon re-stamps the source core_node,
-    // so it is dropped here exactly as a pair target drops it.
-    let mut observation_members: BTreeMap<String, Vec<ObservationTarget>> = BTreeMap::new();
-    for observation in validated
-        .planned_observations
-        .iter()
-        .filter(|obs| obs.observer_instance_id == target_instance_id)
-    {
-        observation_members
-            .entry(observation.observer_link_id.clone())
-            .or_default()
-            .push(ObservationTarget {
-                peer: observation.peer.clone(),
-                ..ObservationTarget::new(
-                    &observation.source.instance_id,
-                    &observation.source_link_id,
-                    core_node_name,
-                )
-            });
-    }
-    let requested_observations = ObservationTargets::slots_from_plan(observation_members);
-
-    Ok(PreflightPlan {
-        slot_bindings: validated
-            .slot_bindings
-            .remove(target_instance_id)
-            .unwrap_or_default(),
-        requested_pairs,
-        vacant_pairs,
-        requested_observations,
-    })
+    Ok(validated
+        .slot_bindings
+        .remove(target_instance_id)
+        .unwrap_or_default())
 }
 
 /// Validate the supplied `--link` entries against the running stack, resolve
@@ -990,7 +845,7 @@ pub(super) async fn validate_and_run_instance(
 ) -> Result<String> {
     let prelaunch_instance_id = instance_id.unwrap_or_else(|| get_random(rng()));
 
-    let plan = validate_links_against_stack(
+    let slot_bindings = validate_links_against_stack(
         messenger,
         core_node_name,
         node_name,
@@ -1008,10 +863,7 @@ pub(super) async fn validate_and_run_instance(
         tag,
         args,
         Some(prelaunch_instance_id),
-        plan.slot_bindings,
-        plan.requested_pairs,
-        plan.vacant_pairs,
-        plan.requested_observations,
+        slot_bindings,
         clock,
         restart,
         timeouts,
@@ -1046,10 +898,7 @@ pub async fn run_instance_async(
     tag: &str,
     args: &[(String, String)],
     instance_id: Option<String>,
-    slot_bindings: config::runtime::SlotBindings,
-    requested_pairs: BTreeMap<String, Vec<PairTarget>>,
-    vacant_pairs: BTreeMap<String, String>,
-    requested_observations: BTreeMap<String, ObservationTargets>,
+    slot_bindings: SlotBindings,
     clock: ClockBinding,
     restart: RestartRequest,
     timeouts: &TimeoutConfig,
@@ -1094,9 +943,6 @@ pub async fn run_instance_async(
         timeouts.max_secs,
     )
     .with_env_vars(caller_env_overrides())
-    .with_requested_pairs(requested_pairs)
-    .with_vacant_pairs(vacant_pairs)
-    .with_planned_observations(requested_observations)
     .with_restart(restart);
     let mut action_handle = send_goal(
         &start_goal,

@@ -551,7 +551,6 @@ impl ModuleCategory {
             Self::ConsumedServices => "consumed services",
             Self::ExposedActions => "exposed actions",
             Self::ConsumedActions => "consumed actions",
-            Self::PairedTopics => "paired topics",
             Self::WriteAccess => "write access",
             Self::Mock => "test mocks",
             Self::Fixtures => "test fixtures",

@@ -5,7 +5,8 @@ use core_node_api::encoding::LatencyStats;
 
 const JOINT_STATE_KEY: &str = "*/core_a/*/arm_1/topic/contract/arm/v1/arm/joint_state";
 const FRAMES_KEY: &str = "*/core_b/*/camera_1/topic/node/uvc_camera/v2/_/frames";
-const STATE_KEY: &str = "core_b/core_a/leader_1/arm_1/topic/pairing/arm_link/v1/link/state/out";
+const SETPOINTS_KEY: &str =
+    "core_b/core_a/gripper_1/arm_1/topic/contract/gripper_link/v1/gripper/setpoints";
 /// A key that the instances of a daemon with no answer publish on.
 const WIDTH_KEY: &str = "*/core_c/*/gripper_1/topic/contract/gripper/v1/gripper/width";
 
@@ -42,8 +43,8 @@ fn frames() -> TopicName {
     name(TopicOwnerKind::Node, "uvc_camera", "v2", "frames")
 }
 
-/// The endpoint that the topic `name` is published on: the slot of a contract
-/// has the name of the contract here.
+/// The endpoint that a device publishes the topic `name` on: the slot of a
+/// contract has the name of the contract here.
 fn endpoint_of(name: &TopicName) -> Option<EndpointRef> {
     (name.owner_kind == TopicOwnerKind::Contract)
         .then(|| name.owner_name.parse().expect("an endpoint"))
@@ -64,7 +65,7 @@ fn published(
         instance_id: instance_id.to_string(),
         node_name: node.to_string(),
         node_tag: "v1".to_string(),
-        to_peer: None,
+        to_device: None,
         published: 4_200,
         rate_hz,
         check,
@@ -124,18 +125,20 @@ fn answer(
 
 /// Two daemons. On `core_a`, the arm publishes its joint state below its
 /// declared rate, read by a planner on `core_a` and a viewer on `core_b`, and
-/// a pairing topic to a leader on `core_b` that nothing has received yet. On
+/// the setpoints to a gripper on `core_b` that nothing has received yet. On
 /// `core_b`, the camera publishes frames that the arm on `core_a` reads.
 fn two_daemons() -> Gathered {
-    let mut state = published(
-        STATE_KEY,
-        name(TopicOwnerKind::Pairing, "arm_link", "v1", "state"),
+    let mut setpoints = published(
+        SETPOINTS_KEY,
+        name(TopicOwnerKind::Contract, "gripper_link", "v1", "setpoints"),
         "arm_1",
         "arm_driver",
         None,
         RateCheck::Pending(hertz(250.0)),
     );
-    state.to_peer = Some(ProducerRef::new("core_b", "leader_1"));
+    setpoints.endpoint = None;
+    setpoints.to_device =
+        Some(ProducerRef::new("core_b", "gripper_1").at("gripper".parse().expect("an endpoint")));
     let core_a = answer(
         "core_a",
         vec![
@@ -147,7 +150,7 @@ fn two_daemons() -> Gathered {
                 Some(measured(31.24)),
                 RateCheck::BelowRate(hertz(100.0)),
             ),
-            state,
+            setpoints,
         ],
         vec![
             subscription(
@@ -269,10 +272,10 @@ fn each_subscriber_of_each_key_has_a_row_whatever_daemon_reported_it() {
             "-",
             "flagged",
         ],
-        // A pairing topic nothing has received yet: its peer, no subscriber,
-        // and no rate before one full window.
+        // A setpoint nothing has received yet: its device, no subscriber, and
+        // no rate before one full window.
         vec![
-            "state (pairing arm_link:v1) to leader_1@core_b",
+            "setpoints (contract gripper_link:v1) to gripper_1/gripper@core_b",
             "arm_1 @core_a",
             "-",
             "250 Hz",
@@ -472,7 +475,7 @@ fn the_json_groups_the_subscribers_of_each_key_under_its_publisher() {
                 "core_node": "core_a",
                 "instance_id": "arm_1",
                 "node": "arm_driver:v1",
-                "to_peer": null,
+                "to_device": null,
                 "published": 4200,
                 "rate_hz": 31.24,
                 "declared_hz": 100.0,
@@ -531,16 +534,18 @@ fn the_json_groups_the_subscribers_of_each_key_under_its_publisher() {
         40_000
     );
 
-    // A pairing topic with its peer, no subscriber, and no rate yet.
-    let state = &topics[2];
-    assert_eq!(state["owner"]["kind"], "pairing");
+    // A setpoint with its device, no subscriber, and no rate yet.
+    let setpoints = &topics[2];
+    assert!(setpoints["from"]["endpoint"].is_null());
     assert_eq!(
-        state["publisher"]["to_peer"],
-        serde_json::json!({ "core_node": "core_b", "instance_id": "leader_1", "endpoint": null })
+        setpoints["publisher"]["to_device"],
+        serde_json::json!({
+            "core_node": "core_b", "instance_id": "gripper_1", "endpoint": "gripper"
+        })
     );
-    assert_eq!(state["publisher"]["state"], "pending");
-    assert!(state["publisher"]["rate_hz"].is_null());
-    assert_eq!(state["subscribers"], serde_json::json!([]));
+    assert_eq!(setpoints["publisher"]["state"], "pending");
+    assert!(setpoints["publisher"]["rate_hz"].is_null());
+    assert_eq!(setpoints["subscribers"], serde_json::json!([]));
 }
 
 #[test]

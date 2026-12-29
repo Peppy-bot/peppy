@@ -2,8 +2,7 @@
 
 use config::node::{QoSProfile, TopicRetention};
 use peppylib::messaging::{
-    MessengerHandle, PeerInfo, ProducerRef, SenderTarget, ServiceMessenger, ServiceTarget,
-    TopicMessenger,
+    MessengerHandle, ProducerRef, SenderTarget, ServiceMessenger, ServiceTarget, TopicMessenger,
 };
 use peppylib::types::Payload;
 use peppylib::{Message, PeppyResult};
@@ -64,104 +63,6 @@ pub(crate) async fn wait_for_topic_subscriber_gone(
         assert!(
             tokio::time::Instant::now() < deadline,
             "the subscriber for topic `{topic_name}` from `{instance_id}` did not go within 2s"
-        );
-    }
-}
-
-/// Declares a pairing publisher from the producer's OWN slot `link_id` to
-/// `peer`: the wire shape a pinned consumer (the paired peer, or an observer
-/// of that slot) subscribes against.
-pub(crate) async fn declare_pinned_publisher(
-    handle: &MessengerHandle,
-    core_node: &str,
-    instance_id: &str,
-    target: SenderTarget,
-    link_id: &str,
-    topic_name: &str,
-    peer: &PeerInfo,
-) -> peppylib::messaging::TopicPublisher {
-    TopicMessenger::declare_pairing_publisher(
-        handle,
-        core_node,
-        instance_id,
-        target,
-        link_id,
-        topic_name,
-        QoSProfile::Reliable,
-        peer,
-    )
-    .await
-    .expect("pinned publisher should declare")
-}
-
-/// Waits until a pinned consumer's wire subscription for `(core_node,
-/// producer_instance, link_id)` is visible to `handle`'s session. Both pinned
-/// slot kinds declare their wire subs from the forwarding task, asynchronously
-/// after a slot update, so a test must synchronize on the declaration before
-/// publishing. Panics if it does not appear within 2s.
-pub(crate) async fn wait_for_pinned_wire_sub(
-    handle: &MessengerHandle,
-    core_node: &str,
-    producer_instance: &str,
-    target: SenderTarget,
-    link_id: &str,
-    topic_name: &str,
-    peer: &PeerInfo,
-) {
-    let matched = TopicMessenger::wait_for_pairing_subscriber(
-        handle,
-        core_node,
-        producer_instance,
-        target,
-        link_id,
-        topic_name,
-        peer,
-        Duration::from_secs(2),
-    )
-    .await
-    .expect("wait_for_subscriber should not error");
-    assert!(
-        matched,
-        "wire subscription for `{producer_instance}` did not appear within 2s"
-    );
-}
-
-/// Inverse of [`wait_for_pinned_wire_sub`]: waits until that subscription has
-/// disappeared from `handle`'s session. The forwarding task drops a wire sub
-/// asynchronously once the pin leaves the followed set, so a test must gate on
-/// the actual teardown before probing for silence. A probe window returning
-/// `false` means every poll inside it saw no matching subscriber, i.e. the drop
-/// has landed; while the sub still exists the probe returns `true` immediately
-/// and we retry until the deadline.
-pub(crate) async fn wait_for_pinned_wire_sub_gone(
-    handle: &MessengerHandle,
-    core_node: &str,
-    producer_instance: &str,
-    target: SenderTarget,
-    link_id: &str,
-    topic_name: &str,
-    peer: &PeerInfo,
-) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-    loop {
-        let matched = TopicMessenger::wait_for_pairing_subscriber(
-            handle,
-            core_node,
-            producer_instance,
-            target.clone(),
-            link_id,
-            topic_name,
-            peer,
-            Duration::from_millis(25),
-        )
-        .await
-        .expect("wait_for_subscriber should not error");
-        if !matched {
-            return;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "wire subscription for `{producer_instance}` did not disappear within 2s"
         );
     }
 }

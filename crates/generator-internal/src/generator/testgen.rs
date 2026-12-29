@@ -19,18 +19,13 @@ use std::collections::HashMap;
 
 use super::types::{
     CommandSlot, CommandTopic, ConsumedActionMessage, ContractOrigin, DependencyContext,
-    DeviceSlot, PeerContext, WrittenCommands, non_empty_message_format,
+    DeviceSlot, WrittenCommands, non_empty_message_format,
 };
 
 /// Core-node segment every mock publishes/serves under.
 pub(crate) const MOCK_CORE_NODE: &str = "mock-core";
 /// The implementation slot of a mock whose target names none.
 pub(crate) const MOCK_SLOT: &str = "mock_slot";
-/// The mock peer's own slot id: what the node's `PeerInfo.peer_link_id`
-/// reports under the harness.
-pub(crate) const MOCK_PEER_LINK_ID: &str = "mock_peer";
-/// The producer-side `link_id` mock observed sources publish under.
-pub(crate) const MOCK_SOURCE_LINK_ID: &str = "mock_source";
 /// Wire identity of the fixtures' caller/observer session.
 pub(crate) const FIXTURE_CORE_NODE: &str = "fixture-core";
 pub(crate) const FIXTURE_INSTANCE_ID: &str = "fixture-observer";
@@ -109,7 +104,6 @@ pub(crate) fn dep_member_name(dep_link_id: &str, module_link: &str, name: &str) 
 pub(crate) enum TargetSpec {
     Node { name: String, tag: String },
     Contract { name: String, tag: String },
-    Pairing { name: String, tag: String },
 }
 
 impl TargetSpec {
@@ -195,51 +189,6 @@ pub(crate) struct CommandsSpec {
     pub read: Vec<CommandTopic>,
 }
 
-/// One pairing-slot topic (either direction).
-#[derive(Debug, Clone)]
-pub(crate) struct PairTopicSpec {
-    pub name: String,
-    pub qos: QoSProfile,
-    pub format: MessageFormat,
-}
-
-impl PairTopicSpec {
-    /// The spec of a pairing or observed topic. A topic without a message
-    /// format carries the empty format.
-    fn from_topic(topic: &NativeEmittedTopic) -> Self {
-        Self {
-            name: topic.name.clone(),
-            qos: topic.qos_profile.clone(),
-            format: topic.message_format.clone().unwrap_or_default(),
-        }
-    }
-}
-
-/// The mock peer for one pairing slot: publishes what the node consumes,
-/// subscribes (triple-pinned) to what the node emits.
-#[derive(Debug, Clone)]
-pub(crate) struct PairingLinkSpec {
-    pub pairing_name: String,
-    pub pairing_tag: String,
-    /// The slot's declared cardinality: a `zero_or_one` slot gets a
-    /// `<link>_vacant` knob in the harness Config.
-    pub cardinality: Cardinality,
-    /// Topics the NODE emits on this slot (the mock subscribes).
-    pub node_emits: Vec<PairTopicSpec>,
-    /// Topics the NODE consumes on this slot (the mock publishes).
-    pub node_consumes: Vec<PairTopicSpec>,
-}
-
-/// Mock sources for one observer slot: publish-only peers keyed by
-/// `MOCK_SOURCE_LINK_ID`, 0..N instances per the slot's cardinality.
-#[derive(Debug, Clone)]
-pub(crate) struct ObservedLinkSpec {
-    pub pairing_name: String,
-    pub pairing_tag: String,
-    pub cardinality: Cardinality,
-    pub topics: Vec<PairTopicSpec>,
-}
-
 /// An emitted topic of the node itself: fixtures pre-subscribe (typed
 /// deserializer is the missing direction) and the harness barriers on it.
 #[derive(Debug, Clone)]
@@ -305,8 +254,6 @@ pub(crate) struct TestGenRegistry {
     /// renders.
     pub node_identity: Option<(String, String)>,
     pub deps: IndexMap<String, DepLinkSpec>,
-    pub pairings: IndexMap<String, PairingLinkSpec>,
-    pub observed: IndexMap<String, ObservedLinkSpec>,
     pub own: OwnSurfaceSpec,
 }
 
@@ -343,18 +290,6 @@ impl TestGenRegistry {
                 services: Vec::new(),
                 actions: Vec::new(),
                 commands: None,
-            })
-    }
-
-    fn pairing_entry(&mut self, peer: &PeerContext) -> &mut PairingLinkSpec {
-        self.pairings
-            .entry(peer.link_id.clone())
-            .or_insert_with(|| PairingLinkSpec {
-                pairing_name: peer.pairing_name.clone(),
-                pairing_tag: peer.pairing_tag.clone(),
-                cardinality: peer.cardinality,
-                node_emits: Vec::new(),
-                node_consumes: Vec::new(),
             })
     }
 
@@ -399,44 +334,6 @@ impl TestGenRegistry {
             module_link: action.link_id.clone(),
             messages: non_empty_action_messages(messages),
         });
-    }
-
-    pub(crate) fn record_peer_emitted_topic(
-        &mut self,
-        topic: &NativeEmittedTopic,
-        peer: &PeerContext,
-    ) {
-        self.pairing_entry(peer)
-            .node_emits
-            .push(PairTopicSpec::from_topic(topic));
-    }
-
-    pub(crate) fn record_peer_consumed_topic(
-        &mut self,
-        topic: &NativeEmittedTopic,
-        peer: &PeerContext,
-    ) {
-        self.pairing_entry(peer)
-            .node_consumes
-            .push(PairTopicSpec::from_topic(topic));
-    }
-
-    pub(crate) fn record_observed_topic(
-        &mut self,
-        topic: &NativeEmittedTopic,
-        observer: &PeerContext,
-        cardinality: Cardinality,
-    ) {
-        self.observed
-            .entry(observer.link_id.clone())
-            .or_insert_with(|| ObservedLinkSpec {
-                pairing_name: observer.pairing_name.clone(),
-                pairing_tag: observer.pairing_tag.clone(),
-                cardinality,
-                topics: Vec::new(),
-            })
-            .topics
-            .push(PairTopicSpec::from_topic(topic));
     }
 
     pub(crate) fn record_emitted_topic(

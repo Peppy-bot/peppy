@@ -10,10 +10,8 @@ use super::super::launch::clock::plan_clocks;
 use super::super::launch::feedback::publish_stdout;
 use super::super::launch::nodes::add_nodes_to_stack;
 use super::super::launch::orchestrate::{ValidatedPlan, validate_and_order_dependencies};
-use super::super::launch::planned_instance_ids;
 use super::super::launch::preflight::preflight_change;
 use super::super::launch::start::start_node_instances;
-use super::super::launch::watchers::{lifecycle_watchers, watchers_replacing};
 use super::super::launch::{
     HostedNode, JoinScope, PhaseChange, PhaseGoal, UnresolvedAdd, check_planned_daemon_scopes,
     federated,
@@ -26,7 +24,7 @@ use super::super::{
 use super::{
     change_active_launch,
     changed_slots::{
-        Change, changed_slots, deliver_sets, grow_or_restore, holds_any, is_added_by, whole_sets,
+        changed_slots, deliver_sets, grow_or_restore, holds_any, is_added_by, whole_sets,
     },
     live::{LiveCheck, check_hosts_live, check_live_stack, live_machines, node_info_on},
     plan::{ResolvedJoin, join_dependencies, selected_instances},
@@ -91,12 +89,11 @@ struct JoinLogs {
 enum JoinStage {
     /// No machine has changed.
     Planned,
-    /// The participants were asked to hold this launch's slice and every
-    /// source points at its new watchers.
+    /// The participants were asked to hold this launch's slice.
     SlicesBegun,
     /// Node entities were being added; the add logs say which landed.
     NodesAdding,
-    /// Instances were being started, their observers registered.
+    /// Instances were being started.
     InstancesStarting,
 }
 
@@ -137,7 +134,7 @@ async fn join_inner(
         copy,
         resolved,
     } = ResolvedJoin::resolve(ctx, active, goal).await?;
-    let grown_slots = changed_slots(&copy, &planned, Change::Join).map_err(rejected)?;
+    let grown_slots = changed_slots(&copy, &planned).map_err(rejected)?;
     let live = live_machines(ctx, &placements).await?;
     check_hosts_live(&copy.name, &grown_slots, &placements, &live)?;
     // A join follows the domains the stack already publishes: its known
@@ -151,14 +148,10 @@ async fn join_inner(
     let ValidatedPlan {
         ordered,
         slot_bindings: bindings,
-        pairings,
-        observations,
     } = validate_and_order_dependencies(ctx, &planned, &placements, &copies, &clocks)
         .await
         .map_err(rejected)?;
-    let grown_sets = whole_sets(&grown_slots, &bindings, &observations);
-    let watchers = lifecycle_watchers(&observations, &placements, planned_instance_ids(&planned))
-        .map_err(rejected)?;
+    let grown_sets = whole_sets(&grown_slots, &bindings);
     // The instances supplying the clocks this join reads take part in it: a
     // copy cannot bind to a domain whose publisher is not there to supply it.
     let clock_publishers: Vec<config::runtime::Name> = clocks
@@ -262,9 +255,7 @@ async fn join_inner(
             existing_nodes: found.reusable,
             planned_nodes,
             fresh_hosts: found.fresh_hosts,
-            participants: participants.clone(),
             placements: placements.clone(),
-            restored_watchers: watchers_replacing(&watchers, &previous.watchers),
         });
         stage = JoinStage::SlicesBegun;
         federated::begin_participant_slices(
@@ -272,17 +263,13 @@ async fn join_inner(
             &phase.launch_id,
             &participants,
             &change.mounts,
-            &watchers,
-            &placements,
             federated::SliceBegin::Append,
         )
         .await
         .map_err(|refusal| {
-            // A machine that refused kept its own stack and takes no
-            // watchers; the rollback clears the fresh machines that took
-            // the slice and re-points the rest.
+            // A machine that refused kept its own stack; the rollback clears
+            // the fresh machines that took the slice.
             scope.fresh_hosts = refusal.holders_among(&scope.fresh_hosts);
-            scope.participants = refusal.holders_among(&scope.participants);
             refusal.failure
         })?;
         ctx.stop_if_cancelled()?;
@@ -292,7 +279,6 @@ async fn join_inner(
         active.placements = placements.clone();
         active.clocks = incarnations;
         active.resolved_clocks = clocks.clone();
-        active.watchers = watchers;
         active.copies.insert(goal.copy.name.clone(), record);
         stage = JoinStage::NodesAdding;
         add_nodes_to_stack(
@@ -308,16 +294,6 @@ async fn join_inner(
             &mut Vec::new(),
         )
         .await?;
-        let pairings: Vec<_> = pairings
-            .into_iter()
-            .filter(|pair| {
-                new_ids.contains(&pair.a.instance_id) || new_ids.contains(&pair.b.instance_id)
-            })
-            .collect();
-        let observations: Vec<_> = observations
-            .into_iter()
-            .filter(|observation| new_ids.contains(&observation.observer_instance_id))
-            .collect();
         stage = JoinStage::InstancesStarting;
         start_node_instances(
             ctx,
@@ -328,9 +304,6 @@ async fn join_inner(
             &mut logs.run,
             &mut logs.endpoints,
             &bindings,
-            &pairings,
-            &observations,
-            &active.watchers,
             &placements,
             &clocks,
             active.flat.framework.restart,
@@ -408,8 +381,7 @@ fn joined_line(
 
 /// Undoes what the failed join's stage did: stops what it started, removes
 /// the nodes it added and the nodes a peer holds for an add that outlived
-/// its budget, puts every machine's sources back on their previous
-/// watchers, clears the machines that held nothing before it, hands the
+/// its budget, clears the machines that held nothing before it, hands the
 /// time source its previous participants, and restores the record it
 /// started from. A cleanup that fails leaves the copy recorded, so `stack
 /// remove` can retry it.
@@ -443,16 +415,6 @@ async fn rollback_join(
             }
         }
         if plan.clears_slices {
-            // Ahead of the clearing: a machine takes watchers for this launch
-            // only while it holds its slice.
-            federated::set_participant_watchers(
-                ctx,
-                launch_id,
-                &scope.participants,
-                &scope.restored_watchers,
-                &scope.placements,
-            )
-            .await;
             federated::clear_participant_slices(ctx, &scope.fresh_hosts).await;
         }
         Ok::<_, WorkStop>(())

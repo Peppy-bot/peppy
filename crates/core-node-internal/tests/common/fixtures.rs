@@ -198,18 +198,16 @@ pub(crate) fn read_file_from_archive(archive_path: &Path, entry_name: &str) -> S
     );
 }
 
-/// Builder for `nodes.json5`, `launchers.json5`, `contracts.json5` and
-/// `pairings.json5` cache fixtures. Tests call [`TestPackagesCache::fs_entry`]
-/// / `git_entry` / `launcher_fs_entry` / `contract_git_entry` /
-/// `contract_fs_entry` / `pairing_fs_entry` to declare discovered items, then
-/// [`TestPackagesCache::write`] to serialize the files under
-/// `peppy_dirs.cache_dir()`.
+/// Builder for `nodes.json5`, `launchers.json5` and `contracts.json5` cache
+/// fixtures. Tests call [`TestPackagesCache::fs_entry`] / `git_entry` /
+/// `launcher_fs_entry` / `contract_git_entry` / `contract_fs_entry` to declare
+/// discovered items, then [`TestPackagesCache::write`] to serialize the files
+/// under `peppy_dirs.cache_dir()`.
 #[derive(Default)]
 pub(crate) struct TestPackagesCache {
     entries: Vec<serde_json::Value>,
     launchers: Vec<serde_json::Value>,
     contracts: Vec<serde_json::Value>,
-    pairings: Vec<serde_json::Value>,
     /// The `peppy.json5` of each oci entry, which `write` puts in the store
     /// of node manifests as a refresh does.
     oci_node_manifests: Vec<String>,
@@ -295,8 +293,8 @@ pub(crate) fn test_descriptions(label: &str) -> serde_json::Value {
     serde_json::json!({ "description": [format!("The {label}.")] })
 }
 
-/// The `links` object of a node cache entry that declares no contract or
-/// pairing link, serialized from the type `repo refresh` writes so a change
+/// The `links` object of a node cache entry that declares no contract
+/// link, serialized from the type `repo refresh` writes so a change
 /// to its shape reaches every hand-written fixture.
 pub(crate) fn empty_links() -> serde_json::Value {
     serde_json::to_value(core_node::DeclaredLinks::default()).expect("serialize empty links")
@@ -500,27 +498,6 @@ impl TestPackagesCache {
         self
     }
 
-    /// Adds a `pairings.json5` entry for a filesystem-sourced pairing.
-    /// `body` is the on-disk pairing JSON5 (assumed already written at
-    /// `absolute_path`); its sha256 is computed here so the cache
-    /// fingerprint matches what the pairing resolver reads back.
-    pub(crate) fn pairing_fs_entry(
-        mut self,
-        name: &str,
-        tag: &str,
-        absolute_path: impl AsRef<Path>,
-        body: &str,
-    ) -> Self {
-        self.pairings.push(serde_json::json!({
-            "pairing_name": name,
-            "tag": tag,
-            "sha256": config::fingerprint::fingerprint_for_bytes(body.as_bytes()),
-            "origin": fs_origin(absolute_path.as_ref()),
-            "descriptions": test_descriptions(&format!("pairing {name}:{tag}")),
-        }));
-        self
-    }
-
     pub(crate) fn write(self, peppy_dirs: &PeppyDirs) {
         let cache_dir = peppy_dirs.cache_dir();
         std::fs::create_dir_all(&cache_dir).expect("failed to create cache dir");
@@ -545,11 +522,6 @@ impl TestPackagesCache {
             &core_node::contracts_repo_cache_path(peppy_dirs),
             &self.contracts,
             "contracts.json5",
-        );
-        write_or_clear(
-            &core_node::pairings_repo_cache_path(peppy_dirs),
-            &self.pairings,
-            "pairings.json5",
         );
     }
 }

@@ -2,8 +2,8 @@
 
 A launch fixture that drives the waldo simulation engine's binding
 generation through a real `stack_launch`: the node's full declarative
-surface, the documents its contracts and pairings resolve from, and a
-launcher that deploys one engine instance. Used by
+surface, the documents its contracts resolve from, and a launcher that
+deploys one engine instance. Used by
 `waldo_generation_launch_child` in `tests/listen_for_launch.rs`.
 
 Every document here is declarative. No implementation code, asset, credential
@@ -18,14 +18,14 @@ or user configuration of the engine is part of the fixture.
 | `contracts/object_state.json5` | `contracts-hub` `simulation/object_state.json5` | `0666e19509dfa4bbb423a5bd11426fd69f06ce3b` |
 | `contracts/contact_state.json5` | `contracts-hub` `simulation/contact_state.json5` | `0666e19509dfa4bbb423a5bd11426fd69f06ce3b` |
 | `contracts/sensor_readout.json5` | `contracts-hub` `simulation/sensor_readout.json5` | `0666e19509dfa4bbb423a5bd11426fd69f06ce3b` |
-| `pairings/joint_link.json5` | `pairings-hub` `robot/joint_link.json5` | `02b67dd852e2dfbcbd5cac9a6a2fc0812794748e` |
-| `pairings/gripper_link.json5` | `pairings-hub` `robot/gripper_link.json5` | `02b67dd852e2dfbcbd5cac9a6a2fc0812794748e` |
-| `pairings/sim_rgb_camera_link.json5` | `pairings-hub` `cameras/sim_rgb_camera_link.json5` | `02b67dd852e2dfbcbd5cac9a6a2fc0812794748e` |
-| `pairings/sim_rgbd_camera_link.json5` | `pairings-hub` `cameras/sim_rgbd_camera_link.json5` | `02b67dd852e2dfbcbd5cac9a6a2fc0812794748e` |
+| `contracts/joint_link.json5` | `contracts-hub` `robot/joint_link.json5` | `39fcc05cb53fa2105a189b128cdfab9e32193f09` |
+| `contracts/gripper_link.json5` | `contracts-hub` `robot/gripper_link.json5` | `39fcc05cb53fa2105a189b128cdfab9e32193f09` |
+| `contracts/sim_rgb_camera_link.json5` | `contracts-hub` `cameras/sim_rgb_camera_link.json5` | `39fcc05cb53fa2105a189b128cdfab9e32193f09` |
+| `contracts/sim_rgbd_camera_link.json5` | `contracts-hub` `cameras/sim_rgbd_camera_link.json5` | `39fcc05cb53fa2105a189b128cdfab9e32193f09` |
 | `peppy_launcher.json5` (`sim_inst` arguments) | `launchers-hub` `openarm/fragments/waldo_engine.json5`, with the scene commander adjustment applied | `3500c1e41b45d539f8774fb4c06b33996d2196c1` |
 
-The contract and pairing documents are verbatim copies; their repositories
-are Apache-2.0 licensed. The node manifest keeps the engine's declarative
+The contract documents are copies whose content is verbatim, comments aside;
+their repository is Apache-2.0 licensed. The node manifest keeps the engine's declarative
 structure and drops the engine's own commentary.
 
 ## What the fixture changes
@@ -38,8 +38,9 @@ structure and drops the engine's own commentary.
 - The engine's crates deploy by symlink in the staged copy, as any host
   node's do; the container build the engine ships with deploys them by copy.
   The generated sources are the same either way.
-- The launcher leaves every pairing slot vacant. The engine declares all of
-  them `zero_or_one`, and generation does not depend on what a slot holds.
+- The arms, the grippers and the cameras are the endpoint slots `arms`,
+  `grippers`, `rgb_cameras` and `rgbd_cameras`, as the engine declares them
+  at `private-nodes-hub` `182244ca9058d7ea5c545491cb545622897feb72`.
 - `execution.parameters` declares the scene the engine opens on as `scene`,
   and the `sim_inst` arguments give it `default`. The revisions above name
   that parameter `world`, and `launchers-hub` `3500c1e` gives it

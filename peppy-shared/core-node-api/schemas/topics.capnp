@@ -137,7 +137,6 @@ enum TopicOwnerKind {
     # A topic a node declares itself.
     node @0;
     contract @1;
-    pairing @2;
 }
 
 # The name of a topic: its owner and its name in that owner.
@@ -176,15 +175,15 @@ struct PublishedTopic {
     instanceId @2 :Text;
     nodeName @3 :Text;
     nodeTag @4 :Text;
-    # The one instance the topic is published to, with its core node: the peer of
-    # a pairing topic, or the device of a topic that the consumers of a contract
-    # emit. Both empty for a topic that goes to every subscriber.
+    # The one instance the topic is published to, with its core node: the device
+    # of a topic that the consumers of a contract emit. Both empty for a topic
+    # that goes to every subscriber.
     toCoreNode @5 :Text;
     toInstanceId @6 :Text;
-    # The endpoint of the device, or empty for the peer of a pairing topic.
+    # The endpoint of the device.
     toEndpoint @11 :Text;
     # The endpoint of the publishing instance that the topic is published at, or
-    # empty for a topic of a node, of a pairing or to a device.
+    # empty for a topic of a node or to a device.
     endpoint @12 :Text;
     # The messages the node put on the wire since it declared the publisher.
     published @7 :UInt64;

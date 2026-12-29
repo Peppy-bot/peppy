@@ -699,19 +699,6 @@ fn format_stack_body(
         render_endpoints_table(&mut out, &endpoint_nodes, colorize, max_width);
     }
 
-    // Per-instance pairing slots. Only rendered when some tracked instance
-    // declares `depends_on.pairings`; the `⇌` arrow marks the relationship as
-    // bidirectional, unlike the one-way binding `→` above.
-    let pairing_nodes: Vec<&SerializedNode> = nodes
-        .iter()
-        .filter(|n| n.instances.iter().any(|i| !i.pairing_slots.is_empty()))
-        .collect();
-    if !pairing_nodes.is_empty() {
-        let _ = writeln!(out, "Instance pairings");
-        let _ = writeln!(out);
-        render_pairings_table(&mut out, &pairing_nodes, colorize, max_width);
-    }
-
     // Dependencies reuse node labels but a distinct `➔` arrow (bindings above
     // use a lighter `→`) so the two relationships never read as the same edge.
     let _ = writeln!(out, "Dependencies");
@@ -962,94 +949,6 @@ fn render_endpoints_table(
     render_table(out, &ENDPOINT_HEADERS, &blocks, max_width);
 }
 
-/// Headers for the per-instance pairings table; grouped like the bindings
-/// table (node label on the first row of its group, instance id on the first
-/// of its slot rows).
-const PAIRING_HEADERS: [&str; 3] = ["NODE", "INSTANCE", "PAIRINGS"];
-
-/// Renders the per-instance pairing-slot table. `nodes` must already be
-/// filtered to entries with at least one instance carrying pairing slots.
-fn render_pairings_table(
-    out: &mut String,
-    nodes: &[&SerializedNode],
-    colorize: bool,
-    max_width: Option<usize>,
-) {
-    let blocks: Vec<Vec<Vec<String>>> = nodes
-        .iter()
-        .map(|node| {
-            let mut rows: Vec<Vec<String>> = Vec::new();
-            let mut node_cell = paint(colorize, NODE_COLOR, &node.label());
-            for instance in &node.instances {
-                if instance.pairing_slots.is_empty() {
-                    continue;
-                }
-                let mut instance_cell = paint(colorize, INSTANCE_COLOR, &instance.instance_id);
-                for line in format_instance_pairings(instance, colorize) {
-                    rows.push(vec![
-                        std::mem::take(&mut node_cell),
-                        std::mem::take(&mut instance_cell),
-                        line,
-                    ]);
-                }
-            }
-            rows
-        })
-        .collect();
-
-    render_table(out, &PAIRING_HEADERS, &blocks, max_width);
-}
-
-/// One display string per pair on the instance, ordered by link id and, on
-/// a slot holding several, in establishment order:
-/// `link_id ⇌ peer_instance:peer_link@core_node (pairing:tag)` per pair (the
-/// `@core_node` suffix matches the bindings table's `instance@node` producer
-/// style), `link_id ⇌ (unpaired) [role r of pairing:tag]` for a slot holding
-/// none; the role makes an unpaired row self-describing when composing a
-/// `--link` for it.
-fn format_instance_pairings(instance: &SerializedInstance, colorize: bool) -> Vec<String> {
-    instance
-        .pairing_slots
-        .iter()
-        .flat_map(|(link_id, slot)| {
-            let link = paint(colorize, BINDING_COLOR, link_id);
-            if slot.peers.is_empty() {
-                // A slot whose cardinality admits an empty set is holding its
-                // steady state; every other one is missing the peer it expects.
-                let empty = if slot.cardinality.allows_empty() {
-                    "(no pairs)"
-                } else {
-                    "(unpaired)"
-                };
-                return vec![format!(
-                    "{link} ⇌ {empty} [role {} of {}:{}]",
-                    slot.role, slot.pairing_name, slot.pairing_tag,
-                )];
-            }
-            slot.peers
-                .iter()
-                .map(|pair| {
-                    let peer = paint(
-                        colorize,
-                        INSTANCE_COLOR,
-                        &format!(
-                            "{}:{}@{}",
-                            pair.peer.instance_id, pair.peer_link_id, pair.peer.core_node
-                        ),
-                    );
-                    // The copy is what tells one robot's limb from another's.
-                    format!(
-                        "{link} ⇌ {peer}{} ({}:{})",
-                        copy_label(pair.copy.as_ref()),
-                        slot.pairing_name,
-                        slot.pairing_tag,
-                    )
-                })
-                .collect()
-        })
-        .collect()
-}
-
 /// The instance's lifecycle state for the STATUS column. Tinted as a
 /// traffic-light cue (green once running, yellow while still starting, blue
 /// once finished cleanly, red if it crashed) and rendered from the same
@@ -1135,8 +1034,8 @@ fn format_slot_binding(bound: &config::runtime::BoundProducers) -> String {
         .join(", ")
 }
 
-/// The ` [copy NAME]` a member of a set or a pair carries when a copy brought
-/// it; an instance running outside a copy has none to name.
+/// The ` [copy NAME]` a member of a set carries when a copy brought it; an
+/// instance running outside a copy has none to name.
 fn copy_label(copy: Option<&config::runtime::Name>) -> String {
     copy.map_or_default(|copy| format!(" [copy {}]", copy.as_str()))
 }
@@ -2251,26 +2150,12 @@ mod tests {
     }
 
     /// Slice of the rendered output covering only the "Instance bindings"
-    /// section, so assertions don't accidentally match the node table, the
-    /// pairings table, or the dependency list.
+    /// section, so assertions don't accidentally match the node table or the
+    /// dependency list.
     fn bindings_section(out: &str) -> &str {
         let start = out
             .find("Instance bindings")
             .expect("Instance bindings heading missing");
-        let rest = &out[start..];
-        let end = rest
-            .find("Instance pairings")
-            .or_else(|| rest.find("Dependencies"))
-            .unwrap_or(rest.len());
-        &rest[..end]
-    }
-
-    /// Slice covering only the "Instance pairings" section, mirroring
-    /// [`bindings_section`].
-    fn pairings_section(out: &str) -> &str {
-        let start = out
-            .find("Instance pairings")
-            .expect("Instance pairings heading missing");
         let rest = &out[start..];
         let end = rest.find("Dependencies").unwrap_or(rest.len());
         &rest[..end]
@@ -2766,176 +2651,6 @@ mod tests {
         );
     }
 
-    /// A slot of the `arm_link:v1` pairing playing `role`.
-    fn arm_link_slot(
-        role: &str,
-        cardinality: config::node::Cardinality,
-        peers: Vec<config::runtime::PairedPeer>,
-    ) -> core_node_api::SerializedPairingSlot {
-        core_node_api::SerializedPairingSlot {
-            pairing_name: "arm_link".to_string(),
-            pairing_tag: "v1".to_string(),
-            role: role.to_string(),
-            cardinality,
-            peers,
-        }
-    }
-
-    #[test]
-    fn pairings_table_renders_paired_and_unpaired_rows() {
-        let mut arm = serialized_node(
-            "robot_arm",
-            "v1",
-            NodeStage::Ready,
-            &[("arm_1", InstanceState::Running)],
-        );
-        arm.instances[0].pairing_slots.insert(
-            "controller".to_string(),
-            arm_link_slot(
-                "arm",
-                config::node::Cardinality::One,
-                vec![config::runtime::PairedPeer {
-                    peer: ProducerRef::new("core_a", "ctrl_1"),
-                    peer_link_id: "arm".to_string(),
-                    copy: None,
-                }],
-            ),
-        );
-        let mut ctrl = serialized_node(
-            "arm_controller",
-            "v1",
-            NodeStage::Ready,
-            &[("ctrl_2", InstanceState::Running)],
-        );
-        ctrl.instances[0].pairing_slots.insert(
-            "arm".to_string(),
-            arm_link_slot("controller", config::node::Cardinality::One, Vec::new()),
-        );
-
-        let out = format_stack_body(&[arm, ctrl], &[], false, None);
-        assert!(
-            out.contains("Instance pairings"),
-            "missing Instance pairings section:\n{out}"
-        );
-        // The paired peer carries its core_node, matching the bindings
-        // table's `instance@node` producer style.
-        assert!(
-            out.contains("controller ⇌ ctrl_1:arm@core_a (arm_link:v1)"),
-            "paired row should name the peer slot with its node:\n{out}"
-        );
-        assert!(
-            out.contains("arm ⇌ (unpaired) [role controller of arm_link:v1]"),
-            "an unpaired row should carry the role and contract:\n{out}"
-        );
-    }
-
-    /// A slot holding several pairs renders one row per pair, in the order
-    /// the slot holds them, so an operator reading the listing sees each peer.
-    #[test]
-    fn pairings_table_renders_one_row_per_pair_of_a_multi_slot() {
-        let peer = |instance: &str| config::runtime::PairedPeer {
-            peer: ProducerRef::new("core_a", instance),
-            peer_link_id: "arm".to_string(),
-            copy: None,
-        };
-        let mut engine = serialized_node(
-            "sim_engine",
-            "v1",
-            NodeStage::Ready,
-            &[("engine_1", InstanceState::Running)],
-        );
-        engine.instances[0].pairing_slots.insert(
-            "limbs".to_string(),
-            arm_link_slot(
-                "arm",
-                config::node::Cardinality::ZeroOrMore,
-                vec![peer("ctrl_1"), peer("ctrl_2"), peer("ctrl_3")],
-            ),
-        );
-
-        let out = format_stack_body(&[engine], &[], false, None);
-        let rows: Vec<usize> = ["ctrl_1", "ctrl_2", "ctrl_3"]
-            .iter()
-            .map(|instance| {
-                out.find(&format!("limbs ⇌ {instance}:arm@core_a (arm_link:v1)"))
-                    .unwrap_or_else(|| panic!("no row for {instance}:\n{out}"))
-            })
-            .collect();
-        assert!(
-            rows[0] < rows[1] && rows[1] < rows[2],
-            "rows should follow the slot's order:\n{out}"
-        );
-    }
-
-    /// The empty row says which kind of empty it is: a `zero_or_more` slot
-    /// holding nothing is its steady state, while any other cardinality is
-    /// missing the peer it expects. A pair names the copy its peer belongs to,
-    /// which is what tells one robot's limb from another's.
-    #[test]
-    fn pairings_table_separates_an_empty_multi_slot_and_names_each_copy() {
-        let mut engine = serialized_node(
-            "sim_engine",
-            "v1",
-            NodeStage::Ready,
-            &[("engine_1", InstanceState::Running)],
-        );
-        engine.instances[0].pairing_slots.insert(
-            "limbs".to_string(),
-            arm_link_slot("arm", config::node::Cardinality::ZeroOrMore, Vec::new()),
-        );
-        engine.instances[0].pairing_slots.insert(
-            "governor".to_string(),
-            arm_link_slot("arm", config::node::Cardinality::One, Vec::new()),
-        );
-        let mut robot = serialized_node(
-            "backbone",
-            "v1",
-            NodeStage::Ready,
-            &[("alpha_backbone", InstanceState::Running)],
-        );
-        robot.instances[0].pairing_slots.insert(
-            "engine".to_string(),
-            arm_link_slot(
-                "controller",
-                config::node::Cardinality::One,
-                vec![config::runtime::PairedPeer {
-                    peer: ProducerRef::new("core_a", "engine_1"),
-                    peer_link_id: "limbs".to_string(),
-                    copy: Some(config::runtime::Name::new("alpha").expect("a name")),
-                }],
-            ),
-        );
-
-        let out = format_stack_body(&[engine, robot], &[], false, None);
-        assert!(
-            out.contains("limbs ⇌ (no pairs) [role arm of arm_link:v1]"),
-            "a zero_or_more slot holding nothing is not an unpaired slot:\n{out}"
-        );
-        assert!(
-            out.contains("governor ⇌ (unpaired) [role arm of arm_link:v1]"),
-            "a one slot holding nothing is still missing its peer:\n{out}"
-        );
-        assert!(
-            out.contains("engine ⇌ engine_1:limbs@core_a [copy alpha] (arm_link:v1)"),
-            "a pair should name the copy its peer belongs to:\n{out}"
-        );
-    }
-
-    #[test]
-    fn pairings_section_is_omitted_when_no_instance_declares_slots() {
-        let nodes = vec![serialized_node(
-            "sensor",
-            "v1",
-            NodeStage::Ready,
-            &[("s-1", InstanceState::Running)],
-        )];
-        let out = format_stack_body(&nodes, &[], false, None);
-        assert!(
-            !out.contains("Instance pairings"),
-            "Instance pairings section must be omitted for pairing-free stacks:\n{out}"
-        );
-    }
-
     #[test]
     fn bindings_section_renders_none_when_no_node_has_instances() {
         let nodes = vec![serialized_node("sensor", "v1", NodeStage::Added, &[])];
@@ -3010,7 +2725,7 @@ mod tests {
         // Double-width CJK glyphs span two display columns but more than two
         // bytes, so a byte-length or `char`-count measure would skew the box.
         // Every box-drawing line within a table must share one display width.
-        let mut nodes = vec![binding_node(
+        let nodes = vec![binding_node(
             "机器人",
             vec![(
                 "实例-uno",
@@ -3018,22 +2733,6 @@ mod tests {
                 vec![("传感器", vec![ProducerRef::new("core_a", "相机-1")])],
             )],
         )];
-        // A pairing row mixes the `⇌` separator with CJK link and peer ids,
-        // exercising the same width computation for the Pairings table.
-        nodes[0].instances[0].pairing_slots.insert(
-            "机械臂".to_string(),
-            core_node_api::SerializedPairingSlot {
-                pairing_name: "臂链".to_string(),
-                pairing_tag: "v1".to_string(),
-                role: "控制器".to_string(),
-                cardinality: config::node::Cardinality::One,
-                peers: vec![config::runtime::PairedPeer {
-                    peer: ProducerRef::new("core_a", "机械臂-1"),
-                    peer_link_id: "控制".to_string(),
-                    copy: None,
-                }],
-            },
-        );
         let out = format_stack_body(&nodes, &[], false, None);
 
         fn box_line_widths(block: &str) -> Vec<usize> {
@@ -3051,12 +2750,11 @@ mod tests {
         }
 
         // Node table region (between the "Node stack" and "Instance bindings"
-        // headings), the bindings table region, and the pairings table region
-        // must each be internally aligned.
+        // headings) and the bindings table region must each be internally
+        // aligned.
         let node_region = &out[..out.find("Instance bindings").expect("bindings heading")];
         assert_uniform("node table", &box_line_widths(node_region));
         assert_uniform("bindings table", &box_line_widths(bindings_section(&out)));
-        assert_uniform("pairings table", &box_line_widths(pairings_section(&out)));
     }
 
     #[test]

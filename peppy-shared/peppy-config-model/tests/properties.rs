@@ -33,10 +33,6 @@
 //!   is added.
 //! - An array of `8k` items costs `k` times an array of 8 of them, beyond the
 //!   array of none, and 8 scalars cost 8 times the size of their Rust type.
-//! - A pairing `link_id` that holds an ASCII letter or digit is kept trimmed,
-//!   and is refused exactly when it holds a character that a wire segment
-//!   refuses; one with no ASCII letter or digit, such as the sentinels `*`,
-//!   `**` and `_`, is refused by its field.
 //! - The name of a `topics.emits`, `services.exposes` or `actions.exposes`
 //!   entry with no ASCII letter or digit is refused as empty when it is
 //!   blank, and by name otherwise.
@@ -158,8 +154,8 @@ fn word_characters() -> String {
     [LOWERCASE_LETTERS, DIGITS].concat()
 }
 
-/// The ASCII letters and digits, one of which a pairing slot `link_id` and
-/// the name of a produced entry hold.
+/// The ASCII letters and digits, one of which the name of a produced entry
+/// holds.
 fn ascii_alphanumerics() -> String {
     [LOWERCASE_LETTERS, UPPERCASE_LETTERS, DIGITS].concat()
 }
@@ -1071,64 +1067,6 @@ fn a_produced_entry_name_with_no_letter_or_digit_is_refused_by_name(tc: TestCase
         }
         other => panic!("{written:?}: {other:?}"),
     }
-}
-
-/// A pairing slot `link_id` as a document writes it: text with no character
-/// that a wire segment refuses, which holds an ASCII letter or digit, between
-/// drawn whitespace.
-#[hegel::composite]
-fn pairing_link_ids(tc: &TestCase) -> String {
-    let alphanumeric = tc.draw(characters_of(&ascii_alphanumerics()));
-    let text = tc.draw(texts_without(
-        WIRE_SEGMENT_RESERVED_CHARS.to_owned(),
-        0,
-        MAX_DRAWN_TEXT,
-    ));
-    let core = with_inserted(tc, &text, alphanumeric);
-    let padding = || gs::text().alphabet(" \t\n").max_size(2);
-    format!("{}{core}{}", tc.draw(padding()), tc.draw(padding()))
-}
-
-/// The text of a node configuration with one pairing slot of `link_id`: a
-/// participant slot, or an observer slot that a consumed topic taps.
-fn pairing_config_text(link_id: &str, observer: bool) -> String {
-    let slot = json!({ "name": "arm_link", "tag": "v1", "role": "arm", "link_id": link_id });
-    if observer {
-        return node_config_text(
-            &json!({ "pairing_observers": [slot] }),
-            &json!({ "topics": { "consumes": [{ "link_id": link_id, "name": "state" }] } }),
-        );
-    }
-    node_config_text(&json!({ "pairings": [slot] }), &json!({}))
-}
-
-#[hegel::test]
-fn a_pairing_link_id_is_refused_exactly_when_it_is_not_a_wire_segment(tc: TestCase) {
-    let written = tc.draw(pairing_link_ids());
-    let observer = tc.draw(gs::booleans());
-    let text = pairing_config_text(&written, observer);
-    let config =
-        NodeConfigParser::from_content(&text).unwrap_or_else(|error| panic!("{error}\n{text}"));
-    let depends_on = config.manifest.depends_on.expect("a pairing slot");
-    assert_eq!(
-        depends_on.pairing_link_ids().collect::<Vec<_>>(),
-        [written.trim()]
-    );
-
-    let reserved = tc.draw(characters_of(WIRE_SEGMENT_RESERVED_CHARS));
-    let unsafe_link_id = with_inserted(&tc, &written, reserved);
-    assert_matches!(
-        NodeConfigParser::from_content(&pairing_config_text(&unsafe_link_id, observer)),
-        Err(ConfigError::Parsing(ParsingError::PairingLinkIdReservedChar { link_id, reserved: refused }))
-            if link_id == unsafe_link_id.trim() && refused == reserved
-    );
-
-    let no_letter_or_digit = tc.draw(texts_without(ascii_alphanumerics(), 0, MAX_DRAWN_TEXT));
-    assert_matches!(
-        NodeConfigParser::from_content(&pairing_config_text(&no_letter_or_digit, observer)),
-        Err(ConfigError::Parsing(ParsingError::CannotParseConfig(message)))
-            if message.contains(".link_id")
-    );
 }
 
 /// The hexadecimal digits that a clock `link_id` gives its incarnation: those

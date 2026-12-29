@@ -7,7 +7,7 @@ use config::node::Cardinality;
 use core_node_api::SerializedNodeGraph;
 use core_node_api::encoding::StackListRequest;
 use peppylib::messaging::BoundSetState;
-use peppylib::services::slot_update::SlotChannel;
+use peppylib::services::binding_update::BindingSlotChannel;
 
 /// The nodes of the tests in the cache of the daemon, and a launcher that
 /// deploys `deployments` and whose other fields are `fields`.
@@ -174,7 +174,7 @@ async fn a_join_that_closes_a_circle_of_three_fails() {
     ));
     let slots = [(
         "peers".to_owned(),
-        SlotChannel::new(Cardinality::ZeroOrMore, held),
+        BindingSlotChannel::new(Cardinality::ZeroOrMore, held),
     )];
     responders.push(AbortOnDrop(
         peppylib::services::binding_update::listen_for_binding_update(

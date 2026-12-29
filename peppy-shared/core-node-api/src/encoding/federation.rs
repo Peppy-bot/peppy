@@ -7,17 +7,14 @@
 
 use capnp::message::Builder;
 use config::runtime::{
-    BoundMember, BoundProducers, CopyTag, CoreNodeName, EndpointRef, Name, ObservedPeer,
-    ProducerRef, first_duplicate,
+    BoundMember, BoundProducers, CopyTag, EndpointRef, Name, ProducerRef, first_duplicate,
 };
-use std::collections::{BTreeMap, BTreeSet};
 
 use crate::federation_capnp;
 use crate::{Payload, Result};
 
 use crate::encoding::{
-    ObservationTarget, ObservationTargets, capnp_list_len, decode_message, encode_message,
-    read_cardinality, read_core_node_name, read_name, read_name_list, read_optional_copy,
+    capnp_list_len, decode_message, encode_message, read_name, read_name_list,
     read_optional_endpoint, read_text_list, required_text, required_text_list, write_text_list,
 };
 
@@ -31,7 +28,7 @@ pub struct ParticipantReserveRequest {
     pub coordinator_core_node: String,
     /// JSON5-encoded `DeploymentPins`, one per deployment placed on this
     /// participant: the root node's pin plus the pin of every transitive
-    /// node dependency and every contract and pairing document in its
+    /// node dependency and every contract document in its
     /// closure. Opaque here: the pin model lives in peppy, whose serde
     /// decoding is the validation, and this crate has no business
     /// re-deriving it.
@@ -173,9 +170,6 @@ pub struct ParticipantSliceBeginRequest {
     /// `true` adds to a slice of the same launch the participant already
     /// holds; `false` replaces whatever slice it holds.
     pub append: bool,
-    /// Per local source instance, the machines whose observers it reports
-    /// lifecycle events to; an empty set clears the instance's watchers.
-    pub lifecycle_watchers: BTreeMap<Name, BTreeSet<CoreNodeName>>,
 }
 
 impl ParticipantSliceBeginRequest {
@@ -184,7 +178,6 @@ impl ParticipantSliceBeginRequest {
             launch_id: launch_id.into(),
             mount_sources,
             append: false,
-            lifecycle_watchers: BTreeMap::new(),
         }
     }
 
@@ -199,20 +192,7 @@ impl ParticipantSliceBeginRequest {
                 self.mount_sources.len(),
                 "ParticipantSliceBeginRequest.mount_sources",
             )?;
-            write_text_list(
-                request.reborrow().init_mount_sources(count),
-                &self.mount_sources,
-            );
-            let count = capnp_list_len(self.lifecycle_watchers.len(), "lifecycle_watchers")?;
-            let mut entries = request.init_lifecycle_watchers(count);
-            for (index, (instance, watchers)) in (0_u32..).zip(self.lifecycle_watchers.iter()) {
-                let mut entry = entries.reborrow().get(index);
-                entry.set_instance_id(instance.as_str());
-                write_text_list(
-                    entry.init_core_nodes(capnp_list_len(watchers.len(), "core_nodes")?),
-                    watchers.iter().map(CoreNodeName::as_str),
-                );
-            }
+            write_text_list(request.init_mount_sources(count), &self.mount_sources);
         }
         encode_message(&builder)
     }
@@ -225,28 +205,6 @@ impl ParticipantSliceBeginRequest {
         let reader = decode_message(data)?;
         let request =
             reader.get_root::<federation_capnp::participant_slice_begin_request::Reader<'_>>()?;
-        let mut lifecycle_watchers = BTreeMap::new();
-        for entry in request.get_lifecycle_watchers()? {
-            let instance = read_name(
-                entry.get_instance_id()?.to_str()?,
-                "lifecycle_watchers.instance_id",
-            )?;
-            let watchers = entry
-                .get_core_nodes()?
-                .iter()
-                .map(|watcher| {
-                    read_core_node_name(watcher?.to_str()?, "lifecycle_watchers.core_nodes")
-                })
-                .collect::<Result<BTreeSet<_>>>()?;
-            if lifecycle_watchers
-                .insert(instance.clone(), watchers)
-                .is_some()
-            {
-                return Err(crate::Error::Decoding(format!(
-                    "`lifecycle_watchers` names `{instance}` twice"
-                )));
-            }
-        }
         Ok(Self {
             launch_id: required_text(request.get_launch_id()?.to_str()?, "launch_id")?,
             mount_sources: required_text_list(
@@ -254,7 +212,6 @@ impl ParticipantSliceBeginRequest {
                 "mount_sources",
             )?,
             append: request.get_append(),
-            lifecycle_watchers,
         })
     }
 }
@@ -397,15 +354,8 @@ pub struct ParticipantSetsUpdateRequest {
 pub struct SlotSet {
     pub instance_id: Name,
     pub link_id: String,
-    pub members: SlotMembers,
-}
-
-/// A set slot's members, in plan order: a producer-binding slot's producers or
-/// an observer slot's observed pairings.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SlotMembers {
-    Producers(BoundProducers),
-    Observed(ObservationTargets),
+    /// The slot's members, in plan order.
+    pub producers: BoundProducers,
 }
 
 impl ParticipantSetsUpdateRequest {
@@ -447,64 +397,31 @@ impl crate::encoding::Wire for ParticipantSetsUpdateRequest {
 fn write_slot_set(mut wire: federation_capnp::slot_set::Builder<'_>, set: &SlotSet) -> Result<()> {
     wire.set_instance_id(set.instance_id.as_str());
     wire.set_link_id(&set.link_id);
-    let members = wire.init_members();
-    match &set.members {
-        SlotMembers::Producers(producers) => {
-            let mut list = members.init_producers(capnp_list_len(producers.len(), "producers")?);
-            for (member_index, member) in (0_u32..).zip(producers.iter()) {
-                write_bound_member(list.reborrow().get(member_index), member);
-            }
-        }
-        SlotMembers::Observed(targets) => {
-            let mut list = members.init_observed(capnp_list_len(targets.len(), "observed")?);
-            for (member_index, target) in (0_u32..).zip(targets.iter()) {
-                write_observation_member(list.reborrow().get(member_index), target);
-            }
-        }
+    let mut list = wire.init_producers(capnp_list_len(set.producers.len(), "producers")?);
+    for (index, member) in (0_u32..).zip(set.producers.iter()) {
+        write_bound_member(list.reborrow().get(index), member);
     }
     Ok(())
 }
 
-/// Inverse of [`write_slot_set`]. A set that names neither kind of member is
-/// refused, and so is a member set that repeats a member.
+/// Inverse of [`write_slot_set`]. A set that repeats a member is refused.
 fn read_slot_set(wire: federation_capnp::slot_set::Reader<'_>) -> Result<SlotSet> {
-    use federation_capnp::slot_set::members::Which;
     let link_id = required_text(wire.get_link_id()?.to_str()?, "sets.link_id")?;
-    let members =
-        match wire.get_members().which()? {
-            Which::Producers(list) => {
-                let members = list?
-                    .iter()
-                    .map(read_bound_member)
-                    .collect::<Result<Vec<_>>>()?;
-                SlotMembers::Producers(BoundProducers::try_from(members).map_err(|error| {
-                    crate::Error::Decoding(format!("slot `{link_id}`: {error}"))
-                })?)
-            }
-            Which::Unset(()) => {
-                return Err(crate::Error::Decoding(format!(
-                    "slot `{link_id}`: the set names neither producers nor observed pairings"
-                )));
-            }
-            Which::Observed(list) => {
-                let targets = list?
-                    .iter()
-                    .map(read_observation_member)
-                    .collect::<Result<Vec<_>>>()?;
-                SlotMembers::Observed(
-                    ObservationTargets::new(&link_id, targets)
-                        .map_err(|duplicate| crate::Error::Decoding(duplicate.to_string()))?,
-                )
-            }
-        };
+    let members = wire
+        .get_producers()?
+        .iter()
+        .map(read_bound_member)
+        .collect::<Result<Vec<_>>>()?;
+    let producers = BoundProducers::try_from(members)
+        .map_err(|error| crate::Error::Decoding(format!("slot `{link_id}`: {error}")))?;
     Ok(SlotSet {
         instance_id: read_name(wire.get_instance_id()?.to_str()?, "sets.instance_id")?,
         link_id,
-        members,
+        producers,
     })
 }
 
-/// The reply of a federation exchange that the receiver did: `pair_commit`,
+/// The reply of a federation exchange that the receiver did:
 /// `participant_release`, `participant_instances_remove` and
 /// `participant_sets_update`. Carries no fields: delivery of the reply is the
 /// acknowledgement. A receiver that does not do it gives an error reply, with
@@ -571,51 +488,6 @@ fn read_bound_member(member: federation_capnp::bound_member::Reader<'_>) -> Resu
     })
 }
 
-/// Writes one observed pairing into an initialized `ObservationMember` builder.
-///
-/// The federation twin of `node::run`'s member codec: both schemas declare the
-/// struct separately because each `.capnp` is compiled on its own, and both
-/// decode to one [`ObservationTarget`].
-fn write_observation_member(
-    mut member: federation_capnp::observation_member::Builder<'_>,
-    target: &ObservationTarget,
-) {
-    member.set_source_link_id(&target.source_link_id);
-    write_instance_address(member.reborrow().init_source(), &target.source);
-    if let Some(peer) = &target.peer {
-        let mut wire_peer = member.init_peer();
-        wire_peer.set_link_id(&peer.peer_link_id);
-        write_instance_address(wire_peer.init_instance(), &peer.peer);
-    }
-}
-
-/// Inverse of [`write_observation_member`]. A member with no peer observes
-/// every pair of its source's slot.
-fn read_observation_member(
-    member: federation_capnp::observation_member::Reader<'_>,
-) -> Result<ObservationTarget> {
-    let peer = if member.has_peer() {
-        let wire_peer = member.get_peer()?;
-        Some(ObservedPeer {
-            peer: read_instance_address(wire_peer.get_instance()?, "sets.observed.peer")?,
-            peer_link_id: required_text(
-                wire_peer.get_link_id()?.to_str()?,
-                "sets.observed.peer.link_id",
-            )?,
-        })
-    } else {
-        None
-    };
-    Ok(ObservationTarget {
-        source: read_instance_address(member.get_source()?, "sets.observed.source")?,
-        source_link_id: required_text(
-            member.get_source_link_id()?.to_str()?,
-            "sets.observed.source_link_id",
-        )?,
-        peer,
-    })
-}
-
 /// Inverse of [`write_instance_address`]. The core node and the instance id are
 /// required: an address missing either one names no instance in particular.
 fn read_instance_address(
@@ -637,77 +509,6 @@ fn read_instance_address(
         &format!("{field}.endpoint"),
     )?;
     Ok(instance.with_endpoint(endpoint))
-}
-
-/// Asks a peer daemon to record its half of a cross-daemon pair and deliver the
-/// pin to its own endpoint.
-///
-/// The field names are relative to the RECEIVER: `local_*` is the endpoint on
-/// the daemon being asked, `peer_*` is the one on the daemon asking. Both
-/// addresses carry their core node, so the receiver checks that `local` really
-/// names it rather than assuming so; see the schema.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PairCommitRequest {
-    pub pairing_name: String,
-    pub pairing_tag: String,
-    pub local: ProducerRef,
-    pub local_link_id: String,
-    pub local_role: String,
-    pub peer: ProducerRef,
-    pub peer_link_id: String,
-    pub peer_role: String,
-    /// The declared cardinality of the peer's slot: only a scalar slot is
-    /// taken by one pair.
-    pub peer_cardinality: config::node::Cardinality,
-    /// The copy the peer's instance belongs to; `None` outside a copy.
-    pub peer_copy: Option<Name>,
-    /// Whether the peer held this pair before its restart and asks for it
-    /// again, which the receiver makes only while its own endpoint still
-    /// keeps it; `false` for a pair a start's link names.
-    pub held: bool,
-}
-
-impl PairCommitRequest {
-    pub fn encode(&self) -> Result<Payload> {
-        let mut builder = Builder::new_default();
-        {
-            let mut request =
-                builder.init_root::<federation_capnp::pair_commit_request::Builder<'_>>();
-            request.set_pairing_name(&self.pairing_name);
-            request.set_pairing_tag(&self.pairing_tag);
-            request.set_local_link_id(&self.local_link_id);
-            request.set_local_role(&self.local_role);
-            request.set_peer_link_id(&self.peer_link_id);
-            request.set_peer_role(&self.peer_role);
-            request.set_peer_cardinality(self.peer_cardinality.as_str());
-            request.set_peer_copy(self.peer_copy.as_ref().map_or("", |copy| copy.as_str()));
-            request.set_held(self.held);
-            write_instance_address(request.reborrow().init_local(), &self.local);
-            write_instance_address(request.init_peer(), &self.peer);
-        }
-        encode_message(&builder)
-    }
-
-    pub fn decode(data: &[u8]) -> Result<Self> {
-        let reader = decode_message(data)?;
-        let request = reader.get_root::<federation_capnp::pair_commit_request::Reader<'_>>()?;
-        Ok(Self {
-            pairing_name: required_text(request.get_pairing_name()?.to_str()?, "pairing_name")?,
-            pairing_tag: required_text(request.get_pairing_tag()?.to_str()?, "pairing_tag")?,
-            local: read_instance_address(request.get_local()?, "local")?,
-            local_link_id: required_text(request.get_local_link_id()?.to_str()?, "local_link_id")?,
-            local_role: required_text(request.get_local_role()?.to_str()?, "local_role")?,
-            peer: read_instance_address(request.get_peer()?, "peer")?,
-            peer_link_id: required_text(request.get_peer_link_id()?.to_str()?, "peer_link_id")?,
-            peer_role: required_text(request.get_peer_role()?.to_str()?, "peer_role")?,
-            peer_cardinality: read_cardinality(
-                request.get_peer_cardinality()?.to_str()?,
-                "peer_cardinality",
-            )?,
-            peer_copy: read_optional_copy(request.get_peer_copy()?.to_str()?, "peer_copy")?,
-            held: request.get_held(),
-        })
-    }
 }
 
 /// Releases a reservation. Idempotent: releasing one that is not held
@@ -749,27 +550,14 @@ impl ParticipantReleaseRequest {
 /// What happened to an instance, as reported by the daemon that owns it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RelationshipEvent {
-    /// Reached Running under a fresh incarnation. Observing daemons advance
-    /// their incarnation counter for this source and redeliver its pin.
+    /// A process of it reached Running.
     ReachedRunning,
-    /// Its process ended. A daemon holding a pair with it dissolves that
-    /// pair.
-    Ended(InstanceEnd),
-}
-
-/// How the process of an instance ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InstanceEnd {
-    /// It exited on its own, and its restart policy may start it again: a
-    /// pair with it stays held, and a restart of either endpoint asks for it.
-    Exited,
-    /// It was stopped on purpose and does not run again: a pair with it is
-    /// forgotten.
-    Stopped,
+    /// Its process ended: it exited on its own, or it was stopped on purpose.
+    Ended,
 }
 
 /// Best-effort, idempotent notification from the daemon that owns an instance
-/// to a daemon holding a relationship with it.
+/// to a daemon that watches it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RelationshipNotification {
     /// The instance whose lifecycle moved, and the daemon that owns it. Two
@@ -798,8 +586,7 @@ impl RelationshipNotification {
             let mut event = notification.reborrow().init_event();
             match self.event {
                 RelationshipEvent::ReachedRunning => event.set_reached_running(()),
-                RelationshipEvent::Ended(InstanceEnd::Exited) => event.set_exited(()),
-                RelationshipEvent::Ended(InstanceEnd::Stopped) => event.set_stopped(()),
+                RelationshipEvent::Ended => event.set_ended(()),
             }
             write_instance_address(notification.init_instance(), &self.instance);
         }
@@ -815,8 +602,7 @@ impl RelationshipNotification {
 
         let event = match notification.get_event().which()? {
             Which::ReachedRunning(()) => RelationshipEvent::ReachedRunning,
-            Which::Exited(()) => RelationshipEvent::Ended(InstanceEnd::Exited),
-            Which::Stopped(()) => RelationshipEvent::Ended(InstanceEnd::Stopped),
+            Which::Ended(()) => RelationshipEvent::Ended,
         };
 
         Ok(Self {
@@ -874,10 +660,6 @@ impl crate::encoding::Wire for ParticipantReleaseRequest {
     type Root = federation_capnp::launch_scoped_request::Owned;
 }
 
-impl crate::encoding::Wire for PairCommitRequest {
-    type Root = federation_capnp::pair_commit_request::Owned;
-}
-
 impl crate::encoding::Wire for FederationAck {
     type Root = federation_capnp::federation_ack::Owned;
 }
@@ -893,7 +675,6 @@ impl crate::encoding::Wire for RelationshipNotificationAck {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::encoding::decoding_error;
 
     /// The tag a launch stamps on an instance of a copy: the copy's name and
     /// the id its fragment wrote.
@@ -905,65 +686,33 @@ mod tests {
     }
 
     #[test]
-    fn sets_update_round_trips_producer_and_observer_sets_in_plan_order() {
-        let pairing = |instance: &str| ObservationTarget {
-            source: ProducerRef::new("cn-robot", instance),
-            source_link_id: "controller".into(),
-            peer: None,
-        };
-        let pinned = ObservationTarget {
-            peer: Some(ObservedPeer {
-                peer: ProducerRef::new("cn-cloud", "alpha_leader_inst"),
-                peer_link_id: "followers".into(),
-            }),
-            ..pairing("hub_inst")
-        };
+    fn sets_update_round_trips_sets_in_plan_order() {
         let request = ParticipantSetsUpdateRequest {
             launch_id: "launch-abc123".into(),
             sets: vec![
                 SlotSet {
                     instance_id: Name::new("planner_inst").unwrap(),
                     link_id: "robots".into(),
-                    members: SlotMembers::Producers(
-                        BoundProducers::try_from(vec![
-                            BoundMember {
-                                producer: ProducerRef::new("cn-robot", "bravo_arm_inst"),
-                                copy: Some(copy_tag("bravo", "arm_inst")),
-                            },
-                            BoundMember {
-                                producer: ProducerRef::new("cn-cloud", "alpha_arm_inst")
-                                    .at("arms/alpha.left".parse().unwrap()),
-                                copy: Some(copy_tag("alpha", "arm_inst")),
-                            },
-                            BoundMember::from(ProducerRef::new("cn-robot", "fixed_arm_inst")),
-                        ])
-                        .unwrap(),
-                    ),
-                },
-                SlotSet {
-                    instance_id: Name::new("monitor_inst").unwrap(),
-                    link_id: "fleet".into(),
-                    members: SlotMembers::Observed(
-                        ObservationTargets::new(
-                            "fleet",
-                            vec![pairing("bravo_arm_inst"), pairing("alpha_arm_inst"), pinned],
-                        )
-                        .unwrap(),
-                    ),
-                },
-                SlotSet {
-                    instance_id: Name::new("monitor_inst").unwrap(),
-                    link_id: "spare".into(),
-                    members: SlotMembers::Observed(
-                        ObservationTargets::new("spare", Vec::new()).unwrap(),
-                    ),
+                    producers: BoundProducers::try_from(vec![
+                        BoundMember {
+                            producer: ProducerRef::new("cn-robot", "bravo_arm_inst"),
+                            copy: Some(copy_tag("bravo", "arm_inst")),
+                        },
+                        BoundMember {
+                            producer: ProducerRef::new("cn-cloud", "alpha_arm_inst")
+                                .at("arms/alpha.left".parse().unwrap()),
+                            copy: Some(copy_tag("alpha", "arm_inst")),
+                        },
+                        BoundMember::from(ProducerRef::new("cn-robot", "fixed_arm_inst")),
+                    ])
+                    .unwrap(),
                 },
                 // What removing the last copy delivers to a `zero_or_more`
                 // consumer slot.
                 SlotSet {
                     instance_id: Name::new("planner_inst").unwrap(),
                     link_id: "cameras".into(),
-                    members: SlotMembers::Producers(BoundProducers::default()),
+                    producers: BoundProducers::default(),
                 },
             ],
         };
@@ -986,7 +735,7 @@ mod tests {
                 let mut set = request.init_sets(1).get(0);
                 set.set_instance_id("planner_inst");
                 set.set_link_id("robots");
-                let mut member = set.init_members().init_producers(1).get(0);
+                let mut member = set.init_producers(1).get(0);
                 member.set_copy(copy);
                 member.set_instance_id_in_copy(instance_id_in_copy);
                 let mut address = member.init_producer();
@@ -1014,7 +763,7 @@ mod tests {
                 set.set_instance_id("planner_inst");
                 set.set_link_id("robots");
                 let count = if repeated { 2 } else { 1 };
-                let mut list = set.init_members().init_producers(count);
+                let mut list = set.init_producers(count);
                 for index in 0..count {
                     let mut address = list.reborrow().get(index).init_producer();
                     address.set_core_node(core_node);
@@ -1026,27 +775,6 @@ mod tests {
                 "core_node `{core_node}`, repeated {repeated}"
             );
         }
-    }
-
-    /// A set naming neither producers nor observed pairings is a sender that
-    /// never filled the union in, and is refused at decode.
-    #[test]
-    fn sets_update_refuses_a_set_of_neither_kind() {
-        let mut builder = Builder::new_default();
-        {
-            let mut request = builder
-                .init_root::<federation_capnp::participant_sets_update_request::Builder<'_>>();
-            request.set_launch_id("launch-abc123");
-            let mut set = request.init_sets(1).get(0);
-            set.set_instance_id("planner_inst");
-            set.set_link_id("robots");
-        }
-        let error = ParticipantSetsUpdateRequest::decode(&encode_message(&builder).unwrap())
-            .expect_err("a set of neither kind is refused");
-        assert!(
-            error.to_string().contains("neither producers nor observed"),
-            "{error}"
-        );
     }
 
     #[test]
@@ -1207,48 +935,11 @@ mod tests {
         for append in [false, true] {
             let request = ParticipantSliceBeginRequest {
                 append,
-                lifecycle_watchers: BTreeMap::from([
-                    (
-                        Name::new("arm_inst").unwrap(),
-                        BTreeSet::from([
-                            CoreNodeName::new("robot").unwrap(),
-                            CoreNodeName::new("cloud").unwrap(),
-                        ]),
-                    ),
-                    (Name::new("camera_inst").unwrap(), BTreeSet::new()),
-                ]),
                 ..ParticipantSliceBeginRequest::new("launch-abc123", Vec::new())
             };
             assert_eq!(
                 ParticipantSliceBeginRequest::decode(&request.encode().unwrap()).unwrap(),
                 request
-            );
-        }
-    }
-
-    #[test]
-    fn slice_begin_rejects_invalid_watcher_identities() {
-        for (instances, host) in [
-            (vec![""], "robot"),
-            (vec!["arm/inst"], "robot"),
-            (vec!["arm_inst", "arm_inst"], "robot"),
-            (vec!["arm_inst"], "self"),
-            (vec!["arm_inst"], "robot/cloud"),
-        ] {
-            let mut message = Builder::new_default();
-            let mut request = message
-                .init_root::<federation_capnp::participant_slice_begin_request::Builder<'_>>();
-            request.set_launch_id("launch-abc123");
-            let mut watchers =
-                request.init_lifecycle_watchers(u32::try_from(instances.len()).unwrap());
-            for (index, instance) in (0_u32..).zip(instances.iter()) {
-                let mut entry = watchers.reborrow().get(index);
-                entry.set_instance_id(instance);
-                entry.init_core_nodes(1).set(0, host);
-            }
-            assert!(
-                ParticipantSliceBeginRequest::decode(&encode_message(&message).unwrap()).is_err(),
-                "accepted {instances:?} on {host}"
             );
         }
     }
@@ -1296,121 +987,6 @@ mod tests {
         }
     }
 
-    fn pair_commit() -> PairCommitRequest {
-        PairCommitRequest {
-            pairing_name: "task_delegation".to_owned(),
-            pairing_tag: "v1".to_owned(),
-            local: ProducerRef::new("cn-robot-7", "reflex_inst"),
-            local_link_id: "delegation".to_owned(),
-            local_role: "executor".to_owned(),
-            peer: ProducerRef::new("cn-atlas", "planner_inst"),
-            peer_link_id: "delegation".to_owned(),
-            peer_role: "planner".to_owned(),
-            peer_cardinality: config::node::Cardinality::ZeroOrMore,
-            peer_copy: Some(Name::new("bravo").unwrap()),
-            held: true,
-        }
-    }
-
-    /// Both endpoints name their core node, so a request is readable without
-    /// knowing which machine opened it.
-    #[test]
-    fn pair_commit_round_trips() {
-        let request = pair_commit();
-        let payload = request.encode().expect("encode");
-        let decoded = PairCommitRequest::decode(payload.as_ref()).expect("decode");
-        assert_eq!(decoded, request);
-        assert_eq!(decoded.local.core_node, "cn-robot-7");
-        assert_eq!(decoded.peer.core_node, "cn-atlas");
-        let linked = PairCommitRequest {
-            held: false,
-            ..pair_commit()
-        };
-        let payload = linked.encode().expect("encode");
-        assert_eq!(
-            PairCommitRequest::decode(payload.as_ref()).expect("decode"),
-            linked
-        );
-    }
-
-    /// Every field addresses a specific slot on a specific machine. A defaulted
-    /// one would pair the wrong thing silently, so each is refused at decode
-    /// rather than filled in.
-    #[test]
-    fn pair_commit_decode_rejects_any_empty_address_field() {
-        type Blank = fn(&mut PairCommitRequest);
-        let fields: [(&str, Blank); 10] = [
-            ("pairing_name", |r| r.pairing_name.clear()),
-            ("pairing_tag", |r| r.pairing_tag.clear()),
-            ("local.core_node", |r| r.local.core_node.clear()),
-            ("local.instance_id", |r| r.local.instance_id.clear()),
-            ("local_link_id", |r| r.local_link_id.clear()),
-            ("local_role", |r| r.local_role.clear()),
-            ("peer.core_node", |r| r.peer.core_node.clear()),
-            ("peer.instance_id", |r| r.peer.instance_id.clear()),
-            ("peer_link_id", |r| r.peer_link_id.clear()),
-            ("peer_role", |r| r.peer_role.clear()),
-        ];
-        for (field, blank) in fields {
-            let mut request = pair_commit();
-            blank(&mut request);
-            let payload = request.encode().expect("encode");
-            let error = PairCommitRequest::decode(payload.as_ref())
-                .err()
-                .unwrap_or_else(|| panic!("a blank `{field}` must be refused"));
-            assert!(error.to_string().contains(field), "got: {error}");
-        }
-    }
-
-    /// The wire form of [`pair_commit`] with its fields edited, for refusals
-    /// the typed request cannot express.
-    fn pair_commit_payload_with(
-        edit: impl FnOnce(federation_capnp::pair_commit_request::Builder<'_>),
-    ) -> Payload {
-        let payload = pair_commit().encode().expect("encode");
-        let reader = decode_message(payload.as_ref()).expect("decode");
-        let mut message = Builder::new_default();
-        message
-            .set_root(
-                reader
-                    .get_root::<federation_capnp::pair_commit_request::Reader<'_>>()
-                    .expect("root"),
-            )
-            .expect("copy the request");
-        edit(
-            message
-                .get_root::<federation_capnp::pair_commit_request::Builder<'_>>()
-                .expect("root"),
-        );
-        encode_message(&message).expect("encode")
-    }
-
-    /// The peer's cardinality decides whether one pair takes its slot, so a
-    /// spelling the receiver does not know is refused rather than guessed.
-    #[test]
-    fn pair_commit_decode_refuses_an_unknown_peer_cardinality() {
-        let payload = pair_commit_payload_with(|mut request| request.set_peer_cardinality("many"));
-        assert_eq!(
-            decoding_error(PairCommitRequest::decode(payload.as_ref())),
-            "peer_cardinality `many` is none of one, zero_or_one, one_or_more, zero_or_more"
-        );
-    }
-
-    /// An empty copy is "outside a copy"; any other text must be a name.
-    #[test]
-    fn pair_commit_decode_reads_the_peer_copy_as_an_optional_name() {
-        let outside_a_copy = pair_commit_payload_with(|mut request| request.set_peer_copy(""));
-        let decoded = PairCommitRequest::decode(outside_a_copy.as_ref()).expect("decode");
-        assert_eq!(decoded.peer_copy, None);
-
-        let not_a_name = pair_commit_payload_with(|mut request| request.set_peer_copy("bad/name"));
-        let message = decoding_error(PairCommitRequest::decode(not_a_name.as_ref()));
-        assert!(
-            message.starts_with("peer_copy is not a name: "),
-            "got: {message}"
-        );
-    }
-
     #[test]
     fn release_request_decode_rejects_empty_launch_id() {
         let payload = ParticipantReleaseRequest::new("").encode().expect("encode");
@@ -1421,11 +997,7 @@ mod tests {
 
     #[test]
     fn relationship_notification_round_trips_every_event() {
-        for event in [
-            RelationshipEvent::ReachedRunning,
-            RelationshipEvent::Ended(InstanceEnd::Exited),
-            RelationshipEvent::Ended(InstanceEnd::Stopped),
-        ] {
+        for event in [RelationshipEvent::ReachedRunning, RelationshipEvent::Ended] {
             let notification = RelationshipNotification::new("reflex_inst", "cn-robot-7", event);
             let payload = notification.encode().expect("encode");
             let decoded = RelationshipNotification::decode(payload.as_ref()).expect("decode");
@@ -1442,11 +1014,8 @@ mod tests {
             ("", "cn-robot-7", "instance_id"),
             ("reflex_inst", "", "core_node"),
         ] {
-            let notification = RelationshipNotification::new(
-                instance_id,
-                core_node,
-                RelationshipEvent::Ended(InstanceEnd::Stopped),
-            );
+            let notification =
+                RelationshipNotification::new(instance_id, core_node, RelationshipEvent::Ended);
             let payload = notification.encode().expect("encode");
             let error = RelationshipNotification::decode(payload.as_ref())
                 .expect_err("partial address must fail");

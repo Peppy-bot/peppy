@@ -332,9 +332,9 @@ impl From<PeppyContract> for ContractDocument {
     }
 }
 
-/// Identity of a contract or a pairing document. These documents do not
-/// have build/runtime concerns, so the manifest is narrower than a node
-/// manifest: `depends_on` is rejected because a contract is passive. The
+/// Identity of a contract document. A contract has no build or runtime
+/// concerns, so the manifest is narrower than a node manifest:
+/// `depends_on` is rejected because a contract is passive. The
 /// description says what the document is for; `labels` are allowed as
 /// descriptive metadata to help discovery and filtering.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

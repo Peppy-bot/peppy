@@ -2,8 +2,6 @@ mod binding;
 mod builder;
 mod endpoints;
 mod node_runner;
-pub(crate) mod observation;
-mod pairing;
 mod processor;
 mod recipients;
 mod served;
@@ -21,15 +19,6 @@ pub use endpoints::{AnnouncedEndpoint, EndpointBinding, bind_preferred};
 pub(crate) use node_runner::EndpointAuthority;
 pub(crate) use node_runner::NodeFailure;
 pub use node_runner::NodeRunner;
-pub use observation::{
-    ObservationSlot, ObservationSlotSet, ObservedTopicSubscription, subscribe_observed,
-    subscribe_observed_with_watch,
-};
-pub use pairing::{
-    PeerPublisher, PeerSlot, PeerSlotSet, PeerSubscription, declare_peer_publisher,
-    declare_peer_publisher_with_watch, declare_sole_peer_publisher, subscribe_peer,
-    subscribe_peer_with_watch,
-};
 pub use processor::{Processor, STANDALONE_CORE_NODE};
 pub use served::{declare_endpoint_publisher, expose_at_endpoint, listen_at_endpoint};
 pub use write_access::{

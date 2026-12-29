@@ -30,16 +30,14 @@
 //!   written inline.
 //! - A copy runs the instances of its option under its name, its links to
 //!   its own instances prefixed and its links to the stack kept, adds its
-//!   members to the set slot of the stack, and releases the vacant slot of
-//!   the stack it pairs into. A join of no copy option, a name already
-//!   taken, an option that starts nothing, a change to a stack instance, a
-//!   stack instance added to a set, a release of a vacant slot the copy pairs
-//!   nothing into, and a `one_or_more` axis left empty are refused.
+//!   members to the set slot of the stack, and leaves the vacant slot of the
+//!   stack as it is. A join of no copy option, a name already taken, an option
+//!   that starts nothing, a change to a stack instance, a stack instance added
+//!   to a set, and a `one_or_more` axis left empty are refused.
 //! - Copies the file lists, copies joined at launch and copies joined one
 //!   by one after the launch compose one stack, or are refused alike; the
 //!   removal of the last joined copy gives back the stack before its join,
-//!   a slot it released vacant again, and the removal of the last copy of a
-//!   `one_or_more` axis is refused.
+//!   and the removal of the last copy of a `one_or_more` axis is refused.
 //! - A launch word scoped to a copy selects an own axis of that copy over the
 //!   file's `with`, and places the part it brings. A stack word on the axis
 //!   of copies or on an own axis of a copy, a scoped word for a copy the
@@ -101,9 +99,8 @@ const COPY_NAMES: [&str; 3] = ["c0", "c1", "c2"];
 const MACHINES: [&str; 2] = ["m1", "m2"];
 /// The set slot of the stack that the options of the copy axis add to.
 const MEMBERS: &str = "members";
-/// The vacant slot of the stack that the options of the copy axis release
-/// and pair into.
-const PEER: &str = "peer";
+/// The slot of the stack that the file writes vacant.
+const SPARE: &str = "spare";
 
 // -- drawn launchers ------------------------------------------------------
 
@@ -1880,15 +1877,14 @@ fn an_option_split_across_fragment_files_composes_as_its_inline_body(tc: TestCas
 // -- copies ------------------------------------------------------------------
 
 /// An option of [`COPY_AXIS`]: its instances and own axes, the ones it
-/// adds to the set slot of the stack, whether it releases the vacant slot
-/// of the stack, and the value it sets on the stack's first instance.
+/// adds to the set slot of the stack, and the value it sets on the stack's
+/// first instance.
 #[derive(Debug, Clone)]
 struct CopyOption {
     name: String,
     instances: Vec<Instance>,
     own_axes: Vec<Axis>,
     members: Vec<String>,
-    releases: bool,
     sets: Option<u32>,
 }
 
@@ -1896,23 +1892,11 @@ impl CopyOption {
     fn owns(&self, id: &str) -> bool {
         self.instances.iter().any(|instance| instance.id == id)
     }
-
-    /// Whether an instance of the option links into the slot [`PEER`] of
-    /// `holder`: as `holder/peer`, or as `holder` alone.
-    fn pairs_into(&self, holder: &str) -> bool {
-        self.instances
-            .iter()
-            .flat_map(|instance| instance.links.values())
-            .any(|target| {
-                let (id, slot) = parts_of(target);
-                id == holder && slot.is_none_or(|slot| slot == PEER)
-            })
-    }
 }
 
 /// A stack of one or two instances beside [`COPY_AXIS`], `one_or_more`
 /// when `at_least_one`. The first instance holds the set slot [`MEMBERS`],
-/// written `[]` when `set_written`, and the slot [`PEER`], written vacant
+/// written `[]` when `set_written`, and the slot [`SPARE`], written vacant
 /// when `vacant`.
 #[derive(Debug, Clone)]
 struct Fleet {
@@ -1948,16 +1932,13 @@ enum FleetPart {
     Empty,
     /// Own axes of the options.
     OwnAxes,
-    /// Options that release the vacant slot of the stack.
-    Releases,
     /// Rarely, an option that sets a value on the stack, and, rarely, one
     /// that adds a stack instance to its set.
     StackWrites,
 }
 
 /// A fleet with `parts`: its copy options' instances link among themselves
-/// and to the stack, the first of them, when drawn, pairing into the slot
-/// [`PEER`] of the stack.
+/// and to the stack.
 #[hegel::composite]
 fn fleets(tc: &TestCase, parts: &'static [FleetPart]) -> Fleet {
     let stack = draw_instances(tc, &pool("base", 2), 1);
@@ -1981,16 +1962,11 @@ fn fleets(tc: &TestCase, parts: &'static [FleetPart]) -> Fleet {
                 .chain(stack.iter().map(|instance| &instance.id))
                 .cloned()
                 .collect();
-            let pairs = tc.draw(gs::booleans());
             let instances = instances
                 .into_iter()
-                .enumerate()
-                .map(|(index, instance)| {
-                    let mut links = draw_links(tc, &targets, &targets, &["port", PEER]);
-                    if index == 0 && pairs {
-                        links.insert(PEER.to_owned(), format!("{holder}/{PEER}"));
-                    }
-                    Instance { links, ..instance }
+                .map(|instance| Instance {
+                    links: draw_links(tc, &targets, &targets, &["port", "feed"]),
+                    ..instance
                 })
                 .collect();
             let own_axes = if parts.contains(&FleetPart::OwnAxes) {
@@ -2010,7 +1986,6 @@ fn fleets(tc: &TestCase, parts: &'static [FleetPart]) -> Fleet {
                 instances,
                 own_axes,
                 members,
-                releases: parts.contains(&FleetPart::Releases) && tc.draw(gs::booleans()),
                 sets: stray(FleetPart::StackWrites).then_some(1),
             }
         })
@@ -2032,7 +2007,6 @@ enum CopyRefusal {
     StartsNothing(String),
     ChangesStack(String),
     AddsStackMember(String),
-    Unpaired(String),
     Unfilled,
 }
 
@@ -2050,9 +2024,6 @@ fn copy_refusal_of(error: &CompositionError) -> Option<CopyRefusal> {
         }
         CompositionError::JoinAddsStackMember { name, .. } => {
             CopyRefusal::AddsStackMember(name.clone())
-        }
-        CompositionError::CopyReleasesUnpairedVacancy { name, .. } => {
-            CopyRefusal::Unpaired(name.clone())
         }
         CompositionError::CopyAxisUnfilled { .. } => CopyRefusal::Unfilled,
         _ => return None,
@@ -2149,9 +2120,9 @@ impl Fleet {
                 entry["links"] = object([
                     (MEMBERS, self.set_written.then(|| json!([]))),
                     (
-                        PEER,
+                        SPARE,
                         self.vacant
-                            .then(|| json!({ "vacant": "a copy pairs into it" })),
+                            .then(|| json!({ "vacant": "nothing on this rig fills it" })),
                     ),
                 ]);
             }
@@ -2180,7 +2151,6 @@ impl Fleet {
                     "add_links",
                     (!option.members.is_empty()).then(|| json!({ MEMBERS: option.members })),
                 ),
-                ("unset_links", option.releases.then(|| json!([PEER]))),
             ];
             let adjustments = writes.iter().any(|(_, write)| write.is_some()).then(|| {
                 json!([object(
@@ -2212,9 +2182,8 @@ impl Fleet {
     /// The copies `joins` start, or the refusals of the first join refused,
     /// joins composing one by one: a join of no copy option, of a name an
     /// earlier copy holds, of an option that starts nothing, that sets a
-    /// value on a stack instance, that adds a stack instance to a set, or
-    /// that releases the slot [`PEER`] the stack declares vacant and pairs
-    /// nothing into it; and no copy on a `one_or_more` axis.
+    /// value on a stack instance, or that adds a stack instance to a set; and
+    /// no copy on a `one_or_more` axis.
     fn joined<'a>(
         &'a self,
         joins: &'a [CopyRef],
@@ -2223,9 +2192,6 @@ impl Fleet {
         for join in joins {
             let name = || join.name.clone();
             let option = self.option(&join.option);
-            let unpaired = option.is_some_and(|option| {
-                option.releases && self.vacant && !option.pairs_into(self.holder())
-            });
             let refusals: BTreeSet<CopyRefusal> = [
                 option
                     .is_none()
@@ -2243,7 +2209,6 @@ impl Fleet {
                 option
                     .is_some_and(|option| option.members.iter().any(|id| !option.owns(id)))
                     .then(|| CopyRefusal::AddsStackMember(name())),
-                unpaired.then(|| CopyRefusal::Unpaired(name())),
             ]
             .into_iter()
             .flatten()
@@ -2261,11 +2226,9 @@ impl Fleet {
 
     /// The stack with `copies`: each runs its option's instances as
     /// `{name}_{id}` on its own placement link, a link to its own instance
-    /// follows that id and a link to the stack keeps it, its members join
-    /// the set slot in order, and a release leaves the slot [`PEER`] vacant
-    /// no more; deployments of one node merge.
+    /// follows that id and a link to the stack keeps it, and its members join
+    /// the set slot in order; deployments of one node merge.
     fn expected(&self, copies: &[(&CopyOption, &str)]) -> Stack {
-        let vacant = self.vacant && !copies.iter().any(|(option, _)| option.releases);
         let members: Vec<String> = copies
             .iter()
             .flat_map(|(option, name)| option.members.iter().map(move |id| format!("{name}_{id}")))
@@ -2280,7 +2243,10 @@ impl Fleet {
                         .then(|| (MEMBERS.to_owned(), members.clone()))
                         .into_iter()
                         .collect(),
-                    vacant: holds(vacant).then(|| PEER.to_owned()).into_iter().collect(),
+                    vacant: holds(self.vacant)
+                        .then(|| SPARE.to_owned())
+                        .into_iter()
+                        .collect(),
                     core_node: None,
                 },
             )
@@ -2356,11 +2322,7 @@ fn draw_copies(
 
 #[hegel::test]
 fn a_copy_runs_its_options_instances_under_its_name(tc: TestCase) {
-    let fleet = tc.draw(fleets(&[
-        FleetPart::Empty,
-        FleetPart::Releases,
-        FleetPart::StackWrites,
-    ]));
+    let fleet = tc.draw(fleets(&[FleetPart::Empty, FleetPart::StackWrites]));
     // Distinct names, rarely one the join before it took, of drawn options,
     // rarely one no axis declares.
     let order = tc.draw(gs::permutations(names(&COPY_NAMES)));
@@ -2388,7 +2350,7 @@ fn a_copy_runs_its_options_instances_under_its_name(tc: TestCase) {
 
 #[hegel::test]
 fn listed_launch_joined_and_live_joined_copies_compose_one_stack(tc: TestCase) {
-    let fleet = tc.draw(fleets(&[FleetPart::Releases]));
+    let fleet = tc.draw(fleets(&[]));
     let copies = draw_copies(&tc, &fleet, usize::from(fleet.at_least_one)..=3);
     let references: Vec<CopyReference> = copies.iter().map(CopyRef::reference).collect();
     let launch = |listed: &[CopyRef], joins: &[CopyReference]| {
@@ -2442,7 +2404,7 @@ fn listed_launch_joined_and_live_joined_copies_compose_one_stack(tc: TestCase) {
     let Some((last, remaining)) = records.split_last() else {
         return;
     };
-    let removed = prepared.remove(running, last, &live.selection, remaining);
+    let removed = prepared.remove(running, last, remaining);
     let before = match states.len() {
         1 if fleet.at_least_one => {
             assert!(

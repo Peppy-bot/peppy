@@ -1,7 +1,6 @@
 use config::runtime::{EndpointRef, Name};
 use peppylib::messaging::{
-    ContractIdentifier, NodeIdentifier, PairingIdentifier, ProducerRef, SenderTarget,
-    SenderTargetError, ServedTarget,
+    ContractIdentifier, NodeIdentifier, ProducerRef, SenderTarget, SenderTargetError, ServedTarget,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -55,18 +54,6 @@ impl PySenderTarget {
             .map_err(sender_target_error_to_py)
     }
 
-    /// Build a pairing-shaped target. Used for topics exchanged over a
-    /// `depends_on.pairings` slot. Raises `ValueError` if either segment
-    /// fails validation.
-    #[staticmethod]
-    fn pairing(name: &str, tag: &str) -> PyResult<Self> {
-        PairingIdentifier::new(name, tag)
-            .map(|inner| Self {
-                inner: SenderTarget::Pairing(inner),
-            })
-            .map_err(sender_target_error_to_py)
-    }
-
     /// What a producer of this contract serves: the contract at `endpoint`, an
     /// `EndpointRef` or the text of one. A node serves a target of its own with
     /// no endpoint.
@@ -83,11 +70,6 @@ impl PySenderTarget {
     #[getter]
     fn is_contract(&self) -> bool {
         self.inner.is_contract()
-    }
-
-    #[getter]
-    fn is_pairing(&self) -> bool {
-        self.inner.is_pairing()
     }
 
     #[getter]
@@ -112,13 +94,6 @@ impl PySenderTarget {
             SenderTarget::Contract(_) => {
                 format!(
                     "SenderTarget.contract({:?}, {:?})",
-                    self.inner.name(),
-                    self.inner.tag()
-                )
-            }
-            SenderTarget::Pairing(_) => {
-                format!(
-                    "SenderTarget.pairing({:?}, {:?})",
                     self.inner.name(),
                     self.inner.tag()
                 )

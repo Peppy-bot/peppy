@@ -1,7 +1,7 @@
 //! Length pins a document-backed interface entry applies to the arrays of the
 //! document it resolves to.
 //!
-//! A contract or pairing keeps an array generic when its length is a property
+//! A contract keeps an array generic when its length is a property
 //! of the implementing device rather than of the interface: `joint_positions`
 //! holds one entry per joint, and only the node driving a given arm knows how
 //! many joints that is. Such a node pins the length through the entry's

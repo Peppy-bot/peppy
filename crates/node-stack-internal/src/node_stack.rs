@@ -5,7 +5,6 @@ mod container_build_cache;
 pub mod container_scratch;
 mod entity;
 mod environment;
-mod pairing;
 mod pypi_mirror;
 mod run_steps;
 mod supervision;
@@ -20,12 +19,10 @@ pub use entity::{
     Artifact, BuildContext, BuiltInLaunch, CommittedProcess, NodeEntity, NodeStage, OutputSinks,
     PulledArtifact, StartContext, StartedInstanceCtx, TrackedNodeInstance, WorkingDirGuard,
 };
-use pairing::PairingRegistry;
-pub use pairing::{PairEndpoint, Pairing, PlannedPair, RemoteSlotMeta, SlotAddr};
 pub use run_steps::OUTPUT_READER_JOIN_BUDGET;
 pub use supervision::{
-    Attempt, FirstStart, HealthKill, KeptRelations, ProcessClaim, Registrations, RespawnInputs,
-    RestartBackoff, RunningHealth, SlotLeft, SlotRemoval, SpawnTarget, StartRun, StartingClaim,
+    Attempt, FirstStart, HealthKill, ProcessClaim, RespawnInputs, RestartBackoff, RunningHealth,
+    SlotLeft, SlotRemoval, SpawnTarget, StartRun, StartingClaim,
 };
 
 use crate::error::{Error, Result};
@@ -34,15 +31,13 @@ use crate::process_group::{ProcessGroup, kill_process_group};
 use crate::reply_bounds::ReplyBounds;
 use crate::time_source::TimeSource;
 use config::node::{
-    MissingDependencyPolicy, NodeConfig, PairingParticipantDependency,
-    collect_contract_implementation_edges, collect_dependency_specs, validate_dependency_specs,
+    MissingDependencyPolicy, NodeConfig, collect_contract_implementation_edges,
+    collect_dependency_specs, validate_dependency_specs,
 };
 use config::runtime::Name;
+use core_node_api::encoding::LaunchIdentity;
 use core_node_api::encoding::{ArtifactVersion, OciRepository};
-use core_node_api::encoding::{LaunchIdentity, ObservationTargets};
-use core_node_api::{
-    InstanceState, SerializedEdge, SerializedNode, SerializedNodeGraph, SerializedPairingSlot,
-};
+use core_node_api::{InstanceState, SerializedEdge, SerializedNode, SerializedNodeGraph};
 use daemon_config::consts::NoArtifactVersion;
 use daemon_config::peppy_config::PackagesBaseUrl;
 use daemon_config::repository::PinnedDocument;
@@ -83,12 +78,11 @@ impl NodeKey {
     }
 }
 
-/// An instance the stack tracks, with the entity holding it, as `tracked`
-/// reads them under the entity's read lock.
+/// An instance the stack tracks, with the handle of the entity holding it, as
+/// `tracked` reads them under the entity's read lock.
 struct Tracked<'a> {
     instance: &'a TrackedNodeInstance,
     handle: &'a EntityHandle,
-    entity: &'a NodeEntity,
 }
 
 fn key_from_entity(entity: &NodeEntity) -> NodeKey {
@@ -112,33 +106,12 @@ fn is_running_instance(inst: &TrackedNodeInstance, instance_id: &Name) -> bool {
     inst.instance_id() == instance_id && inst.state() == InstanceState::Running
 }
 
-/// One pair endpoint's pairing identity, normalized so a locally-resolved
-/// endpoint and a coordinator-supplied remote one are compared by the same
-/// code. Exists so `pair_slots_impl` has exactly one shape to reason about
-/// regardless of which side of a daemon boundary each endpoint sits on.
-struct EndpointMeta {
-    name: String,
-    tag: String,
-    role: String,
-    /// `None` for a remote endpoint: the pin only exists to make two manifests
-    /// agree, and the coordinator already checked that with both in hand.
-    sha256: Option<String>,
-    /// Only a scalar slot is taken by one pair.
-    cardinality: config::node::Cardinality,
-    /// The copy the endpoint's instance belongs to.
-    copy: Option<Name>,
-}
-
 #[derive(Debug)]
 struct NodeStackInner {
     graph: StableDiGraph<EntityHandle, ()>,
     key_to_index: HashMap<NodeKey, NodeIndex>,
     pending_requirements: HashMap<NodeKey, Vec<NodeIndex>>,
     root_key: NodeKey,
-    /// Established pairs. Inside the same lock as the graph so pair
-    /// mutations validate atomically against stack state. Pairings are
-    /// DAG-invisible: nothing here contributes edges.
-    pairing_registry: PairingRegistry,
 }
 
 /// Dropping the last handle to a stack SIGKILLs the process group of every
@@ -176,7 +149,6 @@ impl NodeStackInner {
             key_to_index: HashMap::new(),
             pending_requirements: HashMap::new(),
             root_key,
-            pairing_registry: PairingRegistry::default(),
         };
         // Root node has no dependencies, so this should never fail.
         inner
@@ -410,24 +382,13 @@ impl NodeStackInner {
                 .instances()
                 .iter()
                 .find(|inst| inst.instance_id().as_str() == instance_id)?;
-            read.take().map(|read| {
-                read(Tracked {
-                    instance,
-                    handle,
-                    entity,
-                })
-            })
+            read.take().map(|read| read(Tracked { instance, handle }))
         })
     }
 
     /// The entity tracking an instance with `instance_id` in any state.
     fn find_entity_any_state(&self, instance_id: &str) -> Option<EntityHandle> {
         self.tracked(instance_id, |tracked| Arc::clone(tracked.handle))
-    }
-
-    /// The state of the instance with `instance_id`, in any state.
-    fn instance_state(&self, instance_id: &str) -> Option<InstanceState> {
-        self.tracked(instance_id, |tracked| tracked.instance.state())
     }
 
     /// The instance with `instance_id` in any state, with its entity.
@@ -645,233 +606,9 @@ impl NodeStackInner {
         self.graph.clear();
         self.key_to_index.clear();
         self.pending_requirements.clear();
-        self.pairing_registry.clear();
 
         let idx = self.graph.add_node(root_handle);
         self.key_to_index.insert(self.root_key.clone(), idx);
-    }
-
-    // ── Pairing ──────────────────────────────────────────────────────────
-
-    /// Instance liveness for pairing purposes: tracked with a process
-    /// (`Starting` counts: the reserve-before-spawn path pairs a slot while
-    /// its instance is still starting).
-    fn instance_is_live_for_pairing(&self, instance_id: &str) -> bool {
-        self.instance_state(instance_id)
-            .is_some_and(InstanceState::has_process)
-    }
-
-    /// Every instance id that is live for pairing purposes, collected in a
-    /// single graph pass (vs one [`Self::instance_is_live_for_pairing`]
-    /// scan per id).
-    fn live_instance_ids_for_pairing(&self) -> std::collections::HashSet<String> {
-        let mut live = std::collections::HashSet::new();
-        for handle in self.graph.node_weights() {
-            let entity = handle.read();
-            live.extend(
-                entity
-                    .instances()
-                    .iter()
-                    .filter(|inst| inst.state().has_process())
-                    .map(|inst| inst.instance_id().as_str().to_string()),
-            );
-        }
-        live
-    }
-
-    /// Live pairs, liveness-filtered without mutating the registry (for
-    /// read-lock paths; write paths use [`Self::prune_dead_pairs`]), by the
-    /// rule of [`Pairing::has_live_local_endpoints`].
-    fn live_pairs_filtered(&self) -> Vec<Pairing> {
-        if self.pairing_registry.pairs().is_empty() {
-            return Vec::new();
-        }
-        let live = self.live_instance_ids_for_pairing();
-        let local_core_node = self.root_core_node_name();
-        self.pairing_registry
-            .pairs()
-            .iter()
-            .filter(|pair| pair.has_live_local_endpoints(&local_core_node, |id| live.contains(id)))
-            .cloned()
-            .collect()
-    }
-
-    /// Resolves a slot to its manifest declaration plus the instance's
-    /// current state. Errors when the instance is unknown/terminal or its
-    /// manifest declares no such pairing slot.
-    fn pairing_slot_meta(&self, slot: &SlotAddr) -> Result<PairingParticipantDependency> {
-        let found = self.tracked(&slot.instance_id, |tracked| {
-            // Only a participant slot can be paired, so an observer slot with
-            // this link_id resolves to no pair slot.
-            let dep = tracked
-                .entity
-                .config()
-                .manifest
-                .depends_on
-                .as_ref()
-                .and_then(|depends_on| {
-                    depends_on
-                        .pairings
-                        .iter()
-                        .find(|participant| participant.link_id == slot.link_id)
-                        .cloned()
-                });
-            (dep, tracked.instance.state())
-        });
-        let Some((dep, state)) = found else {
-            return Err(Error::PairingInstanceNotInStack {
-                instance_id: slot.instance_id.clone(),
-            });
-        };
-        if !state.has_process() {
-            return Err(Error::PairingInstanceWithoutProcess {
-                instance_id: slot.instance_id.clone(),
-                state,
-            });
-        }
-        dep.ok_or_else(|| Error::PairingSlotNotFound {
-            instance_id: slot.instance_id.clone(),
-            link_id: slot.link_id.clone(),
-        })
-    }
-
-    /// One endpoint's pairing identity, from whichever authority can supply
-    /// it: this daemon's own manifests for a slot it hosts, or the
-    /// coordinator's already-validated [`RemoteSlotMeta`] for one it does not.
-    ///
-    /// A remote endpoint carries no sha256 pin because the pin only exists to
-    /// make two manifests agree, and the coordinator has already checked that
-    /// agreement with both manifests in hand.
-    fn resolve_endpoint_meta(
-        &self,
-        slot: &SlotAddr,
-        remote_meta: Option<&RemoteSlotMeta>,
-    ) -> Result<EndpointMeta> {
-        if let Some(meta) = remote_meta {
-            return Ok(EndpointMeta {
-                name: meta.pairing_name.clone(),
-                tag: meta.pairing_tag.clone(),
-                role: meta.role.clone(),
-                sha256: None,
-                cardinality: meta.cardinality,
-                copy: meta.copy.clone(),
-            });
-        }
-        // No verdict means the local manifests are the authority, so the slot
-        // has to actually be one this daemon hosts. `pairing_slot_meta` matches
-        // on instance id alone, and two daemons can host same-named instances:
-        // without this, a remote slot arriving with no verdict would resolve
-        // against whichever local instance happens to share its name.
-        if !slot.is_on(&self.root_core_node_name()) {
-            return Err(Error::PairingInstanceNotInStack {
-                instance_id: slot.instance_id.clone(),
-            });
-        }
-        let dep = self.pairing_slot_meta(slot)?;
-        Ok(EndpointMeta {
-            name: dep.name.as_str().to_string(),
-            tag: dep.tag.clone(),
-            role: dep.role.clone(),
-            sha256: dep.sha256.clone(),
-            cardinality: dep.cardinality,
-            copy: self.instance_copy(&slot.instance_id),
-        })
-    }
-
-    /// The copy a local instance belongs to, as recorded when it started.
-    fn instance_copy(&self, instance_id: &str) -> Option<Name> {
-        self.tracked(instance_id, |tracked| tracked.instance.copy().cloned())
-            .flatten()
-    }
-
-    /// Establishes a pair between two complementary slots. Validates that
-    /// both instances are live (Running, or Starting for the
-    /// reserve-before-spawn path), that both manifests declare the slots,
-    /// that both reference the same pairing with complementary roles and
-    /// compatible sha256 pins, that the pair is not already held, and that
-    /// a scalar slot on either end holds no pair yet.
-    fn pair_slots_impl(
-        &mut self,
-        a: &SlotAddr,
-        a_remote_meta: Option<&RemoteSlotMeta>,
-        b: &SlotAddr,
-        b_remote_meta: Option<&RemoteSlotMeta>,
-    ) -> Result<Pairing> {
-        let dep_a = self.resolve_endpoint_meta(a, a_remote_meta)?;
-        let dep_b = self.resolve_endpoint_meta(b, b_remote_meta)?;
-
-        if dep_a.name != dep_b.name || dep_a.tag != dep_b.tag {
-            return Err(Error::PairingMismatch {
-                a: a.to_string(),
-                name_a: dep_a.name.clone(),
-                tag_a: dep_a.tag,
-                b: b.to_string(),
-                name_b: dep_b.name.clone(),
-                tag_b: dep_b.tag,
-            });
-        }
-        if dep_a.role == dep_b.role {
-            return Err(Error::PairingRolesNotComplementary {
-                a: a.to_string(),
-                b: b.to_string(),
-                role: dep_a.role.clone(),
-                name: dep_a.name.clone(),
-                tag: dep_a.tag,
-            });
-        }
-        if let (Some(sha_a), Some(sha_b)) = (&dep_a.sha256, &dep_b.sha256)
-            && sha_a != sha_b
-        {
-            return Err(Error::PairingShaMismatch {
-                a: a.to_string(),
-                sha_a: sha_a.clone(),
-                b: b.to_string(),
-                sha_b: sha_b.clone(),
-                name: dep_a.name.clone(),
-                tag: dep_a.tag.clone(),
-            });
-        }
-
-        // Lazy cleanup before the exclusivity check so a pair whose
-        // endpoint died without an eager dissolve cannot block re-pairing.
-        self.prune_dead_pairs();
-        if self.pairing_registry.find_pair(a, b).is_some() {
-            return Err(Error::PairAlreadyHeld {
-                slot: a.to_string(),
-                peer: b.to_string(),
-            });
-        }
-        for (slot, meta) in [(a, &dep_a), (b, &dep_b)] {
-            if !meta.cardinality.is_scalar() {
-                continue;
-            }
-            if let Some(existing) = self.pairing_registry.find_by_slot(slot) {
-                let peer = existing
-                    .peer_of(slot)
-                    .expect("find_by_slot returned a pair containing the slot");
-                return Err(Error::PairingSlotAlreadyPaired {
-                    slot: slot.to_string(),
-                    peer: peer.slot.to_string(),
-                });
-            }
-        }
-
-        let pairing = Pairing {
-            pairing_name: dep_a.name.clone(),
-            pairing_tag: dep_a.tag.clone(),
-            a: PairEndpoint {
-                slot: a.clone(),
-                role: dep_a.role.clone(),
-                copy: dep_a.copy,
-            },
-            b: PairEndpoint {
-                slot: b.clone(),
-                role: dep_b.role.clone(),
-                copy: dep_b.copy,
-            },
-        };
-        self.pairing_registry.insert(pairing.clone());
-        Ok(pairing)
     }
 
     /// This daemon's core-node name, read from the root entity of the graph.
@@ -887,24 +624,6 @@ impl NodeStackInner {
             .to_owned()
     }
 
-    fn prune_dead_pairs(&mut self) {
-        if self.pairing_registry.pairs().is_empty() {
-            return;
-        }
-        // Collect liveness first: `prune_dead`'s closure cannot borrow
-        // `self` while the registry is borrowed mutably.
-        let liveness = self.live_instance_ids_for_pairing();
-        let local_core_node = self.root_core_node_name();
-        self.pairing_registry
-            .prune_dead(&local_core_node, |id| liveness.contains(id));
-    }
-
-    /// Live pairs only (dead endpoints pruned lazily on read).
-    fn pairs_impl(&mut self) -> Vec<Pairing> {
-        self.prune_dead_pairs();
-        self.pairing_registry.pairs().to_vec()
-    }
-
     /// Returns a serializable representation of the graph.
     fn to_serialized_graph(&self) -> SerializedNodeGraph {
         let core_node = self.root_key.name.clone();
@@ -916,7 +635,7 @@ impl NodeStackInner {
         // One read-lock per entity yields both its serialized node and a clone
         // of its config; the configs feed the contract-implementation edges
         // below, so collecting them here avoids a second locking pass.
-        let (mut nodes, configs): (Vec<SerializedNode>, Vec<NodeConfig>) = self
+        let (nodes, configs): (Vec<SerializedNode>, Vec<NodeConfig>) = self
             .graph
             .node_weights()
             .map(|handle| {
@@ -924,37 +643,6 @@ impl NodeStackInner {
                 (serialize_entity(&guard), guard.config().clone())
             })
             .unzip();
-
-        // Pairing-slot overlay: every declared `depends_on.pairings` slot of
-        // every live instance, with its live binding from the registry.
-        // Manifest + registry are the two sources; nothing is duplicated on
-        // `TrackedNodeInstance`. Registry reads are liveness-filtered so a
-        // pair whose endpoint died without an eager dissolve never shows as
-        // Paired (`to_serialized_graph` holds a read lock, so filtering
-        // replaces the write-path pruning here).
-        let live_pairs = self.live_pairs_filtered();
-        // `core_node` (the root entity's manifest name) addresses this
-        // daemon's own slots in the view; the peer half of each binding
-        // carries its own address, which may name another daemon.
-        for (node, config) in nodes.iter_mut().zip(&configs) {
-            let Some(deps) = config.manifest.depends_on.as_ref() else {
-                continue;
-            };
-            if deps.pairings.is_empty() {
-                continue;
-            }
-            for instance in &mut node.instances {
-                if !instance.state.has_process() {
-                    continue;
-                }
-                instance.pairing_slots = pairing_slot_view(
-                    &core_node,
-                    &instance.instance_id,
-                    &deps.pairings,
-                    &live_pairs,
-                );
-            }
-        }
 
         // Direct `depends_on.nodes` edges, taken straight from the DAG.
         let mut edges: Vec<SerializedEdge> = self
@@ -1229,9 +917,7 @@ impl NodeStack {
     ///
     /// The core node IS the root of the stack, so its manifest name is already
     /// the authoritative answer; keeping a second copy in sync would be the
-    /// only way for the two to ever disagree. The pairing registry needs this
-    /// to tell its own slots from a peer daemon's, which is what stops a
-    /// remote instance's death from dissolving a same-named local one's pairs.
+    /// only way for the two to ever disagree.
     pub fn core_node_name(&self) -> String {
         self.shared.read().root_core_node_name()
     }
@@ -1296,7 +982,9 @@ impl NodeStack {
 
     /// The state of the instance with `instance_id`, in any state.
     pub fn instance_state(&self, instance_id: &str) -> Option<InstanceState> {
-        self.shared.read().instance_state(instance_id)
+        self.shared
+            .read()
+            .tracked(instance_id, |tracked| tracked.instance.state())
     }
 
     /// The key file of the process the instance `instance_id` runs, or
@@ -1331,17 +1019,6 @@ impl NodeStack {
         self.shared
             .read()
             .tracked(instance_id, |tracked| tracked.instance.runs_process(pid))
-            .unwrap_or(false)
-    }
-
-    /// Whether the slot `own` keeps a held pair with `peer`, which its
-    /// restarts ask for again.
-    pub fn keeps_held_pair(&self, own: &SlotAddr, peer: &SlotAddr) -> bool {
-        self.shared
-            .read()
-            .tracked(&own.instance_id, |tracked| {
-                tracked.instance.keeps_held_pair(own, peer)
-            })
             .unwrap_or(false)
     }
 
@@ -1380,59 +1057,6 @@ impl NodeStack {
         let entity = self.shared.read().find_entity_any_state(instance_id)?;
         let mut guard = entity.write();
         Some(edit(&mut guard))
-    }
-
-    /// Records a pair delivered to the instance of `pair.own`, once and in
-    /// any state, so its next process requests it again; on a slot that
-    /// takes one peer, the pair replaces the ones that slot held, which come
-    /// back as displaced.
-    pub fn record_held_pair(&self, pair: &PlannedPair) -> Vec<PlannedPair> {
-        self.edit_any_state(&pair.own.instance_id, |entity| {
-            entity.record_held_pair(pair)
-        })
-        .flatten()
-        .unwrap_or_default()
-    }
-
-    /// Forgets a pair the instance of `pair.own` held.
-    pub fn forget_held_pair(&self, pair: &PlannedPair) {
-        self.edit_any_state(&pair.own.instance_id, |entity| {
-            entity.forget_held_pair(pair);
-        });
-    }
-
-    /// Forgets, on every instance of this stack, the pairs held with the
-    /// instance `peer_instance_id` of the daemon `peer_core_node`, which a
-    /// deliberate stop ended.
-    pub fn forget_pairs_held_with(&self, peer_core_node: &str, peer_instance_id: &str) {
-        let entities = self.shared.read().entities_snapshot();
-        for entity in entities {
-            entity
-                .write()
-                .forget_pairs_held_with(peer_core_node, peer_instance_id);
-        }
-    }
-
-    /// Upserts the member sets of the named observer slots a `restarting`
-    /// instance observes again at its restart. `false` when no `restarting`
-    /// instance has the id.
-    pub fn record_observations_for_restart(
-        &self,
-        instance_id: &str,
-        observations: &BTreeMap<String, ObservationTargets>,
-    ) -> bool {
-        self.edit_any_state(instance_id, |entity| {
-            entity.record_observations_for_restart(instance_id, observations)
-        })
-        .unwrap_or(false)
-    }
-
-    /// Replaces the lifecycle watchers a `restarting` instance announces to
-    /// at its restart; another state leaves them as they are.
-    pub fn record_watchers_for_restart(&self, instance_id: &str, watchers: &[String]) {
-        self.edit_any_state(instance_id, |entity| {
-            entity.record_watchers_for_restart(instance_id, watchers);
-        });
     }
 
     /// Arms the health monitor's `kill` of the `running` instance
@@ -1490,7 +1114,7 @@ impl NodeStack {
     }
 
     /// Adds a config to the stack or updates an existing one, with the
-    /// contract and pairing documents its code was generated from.
+    /// contract documents its code was generated from.
     ///
     /// New entities are inserted in [`NodeStage::Added`]; the caller is
     /// responsible for transitioning them to `Built` via
@@ -1695,149 +1319,6 @@ impl NodeStack {
         guard.to_serialized_graph()
     }
 
-    // ── Pairing ──────────────────────────────────────────────────────────
-
-    /// Establishes a pair between two complementary slots (see
-    /// `NodeStackInner::pair_slots_impl` for the validation rules). Commits
-    /// to the registry only; delivering the pins to the endpoint nodes is
-    /// the `PairingCoordinator`'s job.
-    pub fn pair_slots(&self, a: &SlotAddr, b: &SlotAddr) -> Result<Pairing> {
-        let mut guard = self.shared.write();
-        guard.pair_slots_impl(a, None, b, None)
-    }
-
-    /// Establishes the pair `pair` plans: between two local slots, or with
-    /// its remote peer's identity when the peer lives on another daemon.
-    pub fn pair_planned(&self, pair: &PlannedPair) -> Result<Pairing> {
-        match &pair.peer_remote_meta {
-            None => self.pair_slots(&pair.own, &pair.peer),
-            Some(meta) => self.pair_slot_with_remote(&pair.own, &pair.peer, meta),
-        }
-    }
-
-    /// Establishes a pair whose peer endpoint lives on ANOTHER daemon.
-    ///
-    /// This daemon validates the half it owns exactly as it would for a local
-    /// pair (the instance is live, its manifest declares the slot, the slot is
-    /// not already claimed) and takes the peer's role and pairing identity
-    /// from `remote_meta`, which it cannot read for itself.
-    ///
-    /// That is not a weakening of the checks: the coordinator of a federated
-    /// launch holds every participant's manifests and has already validated
-    /// same-pairing, complementary-roles, and sha-pin agreement across both
-    /// sides before anything starts. The coordinator is the serialization
-    /// point precisely so two daemons never have to negotiate this between
-    /// themselves, which is what would introduce a reserved-but-undelivered
-    /// state that only a full stack reset could clear.
-    pub fn pair_slot_with_remote(
-        &self,
-        local: &SlotAddr,
-        remote: &SlotAddr,
-        remote_meta: &RemoteSlotMeta,
-    ) -> Result<Pairing> {
-        let mut guard = self.shared.write();
-        guard.pair_slots_impl(local, None, remote, Some(remote_meta))
-    }
-
-    /// Clears the pair between `a` and `b`, returning it (so the caller can
-    /// live-notify the survivor). `None` when no such pair is held.
-    pub fn clear_pair(&self, a: &SlotAddr, b: &SlotAddr) -> Option<Pairing> {
-        let mut guard = self.shared.write();
-        guard.pairing_registry.remove_pair(a, b)
-    }
-
-    /// All live pairs. Pairs whose endpoint instances have died are pruned
-    /// on read (the exit watcher has no stack back-reference, so eager
-    /// dissolution alone cannot be trusted).
-    pub fn pairs(&self) -> Vec<Pairing> {
-        let mut guard = self.shared.write();
-        guard.pairs_impl()
-    }
-
-    /// The registry exactly as recorded, without the copy, for callers that
-    /// only want to derive something from the set and then drop it.
-    ///
-    /// The lifecycle paths ask "who else needs to hear about this instance?"
-    /// on every start and stop, and cloning the whole registry to answer a
-    /// question about one instance is the bulk of that cost, on stacks with
-    /// no pairs at all as much as on federated ones.
-    ///
-    /// Deliberately NOT pruned, unlike [`Self::pairs`]. The question is asked
-    /// about an instance that has just been removed from the stack, so pruning
-    /// would drop the very pairs that name the recipients and the answer would
-    /// always be "nobody". Dissolution is the explicit step that removes them,
-    /// and it must be the one that observes them first. `f` runs under the
-    /// stack guard, so it must not touch this stack.
-    pub fn with_pairs<R>(&self, f: impl FnOnce(&[Pairing]) -> R) -> R {
-        let guard = self.shared.read();
-        f(guard.pairing_registry.pairs())
-    }
-
-    /// Read-only variant of [`Self::pairs`]: dead pairs are liveness-
-    /// filtered instead of pruned, so read paths (e.g. `node_info`) don't
-    /// serialize behind the stack write lock.
-    pub fn live_pairs(&self) -> Vec<Pairing> {
-        let guard = self.shared.read();
-        guard.live_pairs_filtered()
-    }
-
-    /// The manifest declaration of a pairing slot this daemon hosts, for a
-    /// live instance. Errors when the instance is unknown or terminal, or its
-    /// manifest declares no such slot.
-    pub fn pairing_slot_declaration(
-        &self,
-        slot: &SlotAddr,
-    ) -> Result<PairingParticipantDependency> {
-        let guard = self.shared.read();
-        guard.pairing_slot_meta(slot)
-    }
-
-    /// Dissolves every pair involving `instance_id`, returning them so the
-    /// caller can live-notify each survivor. Called from the daemon's stop
-    /// paths and the process-exit watcher (death auto-clears; a restart asks
-    /// again for the pairs the instance held, and any other pair is made by a
-    /// link).
-    pub fn dissolve_pairs_for_instance(&self, instance_id: &str) -> Vec<Pairing> {
-        let core_node = self.core_node_name();
-        let mut guard = self.shared.write();
-        guard
-            .pairing_registry
-            .remove_for_instance(&core_node, instance_id)
-    }
-
-    /// Dissolves every pair involving an instance on ANOTHER daemon, returning
-    /// them so the caller can live-notify the surviving local endpoints.
-    ///
-    /// Driven by the peer daemon's death notification rather than by local
-    /// liveness: this daemon cannot see a remote instance, and the daemon that
-    /// owns it stays authoritative for its death.
-    pub fn dissolve_pairs_for_remote_instance(
-        &self,
-        core_node: &str,
-        instance_id: &str,
-    ) -> Vec<Pairing> {
-        let mut guard = self.shared.write();
-        guard
-            .pairing_registry
-            .remove_for_instance(core_node, instance_id)
-    }
-
-    /// Instance liveness for pairing purposes: tracked with a process
-    /// (`Starting` or `Running`). Used by the `PairingCoordinator` to skip
-    /// notifying endpoints that are already dead.
-    pub fn instance_is_live_for_pairing(&self, instance_id: &str) -> bool {
-        let guard = self.shared.read();
-        guard.instance_is_live_for_pairing(instance_id)
-    }
-
-    /// Every instance id live for pairing/observation delivery, collected in
-    /// one graph pass. Lifecycle fan-out should prefer this over repeatedly
-    /// calling [`Self::instance_is_live_for_pairing`].
-    pub fn live_instance_ids_for_pairing(&self) -> std::collections::HashSet<String> {
-        let guard = self.shared.read();
-        guard.live_instance_ids_for_pairing()
-    }
-
     /// The instance ids that a container-runtime restart would take with it:
     /// the live instances of container nodes, in start order.
     ///
@@ -1853,47 +1334,6 @@ impl NodeStack {
             .flat_map(|handle| {
                 let entity = handle.read();
                 live_container_instances_of(entity.config(), entity.instances())
-            })
-            .collect()
-    }
-
-    /// Snapshot for plan-phase pairing validation: every non-root entity
-    /// with at least one live-for-pairing instance (one with a process), in one
-    /// read-locked pass. Nodes without pairing slots are included so a
-    /// request targeting them resolves to the accurate "no complementary
-    /// slot" rejection instead of "unknown instance" (matching the CLI
-    /// preflight's snapshot). Read [`Self::live_pairs`] alongside for the
-    /// currently-claimed slots.
-    pub fn pairing_node_snapshots(&self) -> Vec<PairingNodeSnapshot> {
-        let guard = self.shared.read();
-        guard
-            .graph
-            .node_weights()
-            .filter_map(|handle| {
-                let entity = handle.read();
-                if key_from_entity(&entity) == guard.root_key {
-                    return None;
-                }
-                let instance_ids: Vec<String> = entity
-                    .instances()
-                    .iter()
-                    .filter(|inst| inst.state().has_process())
-                    .map(|inst| inst.instance_id().as_str().to_string())
-                    .collect();
-                if instance_ids.is_empty() {
-                    return None;
-                }
-                Some(PairingNodeSnapshot {
-                    node_name: entity.config().manifest.name.as_str().to_string(),
-                    node_tag: entity.config().manifest.tag.clone(),
-                    instance_ids,
-                    pairing_deps: entity
-                        .config()
-                        .manifest
-                        .depends_on
-                        .as_ref()
-                        .map_or_default(|d| d.pairings.clone()),
-                })
             })
             .collect()
     }
@@ -1961,60 +1401,6 @@ fn live_container_instances_of(
         .filter(|instance| instance.state().has_process())
         .map(|instance| instance.instance_id().as_str().to_string())
         .collect()
-}
-
-/// One node's contribution to the plan-phase pairing snapshot: its live
-/// instance ids (those with a process) plus its declared pairing slots. Consumed by
-/// the daemon's `node_run` pairing re-check, which feeds it to the
-/// launcher's shared `validate_pairings` core.
-#[derive(Debug, Clone)]
-pub struct PairingNodeSnapshot {
-    pub node_name: String,
-    pub node_tag: String,
-    pub instance_ids: Vec<String>,
-    pub pairing_deps: Vec<PairingParticipantDependency>,
-}
-
-/// The serialized pairing-slot view of one instance: every declared
-/// `depends_on.pairings` slot joined with the pairs it holds in
-/// `live_pairs`. Shared by the stack-list graph overlay and the daemon's
-/// `node_info` handler so the join rule stays in one place. `core_node`
-/// addresses the LOCAL slot being viewed; each peer's `ProducerRef` is
-/// stamped from the pair's recorded endpoint address, which names another
-/// daemon when the pair crosses machines.
-pub fn pairing_slot_view(
-    core_node: &str,
-    instance_id: &str,
-    deps: &[PairingParticipantDependency],
-    live_pairs: &[Pairing],
-) -> BTreeMap<String, SerializedPairingSlot> {
-    let mut out = BTreeMap::new();
-    for dep in deps {
-        let slot = SlotAddr::new(core_node, instance_id, &dep.link_id);
-        let peers = live_pairs
-            .iter()
-            .filter_map(|pair| pair.peer_of(&slot))
-            .map(|peer| config::runtime::PairedPeer {
-                peer: config::runtime::ProducerRef::new(
-                    peer.slot.core_node.as_str(),
-                    peer.slot.instance_id.as_str(),
-                ),
-                peer_link_id: peer.slot.link_id.clone(),
-                copy: peer.copy.clone(),
-            })
-            .collect();
-        out.insert(
-            dep.link_id.clone(),
-            SerializedPairingSlot {
-                pairing_name: dep.name.as_str().to_string(),
-                pairing_tag: dep.tag.clone(),
-                role: dep.role.clone(),
-                cardinality: dep.cardinality,
-                peers,
-            },
-        );
-    }
-    out
 }
 
 /// Which instances a container-runtime restart would take with it, decided per

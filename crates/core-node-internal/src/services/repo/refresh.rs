@@ -191,9 +191,8 @@ fn refresh_result(refreshed: &RefreshedRepos) -> RepoRefreshResult {
     let nodes = count_unique(&items.nodes);
     let launchers = count_unique(&items.launchers);
     let contracts = count_unique(&items.contracts);
-    let pairings = count_unique(&items.pairings);
     let mcp_exposures = count_unique(&items.mcp_exposures);
-    let result = RepoRefreshResult::new(nodes, launchers, contracts, pairings, mcp_exposures);
+    let result = RepoRefreshResult::new(nodes, launchers, contracts, mcp_exposures);
     if refreshed.failures.is_empty() {
         return result;
     }
@@ -534,7 +533,6 @@ fn load_previous_caches(peppy_dirs: &PeppyDirs) -> Option<RepoItems> {
         nodes: read(peppy_dirs)?,
         launchers: read(peppy_dirs)?,
         contracts: read(peppy_dirs)?,
-        pairings: read(peppy_dirs)?,
         mcp_exposures: read(peppy_dirs)?,
     })
 }
@@ -561,7 +559,6 @@ fn retained_items(previous: &RepoItems, owners: &RepoOwners, repo_id: u64) -> Re
         nodes: retained_entries(&previous.nodes, owners, repo_id),
         launchers: retained_entries(&previous.launchers, owners, repo_id),
         contracts: retained_entries(&previous.contracts, owners, repo_id),
-        pairings: retained_entries(&previous.pairings, owners, repo_id),
         mcp_exposures: retained_entries(&previous.mcp_exposures, owners, repo_id),
     }
 }
@@ -576,7 +573,6 @@ pub(crate) fn write_all_caches(peppy_dirs: &PeppyDirs, refreshed: &RefreshedRepo
     write_repo_cache(peppy_dirs, &items.nodes)?;
     write_repo_cache(peppy_dirs, &items.launchers)?;
     write_repo_cache(peppy_dirs, &items.contracts)?;
-    write_repo_cache(peppy_dirs, &items.pairings)?;
     write_repo_cache(peppy_dirs, &items.mcp_exposures)?;
     status::write(peppy_dirs, &refreshed.statuses)?;
 
@@ -600,7 +596,6 @@ fn live_checkouts(items: &RepoItems) -> impl Iterator<Item = (&str, &GitCommit)>
     checkouts(&items.nodes)
         .chain(checkouts(&items.launchers))
         .chain(checkouts(&items.contracts))
-        .chain(checkouts(&items.pairings))
         .chain(checkouts(&items.mcp_exposures))
 }
 
@@ -999,12 +994,6 @@ impl MergedItems {
             items.contracts,
             &mut self.seen,
             &mut self.items.contracts,
-            on_feedback,
-        );
-        merge_published(
-            items.pairings,
-            &mut self.seen,
-            &mut self.items.pairings,
             on_feedback,
         );
         merge_published(

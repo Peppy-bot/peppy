@@ -15,6 +15,15 @@ import mobileBasePython from '../guides/snippets/python/mobile_base/src/mobile_b
 import mobileBaseRust from '../guides/snippets/rust/mobile_base/src/main.rs?raw';
 import joystickPython from '../guides/snippets/python/joystick/src/joystick/__main__.py?raw';
 import joystickRust from '../guides/snippets/rust/joystick/src/main.rs?raw';
+import armLink from '../guides/snippets/contracts/arm_link/peppy.json5?raw';
+import robotArmPythonConfig from '../guides/snippets/python/robot_arm/peppy.json5?raw';
+import robotArmRustConfig from '../guides/snippets/rust/robot_arm/peppy.json5?raw';
+import armControllerPythonConfig from '../guides/snippets/python/arm_controller/peppy.json5?raw';
+import armControllerRustConfig from '../guides/snippets/rust/arm_controller/peppy.json5?raw';
+import robotArmPython from '../guides/snippets/python/robot_arm/src/robot_arm/__main__.py?raw';
+import robotArmRust from '../guides/snippets/rust/robot_arm/src/main.rs?raw';
+import armControllerPython from '../guides/snippets/python/arm_controller/src/arm_controller/__main__.py?raw';
+import armControllerRust from '../guides/snippets/rust/arm_controller/src/main.rs?raw';
 
 A [contract](/advanced_guides/contract_implementation/) lets any node that implements it fill the slot of a consumer. Its services and actions go from the consumer to the implementer, and its topics go from the implementer to every consumer. A **two-way contract** also has topics in the other direction: a consumer emits them, to the one implementer that it is linked to. Commands that a node streams, such as the velocity of a base or the setpoints of a gripper, belong in such a topic.
 
@@ -146,37 +155,64 @@ The two never mix on one device: it has one `while_linked` writer, or any number
 
 The grant keeps the write access while the node sends nothing, so a device decides on its own how long a command lasts. A publish under a grant that ended is an error. A grant can also end with no release, when its device stops or when an operator [frees the device](#free-a-device-from-a-writer-out-of-reach): `grant.ended()` waits for that, and `grant.is_active()` answers whether the grant runs.
 
-A `while_linked` writer publishes with the device in the place of the grant. The device can start after its writer, so `wait_linked` waits for the turn:
+The write access covers topics alone. Every linked consumer can call the services and the actions of the contract at any time, whoever writes.
+
+### An arm and its controller
+
+A `while_linked` writer has nothing to acquire and nothing to release. It fits a node that commands one device from its start to its stop, as the controller of an arm does. The contract carries the state of the joints one way and the commands the other way:
+
+<Code code={armLink} lang="json5" title="contracts/arm_link/peppy.json5" />
+
+`robot_arm` implements it. It gives its state in each period of its control loop, with a writer or without one, and it moves its joints inside the permit of a turn:
 
 <Tabs>
   <TabItem label="Python">
-```python
-from peppygen.emitted_topics.base import velocity_commands
-from peppygen.write_access import base as base_access
-
-base = base_access.bound_producer(node_runner)
-commands = await velocity_commands.declare_publisher(node_runner)
-if await base_access.wait_linked(node_runner, base):  # False when the node stops
-    await commands.publish(base, velocity_commands.build_message(0.5))
-```
+    <Code code={robotArmPythonConfig} lang="json5" title="robot_arm/peppy.json5" />
   </TabItem>
   <TabItem label="Rust">
-```rust
-use peppygen::emitted_topics::base::velocity_commands;
-use peppygen::write_access;
-
-let base = write_access::base::bound_producer(&node_runner);
-let commands = velocity_commands::declare_publisher(&node_runner).await?;
-if write_access::base::wait_linked(&node_runner, base).await? { // false when the node stops
-    commands.publish(base, velocity_commands::build_message(0.5)?).await?;
-}
-```
+    <Code code={robotArmRustConfig} lang="json5" title="robot_arm/peppy.json5" />
   </TabItem>
 </Tabs>
 
-`wait_unlinked` waits for the opposite: the device ended, or an operator [freed it](#free-a-device-from-a-writer-out-of-reach). The device takes nothing from this writer from then on, so end what drives it.
+<Tabs>
+  <TabItem label="Python">
+    <Code code={robotArmPython} lang="python" title="src/robot_arm/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={robotArmRust} lang="rust" title="src/main.rs" />
+  </TabItem>
+</Tabs>
 
-The write access covers topics alone. Every linked consumer can call the services and the actions of the contract at any time, whoever writes.
+`arm_controller` answers each state with a command. Its slot does not say `write_access`, so it is `while_linked`:
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={armControllerPythonConfig} lang="json5" title="arm_controller/peppy.json5" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={armControllerRustConfig} lang="json5" title="arm_controller/peppy.json5" />
+  </TabItem>
+</Tabs>
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={armControllerPython} lang="python" title="src/arm_controller/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={armControllerRust} lang="rust" title="src/main.rs" />
+  </TabItem>
+</Tabs>
+
+The writer publishes with the device in the place of a grant. The device can start after its writer, so `wait_linked` waits for the turn, and answers `False` in Python and `false` in Rust when the node stops first. `wait_unlinked` waits for the opposite: the device ended, or an operator [freed it](#free-a-device-from-a-writer-out-of-reach). The device takes nothing from this writer from then on, so end what drives it.
+
+The arm runs first, and the controller names it:
+
+```sh
+peppy node run --instance-id robot_arm_1 robot_arm:v1
+peppy node run --instance-id arm_controller_1 --link arm@robot_arm_1 arm_controller:v1
+```
+
+A controller of two arms declares one slot for each, such as `left_arm` and `right_arm`, when each arm has a part of its own. Each arm has its own turn, so one arm that stops takes nothing from the other.
 
 ## Link the nodes
 

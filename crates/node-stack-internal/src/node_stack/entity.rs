@@ -1,16 +1,13 @@
 use parking_lot::{Mutex, RwLock};
-use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
-use config::node::{Cardinality, ContainerConfig, NodeConfig, PeppygenLanguage};
+use config::node::{ContainerConfig, NodeConfig, PeppygenLanguage};
 use config::runtime::Name;
-use core_node_api::encoding::{
-    ArtifactPlatform, LaunchIdentity, NodeRunGoal, ObservationTargets, OciRepository,
-};
+use core_node_api::encoding::{ArtifactPlatform, LaunchIdentity, NodeRunGoal, OciRepository};
 use core_node_api::{
     ExitCause, FlaggedTopic, InstanceEndpoint, InstanceState, NodeStage as SerializedNodeStage,
     RestartStatus, SerializedInstance, SerializedNode,
@@ -34,7 +31,6 @@ use super::build_steps::{
     run_build_cmd,
 };
 use super::container_scratch;
-use super::pairing::{PlannedPair, SlotAddr};
 use super::pypi_mirror;
 use super::run_steps::{
     SpawnCommand, SpawnContainerInputs, TempFileGuard, build_built_in_command,
@@ -42,9 +38,8 @@ use super::run_steps::{
     kill_and_collect_error,
 };
 use super::supervision::{
-    Attempt, ExitRecord, FirstStart, HealthKill, KeptRelations, ProcessClaim, Registrations,
-    RespawnInputs, RestartBackoff, SlotLeft, SlotRemoval, SpawnTarget, StartRun, StartingClaim,
-    Supervision,
+    Attempt, ExitRecord, FirstStart, HealthKill, ProcessClaim, RespawnInputs, RestartBackoff,
+    SlotLeft, SlotRemoval, SpawnTarget, StartRun, StartingClaim, Supervision,
 };
 use crate::process_group::ProcessGroup;
 use crate::time_source::TimeSource;
@@ -65,10 +60,6 @@ pub(super) fn serialize_node_entity(entity: &NodeEntity, core_node: &str) -> Ser
                 flagged_topics: i.flagged_topics(),
                 clock: i.clock().clone(),
                 slot_bindings: i.slot_bindings().clone(),
-                // Filled by the graph-level overlay in
-                // `NodeStackInner::to_serialized_graph` (manifest + pairing
-                // registry); the entity alone cannot know pair state.
-                pairing_slots: BTreeMap::new(),
                 endpoints: i.endpoints().to_vec(),
                 restart_status: i.restart_status(),
                 ..SerializedInstance::of(i.instance_id().as_str().to_string(), i.state())
@@ -355,9 +346,6 @@ pub struct StartContext<'a> {
     /// [`TrackedNodeInstance`] so a clock domain it publishes names the launch
     /// that owns it. `None` for an instance `peppy node run` started.
     pub launch: Option<LaunchIdentity>,
-    /// The copy this instance belongs to, recorded on the
-    /// `TrackedNodeInstance` so every pair it takes part in can name it.
-    pub copy: Option<Name>,
     /// Whether this start registers a new instance, with its policy and the
     /// goal it keeps, or starts the next process of a `restarting` one.
     pub spawn: SpawnTarget,
@@ -395,7 +383,6 @@ impl fmt::Debug for StartContext<'_> {
             .field("slot_bindings", &self.slot_bindings)
             .field("clock", &self.clock)
             .field("launch", &self.launch)
-            .field("copy", &self.copy)
             .field("spawn", &self.spawn)
             .field("env_vars", &env_var_names(self.env_vars))
             .field("mount_paths_resolved", &self.mount_paths_resolved)
@@ -603,7 +590,7 @@ pub struct NodeEntity {
     /// read it from a repository: what a publish of the node annotates its
     /// artifacts with. `None` for a node added from a path or a URL.
     repository_origin: Option<EntryOrigin>,
-    /// The contract and pairing documents this entity's manifest names, each
+    /// The contract documents this entity's manifest names, each
     /// beside its pin, at the bytes its code was generated from: the add or
     /// the registration that builds the entity gives them to its
     /// constructor, and they never change after, whatever happens to the
@@ -759,7 +746,7 @@ impl NodeEntity {
         self.repository_origin.as_ref()
     }
 
-    /// The contract and pairing documents the manifest names, at the bytes
+    /// The contract documents the manifest names, at the bytes
     /// the entity's code was generated from.
     pub fn documents(&self) -> &[PinnedDocument] {
         &self.documents
@@ -1250,7 +1237,7 @@ impl NodeEntity {
     ///
     /// A [`SpawnTarget::Respawn`] registers nothing: it flips the
     /// `restarting` slot of `ctx.instance_id` to `Starting`, keeping its
-    /// policy, clock, launch, copy, bindings and counts.
+    /// policy, clock, launch, bindings and counts.
     ///
     /// Returns [`Error::InvalidStageTransition`] if the entity is not in
     /// `Ready` (e.g. still `Added` or currently `Building`),
@@ -1318,7 +1305,6 @@ impl NodeEntity {
                         )
                         .with_clock(ctx.clock.clone())
                         .with_launch(ctx.launch.clone())
-                        .with_copy(ctx.copy.clone())
                         .with_first_start(first_start.clone())
                         .with_run_log(ctx.run_log_path.to_path_buf()),
                     );
@@ -1796,11 +1782,10 @@ impl NodeEntity {
     /// marked `stopping` (a stop path owns its removal, so an intentional kill
     /// is never shown as a crash), or the entity is not `Ready`. The
     /// `stopping` check and the state flip happen together under the write
-    /// lock, so they cannot race a concurrent stop. `take_registrations` runs
-    /// under the same write lock: it takes the registrations the exit ends (the
-    /// instance's observer records and watchers), so an edit of them that
-    /// lands after the flip finds the record on the slot. The process exited
-    /// at `now`.
+    /// lock, so they cannot race a concurrent stop. `take_watchers` runs under
+    /// the same write lock: it takes the instance's lifecycle watchers off the
+    /// registry, so an edit of them that lands after the flip finds the record
+    /// on the slot. The process exited at `now`.
     pub fn mark_instance_exited(
         handle: &Arc<RwLock<Self>>,
         instance_id: &Name,
@@ -1808,13 +1793,13 @@ impl NodeEntity {
         cause: ExitCause,
         backoff: &RestartBackoff,
         now: Instant,
-        take_registrations: impl FnOnce() -> Registrations,
+        take_watchers: impl FnOnce() -> Vec<String>,
     ) -> Option<ExitRecord> {
         let mut guard = handle.write();
         let inst = guard
             .instance_mut(instance_id.as_str())
             .filter(|inst| inst.runs_unclaimed_process(pid))?;
-        Some(inst.record_exit(cause, backoff, now, take_registrations))
+        Some(inst.record_exit(cause, backoff, now, take_watchers))
     }
 
     /// Records the failure at `now` of a `Restarting` instance's start that
@@ -1899,12 +1884,15 @@ impl NodeEntity {
         }
         guard
             .claim_and_remove_slot(instance_id)
-            .map_or(SlotRemoval::Untracked, SlotRemoval::Removed)
+            .map_or(SlotRemoval::Untracked, |watchers| SlotRemoval::Removed {
+                watchers,
+            })
     }
 
     /// Claims the slot of `instance_id` and removes it, under the write lock
-    /// the caller holds; `None` when no slot was removed.
-    fn claim_and_remove_slot(&mut self, instance_id: &Name) -> Option<KeptRelations> {
+    /// the caller holds, and returns the lifecycle watchers it kept; `None`
+    /// when no slot was removed.
+    fn claim_and_remove_slot(&mut self, instance_id: &Name) -> Option<Vec<String>> {
         self.claim_instance(instance_id)?;
         self.stop_instance(instance_id)
     }
@@ -1944,9 +1932,9 @@ impl NodeEntity {
     }
 
     /// Claims an instance whose restart is starting its process, which
-    /// cancels that start through the restart token, and returns what its
-    /// slot kept of its relations; any other start, or another state, is
-    /// named and left as it is.
+    /// cancels that start through the restart token, and returns the lifecycle
+    /// watchers its slot kept; any other start, or another state, is named and
+    /// left as it is.
     pub fn claim_starting(&self, instance_id: &Name) -> StartingClaim {
         let Some(inst) = self
             .instance(instance_id)
@@ -1960,7 +1948,9 @@ impl NodeEntity {
         if !inst.claim_once() {
             return StartingClaim::ClaimedElsewhere;
         }
-        StartingClaim::Claimed(KeptRelations::of(&inst.supervision))
+        StartingClaim::Claimed {
+            watchers: inst.supervision.watchers.clone(),
+        }
     }
 
     /// The slot of `instance_id` while it awaits its restart.
@@ -1970,8 +1960,8 @@ impl NodeEntity {
     }
 
     /// What a respawn of `instance_id` starts from: the goal of its first
-    /// start with what the slot holds now, and the pairs it held. `None` when
-    /// the instance does not await its restart.
+    /// start with what the slot holds now. `None` when the instance does not
+    /// await its restart.
     pub fn respawn_inputs_of(
         handle: &Arc<RwLock<Self>>,
         instance_id: &Name,
@@ -1981,76 +1971,16 @@ impl NodeEntity {
         // A slot without a first start has the policy `never`, so it never
         // waits for a restart.
         let first_start = inst.supervision.first_start.as_ref()?;
-        let Registrations {
-            observations,
-            watchers,
-        } = inst.supervision.registrations.clone();
         Some(RespawnInputs {
-            goal: first_start
-                .goal
-                .for_respawn(inst.slot_bindings.clone(), observations, watchers),
-            held_pairs: inst.supervision.held_pairs.clone(),
+            goal: first_start.goal.for_respawn(
+                inst.slot_bindings.clone(),
+                inst.supervision.watchers.clone(),
+            ),
             restart: first_start.restart,
             first_start_goal: Arc::clone(&first_start.goal),
             restart_count: inst.supervision.restart_count,
             previous_run_log: inst.run_log_path.clone(),
         })
-    }
-
-    /// Records a pair delivered to the instance of `pair.own`, once, so its
-    /// next process requests it again, whatever the instance's state. A pair
-    /// on a slot the manifest declares to take one peer replaces the pairs
-    /// that slot held, which come back as displaced. `None` when the entity
-    /// tracks no such instance or its node declares no such pairing slot.
-    pub(crate) fn record_held_pair(&mut self, pair: &PlannedPair) -> Option<Vec<PlannedPair>> {
-        let own_cardinality = self.pairing_slot_cardinality(&pair.own.link_id)?;
-        let inst = self.instance_mut(pair.own.instance_id.as_str())?;
-        let held = &mut inst.supervision.held_pairs;
-        let displaced = if own_cardinality.is_scalar() {
-            let (displaced, kept) = std::mem::take(held)
-                .into_iter()
-                .partition(|other| other.own == pair.own && other != pair);
-            *held = kept;
-            displaced
-        } else {
-            Vec::new()
-        };
-        if !held.contains(pair) {
-            held.push(pair.clone());
-        }
-        Some(displaced)
-    }
-
-    /// How many peers this node's pairing slot `link_id` takes, from its
-    /// manifest; `None` when the node declares no such slot.
-    fn pairing_slot_cardinality(&self, link_id: &str) -> Option<Cardinality> {
-        self.config()
-            .manifest
-            .depends_on
-            .as_ref()?
-            .pairings
-            .iter()
-            .find(|participant| participant.link_id == link_id)
-            .map(|participant| participant.cardinality)
-    }
-
-    /// Forgets a pair the instance of `pair.own` held.
-    pub(crate) fn forget_held_pair(&mut self, pair: &PlannedPair) {
-        self.edit_instance(&pair.own.instance_id, |inst| {
-            inst.supervision.held_pairs.retain(|held| held != pair);
-        });
-    }
-
-    /// Forgets, on every instance of this entity, the pairs held with the
-    /// instance `peer_instance_id` of the daemon `peer_core_node`; an
-    /// instance of the same id on another daemon is another instance and
-    /// stays.
-    pub(crate) fn forget_pairs_held_with(&mut self, peer_core_node: &str, peer_instance_id: &str) {
-        for inst in self.instances_mut() {
-            inst.supervision.held_pairs.retain(|held| {
-                held.peer.core_node != peer_core_node || held.peer.instance_id != peer_instance_id
-            });
-        }
     }
 
     /// The slots of a `Ready` entity, for an edit.
@@ -2098,32 +2028,6 @@ impl NodeEntity {
             pid,
             is_container: self.config.execution.container.is_some(),
         }
-    }
-
-    /// Upserts the member sets of the named observer slots a `Restarting`
-    /// instance observes again at its restart; slots the map does not name
-    /// keep theirs. `false` when no `Restarting` instance has the id.
-    pub(crate) fn record_observations_for_restart(
-        &mut self,
-        instance_id: &str,
-        observations: &BTreeMap<String, ObservationTargets>,
-    ) -> bool {
-        self.edit_restarting(instance_id, |inst| {
-            inst.supervision.registrations.observations.extend(
-                observations
-                    .iter()
-                    .map(|(observer_link_id, targets)| (observer_link_id.clone(), targets.clone())),
-            );
-        })
-    }
-
-    /// Replaces the lifecycle watchers a `Restarting` instance announces to
-    /// at its restart, as a join or removal rewrites them; a running
-    /// instance's are the registry's.
-    pub(crate) fn record_watchers_for_restart(&mut self, instance_id: &str, watchers: &[String]) {
-        self.edit_restarting(instance_id, |inst| {
-            inst.supervision.registrations.watchers = watchers.to_vec();
-        });
     }
 
     /// Arms the health monitor's `kill` of the `Running` instance
@@ -2227,10 +2131,10 @@ impl NodeEntity {
     /// so a self-exit that raced the stop path's removal cannot leave an
     /// untracked instance behind.
     ///
-    /// Returns what the removed slot kept of the instance's relations, for
-    /// the announcement of its end; `None` when nothing was removed (the
-    /// instance is missing or `Starting`, or the entity is not `Ready`).
-    pub fn stop_instance(&mut self, instance_id: &Name) -> Option<KeptRelations> {
+    /// Returns the lifecycle watchers the removed slot kept, which hear of the
+    /// instance's end; `None` when nothing was removed (the instance is
+    /// missing or `Starting`, or the entity is not `Ready`).
+    pub fn stop_instance(&mut self, instance_id: &Name) -> Option<Vec<String>> {
         let NodeStage::Ready { instances, .. } = &mut self.stage else {
             return None;
         };
@@ -2239,7 +2143,7 @@ impl NodeEntity {
         })?;
         let removed = instances.remove(pos);
         remove_instance_files(&removed);
-        Some(KeptRelations::of(&removed.supervision))
+        Some(removed.supervision.watchers)
     }
 }
 
@@ -2307,9 +2211,6 @@ pub struct TrackedNodeInstance {
     /// instance publishes. `None` for an instance `peppy node run` started,
     /// and for a snapshot-restored or test-fixture instance.
     launch: Option<LaunchIdentity>,
-    /// The copy this instance belongs to, as the launch composed it; `None`
-    /// for an instance run on its own.
-    copy: Option<Name>,
     /// Last `node_health` outcome recorded by the daemon's health monitor.
     /// Behind an `Arc<AtomicBool>` so the monitor can update it through the
     /// cheap clone returned by `NodeStack::find_by_instance_id`, without taking
@@ -2371,7 +2272,6 @@ impl TrackedNodeInstance {
             slot_bindings,
             clock: config::runtime::ClockBinding::Wall,
             launch: None,
-            copy: None,
             healthy: Arc::new(AtomicBool::new(true)),
             flagged_topics: Arc::default(),
             stopping: Arc::new(AtomicBool::new(false)),
@@ -2396,15 +2296,6 @@ impl TrackedNodeInstance {
     /// one its exit and the health monitor's kill act on.
     fn runs_unclaimed(&self) -> bool {
         self.state == InstanceState::Running && !self.is_stopping()
-    }
-
-    /// Whether this instance keeps a held pair from its slot `own` with
-    /// `peer`, which its restarts ask for again.
-    pub(crate) fn keeps_held_pair(&self, own: &SlotAddr, peer: &SlotAddr) -> bool {
-        self.supervision
-            .held_pairs
-            .iter()
-            .any(|held| &held.own == own && &held.peer == peer)
     }
 
     /// Whether this instance runs the process `pid`, claimed or not.
@@ -2524,18 +2415,6 @@ impl TrackedNodeInstance {
     #[must_use]
     pub fn with_run_log(mut self, path: PathBuf) -> Self {
         self.run_log_path = Some(path);
-        self
-    }
-
-    /// The copy this instance belongs to; `None` for an instance run on its
-    /// own.
-    pub fn copy(&self) -> Option<&Name> {
-        self.copy.as_ref()
-    }
-
-    /// Records the copy this instance belongs to.
-    pub(crate) fn with_copy(mut self, copy: Option<Name>) -> Self {
-        self.copy = copy;
         self
     }
 
@@ -2682,7 +2561,7 @@ impl TrackedNodeInstance {
 
     /// Same-module mutator used by `NodeEntity::mark_instance_exited` once the
     /// process has exited on its own: records the exit and how long the
-    /// process ran, takes the registrations the exit ends, and moves the
+    /// process ran, takes the lifecycle watchers, and moves the
     /// instance to `Restarting` with the backoff's next attempt when its policy
     /// starts it again and no removal is stopping it (`Failed` at the
     /// attempt `max_restarts` refuses), else to `Finished` for a clean exit or
@@ -2697,7 +2576,7 @@ impl TrackedNodeInstance {
         cause: ExitCause,
         backoff: &RestartBackoff,
         now: Instant,
-        take_registrations: impl FnOnce() -> Registrations,
+        take_watchers: impl FnOnce() -> Vec<String>,
     ) -> ExitRecord {
         let health_kill = self.supervision.health_kill.take();
         // A process the health monitor killed ran until it last answered.
@@ -2721,7 +2600,7 @@ impl TrackedNodeInstance {
         self.supervision.last_exit = Some(exit.clone());
         self.pid = None;
         self.endpoints.clear();
-        let registrations = take_registrations();
+        let watchers = take_watchers();
         let policy = self.supervision.restart().declaration.policy();
         let policy_restarts = if failed {
             policy.restarts_after_failure()
@@ -2740,12 +2619,12 @@ impl TrackedNodeInstance {
             (false, false) => InstanceState::Finished,
         };
         let next = restarts_again.then(|| {
-            self.supervision.registrations = registrations.clone();
+            self.supervision.watchers.clone_from(&watchers);
             self.take_next_attempt(backoff, ran_for, now)
         });
         ExitRecord {
             exit,
-            registrations,
+            watchers,
             next,
         }
     }
@@ -2802,8 +2681,8 @@ impl TrackedNodeInstance {
         self.supervision.running_since = Some(SystemTime::now());
         if self.supervision.attempt > 0 {
             self.supervision.restart_count = self.supervision.restart_count.saturating_add(1);
-            // The respawn registers them in the registries once committed.
-            self.supervision.registrations = Registrations::default();
+            // The respawn registers them in the registry once committed.
+            self.supervision.watchers.clear();
         }
     }
 }
@@ -2814,6 +2693,7 @@ mod tests {
     use crate::action_log::test_support::scratch_log;
     use config::node::ResolvedRestart;
     use std::assert_matches;
+    use std::collections::BTreeMap;
     use tokio::sync::mpsc;
 
     /// The files of a fixture spawn, which no test reads.
@@ -2835,31 +2715,6 @@ mod tests {
             }"#,
         )
         .expect("valid sensor config")
-    }
-
-    /// A node with three pairing slots: `arm` takes one peer, `arms` and
-    /// `fleet` take any number.
-    fn paired_config() -> NodeConfig {
-        json5::from_str::<NodeConfig>(
-            r#"{
-                peppy_schema: "node/v1",
-                manifest: {
-                    name: "sensor",
-                    tag: "v1",
-                    description: ["A test node."],
-                    depends_on: {
-                        pairings: [
-                            { name: "arm_link", tag: "v1", role: "arm", link_id: "arm", cardinality: "zero_or_one" },
-                            { name: "arm_link", tag: "v1", role: "arm", link_id: "arms", cardinality: "zero_or_more" },
-                            { name: "joint_link", tag: "v1", role: "leader", link_id: "fleet", cardinality: "zero_or_more" },
-                        ]
-                    }
-                },
-                interfaces: {},
-                execution: { language: "rust", run_cmd: ["sensor"] }
-            }"#,
-        )
-        .expect("valid paired config")
     }
 
     fn built_in_launch() -> BuiltInLaunch {
@@ -3124,7 +2979,7 @@ mod tests {
             ExitCause::Code(0),
             &BACKOFF,
             Instant::now(),
-            Registrations::default,
+            Vec::new,
         )
         .expect("the running instance exits");
         assert!(
@@ -3186,7 +3041,7 @@ mod tests {
             ExitCause::signal(9, false),
             &BACKOFF,
             Instant::now(),
-            Registrations::default,
+            Vec::new,
         );
         instance
     }
@@ -3263,7 +3118,9 @@ mod tests {
         );
         assert_eq!(
             handle.read().claim_starting(&restart),
-            StartingClaim::Claimed(KeptRelations::default())
+            StartingClaim::Claimed {
+                watchers: Vec::new()
+            }
         );
         assert!(token.is_cancelled(), "the claim cancels the start");
         assert!(handle.read().instances()[0].is_stopping());
@@ -3295,7 +3152,7 @@ mod tests {
             ExitCause::signal(15, false),
             &BACKOFF,
             Instant::now(),
-            Registrations::default,
+            Vec::new,
         )
         .expect("a running instance exits");
         assert!(exited.next.is_none(), "{:?}", exited.next);
@@ -3312,7 +3169,7 @@ mod tests {
             ExitCause::Code(0),
             &BACKOFF,
             Instant::now(),
-            Registrations::default,
+            Vec::new,
         )
         .expect("a running instance exits");
         assert!(exited.next.is_none(), "{:?}", exited.next);
@@ -3332,7 +3189,7 @@ mod tests {
             ExitCause::Code(0),
             &BACKOFF,
             Instant::now(),
-            Registrations::default,
+            Vec::new,
         )
         .expect("a running instance exits");
         assert!(exited.next.is_some());
@@ -3358,7 +3215,7 @@ mod tests {
                 ExitCause::Code(0),
                 &BACKOFF,
                 Instant::now(),
-                Registrations::default,
+                Vec::new,
             )
             .expect("a running instance exits");
             handle.read().instances()[0].state()
@@ -3379,7 +3236,7 @@ mod tests {
             ExitCause::Code(0),
             &BACKOFF,
             Instant::now(),
-            Registrations::default,
+            Vec::new,
         )
         .expect("a running instance exits");
         assert!(exited.next.is_none(), "{:?}", exited.next);
@@ -3589,16 +3446,13 @@ mod tests {
         );
     }
 
-    /// A respawn's commit counts the restart and drops the registrations the
-    /// slot kept for it, which the respawn has put in the registries; until
+    /// A respawn's commit counts the restart and drops the lifecycle watchers
+    /// the slot kept for it, which the respawn has put in the registry; until
     /// then its start keeps them for a stop to announce to.
     #[test]
-    fn a_respawns_commit_clears_the_kept_registrations() {
+    fn a_respawns_commit_clears_the_kept_watchers() {
         let id = Name::new("respawned-1").unwrap();
-        let kept = Registrations {
-            observations: BTreeMap::new(),
-            watchers: vec!["cn-atlas".to_owned()],
-        };
+        let kept = vec!["cn-atlas".to_owned()];
         let mut instance = running_under(&id, on_failure(), 0);
         instance.record_exit(
             ExitCause::signal(9, false),
@@ -3607,10 +3461,10 @@ mod tests {
             || kept.clone(),
         );
         instance.begin_respawn();
-        assert_eq!(instance.supervision.registrations, kept);
+        assert_eq!(instance.supervision.watchers, kept);
 
         instance.record_running(Instant::now());
-        assert_eq!(instance.supervision.registrations, Registrations::default());
+        assert!(instance.supervision.watchers.is_empty());
         assert_eq!(instance.supervision.restart_count, 1);
     }
 
@@ -3653,7 +3507,7 @@ mod tests {
                 ExitCause::Code(0),
                 &BACKOFF,
                 Instant::now(),
-                Registrations::default,
+                Vec::new,
             )
             .expect("a running instance exits");
             assert_eq!(
@@ -4134,12 +3988,6 @@ mod tests {
         ready_entity_with_all(vec![instance])
     }
 
-    /// [`ready_entity_with`] for a node that declares [`paired_config`]'s
-    /// pairing slots.
-    fn paired_entity_with(instance: TrackedNodeInstance) -> Arc<RwLock<NodeEntity>> {
-        entity_of(paired_config(), vec![instance])
-    }
-
     fn ready_entity_with_all(instances: Vec<TrackedNodeInstance>) -> Arc<RwLock<NodeEntity>> {
         entity_of(sensor_config(), instances)
     }
@@ -4165,10 +4013,7 @@ mod tests {
         instance.set_starting_process(PID, fixture_spawn_files());
         let handle = ready_entity_with(instance);
 
-        let taken = Registrations {
-            observations: BTreeMap::new(),
-            watchers: vec!["cn-atlas".to_owned()],
-        };
+        let taken = vec!["cn-atlas".to_owned()];
         let exited = NodeEntity::mark_instance_exited(
             &handle,
             &id,
@@ -4185,8 +4030,8 @@ mod tests {
         );
         assert_eq!(exited.exit, ExitCause::Code(0));
         assert_eq!(
-            exited.registrations, taken,
-            "the exit takes the registrations whatever the policy"
+            exited.watchers, taken,
+            "the exit takes the watchers whatever the policy"
         );
         assert!(exited.next.is_none(), "`never` schedules nothing");
         {
@@ -4206,7 +4051,7 @@ mod tests {
                 ExitCause::Code(1),
                 &BACKOFF,
                 Instant::now(),
-                || { panic!("a terminal instance takes no registrations") }
+                || { panic!("a terminal instance takes no watchers") }
             )
             .is_none()
         );
@@ -4224,10 +4069,7 @@ mod tests {
         instance.set_starting_process(PID, fixture_spawn_files());
         let handle = ready_entity_with(instance);
 
-        let taken = Registrations {
-            observations: BTreeMap::new(),
-            watchers: vec!["cn-atlas".to_owned()],
-        };
+        let taken = vec!["cn-atlas".to_owned()];
         let exited = NodeEntity::mark_instance_exited(
             &handle,
             &id,
@@ -4240,12 +4082,12 @@ mod tests {
         .expect("a running instance exits");
         assert_eq!(handle.read().instances()[0].state(), InstanceState::Failed);
         assert_eq!(exited.exit, ExitCause::signal(9, false));
-        assert_eq!(exited.registrations, taken);
+        assert_eq!(exited.watchers, taken);
         assert!(exited.next.is_none());
     }
 
     /// Under a policy that restarts, a crash leaves the slot `Restarting`
-    /// with the exit, the registrations and the backoff's next attempt
+    /// with the exit, the watchers and the backoff's next attempt
     /// recorded, the run's length deciding whether the backoff starts over;
     /// a clean exit under `on_failure` is `Finished`; a health kill is a
     /// failure whatever the status; the attempt `max_restarts` refuses
@@ -4254,10 +4096,7 @@ mod tests {
     fn mark_instance_exited_takes_the_next_attempt_under_the_policy() {
         let id = Name::new("crash-2").unwrap();
         let handle = ready_entity_with(running_under(&id, on_failure(), 5));
-        let taken = Registrations {
-            observations: BTreeMap::new(),
-            watchers: vec!["cn-atlas".to_owned()],
-        };
+        let taken = vec!["cn-atlas".to_owned()];
         let reset_after_a_short_run = RestartBackoff {
             reset_after: Duration::from_millis(20),
             ..BACKOFF
@@ -4279,7 +4118,7 @@ mod tests {
             InstanceState::Restarting
         );
         assert_eq!(exited.exit, ExitCause::signal(9, false));
-        assert_eq!(exited.registrations, taken);
+        assert_eq!(exited.watchers, taken);
         let Some(Attempt::Scheduled { attempt, delay, .. }) = exited.next else {
             panic!("a restarting policy schedules: {:?}", exited.next)
         };
@@ -4299,7 +4138,7 @@ mod tests {
                 "the next start is the delay away"
             );
             assert_eq!(
-                supervision.registrations, taken,
+                supervision.watchers, taken,
                 "a restarting slot keeps what the exit took"
             );
             assert_eq!(
@@ -4321,7 +4160,7 @@ mod tests {
             ExitCause::Code(1),
             &BACKOFF,
             Instant::now(),
-            Registrations::default,
+            Vec::new,
         )
         .expect("a running instance exits");
         assert_matches!(
@@ -4341,7 +4180,7 @@ mod tests {
             ExitCause::Code(0),
             &BACKOFF,
             Instant::now(),
-            Registrations::default,
+            Vec::new,
         )
         .expect("a running instance exits");
         assert_eq!(
@@ -4368,7 +4207,7 @@ mod tests {
             ExitCause::Code(0),
             &BACKOFF,
             Instant::now(),
-            Registrations::default,
+            Vec::new,
         )
         .expect("a running instance exits");
         assert_eq!(
@@ -4397,7 +4236,7 @@ mod tests {
             ExitCause::signal(9, false),
             &BACKOFF,
             Instant::now(),
-            Registrations::default,
+            Vec::new,
         )
         .expect("a running instance exits");
         assert_eq!(handle.read().instances()[0].state(), InstanceState::Failed);
@@ -4435,7 +4274,7 @@ mod tests {
                 ExitCause::signal(9, false),
                 &BACKOFF,
                 Instant::now(),
-                || panic!("another process's exit takes no registrations"),
+                || panic!("another process's exit takes no watchers"),
             )
             .is_none()
         );
@@ -4468,7 +4307,7 @@ mod tests {
                 ExitCause::Code(0),
                 &BACKOFF,
                 Instant::now(),
-                || { panic!("a claimed instance takes no registrations") }
+                || { panic!("a claimed instance takes no watchers") }
             )
             .is_none()
         );
@@ -4514,11 +4353,9 @@ mod tests {
         assert_eq!(inputs.restart_count, 2, "and by the restarts it has made");
         assert_eq!(
             inputs.goal,
-            FirstStart::fixture(&id, "sensor", "v1").goal.for_respawn(
-                BTreeMap::new(),
-                BTreeMap::new(),
-                Vec::new()
-            )
+            FirstStart::fixture(&id, "sensor", "v1")
+                .goal
+                .for_respawn(BTreeMap::new(), Vec::new())
         );
 
         let peppy_root = tempfile::tempdir().expect("peppy_root tempdir");
@@ -4539,7 +4376,6 @@ mod tests {
                 slot_bindings: BTreeMap::new(),
                 clock: Default::default(),
                 launch: None,
-                copy: None,
                 spawn: SpawnTarget::Respawn,
                 env_vars: &[],
                 mount_paths_resolved: &[],
@@ -4569,7 +4405,7 @@ mod tests {
         assert!(NodeEntity::respawn_inputs_of(&handle, &id).is_none());
         assert_matches!(
             NodeEntity::claim_and_remove(&handle, &id, None),
-            SlotRemoval::Removed(_)
+            SlotRemoval::Removed { .. }
         );
         assert!(handle.read().instances().is_empty());
         let error = NodeEntity::prepare_and_spawn(&handle, respawn(&id, &peppy_dirs, &feedback_tx))
@@ -4776,12 +4612,16 @@ mod tests {
         );
         assert_eq!(
             NodeEntity::claim_and_remove(&handle, &waiting, None),
-            SlotRemoval::Removed(KeptRelations::default())
+            SlotRemoval::Removed {
+                watchers: Vec::new()
+            }
         );
         assert!(token.is_cancelled(), "the waiting restart is cancelled");
         assert_eq!(
             NodeEntity::claim_and_remove(&handle, &running, Some(42)),
-            SlotRemoval::Removed(KeptRelations::default()),
+            SlotRemoval::Removed {
+                watchers: Vec::new()
+            },
             "the process the removal stopped goes with its slot"
         );
         assert_eq!(handle.read().instances().len(), 2);
@@ -4952,45 +4792,22 @@ mod tests {
     }
 
     /// The stop of a waiting instance claims and removes its slot, and hands
-    /// back who hears of its end: the daemons of its remote held peers and
-    /// the watchers kept for its restart.
+    /// back who hears of its end: the watchers kept for its restart.
     #[test]
     fn a_waiting_instance_is_claimed_and_removed() {
-        use super::super::pairing::SlotAddr;
         let id = Name::new("waiting-6").unwrap();
-        let handle = paired_entity_with(waiting_instance(&id));
+        let mut slot = waiting_instance(&id);
+        slot.supervision.watchers = vec!["far".to_owned()];
+        let handle = ready_entity_with(slot);
         let token = handle.read().instances()[0]
             .supervision()
             .restart_token
             .clone();
-        let local_peer = PlannedPair {
-            own: SlotAddr::new("cn-a", "waiting-6", "arm"),
-            peer: SlotAddr::new("cn-a", "commander", "arm"),
-            peer_remote_meta: None,
-        };
-        let remote_peer = PlannedPair {
-            own: SlotAddr::new("cn-a", "waiting-6", "fleet"),
-            peer: SlotAddr::new("cloud", "monitor", "fleet"),
-            peer_remote_meta: Some(super::super::pairing::RemoteSlotMeta {
-                pairing_name: "joint_link".to_owned(),
-                pairing_tag: "v1".to_owned(),
-                role: "leader".to_owned(),
-                cardinality: Cardinality::ZeroOrMore,
-                copy: None,
-            }),
-        };
-        for pair in [&local_peer, &remote_peer] {
-            assert!(handle.write().record_held_pair(pair).is_some());
-        }
-        handle
-            .write()
-            .record_watchers_for_restart("waiting-6", &["far".to_owned()]);
         assert_eq!(
             NodeEntity::claim_and_remove(&handle, &id, None),
-            SlotRemoval::Removed(KeptRelations {
-                pair_daemons: std::collections::BTreeSet::from(["cloud".to_owned()]),
+            SlotRemoval::Removed {
                 watchers: vec!["far".to_owned()],
-            })
+            }
         );
         assert!(token.is_cancelled(), "the stop claims the slot");
         assert!(handle.read().instances().is_empty());
@@ -5000,256 +4817,18 @@ mod tests {
         );
     }
 
-    /// A held pair is kept under both of its links, the instance's own and
-    /// the peer's on the peer's daemon, and under no other.
+    /// The goal of a respawn carries the watchers that its slot kept.
     #[test]
-    fn a_held_pair_is_kept_by_both_its_links() {
-        use super::super::pairing::SlotAddr;
+    fn a_respawn_keeps_the_watchers_of_its_slot() {
         let id = Name::new("waiting-7").unwrap();
-        let handle = paired_entity_with(waiting_instance(&id));
-        let own = SlotAddr::new("cn-a", "waiting-7", "arms");
-        let peer = SlotAddr::new("cn-a", "commander", "arms");
-        let pair = PlannedPair {
-            own: own.clone(),
-            peer: peer.clone(),
-            peer_remote_meta: None,
-        };
-        assert_eq!(handle.write().record_held_pair(&pair), Some(Vec::new()));
-        let guard = handle.read();
-        let slot = &guard.instances()[0];
-        assert!(slot.keeps_held_pair(&own, &peer));
-        assert!(
-            !slot.keeps_held_pair(&SlotAddr::new("cn-a", "waiting-7", "arm"), &peer),
-            "another own link keeps no pair"
-        );
-        assert!(
-            !slot.keeps_held_pair(&own, &SlotAddr::new("cn-a", "commander", "arm")),
-            "another peer link keeps no pair"
-        );
-        assert!(
-            !slot.keeps_held_pair(&own, &SlotAddr::new("cn-b", "commander", "arms")),
-            "the same id and link on another daemon keep no pair"
-        );
-    }
-
-    /// A pair is held once however often it is delivered, and a forgotten
-    /// pair is gone; on a slot that takes one peer, a newer pair replaces
-    /// the one held. The slot's cardinality comes from the node's manifest,
-    /// so a slot awaiting its restart records too, and a link the node does
-    /// not declare records nothing.
-    #[test]
-    fn held_pairs_are_recorded_once_and_a_scalar_slot_keeps_the_newest() {
-        use super::super::pairing::SlotAddr;
-        let id = Name::new("waiting-7").unwrap();
-        let handle = paired_entity_with(waiting_instance(&id));
-        let on = |link: &str, peer: &str| PlannedPair {
-            own: SlotAddr::new("cn-a", "waiting-7", link),
-            peer: SlotAddr::new("cn-a", peer, link),
-            peer_remote_meta: None,
-        };
-        let held = || {
-            handle.read().instances()[0]
-                .supervision()
-                .held_pairs
-                .clone()
-        };
-        let pair = on("arms", "commander");
-        assert_eq!(handle.write().record_held_pair(&pair), Some(Vec::new()));
-        assert_eq!(handle.write().record_held_pair(&pair), Some(Vec::new()));
-        assert_eq!(held(), vec![pair.clone()]);
-        assert_eq!(
-            handle.write().record_held_pair(&pair.mirrored()),
-            None,
-            "an untracked id records nothing"
-        );
-        assert_eq!(
-            handle
-                .write()
-                .record_held_pair(&on("undeclared", "commander")),
-            None,
-            "a link the node does not declare records nothing"
-        );
-        assert_eq!(
-            handle.write().record_held_pair(&on("arms", "second")),
-            Some(Vec::new()),
-            "a set slot displaces nothing"
-        );
-        assert_eq!(
-            held(),
-            vec![pair.clone(), on("arms", "second")],
-            "a set slot holds both"
-        );
-        assert_eq!(
-            handle.write().record_held_pair(&on("arm", "first")),
-            Some(Vec::new())
-        );
-        assert_eq!(
-            handle.write().record_held_pair(&on("arm", "newest")),
-            Some(vec![on("arm", "first")]),
-            "a scalar slot's newest pair displaces the one it held"
-        );
-        assert_eq!(
-            handle.write().record_held_pair(&on("arm", "newest")),
-            Some(Vec::new()),
-            "a scalar slot's pair recorded again, as a restart makes it again, displaces nothing"
-        );
-        assert_eq!(
-            held(),
-            vec![pair.clone(), on("arms", "second"), on("arm", "newest")],
-            "a scalar slot holds the newest, and the pairs of other slots stay"
-        );
-        handle.write().forget_held_pair(&on("arm", "newest"));
-        handle.write().forget_held_pair(&pair);
-        assert_eq!(held(), vec![on("arms", "second")]);
-        handle.write().forget_held_pair(&on("arms", "second"));
-        assert!(held().is_empty());
-    }
-
-    /// A shrunk observer set and a rewritten watcher list land on a
-    /// restarting instance's kept registrations, which its respawn's goal
-    /// carries; a running instance takes them live.
-    #[test]
-    fn a_restarting_slot_keeps_the_observer_sets_and_watchers_written_to_it() {
-        let id = Name::new("waiting-7").unwrap();
-        let handle = ready_entity_with(waiting_instance(&id));
-        let sources = ObservationTargets::new(
-            "sources",
-            vec![core_node_api::encoding::ObservationTarget::new(
-                "first", "control", "cn-a",
-            )],
-        )
-        .expect("one member");
-        let slots: BTreeMap<String, ObservationTargets> = [("sources".to_owned(), sources.clone())]
-            .into_iter()
-            .collect();
-        assert!(
-            handle
-                .write()
-                .record_observations_for_restart("waiting-7", &slots)
-        );
-        assert_eq!(
-            handle.read().instances()[0]
-                .supervision()
-                .registrations
-                .observations,
-            slots
-        );
-        // A later record of another slot keeps the first one's.
-        let fleet = ObservationTargets::new(
-            "fleet",
-            vec![core_node_api::encoding::ObservationTarget::new(
-                "second", "joints", "cn-a",
-            )],
-        )
-        .expect("one member");
-        let fleet_only: BTreeMap<String, ObservationTargets> =
-            [("fleet".to_owned(), fleet.clone())].into_iter().collect();
-        assert!(
-            handle
-                .write()
-                .record_observations_for_restart("waiting-7", &fleet_only)
-        );
-        let both: BTreeMap<String, ObservationTargets> =
-            [("sources".to_owned(), sources), ("fleet".to_owned(), fleet)]
-                .into_iter()
-                .collect();
-        assert_eq!(
-            handle.read().instances()[0]
-                .supervision()
-                .registrations
-                .observations,
-            both,
-            "the record upserts by slot"
-        );
         let watchers = vec!["cn-b".to_owned(), "cn-c".to_owned()];
-        handle
-            .write()
-            .record_watchers_for_restart("waiting-7", &watchers);
-        assert_eq!(
-            handle.read().instances()[0]
-                .supervision()
-                .registrations
-                .watchers,
-            watchers
-        );
+        let mut slot = waiting_instance(&id);
+        slot.supervision.watchers.clone_from(&watchers);
+        let handle = ready_entity_with(slot);
         let goal = NodeEntity::respawn_inputs_of(&handle, &id)
             .expect("a waiting slot")
             .goal;
-        assert_eq!(goal.planned_observations, both);
         assert_eq!(goal.lifecycle_watchers, watchers);
-        let running = Name::new("running-7").unwrap();
-        let handle = ready_entity_with(TrackedNodeInstance::new(
-            running,
-            InstanceState::Running,
-            BTreeMap::new(),
-        ));
-        assert!(
-            !handle
-                .write()
-                .record_observations_for_restart("running-7", &slots),
-            "a running instance takes its sets live"
-        );
-        handle
-            .write()
-            .record_watchers_for_restart("running-7", &watchers);
-        assert!(
-            handle.read().instances()[0]
-                .supervision()
-                .registrations
-                .watchers
-                .is_empty(),
-            "a running instance's watchers live in the registry"
-        );
-    }
-
-    /// A deliberate stop of an instance forgets the pairs its peers held
-    /// with it, on every instance; a pair with another peer and a pair with
-    /// a peer of the same id on another daemon stay.
-    #[test]
-    fn forget_pairs_held_with_keeps_other_peers() {
-        use super::super::pairing::{RemoteSlotMeta, SlotAddr};
-        let first = Name::new("first-8").unwrap();
-        let second = Name::new("second-8").unwrap();
-        let handle = entity_of(
-            paired_config(),
-            vec![waiting_instance(&first), waiting_instance(&second)],
-        );
-        let with = |own: &str, peer: &str, remote: bool| PlannedPair {
-            own: SlotAddr::new("cn-a", own, "arms"),
-            peer: SlotAddr::new(if remote { "cn-b" } else { "cn-a" }, peer, "arms"),
-            peer_remote_meta: remote.then(|| RemoteSlotMeta {
-                pairing_name: "arm_link".to_owned(),
-                pairing_tag: "v1".to_owned(),
-                role: "arm".to_owned(),
-                cardinality: Cardinality::ZeroOrOne,
-                copy: None,
-            }),
-        };
-        for own in ["first-8", "second-8"] {
-            for pair in [
-                with(own, "ctrl", false),
-                with(own, "other", false),
-                with(own, "ctrl", true),
-            ] {
-                assert!(handle.write().record_held_pair(&pair).is_some());
-            }
-        }
-        handle.write().forget_pairs_held_with("cn-a", "ctrl");
-        for (index, own) in ["first-8", "second-8"].into_iter().enumerate() {
-            assert_eq!(
-                handle.read().instances()[index].supervision().held_pairs,
-                vec![with(own, "other", false), with(own, "ctrl", true)],
-                "{own}"
-            );
-        }
-        handle.write().forget_pairs_held_with("cn-b", "ctrl");
-        for (index, own) in ["first-8", "second-8"].into_iter().enumerate() {
-            assert_eq!(
-                handle.read().instances()[index].supervision().held_pairs,
-                vec![with(own, "other", false)],
-                "{own}: a remote peer's stop forgets it too"
-            );
-        }
     }
 
     /// The duplicate-id refusal names the state and, for a waiting slot, the

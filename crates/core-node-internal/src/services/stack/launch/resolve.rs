@@ -320,10 +320,10 @@ async fn resolve_launcher_origin(
 ///
 /// The coordinator decides which bytes the whole launch runs: every
 /// deployment resolves its `name:tag` to a transitive closure here, every
-/// resolved item becomes a pin, and the contract and pairing documents every
-/// manifest names are pinned beside them. Peers receive those pins and never
-/// resolve a name, so their cache freshness, repository priorities and
-/// exclusions cannot change what this launch runs.
+/// resolved item becomes a pin, and the contract documents every manifest
+/// names are pinned beside them. Peers receive those pins and never resolve
+/// a name, so their cache freshness, repository priorities and exclusions
+/// cannot change what this launch runs.
 ///
 /// Runs BEFORE the federated preflight: resolution touches no other machine
 /// and tears nothing down, so every refusal here is free, and the pins must
@@ -608,11 +608,11 @@ async fn resolve_one(
     })
 }
 
-/// Mints the contract and pairing document pins of every planned deployment,
-/// after the graph validation has run.
+/// Mints the contract document pins of every planned deployment, after the
+/// graph validation has run.
 ///
 /// Deliberately a separate step from node resolution: the graph refusals
-/// (an unimplemented binding, an uncovered pairing slot) point at the
+/// (an unimplemented binding, an unbound slot) point at the
 /// launcher and the manifests, and are the more actionable ones when a
 /// document is also missing from this machine's caches. Minting after them
 /// keeps that precedence while still landing every doc refusal before any
@@ -652,18 +652,18 @@ pub(in crate::services::stack) async fn mint_doc_pins(
     Ok(())
 }
 
-/// The contract and pairing document pins of each deployment of `planned`,
-/// in its order, or why one cannot be minted. The minting's progress lines
+/// The contract document pins of each deployment of `planned`, in its order,
+/// or why one cannot be minted. The minting's progress lines
 /// are published, and a failure of the caches themselves is published as the
 /// change's error.
 pub(in crate::services::stack) async fn mint_doc_pins_of(
     ctx: &StackChangeContext,
     planned: &[PlannedDeployment],
 ) -> Result<Vec<Result<Vec<PinnedItem>, String>>, String> {
-    // Every deployment mints against ONE load of the contract and pairing
-    // caches, on one blocking thread: both are read and parsed per load, and
-    // a launch with N deployments otherwise paid N of each, sequentially, on
-    // the critical path.
+    // Every deployment mints against ONE load of the contract cache, on one
+    // blocking thread: the cache is read and parsed per load, and a launch
+    // with N deployments otherwise paid N of them, sequentially, on the
+    // critical path.
     let collected = Arc::new(Mutex::new(Vec::<String>::new()));
     let sets: Vec<Vec<config::node::Manifest>> = planned
         .iter()

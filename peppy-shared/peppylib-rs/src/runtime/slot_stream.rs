@@ -1,26 +1,21 @@
-//! Shared consumer-side engine for pinned slots (pairing peers, observer
-//! sources and bound producers). Each follows producers that the daemon
-//! delivers live over a slot-update service, and each wants the same
-//! wire-subscription lifecycle:
+//! Shared consumer-side engine for the streams that follow the bound producers
+//! of a consumer slot: what the producers publish, and what the consumers of a
+//! contract write to them. Each follows producers that the daemon delivers live
+//! over the `binding_update` service, and each wants the same wire-subscription
+//! lifecycle:
 //!
-//! - a pin the slot no longer follows (unpaired, or a member the plan dropped)
-//!   → no wire subscription at all (nothing to receive, and no wildcard shape
-//!   exists for a pinned consumer);
+//! - a pin the slot no longer follows (a member the plan dropped) → no wire
+//!   subscription at all (nothing to receive, and no wildcard shape exists for a
+//!   pinned consumer);
 //! - a followed pin → exactly one wire subscription, pinned to the producer's
-//!   `(core_node, instance_id)` and, for a pairing or observer slot, its
-//!   producer-side `link_id`;
-//! - a pin changes (re-pair, or a source-incarnation change) → the old
-//!   subscription is dropped BEFORE the new one is declared (at most one wire
-//!   subscription per followed pin, ever), and a read-time stale filter drops
-//!   any already-buffered message tagged with a superseded pin.
+//!   `(core_node, instance_id)` and, for a contract, its endpoint;
+//! - a pin changes → the old subscription is dropped BEFORE the new one is
+//!   declared (at most one wire subscription per followed pin, ever), and a
+//!   read-time stale filter drops any already-buffered message tagged with a
+//!   superseded pin.
 //!
-//! Each slot kind differs only in what it follows. A pairing slot follows its
-//! one peer pin, so its set is empty while unpaired and holds one member once
-//! paired. An observer slot follows one pin per member of its set, keyed on
-//! `(source generation, source pin)` so a reused `instance_id` under an identical
-//! wire triple is still told apart. A consumer slot follows one pin per bound
-//! producer. [`FollowedSlot`] captures what each kind follows and how it
-//! subscribes one pin.
+//! [`FollowedSlot`] captures what each stream follows and how it subscribes one
+//! pin.
 //!
 //! A [`SlotStream`] splits the work in two. Its converge task owns the wire
 //! subscriptions, keeps one per followed pin as the slot's set changes, and
@@ -58,7 +53,7 @@ const MAX_REDECLARE_DELAY: Duration = Duration::from_secs(30);
 /// state to the pins currently to follow (empty when the slot follows nothing)
 /// and declares the wire subscription each pin takes.
 pub(crate) trait FollowedSlot: Sized + Send + Sync + 'static {
-    /// The per-slot watch payload delivered by the slot-update service.
+    /// The per-slot watch payload that the daemon delivers.
     type State: Send + Sync + 'static;
     /// One followed pin. Its `PartialEq` is the load-bearing key: a wire
     /// subscription is (re)declared whenever a pin appears or changes, and a
@@ -66,8 +61,7 @@ pub(crate) trait FollowedSlot: Sized + Send + Sync + 'static {
     /// the followed set.
     type Pin: Clone + PartialEq + Send + Sync + 'static;
     /// What every pin of one stream subscribes against, fixed for the stream's
-    /// lifetime: the pairing's target and recipient for a pairing or observer
-    /// slot, the node or contract target for a consumer slot.
+    /// lifetime, such as the node or contract target of the slot.
     type Wire: Send + Sync + 'static;
 
     /// The pins to follow now, in the slot's own order, without duplicates.
@@ -205,11 +199,8 @@ impl<S: FollowedSlot> SlotStream<S> {
     ///
     /// A message is read from its member's own wire buffer. One tagged with a
     /// pin the slot has since moved off is dropped here: the pinned keyexpr
-    /// makes a foreign producer unmatchable, but a pin swap (re-pair, a
-    /// source-incarnation change under a reused wire address, or a member
-    /// leaving the set) can leave a message buffered under the old pin. An
-    /// observer slot folds the source's generation into its pin, which tells
-    /// two incarnations under one wire address apart.
+    /// makes a foreign producer unmatchable, but a member leaving the set can
+    /// leave a message buffered under the old pin.
     ///
     /// A slot kind's wrapper may stop waiting sooner: the bound-set
     /// subscription also races the node's shutdown token, so a node on its way

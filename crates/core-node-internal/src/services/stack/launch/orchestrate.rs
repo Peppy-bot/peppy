@@ -285,15 +285,13 @@ pub(in crate::services::stack) async fn fail_and_clear_stack(
 /// `zero_or_one` slot appear with an empty set.
 type ResolvedSlotBindings = BTreeMap<String, SlotBindings>;
 
-/// A plan whose dependencies, slot bindings, pairings and observations the
-/// launcher's validators accepted, with the order its nodes start in.
+/// A plan whose dependencies and slot bindings the launcher's validators
+/// accepted, with the order its nodes start in.
 pub(in crate::services::stack) struct ValidatedPlan {
     /// Every planned node in a stable dependency order: producers before
     /// their consumers, and the nodes that are ready together in plan order.
     pub(in crate::services::stack) ordered: Vec<NodeKey>,
     pub(in crate::services::stack) slot_bindings: ResolvedSlotBindings,
-    pub(in crate::services::stack) pairings: Vec<daemon_config::launcher::PlannedPairing>,
-    pub(in crate::services::stack) observations: Vec<daemon_config::launcher::PlannedObservation>,
 }
 
 /// Validates dependencies and computes a stable topological order.
@@ -400,42 +398,8 @@ pub(in crate::services::stack) async fn validate_and_order_dependencies(
             addressing: daemon_config::launcher::SETS_READ_WHOLE,
         });
     }
-    // Pairing and observation share one item list, each reading its own slot
-    // list off it. Every instance of the plan is validated as one stack,
-    // the ones already running included; a join keeps the pairs and
-    // observations that involve its new instances.
-    let pairing_items: Vec<daemon_config::launcher::PairingValidationItem<'_>> = planned
-        .iter()
-        .map(|p| daemon_config::launcher::PairingValidationItem {
-            node_name: &p.node_name,
-            node_tag: &p.node_tag,
-            instances: &p.deployment.instances,
-            pairing_deps: p
-                .config
-                .manifest
-                .depends_on
-                .as_ref()
-                .map_or_default(|d| d.pairings.as_slice()),
-            observer_deps: p
-                .config
-                .manifest
-                .depends_on
-                .as_ref()
-                .map_or_default(|d| d.pairing_observers.as_slice()),
-            preexisting: false,
-        })
-        .collect();
-    let validated = daemon_config::launcher::validate_link_plan(
-        &binding_items,
-        &pairing_items,
-        &daemon_config::launcher::AlreadyPairedSlots::new(),
-        // The plan holds every endpoint of the stack, so nothing is covered
-        // outside the validator's view.
-        &daemon_config::launcher::ExternallyCoveredSlots::new(),
-        placements,
-        copies,
-        clocks,
-    );
+    let validated =
+        daemon_config::launcher::validate_link_plan(&binding_items, placements, copies, clocks);
     if !validated.errors.is_empty() {
         let msg = daemon_config::format_bulleted(&validated.errors);
         publish_error(ctx, msg.clone(), LaunchFeedbackStep::LauncherStep).await;
@@ -482,8 +446,6 @@ pub(in crate::services::stack) async fn validate_and_order_dependencies(
     Ok(ValidatedPlan {
         ordered,
         slot_bindings: validated.slot_bindings,
-        pairings: validated.planned_pairings,
-        observations: validated.planned_observations,
     })
 }
 

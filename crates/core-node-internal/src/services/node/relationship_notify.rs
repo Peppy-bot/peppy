@@ -2,30 +2,18 @@
 //!
 //! # Why this exists at all
 //!
-//! Every cross-daemon relationship has an authoritative side: the daemon that
-//! owns the instance. It sees the process reach Running, and it sees it die.
-//! The other side sees nothing, because a lifecycle transition is a local event
-//! on the machine it happens on. Without this module the receiving half of
-//! `relationship_notify` would have nothing to receive: an observer would never
-//! learn its remote source came up, and a pair would never dissolve when its
-//! remote peer died.
+//! The daemon that owns an instance sees its process reach Running and sees it
+//! die. No other daemon sees anything, because a lifecycle transition is a
+//! local event on the machine it happens on. The daemon that coordinates a
+//! launch needs both events of each instance it placed on another machine: its
+//! fleet reads the software state of each robot from them.
 //!
 //! # Who gets told
 //!
-//! Two sources, because the two relationships know different things:
-//!
-//! * **Pairing** is symmetric and explicit. A pair names both endpoints and the
-//!   core node each runs on, so this daemon reads the recipients straight out
-//!   of its own registry. A stop of an instance whose exit already emptied the
-//!   registry reads them, and its watchers, off the slot it removes
-//!   (`KeptRelations`).
-//!
-//! * **Observation** is deliberately one-way and invisible to the source: an
-//!   observer claims no slot, holds no peer, and the source is not told it
-//!   exists. That is the property that makes an observer unable to perturb
-//!   control, and it is exactly why this daemon cannot work out who to tell.
-//!   Only the planner sees the whole graph, so the planner names them on the
-//!   `NodeRunGoal` and [`WatcherRegistry`] records them.
+//! Only the planner sees the whole graph, so the planner names the daemons that
+//! watch an instance on its `NodeRunGoal`, and [`WatcherRegistry`] records them.
+//! A stop of an instance whose exit already emptied the registry reads them off
+//! the slot it removes.
 //!
 //! # Best-effort on purpose
 //!
@@ -33,9 +21,7 @@
 //! so a duplicate changes nothing and a lost one leaves the receiver stale
 //! rather than in disagreement. Failures are logged, never propagated: a launch
 //! must not fail because a peer was slow to acknowledge something that is
-//! already true. It is also why a node whose correctness depends on freshness
-//! owns a staleness watchdog rather than trusting the framework to notice a
-//! partition, which no notification can survive.
+//! already true.
 //!
 //! # The fleet of this daemon
 //!
@@ -53,16 +39,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use core_node_api::ServiceRequest;
-use core_node_api::encoding::{InstanceEnd, RelationshipEvent, RelationshipNotification};
+use core_node_api::encoding::{RelationshipEvent, RelationshipNotification};
 use parking_lot::Mutex;
 use peppylib::MessengerHandle;
 use peppylib::core_node::transport::poll;
 
-use super::PairingCoordinator;
 use super::common::unanswered;
 use node_stack::TimeSource;
 
-/// Which daemons the planner said are observing each local instance.
+/// Which daemons the planner said watch each local instance.
 ///
 /// Pure, and separate from the messenger for the same reason `SliceOwnership`
 /// is: the interesting rules here (replace rather than merge, never notify
@@ -73,12 +58,12 @@ pub(crate) struct WatcherRegistry {
 }
 
 impl WatcherRegistry {
-    /// Records the daemons whose observers tap `instance_id`.
+    /// Records the daemons that watch `instance_id`.
     ///
     /// Replaces any previous set rather than merging: a re-run of the same
     /// instance id is a NEW instance with a new plan, and carrying the old
-    /// plan's watchers forward would keep notifying a daemon whose observer is
-    /// long gone.
+    /// plan's watchers forward would keep notifying a daemon that no longer
+    /// watches it.
     pub(crate) fn set(&self, instance_id: &str, core_nodes: &[String], self_core_node: &str) {
         let recipients: BTreeSet<String> = core_nodes
             .iter()
@@ -101,45 +86,22 @@ impl WatcherRegistry {
             .map_or_default(|watchers| watchers.into_iter().collect())
     }
 
-    /// The union of the planner-named watchers and the pair peers this daemon
-    /// derived itself, minus this daemon. Telling yourself something you
-    /// already know is noise, and on a single-machine launch it would be every
-    /// notification.
-    pub(crate) fn recipients(
-        &self,
-        instance_id: &str,
-        pair_peers: BTreeSet<String>,
-        self_core_node: &str,
-    ) -> BTreeSet<String> {
-        let watchers = self
-            .by_instance
+    /// The watchers of `instance_id`.
+    pub(crate) fn watchers_of(&self, instance_id: &str) -> BTreeSet<String> {
+        self.by_instance
             .lock()
             .get(instance_id)
             .cloned()
-            .unwrap_or_default();
-        Self::recipients_of(watchers, pair_peers, self_core_node)
-    }
-
-    /// The union of `watchers` and `pair_peers`, minus this daemon.
-    fn recipients_of(
-        watchers: impl IntoIterator<Item = String>,
-        pair_peers: BTreeSet<String>,
-        self_core_node: &str,
-    ) -> BTreeSet<String> {
-        let mut recipients: BTreeSet<String> = watchers.into_iter().collect();
-        recipients.extend(pair_peers);
-        recipients.remove(self_core_node);
-        recipients
+            .unwrap_or_default()
     }
 }
 
-/// Announces local instance lifecycle transitions to the daemons that hold a
-/// relationship with them.
+/// Announces local instance lifecycle transitions to the daemons that watch
+/// them.
 pub(crate) struct RelationshipNotifier {
     messenger: MessengerHandle,
     core_node_name: String,
     caller_instance_id: String,
-    pairing: Arc<PairingCoordinator>,
     watchers: WatcherRegistry,
     /// The bound on a daemon's acknowledgement of one notification, on
     /// `time`.
@@ -155,7 +117,6 @@ impl RelationshipNotifier {
         messenger: MessengerHandle,
         core_node_name: impl Into<String>,
         caller_instance_id: impl Into<String>,
-        pairing: Arc<PairingCoordinator>,
         reply_bound: Duration,
         time: TimeSource,
         ownership: Arc<SliceOwnership>,
@@ -164,7 +125,6 @@ impl RelationshipNotifier {
             messenger,
             core_node_name: core_node_name.into(),
             caller_instance_id: caller_instance_id.into(),
-            pairing,
             watchers: WatcherRegistry::default(),
             reply_bound,
             time,
@@ -172,20 +132,18 @@ impl RelationshipNotifier {
         }
     }
 
-    /// Records the daemons whose observers tap `instance_id`, as named by the
-    /// planner on that instance's `NodeRunGoal`.
+    /// Records the daemons that watch `instance_id`, as named by the planner on
+    /// that instance's `NodeRunGoal`.
     pub(crate) fn set_watchers(&self, instance_id: &str, core_nodes: &[String]) {
         self.watchers
             .set(instance_id, core_nodes, &self.core_node_name);
     }
 
     /// Reports that `instance_id` reached Running under a fresh incarnation.
-    ///
-    /// This is what makes a remote observer drop and redeclare its
-    /// subscription across a source restart, exactly as a local one does.
     pub(crate) async fn announce_running(&self, instance_id: &str) {
         note_process(&self.ownership, &self.core_node_name, instance_id, true);
-        self.announce(instance_id, RelationshipEvent::ReachedRunning)
+        let watchers = self.watchers.watchers_of(instance_id);
+        self.announce_to(instance_id, RelationshipEvent::ReachedRunning, watchers)
             .await;
     }
 
@@ -195,36 +153,20 @@ impl RelationshipNotifier {
         self.watchers.take(instance_id)
     }
 
-    /// Reports how the process of `instance_id` ended to the daemons in
-    /// `told`, its watchers and those its slot kept, and to its pair peers.
-    /// The peers are read from the pairs the instance still holds, so this
-    /// runs before they are dissolved.
-    ///
-    /// Dissolution stays authoritative on this daemon; the notification only
-    /// propagates what already happened here.
+    /// Reports that the process of `instance_id` ended to the daemons in
+    /// `told`: its watchers and those its slot kept.
     pub(crate) async fn announce_end(
         &self,
         instance_id: &str,
-        end: InstanceEnd,
         told: impl IntoIterator<Item = String>,
     ) {
         note_process(&self.ownership, &self.core_node_name, instance_id, false);
-        let recipients = WatcherRegistry::recipients_of(
-            told,
-            self.pairing.remote_peer_core_nodes(instance_id),
-            &self.core_node_name,
-        );
-        self.announce_to(instance_id, RelationshipEvent::Ended(end), recipients)
-            .await;
-    }
-
-    async fn announce(&self, instance_id: &str, event: RelationshipEvent) {
-        let recipients = self.watchers.recipients(
+        self.announce_to(
             instance_id,
-            self.pairing.remote_peer_core_nodes(instance_id),
-            &self.core_node_name,
-        );
-        self.announce_to(instance_id, event, recipients).await;
+            RelationshipEvent::Ended,
+            told.into_iter().collect(),
+        )
+        .await;
     }
 
     async fn announce_to(
@@ -264,8 +206,7 @@ impl RelationshipNotifier {
                          daemon's view of this instance is stale until its next update",
                         match event {
                             RelationshipEvent::ReachedRunning => "reached Running",
-                            RelationshipEvent::Ended(InstanceEnd::Exited) => "exited",
-                            RelationshipEvent::Ended(InstanceEnd::Stopped) => "stopped",
+                            RelationshipEvent::Ended => "ended",
                         }
                     );
                 }
@@ -279,40 +220,21 @@ impl RelationshipNotifier {
 mod tests {
     use super::*;
 
-    fn peers(core_nodes: &[&str]) -> BTreeSet<String> {
+    fn daemons(core_nodes: &[&str]) -> BTreeSet<String> {
         core_nodes.iter().map(|s| (*s).to_owned()).collect()
     }
 
     #[test]
-    fn an_instance_nobody_watches_or_pairs_with_has_no_recipients() {
+    fn an_instance_nobody_watches_has_no_watchers() {
         let registry = WatcherRegistry::default();
-        assert!(
-            registry
-                .recipients("wrist_cam_inst", BTreeSet::new(), "cn-robot")
-                .is_empty()
-        );
+        assert!(registry.watchers_of("wrist_cam_inst").is_empty());
     }
 
     #[test]
-    fn the_planner_named_watchers_become_recipients() {
+    fn the_planner_named_watchers_are_recorded() {
         let registry = WatcherRegistry::default();
-        registry.set("reflex_inst", &["cn-atlas".to_owned()], "cn-robot");
-        assert_eq!(
-            registry.recipients("reflex_inst", BTreeSet::new(), "cn-robot"),
-            peers(&["cn-atlas"])
-        );
-    }
-
-    /// The two sources are a union, not alternatives: an instance can be both
-    /// paired across a boundary and observed from a third machine.
-    #[test]
-    fn pair_peers_and_watchers_are_both_notified() {
-        let registry = WatcherRegistry::default();
-        registry.set("reflex_inst", &["cn-atlas".to_owned()], "cn-robot");
-        assert_eq!(
-            registry.recipients("reflex_inst", peers(&["cn-edge"]), "cn-robot"),
-            peers(&["cn-atlas", "cn-edge"])
-        );
+        registry.set("arm_inst", &["cn-atlas".to_owned()], "cn-robot");
+        assert_eq!(registry.watchers_of("arm_inst"), daemons(&["cn-atlas"]));
     }
 
     /// A daemon telling itself something it already knows is noise, and on a
@@ -320,32 +242,25 @@ mod tests {
     #[test]
     fn this_daemon_never_notifies_itself() {
         let registry = WatcherRegistry::default();
-        registry.set("reflex_inst", &["cn-robot".to_owned()], "cn-robot");
-        assert!(
-            registry
-                .recipients("reflex_inst", peers(&["cn-robot"]), "cn-robot")
-                .is_empty()
+        registry.set(
+            "arm_inst",
+            &["cn-robot".to_owned(), "cn-atlas".to_owned()],
+            "cn-robot",
         );
+        assert_eq!(registry.watchers_of("arm_inst"), daemons(&["cn-atlas"]));
     }
 
     /// A re-run of the same instance id is a NEW instance with a new plan.
-    /// Merging would keep notifying a daemon whose observer is long gone.
+    /// Merging would keep notifying a daemon that no longer watches it.
     #[test]
     fn re_running_an_instance_replaces_its_watchers_rather_than_adding_to_them() {
         let registry = WatcherRegistry::default();
-        registry.set("reflex_inst", &["cn-atlas".to_owned()], "cn-robot");
-        registry.set("reflex_inst", &["cn-edge".to_owned()], "cn-robot");
-        assert_eq!(
-            registry.recipients("reflex_inst", BTreeSet::new(), "cn-robot"),
-            peers(&["cn-edge"])
-        );
+        registry.set("arm_inst", &["cn-atlas".to_owned()], "cn-robot");
+        registry.set("arm_inst", &["cn-edge".to_owned()], "cn-robot");
+        assert_eq!(registry.watchers_of("arm_inst"), daemons(&["cn-edge"]));
 
-        registry.set("reflex_inst", &[], "cn-robot");
-        assert!(
-            registry
-                .recipients("reflex_inst", BTreeSet::new(), "cn-robot")
-                .is_empty()
-        );
+        registry.set("arm_inst", &[], "cn-robot");
+        assert!(registry.watchers_of("arm_inst").is_empty());
     }
 
     /// A stopped instance's watchers go with it: the next instance to take that
@@ -353,23 +268,8 @@ mod tests {
     #[test]
     fn taking_an_instances_watchers_drops_them() {
         let registry = WatcherRegistry::default();
-        registry.set("reflex_inst", &["cn-atlas".to_owned()], "cn-robot");
-        assert_eq!(registry.take("reflex_inst"), ["cn-atlas"]);
-        assert!(
-            registry
-                .recipients("reflex_inst", BTreeSet::new(), "cn-robot")
-                .is_empty()
-        );
-    }
-
-    /// Pair peers still reach a forgotten instance, because they come from the
-    /// pairing registry rather than from here.
-    #[test]
-    fn pair_peers_do_not_depend_on_the_watcher_registry() {
-        let registry = WatcherRegistry::default();
-        assert_eq!(
-            registry.recipients("reflex_inst", peers(&["cn-atlas"]), "cn-robot"),
-            peers(&["cn-atlas"])
-        );
+        registry.set("arm_inst", &["cn-atlas".to_owned()], "cn-robot");
+        assert_eq!(registry.take("arm_inst"), ["cn-atlas"]);
+        assert!(registry.watchers_of("arm_inst").is_empty());
     }
 }

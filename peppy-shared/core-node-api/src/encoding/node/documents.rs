@@ -128,9 +128,6 @@ pub struct InstanceDocuments {
     /// order, then `depends_on.contracts` order, then the document of each
     /// daemon interface in `depends_on.daemon` order.
     pub contracts: Vec<PinnedDocument>,
-    /// Each pairing document the manifest names, in `depends_on.pairings`
-    /// order, then `depends_on.pairing_observers` order.
-    pub pairings: Vec<PinnedDocument>,
     /// The named endpoints that the instance offers at the time of the answer,
     /// sorted.
     pub offered_endpoints: Vec<EndpointRef>,
@@ -150,12 +147,6 @@ impl InstanceDocuments {
                     .reborrow()
                     .init_contracts(capnp_list_len(self.contracts.len(), "contracts")?),
                 &self.contracts,
-            );
-            write_documents(
-                response
-                    .reborrow()
-                    .init_pairings(capnp_list_len(self.pairings.len(), "pairings")?),
-                &self.pairings,
             );
             write_text_list(
                 response.init_offered_endpoints(capnp_list_len(
@@ -179,7 +170,6 @@ impl InstanceDocuments {
             instance_id: required_text(response.get_instance_id()?.to_str()?, "instanceId")?,
             manifest: PinnedDocument::read(response.get_manifest()?)?,
             contracts: read_documents(response.get_contracts()?)?,
-            pairings: read_documents(response.get_pairings()?)?,
             offered_endpoints: read_text_list(response.get_offered_endpoints()?)?
                 .iter()
                 .map(|endpoint| read_endpoint_name(endpoint, "offeredEndpoints"))
@@ -224,7 +214,6 @@ mod tests {
                 PinnedDocument::new("limb_motion", "v1", "{ a: 1 }"),
                 PinnedDocument::new("gripper", "v2", "{ b: 2 }"),
             ],
-            pairings: vec![PinnedDocument::new("arm_link", "v1", "{ c: 3 }")],
             offered_endpoints: ["grippers/alpha.left", "grippers/tool"]
                 .iter()
                 .map(|endpoint| endpoint.parse().unwrap())

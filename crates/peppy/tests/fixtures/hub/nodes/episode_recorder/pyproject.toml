@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "episode_recorder"
 version = "0.1.0"
-description = "Fixture observer node: watches the executor side of a pairing"
+description = "Fixture reader node: counts the situations of an executor"
 requires-python = ">=3.13,<3.14"
 dependencies = ["peppygen", "peppylib"]
 

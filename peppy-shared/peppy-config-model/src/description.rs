@@ -1,10 +1,9 @@
 //! The descriptions of documents, of their members and of their fields.
 //!
 //! A description is prose for the readers of a document: the people who
-//! choose a contract, a pairing, a node or a launcher, and the models that
-//! call its members. Each document of these kinds has a
-//! [`DocumentDescription`]; each member of a contract, each topic of a
-//! pairing and each member that a node declares itself has a
+//! choose a contract, a node or a launcher, and the models that call its
+//! members. Each document of these kinds has a [`DocumentDescription`]; each
+//! member of a contract and each member that a node declares itself has a
 //! [`Description`]; a field of a message format can have one
 //! (`$description`). Peppy reads no rule from a description: enums, marks
 //! and failure kinds stay the rules that the checkers read.

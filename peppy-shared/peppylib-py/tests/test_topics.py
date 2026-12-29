@@ -11,9 +11,6 @@ from peppylib import (
     BoundMember,
     CopyTag,
     MessengerHandle,
-    ObservedSource,
-    PeerInfo,
-    PeerMember,
     ProducerRef,
     QoSProfile,
     SenderTarget,
@@ -53,71 +50,6 @@ def test_producer_ref_is_structured_and_hashable():
     assert repr(producer) == 'ProducerRef("core_a", "inst_1")'
 
 
-def test_observed_source_is_structured_and_hashable():
-    """`ObservedSource` exposes named fields and works as a dict key.
-
-    An observed subscription tags every message with it, and two members of
-    one slot can share an instance and differ only in the source link_id, so
-    per-member demux keys a dict on the full identity (mirrors the Rust
-    `HashMap<ObservedSource, _>` idiom).
-    """
-    left = ObservedSource(ProducerRef("core_a", "backbone_1"), "left_arm")
-    right = ObservedSource(ProducerRef("core_a", "backbone_1"), "right_arm")
-    assert left.producer == ProducerRef("core_a", "backbone_1")
-    assert left.source_link_id == "left_arm"
-
-    same = ObservedSource(ProducerRef("core_a", "backbone_1"), "left_arm")
-    assert left == same
-    assert left != right
-    assert hash(left) == hash(same)
-
-    handlers = {left: "left", right: "right"}
-    assert len(handlers) == 2
-    assert handlers[same] == "left"
-
-    assert repr(left) == (
-        'ObservedSource(producer=ProducerRef("core_a", "backbone_1"), '
-        'source_link_id="left_arm", peer=None)'
-    )
-
-    # A member pinned to one pair of a slot carries the pair's other end, and
-    # is distinct from the member observing the whole slot.
-    alpha = PeerInfo(ProducerRef("core_a", "alpha_backbone_inst"), "left_arm_link")
-    pinned = ObservedSource(ProducerRef("core_a", "engine_1"), "left_arm", alpha)
-    assert pinned.peer == alpha
-    assert left.peer is None
-    assert pinned != ObservedSource(ProducerRef("core_a", "engine_1"), "left_arm")
-    assert repr(pinned) == (
-        'ObservedSource(producer=ProducerRef("core_a", "engine_1"), '
-        'source_link_id="left_arm", peer=PeerInfo(producer=ProducerRef("core_a", '
-        '"alpha_backbone_inst"), peer_link_id="left_arm_link"))'
-    )
-
-
-def test_peer_info_is_structured_and_hashable():
-    """`PeerInfo` exposes named fields and works as a dict key.
-
-    A peer subscription tags every message with it, the same identity
-    `PeerSlot.paired()` returns.
-    """
-    peer = PeerInfo(ProducerRef("core_a", "arm_1"), "controller")
-    assert peer.producer == ProducerRef("core_a", "arm_1")
-    assert peer.peer_link_id == "controller"
-
-    same = PeerInfo(ProducerRef("core_a", "arm_1"), "controller")
-    other = PeerInfo(ProducerRef("core_a", "arm_1"), "follower")
-    assert peer == same
-    assert peer != other
-    assert hash(peer) == hash(same)
-
-    state_by_peer = {peer: "paired"}
-    assert state_by_peer[same] == "paired"
-
-    assert repr(peer) == (
-        'PeerInfo(producer=ProducerRef("core_a", "arm_1"), peer_link_id="controller")'
-    )
-
-
 def test_bound_member_carries_the_copy_beside_the_producer():
     """`BoundMember` is a set member as a slot holds it: the producer plus the
     copy its instance belongs to and the id it has inside that copy, which is
@@ -142,23 +74,6 @@ def test_bound_member_carries_the_copy_beside_the_producer():
         CopyTag("not a name", "arm_inst")
     with pytest.raises(ValueError):
         CopyTag("bravo", "not a name")
-
-
-def test_peer_member_carries_the_copy_beside_the_identity():
-    """`PeerMember` is a pair as a slot holds it: the peer's identity plus
-    the copy the peer belongs to, which is `None` outside a copy."""
-    info = PeerInfo(ProducerRef("core_a", "bravo_backbone_inst"), "left_arm_link")
-    member = PeerMember(info, "bravo")
-    assert member.info == info
-    assert member.copy == "bravo"
-    assert PeerMember(info).copy is None
-    assert member == PeerMember(info, "bravo")
-    assert member != PeerMember(info)
-    assert repr(member) == (
-        'PeerMember(info=PeerInfo(producer=ProducerRef("core_a", "bravo_backbone_inst"), '
-        'peer_link_id="left_arm_link"), copy="bravo")'
-    )
-    assert repr(PeerMember(info)).endswith("copy=None)")
 
 
 @pytest.mark.asyncio
@@ -303,7 +218,7 @@ async def test_a_keep_latest_subscription_keeps_the_newest_messages_and_never_ho
     one message on a second topic of the same subscribing session. The second
     message arrives, and the unread queue holds every message but the first.
     The Python twin of the Rust test
-    `subscribe_peer_pinned_keeps_the_newest_messages_and_never_holds_up_its_session`.
+    `an_unread_keep_latest_subscription_never_holds_up_its_session`.
     """
     async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         test_id = uuid.uuid4().hex[:8]
@@ -369,13 +284,8 @@ async def test_a_keep_latest_subscription_keeps_the_newest_messages_and_never_ho
 
 @pytest.mark.asyncio
 async def test_message_exposes_the_producers_bound_link_id():
-    """A publisher bound to a link_id surfaces it on the received message.
-
-    The Rust pairing forwarding path re-checks a message's core_node,
-    instance_id and link_id against the slot's pin before delivering it. This
-    is the accessor that lets a Python node make the same check, so the two
-    language bindings surface identical message identity.
-    """
+    """A publisher bound to a link_id surfaces it on the received message, so
+    the two language bindings surface identical message identity."""
     async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         test_id = uuid.uuid4().hex[:8]
         core_node = f"test_core_{test_id}"

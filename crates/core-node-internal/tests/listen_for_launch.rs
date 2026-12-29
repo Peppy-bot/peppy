@@ -2081,8 +2081,8 @@ fn waldo_generation_launch_child() {
 }
 
 /// Launches the `waldo_codegen` fixture (see its PROVENANCE.md): the waldo
-/// engine's full declarative surface, resolved from filesystem contract and
-/// pairing caches, added and generated through the pinned-add path, then
+/// engine's full declarative surface, resolved from a filesystem contract
+/// cache, added and generated through the pinned-add path, then
 /// built by a `build_cmd` that checks the generated bindings, prints the
 /// checkpoint, and fails on purpose. The launch must come back as an
 /// ordinary build failure, with the checkpoint on record, the stack cleared,
@@ -2100,20 +2100,14 @@ async fn waldo_generation_launch() {
         "object_state",
         "contact_state",
         "sensor_readout",
-    ] {
-        let path = assets.join("contracts").join(format!("{contract}.json5"));
-        let body = fs::read_to_string(&path).expect("read the fixture's contract document");
-        cache = cache.contract_fs_entry(contract, "v1", &path, &body);
-    }
-    for pairing in [
         "joint_link",
         "gripper_link",
         "sim_rgb_camera_link",
         "sim_rgbd_camera_link",
     ] {
-        let path = assets.join("pairings").join(format!("{pairing}.json5"));
-        let body = fs::read_to_string(&path).expect("read the fixture's pairing document");
-        cache = cache.pairing_fs_entry(pairing, "v1", &path, &body);
+        let path = assets.join("contracts").join(format!("{contract}.json5"));
+        let body = fs::read_to_string(&path).expect("read the fixture's contract document");
+        cache = cache.contract_fs_entry(contract, "v1", &path, &body);
     }
     cache.write(&peppy_dirs);
 

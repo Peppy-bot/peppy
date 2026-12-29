@@ -9,10 +9,9 @@
       nodes: [
         { name: "my_python_robot_arm", tag: "v1", link_id: "arms", cardinality: "zero_or_more" }
       ],
-      // Every leader a copy adds: one slot tapping each leader's setpoints on
-      // its pair with the hub.
-      pairing_observers: [
-        { name: "joint_link", tag: "v1", role: "leader", link_id: "leaders", cardinality: "zero_or_more" }
+      // Every limb a copy adds: one slot reading the setpoints each limb takes.
+      contracts: [
+        { name: "joint_link", tag: "v1", link_id: "limbs", cardinality: "zero_or_more" }
       ]
     },
     labels: ["watch"]
@@ -30,7 +29,7 @@
     topics: {
       consumes: [
         { link_id: "arms", name: "joint_states" },
-        { link_id: "leaders", name: "joint_setpoints" }
+        { link_id: "limbs", name: "joint_setpoints" }
       ]
     }
   }

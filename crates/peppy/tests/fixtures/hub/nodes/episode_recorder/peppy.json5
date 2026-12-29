@@ -5,17 +5,12 @@
     tag: "v1",
     description: ["A test node."],
     depends_on: {
-      // An OBSERVER slot, not a participant one. It taps whatever the
-      // `executor` role publishes without joining the 1:1 pair: it claims no
-      // endpoint, holds no peer, and emits nothing, so however it behaves it
-      // cannot perturb the loop it is recording.
-      //
-      // It follows its source instance's own lifecycle rather than any pairing.
-      // If the executor re-pairs to a different planner, this keeps recording;
-      // if the executor restarts, this picks up the new incarnation and no
-      // message from the previous run leaks across.
-      pairing_observers: [
-        { name: "deliberation", tag: "v1", role: "executor", link_id: "observed_execution" }
+      // A reader of the contract, not a writer: it emits no topic of it, so it
+      // needs no write access and holds up no planner, and however it behaves
+      // it cannot perturb the loop it is recording. It reads the executor with
+      // a planner and without one.
+      contracts: [
+        { name: "deliberation", tag: "v1", link_id: "execution" }
       ]
     },
     labels: ["recorder"]
@@ -26,17 +21,15 @@
     run_cmd: ["./.venv/bin/python", "-m", "episode_recorder"],
     parameters: {
       // How often the recorder reports what it has captured. It writes no
-      // dataset: what it proves is that a third party can watch one side of a
-      // pairing from a machine that is party to neither.
+      // dataset: what it proves is that a node can read the executor from a
+      // machine where the executor does not run.
       report_every: { $type: "u32", $default: 20 }
     }
   },
   interfaces: {
     topics: {
-      // Consume only. An observer never talks back, so there is no emit side to
-      // cover.
       consumes: [
-        { link_id: "observed_execution", name: "situation" }
+        { link_id: "execution", name: "situation" }
       ]
     }
   }

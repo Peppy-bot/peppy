@@ -1,12 +1,13 @@
 use super::*;
+use common::write_peppy_json5;
 use config::node::Cardinality;
 use core_node_api::encoding::{
-    CopyAction, CopyChange, FederationAck, InterfaceKind, NodeStopRequest, NodeStopResponse,
-    PairingTopic, StackJoinGoal, StackLinksRequest, StackListRequest, StackRemoveGoal,
-    TopicOwnerKind,
+    CopyAction, CopyChange, InterfaceKind, NodeStopRequest, NodeStopResponse, StackJoinGoal,
+    StackLinksRequest, StackListRequest, StackRemoveGoal, TopicOwnerKind,
 };
 use peppylib::core_node::transport::{poll, poll_node_stop};
-use peppylib::services::slot_update::SlotChannel;
+use peppylib::messaging::BoundSetState;
+use peppylib::services::binding_update::BindingSlotChannel;
 
 /// The answer of the daemon to `request`, sent as the coordinator: its
 /// response, or its error reply.
@@ -148,90 +149,6 @@ async fn stop_instance(started: &StartedCoreNode, instance_id: &str) -> NodeStop
 
 fn robot_pid(started: &StartedCoreNode, name: &str) -> u32 {
     instance_pid(started, "named_robot", &format!("{name}_arm_inst"))
-}
-
-#[tokio::test]
-async fn appended_remote_watchers_receive_existing_source_stop_notifications() {
-    use config::runtime::CoreNodeName;
-    use core_node_api::{
-        ServiceId,
-        encoding::{
-            InstanceEnd, ParticipantReleaseRequest, ParticipantReserveRequest,
-            ParticipantSliceBeginRequest, RelationshipEvent, RelationshipNotification,
-            RelationshipNotificationAck,
-        },
-    };
-    use peppylib::ServiceMessenger;
-
-    let started = start_core_node_with_mock_messenger().await;
-    let launch_id = "watcher-join-test";
-    let reserve = ParticipantReserveRequest::new(launch_id, "coordinator");
-    let request = ParticipantSliceBeginRequest::new(launch_id, Vec::new());
-    participant_request(&started, &reserve).await;
-    participant_request(&started, &request).await;
-    let released = participant_request(&started, &ParticipantReleaseRequest::new(launch_id)).await;
-    assert_eq!(released, FederationAck::new());
-
-    let (_directory, _instance, pid) =
-        seed_running_node(&started, "watched_arm", "v1", "arm_inst").await;
-    let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
-    let mut listener = ServiceMessenger::listen(
-        &started.caller_handle,
-        "cloud",
-        "cloud_root",
-        common::core_node_target("cloud"),
-        ServiceId::RelationshipNotify.name(),
-    )
-    .await
-    .unwrap();
-    let _listener = AbortOnDrop(peppylib::runtime::spawn(async move {
-        listener
-            .handle_requests(move |context| {
-                let event =
-                    RelationshipNotification::decode(context.message().payload_bytes().as_ref())
-                        .unwrap();
-                events.send(event).unwrap();
-                async {
-                    RelationshipNotificationAck::new()
-                        .encode()
-                        .map_err(|error| {
-                            Failure::new(PeppyFailureKind::AttemptFailed, error.to_string())
-                        })
-                }
-            })
-            .await
-    }));
-    participant_request(&started, &reserve).await;
-    let mut append = ParticipantSliceBeginRequest::new(launch_id, Vec::new());
-    append.append = true;
-    append.lifecycle_watchers.insert(
-        Name::new("arm_inst").unwrap(),
-        std::collections::BTreeSet::from([CoreNodeName::new("cloud").unwrap()]),
-    );
-    participant_request(&started, &append).await;
-    let released = participant_request(&started, &ParticipantReleaseRequest::new(launch_id)).await;
-    assert_eq!(released, FederationAck::new());
-    assert!(is_process_running(pid));
-    let _shutdown = common::install_kill_on_shutdown_listener(
-        &started,
-        "watched_arm",
-        &Name::new("arm_inst").unwrap(),
-        pid,
-    )
-    .await;
-    stop_instance(&started, "arm_inst").await;
-    let event = tokio::time::timeout(GOAL_TIMEOUT, received.recv())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        event,
-        RelationshipNotification::new(
-            "arm_inst",
-            &started.core_node_name,
-            RelationshipEvent::Ended(InstanceEnd::Stopped)
-        )
-    );
 }
 
 #[tokio::test]
@@ -1054,7 +971,7 @@ async fn a_coordinator_refuses_to_append_another_launch_onto_its_own_stack() {
 async fn a_participant_refuses_sets_for_another_launch_or_an_instance_it_does_not_run() {
     use core_node_api::encoding::{
         ParticipantReserveRequest, ParticipantSetsUpdateRequest, ParticipantSliceBeginRequest,
-        SlotMembers, SlotSet,
+        SlotSet,
     };
 
     let started = start_core_node_with_mock_messenger().await;
@@ -1064,8 +981,9 @@ async fn a_participant_refuses_sets_for_another_launch_or_an_instance_it_does_no
         sets: vec![SlotSet {
             instance_id: Name::new(instance).unwrap(),
             link_id: "robots".to_string(),
-            members: SlotMembers::Producers(config::runtime::BoundProducers::from(
-                config::runtime::ProducerRef::new(&started.core_node_name, "alpha_arm_inst"),
+            producers: config::runtime::BoundProducers::from(config::runtime::ProducerRef::new(
+                &started.core_node_name,
+                "alpha_arm_inst",
             )),
         }],
     };
@@ -1291,22 +1209,35 @@ async fn the_undo_of_a_failed_join_reports_each_instance_it_stops() {
     );
 }
 
-/// The robot of a fleet with a monitor: it plays the follower of `joint_link`
-/// through a participant slot the launch writes vacant, and emits a heartbeat a
-/// consumer binds to.
-const MONITORED_ROBOT_DEPENDS_ON: &str = r#"{ pairings: [
-    { name: "joint_link", tag: "v1", role: "follower", link_id: "controller", cardinality: "zero_or_one" }
-] }"#;
-const MONITORED_ROBOT_INTERFACES: &str = r#"{ topics: {
-    emits: [{ name: "heartbeat", description: "A test topic." }, { link_id: "controller", name: "joint_states" }],
-    consumes: [{ link_id: "controller", name: "joint_setpoints" }]
-} }"#;
+const JOINT_LINK: &str = r#"{
+    peppy_schema: "contract/v1",
+    manifest: { name: "joint_link", tag: "v1", description: ["The joints of an arm."] },
+    interfaces: { topics: [{
+        name: "joint_states", description: "A test topic.", qos_profile: "sensor_data",
+        message_format: { positions: { $type: "array", $items: "f64" } },
+    }] },
+}"#;
 const MONITOR_INTERFACES: &str = r#"{ topics: { consumes: [
     { link_id: "robots", name: "heartbeat" },
     { link_id: "fleet", name: "joint_states" }
 ] } }"#;
 
-/// A stack running `monitor_inst`, whose producer slot `robots` and observer
+/// The robot of a fleet with a monitor: it implements `joint_link` at
+/// `controller`, and emits a heartbeat of its own.
+const MONITORED_ROBOT: &str = r#"{
+    peppy_schema: "node/v1",
+    manifest: {
+        name: "named_robot", tag: "v1", description: ["A test node."],
+        implements: [{ name: "joint_link", tag: "v1", link_id: "controller" }],
+    },
+    interfaces: { topics: { emits: [
+        { name: "heartbeat", description: "A test topic." },
+        { link_id: "controller", name: "joint_states" },
+    ] } },
+    execution: { language: "rust", run_cmd: ["sleep", "300"] },
+}"#;
+
+/// A stack running `monitor_inst`, whose node slot `robots` and contract
 /// slot `fleet` both declare `cardinality`, and a `robot` axis whose `real`
 /// copies add their arm to both. The `ghost` option adds to a slot the monitor
 /// does not declare. `deployments` lists what the launch starts beside the
@@ -1317,21 +1248,13 @@ fn fleet_with_a_monitor(
     deployments: &str,
 ) -> (tempfile::TempDir, PathBuf) {
     let directory = tempdir().unwrap();
-    let robot = write_node_config_with_options(
-        directory.path(),
-        "named_robot",
-        "v1",
-        NodeConfigOptions {
-            run_cmd: &["sleep", "300"],
-            depends_on: MONITORED_ROBOT_DEPENDS_ON,
-            interfaces: MONITORED_ROBOT_INTERFACES,
-            ..Default::default()
-        },
-    );
+    let robot = directory.path().join("named_robot");
+    fs::create_dir(&robot).unwrap();
+    write_peppy_json5(&robot, MONITORED_ROBOT);
     let monitor_depends_on = format!(
         r#"{{
         nodes: [{{ name: "named_robot", tag: "v1", link_id: "robots", cardinality: "{cardinality}" }}],
-        pairing_observers: [{{ name: "joint_link", tag: "v1", role: "follower", link_id: "fleet", cardinality: "{cardinality}" }}]
+        contracts: [{{ name: "joint_link", tag: "v1", link_id: "fleet", cardinality: "{cardinality}" }}]
     }}"#
     );
     let monitor = write_node_config_with_options(
@@ -1345,17 +1268,16 @@ fn fleet_with_a_monitor(
             ..Default::default()
         },
     );
-    let pairing = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/launch_assets/waldo_codegen/pairings/joint_link.json5");
-    let body = fs::read_to_string(&pairing).expect("read the joint_link pairing fixture");
+    let contract = directory.path().join("joint_link.json5");
+    fs::write(&contract, JOINT_LINK).unwrap();
     TestPackagesCache::new()
         .fs_entry("named_robot", "v1", &robot)
         .fs_entry("monitor", "v1", &monitor)
-        .pairing_fs_entry("joint_link", "v1", &pairing, &body)
+        .contract_fs_entry("joint_link", "v1", &contract, JOINT_LINK)
         .write(&started.peppy_dirs);
     let launcher = directory.path().join("fleet.json5");
     let robot_deployment = r#"deployments: [{ source: { name: "named_robot", tag: "v1" }, instances: [
-                    { instance_id: "arm_inst", links: { controller: { vacant: "observed, never driven" } } }
+                    { instance_id: "arm_inst" }
                 ] }]"#;
     fs::write(
         &launcher,
@@ -1388,56 +1310,37 @@ fn fleet_with_a_monitor(
 /// channel exactly as a node's processor holds it.
 struct MonitorSlots {
     _services: Vec<AbortOnDrop<peppylib::PeppyResult<()>>>,
-    robots: tokio::sync::watch::Receiver<peppylib::messaging::BoundSetState>,
-    fleet: tokio::sync::watch::Receiver<peppylib::messaging::ObservationState>,
+    robots: tokio::sync::watch::Receiver<BoundSetState>,
+    fleet: tokio::sync::watch::Receiver<BoundSetState>,
 }
 
 impl MonitorSlots {
-    async fn serve(started: &StartedCoreNode, robots_cardinality: Cardinality) -> Self {
-        Self::serve_holding(
-            started,
-            robots_cardinality,
-            peppylib::messaging::BoundSetState::seeded(config::runtime::BoundProducers::default()),
-        )
-        .await
+    async fn serve(started: &StartedCoreNode, cardinality: Cardinality) -> Self {
+        let empty = BoundSetState::seeded(config::runtime::BoundProducers::default());
+        Self::serve_holding(started, cardinality, empty).await
     }
 
     /// [`Self::serve`] with `robots` already holding `held`, as a monitor that
     /// took deliveries before this test looked.
     async fn serve_holding(
         started: &StartedCoreNode,
-        robots_cardinality: Cardinality,
-        held: peppylib::messaging::BoundSetState,
+        cardinality: Cardinality,
+        held: BoundSetState,
     ) -> Self {
-        let messenger = MessengerHandle::from_shared(Arc::clone(&started.shared_messenger));
         let mut services = answer_readiness(started, "monitor", "monitor_inst").await;
         let (robots_tx, robots) = tokio::sync::watch::channel(held);
+        let (fleet_tx, fleet) = tokio::sync::watch::channel(BoundSetState::seeded(
+            config::runtime::BoundProducers::default(),
+        ));
+        let slots = [("robots", robots_tx), ("fleet", fleet_tx)]
+            .map(|(slot, held)| (slot.to_owned(), BindingSlotChannel::new(cardinality, held)));
         services.push(AbortOnDrop(
             peppylib::services::binding_update::listen_for_binding_update(
-                &messenger,
+                &MessengerHandle::from_shared(Arc::clone(&started.shared_messenger)),
                 &started.core_node_name,
                 "monitor_inst",
                 common::test_node_target("monitor"),
-                Arc::new(std::collections::BTreeMap::from([(
-                    "robots".to_string(),
-                    SlotChannel::new(robots_cardinality, robots_tx),
-                )])),
-            )
-            .await
-            .unwrap(),
-        ));
-        let (fleet_tx, fleet) =
-            tokio::sync::watch::channel(peppylib::messaging::ObservationState::unregistered());
-        services.push(AbortOnDrop(
-            peppylib::services::observation_update::listen_for_observation_update(
-                &messenger,
-                &started.core_node_name,
-                "monitor_inst",
-                common::test_node_target("monitor"),
-                Arc::new(std::collections::BTreeMap::from([(
-                    "fleet".to_string(),
-                    SlotChannel::new(Cardinality::OneOrMore, fleet_tx),
-                )])),
+                Arc::new(slots.into()),
             )
             .await
             .unwrap(),
@@ -1470,17 +1373,13 @@ impl MonitorSlots {
             .collect()
     }
 
+    /// Each member of `fleet` as `instance/endpoint`.
     fn fleet(&self) -> Vec<String> {
         self.fleet
             .borrow()
-            .members
+            .producers
             .iter()
-            .map(|member| {
-                format!(
-                    "{}/{}",
-                    member.source.producer.instance_id, member.source.source_link_id
-                )
-            })
+            .map(|member| member.producer.link_target())
             .collect()
     }
 }
@@ -1495,7 +1394,7 @@ async fn a_monitor_holding_a_later_set_keeps_its_record_through_a_join() {
     let monitor = MonitorSlots::serve_holding(
         &started,
         Cardinality::ZeroOrMore,
-        peppylib::messaging::BoundSetState {
+        BoundSetState {
             sequence: u64::MAX,
             producers: config::runtime::BoundProducers::default(),
         },
@@ -1532,7 +1431,7 @@ async fn a_monitor_holding_a_later_set_keeps_its_record_through_a_join() {
     );
 }
 
-/// A running monitor's `zero_or_more` producer and observer slots follow the
+/// A running monitor's `zero_or_more` node and contract slots follow the
 /// copies: each join adds the copy's arm to both in join order, a removal
 /// takes out that copy's arm alone, a rejoin under the same name adds it once,
 /// and the monitor keeps running throughout. `stack list` names the members
@@ -1552,7 +1451,7 @@ async fn joins_grow_and_removals_shrink_a_running_monitors_sets() {
     );
     assert!(
         monitor.fleet().is_empty(),
-        "the monitor starts observing no robot"
+        "the monitor starts reading no arm"
     );
     let monitor_pid = instance_pid(&started, "monitor", "monitor_inst");
 
@@ -1561,27 +1460,17 @@ async fn joins_grow_and_removals_shrink_a_running_monitors_sets() {
         assert_eq!(response.core_node, started.core_node_name);
         let links = response.links;
         let topics = [
-            (
-                "robots",
-                TopicOwnerKind::Node,
-                "named_robot",
-                "heartbeat",
-                None,
-            ),
+            ("robots", TopicOwnerKind::Node, "named_robot", "heartbeat"),
             (
                 "fleet",
-                TopicOwnerKind::Pairing,
+                TopicOwnerKind::Contract,
                 "joint_link",
                 "joint_states",
-                Some(PairingTopic {
-                    source_link_id: "controller".to_owned(),
-                    peer: None,
-                }),
             ),
         ];
         assert_eq!(links.len(), topics.len() * robots.len(), "{links:?}");
         for &robot in robots {
-            for (slot, kind, owner, topic, pairing) in &topics {
+            for (slot, kind, owner, topic) in &topics {
                 assert!(
                     links
                         .iter()
@@ -1594,8 +1483,7 @@ async fn joins_grow_and_removals_shrink_a_running_monitors_sets() {
                             && link.owner_kind == *kind
                             && link.owner_name == *owner
                             && link.owner_tag == "v1"
-                            && link.name == *topic
-                            && &link.pairing == pairing),
+                            && link.name == *topic),
                     "missing {robot} {topic}: {links:?}"
                 );
             }
@@ -1682,58 +1570,6 @@ async fn joins_grow_and_removals_shrink_a_running_monitors_sets() {
         monitor_pid,
         "the monitor keeps running while its sets change"
     );
-}
-
-/// A member a join adds behaves like one the launch wrote: the monitor reads
-/// it stamped with its source's incarnation and live while the copy runs, and
-/// not live, at its position, once the copy's instance stops.
-#[tokio::test]
-async fn a_joined_member_reads_as_not_live_while_its_source_is_down() {
-    let started = start_core_node_with_mock_messenger().await;
-    let (_directory, launcher) = fleet_with_a_monitor(&started, "zero_or_more", "");
-    let monitor = MonitorSlots::serve(&started, Cardinality::ZeroOrMore).await;
-    let launch = fleet_launch(launcher, "joined-member-liveness-test");
-    let result = execute(&started, &launch).await;
-    result.assert_completed();
-    let _responders = answer_readiness(&started, "named_robot", "alpha_arm_inst").await;
-    let result = execute(&started, &robot_goal("alpha", "real")).await;
-    result.assert_completed();
-
-    let liveness = |state: &peppylib::messaging::ObservationState| -> Vec<(String, bool)> {
-        state
-            .members
-            .iter()
-            .map(|member| {
-                (
-                    member.source.producer.instance_id.clone(),
-                    member.source_live,
-                )
-            })
-            .collect()
-    };
-    let mut fleet = monitor.fleet.clone();
-    let generation = tokio::time::timeout(
-        GOAL_TIMEOUT,
-        fleet.wait_for(|state| liveness(state) == [("alpha_arm_inst".to_string(), true)]),
-    )
-    .await
-    .expect("the joined member reads as live while its copy runs")
-    .unwrap()
-    .members[0]
-        .source_generation;
-    assert!(
-        generation >= 1,
-        "a joined member carries its source's incarnation"
-    );
-
-    stop_instance(&started, "alpha_arm_inst").await;
-    tokio::time::timeout(
-        GOAL_TIMEOUT,
-        fleet.wait_for(|state| liveness(state) == [("alpha_arm_inst".to_string(), false)]),
-    )
-    .await
-    .expect("the joined member reads as not live, at its position, while its source is down")
-    .unwrap();
 }
 
 /// The last copy of a `one_or_more` axis stays: its removal is refused,

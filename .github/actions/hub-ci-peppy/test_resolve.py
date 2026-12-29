@@ -328,8 +328,7 @@ class HubsByBranch(unittest.TestCase):
             (
                 "The job of a public hub reads the public hubs alone: "
                 "private-nodes-hub, private-launchers-hub, private-contracts-hub, "
-                "private-mcp-hub, private-pairings-hub are left out of this run. "
-                "A branch "
+                "private-mcp-hub are left out of this run. A branch "
                 f"`{SET_NAME}` of one of them, if any, is not part of this run.",
             ),
         )
@@ -412,8 +411,7 @@ class PrivateHubsTokens(unittest.TestCase):
             str(refused.exception),
             "The job of private-mcp-hub needs a token that reads the private hubs "
             "(private-nodes-hub, private-launchers-hub, private-contracts-hub, "
-            "private-mcp-hub, private-pairings-hub), and PRIVATE_HUBS_TOKEN is "
-            "empty. The hub-ci-peppy "
+            "private-mcp-hub), and PRIVATE_HUBS_TOKEN is empty. The hub-ci-peppy "
             "action makes the token from its `private-hubs-client-id` and "
             "`private-hubs-private-key` inputs, and the peppy release makes it "
             "from the secrets of its `release` environment.",
@@ -1774,17 +1772,17 @@ class ReleaseSetFile(unittest.TestCase):
 
 class ReleaseSummaries(unittest.TestCase):
     def test_the_set_summary_names_every_hub_and_the_tag_note(self):
-        hub_set, _ = read_release_set(self, tagged_in={"pairings-hub"})
+        hub_set, _ = read_release_set(self, tagged_in={"mcp-hub"})
         summary = resolve.release_set_summary(VERSION, hub_set)
         rows = [line for line in summary.splitlines() if line.startswith("| ")]
         self.assertEqual(len(rows), 2 + len(resolve.HUBS))
-        pairings_hub = resolve.HUBS_BY_NAME["pairings-hub"]
+        mcp_hub = resolve.HUBS_BY_NAME["mcp-hub"]
         self.assertIn(
-            f"| pairings-hub | 1004 | its tag of this peppy release | `{RELEASE_TAG}` "
-            f"| `{commit_of(pairings_hub, RELEASE_TAG)}` |",
+            f"| mcp-hub | 1003 | its tag of this peppy release | `{RELEASE_TAG}` "
+            f"| `{commit_of(mcp_hub, RELEASE_TAG)}` |",
             rows,
         )
-        self.assertIn("- pairings-hub already carries", summary)
+        self.assertIn("- mcp-hub already carries", summary)
 
 
 class ReleaseCommands(unittest.TestCase):
@@ -1959,7 +1957,7 @@ class JobFiles(unittest.TestCase):
         hub_set = choose_by_branch(set_branch_in={"contracts-hub"})
         entries = self.repositories(hub_set)
         self.assertEqual(
-            [entry["id"] for entry in entries], [1000, 1001, 1002, 1003, 1004]
+            [entry["id"] for entry in entries], [1000, 1001, 1002, 1003]
         )
         by_id = {entry["id"]: entry for entry in entries}
         self.assertEqual(by_id[1000], {"id": 1000, "type": "fs", "path": self.HUB_PATH})
@@ -1973,7 +1971,7 @@ class JobFiles(unittest.TestCase):
                 "ref": commit_of(contracts_hub, SET_NAME),
             },
         )
-        for name in ("launchers-hub", "mcp-hub", "pairings-hub"):
+        for name in ("launchers-hub", "mcp-hub"):
             hub = resolve.HUBS_BY_NAME[name]
             with self.subTest(hub=name):
                 self.assertEqual(
@@ -1994,7 +1992,7 @@ class JobFiles(unittest.TestCase):
         entries = self.repositories(hub_set)
         self.assertEqual(
             [entry["id"] for entry in entries],
-            [1000, 1001, 1002, 1003, 1004, 2000, 2001, 2002, 2003, 2004],
+            [1000, 1001, 1002, 1003, 2000, 2001, 2002, 2003],
         )
         by_id = {entry["id"]: entry for entry in entries}
         # The hub under test is its checkout, private as it is.
@@ -2944,7 +2942,6 @@ class RepositoryFacts(unittest.TestCase):
                 "private-launchers-hub",
                 "private-contracts-hub",
                 "private-mcp-hub",
-                "private-pairings-hub",
             ],
         )
         for hub in PRIVATE_HUBS:

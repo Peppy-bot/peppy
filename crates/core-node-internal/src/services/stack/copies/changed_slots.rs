@@ -8,35 +8,13 @@ use super::super::action::StackChangeContext;
 use super::super::launch::PlannedDeployment;
 use config::node::Cardinality;
 use config::runtime::{BoundProducers, LinkTarget, Name, ProducerRef, SlotBindings};
-use core_node_api::encoding::{
-    ObservationTargets, ParticipantSetsUpdateRequest, SlotMembers, SlotSet,
-    slots_in_first_added_order,
-};
-use daemon_config::launcher::{CopyRecord, PeppyLauncher, Placements, PlannedObservation};
+use core_node_api::encoding::{ParticipantSetsUpdateRequest, SlotSet, slots_in_first_added_order};
+use daemon_config::launcher::{CopyRecord, PeppyLauncher, Placements};
 use futures::future::join_all;
 use node_stack::ReplyBounds;
 use peppylib::core_node::transport::poll;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::time::Duration;
-
-/// Which kind of member set a slot holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SetKind {
-    Producers,
-    Observed,
-}
-
-/// The change a copy's set slots are read for.
-#[derive(Clone, Copy)]
-pub(super) enum Change {
-    /// A join grows each slot; a pairing slot is refused, since a copy pairs
-    /// into one from its own instance's `links`.
-    Join,
-    /// A removal shrinks each slot; a pairing slot a launch-time copy added to
-    /// drops the member from the record, and the pair itself ends when either
-    /// of its instances stops.
-    Removal,
-}
 
 /// One set slot of a stack instance whose members a copy changes.
 #[derive(Debug)]
@@ -45,7 +23,6 @@ pub(super) struct ChangedSlot {
     link_id: String,
     /// The node the instance runs, `name:tag`, for refusals.
     node: String,
-    kind: SetKind,
     cardinality: Cardinality,
 }
 
@@ -72,18 +49,15 @@ pub(super) fn holds_any(slots: &[ChangedSlot], instance: &Name) -> bool {
 }
 
 /// The set slots `copy`'s members change, once each in the order it first adds
-/// to them. Each must be a `one_or_more` or `zero_or_more` producer or observer
-/// slot its instance's manifest declares; a refusal names the slot and the fix.
+/// to them. Each must be a `one_or_more` or `zero_or_more` slot its instance's
+/// manifest declares; a refusal names the slot and the fix.
 pub(super) fn changed_slots(
     copy: &CopyRecord,
     planned: &[PlannedDeployment],
-    change: Change,
 ) -> Result<Vec<ChangedSlot>, String> {
     slots_in_first_added_order(&copy.set_members)
         .into_iter()
-        .filter_map(|((instance_id, link_id), _)| {
-            changed_slot(copy, planned, instance_id, link_id, change).transpose()
-        })
+        .map(|((instance_id, link_id), _)| changed_slot(copy, planned, instance_id, link_id))
         .collect()
 }
 
@@ -92,8 +66,7 @@ fn changed_slot(
     planned: &[PlannedDeployment],
     instance: &Name,
     slot: &str,
-    change: Change,
-) -> Result<Option<ChangedSlot>, String> {
+) -> Result<ChangedSlot, String> {
     let field = slot_field(instance, slot);
     let item = planned
         .iter()
@@ -106,52 +79,35 @@ fn changed_slot(
         .expect("a copy's members join instances of the plan it was composed against");
     let node = format!("{}:{}", item.node_name, item.node_tag);
     let depends_on = item.config.manifest.depends_on.as_ref();
-    let producer_slots = depends_on.into_iter().flat_map(|deps| {
-        deps.nodes
-            .iter()
-            .map(|dep| (dep.link_id.as_str(), dep.cardinality))
-            .chain(
-                deps.contracts
-                    .iter()
-                    .map(|dep| (dep.link_id.as_str(), dep.cardinality)),
-            )
-            .map(|(link_id, cardinality)| (link_id, SetKind::Producers, cardinality))
-    });
-    let observer_slots = depends_on.into_iter().flat_map(|deps| {
-        deps.pairing_observers
-            .iter()
-            .map(|dep| (dep.link_id.as_str(), SetKind::Observed, dep.cardinality))
-    });
-    let declared: Vec<(&str, SetKind, Cardinality)> =
-        producer_slots.chain(observer_slots).collect();
-    let pairing = depends_on
+    let declared: Vec<(&str, Cardinality)> = depends_on
         .into_iter()
-        .flat_map(|deps| &deps.pairings)
-        .any(|dep| dep.link_id == slot);
+        .flat_map(|deps| {
+            let nodes = deps
+                .nodes
+                .iter()
+                .map(|dep| (dep.link_id.as_str(), dep.cardinality));
+            let contracts = deps
+                .contracts
+                .iter()
+                .map(|dep| (dep.link_id.as_str(), dep.cardinality));
+            nodes.chain(contracts)
+        })
+        .collect();
     let copy_name = &copy.name;
     match declared.iter().find(|(link_id, ..)| *link_id == slot) {
-        Some((_, _, cardinality)) if cardinality.is_scalar() => Err(format!(
+        Some((_, cardinality)) if cardinality.is_scalar() => Err(format!(
             "copy `{copy_name}` has a member in {field}, which `{node}` declares `{}`; \
              `add_links` appends only to a `one_or_more` or `zero_or_more` slot: declare it \
              `one_or_more` or `zero_or_more` in the node's `depends_on`, run `peppy node sync` \
              and launch again",
             cardinality.as_str()
         )),
-        Some((_, kind, cardinality)) => Ok(Some(ChangedSlot {
+        Some((_, cardinality)) => Ok(ChangedSlot {
             instance_id: instance.clone(),
             link_id: slot.to_string(),
             node,
-            kind: *kind,
             cardinality: *cardinality,
-        })),
-        None if pairing => match change {
-            Change::Join => Err(format!(
-                "copy `{copy_name}` adds members to {field}, a pairing slot of `{node}`; a copy \
-                 pairs into it from its own instance's `links`, naming `{instance}/{slot}`, and \
-                 releases the vacancy with `unset_links: [\"{slot}\"]` on `{instance}`"
-            )),
-            Change::Removal => Ok(None),
-        },
+        }),
         None => Err(undeclared_slot_refusal(
             copy_name, &field, &node, slot, &declared,
         )),
@@ -166,11 +122,11 @@ fn undeclared_slot_refusal(
     field: &str,
     node: &str,
     slot: &str,
-    declared: &[(&str, SetKind, Cardinality)],
+    declared: &[(&str, Cardinality)],
 ) -> String {
     let set_slots: Vec<&str> = declared
         .iter()
-        .filter(|(_, _, cardinality)| !cardinality.is_scalar())
+        .filter(|(_, cardinality)| !cardinality.is_scalar())
         .map(|(link_id, ..)| *link_id)
         .collect();
     if set_slots.is_empty() {
@@ -257,43 +213,24 @@ pub(super) fn check_not_emptied(
 pub(super) fn whole_sets(
     slots: &[ChangedSlot],
     bindings: &BTreeMap<String, SlotBindings>,
-    observations: &[PlannedObservation],
 ) -> Vec<SlotSet> {
     slots
         .iter()
         .map(|slot| SlotSet {
             instance_id: slot.instance_id.clone(),
             link_id: slot.link_id.clone(),
-            members: match slot.kind {
-                // A set slot the plan binds nothing to holds the empty set.
-                SetKind::Producers => SlotMembers::Producers(
-                    bindings
-                        .get(slot.instance_id.as_str())
-                        .and_then(|slots| slots.get(&slot.link_id))
-                        .cloned()
-                        .unwrap_or_else(|| {
-                            assert!(
-                                slot.cardinality.allows_empty(),
-                                "a validated plan binds every slot with a floor"
-                            );
-                            BoundProducers::default()
-                        }),
-                ),
-                SetKind::Observed => SlotMembers::Observed(
-                    ObservationTargets::new(
-                        &slot.link_id,
-                        observations
-                            .iter()
-                            .filter(|observation| {
-                                observation.observer_instance_id == slot.instance_id.as_str()
-                                    && observation.observer_link_id == slot.link_id
-                            })
-                            .map(PlannedObservation::target)
-                            .collect(),
-                    )
-                    .expect("plan members are duplicate-free by validation"),
-                ),
-            },
+            // A set slot the plan binds nothing to holds the empty set.
+            producers: bindings
+                .get(slot.instance_id.as_str())
+                .and_then(|slots| slots.get(&slot.link_id))
+                .cloned()
+                .unwrap_or_else(|| {
+                    assert!(
+                        slot.cardinality.allows_empty(),
+                        "a validated plan binds every slot with a floor"
+                    );
+                    BoundProducers::default()
+                }),
         })
         .collect()
 }
@@ -320,52 +257,28 @@ pub(super) fn is_added_by(
         })
 }
 
-/// Each of `sets` without the members that `copy` added, as a producer, an
-/// observed source or the peer an observation is pinned to: the whole set it
+/// Each of `sets` without the producers that `copy` added: the whole set it
 /// held before the join.
 fn without_members_of(sets: &[SlotSet], copy: &CopyRecord) -> Vec<SlotSet> {
-    let owned = |instance_id: &str| copy.owns_instance(instance_id);
     sets.iter()
         .map(|set| SlotSet {
             instance_id: set.instance_id.clone(),
             link_id: set.link_id.clone(),
-            members: match &set.members {
-                SlotMembers::Producers(producers) => SlotMembers::Producers(
-                    BoundProducers::try_from(
-                        producers
-                            .iter()
-                            .filter(|member| {
-                                !is_added_by(
-                                    copy,
-                                    set.instance_id.as_str(),
-                                    &set.link_id,
-                                    &member.producer,
-                                )
-                            })
-                            .cloned()
-                            .collect::<Vec<_>>(),
-                    )
-                    .expect("a subset of a duplicate-free set is duplicate-free"),
-                ),
-                SlotMembers::Observed(targets) => SlotMembers::Observed(
-                    ObservationTargets::new(
-                        &set.link_id,
-                        targets
-                            .as_slice()
-                            .iter()
-                            .filter(|target| {
-                                !owned(&target.source.instance_id)
-                                    && !target
-                                        .peer
-                                        .as_ref()
-                                        .is_some_and(|peer| owned(&peer.peer.instance_id))
-                            })
-                            .cloned()
-                            .collect(),
-                    )
-                    .expect("a subset of a duplicate-free set is duplicate-free"),
-                ),
-            },
+            producers: BoundProducers::try_from(
+                set.producers
+                    .iter()
+                    .filter(|member| {
+                        !is_added_by(
+                            copy,
+                            set.instance_id.as_str(),
+                            &set.link_id,
+                            &member.producer,
+                        )
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            )
+            .expect("a subset of a duplicate-free set is duplicate-free"),
         })
         .collect()
 }
@@ -446,22 +359,13 @@ pub(super) async fn deliver_sets(
     ))
 }
 
-/// How long a participant may take to replace `sets`: it tells its observer
-/// instances in turn, each within the `observation_update` reply bound, and
-/// its producer sets at once within the `binding_update` one, both of
+/// How long a participant may take to replace the sets of a request: it tells
+/// its instances at once, each within the `binding_update` reply bound of
 /// [`ReplyBounds::DEFAULT`], and the request itself travels within
 /// `STACK_QUERY_TIMEOUT`.
-fn sets_update_budget(sets: &[SlotSet]) -> Duration {
-    let observers = sets
-        .iter()
-        .filter(|set| matches!(set.members, SlotMembers::Observed(_)))
-        .map(|set| &set.instance_id)
-        .collect::<BTreeSet<_>>()
-        .len();
+fn sets_update_budget() -> Duration {
     ReplyBounds::DEFAULT
-        .observation_update
-        .saturating_mul(observers.try_into().unwrap_or(u32::MAX))
-        .saturating_add(ReplyBounds::DEFAULT.binding_update)
+        .binding_update
         .saturating_add(STACK_QUERY_TIMEOUT)
 }
 
@@ -473,7 +377,6 @@ async fn replace_on_participant(
     host: &str,
     sets: Vec<SlotSet>,
 ) -> Vec<String> {
-    let budget = sets_update_budget(&sets);
     let request = ParticipantSetsUpdateRequest {
         launch_id: launch_id.to_owned(),
         sets,
@@ -484,7 +387,7 @@ async fn replace_on_participant(
         &ctx.bound_core_node,
         &ctx.core_instance_id,
         host,
-        budget,
+        sets_update_budget(),
     )
     .await
     {
@@ -502,14 +405,13 @@ mod tests {
     use super::*;
     use crate::services::stack::fixtures::{graph_holding, placements_with, planned_deployment};
     use config::failure_kind::PeppyFailureKind;
-    use core_node_api::encoding::ObservationTarget;
     use core_node_api::encoding::SetMember;
     use daemon_config::launcher::{CopyInstance, PeppyLauncherParser, UnitSelection};
-    use std::assert_matches;
+    use std::collections::BTreeSet;
 
     /// A monitor with a `zero_or_more` node slot `robots`, a `zero_or_more`
-    /// contract slot `camera_profiles`, a `one` node slot `lead_robot`, a
-    /// `one_or_more` observer slot `fleet`, and a pairing slot `leader`.
+    /// contract slot `camera_profiles`, a `one` node slot `lead_robot`, and a
+    /// `one_or_more` contract slot `fleet`.
     const MONITOR_MANIFEST: &str = r#"{
         peppy_schema: "node/v1",
         manifest: {
@@ -522,23 +424,18 @@ mod tests {
                     { name: "robot", tag: "v1", link_id: "lead_robot" }
                 ],
                 contracts: [
-                    { name: "camera_profile", tag: "v1", link_id: "camera_profiles", cardinality: "zero_or_more" }
-                ],
-                pairing_observers: [
-                    { name: "joint_link", tag: "v1", role: "follower", link_id: "fleet", cardinality: "one_or_more" }
-                ],
-                pairings: [{ name: "joint_link", tag: "v1", role: "leader", link_id: "leader", cardinality: "zero_or_one" }]
+                    { name: "camera_profile", tag: "v1", link_id: "camera_profiles", cardinality: "zero_or_more" },
+                    { name: "limb_motion", tag: "v1", link_id: "fleet", cardinality: "one_or_more" }
+                ]
             }
         },
         execution: { language: "rust", parameters: {}, build_cmd: ["true"], run_cmd: ["true"] },
         interfaces: { topics: {
-            emits: [{ link_id: "leader", name: "joint_setpoints" }],
             consumes: [
                 { link_id: "robots", name: "heartbeat" },
                 { link_id: "camera_profiles", name: "frames" },
                 { link_id: "lead_robot", name: "heartbeat" },
-                { link_id: "fleet", name: "joint_states" },
-                { link_id: "leader", name: "joint_states" }
+                { link_id: "fleet", name: "joint_states" }
             ]
         } }
     }"#;
@@ -575,45 +472,38 @@ mod tests {
         }
     }
 
-    fn slots_of(members: &[(&str, &str)], change: Change) -> Result<Vec<ChangedSlot>, String> {
-        changed_slots(&copy_adding(members), &[monitor()], change)
+    fn slots_of(members: &[(&str, &str)]) -> Result<Vec<ChangedSlot>, String> {
+        changed_slots(&copy_adding(members), &[monitor()])
     }
 
-    /// The camera rig's shape: one copy adds several members to a contract slot
-    /// and to a node slot of one stack instance, and observes through a third.
+    /// The camera rig's shape: one copy adds several members to two contract
+    /// slots and to a node slot of one stack instance.
     #[test]
     fn a_copys_changed_slots_are_named_once_each_in_the_order_it_first_adds() {
-        let slots = slots_of(
-            &[
-                ("fleet", "alpha_arm_inst/controller"),
-                ("camera_profiles", "alpha_wrist_left"),
-                ("robots", "alpha_arm_inst"),
-                ("camera_profiles", "alpha_chest"),
-                ("fleet", "alpha_arm_inst/wrist"),
-            ],
-            Change::Join,
-        )
+        let slots = slots_of(&[
+            ("fleet", "alpha_arm_inst"),
+            ("camera_profiles", "alpha_wrist_left"),
+            ("robots", "alpha_arm_inst"),
+            ("camera_profiles", "alpha_chest"),
+            ("fleet", "alpha_wrist_inst"),
+        ])
         .unwrap();
         assert_eq!(
             slots
                 .iter()
-                .map(|slot| (slot.link_id.as_str(), slot.kind, slot.cardinality))
+                .map(|slot| (slot.link_id.as_str(), slot.cardinality))
                 .collect::<Vec<_>>(),
             [
-                ("fleet", SetKind::Observed, Cardinality::OneOrMore),
-                (
-                    "camera_profiles",
-                    SetKind::Producers,
-                    Cardinality::ZeroOrMore
-                ),
-                ("robots", SetKind::Producers, Cardinality::ZeroOrMore),
+                ("fleet", Cardinality::OneOrMore),
+                ("camera_profiles", Cardinality::ZeroOrMore),
+                ("robots", Cardinality::ZeroOrMore),
             ]
         );
     }
 
     #[test]
     fn a_join_adding_to_a_scalar_slot_is_refused_with_the_manifest_fix() {
-        let error = slots_of(&[("lead_robot", "alpha_arm_inst")], Change::Join).unwrap_err();
+        let error = slots_of(&[("lead_robot", "alpha_arm_inst")]).unwrap_err();
         assert_eq!(
             error,
             "copy `alpha` has a member in `monitor_inst.links.lead_robot`, which `monitor:v1` \
@@ -624,23 +514,8 @@ mod tests {
     }
 
     #[test]
-    fn a_join_adding_to_a_pairing_slot_is_refused_and_a_removal_leaves_it_to_the_pair() {
-        let error = slots_of(&[("leader", "alpha_arm_inst")], Change::Join).unwrap_err();
-        assert_eq!(
-            error,
-            "copy `alpha` adds members to `monitor_inst.links.leader`, a pairing slot of \
-             `monitor:v1`; a copy pairs into it from its own instance's `links`, naming \
-             `monitor_inst/leader`, and releases the vacancy with `unset_links: [\"leader\"]` \
-             on `monitor_inst`"
-        );
-        let slots = slots_of(&[("leader", "alpha_arm_inst")], Change::Removal)
-            .expect("a launch-time copy's pairing member leaves with its pair");
-        assert!(slots.is_empty());
-    }
-
-    #[test]
     fn adding_to_an_undeclared_slot_is_refused_naming_the_set_slots_to_use() {
-        let error = slots_of(&[("ghosts", "alpha_arm_inst")], Change::Join).unwrap_err();
+        let error = slots_of(&[("ghosts", "alpha_arm_inst")]).unwrap_err();
         assert_eq!(
             error,
             "copy `alpha` has a member in `monitor_inst.links.ghosts`, which `monitor:v1` does \
@@ -657,7 +532,6 @@ mod tests {
         let error = changed_slots(
             &copy_adding(&[("ghosts", "alpha_arm_inst")]),
             &[monitor_without_slots],
-            Change::Join,
         )
         .unwrap_err();
         assert_eq!(
@@ -684,15 +558,13 @@ mod tests {
         let set = |targets: &[&str]| SlotSet {
             instance_id: Name::new("monitor_inst").unwrap(),
             link_id: "camera_profiles".into(),
-            members: SlotMembers::Producers(
-                BoundProducers::try_from(
-                    targets
-                        .iter()
-                        .map(|target| producer(target))
-                        .collect::<Vec<_>>(),
-                )
-                .unwrap(),
-            ),
+            producers: BoundProducers::try_from(
+                targets
+                    .iter()
+                    .map(|target| producer(target))
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap(),
         };
         let copy = copy_adding(&[
             ("camera_profiles", "sim_inst/cams/alpha.chest"),
@@ -715,8 +587,8 @@ mod tests {
     #[test]
     fn a_removal_emptying_one_or_more_sets_is_refused_naming_each_and_one_leaving_a_member_passes()
     {
-        let copy = copy_adding(&[("fleet", "alpha_arm_inst/controller")]);
-        let slots = changed_slots(&copy, &[monitor()], Change::Removal).unwrap();
+        let copy = copy_adding(&[("fleet", "alpha_arm_inst")]);
+        let slots = changed_slots(&copy, &[monitor()]).unwrap();
         let remaining = |fleet: &str| {
             PeppyLauncherParser::from_content(&format!(
                 r#"{{
@@ -740,12 +612,8 @@ mod tests {
              stack join real:NAME`), then remove `alpha`, or take the whole stack down with \
              `peppy stack reset`"
         );
-        check_not_emptied(
-            &copy,
-            &slots,
-            &remaining(r#"["bravo_arm_inst/controller"]"#),
-        )
-        .expect("a set keeping a member may shrink");
+        check_not_emptied(&copy, &slots, &remaining(r#"["bravo_arm_inst"]"#))
+            .expect("a set keeping a member may shrink");
     }
 
     /// A copy the launcher file deploys may put a stack instance into a
@@ -754,8 +622,8 @@ mod tests {
     #[test]
     fn a_removal_emptying_a_set_a_launch_time_copy_filled_with_a_stack_instance_names_the_launch_route()
      {
-        let copy = copy_adding(&[("fleet", "eye/controller")]);
-        let slots = changed_slots(&copy, &[monitor()], Change::Removal).unwrap();
+        let copy = copy_adding(&[("fleet", "eye")]);
+        let slots = changed_slots(&copy, &[monitor()]).unwrap();
         let remaining = PeppyLauncherParser::from_content(
             r#"{
                 peppy_schema: "launcher/v1",
@@ -786,7 +654,7 @@ mod tests {
     fn a_set_on_a_machine_that_is_not_live_is_refused_at_join() {
         use super::super::live::check_hosts_live;
         let placements = placements_with("cn-robot", &[("monitor_inst", "cn-cloud")]);
-        let slots = || slots_of(&[("robots", "alpha_arm_inst")], Change::Join).unwrap();
+        let slots = || slots_of(&[("robots", "alpha_arm_inst")]).unwrap();
         let alpha = config::runtime::CopyName::new("alpha").unwrap();
         let coordinator_alone = BTreeSet::from(["cn-robot".to_string()]);
         let both = BTreeSet::from(["cn-robot".to_string(), "cn-cloud".to_string()]);
@@ -814,7 +682,7 @@ mod tests {
     fn a_join_grows_a_set_only_on_an_instance_its_host_runs() {
         use super::super::live::check_grown_slots_running;
         use core_node_api::InstanceState;
-        let slots = slots_of(&[("robots", "alpha_arm_inst")], Change::Join).unwrap();
+        let slots = slots_of(&[("robots", "alpha_arm_inst")]).unwrap();
         let on_robot = placements_with("cn-robot", &[]);
         let not_running = "joining grows `monitor_inst.links.robots`, but `monitor_inst` is not \
                            running on `cn-robot`; launch the stack again so `cn-robot` runs it, \
@@ -855,54 +723,27 @@ mod tests {
             .expect("an instance on another host is not asked of this one");
     }
 
-    fn observation(source: &str) -> PlannedObservation {
-        PlannedObservation {
-            observer_instance_id: "monitor_inst".into(),
-            observer_link_id: "fleet".into(),
-            pairing_name: "joint_link".into(),
-            pairing_tag: "v1".into(),
-            observed_role: "follower".into(),
-            source: ProducerRef::new("cn-robot", source),
-            source_link_id: "controller".into(),
-            peer: None,
-        }
-    }
-
-    /// A set's members by instance, a producer set's each with the copy it
-    /// belongs to and the id it has inside it as `instance:copy/in_copy`.
+    /// A set's members by instance, each with the copy it belongs to and the id
+    /// it has inside it as `instance:copy/in_copy`.
     fn members(set: &SlotSet) -> Vec<String> {
-        match &set.members {
-            SlotMembers::Producers(producers) => producers
-                .iter()
-                .map(|member| {
-                    format!(
-                        "{}:{}",
-                        member.producer.instance_id,
-                        member.copy.as_ref().map_or_else(
-                            || "-".to_string(),
-                            |copy| format!("{}/{}", copy.name, copy.instance_id)
-                        )
+        set.producers
+            .iter()
+            .map(|member| {
+                format!(
+                    "{}:{}",
+                    member.producer.instance_id,
+                    member.copy.as_ref().map_or_else(
+                        || "-".to_string(),
+                        |copy| format!("{}/{}", copy.name, copy.instance_id)
                     )
-                })
-                .collect(),
-            SlotMembers::Observed(targets) => targets
-                .as_slice()
-                .iter()
-                .map(|target: &ObservationTarget| target.source.instance_id.clone())
-                .collect(),
-        }
+                )
+            })
+            .collect()
     }
 
     #[test]
     fn each_changed_set_is_the_plans_whole_set_in_plan_order() {
-        let slots = slots_of(
-            &[
-                ("robots", "alpha_arm_inst"),
-                ("fleet", "alpha_arm_inst/controller"),
-            ],
-            Change::Join,
-        )
-        .unwrap();
+        let slots = slots_of(&[("robots", "alpha_arm_inst"), ("fleet", "alpha_arm_inst")]).unwrap();
         let in_copy = |core_node: &str, copy: &str, id: &str| {
             let name = Name::new(copy).unwrap();
             config::runtime::BoundMember {
@@ -916,74 +757,46 @@ mod tests {
                 }),
             }
         };
+        let fleet = || {
+            BoundProducers::try_from(vec![
+                in_copy("cn-robot", "bravo", "arm_inst"),
+                in_copy("cn-cloud", "alpha", "arm_inst"),
+            ])
+            .unwrap()
+        };
         let bindings = BTreeMap::from([(
             "monitor_inst".to_string(),
-            SlotBindings::from([(
-                "robots".to_string(),
-                BoundProducers::try_from(vec![
-                    in_copy("cn-robot", "bravo", "arm_inst"),
-                    in_copy("cn-cloud", "alpha", "arm_inst"),
-                ])
-                .unwrap(),
-            )]),
+            SlotBindings::from([
+                ("robots".to_string(), fleet()),
+                ("fleet".to_string(), fleet()),
+            ]),
         )]);
-        // An observation pinned to a pair by the copy's own end names a stack
-        // instance as its source and the copy's instance as the peer.
-        let pinned_by_alpha = PlannedObservation {
-            source: ProducerRef::new("cn-robot", "hub_inst"),
-            peer: Some(config::runtime::ObservedPeer {
-                peer: ProducerRef::new("cn-cloud", "alpha_arm_inst"),
-                peer_link_id: "hub".into(),
-            }),
-            ..observation("hub_inst")
-        };
-        let sets = whole_sets(
-            &slots,
-            &bindings,
-            &[
-                observation("bravo_arm_inst"),
-                observation("alpha_arm_inst"),
-                pinned_by_alpha,
-            ],
-        );
-        assert_eq!(
+        let named = |sets: &[SlotSet]| -> Vec<(String, Vec<String>)> {
             sets.iter()
-                .map(|set| (set.link_id.as_str(), members(set)))
-                .collect::<Vec<_>>(),
+                .map(|set| (set.link_id.clone(), members(set)))
+                .collect()
+        };
+        let bravo = "bravo_arm_inst:bravo/arm_inst".to_string();
+        let alpha = "alpha_arm_inst:alpha/arm_inst".to_string();
+
+        let sets = whole_sets(&slots, &bindings);
+        assert_eq!(
+            named(&sets),
             [
-                (
-                    "robots",
-                    vec![
-                        "bravo_arm_inst:bravo/arm_inst".to_string(),
-                        "alpha_arm_inst:alpha/arm_inst".to_string()
-                    ]
-                ),
-                (
-                    "fleet",
-                    vec![
-                        "bravo_arm_inst".to_string(),
-                        "alpha_arm_inst".to_string(),
-                        "hub_inst".to_string()
-                    ]
-                ),
+                ("robots".to_string(), vec![bravo.clone(), alpha.clone()]),
+                ("fleet".to_string(), vec![bravo.clone(), alpha.clone()]),
             ],
-            "each producer member carries the copy the plan stamped on it"
+            "each member carries the copy the plan stamped on it"
         );
-        assert_matches!(sets[0].members, SlotMembers::Producers(_));
-        assert_matches!(sets[1].members, SlotMembers::Observed(_));
 
         let before = without_members_of(&sets, &copy_adding(&[("robots", "alpha_arm_inst")]));
         assert_eq!(
-            before
-                .iter()
-                .map(|set| (set.link_id.as_str(), members(set)))
-                .collect::<Vec<_>>(),
+            named(&before),
             [
-                ("robots", vec!["bravo_arm_inst:bravo/arm_inst".to_string()]),
-                ("fleet", vec!["bravo_arm_inst".to_string()]),
+                ("robots".to_string(), vec![bravo.clone()]),
+                ("fleet".to_string(), vec![bravo, alpha]),
             ],
-            "the sets a join grew, without its members as producers, sources or pinned peers, \
-             are what they held before it"
+            "a set loses the members that the copy added to it, and no other"
         );
     }
 
@@ -999,15 +812,13 @@ mod tests {
             vec![SlotSet {
                 instance_id: Name::new("monitor_inst").unwrap(),
                 link_id: "robots".to_string(),
-                members: SlotMembers::Producers(
-                    BoundProducers::try_from(
-                        members
-                            .iter()
-                            .map(|id| ProducerRef::new("cn-robot", *id))
-                            .collect::<Vec<_>>(),
-                    )
-                    .unwrap(),
-                ),
+                producers: BoundProducers::try_from(
+                    members
+                        .iter()
+                        .map(|id| ProducerRef::new("cn-robot", *id))
+                        .collect::<Vec<_>>(),
+                )
+                .unwrap(),
             }]
         }
 

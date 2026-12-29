@@ -222,51 +222,13 @@ impl TopicConsumer {
             TopicBuffer::KeepLatest,
         )
         .await?;
-        Ok(Self::of_one_producer(producer, subscription, codec))
-    }
-
-    /// Subscribes, as `identity`, to the pairing topic `binding` names on
-    /// `producer`, as an observer of every pair that the producer's slot
-    /// `link_id` holds, with no slot of a node. A pairing topic is live
-    /// only, and a slot that holds no pair publishes nothing. The
-    /// subscription keeps the newest unread messages, as in
-    /// [`Self::of_producer`].
-    pub async fn of_pairing_producer(
-        messenger: &MessengerHandle,
-        identity: &ConsumerIdentity,
-        binding: &MemberBinding,
-        producer: &ProducerRef,
-        link_id: &str,
-        qos: QoSProfile,
-        codec: MessageCodec,
-    ) -> Result<Self, PeppyError> {
-        let subscription = TopicMessenger::subscribe_observing(
-            messenger,
-            &identity.core_node,
-            &identity.instance_id,
-            binding.target.clone(),
-            producer,
-            link_id,
-            &binding.member,
-            qos,
-            TopicBuffer::KeepLatest,
-        )
-        .await?;
-        Ok(Self::of_one_producer(producer, subscription, codec))
-    }
-
-    fn of_one_producer(
-        producer: &ProducerRef,
-        subscription: Subscription,
-        codec: MessageCodec,
-    ) -> Self {
-        Self {
+        Ok(Self {
             codec,
             source: TopicSource::Producer {
                 producer: producer.clone(),
                 subscription,
             },
-        }
+        })
     }
 
     /// The next message, with the producer that published it, or `None`

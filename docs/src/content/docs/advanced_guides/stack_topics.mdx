@@ -26,26 +26,30 @@ The command asks every live core node of the federation and joins the answers: a
 ## Reading the table
 
 ```
-┌───────────────────────┬──────────┬───────────┬──────────┬────────────┬──────────┬──────┬─────────┬────────┬────────┬────────┬───────────┐
-│ TOPIC                 │ FROM     │ TO        │ DECLARED │ PUBLISHED  │ RECEIVED │ LOST │ DROPPED │ P50    │ P90    │ MEAN   │ CLOCK     │
-├───────────────────────┼──────────┼───────────┼──────────┼────────────┼──────────┼──────┼─────────┼────────┼────────┼────────┼───────────┤
-│ frames                │ camera_1 │ arm_1     │ -        │ 30 Hz      │ 29.5 Hz  │ 7    │ 3       │ 1.50ms │ 3.00ms │ 1.55ms │ corrected │
-│                       │ @core_b  │ @core_a   │          │            │          │      │         │        │        │        │ ±40µs     │
-│ joint_state           │ arm_1    │ planner_1 │ 100 Hz   │ 31.2 Hz    │ 31.2 Hz  │ 0    │ 0       │ 210µs  │ 420µs  │ 260µs  │ same-host │
-│ (contract arm:v1)     │ @core_a  │ @core_a   │          │ below rate │          │      │         │        │        │        │           │
-│ joint_state           │ arm_1    │ viewer_1  │ 100 Hz   │ 31.2 Hz    │ 31.1 Hz  │ 2    │ 0       │ -      │ -      │ -      │ flagged   │
-│ (contract arm:v1)     │ @core_a  │ @core_b   │          │ below rate │          │      │         │        │        │        │           │
-│ state                 │ arm_1    │ -         │ 250 Hz   │ -          │ -        │ -    │ -       │ -      │ -      │ -      │ -         │
-│ (pairing arm_link:v1) │ @core_a  │           │          │            │          │      │         │        │        │        │           │
-│ to leader_1@core_b    │          │           │          │            │          │      │         │        │        │        │           │
-└───────────────────────┴──────────┴───────────┴──────────┴────────────┴──────────┴──────┴─────────┴────────┴────────┴────────┴───────────┘
+┌────────────────────────┬──────────┬───────────┬──────────┬────────────┬──────────┬──────┬─────────┬────────┬────────┬────────┬───────────┐
+│ TOPIC                  │ FROM     │ TO        │ DECLARED │ PUBLISHED  │ RECEIVED │ LOST │ DROPPED │ P50    │ P90    │ MEAN   │ CLOCK     │
+├────────────────────────┼──────────┼───────────┼──────────┼────────────┼──────────┼──────┼─────────┼────────┼────────┼────────┼───────────┤
+│ frames                 │ camera_1 │ arm_1     │ -        │ 30 Hz      │ 29.5 Hz  │ 7    │ 3       │ 1.50ms │ 3.00ms │ 1.55ms │ corrected │
+│                        │ @core_b  │ @core_a   │          │            │          │      │         │        │        │        │ ±40µs     │
+│ joint_commands         │ leader_1 │ arm_1     │ 100 Hz   │ 100 Hz     │ 100 Hz   │ 0    │ 0       │ 1.20ms │ 2.10ms │ 1.30ms │ corrected │
+│ (contract arm_link:v1) │ @core_b  │ @core_a   │          │            │          │      │         │        │        │        │ ±40µs     │
+│ to arm_1/joints@core_a │          │           │          │            │          │      │         │        │        │        │           │
+│ joint_state            │ arm_1    │ planner_1 │ 100 Hz   │ 31.2 Hz    │ 31.2 Hz  │ 0    │ 0       │ 210µs  │ 420µs  │ 260µs  │ same-host │
+│ (contract arm:v1)      │ @core_a  │ @core_a   │          │ below rate │          │      │         │        │        │        │           │
+│ on state_out           │          │           │          │            │          │      │         │        │        │        │           │
+│ joint_state            │ arm_1    │ viewer_1  │ 100 Hz   │ 31.2 Hz    │ 31.1 Hz  │ 2    │ 0       │ -      │ -      │ -      │ flagged   │
+│ (contract arm:v1)      │ @core_a  │ @core_b   │          │ below rate │          │      │         │        │        │        │           │
+│ on state_out           │          │           │          │            │          │      │         │        │        │        │           │
+│ wrench                 │ arm_1    │ -         │ 500 Hz   │ 499 Hz     │ -        │ -    │ -       │ -      │ -      │ -      │ -         │
+│                        │ @core_a  │           │          │            │          │      │         │        │        │        │           │
+└────────────────────────┴──────────┴───────────┴──────────┴────────────┴──────────┴──────┴─────────┴────────┴────────┴────────┴───────────┘
 
 flagged: joint_state (contract arm:v1) from arm_1@core_a to viewer_1@core_b: some delivery times are below zero or above 5 s after the correction: the clocks of the producer and of the subscriber are too far apart; synchronize them with PTP or NTP
 ```
 
 A topic has one row for each instance that receives it, and one row with `-` in `TO` when no instance does. The rows come in the order of the topic names. A subscriber keeps the counts of a producer that stopped, or that left the federation with its machine, but the table shows no row for it: a row needs a producer that the daemon of its core node still runs.
 
-- **`TOPIC`**: the name of the topic. A topic of a [contract](/advanced_guides/contract_implementation/) or of a [pairing](/advanced_guides/pairing/) names its document on a second line, and a pairing topic names the peer it goes to on a third one. The name is yellow while the topic is below its declared rate.
+- **`TOPIC`**: the name of the topic. A topic of a [contract](/advanced_guides/contract_implementation/) names its contract on a second line. On a third one, a topic of the implementer names the endpoint that it is published `on`, and a command of a [two-way contract](/advanced_guides/two_way_contracts/) names the device that it goes `to`. The name is yellow while the topic is below its declared rate.
 - **`FROM`** / **`TO`**: the instance that publishes the topic and the instance that receives it, each with its core node.
 - **`DECLARED`**: the rate the topic must hold (see [Declaring the rate of a topic](#declaring-the-rate-of-a-topic)); `-` for a topic with none.
 - **`PUBLISHED`**: the rate the producer publishes at. `below rate` under it marks a topic below its declared rate.
@@ -81,12 +85,12 @@ interfaces: {
 },
 ```
 
-A [contract](/advanced_guides/contract_implementation/#1-the-contract-document) and a [pairing](/advanced_guides/pairing/#define-the-pairing) declare it the same way, on the topic in their `topics` list: each node that emits the topic then has that rate.
+A [contract](/advanced_guides/contract_implementation/#1-the-contract-document) declares it the same way, on the topic in its `topics` list: each node that emits the topic then has that rate.
 
-When the rate depends on the device or on the deployment, three places take the place of the rate of the document, from the weakest to the strongest:
+When the rate depends on the device or on the deployment, three places state it, from the weakest to the strongest:
 
-1. **The contract or the pairing document**: `rate_hz` on the topic.
-2. **The node**: `rate_hz` on its `topics.emits` entry. On an entry of a contract or of a pairing, it stands beside `link_id` and `name`: `{ link_id: "arm", name: "joint_state", rate_hz: 250 }`.
+1. **The contract**: `rate_hz` on the topic.
+2. **The node**: `rate_hz` on its `topics.emits` entry. On an entry of a contract, it stands beside `link_id` and `name`: `{ link_id: "arm", name: "joint_state", rate_hz: 250 }`.
 3. **The launcher**: [`framework.topic_rates`](/guides/launch_files/#framework-optional) on the instance.
 
 On a `topics.emits` entry, `rate_hz` is a number or a reference to a parameter of the node, `"${parameters:<path>}"`, for a node that takes its rate as a [parameter](/reference/parameters/):
@@ -102,7 +106,7 @@ execution: {
 },
 ```
 
-The parameter must be a number of the node, which `peppy node add` checks. Each instance then has the rate its own value gives. For an instance whose value is not a rate, such as `0` for "as fast as possible", the entry of the node states no rate: the topic has the rate the launcher states for it, or else the rate of its contract or of its pairing, and no declared rate when none of them states one.
+The parameter must be a number of the node, which `peppy node add` checks. Each instance then has the rate its own value gives. For an instance whose value is not a rate, such as `0` for "as fast as possible", the entry of the node states no rate: the topic has the rate the launcher states for it, or else the rate of its contract, and no declared rate when none of them states one.
 
 A launcher states the rate of the topics of one instance in the `framework` of that instance, one entry for each topic: its `name`, the `link_id` of its `topics.emits` entry when it has one, and its `rate_hz` as a number.
 
@@ -129,20 +133,19 @@ The daemon asks each instance for its counts once a second and compares the publ
 - **Below 75 %** of the declared rate, the topic is flagged.
 - **At 85 % or more**, a flagged topic is cleared. The gap between the two keeps a topic that hovers near one limit from changing state at each measurement.
 - **At its start**, a topic is not judged until the daemon followed it for one window: 5 seconds, or the time of 5 messages at the declared rate when that is longer. A topic that publishes nothing is then at 0 Hz and is flagged.
-- **A command of a [two-way contract](/advanced_guides/two_way_contracts/)** is judged for each device of the slot of its writer. The commands of an `on_demand` writer are measured and never judged: such a writer sends nothing between two turns, and may send nothing during one.
-- **A pairing topic** is judged only while its slot holds a peer, for each peer apart. With no peer, its node has nobody to publish to. A flagged topic whose peer leaves is judged no more and leaves the flagged topics of its instance.
+- **A command of a [two-way contract](/advanced_guides/two_way_contracts/)** is judged for each device of the slot of its writer. With no device in the slot, the writer has nobody to publish to. A flagged command whose device leaves the slot is judged no more and leaves the flagged topics of its instance. The commands of an `on_demand` writer are measured and never judged: such a writer sends nothing between two turns, and may send nothing during one.
 - **An instance that stops** is judged no more from the moment the stop starts: a node that shuts down publishes no more. An instance with no process has no flagged topic.
 
 A flagged topic shows in three places:
 
 - `peppy stack topics` paints its name yellow and writes `below rate` under its published rate.
 - `peppy stack list` shows its instance as `degraded` in the [`HEALTH`](/guides/node_stack/#instance-health-and-lifecycle) column and lists the topic under `Flagged topics`. `peppy node info` shows the same. An instance that answers no health check shows as `unhealthy`, with no flagged topic listed.
-- The stack log gets one line when the topic falls below its rate, which the [OpenTelemetry log export](/advanced_guides/opentelemetry/) sends as a warning, and one information line when it recovers, or when the peer of a flagged pairing topic leaves:
+- The stack log gets one line when the topic falls below its rate, which the [OpenTelemetry log export](/advanced_guides/opentelemetry/) sends as a warning, and one information line when it recovers, or when the device of a flagged command leaves:
 
   ```
   Instance 'arm_1' of node 'arm_driver:v1' publishes topic `joint_state (contract arm:v1)` at 31.2 Hz, below 75 % of its declared rate of 100 Hz
   Instance 'arm_1' of node 'arm_driver:v1' publishes topic `joint_state (contract arm:v1)` at 98.7 Hz, back at 85 % or more of its declared rate of 100 Hz
-  Instance 'arm_1' of node 'arm_driver:v1' publishes topic `state (pairing arm_link:v1) to leader_1@core_b` no more: its recipient left while the topic was below its declared rate of 250 Hz
+  Instance 'leader_1' of node 'arm_controller:v1' publishes topic `joint_commands (contract arm_link:v1) to arm_1/joints@core_a` no more: its recipient left while the topic was below its declared rate of 100 Hz
   ```
 
 A slow topic changes nothing else. The health checks of the instance stay apart: a `degraded` instance is alive and answers them, and the daemon never kills or restarts an instance for the rate of a topic.
@@ -200,7 +203,7 @@ The synthetic latency of each interface, measured with probes that carry no real
         "core_node": "core_a",
         "instance_id": "arm_1",
         "node": "arm_driver:v1",
-        "to_peer": null,
+        "to_device": null,
         "published": 4200,
         "rate_hz": 31.24,
         "declared_hz": 100.0,
@@ -234,7 +237,7 @@ The synthetic latency of each interface, measured with probes that carry no real
 }
 ```
 
-- **`topics`**: one entry for each key a topic is published on, with its `publisher` and the list of its `subscribers`. `owner.kind` is `node`, `contract` or `pairing`. `from.endpoint` is the endpoint that the producer publishes a topic of a contract at: a slot, or [one named endpoint](/advanced_guides/named_endpoints/) of it, such as `cameras/left`. It is `null` for a topic of no contract. `publisher` is `null` for a topic whose producer runs on a core node that gave no answer, or that the command did not ask, as with `--core-node`.
+- **`topics`**: one entry for each key a topic is published on, with its `publisher` and the list of its `subscribers`. `owner.kind` is `node` or `contract`. `from.endpoint` is the endpoint that the producer publishes a topic of a contract at: a slot, or [one named endpoint](/advanced_guides/named_endpoints/) of it, such as `cameras/left`. It is `null` for a topic of no contract and for a command. `publisher.to_device` is the device that a command goes to, and `null` for every other topic. `publisher` is `null` for a topic whose producer runs on a core node that gave no answer, or that the command did not ask, as with `--core-node`.
 - **`publisher.state`**: `unchecked` for a topic with no declared rate, `pending` for one the daemon did not follow for one window yet, then `on-rate` or `below-rate`. `flagged` is `true` for `below-rate`. `published` and `received` are counts of messages; `rate_hz` is `null` while the table shows `-`.
 - **`delivery.clock`**: `no-sample`, `same-host`, `corrected` or `flagged`, as the `CLOCK` column. The times are in nanoseconds and are `null` with no latency; `uncertainty_ns` is set for `corrected`, and `note` for `flagged`.
 - **`unmeasured`**: the instances whose node gave no measurement, each with its `reason`.

@@ -110,8 +110,7 @@ fn is_reserved_sentinel(s: &str) -> bool {
 }
 
 /// Shared char-level validation: non-empty, and no character that
-/// [`wire_segment_reserved_char`] finds, the rule the config parser holds a
-/// pairing `link_id` to as well. The reserved sentinel check differs between
+/// [`wire_segment_reserved_char`] finds. The reserved sentinel check differs between
 /// [`Segment::try_link_id`] (rejects only `*`/`**`) and [`Segment::from_str`]
 /// (also rejects `_`), so callers apply that check first, on its own.
 fn validate_segment_chars(s: &str) -> Result<(), SegmentError> {
@@ -182,11 +181,6 @@ pub(crate) const CONTRACT_DISCRIMINATOR: &str = "contract";
 /// is a node (a native declaration, no `manifest.implements` slot).
 pub(crate) const NODE_DISCRIMINATOR: &str = "node";
 
-/// Wire discriminator placed before the name/tag pair on senders whose target
-/// is a pairing (a `depends_on.pairings` slot). Distinct from `contract` so
-/// pairing traffic can never match a contract subscription.
-pub(crate) const PAIRING_DISCRIMINATOR: &str = "pairing";
-
 fn validated_name_tag(name: &str, tag: &str) -> Result<(Segment, Segment), SenderTargetError> {
     let name_segment = name.parse()?;
     // Hyphen-to-underscore tag normalization: the generator emits tags with
@@ -221,32 +215,6 @@ impl ContractIdentifier {
 
     pub fn tag(&self) -> &str {
         self.contract_tag.as_str()
-    }
-}
-
-/// Identifier of a pairing declared via `depends_on.pairings`. Carries the
-/// pairing's name and tag. Used as one variant of [`SenderTarget`].
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct PairingIdentifier {
-    pairing_name: Segment,
-    pairing_tag: Segment,
-}
-
-impl PairingIdentifier {
-    pub fn new(name: &str, tag: &str) -> Result<Self, SenderTargetError> {
-        let (pairing_name, pairing_tag) = validated_name_tag(name, tag)?;
-        Ok(Self {
-            pairing_name,
-            pairing_tag,
-        })
-    }
-
-    pub fn name(&self) -> &str {
-        self.pairing_name.as_str()
-    }
-
-    pub fn tag(&self) -> &str {
-        self.pairing_tag.as_str()
     }
 }
 
@@ -287,14 +255,13 @@ impl NodeIdentifier {
 }
 
 /// Addressing target carried by a sender (or matched by a receiver). Each
-/// emission is **either** a contract, a node, **or** a pairing, never more
-/// than one. The wire format embeds a `contract`|`node`|`pairing`
-/// discriminator so the three identifier spaces cannot collide.
+/// emission is **either** a contract **or** a node, never both. The wire
+/// format embeds a `contract`|`node` discriminator so the two identifier
+/// spaces cannot collide.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum SenderTarget {
     Contract(ContractIdentifier),
     Node(NodeIdentifier),
-    Pairing(PairingIdentifier),
 }
 
 impl SenderTarget {
@@ -317,17 +284,10 @@ impl SenderTarget {
         Self::Node(NodeIdentifier::from_validated(name, tag))
     }
 
-    /// Shortcut: `SenderTarget::pairing("arm_link", "v1")` instead of
-    /// `SenderTarget::Pairing(PairingIdentifier::new("arm_link", "v1")?)`.
-    pub fn pairing(name: &str, tag: &str) -> Result<Self, SenderTargetError> {
-        PairingIdentifier::new(name, tag).map(Self::Pairing)
-    }
-
     pub(crate) fn discriminator(&self) -> &'static str {
         match self {
             Self::Contract(_) => CONTRACT_DISCRIMINATOR,
             Self::Node(_) => NODE_DISCRIMINATOR,
-            Self::Pairing(_) => PAIRING_DISCRIMINATOR,
         }
     }
 
@@ -338,7 +298,6 @@ impl SenderTarget {
         match discriminator {
             CONTRACT_DISCRIMINATOR => Self::contract(name, tag).ok(),
             NODE_DISCRIMINATOR => Self::node(name, tag).ok(),
-            PAIRING_DISCRIMINATOR => Self::pairing(name, tag).ok(),
             _ => None,
         }
     }
@@ -347,7 +306,6 @@ impl SenderTarget {
         match self {
             Self::Contract(c) => c.name(),
             Self::Node(n) => n.name(),
-            Self::Pairing(p) => p.name(),
         }
     }
 
@@ -355,7 +313,6 @@ impl SenderTarget {
         match self {
             Self::Contract(c) => c.tag(),
             Self::Node(n) => n.tag(),
-            Self::Pairing(p) => p.tag(),
         }
     }
 
@@ -365,10 +322,6 @@ impl SenderTarget {
 
     pub fn is_node(&self) -> bool {
         matches!(self, Self::Node(_))
-    }
-
-    pub fn is_pairing(&self) -> bool {
-        matches!(self, Self::Pairing(_))
     }
 }
 
@@ -414,8 +367,7 @@ impl ServedTarget {
 }
 
 /// Returned by [`ContractIdentifier::new`] / [`NodeIdentifier::new`] /
-/// [`PairingIdentifier::new`] / [`SenderTarget::contract`] /
-/// [`SenderTarget::node`] / [`SenderTarget::pairing`] when a name or tag
+/// [`SenderTarget::contract`] / [`SenderTarget::node`] when a name or tag
 /// segment fails validation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SenderTargetError {
@@ -487,40 +439,6 @@ fn service_root_prefix(identity: &SenderTarget, kind: ServiceKind) -> [String; 4
 
 // ─── Topics ──────────────────────────────────────────────────────────────────
 
-/// One end of a pair as a pairing topic key names it: the instance's wire
-/// address and the `link_id` of its slot in the pair.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WirePeer {
-    pub(crate) core_node: Segment,
-    pub(crate) instance_id: Segment,
-    pub(crate) link_id: Segment,
-}
-
-impl WirePeer {
-    pub fn new(core_node: &str, instance_id: &str, link_id: &str) -> crate::error::Result<Self> {
-        Ok(Self {
-            core_node: core_node.parse()?,
-            instance_id: instance_id.parse()?,
-            link_id: Segment::try_link_id(link_id)?,
-        })
-    }
-
-    /// The core node of the instance.
-    pub fn core_node(&self) -> &str {
-        &self.core_node
-    }
-
-    /// The instance that holds this end of the pair.
-    pub fn instance_id(&self) -> &str {
-        &self.instance_id
-    }
-
-    /// The `link_id` of the instance's slot in the pair.
-    pub fn link_id(&self) -> &str {
-        &self.link_id
-    }
-}
-
 /// The endpoint of a contract that a consumer of the contract emits to, as a
 /// topic key names it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -569,27 +487,16 @@ fn endpoint_segment(endpoint: &EndpointRef) -> crate::error::Result<Segment> {
 pub enum TopicRecipient {
     /// Whoever subscribes.
     Subscribers,
-    /// The one peer of a pairing emission.
-    Peer(WirePeer),
     /// The one device of a contract emission of a consumer.
     Device(WireDevice),
 }
 
 impl TopicRecipient {
-    /// The peer of a pairing emission.
-    pub fn peer(&self) -> Option<&WirePeer> {
-        match self {
-            Self::Peer(peer) => Some(peer),
-            Self::Subscribers | Self::Device(_) => None,
-        }
-    }
-
     /// The one instance the emission is for, when it names one: with its
     /// endpoint when it is a device.
     pub fn instance(&self) -> Option<ProducerRef> {
         match self {
             Self::Subscribers => None,
-            Self::Peer(peer) => Some(ProducerRef::new(peer.core_node(), peer.instance_id())),
             Self::Device(device) => Some(
                 ProducerRef::new(device.core_node(), device.instance_id())
                     .at(device.endpoint.clone()),
@@ -603,14 +510,11 @@ impl TopicRecipient {
 /// and adapter code inside this crate can read fields directly.
 ///
 /// A node emission, and the emission of a contract by its implementer, is
-/// addressed to whoever subscribes. A pairing emission names the peer it is
-/// for, whatever the cardinality of its slot, so each peer hears its own alone
-/// and an instance that the slot does not pair with hears none. The emission
-/// of a contract names the endpoint that it belongs to in its `link_id`: the
-/// one that the implementer emits as, or the one of the device that a consumer
-/// emits to. [`Self::new`]
-/// builds the first and refuses a pairing target, [`Self::to_peer`] the second
-/// and [`Self::to_device`] the third.
+/// addressed to whoever subscribes. The emission of a contract by a consumer
+/// names the one device it is for. The emission of a contract names the
+/// endpoint that it belongs to in its `link_id`: the one that the implementer
+/// emits as, or the one of the device that a consumer emits to. [`Self::new`]
+/// builds the first and [`Self::to_device`] the second.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TopicWireSender {
     pub(crate) as_core_node: Segment,
@@ -629,9 +533,6 @@ impl TopicWireSender {
         link_id: Option<&str>,
         as_topic_name: &str,
     ) -> crate::error::Result<Self> {
-        if as_target.is_pairing() {
-            return Err(crate::error::Error::PairingPublishNamesNoPeer);
-        }
         if as_target.is_contract() && link_id.is_none() {
             return Err(crate::error::Error::ContractNamesNoEndpoint);
         }
@@ -642,29 +543,6 @@ impl TopicWireSender {
             link_id: Segment::link_id_or_default(link_id)?,
             as_topic_name: as_topic_name.parse()?,
             recipient: TopicRecipient::Subscribers,
-        })
-    }
-
-    /// A pairing emission from this node's slot `link_id` to `peer`. Only a
-    /// pairing target has peers.
-    pub fn to_peer(
-        as_core_node: &str,
-        as_instance_id: &str,
-        as_target: SenderTarget,
-        link_id: &str,
-        as_topic_name: &str,
-        peer: WirePeer,
-    ) -> crate::error::Result<Self> {
-        if !as_target.is_pairing() {
-            return Err(crate::error::Error::PeerOnNonPairingPublish);
-        }
-        Ok(Self {
-            as_core_node: as_core_node.parse()?,
-            as_instance_id: as_instance_id.parse()?,
-            as_target,
-            link_id: Segment::try_link_id(link_id)?,
-            as_topic_name: as_topic_name.parse()?,
-            recipient: TopicRecipient::Peer(peer),
         })
     }
 
@@ -708,11 +586,10 @@ pub struct TopicPublishKey {
     /// The instance that publishes, with its endpoint when it implements the
     /// contract of the topic.
     pub producer: ProducerRef,
-    /// The contract, the node or the pairing the topic belongs to.
+    /// The contract or the node the topic belongs to.
     pub target: SenderTarget,
     /// The `link_id` the instance publishes under: the reserved default
-    /// ([`DEFAULT_LINK_ID`]) for a node, the endpoint for a contract, and the
-    /// `link_id` of its slot for a pairing.
+    /// ([`DEFAULT_LINK_ID`]) for a node, the endpoint for a contract.
     pub link_id: String,
     pub topic: String,
     pub recipient: TopicRecipient,
@@ -727,27 +604,11 @@ impl TopicPublishKey {
     }
 }
 
-/// Which recipient a pairing subscription stands for. A pairing emission
-/// names its peer, so a subscription to one either is that peer, and pins
-/// its own slot, or observes the pairing and matches the emissions to every peer, or
-/// observes it pinned to the one peer of the pair it was named by.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PairingRecipient {
-    /// This node's own slot in the pair.
-    Slot(Segment),
-    /// Any peer: the observer shape.
-    Any,
-    /// One named peer of the source's slot: the observer shape pinned to a
-    /// pair.
-    Peer(WirePeer),
-}
-
 /// Which emissions of its topic a subscription matches.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum SubscriptionRecipient {
     /// The emissions to whoever subscribes.
     Subscribers,
-    Pairing(PairingRecipient),
     /// The emissions of the consumers of a contract to one device.
     Device(WireDevice),
 }
@@ -760,15 +621,10 @@ pub(crate) enum SubscriptionRecipient {
 /// slots wildcarded and peppylib's `Subscription` wrapper filters incoming
 /// messages against the bound producer set above the adapter.
 /// `from_link_id` follows the same rule: `Some` pins to a producer's specific
-/// `link_id` (a pairing slot, or one endpoint of a contract), `None` matches
-/// any.
+/// `link_id` (one endpoint of a contract), `None` matches any.
 ///
-/// A pairing subscription also says which recipient it stands for
-/// ([`PairingRecipient`]), because a pairing emission names its peer:
-/// [`Self::paired`] pins this node's own slot, [`Self::observing`] matches
-/// the emissions to every peer, [`Self::observing_pair`] pins one named peer, and
-/// [`Self::new`] refuses a pairing target. [`Self::written_to`] matches what
-/// the consumers of a contract emit to one device.
+/// [`Self::new`] matches the emissions to whoever subscribes, and
+/// [`Self::written_to`] what the consumers of a contract emit to one device.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TopicWireReceiver {
     pub(crate) as_core_node: Segment,
@@ -791,9 +647,6 @@ impl TopicWireReceiver {
         from_link_id: Option<&str>,
         to_topic: &str,
     ) -> crate::error::Result<Self> {
-        if from_target.as_ref().is_some_and(SenderTarget::is_pairing) {
-            return Err(crate::error::Error::PairingSubscriptionNamesNoRecipient);
-        }
         Ok(Self {
             as_core_node: as_core_node.parse()?,
             as_instance_id: as_instance_id.parse()?,
@@ -830,88 +683,6 @@ impl TopicWireReceiver {
             from_link_id: Some(device.link_id()?),
             to_topic: to_topic.parse()?,
             recipient: SubscriptionRecipient::Device(device),
-        })
-    }
-
-    /// This node's slot `own_link_id` receiving what `peer` publishes on the
-    /// pair between them: pinned on both ends.
-    pub fn paired(
-        as_core_node: &str,
-        as_instance_id: &str,
-        pairing: SenderTarget,
-        peer: &WirePeer,
-        own_link_id: &str,
-        to_topic: &str,
-    ) -> crate::error::Result<Self> {
-        Self::pairing_recipient(
-            as_core_node,
-            as_instance_id,
-            pairing,
-            peer,
-            PairingRecipient::Slot(Segment::try_link_id(own_link_id)?),
-            to_topic,
-        )
-    }
-
-    /// This node observing what `source` publishes on its pairing slot, to
-    /// whichever peer: pinned on the source, open on the recipient.
-    pub fn observing(
-        as_core_node: &str,
-        as_instance_id: &str,
-        pairing: SenderTarget,
-        source: &WirePeer,
-        to_topic: &str,
-    ) -> crate::error::Result<Self> {
-        Self::pairing_recipient(
-            as_core_node,
-            as_instance_id,
-            pairing,
-            source,
-            PairingRecipient::Any,
-            to_topic,
-        )
-    }
-
-    /// This node observing what `source` publishes to `peer` on the pair
-    /// between them: pinned on both ends, by a third party.
-    pub fn observing_pair(
-        as_core_node: &str,
-        as_instance_id: &str,
-        pairing: SenderTarget,
-        source: &WirePeer,
-        peer: &WirePeer,
-        to_topic: &str,
-    ) -> crate::error::Result<Self> {
-        Self::pairing_recipient(
-            as_core_node,
-            as_instance_id,
-            pairing,
-            source,
-            PairingRecipient::Peer(peer.clone()),
-            to_topic,
-        )
-    }
-
-    fn pairing_recipient(
-        as_core_node: &str,
-        as_instance_id: &str,
-        pairing: SenderTarget,
-        producer: &WirePeer,
-        recipient: PairingRecipient,
-        to_topic: &str,
-    ) -> crate::error::Result<Self> {
-        if !pairing.is_pairing() {
-            return Err(crate::error::Error::RecipientOnNonPairingSubscription);
-        }
-        Ok(Self {
-            as_core_node: as_core_node.parse()?,
-            as_instance_id: as_instance_id.parse()?,
-            from_core_node: Some(producer.core_node.clone()),
-            from_instance_id: Some(producer.instance_id.clone()),
-            from_target: Some(pairing),
-            from_link_id: Some(producer.link_id.clone()),
-            to_topic: to_topic.parse()?,
-            recipient: SubscriptionRecipient::Pairing(recipient),
         })
     }
 

@@ -7,8 +7,6 @@ mod daemon_scopes;
 mod joinable;
 mod launch_variables;
 mod links;
-mod observations;
-mod pairings;
 mod parse;
 mod restart;
 mod types;
@@ -41,15 +39,9 @@ pub use launch_variables::{
     VariableNeed, VariableNeeds, VariablesGivenTwoValues, refuse_peer_placements,
 };
 pub use links::validate_link_plan;
-pub use observations::PlannedObservation;
-pub use pairings::{
-    AlreadyPairedSlots, ExternallyCoveredSlots, PairingValidationItem, PlannedPairEndpoint,
-    PlannedPairing, validate_pairings,
-};
 pub use parse::PeppyLauncherParser;
 pub use restart::{instance_restart, resolve_restart, restart_request_of};
 pub use types::{
     CoreNodeLink, Deployment, DeploymentInstance, DeploymentSource, FrameworkOverrides,
     LinkTargets, LinkValue, PeppyLauncher, Placements, Selection, VacantReason, WALL_CLOCK,
-    participant_vacancies,
 };

@@ -51,7 +51,8 @@
     {
       // The small onboard model. Closes the servo loop at 200 Hz against
       // hardware that is one process away, and escalates anything it cannot
-      // resolve within its horizon to the planner over the `deliberation` pair.
+      // resolve within its horizon in the `deliberation` contract it implements.
+      // It runs with no planner too, so it names none.
       source: { name: "reactive_policy", tag: "v1" },
       instances: [
         {
@@ -68,10 +69,6 @@
             // Both on this machine: the servo loop never crosses the WAN.
             camera: "wrist_cam_inst",
             arm: "arm_inst",
-            // Cross-daemon PAIRING. Bidirectional by nature: this node pushes
-            // the current situation up, the planner pushes subgoals back down.
-            // Declaring the pair on one side covers both endpoints' slots.
-            deliberation: "planner_inst/deliberation",
           },
         },
       ],
@@ -94,21 +91,23 @@
             // declared once, on the instance, and never repeated at the point
             // of use.
             scene: "wrist_cam_inst",
+            // Cross-daemon TWO-WAY CONTRACT. The planner reads the situation of
+            // the policy and is the one node that sends it subgoals.
+            deliberation: "reflex_inst",
           },
         },
       ],
     },
     {
-      // Captures what the robot actually did, for later training. Taps the
-      // executor side of the pairing without joining it.
+      // Captures what the robot actually did, for later training.
       source: { name: "episode_recorder", tag: "v1" },
       instances: [
         {
           instance_id: "recorder_inst",
           core_node: "cloud_inference",
-          // Cross-daemon OBSERVATION. An observer link names the instance it
-          // watches; passive, so it claims no slot and cannot perturb control.
-          links: { observed_execution: "reflex_inst" },
+          // Cross-daemon READER of the same contract. It sends no subgoal, so
+          // it holds up no planner and cannot perturb control.
+          links: { execution: "reflex_inst" },
         },
       ],
     },

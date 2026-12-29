@@ -6,12 +6,11 @@ use std::assert_matches;
 
 type TargetConstructor = fn(&str, &str) -> Result<SenderTarget, SenderTargetError>;
 
-/// The contract, node and pairing constructors share one name and tag
-/// validation, so each constructor test runs against all three.
-const TARGET_CONSTRUCTORS: [(&str, TargetConstructor); 3] = [
+/// The contract and node constructors share one name and tag validation, so
+/// each constructor test runs against both.
+const TARGET_CONSTRUCTORS: [(&str, TargetConstructor); 2] = [
     ("contract", SenderTarget::contract),
     ("node", SenderTarget::node),
-    ("pairing", SenderTarget::pairing),
 ];
 
 #[test]
@@ -81,8 +80,8 @@ fn segment_try_link_id_still_rejects_slash_and_wildcards() {
     );
 }
 
-/// A segment refuses each character of the wire-segment rule, the rule the
-/// config parser holds a pairing `link_id` to, wherever it sits.
+/// A segment refuses each character of the wire-segment rule, wherever it
+/// sits.
 #[test]
 fn segment_refuses_each_character_of_the_shared_wire_segment_rule() {
     for reserved in config::consts::WIRE_SEGMENT_RESERVED_CHARS.chars() {
@@ -129,27 +128,6 @@ fn sender_target_contract_and_node_with_same_name_tag_are_distinct() {
     let node_target = node("widget", "v1");
     assert_ne!(contract, node_target);
     assert_ne!(contract.discriminator(), node_target.discriminator());
-}
-
-#[test]
-fn sender_target_pairing_discriminator_is_pairing() {
-    let target = SenderTarget::pairing("arm_link", "v1").expect("valid pairing target");
-    assert_eq!(target.discriminator(), "pairing");
-    assert_eq!(target.name(), "arm_link");
-    assert_eq!(target.tag(), "v1");
-    assert!(target.is_pairing());
-    assert!(!target.is_contract());
-    assert!(!target.is_node());
-}
-
-#[test]
-fn sender_target_pairing_and_contract_with_same_name_tag_are_distinct() {
-    // The load-bearing lock-in property: pairing traffic can never match a
-    // contract subscription because the wire discriminators differ.
-    let pairing = SenderTarget::pairing("widget", "v1").expect("valid pairing target");
-    let contract = SenderTarget::contract("widget", "v1").expect("valid contract target");
-    assert_ne!(pairing, contract);
-    assert_ne!(pairing.discriminator(), contract.discriminator());
 }
 
 // ─── ServiceKind ──────────────────────────────────────────────────────────
@@ -553,44 +531,6 @@ fn a_contract_publish_key_reads_back_with_its_tag_as_the_wire_writes_it() {
 }
 
 #[test]
-fn a_pairing_publish_key_reads_back_with_the_peer_it_is_for() {
-    let pairing = SenderTarget::pairing("arm_link", "v1").expect("pairing target");
-    let peer = WirePeer::new("core_b", "follower_1", "leader").expect("peer");
-    let sender = TopicWireSender::to_peer(
-        "core_a",
-        "leader_1",
-        pairing.clone(),
-        "follower",
-        "command",
-        peer.clone(),
-    )
-    .expect("sender");
-    let keyexpr = sender.publish_keyexpr();
-    assert_eq!(
-        keyexpr,
-        "core_b/core_a/follower_1/leader_1/topic/pairing/arm_link/v1/follower/command/leader"
-    );
-    let key = TopicPublishKey::parse(&keyexpr).expect("a topic publish key");
-    assert_eq!(key.producer, ProducerRef::new("core_a", "leader_1"));
-    assert_eq!(key.target, pairing);
-    assert_eq!(key.link_id, "follower");
-    assert_eq!(key.topic, "command");
-    let to_peer = key
-        .recipient
-        .peer()
-        .expect("a pairing emission names its peer");
-    assert_eq!(to_peer, &peer);
-    assert_eq!(
-        (
-            to_peer.core_node(),
-            to_peer.instance_id(),
-            to_peer.link_id()
-        ),
-        ("core_b", "follower_1", "leader")
-    );
-}
-
-#[test]
 fn a_key_of_another_shape_is_no_topic_publish_key() {
     for keyexpr in [
         "",
@@ -603,12 +543,10 @@ fn a_key_of_another_shape_is_no_topic_publish_key() {
         "core_a/*/sub_1/*/topic/node/uvc_camera/v1/*/frames",
         // An unknown discriminator.
         "*/core_a/*/camera_1/topic/widget/uvc_camera/v1/_/frames",
-        // A recipient on a target that is not a pairing.
+        // A recipient on a target that is not a contract.
         "core_b/core_a/sub_1/camera_1/topic/node/uvc_camera/v1/_/frames",
+        // A segment after the topic.
         "*/core_a/*/camera_1/topic/node/uvc_camera/v1/_/frames/extra",
-        // A pairing emission that names no peer.
-        "*/core_a/*/leader_1/topic/pairing/arm_link/v1/follower/command",
-        "*/core_a/*/leader_1/topic/pairing/arm_link/v1/follower/command/leader",
     ] {
         assert_eq!(TopicPublishKey::parse(keyexpr), None, "{keyexpr}");
     }
@@ -641,7 +579,6 @@ fn a_consumer_emission_of_a_contract_reaches_its_one_device() {
     assert_eq!(key.producer, ProducerRef::new("core_a", "commander_1"));
     assert_eq!(key.target, contract);
     assert_eq!(key.recipient.instance(), Some(device.clone()));
-    assert_eq!(key.recipient.peer(), None);
 
     let written_to = |reader: &ProducerRef, device: &ProducerRef| {
         let subscription = TopicWireReceiver::written_to(
@@ -674,19 +611,15 @@ fn a_consumer_emission_of_a_contract_reaches_its_one_device() {
 #[test]
 fn only_a_contract_topic_is_emitted_to_a_device() {
     let device = ProducerRef::new("core_b", "backbone_1");
-    for target in [
-        node("backbone", "v1"),
-        SenderTarget::pairing("drive_link", "v1").expect("pairing target"),
-    ] {
-        assert_matches!(
-            TopicWireSender::to_device("core_a", "a", target.clone(), "commands", &device),
-            Err(crate::error::Error::DeviceOnNonContractTopic)
-        );
-        assert_matches!(
-            TopicWireReceiver::written_to("core_a", "a", target, &device, "commands"),
-            Err(crate::error::Error::DeviceOnNonContractTopic)
-        );
-    }
+    let target = node("backbone", "v1");
+    assert_matches!(
+        TopicWireSender::to_device("core_a", "a", target.clone(), "commands", &device),
+        Err(crate::error::Error::DeviceOnNonContractTopic)
+    );
+    assert_matches!(
+        TopicWireReceiver::written_to("core_a", "a", target, &device, "commands"),
+        Err(crate::error::Error::DeviceOnNonContractTopic)
+    );
     assert_eq!(
         TopicPublishKey::parse("core_b/core_a/backbone_1/a/topic/node/backbone/v1/_/commands"),
         None,

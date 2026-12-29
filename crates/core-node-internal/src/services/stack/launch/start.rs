@@ -1,16 +1,14 @@
 //! The start phase of a stack change: every planned instance spawned in
-//! dependency order, with the pairs, observations and watchers its plan gave it.
+//! dependency order, with the bindings its plan gave it.
 
 use super::feedback::publish_stdout;
 use super::orchestrate::start_node_directly;
-use super::watchers::LifecycleWatchers;
 use super::{NodeKey, PhaseChange, PhaseGoal, PlannedDeployment, federated};
 use crate::services::action_loop::WorkStop;
 use crate::services::stack::action::StackChangeContext;
 use crate::services::stack::{ChangeResult, attempt_failed};
 use core_node_api::encoding::{
     InstanceEndpoints, LaunchFeedbackStep, NodeRunGoal, NodeRunLogEntry, NodeRunResult,
-    ObservationTarget, ObservationTargets, PairTarget, RemotePeerPairing,
 };
 use daemon_config::launcher::{DeploymentInstance, LaunchValues};
 use node_stack::ActionLog;
@@ -71,6 +69,16 @@ fn launch_variable_names(instance: &DeploymentInstance) -> Vec<String> {
         .collect()
 }
 
+/// The daemons that the daemon of `core_node` tells of the start and the end
+/// of an instance it runs: `coordinator`, whose record of the fleet reads both,
+/// when the instance runs on another machine.
+fn coordinator_of_a_peer(coordinator: &str, core_node: &str) -> Vec<String> {
+    if core_node == coordinator {
+        return Vec::new();
+    }
+    vec![coordinator.to_owned()]
+}
+
 /// Starts instances in dependency order, awaiting Running before each next start.
 #[expect(
     clippy::too_many_arguments,
@@ -87,12 +95,6 @@ pub(in crate::services::stack) async fn start_node_instances(
     // start order beside its run log entry.
     instance_endpoints: &mut Vec<InstanceEndpoints>,
     resolved_slot_bindings: &BTreeMap<String, config::runtime::SlotBindings>,
-    planned_pairings: &[daemon_config::launcher::PlannedPairing],
-    planned_observations: &[daemon_config::launcher::PlannedObservation],
-    // Where each started source's lifecycle transitions go: every machine
-    // running an observer of it anywhere in the plan, including observers
-    // this change leaves running.
-    watchers: &LifecycleWatchers,
     placements: &daemon_config::launcher::Placements,
     // The clock every instance of the change reads, as it was resolved: the
     // plan each one starts with carries its own.
@@ -104,156 +106,7 @@ pub(in crate::services::stack) async fn start_node_instances(
     // each instance on this machine takes its launch variables from.
     launch_values: &LaunchValues,
 ) -> ChangeResult<()> {
-    // Register the planned observations whose OBSERVER runs on this daemon,
-    // keyed by observer instance. As each instance reaches Running its
-    // `node_run` notifies the coordinator, which delivers the source pin to
-    // observers whose source is live (and re-delivers to all observers of a
-    // source when that source reaches Running). Registering before any instance
-    // starts means a source that comes up first still finds its observers
-    // waiting.
-    //
-    // An observer placed on a peer is registered by THAT daemon instead, from
-    // the `planned_observations` riding its own `node_run` goal: an observation
-    // is a fact about the observing daemon's subscriptions, so it has to be
-    // recorded where the observer actually runs.
-    let local_observations: Vec<_> = planned_observations
-        .iter()
-        .filter(|observation| {
-            placements.of(observation.observer_instance_id.as_str()) == ctx.bound_core_node
-        })
-        .cloned()
-        .collect();
-    if change.appends() {
-        ctx.relationships
-            .observation()
-            .extend_planned(&local_observations);
-    } else {
-        ctx.relationships
-            .observation()
-            .register_planned(&local_observations);
-    }
-
-    // Accumulated per observer slot, in plan order: a slot with N members
-    // contributes N entries to one list, and that list becomes the slot's
-    // `ObservationTargets` below.
-    let mut observations_by_instance: HashMap<&str, BTreeMap<String, Vec<ObservationTarget>>> =
-        HashMap::new();
-    let mut watchers_by_source: HashMap<_, _> = watchers
-        .iter()
-        .map(|(instance, hosts)| {
-            (
-                instance.to_string(),
-                hosts.iter().map(ToString::to_string).collect(),
-            )
-        })
-        .collect();
-
-    // Every observer's own slots ride its `node_run` goal, wherever the plan
-    // placed it. A peer daemon needs them to register the observation at all; a
-    // local observer is already registered above, and re-registering it merges
-    // the same records back over themselves. Both need them for the goal map's
-    // other job: stamping the spawning instance's boot config with each slot's
-    // member set, which is what lets a node read its observed membership during
-    // setup instead of waiting for the delivery that follows Running.
-    for observation in planned_observations {
-        observations_by_instance
-            .entry(observation.observer_instance_id.as_str())
-            .or_default()
-            .entry(observation.observer_link_id.clone())
-            .or_default()
-            .push(observation.target());
-    }
     publish_stdout(ctx, "Running nodes...", LaunchFeedbackStep::LauncherStep).await;
-
-    // Each planned pair is established by the LATER-started endpoint's
-    // `node_run` (instances start strictly sequentially in `ordered`, so at
-    // that point the earlier endpoint is already Running and unpaired). The
-    // later endpoint carries the fully-pinned pair request; the earlier
-    // endpoint's slot rides `covered_pairs`, naming that future peer, so
-    // its own coverage re-check passes and its feedback states the plan.
-    // Only slots the launcher declared `{ vacant: "<why>" }` ride
-    // `vacant_pairs`.
-    let mut start_index: HashMap<&str, usize> = HashMap::new();
-    let mut requested_by_instance: HashMap<&str, BTreeMap<String, Vec<PairTarget>>> =
-        HashMap::new();
-    let mut covered_by_instance: HashMap<&str, BTreeMap<String, Vec<PairTarget>>> = HashMap::new();
-    let mut vacant_by_instance: HashMap<&str, BTreeMap<String, String>> = HashMap::new();
-    for key in ordered {
-        let Some(item) = planned_by_key.get(key) else {
-            continue;
-        };
-        let participant_links: std::collections::BTreeSet<&str> = item
-            .config
-            .manifest
-            .depends_on
-            .as_ref()
-            .into_iter()
-            .flat_map(|depends_on| &depends_on.pairings)
-            .map(|dependency| dependency.link_id.as_str())
-            .collect();
-        for instance in &item.deployment.instances {
-            start_index.insert(instance.instance_id.as_str(), start_index.len());
-            // Only participant slots ride the pair-specific goal field; an
-            // observer vacancy was already validated by its own family and
-            // produces no goal state, exactly as an observer link does.
-            vacant_by_instance
-                .entry(instance.instance_id.as_str())
-                .or_default()
-                .extend(daemon_config::launcher::participant_vacancies(
-                    &instance.links,
-                    &participant_links,
-                ));
-        }
-    }
-    for pairing in planned_pairings {
-        let idx_a = start_index.get(pairing.a.instance_id.as_str()).copied();
-        let idx_b = start_index.get(pairing.b.instance_id.as_str()).copied();
-        let (earlier, later) = if idx_a <= idx_b {
-            (&pairing.a, &pairing.b)
-        } else {
-            (&pairing.b, &pairing.a)
-        };
-        // A pair whose two endpoints sit on different machines cannot be
-        // validated by either daemon: each holds one manifest. This
-        // coordinator holds both and has already checked them against each
-        // other, so it sends that verdict along with the request. A
-        // same-daemon pair carries none, and the receiver's own manifests
-        // decide it. `host` is the endpoint whose instance receives the
-        // goal; `peer` is the endpoint on the other end of the pair.
-        let pair_target =
-            |host: &daemon_config::launcher::PlannedPairEndpoint,
-             peer: &daemon_config::launcher::PlannedPairEndpoint| {
-                let peer_core_node = placements.of(peer.instance_id.as_str());
-                let target = PairTarget::pinned(
-                    peer.instance_id.clone(),
-                    peer.link_id.clone(),
-                    peer_core_node,
-                );
-                if peer_core_node == placements.of(host.instance_id.as_str()) {
-                    return target;
-                }
-                target.with_remote_peer(RemotePeerPairing {
-                    pairing_name: pairing.pairing_name.clone(),
-                    pairing_tag: pairing.pairing_tag.clone(),
-                    peer_role: peer.role.clone(),
-                    peer_cardinality: peer.cardinality,
-                    peer_copy: change.copy_of(peer.instance_id.as_str()),
-                })
-            };
-
-        requested_by_instance
-            .entry(later.instance_id.as_str())
-            .or_default()
-            .entry(later.link_id.clone())
-            .or_default()
-            .push(pair_target(later, earlier));
-        covered_by_instance
-            .entry(earlier.instance_id.as_str())
-            .or_default()
-            .entry(earlier.link_id.clone())
-            .or_default()
-            .push(pair_target(earlier, later));
-    }
 
     for key in ordered {
         let Some(item) = planned_by_key.get(key) else {
@@ -321,19 +174,7 @@ pub(in crate::services::stack) async fn start_node_instances(
                 root_restart,
                 instance,
             ))
-            .with_requested_pairs(
-                requested_by_instance
-                    .remove(instance_id)
-                    .unwrap_or_default(),
-            )
-            .with_vacant_pairs(vacant_by_instance.remove(instance_id).unwrap_or_default())
-            .with_covered_pairs(covered_by_instance.remove(instance_id).unwrap_or_default())
-            .with_planned_observations(ObservationTargets::slots_from_plan(
-                observations_by_instance
-                    .remove(instance_id)
-                    .unwrap_or_default(),
-            ))
-            .with_lifecycle_watchers(watchers_by_source.remove(instance_id).unwrap_or_default());
+            .with_lifecycle_watchers(coordinator_of_a_peer(&ctx.bound_core_node, &core_node));
 
             let outcome = if local {
                 start_locally(ctx, key, instance_id, node_run_goal, run_log_paths).await

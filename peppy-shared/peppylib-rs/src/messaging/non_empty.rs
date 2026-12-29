@@ -4,9 +4,9 @@
 /// An ordered snapshot of a `one_or_more` slot's members, in plan order, that is
 /// never empty by construction, so the "at least one" guarantee lives in the
 /// type: [`first`](Self::first) is infallible and there is no empty branch to
-/// write. A producer-binding slot's accessor returns it as
-/// [`NonEmptyProducers`](super::NonEmptyProducers), an observer slot's as
-/// [`NonEmptyObservedSources`](super::NonEmptyObservedSources).
+/// write. The accessors of a slot return it as
+/// [`NonEmptyProducers`](super::NonEmptyProducers) and
+/// [`NonEmptyMembers`](super::NonEmptyMembers).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NonEmpty<T> {
     members: Vec<T>,
@@ -19,15 +19,13 @@ pub struct NonEmpty<T> {
 impl<T> NonEmpty<T> {
     /// Wraps `members` as a non-empty set, or `None` when the list is empty.
     /// Runtime callers go through the `one_or_more` accessors
-    /// ([`Processor::non_empty_bound_producers`],
-    /// [`Processor::non_empty_bound_members`],
-    /// [`ObservationSlotSet::non_empty_sources`]), which read a slot whose
+    /// ([`Processor::non_empty_bound_producers`] and
+    /// [`Processor::non_empty_bound_members`]), which read a slot whose
     /// cardinality admits no empty set; this checked constructor exists so the
     /// invariant cannot be sidestepped elsewhere.
     ///
     /// [`Processor::non_empty_bound_producers`]: crate::runtime::Processor::non_empty_bound_producers
     /// [`Processor::non_empty_bound_members`]: crate::runtime::Processor::non_empty_bound_members
-    /// [`ObservationSlotSet::non_empty_sources`]: crate::runtime::ObservationSlotSet::non_empty_sources
     pub fn new(members: Vec<T>) -> Option<Self> {
         if members.is_empty() {
             return None;

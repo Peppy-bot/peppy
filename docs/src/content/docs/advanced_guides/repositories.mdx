@@ -1,29 +1,27 @@
 ---
 title: Repositories
-description: Manage where Peppy discovers nodes, launchers, contracts, pairings, and MCP exposures
+description: Manage where Peppy discovers nodes, launchers, contracts, and MCP exposures
 sidebar:
   order: 10
 ---
 
-Repositories tell Peppy where to look for nodes, launchers, contracts, pairings, and MCP exposures. Each repository states what it publishes through a committed [`peppy_repository.json5`](#the-repository-index) at its root; `peppy repo refresh` reads that index from every configured repository and caches the result. The index itself is written by [`peppy repo index`](#index-a-repository), which walks the tree and records:
+Repositories tell Peppy where to look for nodes, launchers, contracts, and MCP exposures. Each repository states what it publishes through a committed [`peppy_repository.json5`](#the-repository-index) at its root; `peppy repo refresh` reads that index from every configured repository and caches the result. The index itself is written by [`peppy repo index`](#index-a-repository), which walks the tree and records:
 
 - **Nodes**, identified by content: every `.json5` file whose body declares `peppy_schema: "node/v1"` is treated as a node config, regardless of its filename, keyed by the `name:tag` declared in its manifest.
 - **Launchers**, identified by content: every `.json5` file whose body declares `peppy_schema: "launcher/v1"` is treated as a launcher, regardless of its filename. The launcher is keyed by the file stem (e.g. `openarm01_sim_teleop.json5` becomes the launcher named `openarm01_sim_teleop`).
 - **Contracts**, identified by content: every `.json5` file whose body declares `peppy_schema: "contract/v1"` is treated as a contract, regardless of its filename. A contract is a reusable declaration of topics, services, and actions, keyed by the `name:tag` declared in its manifest; nodes claim contracts by `name:tag` in `manifest.implements`.
-- **Pairings**, identified by content: every `.json5` file whose body declares `peppy_schema: "pairing/v1"` is treated as a pairing, regardless of its filename. A pairing is a two-role, topics-only contract that two node instances pair 1:1 over, keyed by the `name:tag` declared in its manifest; see [Pairing](/advanced_guides/pairing/).
 - **MCP exposures**, identified by content: every `.json5` file whose body declares `peppy_schema: "mcp_exposure/v1"` is treated as an MCP exposure, regardless of its filename, keyed by the `name:tag` declared in its manifest. An exposure selects members of contracts and gives them stable public names, MCP-facing prose, and operational policies; a launcher lists exposures by `name:tag` and the server built into `peppy` serves them, and [`peppy repo index --check --validate-mcp-exposures`](#check-the-exposures-a-repository-publishes) validates each one against the contracts and the daemon interfaces it references. See [MCP exposure](/advanced_guides/mcp/).
 
-Out of the box, five repositories are configured:
+Out of the box, four repositories are configured:
 
 - **`nodes-hub`** (`https://github.com/Peppy-bot/nodes-hub.git`, `ref: "@{peppy-release}"`, id `1000`): a curated collection of ready-to-use nodes.
 - **`launchers-hub`** (`https://github.com/Peppy-bot/launchers-hub.git`, `ref: "@{peppy-release}"`, id `1001`): community launch files that compose nodes from the hubs.
 - **`contracts-hub`** (`https://github.com/Peppy-bot/contracts-hub.git`, `ref: "@{peppy-release}"`, id `1002`): shared contract definitions that nodes claim by `name:tag` in `manifest.implements`.
 - **`mcp-hub`** (`https://github.com/Peppy-bot/mcp-hub.git`, `ref: "@{peppy-release}"`, id `1003`): [MCP exposure](/advanced_guides/mcp/) documents that a launcher lists by `name:tag` and the server built into `peppy` serves.
-- **`pairings-hub`** (`https://github.com/Peppy-bot/pairings-hub.git`, `ref: "@{peppy-release}"`, id `1004`): shared pairing definitions that nodes play roles in by `name:tag` in `depends_on.pairings`; see [Pairing](/advanced_guides/pairing/).
 
 A release build of Peppy reads, in each default hub, the tag `peppy-release/<its version>`: Peppy `v0.32.0` reads `peppy-release/v0.32.0`. The Peppy release tests these hub commits together with that version before it creates the tags, and nobody can move or delete the tags. So the content of the default hubs changes only when you install another Peppy version. A build of Peppy without a release version reads the hubs' `main` branch.
 
-Peppy writes these entries when it creates `repositories.json5`. Neither the start of the daemon nor `peppy repo init` changes an entry the file already holds, so an entry of a default hub with another `ref` reads that ref. To read the hub content released with your Peppy version, set its `ref` to `"@{peppy-release}"`, or delete `~/.peppy/conf/repositories.json5` and run [`peppy repo init`](#initialize-the-defaults) to write the default entries again, then `peppy repo refresh`.
+Peppy writes these entries when it creates `repositories.json5`. The start of the daemon and `peppy repo init` write the defaults that the file lacks and remove a hub that was a default of an earlier release. They change no other entry the file holds, so an entry of a default hub with another `ref` reads that ref. To read the hub content released with your Peppy version, set its `ref` to `"@{peppy-release}"`, or delete `~/.peppy/conf/repositories.json5` and run [`peppy repo init`](#initialize-the-defaults) to write the default entries again, then `peppy repo refresh`.
 
 The `id` is the priority key when several repositories provide the same `name:tag`, so the defaults resolve in this order.
 
@@ -37,10 +35,9 @@ Repository configuration lives in `~/.peppy/conf/`, and the indexes built by `pe
 |------|---------|
 | `conf/repositories.json5` | Repositories to scan |
 | `conf/excluded_repositories.json5` | Repositories (or subdirectories) to skip |
-| `cache/nodes.json5` | Index of nodes discovered across repositories, with the contract and pairing links each node's manifest declares and the description of each node |
+| `cache/nodes.json5` | Index of nodes discovered across repositories, with the contract links each node's manifest declares and the description of each node |
 | `cache/launchers.json5` | Index of launch files discovered across repositories, with the description of each launcher |
 | `cache/contracts.json5` | Index of contract definitions discovered across repositories, with the descriptions of each contract, of its members and of their fields |
-| `cache/pairings.json5` | Index of pairing definitions discovered across repositories, with the descriptions of each pairing, of its topics and of their fields |
 | `cache/mcp_exposures.json5` | Index of MCP exposure documents discovered across repositories |
 | `cache/repo_status.json5` | Per-repository read status: when each one was last read successfully, and how its most recent read failed |
 
@@ -171,7 +168,7 @@ A repository whose last refresh failed is marked `[retained, last read <date>]`,
 peppy repo search [--text] <name-regex>[:<tag-regex>][@<sha256>]
 ```
 
-Finds any indexed item: nodes, launchers, contracts, pairings, and MCP exposures. Each query part is an unanchored regular expression, matched the way `apt search` matches its patterns: `camera` finds `rgb_camera`, `^rgb_camera$` only the exact name, `cam(era)?:v[12]` any combination of the alternatives. Matching is case-sensitive; prepend `(?i)` to a part for case-insensitive matching. A missing tag part matches every tag. Launchers carry no tag, so a bare name finds them, while a tag pattern only matches them when it matches the empty string (`demo:.*` does, `demo:v1` does not). The `:` splits the query, so a POSIX class like `[[:digit:]]` cannot be written; use `[0-9]`. `@<sha256>` keeps only the copies carrying exactly those bytes, wherever they are published, so `.*@<sha256>` finds a document knowing only its fingerprint.
+Finds any indexed item: nodes, launchers, contracts, and MCP exposures. Each query part is an unanchored regular expression, matched the way `apt search` matches its patterns: `camera` finds `rgb_camera`, `^rgb_camera$` only the exact name, `cam(era)?:v[12]` any combination of the alternatives. Matching is case-sensitive; prepend `(?i)` to a part for case-insensitive matching. A missing tag part matches every tag. Launchers carry no tag, so a bare name finds them, while a tag pattern only matches them when it matches the empty string (`demo:.*` does, `demo:v1` does not). The `:` splits the query, so a POSIX class like `[[:digit:]]` cannot be written; use `[0-9]`. `@<sha256>` keeps only the copies carrying exactly those bytes, wherever they are published, so `.*@<sha256>` finds a document knowing only its fingerprint.
 
 Every matching identity is listed with the summary of its description and where it is stored, names the pattern matches outright first, then by name:
 
@@ -190,7 +187,7 @@ camera
 
 The `SUMMARY` column shows the first paragraph of the [description](/reference/concepts/#descriptions) of each document. An MCP exposure has no description, so its cell is empty. The `SHA256` column shows the first eight characters of each document's fingerprint, as the `PIN` cells of [`peppy repo show`](#show-what-a-query-matches) do. A `@<sha256>` query takes the complete 64-character fingerprint; `--json` carries fingerprints whole.
 
-With `--text`, the name part of the query also matches the descriptions, with no regard to case: the paragraphs of each contract, pairing, node and launcher, and, for a contract or a pairing, the description of each member or topic and of each field. The hits by name come first, then the hits by description. The tag part and `@<sha256>` still filter the matches, and an MCP exposure matches by its name only:
+With `--text`, the name part of the query also matches the descriptions, with no regard to case: the paragraphs of each contract, node and launcher, and, for a contract, the description of each member and of each field. The hits by name come first, then the hits by description. The tag part and `@<sha256>` still filter the matches, and an MCP exposure matches by its name only:
 
 ```sh
 peppy repo search --text gripper   # `gripper` in a name, then in a description
@@ -207,7 +204,7 @@ peppy repo show <name-regex>[:<tag-regex>][@<sha256>]
 
 Takes the same query as [`peppy repo search`](#search-the-repositories) and prints the full report of every identity it matches, in the search's order, the way `apt show` prints one record per named package: `peppy repo show '^rgb_camera$:^v1$'` reports the one contract (the anchors keep names like `sim_rgb_camera` out, since each unanchored part matches anywhere in the name or tag), and `peppy repo show 'rgb_camera:v[12]'` answers who still uses each version in one pass.
 
-A report's first lines name each document of the identity with its kind, repository, path, and sha256, each line followed by the full [description](/reference/concepts/#descriptions) of the document: each paragraph, indented, then, for a contract, `Members:`, and for a pairing, `Topics:`, with one line per member, `<kind> <name>: <description>`. Contracts and pairings are separate namespaces, so an identity published as both is reported as both, and one report covers them. For a contract or pairing, one section per way a node uses it follows: implementing it (`manifest.implements`), consuming it (`depends_on.contracts`), playing a role in it (`depends_on.pairings`), or observing one of its roles (`depends_on.pairing_observers`). Sections are grouped by repository like `peppy repo list`, each group a table with one row per slot: `NODE` and `TAG`, `ROLE` (pairing sections only), `SLOT` (the `link_id`, with its cardinality; on an `implements` slot, only one that offers [several endpoints](/advanced_guides/named_endpoints/#offer-several-endpoints) shows it), `PIN`, and `PATH` (the manifest path). A launcher or an MCP exposure has no usage sections: the published line and the description of a launcher are the whole answer, and an MCP exposure has its published line only. A table wider than the terminal gives up width from its widest columns first, never below a header's width, and wraps over-long cells onto continuation lines inside the outline; piped output is never wrapped.
+A report's first lines name each document of the identity with its kind, repository, path, and sha256, each line followed by the full [description](/reference/concepts/#descriptions) of the document: each paragraph, indented, then, for a contract, `Members:` with one line per member, `<kind> <name>: <description>`. For a contract, one section per way a node uses it follows: implementing it (`manifest.implements`) or consuming it (`depends_on.contracts`). Sections are grouped by repository like `peppy repo list`, each group a table with one row per slot: `NODE` and `TAG`, `SLOT` (the `link_id`, with its cardinality; on an `implements` slot, only one that offers [several endpoints](/advanced_guides/named_endpoints/#offer-several-endpoints) shows it), `PIN`, and `PATH` (the manifest path). A node, a launcher or an MCP exposure has no usage sections: the published line and the description of a node or a launcher are the whole answer, and an MCP exposure has its published line only. A table wider than the terminal gives up width from its widest columns first, never below a header's width, and wraps over-long cells onto continuation lines inside the outline; piped output is never wrapped.
 
 ```text
 ^rgb_camera$:^v1$
@@ -238,31 +235,6 @@ Consumed by 1 indexed node
     └──────────────────┴─────┴──────────────────────┴──────────┴────────────────────────────────────────────┘
 ```
 
-For a **node**, the report reads the same cache the other way: one section per pairing slot the node declares (`depends_on.pairings`), in manifest order, listing the nodes whose own slot plays the pairing's other role. The title names the slot, the pairing it resolves through, the role this node plays, and its cardinality; the rows are the peers' own slots, in the columns a pairing's own report uses, and the count is of nodes, so a node offering two complementary slots takes two rows and counts once. Being listed here is a match of pairing and role, which is what pairing requires and what the caches record; whether a stack of the two is one worth running is a launcher's business (see [Launch files](/guides/launch_files/)).
-
-```text
-^reactive_policy$:^v1$
-  node reactive_policy:v1 published by https://github.com/Peppy-bot/nodes-hub.git (ref: @{peppy-release}, reads peppy-release/v0.32.0) at example_robot/reactive_policy/peppy.json5 (sha256 4fc7a301e53821991cdba8c04bd7ae24d4867bbcfebe1dec2292b146ddf7b579)
-
-    The fast half of an example manipulation stack that runs on two machines.
-
-Slot deliberation (deliberation:v1 as executor, one) can pair with 1 indexed node
-  https://github.com/Peppy-bot/nodes-hub.git (ref: @{peppy-release}, reads peppy-release/v0.32.0):
-    ┌──────────────────────┬─────┬─────────┬────────────────────┬──────────┬────────────────────────────────────────────────┐
-    │ NODE                 │ TAG │ ROLE    │ SLOT               │ PIN      │ PATH                                           │
-    ├──────────────────────┼─────┼─────────┼────────────────────┼──────────┼────────────────────────────────────────────────┤
-    │ deliberative_planner │ v1  │ planner │ deliberation (one) │ unpinned │ example_robot/deliberative_planner/peppy.json5 │
-    └──────────────────────┴─────┴─────────┴────────────────────┴──────────┴────────────────────────────────────────────────┘
-```
-
-A slot nothing complements keeps its line and says so, which on a slot whose cardinality has a floor of one means no indexed node completes a launch of this one:
-
-```text
-Slot deliberation (deliberation:v1 as executor, one): no indexed node plays the other role
-```
-
-A node's other links have no such section: a contract slot's candidates are that contract's own implementers, one `peppy repo show` away, and an observer slot watches a pair two other nodes form rather than filling a role itself. A node that declares no pairing slot has no section at all, so its published line is the whole answer.
-
 The `PIN` column says what a sync does with the claim's `sha256`:
 
 | `PIN` value | Meaning |
@@ -275,7 +247,7 @@ The `PIN` column says what a sync does with the claim's `sha256`:
 
 `(shadowed by <repository>)` means what it means in `peppy repo list`: a lower-`id` repository provides the same `name:tag`, so a launch resolves to that node, which may not make this claim at all.
 
-The show reads the same caches as the search and needs no daemon. A query nothing matches is an error, since the command was asked for a report it cannot print, and so is an identity one repository publishes twice: its report has no answer a launch would accept. `--json` prints one JSON document with `query`, `matches`, and `excluded` as the search prints them, with `descriptions` on each match, plus `reports`. `descriptions` is `null` for an MCP exposure, else `{ description, members }`: `description` is the list of the paragraphs, and `members` lists each member of a contract or topic of a pairing as `{ kind, name, description, fields }`, with `fields` each `{ side, path, description }` of a field that has a `$description`. A list with no entry is left out. `reports` holds one usage report per matched identity in match order, each with its `implementers`, `consumers`, `participants`, `observers`, and `pairing_slots` (one entry per pairing slot a matched node declares, with its `link_id`, `pairing`, `role`, `cardinality`, and the `peers` that could fill it).
+The show reads the same caches as the search and needs no daemon. A query nothing matches is an error, since the command was asked for a report it cannot print, and so is an identity one repository publishes twice: its report has no answer a launch would accept. `--json` prints one JSON document with `query`, `matches`, and `excluded` as the search prints them, with `descriptions` on each match, plus `reports`. `descriptions` is `null` for an MCP exposure, else `{ description, members }`: `description` is the list of the paragraphs, and `members` lists each member of a contract as `{ kind, name, description, fields }`, with `fields` each `{ side, path, description }` of a field that has a `$description`. A list with no entry is left out. `reports` holds one usage report per matched identity in match order, each with its `name`, `tag`, `implementers`, and `consumers`.
 
 ### Refresh the index
 
@@ -283,7 +255,7 @@ The show reads the same caches as the search and needs no daemon. A query nothin
 peppy repo refresh [--strict]
 ```
 
-Re-scans all configured repositories and rebuilds the node, launcher, contract, pairing, and MCP exposure indexes. `peppy repo update` is accepted as an alias. During refresh, Peppy:
+Re-scans all configured repositories and rebuilds the node, launcher, contract, and MCP exposure indexes. `peppy repo update` is accepted as an alias. During refresh, Peppy:
 
 - Reads `repositories.json5` (creates it with defaults on first run).
 - Resolves `ref: "@{peppy-release}"` to the ref this Peppy reads: the tag `peppy-release/<version>` in a release build, `main` in any other build.
@@ -291,12 +263,12 @@ Re-scans all configured repositories and rebuilds the node, launcher, contract, 
 - Reads local directories in place. Of each git repository, it fetches only the commit that its `ref` names, at depth 1: no history, no other branch, and no other tag.
 - Of each `oci` repository, lists the tags and reads the manifests of the artifacts of this Peppy version, and records the container nodes that have an artifact for the platform of this machine (see [OCI repositories](#oci-repositories)).
 - Reads up to 8 repositories at once, so a refresh takes about as long as its slowest repository.
-- Records what each `fs` and `git` repository's committed [`peppy_repository.json5`](#the-repository-index) publishes: nodes and their tags, together with the contract and pairing links each node's manifest declares, launchers (one per name, no tag), and contracts, pairings, and MCP exposures (keyed by their manifest `name:tag`). A repository without that file fails its read with instructions to run `peppy repo index`.
-- Keeps the [descriptions](/reference/concepts/#descriptions) of each node, launcher, contract and pairing in the caches, so `peppy repo search` and `peppy repo show` read no document.
-- Reports each excluded repository and the progress of each read in real time, and each discovered node, launcher, contract, pairing, and MCP exposure when every repository is read, in priority order.
-- Caches results in `~/.peppy/cache/nodes.json5`, `~/.peppy/cache/launchers.json5`, `~/.peppy/cache/contracts.json5`, `~/.peppy/cache/pairings.json5`, and `~/.peppy/cache/mcp_exposures.json5`, and records per-repository read status in `~/.peppy/cache/repo_status.json5`.
+- Records what each `fs` and `git` repository's committed [`peppy_repository.json5`](#the-repository-index) publishes: nodes and their tags, together with the contract links each node's manifest declares, launchers (one per name, no tag), and contracts and MCP exposures (keyed by their manifest `name:tag`). A repository without that file fails its read with instructions to run `peppy repo index`.
+- Keeps the [descriptions](/reference/concepts/#descriptions) of each node, launcher and contract in the caches, so `peppy repo search` and `peppy repo show` read no document.
+- Reports each excluded repository and the progress of each read in real time, and each discovered node, launcher, contract, and MCP exposure when every repository is read, in priority order.
+- Caches results in `~/.peppy/cache/nodes.json5`, `~/.peppy/cache/launchers.json5`, `~/.peppy/cache/contracts.json5`, and `~/.peppy/cache/mcp_exposures.json5`, and records per-repository read status in `~/.peppy/cache/repo_status.json5`.
 
-On completion it prints a summary, for example `Repository refresh complete. 12 node(s), 3 launcher(s), 5 contract(s), 2 pairing(s), 1 MCP exposure(s) found.`
+On completion it prints a summary, for example `Repository refresh complete. 12 node(s), 3 launcher(s), 5 contract(s), 1 MCP exposure(s) found.`
 
 A command that reads a cache that does not parse, for example a cache whose entries have no descriptions, refuses it and tells you to run `peppy repo update`, which writes the caches again.
 
@@ -315,7 +287,7 @@ A repository that fails **keeps the entries it last published**. Nothing disappe
 The run itself still succeeds. A repository that could not be read is a state to report, not a reason to stop: everything the run could do, it did. It names every repository that failed in one message, so you fix everything after one run rather than running repeatedly, and ends by pointing you back at the retry:
 
 ```text
-Repository refresh complete. 26 node(s), 4 launcher(s), 8 contract(s), 2 pairing(s), 0 MCP exposure(s) found.
+Repository refresh complete. 26 node(s), 4 launcher(s), 8 contract(s), 0 MCP exposure(s) found.
 2 of the configured repositories could not be updated. Every other repository was updated normally.
   - repository 1000 (https://github.com/Peppy-bot/nodes-hub.git (ref: @{peppy-release}, reads peppy-release/v0.32.0)) contradicts itself [conflict]: duplicate key `v1`: already declared at uvc_camera_video_reconstruction/python/peppy.json5, declared again at uvc_camera_video_reconstruction/rust/peppy.json5. Kept 18 entries from its last successful read
   - repository 1002 (https://github.com/Peppy-bot/contracts-hub.git (ref: @{peppy-release}, reads peppy-release/v0.32.0)) could not be read [unreachable]: failed to connect to github.com. Kept 8 entries from its last successful read
@@ -433,7 +405,6 @@ state two answers to the same question.
     },
   },
   contracts: { rgb_camera: { v1: { path: "cameras/rgb_camera.json5" } } },
-  pairings: { joint_link: { v1: { path: "robot/joint_link.json5" } } },
   mcp_exposures: { camera_surface: { v1: { path: "exposures/camera_surface.json5" } } },
 
   // One level deep: a launcher is identified by its file stem and carries no tag.
@@ -558,7 +529,7 @@ One constraint applies to this source shape:
 
 If the node you want to add lives in a repository that is **not** in `repositories.json5`, keep using the full git URL or HTTP archive form shown in [Sharing nodes](/guides/sharing_nodes/). That git URL may be HTTPS or SSH; an SSH URL (`git@host:owner/repo.git`) reaches a private repository under the same authentication described in [Private git repositories over SSH](#private-git-repositories-over-ssh).
 
-A manifest can also pin the exact content of a contract or pairing document it references with a `sha256` fingerprint, independent of which repository provides it; see [Content pins](/advanced_guides/lockfiles/).
+A manifest can also pin the exact content of a contract it references with a `sha256` fingerprint, independent of which repository provides it; see [Content pins](/advanced_guides/lockfiles/).
 
 ## Syncing against repositories
 

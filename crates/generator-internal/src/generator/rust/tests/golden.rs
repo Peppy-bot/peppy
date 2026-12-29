@@ -21,11 +21,10 @@ use super::*;
 use crate::generator::golden_support::{
     CONSUMED_ACTION, CONSUMED_SERVICE, CONSUMED_SERVICE_REQUEST, CONSUMED_SERVICE_RESPONSE,
     CONSUMED_TOPIC, CONSUMED_TOPIC_FORMAT, EMITTED, EXPOSED_ACTION_FEEDBACK_ONLY,
-    EXPOSED_SERVICE_FULL, GoldenDocument, PEER_TOPIC, arm_control_dependency,
-    assert_matches_golden, full_action_messages, parse, peer, push_artifact_section, push_section,
-    register_bodyless_dependency, register_command_slots, register_named_endpoints,
-    register_optional_scalar_services, register_own_emitted_topics,
-    register_own_services_and_actions,
+    EXPOSED_SERVICE_FULL, GoldenDocument, arm_control_dependency, assert_matches_golden,
+    full_action_messages, parse, push_artifact_section, push_section, register_bodyless_dependency,
+    register_command_slots, register_named_endpoints, register_optional_scalar_services,
+    register_own_emitted_topics, register_own_services_and_actions,
 };
 
 const GOLDEN: GoldenDocument = GoldenDocument {
@@ -110,9 +109,9 @@ fn render_test_surfaces(mut generator: RustGenerator) -> RenderedSurface {
 }
 
 /// Drives the generator across every branch the renderers distinguish: both
-/// origins (manifest and contract), every dependency, pairing and observer
-/// cardinality, and each present/absent combination of request, response,
-/// goal, feedback and result formats.
+/// origins (manifest and contract), every dependency cardinality, and each
+/// present/absent combination of request, response, goal, feedback and result
+/// formats.
 fn render_everything() -> RenderedSurface {
     let mut generator = RustGenerator::new();
     generator.set_node_identity("relay_node", "v1");
@@ -186,36 +185,14 @@ fn render_everything() -> RenderedSurface {
         .add_consumed_action(&action, &full_action_messages(), &contract_dependency)
         .unwrap();
 
-    // Pairing slots: the node emits on one slot of each cardinality, whose
-    // publisher readiness the harness renders per cardinality, and consumes
-    // on a required slot.
-    let peer_topic: NativeEmittedTopic = parse(PEER_TOPIC);
-    for cardinality in CARDINALITIES {
-        let link_id = format!("controller_{}", cardinality_suffix(cardinality));
-        generator
-            .add_peer_emitted_topic(&peer_topic, &peer(&link_id, cardinality))
-            .unwrap();
-    }
-    generator
-        .add_peer_consumed_topic(&peer_topic, &peer("sensor_bus", Cardinality::One))
-        .unwrap();
-
-    // Observer slots, one per cardinality.
-    for cardinality in CARDINALITIES {
-        let link_id = format!("watchers_{}", cardinality_suffix(cardinality));
-        generator
-            .add_observed_topic(&peer_topic, &peer(&link_id, cardinality), cardinality)
-            .unwrap();
-    }
-
     render_test_surfaces(generator)
 }
 
 /// [`RICH_FORMAT`] through each entry point of the codec layer once: the
 /// writer of an emitted topic and the reader of its fixture, the request
 /// reader and response writer of an exposed service and the codecs of its
-/// fixture, the subscription reader of a consumed topic and a pairing topic
-/// with their mock publishers, the request writer and response reader of a
+/// fixture, the subscription reader of a consumed topic with its mock
+/// publisher, the request writer and response reader of a
 /// consumed service with its mock, and the feedback codecs of an exposed and
 /// a consumed action. The wiring around each entry point is the same for
 /// every format, so the scenarios above pin it with small formats.
@@ -270,13 +247,6 @@ fn render_rich_formats() -> RenderedSurface {
             },
             &dependency,
         )
-        .unwrap();
-
-    let mut peer_topic: NativeEmittedTopic = parse(PEER_TOPIC);
-    peer_topic.name = "rich_states".to_string();
-    peer_topic.message_format = Some(rich());
-    generator
-        .add_peer_consumed_topic(&peer_topic, &peer("rich_sensor_bus", Cardinality::One))
         .unwrap();
 
     render_test_surfaces(generator)

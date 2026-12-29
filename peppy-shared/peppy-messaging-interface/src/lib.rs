@@ -72,10 +72,9 @@ pub use types::{
 pub use wire::templates;
 pub use wire::{
     ActionWireReceiver, ActionWireSender, ContractIdentifier, DEFAULT_LINK_ID, NodeIdentifier,
-    PairingIdentifier, PairingRecipient, Segment, SegmentError, SenderTarget, SenderTargetError,
-    ServedTarget, ServiceKind, ServiceQueryKind, ServiceReplyKind, ServiceWireReceiver,
-    ServiceWireSender, TopicPublishKey, TopicRecipient, TopicWireReceiver, TopicWireSender,
-    WireDevice, WirePeer,
+    Segment, SegmentError, SenderTarget, SenderTargetError, ServedTarget, ServiceKind,
+    ServiceQueryKind, ServiceReplyKind, ServiceWireReceiver, ServiceWireSender, TopicPublishKey,
+    TopicRecipient, TopicWireReceiver, TopicWireSender, WireDevice,
 };
 
 pub use adapters::mock::{MockAdapter, MockInstance};

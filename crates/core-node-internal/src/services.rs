@@ -395,8 +395,8 @@ struct ListenerCtx<'a> {
     /// In-memory key/value store shared by the five datastore endpoints
     /// (store, `store_exclusive`, get, list, remove).
     datastore: Arc<datastore::Datastore>,
-    /// The daemon's single pairing and observation authorities, shared by every
-    /// establishment hook and lifecycle teardown path.
+    /// The daemon's single authorities over the relationships of its instances,
+    /// shared by every lifecycle path.
     relationships: node::RelationshipCoordinators,
     /// Refuses the raw calls that change the stack from its instances,
     /// shared by every action and by each service that changes the stack.
@@ -751,7 +751,6 @@ impl CoreNode {
                 self.instance_id(),
                 self.node_name(),
                 Arc::clone(&self.node_stack),
-                Arc::clone(ctx.relationships.observation()),
                 Arc::clone(&self.slice_ownership),
             )
             .boxed(),
@@ -823,10 +822,6 @@ impl CoreNode {
                 self.node_name(),
             )
             .boxed(),
-            ServiceId::PairCommit => {
-                federation::listen_for_pair_commit(self.federation_context(ctx), self.node_name())
-                    .boxed()
-            }
             ServiceId::ParticipantRelease => federation::listen_for_participant_release(
                 self.federation_context(ctx),
                 self.node_name(),
@@ -1267,21 +1262,8 @@ impl CoreNode {
         // what a round-trip against a daemon measures whatever its instances
         // read.
         let clock_source: Arc<dyn ClockSource> = Arc::new(WallClockSource);
-        let pairing = Arc::new(node::PairingCoordinator::new(
-            Arc::clone(&self.node_stack),
-            self.messenger.clone(),
-            core_node_name,
-            self.instance_id(),
-        ));
         let relationships = node::RelationshipCoordinators::new(
             Arc::clone(&self.node_stack),
-            Arc::clone(&pairing),
-            Arc::new(node::ObservationCoordinator::new(
-                Arc::clone(&self.node_stack),
-                self.messenger.clone(),
-                core_node_name,
-                self.instance_id(),
-            )),
             Arc::new(node::BindingCoordinator::new(
                 Arc::clone(&self.node_stack),
                 self.messenger.clone(),
@@ -1293,7 +1275,6 @@ impl CoreNode {
                 self.messenger.clone(),
                 core_node_name,
                 self.instance_id(),
-                pairing,
                 self.node_stack.reply_bounds().notify,
                 self.node_stack.time().clone(),
                 Arc::clone(&self.slice_ownership),

@@ -1,11 +1,12 @@
 //! Traversal limits of the daemon and node message readers.
 
+use config::runtime::BoundProducers;
 use config_test_support::list_of_empty_items;
 use core_node_api::encoding::{DatastoreGetResponse, DatastoreListEntry, DatastoreListResponse};
 use hegel::TestCase;
 use hegel::generators as gs;
+use peppylib::encoding::binding_update::BindingUpdateRequest;
 use peppylib::encoding::endpoints::NodeEndpointsResponse;
-use peppylib::encoding::peer_update::PeerUpdateRequest;
 use peppylib::runtime::{AnnouncedEndpoint, EndpointBinding};
 
 #[test]
@@ -50,13 +51,13 @@ fn daemon_and_node_round_trip_drawn_message_formats(tc: TestCase) {
     }
 
     if tc.draw(gs::booleans()) {
-        let value = PeerUpdateRequest {
+        let value = BindingUpdateRequest {
             link_id: "x".repeat(size),
             sequence: tc.draw(gs::integers()),
-            members: Vec::new(),
+            producers: BoundProducers::default(),
         };
         assert_eq!(
-            PeerUpdateRequest::decode(&value.encode().unwrap()).unwrap(),
+            BindingUpdateRequest::decode(&value.encode().unwrap()).unwrap(),
             value
         );
     } else {

@@ -1,6 +1,6 @@
 ---
 title: Federation
-description: Run one Peppy stack across several machines. Declare core node links in a launcher, wire them with stack launch --place, and let producer links, pairings, and observations cross daemon boundaries.
+description: Run one Peppy stack across several machines. Declare core node links in a launcher, wire them with stack launch --place, and let producer links and the two directions of a contract cross daemon boundaries.
 sidebar:
   order: 19
 ---
@@ -32,9 +32,8 @@ compromise, or hand-roll a bridge between two independent stacks and give up
 Peppy's wiring, ordering, and lifecycle guarantees at the seam.
 
 **What Peppy provides:** one launcher describes both halves, one command starts
-them, producer links and pairings and observations all work across the boundary,
-and consumers still start after their producers no matter which machine each is
-on.
+them, contracts work across the boundary in both directions, and consumers still
+start after their producers no matter which machine each is on.
 
 **What it deliberately does not:** it does not make a network partition
 invisible. See [Ordering, degradation, and failure](#ordering-degradation-and-failure).
@@ -252,9 +251,8 @@ daemon serving it:
 ```
 
 (Abridged: the real output opens each section with a `Slice of launch ...`
-ownership line, and also carries a `Node stack` table, `Instance pairings` and
-`Dependencies` sections, and a `BINDINGS` column, all trimmed here to keep the
-placement visible.)
+ownership line, and also carries a `Node stack` table, a `Dependencies` section,
+and a `BINDINGS` column, all trimmed here to keep the placement visible.)
 
 Both slices report the same launch id and the same coordinator. That is what
 ties them together, and it is recorded on each slice rather than in the
@@ -285,34 +283,33 @@ links: { scene: "wrist_cam_inst" }
 Nothing at the point of use records which machine the producer sits on.
 Placement is declared once, on the instance. See [Node stack](/guides/node_stack/).
 
-**Pairing.** `deliberation` connects the policy and the planner. It is a
-pairing rather than two producer links because the relationship is genuinely
-bidirectional and exclusive: the policy pushes its situation up and escalates
-what it cannot solve, the planner pushes subgoals back down, and each side holds
-a pinned view of the other. Declaring the pair on one side covers both
-endpoints' slots. See [Pairing](/advanced_guides/pairing/).
+**Two-way contract.** `deliberation` connects the policy and the planner. The
+policy implements it: it gives its situation to every consumer, and tells in it
+what it cannot solve. The planner is the writer of the contract: it is the one
+node that sends subgoals back. The policy
+starts first and runs with no planner, so only the planner names the link:
 
-A pair is recorded on both machines, because only the daemon hosting a node can
-hand that node its peer. The later-starting side establishes the pair and asks
-the other daemon to record its half; if that is refused, the first side undoes
-its own, so a pair is never established on one machine and missing on the
-other.
+```json5 title="planner_inst (in the cloud)"
+links: { deliberation: "reflex_inst" }
+```
 
-**Observation.** The recorder taps the executor side of that pairing without
-joining it. An observer claims no slot and holds no peer, so it cannot perturb
-control however it behaves.
+The daemon of the policy keeps its write access, wherever the writer runs. It
+gives the write access to the planner when the two are linked, and ends it once
+the daemon of the planner says that the planner stopped, so a second writer on
+any machine is refused in between. See
+[Two-way contracts](/advanced_guides/two_way_contracts/).
 
-Because the source is not told its observers exist, it cannot report to them on
-its own. The launch works out which machines are watching each instance and
-tells that instance's daemon, which is what makes a source restart drop and
-redeclare a remote observer's subscription exactly as it does a local one.
+**Reader.** The recorder consumes the same contract and sends nothing in it. A
+reader needs no write access and holds up no writer, so the recorder cannot
+perturb control however it behaves, and it records the situations of the policy
+before the planner runs.
 
 **The bytes themselves.** The coordinator resolves every node in the launch,
 the ones placed elsewhere included: the named node, every transitive
-dependency, and every contract and pairing document any of their manifests
-reference. What crosses the boundary is that decision, pinned: the exact
-content it read, identified by fingerprint, plus the repository, commit, and
-published path it came from. A machine holding content with the same
+dependency, and every contract any of their manifests reference. What crosses
+the boundary is that decision, pinned: the exact content it read, identified by
+fingerprint, plus the repository, commit, and published path it came from. A
+machine holding content with the same
 fingerprint reuses its own copy, whichever repository it arrived from; one
 that does not fetches the pinned commit. No machine but the coordinator
 resolves a name, so a peer's cache freshness, repository priorities, and
@@ -368,12 +365,14 @@ so a two-machine launch is not two launches long.
 camera, the arm, and the policy on one daemon, so the 200 Hz loop is entirely
 local by construction.
 
-**Peppy does not guarantee instant notification of a partition.** A cleanly
-stopped or dead peer instance produces a cross-daemon dissolution notification,
-but an unreachable daemon cannot send one. A node whose correctness depends on
-freshness therefore owns a staleness watchdog. In the example that is
-`subgoal_ttl_ms`: a subgoal is authoritative for two seconds after the policy
-adopts it, and then the policy falls back to its own local behavior. The uplink
+**Peppy does not guarantee instant notification of a partition.** When the
+planner stops or crashes, its daemon says so to the daemon of the policy, and
+the turn of the planner ends. An unreachable daemon cannot say it, so the write
+access stays with the planner until its machine is back. A node whose
+correctness depends on freshness therefore owns a staleness watchdog. In the
+example that is `subgoal_ttl_ms`: a subgoal is authoritative for two seconds
+after the policy adopts it, and then the policy falls back to its own local
+behavior. The uplink
 is an *enhancement path*, not a dependency.
 
 **A launch reserves every participant before it touches anything.** Preflight

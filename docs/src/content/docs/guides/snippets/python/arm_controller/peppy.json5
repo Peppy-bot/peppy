@@ -3,21 +3,17 @@
   manifest: {
     name: "arm_controller",
     tag: "v1",
-    description: ["The controller role of arm_link:v1: it commands the joints of one arm and reads the state of its joints."],
+    description: ["Moves the joints of one arm from one waypoint to the next, from the state that the arm gives."],
     depends_on: {
-      pairings: [
-        // The complementary slot: this node plays the `controller` role of
-        // the same contract, and its slot points at one arm. `cardinality:
-        // "zero_or_one"` says it also runs with no arm behind the slot, so a
-        // deployment may write the slot vacant.
-        { name: "arm_link", tag: "v1", role: "controller", link_id: "arm", cardinality: "zero_or_one" },
+      contracts: [
+        // It commands the arm from its start to its stop, so its write access
+        // is `while_linked`, the default.
+        { name: "arm_link", tag: "v1", link_id: "arm" },
       ],
     },
   },
   interfaces: {
     topics: {
-      // The mirror image of the arm's block: this role emits the commands and
-      // consumes the states.
       emits: [
         { link_id: "arm", name: "joint_commands" },
       ],

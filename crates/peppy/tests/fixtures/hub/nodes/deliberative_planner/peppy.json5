@@ -5,14 +5,14 @@
     tag: "v1",
     description: ["A test node."],
     depends_on: {
-      // The same camera contract the policy consumes. Nothing here records
-      // which machine the camera runs on: placement is declared once, on the
-      // instance, and never repeated at the point of use.
       contracts: [
-        { name: "rgb_camera", tag: "v1", link_id: "scene" }
-      ],
-      pairings: [
-        { name: "deliberation", tag: "v1", role: "planner", link_id: "deliberation" }
+        // The same camera contract the policy consumes. Nothing here records
+        // which machine the camera runs on: placement is declared once, on the
+        // instance, and never repeated at the point of use.
+        { name: "rgb_camera", tag: "v1", link_id: "scene" },
+        // The executor this planner writes its subgoals to, for as long as the
+        // two are linked.
+        { name: "deliberation", tag: "v1", link_id: "deliberation", write_access: "while_linked" }
       ]
     },
     labels: ["planner"]

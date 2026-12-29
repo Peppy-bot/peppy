@@ -120,11 +120,8 @@ pub struct ValidatedBindings {
 /// they happen to match. Nothing about the authoring surface changes, because
 /// placement is declared once on the instance and looked up here.
 ///
-/// This validator owns only the producer-binding slots
-/// (`depends_on.{nodes,contracts}`). A `links` key naming a pairing/observer
-/// slot, or naming no slot at all, is skipped here; pairing/observer
-/// resolution and the unified unknown-key report (`validate_link_slots`) own
-/// those.
+/// A `links` key naming no declared slot is skipped here: the unknown-key
+/// report (`validate_link_slots`) owns it.
 ///
 /// Rules enforced:
 /// 1. Only `links` keys equal to a declared `depends_on.{nodes,contracts}`
@@ -222,11 +219,8 @@ fn resolve_instance_slots(
     let mut resolved: SlotBindings = BTreeMap::new();
 
     for (binding_key, value) in &instance.links {
-        // Only producer-binding keys are ours. A key naming a
-        // pairing/observer slot is handled by its own validator, and a
-        // key naming no slot at all is reported once by
-        // `validate_link_slots`; both are skipped here rather than
-        // re-reported per mechanism.
+        // A key naming no slot at all is reported once by
+        // `validate_link_slots`.
         let Some(slot) = declared_slots.get(binding_key.as_str()).copied() else {
             continue;
         };
@@ -455,8 +449,8 @@ fn check_copy_addressing(
 }
 
 /// Rule 2: does the binding selection satisfy the slot's declared cardinality?
-/// The shape rule itself is [`check_cardinality_shape`], shared with observer
-/// slots; this only speaks it in producer-binding vocabulary.
+/// The shape rule itself is [`check_cardinality_shape`]; this names the slot
+/// and the instance that break it.
 fn check_value_matches_cardinality(
     slot: &SlotMeta<'_>,
     selection: &Selection,
@@ -2078,28 +2072,6 @@ mod tests {
             slot_binding(&out, "uvc_cons", "feed"),
             at_slot("multi_prod", "uvc")
         );
-    }
-
-    /// Pairing slots are not binding slots: a required pairing slot with
-    /// no binding produces no error and no slot entry here (the pairing
-    /// validator owns that surface).
-    #[test]
-    fn pairing_slots_are_invisible_to_binding_validation() {
-        let cons_instances = parse_instances(r#"[{ instance_id: "ctrl_1" }]"#);
-        let depends_on = parse_depends_on(
-            r#"{
-                pairings: [{ name: "arm_link", tag: "v1", role: "controller", link_id: "arm" }]
-            }"#,
-        );
-        let items = vec![item(
-            "arm_controller",
-            "v1",
-            &cons_instances,
-            Some(&depends_on),
-        )];
-        let out = validate_bindings(&items, &all_local(), &no_copies());
-        assert!(out.errors.is_empty(), "unexpected errors: {:?}", out.errors);
-        assert!(out.slot_bindings.is_empty());
     }
 
     /// Stamping: every producer reference the validator emits carries the core

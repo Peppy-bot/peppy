@@ -6,6 +6,9 @@ use std::collections::HashSet;
 use std::path::Path;
 use tracing::info;
 
+/// The id of the retired default `pairings-hub`. No other default takes it.
+const RETIRED_PAIRINGS_HUB_ID: u64 = 1004;
+
 const DEFAULT_REPOS_TEMPLATE: &str = include_str!("../../../assets/default_repositories.json5");
 
 /// Outcome of [`ensure_default_repos`].
@@ -13,8 +16,9 @@ const DEFAULT_REPOS_TEMPLATE: &str = include_str!("../../../assets/default_repos
 pub enum InitOutcome {
     /// File did not exist; default template was written verbatim.
     Created,
-    /// File already existed; the given number of missing default entries were appended.
-    Updated { added: usize },
+    /// File already existed; the given numbers of missing default entries
+    /// and of retired ones were appended and removed.
+    Updated { added: usize, removed: usize },
 }
 
 /// Writes the bundled default template as `repositories.json5` in
@@ -35,8 +39,8 @@ fn default_entries() -> Result<Vec<Value>> {
     })
 }
 
-/// Ensures `repositories.json5` exists and contains every entry from the
-/// bundled default template.
+/// Ensures `repositories.json5` exists, contains every entry from the
+/// bundled default template, and holds no default that peppy retired.
 ///
 /// - If the file does not exist, the default template is written verbatim
 ///   so its comments and formatting are preserved (see
@@ -47,6 +51,8 @@ fn default_entries() -> Result<Vec<Value>> {
 ///   that slot regardless of its `type`, `url`, or `ref`, so users who
 ///   change a default's branch (or repoint it entirely) never get the
 ///   default re-added alongside their edit.
+/// - If the file exists, the retired default `pairings-hub` is removed (see
+///   [`is_retired_default`]).
 ///
 /// Runs at daemon startup and is also exposed via `peppy repo init` so
 /// users can resync after upgrading peppy without restarting the daemon.
@@ -67,18 +73,55 @@ pub fn ensure_default_repos(peppy_dirs: &PeppyDirs) -> Result<InitOutcome> {
     let mut existing: Vec<Value> = json5::from_str(&content).map_err(|e| {
         core_node_api::Error::Decoding(format!("failed to parse repositories.json5: {e}"))
     })?;
+    let listed = existing.len();
+    existing.retain(|entry| !is_retired_default(entry));
+    let removed = listed - existing.len();
     let added = append_missing_defaults(&mut existing, default_entries()?);
-    if added == 0 {
-        return Ok(InitOutcome::Updated { added: 0 });
+    if added == 0 && removed == 0 {
+        return Ok(InitOutcome::Updated { added, removed });
     }
 
     existing.sort_by_key(|e| repo_entry_id(e).unwrap_or(0));
     write_repo_entries(&repos_path, &existing, "repositories")?;
-    info!(
-        "Added {added} missing default {} to repositories.json5",
-        repository_noun(added)
-    );
-    Ok(InitOutcome::Updated { added })
+    if added > 0 {
+        info!(
+            "Added {added} missing default {} to repositories.json5",
+            repository_noun(added)
+        );
+    }
+    if removed > 0 {
+        info!(
+            "Removed {removed} retired default {} from repositories.json5",
+            repository_noun(removed)
+        );
+    }
+    Ok(InitOutcome::Updated { added, removed })
+}
+
+/// Whether `entry` is the `pairings-hub` default, whatever its `ref`. An
+/// entry with the same id and another repository belongs to the user, and so
+/// does a `pairings-hub` entry with another id.
+fn is_retired_default(entry: &Value) -> bool {
+    repo_entry_id(entry) == Some(RETIRED_PAIRINGS_HUB_ID)
+        && entry
+            .get("url")
+            .and_then(Value::as_str)
+            .is_some_and(names_pairings_hub)
+}
+
+/// Whether `url` reads `Peppy-bot/pairings-hub` from GitHub, over HTTPS or
+/// SSH.
+fn names_pairings_hub(url: &str) -> bool {
+    let path = [
+        "https://github.com/",
+        "ssh://git@github.com/",
+        "git@github.com:",
+    ]
+    .into_iter()
+    .find_map(|host| url.strip_prefix(host));
+    path.map(|path| path.trim_end_matches('/'))
+        .map(|path| path.strip_suffix(".git").unwrap_or(path))
+        .is_some_and(|path| path.eq_ignore_ascii_case("Peppy-bot/pairings-hub"))
 }
 
 /// Appends each default entry whose `id` no existing entry holds, and
@@ -210,7 +253,13 @@ mod tests {
 
         // Nothing needs adding when the file already holds every default, and
         // the file is left byte-for-byte unchanged.
-        assert_eq!(outcome, InitOutcome::Updated { added: 0 });
+        assert_eq!(
+            outcome,
+            InitOutcome::Updated {
+                added: 0,
+                removed: 0
+            }
+        );
         let content_after = std::fs::read_to_string(&repos_path).unwrap();
         assert_eq!(
             content_before, content_after,
@@ -331,5 +380,124 @@ mod tests {
             has_git_url(&after, "https://github.com/Peppy-bot/launchers-hub.git"),
             "init should re-add a removed default"
         );
+    }
+
+    /// The `repositories.json5` that peppy v0.31.1 leaves on a machine whose
+    /// user added the private hubs, with `pairings_url` and `pairings_ref`
+    /// in the default entry of `pairings-hub`.
+    fn upgraded_file(pairings_url: &str, pairings_ref: &str) -> String {
+        format!(
+            r#"[
+  {{ "id": 1000, "type": "git", "url": "https://github.com/Peppy-bot/nodes-hub.git", "ref": "@{{peppy-release}}" }},
+  {{ "id": 1001, "type": "git", "url": "https://github.com/Peppy-bot/launchers-hub.git", "ref": "@{{peppy-release}}" }},
+  {{ "id": 1002, "type": "git", "url": "https://github.com/Peppy-bot/contracts-hub.git", "ref": "@{{peppy-release}}" }},
+  {{ "id": 1003, "type": "git", "url": "https://github.com/Peppy-bot/mcp-hub.git", "ref": "@{{peppy-release}}" }},
+  {{ "id": 1004, "type": "git", "url": "{pairings_url}", "ref": "{pairings_ref}" }},
+  {{ "id": 2000, "type": "git", "url": "git@github.com:Peppy-bot/private-nodes-hub.git", "ref": "@{{peppy-release}}" }},
+  {{ "id": 2004, "type": "git", "url": "git@github.com:Peppy-bot/private-pairings-hub.git", "ref": "@{{peppy-release}}" }}
+]"#
+        )
+    }
+
+    fn ids(repos: &[Value]) -> Vec<u64> {
+        repos.iter().filter_map(repo_entry_id).collect()
+    }
+
+    #[test]
+    fn an_upgrade_removes_the_default_pairings_hub_once() {
+        for (url, git_ref) in [
+            (
+                "https://github.com/Peppy-bot/pairings-hub.git",
+                "@{peppy-release}",
+            ),
+            ("https://github.com/Peppy-bot/pairings-hub", "main"),
+            ("git@github.com:Peppy-bot/pairings-hub.git", "main"),
+            (
+                "ssh://git@github.com/Peppy-bot/pairings-hub.git",
+                "feat/deliberation",
+            ),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let peppy_dirs = PeppyDirs::new(tmp.path());
+            write_repos(&peppy_dirs, &upgraded_file(url, git_ref));
+            let kept: Vec<Value> = read_repos(&peppy_dirs)
+                .into_iter()
+                .filter(|entry| repo_entry_id(entry) != Some(1004))
+                .collect();
+
+            assert_eq!(
+                ensure_default_repos(&peppy_dirs).unwrap(),
+                InitOutcome::Updated {
+                    added: 0,
+                    removed: 1
+                },
+                "{url}"
+            );
+            assert_eq!(read_repos(&peppy_dirs), kept, "{url}");
+
+            let written = std::fs::read(repositories_list_path(&peppy_dirs)).unwrap();
+            assert_eq!(
+                ensure_default_repos(&peppy_dirs).unwrap(),
+                InitOutcome::Updated {
+                    added: 0,
+                    removed: 0
+                },
+                "{url}"
+            );
+            assert_eq!(
+                std::fs::read(repositories_list_path(&peppy_dirs)).unwrap(),
+                written,
+                "a second start leaves the file as it is"
+            );
+        }
+    }
+
+    #[test]
+    fn an_upgrade_adds_a_missing_default_and_removes_the_retired_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let peppy_dirs = PeppyDirs::new(tmp.path());
+        write_repos(
+            &peppy_dirs,
+            r#"[
+                { "id": 1000, "type": "git", "url": "https://github.com/Peppy-bot/nodes-hub.git", "ref": "main" },
+                { "id": 1001, "type": "git", "url": "https://github.com/Peppy-bot/launchers-hub.git", "ref": "main" },
+                { "id": 1002, "type": "git", "url": "https://github.com/Peppy-bot/contracts-hub.git", "ref": "main" },
+                { "id": 1004, "type": "git", "url": "https://github.com/Peppy-bot/pairings-hub.git", "ref": "main" }
+            ]"#,
+        );
+
+        assert_eq!(
+            ensure_default_repos(&peppy_dirs).unwrap(),
+            InitOutcome::Updated {
+                added: 1,
+                removed: 1
+            }
+        );
+        assert_eq!(ids(&read_repos(&peppy_dirs)), [1000, 1001, 1002, 1003]);
+    }
+
+    #[test]
+    fn an_entry_of_the_user_survives_the_retirement_of_pairings_hub() {
+        for entry in [
+            r#"{ "id": 1004, "type": "git", "url": "https://github.com/acme/pairings-hub.git", "ref": "main" }"#,
+            r#"{ "id": 1004, "type": "git", "url": "https://gitlab.com/Peppy-bot/pairings-hub.git" }"#,
+            r#"{ "id": 1004, "type": "git", "url": "git@github.com:Peppy-bot/private-pairings-hub.git" }"#,
+            r#"{ "id": 1004, "type": "fs", "path": "/home/me/pairings-hub" }"#,
+            r#"{ "id": 7, "type": "git", "url": "https://github.com/Peppy-bot/pairings-hub.git", "ref": "main" }"#,
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let peppy_dirs = PeppyDirs::new(tmp.path());
+            write_repos(&peppy_dirs, &format!("[{entry}]"));
+            let entry: Value = json5::from_str(entry).unwrap();
+
+            ensure_default_repos(&peppy_dirs).unwrap();
+
+            assert!(read_repos(&peppy_dirs).contains(&entry), "{entry}");
+        }
+    }
+
+    #[test]
+    fn no_default_takes_the_retired_id() {
+        assert_eq!(ids(&default_entries().unwrap()), [1000, 1001, 1002, 1003]);
     }
 }

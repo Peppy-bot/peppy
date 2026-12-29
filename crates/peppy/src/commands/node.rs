@@ -376,15 +376,14 @@ pub enum NodeCommands {
         #[arg(long, value_name = "N", requires = "restart", allow_negative_numbers = true, value_parser = run::parse_max_restarts)]
         max_restarts: Option<NonZeroU32>,
         /// Link a `link_id` from this node's `depends_on` to a target:
-        /// `KEY@TARGET`. One flag for every link kind: a node (TARGET is its
-        /// `instance_id`), a contract (TARGET is the
-        /// `instance_id[/slot[/endpoint]]` that implements it), a pairing
-        /// (TARGET is a peer `instance_id[/peer_link_id]`), or an observer
-        /// source (TARGET is a source `instance_id[/source_link_id]`).
-        /// Repeatable across slots (`--link a@p1 --link b@p2`) or
-        /// comma-separated (`--link a@p1,b@p2`); repeating a KEY accumulates a multi-cardinality slot's set in flag
-        /// order, on every link kind, and is rejected on a scalar `one` /
-        /// `zero_or_one` slot. Only valid alongside `--run`: without a
+        /// `KEY@TARGET`. One flag for both link kinds: a node (TARGET is its
+        /// `instance_id`) or a contract (TARGET is the
+        /// `instance_id[/slot[/endpoint]]` that implements it). Repeatable
+        /// across slots (`--link a@p1 --link b@p2`) or comma-separated
+        /// (`--link a@p1,b@p2`); repeating a KEY accumulates a
+        /// multi-cardinality slot's set in flag order, on both link kinds, and
+        /// is rejected on a scalar `one` / `zero_or_one` slot. Only valid
+        /// alongside `--run`: without a
         /// chained run there is no instance to apply the links to, so
         /// `requires = "run"` rejects the combination at parse time. Validation
         /// is shared with `peppy node run`; see `validate_and_run_instance`.
@@ -536,7 +535,7 @@ pub enum NodeCommands {
         #[arg(long, value_name = "N", requires = "restart", allow_negative_numbers = true, value_parser = run::parse_max_restarts)]
         max_restarts: Option<NonZeroU32>,
         /// Link a `link_id` from this node's `depends_on` to a target:
-        /// `KEY@TARGET`. One flag for every link kind, repeatable across slots
+        /// `KEY@TARGET`. One flag for both link kinds, repeatable across slots
         /// (`--link a@p1 --link b@p2`) or comma-separated (`--link a@p1,b@p2`);
         /// repeating a KEY accumulates a multi-cardinality slot's set in flag
         /// order and is rejected on a scalar `one` / `zero_or_one` slot. For a
@@ -544,12 +543,8 @@ pub enum NodeCommands {
         /// For a contract, TARGET is the `instance_id` that implements it,
         /// `instance_id/slot` when several of its slots do, and
         /// `instance_id/slot/endpoint` for a slot that offers named endpoints,
-        /// as in `sim_inst/rgb_cameras/alpha.wrist_left`. For a pairing or
-        /// observer link, TARGET is a peer/source `instance_id[/link_id]`,
-        /// where the `/link_id` suffix disambiguates when the target plays the
-        /// role through several slots. A slot left
-        /// unlinked aborts the run unless it is a `zero_or_more` producer or
-        /// observer slot.
+        /// as in `sim_inst/rgb_cameras/alpha.wrist_left`. A slot left
+        /// unlinked aborts the run unless it is a `zero_or_more` slot.
         #[arg(
             long = "link",
             value_delimiter = ',',
@@ -561,10 +556,8 @@ pub enum NodeCommands {
         /// Valid on a slot the node's manifest declares
         /// `cardinality: "zero_or_one"`. Repeatable. The reason is free prose (no
         /// comma splitting) and travels with the instance, so an operator
-        /// reading the running stack sees the same sentence. The instance boots
-        /// with the slot silent (no wire traffic) until a later start resolves
-        /// it: for a pairing, via `--link <peer_slot>@<this_instance>/<SLOT>`
-        /// from the peer.
+        /// reading the running stack sees the same sentence. The instance runs
+        /// with the slot empty.
         #[arg(
             long = "vacant-link",
             value_name = "SLOT=<why>",
@@ -687,10 +680,9 @@ pub enum NodeCommands {
         #[arg(value_name = "INSTANCE_ID[/SLOT[/ENDPOINT]]")]
         target: LinkTarget,
         /// The topic: `<slot>.<topic>` for a topic that the node emits
-        /// through the slot `<slot>` of its manifest (a contract that it
-        /// implements, or a pairing that it plays a role of), the name alone
-        /// for a topic of the node's own, or for the one topic of the
-        /// instance that has it
+        /// through the slot `<slot>` of its manifest, the name alone for a
+        /// topic of the node's own, or for the one topic of the instance that
+        /// has it
         topic: String,
     },
     /// Print the interfaces of a running instance with the message formats
@@ -960,7 +952,6 @@ mod tests {
             state,
             healthy: true,
             slot_bindings: BTreeMap::new(),
-            pairing_slots: BTreeMap::new(),
             endpoints: Vec::new(),
             flagged_topics: Vec::new(),
             unready_links: Vec::new(),
@@ -1364,7 +1355,7 @@ mod tests {
         assert!(msg.contains("KEY@TARGET"), "msg: {msg}");
     }
 
-    // ── --link (pairing/observer form) / --vacant-link ───────────────────
+    // ── --link (pinned form) / --vacant-link ─────────────────────────────
 
     #[test]
     fn link_kv_parses_plain_and_pinned_targets() {
@@ -1468,10 +1459,9 @@ mod tests {
     }
 
     /// Repeated `--link KEY` occurrences accumulate the slot's target set in
-    /// flag order (the check against the slot kind and cardinality happens
-    /// later in the validators); only the exact same `KEY@TARGET` pair twice
-    /// is a hard error here. A repeated key on a pairing/observer slot
-    /// survives this stage and is rejected downstream as a multi-target value.
+    /// flag order (the check against the cardinality of the slot happens
+    /// later in the validators); only the exact same `KEY@TARGET` twice is a
+    /// hard error here.
     #[test]
     fn repeated_link_keys_accumulate_and_exact_duplicates_are_rejected() {
         let flags = |targets: &[&str]| {

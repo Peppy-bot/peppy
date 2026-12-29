@@ -11,11 +11,11 @@ use core_node_api::encoding::{CopyReference, LaunchWord, LauncherOrigin};
 use daemon_config::consts::PeppyDirs;
 use daemon_config::launcher::DeploymentTargets;
 use daemon_config::launcher::{
-    AlreadyPairedSlots, BindingValidationItem, ClockIncarnations, ComposedLaunch, CopyMembership,
-    Deployment, DeploymentInstance, DeploymentSource, ExternallyCoveredSlots, MemberAddressing,
-    PairingValidationItem, PeppyLauncher, Placements, PreparedLauncher, Requirement,
-    ResolvedClocks, ScopeCheck, Starter, UnitSelection, VariableNeeds, check_daemon_scopes,
-    instance_restart, resolve_clocks, resolve_restart, restart_request_of, validate_link_plan,
+    BindingValidationItem, ClockIncarnations, ComposedLaunch, CopyMembership, Deployment,
+    DeploymentInstance, DeploymentSource, MemberAddressing, PeppyLauncher, Placements,
+    PreparedLauncher, Requirement, ResolvedClocks, ScopeCheck, Starter, UnitSelection,
+    VariableNeeds, check_daemon_scopes, instance_restart, resolve_clocks, resolve_restart,
+    restart_request_of, validate_link_plan,
 };
 use daemon_config::repository::EntryOrigin;
 use serde::{Deserialize, Serialize};
@@ -98,9 +98,9 @@ pub(super) fn resolve(launcher_config_path: PathBuf, input: ResolveInput) -> Res
 /// when the shell that launches holds them, and each instance with launch
 /// variables that the launch can place off the coordinator (see
 /// [`report_launch_variables`]). The plan is then held to the
-/// launch-time link rules that need no daemon: slot-key and
-/// vacancy legality, and the pairing rules, coverage included, so a launcher that leaves a `zero_or_one` pairing slot neither
-/// paired nor vacant fails here instead of minutes later at launch. The
+/// launch-time link rules, which need no daemon, so a launcher that leaves a
+/// `zero_or_one` slot neither linked nor vacant fails here instead of minutes
+/// later at launch. The
 /// node manifests come from this machine's nodes cache, a git-backed one out
 /// of the checkout the caches materialized for it; when one is not readable
 /// locally the check is skipped and says so, because a partial item list
@@ -832,18 +832,15 @@ struct CheckedManifest {
     manifest: Rc<SourceManifest>,
 }
 
-/// Hold the flat plan to the launch-time link rules a client can check: the
-/// cross-family slot-key and vacancy rules, then the pairing rules, after
+/// Hold the flat plan to the launch-time link rules, after
 /// [`report_clocks_and_restarts`] has reported every instance's clock and
-/// policy. Both validators read only the flat launcher and the deployed nodes'
-/// manifests, so they run here without a daemon; the contract-binding rules
-/// stay launch-only because satisfying them can involve the root node, which
-/// only the daemon knows.
+/// policy. The rules read only the flat launcher and the deployed nodes'
+/// manifests, so they run here without a daemon.
 ///
 /// Manifests come from `sources`: the nodes cache, a git-backed entry's from
 /// the checkout the caches materialized for it. The check runs only when every
-/// deployed node's manifest is readable on this machine: the pairing rules
-/// judge links by both endpoints' declarations, so validating a partial item
+/// deployed node's manifest is readable on this machine: the rules judge
+/// links by both endpoints' declarations, so validating a partial item
 /// list would trade missed errors for false ones. When something is missing
 /// the report says which check was skipped and why, so a clean exit is never
 /// mistaken for a validated plan.
@@ -917,44 +914,11 @@ fn check_link_plan(
             addressing: &checked.manifest.addressing,
         })
         .collect();
-    let pairing_items: Vec<PairingValidationItem<'_>> = manifests
-        .iter()
-        .map(|checked| PairingValidationItem {
-            node_name: &checked.manifest.name,
-            node_tag: &checked.manifest.tag,
-            instances: &flat.deployments[checked.index].instances,
-            pairing_deps: checked
-                .manifest
-                .config
-                .manifest
-                .depends_on
-                .as_ref()
-                .map_or_default(|d| d.pairings.as_slice()),
-            observer_deps: checked
-                .manifest
-                .config
-                .manifest
-                .depends_on
-                .as_ref()
-                .map_or_default(|d| d.pairing_observers.as_slice()),
-            preexisting: false,
-        })
-        .collect();
-    // A preview starts nothing, so no slot is already claimed and none is
-    // covered outside the plan this reads.
-    let validated = validate_link_plan(
-        &binding_items,
-        &pairing_items,
-        &AlreadyPairedSlots::new(),
-        &ExternallyCoveredSlots::new(),
-        &placements,
-        copies,
-        &clocks,
-    );
+    let validated = validate_link_plan(&binding_items, &placements, copies, &clocks);
     if validated.errors.is_empty() {
         report.push(format!(
-            "link rules hold: slot keys, vacancies, pairing coverage, observation sources and \
-             clock agreement checked over {} node manifest(s)",
+            "link rules hold: slot keys, vacancies, bindings, writers and clock agreement checked \
+             over {} node manifest(s)",
             manifests.len()
         ));
         return Ok(());

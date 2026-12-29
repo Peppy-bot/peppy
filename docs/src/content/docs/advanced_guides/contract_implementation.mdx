@@ -213,12 +213,12 @@ This is the point of the explicit-entry design: the node's `peppy.json5` shows w
 
 #### link_id rules
 
-Implements link_ids share one flat namespace with `depends_on.{nodes,contracts,daemon,pairings,pairing_observers}` link_ids; a collision is rejected at parse time. Direction matters:
+Implements link_ids share one flat namespace with `depends_on.{nodes,contracts,daemon}` link_ids; a collision is rejected at parse time. Direction matters:
 
 - `services.exposes` and `actions.exposes` may only reference a `manifest.implements` slot.
-- `topics.emits` may reference a `manifest.implements` slot, a `depends_on.pairings` slot, because a [pairing](/advanced_guides/pairing/) role produces the document's topics as well as consuming them, or a `depends_on.contracts` slot, naming a topic that a [consumer of the contract emits](/advanced_guides/two_way_contracts/).
-- `services.consumes` and `actions.consumes` may only reference a `depends_on.{nodes,contracts}` slot; a pairing document declares topics only, so it exposes no service or action to consume.
-- `topics.consumes` may additionally reference a `depends_on.pairings` slot, naming a topic the counterpart role emits, a `depends_on.pairing_observers` slot, naming a topic the observed role emits, or a `manifest.implements` slot, naming a topic that a consumer of the contract emits.
+- `topics.emits` may reference a `manifest.implements` slot, or a `depends_on.contracts` slot, naming a topic that a [consumer of the contract emits](/advanced_guides/two_way_contracts/).
+- `services.consumes` and `actions.consumes` may only reference a `depends_on.{nodes,contracts}` slot.
+- `topics.consumes` may additionally reference a `manifest.implements` slot, naming a topic that a consumer of the contract emits.
 
 Pick semantic short names for implements link_ids (`cam`, `collision`, `hw_ready`, `moves`), matching the consumer-side style, rather than echoing the contract name.
 
@@ -274,7 +274,7 @@ the document already fixes the length at 3
 
 A coverage failure on the slot is reported first; refinements are checked once the slot lists the right members. The block's own structure (a leaf that is exactly `$length`, no empty block, no shape modifier such as `$type` inside it) is checked at parse time, and `refine` on a native entry is rejected there as well: a native entry owns its shape and sets `$length` in its own `message_format`.
 
-Refinement works the same way on the consuming side: a `depends_on.contracts` entry in `topics.consumes`, `services.consumes`, or `actions.consumes` may carry the same `refine` block, for a consumer that knows the device it will be bound to. A `depends_on.nodes` entry may not: a node dependency resolves to the producer's native shape, which is taken as is. Pairing-backed entries refine their pairing document's topics the same way; see [Pairing](/advanced_guides/pairing/#refining-the-pairings-generic-arrays).
+Refinement works the same way on the consuming side: a `depends_on.contracts` entry in `topics.consumes`, `services.consumes`, or `actions.consumes` may carry the same `refine` block, for a consumer that knows the device it will be bound to. A `depends_on.nodes` entry may not: a node dependency resolves to the producer's native shape, which is taken as is.
 
 ### 3. A consumer that depends on the contract
 
@@ -401,7 +401,7 @@ An instance id alone is enough when one `implements` slot of the instance fits. 
 
 ### One slot per implementing producer
 
-How many implementing producers a slot binds is its declared [cardinality](/advanced_guides/topics/#dependency-cardinality): exactly one by default, at most one for `zero_or_one`, an application-selected set for `one_or_more` / `zero_or_more`. A consumer that reads from several implementing producers can either declare one contract slot per producer (giving each a distinct role in code) or one multi-cardinality slot bound to the whole set behind a single API. Both keep contract slots the natural shape for many-to-one consumption whose membership the application controls: telemetry, monitoring, any consumer that reads data from a launch-chosen set of producers. Every declared `one` / `one_or_more` slot must be bound, and a `zero_or_one` slot is bound or declared vacant; a launch that leaves one unfulfilled is rejected. (For an exclusive 1:1 bidirectional relationship between two specific instances, use a [pairing](/advanced_guides/pairing/) instead.)
+How many implementing producers a slot binds is its declared [cardinality](/advanced_guides/topics/#dependency-cardinality): exactly one by default, at most one for `zero_or_one`, an application-selected set for `one_or_more` / `zero_or_more`. A consumer that reads from several implementing producers can either declare one contract slot per producer (giving each a distinct role in code) or one multi-cardinality slot bound to the whole set behind a single API. Both keep contract slots the natural shape for many-to-one consumption whose membership the application controls: telemetry, monitoring, any consumer that reads data from a launch-chosen set of producers. Every declared `one` / `one_or_more` slot must be bound, and a `zero_or_one` slot is bound or declared vacant; a launch that leaves one unfulfilled is rejected. (A consumer that also commands the producer, as a controller commands its arm, does so through the same slot: see [Two-way contracts](/advanced_guides/two_way_contracts/).)
 
 ```json5
 manifest: {
@@ -734,12 +734,12 @@ these links let instances call each other in a circle, in which each can wait fo
 ### What counts as a circle
 
 - **The links count, not the nodes.** The check follows the links of the instances. A node may call the contract that it implements on another instance, as a relay does with the device behind it, and several instances of one node may call each other in a chain. Only a chain that leads back to its start is refused.
-- **Topics never count.** A link whose slot consumes topics only makes nobody wait, so the two nodes above may read each other's topics. [Pairings](/advanced_guides/pairing/) rely on it.
+- **Topics never count.** A link whose slot consumes topics only makes nobody wait, so the two nodes above may read each other's topics.
 - **Commands do not count.** A consumer that [emits a topic of the contract](/advanced_guides/two_way_contracts/) waits for no answer to it.
 
 ### How to fix it
 
-If the two instances need data from each other, make at least one direction a **topic**: a subscription never waits for its publisher. If they form an exclusive 1:1 relationship, model both directions as a [pairing](/advanced_guides/pairing/). See [Why topics only?](/advanced_guides/pairing/#why-topics-only) for the reasons behind the difference.
+If the two instances need data from each other, make at least one direction a **topic**: a subscription never waits for its publisher. If one of them commands the other, give them one [two-way contract](/advanced_guides/two_way_contracts/): the commands are a topic of its consumer, and the measurements are a topic of its implementer.
 
 ## What contract implementation is not
 

@@ -1,11 +1,8 @@
-"""Watches the executor side of a `deliberation` pairing without joining it.
+"""Reads the executor of a `deliberation` contract without writing to it.
 
-An observer claims no endpoint and holds no peer, and the executor is not told
-this node exists, so however this node behaves it cannot perturb what it is
-recording. It observes across a machine boundary in the split-compute launcher,
-and nothing in this file reflects that: what differs is invisible from this side,
-because the source's lifecycle transitions arrive as notifications from the
-source's own daemon.
+A reader needs no write access, so however this node behaves it cannot perturb
+what it is recording. It reads across a machine boundary in the split-compute
+launcher, and nothing in this file reflects that.
 
 It writes no dataset. The samples it counts are the evidence that the chain is
 live end to end.
@@ -14,41 +11,29 @@ live end to end.
 import asyncio
 
 from peppygen import NodeBuilder, NodeRunner
-from peppygen.paired_topics.observed_execution import situation
+from peppygen.consumed_topics.execution import situation
 from peppygen.parameters import Parameters
 
 
 async def record(params: Parameters, node_runner: NodeRunner) -> None:
-    """Records every situation the observed executor publishes.
-
-    Subscribing before the source resolves is legal: the subscription is pinned
-    to the source instance and stays silent until it emits.
-    """
-    subscription = await situation.subscribe(node_runner)
-
+    """Records every situation the executor publishes."""
     captured = 0
     escalated = 0
-    while True:
-        received = await subscription.next()
-        if received is None:
-            break
-        source, message = received
-
+    async for executor, message in await situation.subscribe(node_runner):
         captured += 1
         if message.escalated:
             escalated += 1
 
         if captured == 1:
             print(
-                f"[episode_recorder] observing execution on "
-                f"{source.producer.core_node}/{source.producer.instance_id} "
-                f"via {source.source_link_id}",
+                f"[episode_recorder] recording execution on "
+                f"{executor.core_node}/{executor.instance_id}",
                 flush=True,
             )
         elif captured % params.report_every == 0:
             # `active_subgoal_id` is the field that proves the whole chain: it
             # originated on the planner, was adopted by the executor, and is
-            # read here by a node that is party to neither side.
+            # read here by a third node.
             print(
                 f"[episode_recorder] captured {captured} samples "
                 f"({escalated} escalated), servoing on subgoal "

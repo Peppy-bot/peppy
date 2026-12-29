@@ -309,8 +309,7 @@ pub enum StackBusy {
     /// a coordinator's change to this daemon's slice.
     Change,
     /// Node goals hold it: a node add, build, run, stop or removal, or a
-    /// restart, from its start through the pairs its new process asks for
-    /// again.
+    /// restart.
     NodeGoals,
 }
 

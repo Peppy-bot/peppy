@@ -41,9 +41,8 @@ pub struct RunAfterAddOptions {
     /// `peppy node run` takes.
     pub restart: config::node::RestartRequest,
     /// The `--link KEY@TARGET` and `--vacant-link SLOT=<why>` flags merged
-    /// into one slot map, unifying producer bindings, pairings, observer
-    /// sources and deliberate vacancies under one container. Classified by
-    /// slot kind and validated by the same launcher rules that gate
+    /// into one slot map, unifying producer bindings and deliberate vacancies
+    /// under one container. Validated by the same launcher rules that gate
     /// `peppy node run` via [`validate_and_run_instance`].
     pub links: BTreeMap<String, LinkValue>,
 }

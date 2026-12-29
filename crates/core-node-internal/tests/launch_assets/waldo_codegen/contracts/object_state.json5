@@ -1,10 +1,10 @@
 // The ground truth of the objects a simulation engine spawned through
 // scene_control: where each one is right now and how fast it moves,
 // streamed on the engine's own state cadence. A consumer can judge a
-// task from this (the cube came to rest in the tray) without holding a
-// pairing or polling get_objects_list. Object ids are the ones
-// scene_control minted; a message carries one record per spawned object,
-// whatever its physics, and an empty list when nothing is spawned.
+// task from this (the cube came to rest in the tray) without polling
+// get_objects_list. Object ids are the ones scene_control minted; a
+// message carries one record per spawned object, whatever its physics,
+// and an empty list when nothing is spawned.
 //
 // Ground truth is a debugging surface and stays inside the peppy
 // framework: harness tests, recorders and the evaluation of a trained

@@ -22,9 +22,8 @@ pub(crate) use refresh::{
 };
 pub(crate) use remove::listen_for_repo_remove;
 pub use search::{
-    Consumer, Implementer, IndexedNode, MatchedItem, Observer, Participant, PinStatus,
-    PublishedDoc, SearchOutcome, SearchQuery, SearchReport, ShowOutcome, SlotPeers,
-    search_repo_items, show_repo_items,
+    Consumer, Implementer, IndexedNode, MatchedItem, PinStatus, PublishedDoc, SearchOutcome,
+    SearchQuery, SearchReport, ShowOutcome, search_repo_items, show_repo_items,
 };
 
 use crate::services::keyed_lock::KeyedLocks;

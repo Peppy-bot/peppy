@@ -14,7 +14,7 @@
 use super::super::common::NodeTree;
 use super::super::testgen::{
     DepLinkSpec, EmittedSpec, ExposedActionSpec, ExposedServiceSpec, FIXTURE_CORE_NODE,
-    FIXTURE_INSTANCE_ID, ObservedLinkSpec, PairingLinkSpec, TargetSpec, TestGenRegistry,
+    FIXTURE_INSTANCE_ID, TargetSpec, TestGenRegistry,
 };
 use super::PythonGenerator;
 use super::code_builder::{PythonCodeBuilder, python_string_literal};
@@ -50,10 +50,6 @@ fn publisher_readiness_lines(
     ];
     match addressee {
         None => {}
-        Some(Addressee::Peer { link_id, peer }) => {
-            lines.push(format!("    link_id={link_id:?},"));
-            lines.push(format!("    peer={peer},"));
-        }
         Some(Addressee::Device(device)) => lines.push(format!("    device={device},")),
         Some(Addressee::ReadersOf(slot)) => lines.push(format!("    link_id={slot:?},")),
     }
@@ -63,15 +59,13 @@ fn publisher_readiness_lines(
 
 /// Who a topic of the node addresses, as Python expressions.
 enum Addressee<'a> {
-    /// The peer of the node's pairing slot `link_id`.
-    Peer { link_id: &'a str, peer: &'a str },
     /// The device that the node writes to.
     Device(&'a str),
     /// The readers of the endpoint of the implementation slot.
     ReadersOf(&'a str),
 }
 
-/// `attr=local` kwargs for one mocks group: every local binding is the
+/// `attr=local` kwargs for a namespace class: every local binding is the
 /// group-prefixed attr (`dep_x = ...`), so the pair derives from the attr
 /// alone instead of being tracked in a parallel vector.
 fn mock_kwargs(attrs: &[String], prefix: &str) -> String {
@@ -1061,8 +1055,6 @@ fn render_harness(
 
     let mut parts = HarnessParts::default();
     let mut dep_attrs: Vec<String> = Vec::new();
-    let mut pairing_attrs: Vec<String> = Vec::new();
-    let mut observed_attrs: Vec<String> = Vec::new();
 
     for (link_id, spec) in &registry.deps {
         let attr = sanitize_python_module_name(link_id);
@@ -1074,30 +1066,6 @@ fn render_harness(
         let local = format!("dep_{attr}");
         render_dep_harness_parts(link_id, spec, &attr, &alias, &local, &mut parts);
         dep_attrs.push(attr);
-    }
-
-    for (link_id, spec) in &registry.pairings {
-        let attr = sanitize_python_module_name(link_id);
-        let alias = format!("_pair_{attr}");
-        builder.add_import(&production_import_line(
-            &production_module_path("mock", &["pairings", link_id]),
-            &alias,
-        ));
-        let local = format!("pair_{attr}");
-        render_pairing_harness_parts(link_id, spec, &attr, &alias, &local, &mut parts);
-        pairing_attrs.push(attr);
-    }
-
-    for (link_id, spec) in &registry.observed {
-        let attr = sanitize_python_module_name(link_id);
-        let alias = format!("_obs_{attr}");
-        builder.add_import(&production_import_line(
-            &production_module_path("mock", &["observed", link_id]),
-            &alias,
-        ));
-        let local = format!("obs_{attr}");
-        render_observed_harness_parts(link_id, spec, &attr, &alias, &local, &mut parts);
-        observed_attrs.push(attr);
     }
 
     // Emitted-topic subscriptions: opened on the fixture session before the
@@ -1162,23 +1130,10 @@ def _hydrate_parameters(parameters):
         "One attribute per mocked dependency slot.",
         &dep_attrs,
     );
-    emit_namespace_class(
-        &mut builder,
-        "PairingMocks",
-        "One attribute per mocked pairing slot.",
-        &pairing_attrs,
-    );
-    emit_namespace_class(
-        &mut builder,
-        "ObservedMocks",
-        "One attribute per mocked observer slot.",
-        &observed_attrs,
-    );
-
     builder.py(r"
-# Aggregates the three namespace classes above and tears the whole set down.
-# Node-invariant, so it lives in peppylib.testing; bound here under its
-# historical name so `harness.mocks`'s type stays importable from this module.
+# Holds the mocks above and tears the whole set down. Node-invariant, so it
+# lives in peppylib.testing; bound here so the type of `harness.mocks` is
+# importable from this module.
 Mocks = peppylib.testing.Mocks
 ");
     builder.blank_line();
@@ -1229,7 +1184,7 @@ def __init__(
     self, core, mocks, emitted, clock, session, router, instance_id, devices=None
 ) -> None:
     self._core = core
-    #: Every started mock, one attribute-group per namespace.
+    #: Every started mock: `mocks.deps.<link_id>`.
     self.mocks = mocks
     #: Observation subscriptions to the node's own emissions.
     self.emitted = emitted
@@ -1434,21 +1389,10 @@ if parameters is not None:
                 builder.line("await clock.attach(core.node_runner)");
                 builder.block("return Harness(", |builder| {
                     builder.line("core=core,");
-                    builder.call(
-                        "mocks=Mocks(",
-                        &[
-                            &format!("deps=DepMocks({}),", mock_kwargs(&dep_attrs, "dep")),
-                            &format!(
-                                "pairings=PairingMocks({}),",
-                                mock_kwargs(&pairing_attrs, "pair")
-                            ),
-                            &format!(
-                                "observed=ObservedMocks({}),",
-                                mock_kwargs(&observed_attrs, "obs")
-                            ),
-                        ],
-                        "),",
-                    );
+                    builder.line(&format!(
+                        "mocks=Mocks(deps=DepMocks({})),",
+                        mock_kwargs(&dep_attrs, "dep")
+                    ));
                     builder.line(&format!(
                         "emitted=Emitted({}),",
                         mock_kwargs(&emitted_attrs, "emitted")
@@ -1548,7 +1492,7 @@ fn default_instance_count(cardinality: Cardinality) -> usize {
     }
 }
 
-/// Starts one mock per member of a dependency or observer set slot: the names
+/// Starts one mock per member of a dependency set slot: the names
 /// of the members come from the `names_kwarg` override when given, else
 /// `count_kwarg` instance ids are generated. `after_start` runs after each
 /// start, when `{local}` ends with the started mock. Returns the local holding
@@ -1665,212 +1609,6 @@ impl MockNaming {
             format!("{alias}.producer_ref_for({name}).link_target()")
         } else {
             name.to_string()
-        }
-    }
-}
-
-/// The harness statements of one pairing slot: its mock start, its peer
-/// pin seeding and the readiness barriers on the topics the node emits to
-/// the mock peer.
-fn render_pairing_harness_parts(
-    link_id: &str,
-    spec: &PairingLinkSpec,
-    attr: &str,
-    alias: &str,
-    local: &str,
-    parts: &mut HarnessParts,
-) {
-    // The mock subscribes to every topic the node emits on this slot;
-    // barrier on each, addressed to the mock's identity, so the node's
-    // first publish routes.
-    let pairing_target = target_python_expr(&TargetSpec::Pairing {
-        name: spec.pairing_name.clone(),
-        tag: spec.pairing_tag.clone(),
-    });
-    let readiness_of = |peer_expr: &str| -> Vec<Vec<String>> {
-        spec.node_emits
-            .iter()
-            .map(|topic| {
-                let peer = Addressee::Peer {
-                    link_id,
-                    peer: peer_expr,
-                };
-                publisher_readiness_lines(&pairing_target, &topic.name, Some(&peer))
-            })
-            .collect()
-    };
-    match spec.cardinality {
-        Cardinality::One | Cardinality::ZeroOrOne => {
-            parts.mock_starts.push(format!(
-                "{local} = await {alias}.Mock.start(router, instance_id)"
-            ));
-            if spec.cardinality == Cardinality::ZeroOrOne {
-                // The mock still starts when vacant: its pinned subscription is
-                // what resolves the publisher-readiness barrier, and an unpaired
-                // node's publishes on the slot are legal no-ops, so only the
-                // pin seeding is withheld.
-                let kwarg = format!("{attr}_vacant");
-                parts.slot_kwargs.push(SlotKwarg {
-                    name: kwarg.clone(),
-                    default: "False".to_string(),
-                    doc: format!(
-                        "{kwarg}: boot with the `zero_or_one` pairing slot `{link_id}` \
-                         unpaired (the peer pin is not seeded; the still-started \
-                         mock's subscriptions stay silent)."
-                    ),
-                });
-                parts.seeding.push(format!("if not {kwarg}:"));
-                parts.seeding.push(format!(
-                    "    standalone = standalone.with_peer_pin({link_id:?}, \
-                     {alias}.MOCK_CORE_NODE, {alias}.MOCK_INSTANCE_ID, {alias}.PEER_LINK_ID)"
-                ));
-            } else {
-                parts.seeding.push(format!(
-                    "standalone = standalone.with_peer_pin({link_id:?}, {alias}.MOCK_CORE_NODE, \
-                     {alias}.MOCK_INSTANCE_ID, {alias}.PEER_LINK_ID)"
-                ));
-            }
-            parts
-                .publisher_readiness
-                .extend(readiness_of(&format!("{alias}.peer_info()")));
-        }
-        Cardinality::OneOrMore | Cardinality::ZeroOrMore => {
-            let kwarg = format!("{attr}_instances");
-            parts.slot_kwargs.push(SlotKwarg {
-                name: kwarg.clone(),
-                default: default_instance_count(spec.cardinality).to_string(),
-                doc: format!(
-                    "{kwarg}: how many mock peers to pair into the `{link_id}` \
-                     pairing slot, each under its own instance id and outside any \
-                     copy."
-                ),
-            });
-            let members_kwarg = format!("{attr}_members");
-            parts.slot_kwargs.push(SlotKwarg {
-                name: members_kwarg.clone(),
-                default: "None".to_string(),
-                doc: format!(
-                    "{members_kwarg}: explicit mock peers for the `{link_id}` pairing \
-                     slot as a dict of instance id to the copy it belongs to (`None` \
-                     outside a copy), overriding `{kwarg}` when given. For nodes \
-                     that group pairs by copy or classify peers by instance name."
-                ),
-            });
-            let members_local = format!("{local}_member_specs");
-            parts.mock_starts.push(format!(
-                "{members_local} = list({members_kwarg}.items()) if {members_kwarg} is \
-                 not None else [(f\"{{{alias}.MOCK_INSTANCE_ID}}-{{index}}\", None) for \
-                 index in range({kwarg})]"
-            ));
-            parts.mock_starts.push(format!("{local} = []"));
-            parts.mock_starts.push(format!(
-                "for member_instance_id, _member_copy in {members_local}:"
-            ));
-            parts.mock_starts.push(format!(
-                "    {local}.append(await {alias}.Mock.start(router, instance_id, \
-                 member_instance_id))"
-            ));
-            parts.seeding.push(format!(
-                "for member_instance_id, member_copy in {members_local}:"
-            ));
-            parts
-                .seeding
-                .push("    if member_copy is None:".to_string());
-            parts.seeding.push(format!(
-                "        standalone = standalone.with_peer_pin({link_id:?}, \
-                 {alias}.MOCK_CORE_NODE, member_instance_id, {alias}.PEER_LINK_ID)"
-            ));
-            parts.seeding.push("    else:".to_string());
-            parts.seeding.push(format!(
-                "        standalone = standalone.with_peer_pin_in_copy({link_id:?}, \
-                 {alias}.MOCK_CORE_NODE, member_instance_id, {alias}.PEER_LINK_ID, \
-                 member_copy)"
-            ));
-            let per_member = readiness_of(&format!("{alias}.peer_info_for(member_instance_id)"));
-            if !per_member.is_empty() {
-                let mut block = vec![format!(
-                    "for member_instance_id, _member_copy in {members_local}:"
-                )];
-                block.extend(
-                    per_member
-                        .into_iter()
-                        .flatten()
-                        .map(|line| format!("    {line}")),
-                );
-                parts.publisher_readiness.push(block);
-            }
-        }
-    }
-}
-
-/// The harness statements of one observer slot: its mock source starts and
-/// their observed-source seeding.
-fn render_observed_harness_parts(
-    link_id: &str,
-    spec: &ObservedLinkSpec,
-    attr: &str,
-    alias: &str,
-    local: &str,
-    parts: &mut HarnessParts,
-) {
-    match spec.cardinality {
-        Cardinality::One => {
-            parts
-                .mock_starts
-                .push(format!("{local} = await {alias}.Mock.start(router)"));
-            parts.seeding.push(format!(
-                "standalone = standalone.with_observed_source({link_id:?}, \
-                 {alias}.MOCK_CORE_NODE, {alias}.MOCK_INSTANCE_ID, {alias}.SOURCE_LINK_ID)"
-            ));
-        }
-        Cardinality::ZeroOrOne => {
-            let kwarg = format!("{attr}_vacant");
-            parts.slot_kwargs.push(SlotKwarg {
-                name: kwarg.clone(),
-                default: "False".to_string(),
-                doc: format!(
-                    "{kwarg}: leave the `{link_id}` observer slot empty (its \
-                     cardinality admits an empty set)."
-                ),
-            });
-            parts.mock_starts.push(format!("{local} = None"));
-            parts.mock_starts.push(format!("if not {kwarg}:"));
-            parts
-                .mock_starts
-                .push(format!("    {local} = await {alias}.Mock.start(router)"));
-            parts.seeding.push(format!("if not {kwarg}:"));
-            parts.seeding.push(format!(
-                "    standalone = standalone.with_observed_source({link_id:?}, \
-                 {alias}.MOCK_CORE_NODE, {alias}.MOCK_INSTANCE_ID, {alias}.SOURCE_LINK_ID)"
-            ));
-        }
-        Cardinality::OneOrMore | Cardinality::ZeroOrMore => {
-            let kwarg = format!("{attr}_instances");
-            parts.slot_kwargs.push(SlotKwarg {
-                name: kwarg.clone(),
-                default: default_instance_count(spec.cardinality).to_string(),
-                doc: format!(
-                    "{kwarg}: how many mock sources to start for the `{link_id}` \
-                     observer slot."
-                ),
-            });
-            let ids_kwarg = format!("{attr}_instance_ids");
-            parts.slot_kwargs.push(SlotKwarg {
-                name: ids_kwarg.clone(),
-                default: "None".to_string(),
-                doc: format!(
-                    "{ids_kwarg}: explicit instance ids for the `{link_id}` mock \
-                     sources, overriding `{kwarg}` when given. For nodes that \
-                     classify sources by instance name."
-                ),
-            });
-            let names_local =
-                push_instance_set_mock_starts(parts, alias, local, &kwarg, &ids_kwarg, None);
-            parts.seeding.push(format!("for member in {names_local}:"));
-            parts.seeding.push(format!(
-                "    standalone = standalone.with_observed_source({link_id:?}, \
-                 {alias}.MOCK_CORE_NODE, member, {alias}.SOURCE_LINK_ID)"
-            ));
         }
     }
 }

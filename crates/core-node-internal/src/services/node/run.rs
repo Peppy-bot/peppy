@@ -5,7 +5,6 @@ use super::super::action_loop::{
 use super::endpoints::{HostAddressSource, expand_announcements, host_addresses};
 use super::gate::ConcurrencyGate;
 use super::health_monitor::{HealthMonitorParams, HealthMonitorPolicy, spawn_health_monitor};
-use super::pairing::{PairFailure, plan_requested_pairs};
 use super::stack_log::{StackLog, StackLogEvent};
 use super::stop::{DoomedInstance, StopOutcome};
 use super::supervisor::{RestartTarget, RunOutcome, log_next_attempt, spawn_next_attempt};
@@ -28,16 +27,14 @@ use core_node_api::ActionId;
 use core_node_api::DaemonFailureKind;
 use core_node_api::ExitCause;
 use core_node_api::InstanceState;
-use core_node_api::encoding::{
-    InstanceEnd, NodeRunFeedback, NodeRunGoal, NodeRunGoalResponse, NodeRunResult,
-};
+use core_node_api::encoding::{NodeRunFeedback, NodeRunGoal, NodeRunGoalResponse, NodeRunResult};
 use daemon_config::consts::PeppyDirs;
-use daemon_config::launcher::{LaunchValues, VacantReason};
+use daemon_config::launcher::LaunchValues;
 use daemon_config::peppy_config::PeppyConfig;
 use futures::FutureExt;
 use node_stack::{
     self, ActionLog, Announcer, CommittedProcess, EntityHandle, FirstStart, NodeEntity, NodeStack,
-    PlannedPair, ProcessGroup, RestartBackoff, SpawnTarget, StartRun, StartedInstanceCtx,
+    ProcessGroup, RestartBackoff, SpawnTarget, StartRun, StartedInstanceCtx,
 };
 use peppylib::encoding::endpoints::{NodeEndpointsRequest, NodeEndpointsResponse};
 use peppylib::encoding::health::NodeHealthRequest;
@@ -280,7 +277,7 @@ pub(crate) struct NodeRunServiceConfig {
     /// per-node health monitors stop probing before the stack is torn down,
     /// rather than flagging intentionally-stopping nodes as unhealthy.
     pub shutdown_token: CancellationToken,
-    /// The daemon authorities used for pairing and observation lifecycle work.
+    /// The daemon authorities over the relationships of an instance.
     pub(crate) relationships: RelationshipCoordinators,
     /// Which federated launch, if any, currently holds this machine.
     pub(crate) slice_ownership: Arc<crate::services::federation::SliceOwnership>,
@@ -680,7 +677,6 @@ async fn run_node(
 ) -> RunOutcome {
     let log_for_panic = process_context.announcer.log().clone();
     let node_stack = Arc::clone(&process_context.action.node_stack);
-    let relationships = process_context.action.relationships.clone();
     let instance_id = runtime_config.node_instance.instance_id.clone();
     let run = start_run(&goal, respawn.as_ref());
     match AssertUnwindSafe(process_node_run(
@@ -701,8 +697,7 @@ async fn run_node(
             );
             tracing::error!("{}", msg);
             log_for_panic.error(&msg);
-            let start_open =
-                end_abandoned_start(&node_stack, &relationships, &instance_id, &run).await;
+            let start_open = end_abandoned_start(&node_stack, &instance_id, &run).await;
             // A respawn past its commit, or whose slot is gone, left nothing of
             // its own: the exit or the stop that followed its commit takes the
             // next attempt, so the panic takes none.
@@ -717,25 +712,16 @@ async fn run_node(
 
 /// Ends the start `run` left in flight when it panicked, as a failed start
 /// ends: kills the group its process leads (a container's in-VM group
-/// included), dissolves the pairs it reserved after its fork, then undoes its
-/// slot ([`NodeEntity::undo_abandoned_start`]). A slot not starting for
-/// `run` is left alone. Returns whether the slot was still `run`'s: its start
-/// in flight, or, for a respawn, the restart it had not begun.
-async fn end_abandoned_start(
-    node_stack: &NodeStack,
-    relationships: &RelationshipCoordinators,
-    instance_id: &Name,
-    run: &StartRun,
-) -> bool {
+/// included), then undoes its slot ([`NodeEntity::undo_abandoned_start`]). A
+/// slot not starting for `run` is left alone. Returns whether the slot was
+/// still `run`'s: its start in flight, or, for a respawn, the restart it had
+/// not begun.
+async fn end_abandoned_start(node_stack: &NodeStack, instance_id: &Name, run: &StartRun) -> bool {
     let Some((_, entity)) = node_stack.find_instance_and_entity_any_state(instance_id) else {
         return false;
     };
     if let Some(group) = NodeEntity::abandoned_start_group(&entity, instance_id, run) {
         group.force_kill(instance_id.as_str()).await;
-        relationships
-            .pairing()
-            .dissolve_for_instance(instance_id.as_str())
-            .await;
     }
     NodeEntity::undo_abandoned_start(&entity, instance_id, run).await
 }
@@ -754,11 +740,10 @@ fn start_run(goal: &Arc<NodeRunGoal>, respawn: Option<&Respawn>) -> StartRun {
 }
 
 /// What the next process of a `restarting` instance takes from its slot
-/// beyond its goal: the pairs it held, the attempt it is, the policy it was
-/// first started under, and the goal of its first start and the restarts it
-/// has made, which name its start.
+/// beyond its goal: the attempt it is, the policy it was first started under,
+/// and the goal of its first start and the restarts it has made, which name
+/// its start.
 pub(crate) struct Respawn {
-    pub(crate) held_pairs: Vec<PlannedPair>,
     pub(crate) attempt: NonZeroU32,
     pub(crate) restart: config::node::ResolvedRestart,
     pub(crate) first_start_goal: Arc<NodeRunGoal>,
@@ -997,7 +982,7 @@ fn bind_daemon_targets(
 /// Closes the add-to-start window.
 ///
 /// A federated coordinator validated this instance's whole plan (slots,
-/// cardinality, pairing roles, sha pins) against the manifest it resolved
+/// cardinality, sha pins) against the manifest it resolved
 /// for the launch, and the add phase staged exactly those bytes here. If
 /// something has since replaced the entity in this stack, the plan was never
 /// checked against what is about to be spawned, so refuse rather than start
@@ -1226,10 +1211,6 @@ async fn process_node_run(
         node_name,
         tag,
         env_vars,
-        requested_pairs,
-        vacant_pairs,
-        covered_pairs,
-        planned_observations,
         manifest_sha256,
         lifecycle_watchers,
         launch_id,
@@ -1448,99 +1429,6 @@ async fn process_node_run(
         ctx.action.default_setup_timeout,
     );
 
-    // Pairing pre-spawn check (the trust-boundary twin of the CLI preflight
-    // and the launcher validator): coverage of every required slot, and
-    // resolution of each requested target to one concrete peer slot. Loud
-    // failure here costs nothing: no process has been spawned yet. The
-    // actual registry reservation happens after `prepare_and_spawn`, once
-    // this instance exists in the stack (in `Starting`).
-    let pairing_deps = node_config
-        .manifest
-        .depends_on
-        .as_ref()
-        .map_or_default(|d| d.pairings.as_slice());
-    // The goal carries each vacancy's reason as text; this is where it becomes
-    // the domain type the validator and the feedback line both speak.
-    let vacant_reasons = match vacant_pairs
-        .iter()
-        .map(|(link_id, reason)| {
-            VacantReason::new(reason)
-                .map(|reason| (link_id.clone(), reason))
-                .map_err(|e| format!("pairing slot `{link_id}`: {e}"))
-        })
-        .collect::<std::result::Result<BTreeMap<_, _>, String>>()
-    {
-        Ok(reasons) => reasons,
-        Err(msg) => {
-            return refuse(&ctx, PeppyFailureKind::Rejected, msg);
-        }
-    };
-
-    // Snapshot + claims are read under two short read locks, and only when
-    // this run involves pairing at all; the registry re-validates at
-    // reserve time, so plan-phase staleness is safe.
-    // A respawn requests the pairs its slot held once it is running, so it
-    // plans none here.
-    let planned_pairs = if respawn.is_some()
-        || (pairing_deps.is_empty()
-            && requested_pairs.is_empty()
-            && vacant_pairs.is_empty()
-            && covered_pairs.is_empty())
-    {
-        Vec::new()
-    } else {
-        let snapshot = ctx.action.node_stack.pairing_node_snapshots();
-        let live_pairs = ctx.action.node_stack.live_pairs();
-        // The clock rule a launch applies to its plan, applied here to the
-        // stack this instance joins: this daemon holds the clock every
-        // instance on it reads, and the goal that named this one is untrusted.
-        let clocks = daemon_config::launcher::ResolvedClocks::of_running(
-            ctx.action
-                .node_stack
-                .instance_clocks()
-                .into_iter()
-                .map(|clock| (clock.instance_id.as_str().to_owned(), clock.binding))
-                .chain(std::iter::once((
-                    instance_id_str.to_owned(),
-                    clock_binding.clone(),
-                ))),
-        );
-        let request = super::pairing::PairingRequest {
-            node_name: &node_name,
-            node_tag: &tag,
-            instance_id: instance_id_str,
-            pairing_deps,
-            requested: &requested_pairs,
-            vacant: &vacant_reasons,
-            covered: &covered_pairs,
-        };
-        match plan_requested_pairs(
-            &snapshot,
-            &live_pairs,
-            &request,
-            &ctx.action.core_node_name,
-            &clocks,
-        ) {
-            Ok(p) => p,
-            Err(msg) => {
-                return refuse(&ctx, PeppyFailureKind::PreconditionFailed, msg);
-            }
-        }
-    };
-    for (link_id, reason) in &vacant_reasons {
-        ctx.announcer
-            .line(vacant_slot_feedback(instance_id_str, link_id, reason));
-    }
-    for (link_id, peer) in covered_pairs
-        .iter()
-        .flat_map(|(link_id, targets)| targets.iter().map(move |target| (link_id, target)))
-    {
-        ctx.announcer.line(format!(
-            "pairing slot `{link_id}` starts unpaired; it will be paired automatically \
-                 when planned peer instance `{peer}` starts"
-        ));
-    }
-
     let sccache_injected =
         super::inject_rust_build_env(&mut env_vars, node_config.execution.language);
     if sccache_injected {
@@ -1690,18 +1578,6 @@ async fn process_node_run(
         launch_config.messaging_host = gateway.to_string();
     }
 
-    // Seed the boot config with each observer slot's planned member set,
-    // stamped with current source generations and liveness. Observer
-    // membership is otherwise delivered only after the instance reaches
-    // Running, which its setup runs strictly before, so without the seed a
-    // setup-time read sees every slot empty with nothing to distinguish "not
-    // delivered yet" from "bound to nothing".
-    launch_config.node_instance.observation_seeds = ctx
-        .action
-        .relationships
-        .observation()
-        .seed_for_spawn(&planned_observations);
-
     // The key file of this start of the instance: the instance signs its calls
     // to a daemon with it, and a daemon refuses an unsigned call.
     let issued_key = match ctx
@@ -1727,10 +1603,10 @@ async fn process_node_run(
     launch_config.node_instance.process = process;
 
     // Serialize once, after every mutation (synthesized defaults, topology + buffer
-    // sizes, the gateway rewrite, the observation seeds and the key file), so the spawned
-    // process receives the fully-resolved runtime config. Only `launch_config` is
-    // serialized: `runtime_config` stays in its pre-defaulting state, which is what
-    // the rest of this function goes on reading.
+    // sizes, the gateway rewrite and the key file), so the spawned process
+    // receives the fully-resolved runtime config. Only `launch_config` is
+    // serialized: `runtime_config` stays in its pre-defaulting state, which is
+    // what the rest of this function goes on reading.
     let runtime_config_json5 = match json5::to_string(&launch_config) {
         Ok(json) => json,
         Err(e) => {
@@ -1775,7 +1651,6 @@ async fn process_node_run(
         slot_bindings: runtime_config.node_instance.slot_bindings.clone(),
         clock: runtime_config.node_instance.framework.clock.clone(),
         launch,
-        copy: runtime_config.node_instance.copy.clone(),
         spawn: match &respawn {
             None => SpawnTarget::New(FirstStart {
                 restart,
@@ -1833,29 +1708,6 @@ async fn process_node_run(
         instance_id: &instance_id,
         feedback: &feedback,
     };
-
-    // Reserve every planned pair now that this instance is registered (in
-    // `Starting`). The registry re-validates under its own lock, so a peer
-    // slot claimed by a concurrent `node_run` since the pre-spawn check
-    // fails here, loudly, instead of double-pairing. Pins are NOT
-    // delivered yet; that happens after the instance commits to Running.
-    for pair in &planned_pairs {
-        let Err(reserve_msg) = ctx.action.relationships.pairing().reserve(pair).await else {
-            continue;
-        };
-        let reason = format!(
-            "failed to reserve pair for slot `{}`: {reserve_msg}",
-            pair.own.link_id
-        );
-        return abandon
-            .give_up(
-                child,
-                started_ctx,
-                StartStage::BeforeReady,
-                StartFailure::Reason(reason),
-            )
-            .await;
-    }
 
     let signal_target = NodeSignalTarget {
         messenger: &ctx.action.messenger,
@@ -2026,23 +1878,13 @@ async fn process_node_run(
             child: committed_child,
             container_scratch,
         }) => {
-            // The registrations an exit takes are in place before the
-            // exit watcher that takes them exists: this instance's own
-            // observer slots, which the `on_instance_running` observer
-            // branch below delivers whole, and the daemons that watch
-            // its lifecycle, which the announcement below is for. A
-            // respawn's goal carries the ones its slot kept, as joins
-            // and removals edited them while it waited. Registering
-            // is additive: every other instance's entry stands.
-            if !planned_observations.is_empty() {
-                ctx.action
-                    .relationships
-                    .observation()
-                    .register_instance(instance_id_str, &planned_observations);
-            }
+            // The daemons that watch the instance, which the announcement
+            // below is for, are recorded before the exit watcher that takes
+            // them exists. A respawn's goal carries the ones its slot kept.
             ctx.action
                 .relationships
-                .record_watchers(instance_id_str, &lifecycle_watchers);
+                .notifier()
+                .set_watchers(instance_id_str, &lifecycle_watchers);
 
             // Cancelled by the exit watcher once the node's process
             // exits on its own, which ends the probes of the health
@@ -2099,11 +1941,6 @@ async fn process_node_run(
                     topics,
                     clock_host,
                 ),
-                pairing_slots: node_config
-                    .manifest
-                    .depends_on
-                    .as_ref()
-                    .map_or_default(|depends_on| depends_on.pairings.clone()),
                 contract_links: Arc::clone(ctx.action.relationships.contract_links()),
                 shutdown_token: ctx.action.shutdown_token.clone(),
                 instance_done: instance_done.clone(),
@@ -2140,70 +1977,12 @@ async fn process_node_run(
                 restart_policy: restart.declaration.policy(),
             });
 
-            // The instance is Running: notify the observation
-            // coordinator. If this instance is a source, every slot
-            // observing it is re-delivered whole at a freshly bumped
-            // generation for that member; if it is itself an observer,
-            // it receives every slot it declares, each member stamped
-            // with its own liveness. Best-effort and independent of
-            // pairing, so it always runs (a source need not be paired).
-            ctx.action
-                .relationships
-                .observation()
-                .on_instance_running(instance_id_str)
-                .await;
-
-            // The same event, for the daemons that cannot see it: an
-            // observer on another machine has no local lifecycle
-            // event, and this announcement is what activates its
-            // subscription after a source restart.
+            // The daemons that watch the instance are told that it runs.
             ctx.action
                 .relationships
                 .notifier()
                 .announce_running(instance_id_str)
                 .await;
-
-            if let Some(respawn) = &respawn {
-                request_held_pairs(&ctx, &respawn.held_pairs, group.pid, &cancel_token).await;
-            }
-
-            // The instance is Running: deliver every reserved pin
-            // live over `peer_update` (boot config is always
-            // all-Unpaired, so this is the only way slots get
-            // paired). The watchers above are already running, so
-            // the process is reaped even if the run fails here.
-            if !planned_pairs.is_empty() {
-                if let Err(reason) = ctx
-                    .action
-                    .relationships
-                    .pairing()
-                    .deliver_pairs_for_instance(instance_id_str, &planned_pairs)
-                    .await
-                {
-                    ctx.action
-                        .relationships
-                        .pairing()
-                        .dissolve_for_instance(instance_id_str)
-                        .await;
-                    let msg = format!(
-                        "node instance '{instance_id_str}' started but pairing \
-                         delivery failed: {reason}. The instance was left running \
-                         with its pairing slots unpaired; stop it with {stop}",
-                        stop = core_node_api::stop_command(
-                            instance_id_str,
-                            &ctx.action.core_node_name
-                        )
-                    );
-                    ctx.announcer.log().error(&msg);
-                    feedback.close(instance_id_str, false).await;
-                    // The process runs, its pairs dissolved; the
-                    // start failed after its commit.
-                    return RunOutcome::StartFailed(msg);
-                }
-                for pair in &planned_pairs {
-                    ctx.announcer.line(paired_line(pair));
-                }
-            }
 
             // Wait until the readers have drained the child's startup
             // output onto the feedback stream before closing it. Keyed
@@ -2219,7 +1998,7 @@ async fn process_node_run(
         }
         Err(e) => {
             let msg = format!("Failed to register instance: {e}");
-            abandon.end_relationships().await;
+            abandon.end_contract_links().await;
             ctx.announcer.log().error(&msg);
             feedback.close(instance_id_str, false).await;
             RunOutcome::StartFailed(msg)
@@ -2257,43 +2036,6 @@ fn writer_links_outcome(
         ctx.announcer.log().warning(&refusal);
     }
     Ok(())
-}
-
-/// The run-log line for a pair the instance holds.
-fn paired_line(pair: &PlannedPair) -> String {
-    format!("paired: {pair}")
-}
-
-/// Requests every pair a respawned instance held for its process `pid`,
-/// until `cancel` ends its start or the process exits, and writes each
-/// outcome to the run log as it lands while the process runs. A pair the
-/// stack refuses is forgotten; one its peer did not take stays held for the
-/// next restart of either end.
-async fn request_held_pairs(
-    ctx: &ProcessNodeRunContext,
-    held_pairs: &[PlannedPair],
-    pid: u32,
-    cancel: &CancellationToken,
-) {
-    ctx.action
-        .relationships
-        .pairing()
-        .pair_again_best_effort(held_pairs, pid, cancel, |pair, outcome| match outcome {
-            Ok(()) => ctx.announcer.line(paired_line(pair)),
-            Err(PairFailure::Refused(reason)) => {
-                ctx.announcer.log().warning(&format!(
-                    "pair `{pair}` not made again: {reason}; the pair is forgotten, so {}",
-                    forgotten_pair_remedy(pair)
-                ));
-            }
-            Err(PairFailure::Undelivered(reason)) => {
-                ctx.announcer.log().warning(&format!(
-                    "pair `{pair}` not made again: {reason}; requested again when either end \
-                     restarts"
-                ));
-            }
-        })
-        .await;
 }
 
 impl StartFailure<'_> {
@@ -2682,7 +2424,12 @@ fn spawn_exit_watcher(p: ExitWatcherParams) {
             ExitCause::of(&status),
             &action.restart_backoff,
             action.node_stack.time().now(),
-            || action.relationships.take_registrations(&instance_id_str),
+            || {
+                action
+                    .relationships
+                    .notifier()
+                    .take_watchers(&instance_id_str)
+            },
         );
 
         // The process and its group are gone, by an exit of its own, by the
@@ -2724,18 +2471,11 @@ fn spawn_exit_watcher(p: ExitWatcherParams) {
             log_next_attempt(&target.stack_log, next);
         }
 
-        // Death auto-clears pairs and observations: the pairs are dissolved
-        // with each survivor told, and the observers of this source are told
-        // it went down. The registry's lazy prune-on-read is the backstop for
-        // paths that never reach here. The next process starts after this, so
-        // its watchers hear the exit before its start.
+        // The next process starts after this, so the watchers of the instance
+        // hear the exit before its start.
         action
             .relationships
-            .announce_down(
-                &instance_id_str,
-                InstanceEnd::Exited,
-                record.registrations.watchers.iter().cloned(),
-            )
+            .announce_down(&instance_id_str, record.watchers.iter().cloned())
             .await;
 
         if let Some(next) = record.next {
@@ -2782,16 +2522,14 @@ impl StartAbandon<'_> {
     /// Ends a failed or cancelled start once its process was spawned, and answers
     /// the run: a cancelled start is `Cancelled`, a failed one `StartFailed`. Before
     /// the ready signal, or once the leader exited, the process group is
-    /// SIGKILLed at once, a container's in-VM group included, so nothing of the
-    /// start runs while the pairs reserved for it are dissolved. After the ready
+    /// SIGKILLed at once, a container's in-VM group included. After the ready
     /// signal the node answers the shutdown request, so an instance whose leader
     /// still runs is stopped as `peppy node stop` stops one (the request, the
-    /// grace, then the group kill) and its shutdown hooks run, its pairs
-    /// dissolved once it is gone. Either way the group is then killed again, the
-    /// child reaped and the slot undone through [`NodeEntity::abort_started`],
-    /// and the run's feedback closed. The run log is where an operator reads why
-    /// an instance never started, so the failure is written there; it travels on
-    /// the outcome too.
+    /// grace, then the group kill) and its shutdown hooks run. Either way the
+    /// group is then killed again, the child reaped and the slot undone through
+    /// [`NodeEntity::abort_started`], and the run's feedback closed. The run
+    /// log is where an operator reads why an instance never started, so the
+    /// failure is written there; it travels on the outcome too.
     async fn give_up(
         &self,
         mut child: Child,
@@ -2806,7 +2544,7 @@ impl StartAbandon<'_> {
                     .group
                     .force_kill(self.instance_id.as_str())
                     .await;
-                self.end_relationships().await;
+                self.end_contract_links().await;
                 // Reaped only now that its group is killed.
                 probe.exited(&child.wait().await)
             }
@@ -2819,7 +2557,7 @@ impl StartAbandon<'_> {
                         .force_kill(self.instance_id.as_str())
                         .await;
                 }
-                self.end_relationships().await;
+                self.end_contract_links().await;
                 reason
             }
         };
@@ -2841,18 +2579,13 @@ impl StartAbandon<'_> {
         }
     }
 
-    /// Dissolves the pairs reserved for the start, and removes the links that
-    /// were made for it.
-    async fn end_relationships(&self) {
-        let relationships = &self.ctx.action.relationships;
-        let instance_id = self.instance_id.as_str();
-        relationships
-            .pairing()
-            .dissolve_for_instance(instance_id)
-            .await;
-        relationships
+    /// Removes the contract links that were made for the start.
+    async fn end_contract_links(&self) {
+        self.ctx
+            .action
+            .relationships
             .contract_links()
-            .process_ended(instance_id)
+            .process_ended(self.instance_id.as_str())
             .await;
     }
 
@@ -2910,77 +2643,9 @@ impl RunFeedback {
     }
 }
 
-/// What an operator watching the run sees for a slot the deployment left
-/// empty on purpose: the slot, the reason it was given, and how a peer claims
-/// it later. The reason travels on the goal precisely so this line can say it;
-/// without it the operator would be told a slot is unpaired and left to guess
-/// whether that was intended.
-fn vacant_slot_feedback(instance_id: &str, link_id: &str, reason: &VacantReason) -> String {
-    format!(
-        "pairing slot `{link_id}` vacant ({reason}): instance starts unpaired; establish the \
-         pair later by starting {}",
-        peer_with_pair_target(instance_id, link_id)
-    )
-}
-
-/// The peer that pairs the slot `link_id` of `instance_id`, as a remedy
-/// names it.
-fn peer_with_pair_target(instance_id: &str, link_id: &str) -> String {
-    format!("a peer instance with `{instance_id}/{link_id}` as its pair target")
-}
-
-/// What makes `pair` again once a refusal forgot it: a cross-machine pair,
-/// which only a launch or a join plans, by launching the stack again on its
-/// coordinator, or, for a join's pair, by removing that copy and joining it
-/// again there; a local one by a peer started with it as its pair target.
-fn forgotten_pair_remedy(pair: &PlannedPair) -> String {
-    match pair.peer_remote_meta {
-        Some(_) => "launch the stack again on its coordinator with `peppy stack launch`, or, \
-                    for a pair a copy's `peppy stack join` made, remove that copy with `peppy \
-                    stack remove NAME` and join it again there"
-            .to_owned(),
-        None => format!(
-            "pair it again by starting {}",
-            peer_with_pair_target(&pair.own.instance_id, &pair.own.link_id)
-        ),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A forgotten cross-machine pair names the commands that plan one; a
-    /// forgotten local pair names the peer that pairs it by its link.
-    #[test]
-    fn a_forgotten_pair_names_what_makes_it_again() {
-        let local = PlannedPair {
-            own: node_stack::SlotAddr::new("cn-a", "hub_inst", "limbs"),
-            peer: node_stack::SlotAddr::new("cn-a", "leader_inst", "hub"),
-            peer_remote_meta: None,
-        };
-        assert_eq!(
-            forgotten_pair_remedy(&local),
-            "pair it again by starting a peer instance with `hub_inst/limbs` as its pair target"
-        );
-        let remote = PlannedPair {
-            peer: node_stack::SlotAddr::new("cn-b", "leader_inst", "hub"),
-            peer_remote_meta: Some(node_stack::RemoteSlotMeta {
-                pairing_name: "joint_link".to_owned(),
-                pairing_tag: "v1".to_owned(),
-                role: "leader".to_owned(),
-                cardinality: config::node::Cardinality::ZeroOrOne,
-                copy: None,
-            }),
-            ..local
-        };
-        assert_eq!(
-            forgotten_pair_remedy(&remote),
-            "launch the stack again on its coordinator with `peppy stack launch`, or, for a pair \
-             a copy's `peppy stack join` made, remove that copy with `peppy stack remove NAME` and \
-             join it again there"
-        );
-    }
 
     /// A respawn whose clock domain is gone is refused naming the ended
     /// domain and what publishes its name now.
@@ -3173,24 +2838,6 @@ mod tests {
         assert!(
             !restart.contains("compiling") && restart.ends_with("; its run log says why"),
             "{restart}"
-        );
-    }
-
-    /// The reason the deployment wrote down reaches the operator verbatim,
-    /// which is the whole reason it rides the goal rather than staying in the
-    /// launch file.
-    #[test]
-    fn vacant_feedback_repeats_the_deployment_s_own_reason() {
-        let reason = VacantReason::new("monitor rig: nothing commands this backbone")
-            .expect("a reason that says something");
-        let line = vacant_slot_feedback("backbone_monitor", "leader_left_arm", &reason);
-        assert!(
-            line.contains("`leader_left_arm` vacant (monitor rig: nothing commands this backbone)"),
-            "the slot and its reason must both appear: {line}"
-        );
-        assert!(
-            line.contains("`backbone_monitor/leader_left_arm`"),
-            "the line must show how a peer claims the slot later: {line}"
         );
     }
 

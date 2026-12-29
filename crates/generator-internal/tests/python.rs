@@ -33,8 +33,6 @@ mod failure_kinds;
 mod generate_lib;
 #[path = "python/named_endpoints.rs"]
 mod named_endpoints;
-#[path = "python/pairing_lib.rs"]
-mod pairing_lib;
 #[path = "python/services_communication.rs"]
 mod services_communication;
 #[path = "python/services_implements.rs"]
