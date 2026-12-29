@@ -383,12 +383,22 @@ fn each_emitted_topic_belongs_to_the_node_a_contract_or_a_pairing() {
             ("state (pairing arm_link:v1)".to_owned(), Some(250.0)),
         ]
     );
-    let (link, others) = topics.emitted.split_last().expect("the topics above");
-    assert_eq!(link.recipients, Recipients::PeersOf("link".to_owned()));
-    assert!(
-        others
-            .iter()
-            .all(|emitted| emitted.recipients == Recipients::Subscribers)
+    let at_the_arm = Recipients::ReadersAt("arm".parse().expect("an endpoint"));
+    let recipients: Vec<&Recipients> = topics
+        .emitted
+        .iter()
+        .map(|emitted| &emitted.recipients)
+        .collect();
+    assert_eq!(
+        recipients,
+        vec![
+            &Recipients::Subscribers,
+            &Recipients::Subscribers,
+            &Recipients::Subscribers,
+            &at_the_arm,
+            &at_the_arm,
+            &Recipients::PeersOf("link".to_owned()),
+        ]
     );
 }
 
@@ -493,12 +503,12 @@ fn only_a_contract_and_a_pairing_document_declare_rates() {
 
 // ─── The watch of an instance ────────────────────────────────────────────
 
-const JOINT_STATE_KEY: &str = "*/core_a/*/arm_1/topic/contract/arm/v1/_/joint_state";
+const JOINT_STATE_KEY: &str = "*/core_a/*/arm_1/topic/contract/arm/v1/arm/joint_state";
 const DIAGNOSTICS_KEY: &str = "*/core_a/*/arm_1/topic/node/arm_driver/v1/_/diagnostics";
 const STATE_TO_LEADER_KEY: &str =
     "core_b/core_a/leader_1/arm_1/topic/pairing/arm_link/v1/link/state/out";
 const FRAMES_OF_THE_ARM_KEY: &str = "*/core_a/*/arm_1/topic/node/arm_driver/v1/_/frames";
-const WRENCH_KEY: &str = "*/core_a/*/arm_1/topic/contract/arm/v1/_/wrench";
+const WRENCH_KEY: &str = "*/core_a/*/arm_1/topic/contract/arm/v1/arm/wrench";
 
 fn arm_watch() -> InstanceWatch {
     InstanceWatch::new(
@@ -532,7 +542,7 @@ fn link_slot(peers: &[(&str, &str, &str)]) -> SlotLinks {
     )]);
     SlotLinks {
         pairing_slots,
-        slot_bindings: SlotBindings::new(),
+        ..SlotLinks::default()
     }
 }
 
@@ -584,7 +594,7 @@ fn publish_for(
 
 fn flagged_joint_state(measured_hz: f64) -> FlaggedTopic {
     FlaggedTopic {
-        topic: "joint_state (contract arm:v1)".to_owned(),
+        topic: "joint_state (contract arm:v1) on arm".to_owned(),
         declared_hz: hertz(100.0),
         measured_hz: measured(measured_hz),
     }
@@ -672,7 +682,7 @@ fn a_topic_its_node_never_publishes_is_flagged_after_one_window() {
             (RateEdge::FellBelow, "frames".to_owned(), 0.0),
             (
                 RateEdge::FellBelow,
-                "wrench (contract arm:v1)".to_owned(),
+                "wrench (contract arm:v1) on arm".to_owned(),
                 0.0
             ),
         ]
@@ -682,7 +692,7 @@ fn a_topic_its_node_never_publishes_is_flagged_after_one_window() {
         .into_iter()
         .map(|flagged| flagged.topic)
         .collect();
-    assert_eq!(flagged, vec!["frames", "wrench (contract arm:v1)"]);
+    assert_eq!(flagged, vec!["frames", "wrench (contract arm:v1) on arm"]);
 }
 
 #[test]
@@ -703,6 +713,7 @@ fn the_published_topics_carry_the_count_the_rate_and_the_check_of_each_key() {
         ),
         ("arm_1", "arm_driver", "v1")
     );
+    assert_eq!(joint_state.endpoint, Some("arm".parse().unwrap()));
     assert_eq!(joint_state.to_peer, None);
     assert_eq!(joint_state.published, 800);
     assert_eq!(joint_state.rate_hz, Some(measured(100.0)));
@@ -758,7 +769,7 @@ fn a_command_has_one_key_for_each_device_of_its_slot() {
             ClockHost::Machine,
         )
     };
-    let device = ProducerRef::new("core_b", "arm_1");
+    let device = ProducerRef::new("core_b", "arm_1").at("arm".parse().unwrap());
     let links = SlotLinks {
         slot_bindings: SlotBindings::from([("arms".to_owned(), device.clone().into())]),
         ..SlotLinks::default()
@@ -782,6 +793,97 @@ fn a_command_has_one_key_for_each_device_of_its_slot() {
         watch.observe(&answer_at(8, Vec::new()), &no_peer());
         assert!(watch.published_topics().is_empty(), "the device left");
     }
+}
+
+/// A slot that offers several endpoints publishes its topic at each one that
+/// something is linked to, on a key of its own. An endpoint with no link need
+/// not publish, so it is neither listed nor judged.
+#[test]
+fn a_topic_of_named_endpoints_is_judged_at_each_linked_one() {
+    let config = NodeConfigParser::from_content(
+        r#"{
+            peppy_schema: "node/v1",
+            manifest: {
+                name: "simulator", tag: "v1", description: ["A test node."],
+                implements: [
+                    { name: "arm", tag: "v1", link_id: "arms", cardinality: "zero_or_more" },
+                    { name: "arm", tag: "v1", link_id: "own" },
+                ],
+            },
+            interfaces: { topics: { emits: [
+                { link_id: "arms", name: "joint_state" },
+                { link_id: "own", name: "joint_state" },
+            ] } },
+            execution: { language: "rust", run_cmd: ["./bin"] },
+        }"#,
+    )
+    .expect("the node should parse");
+    let topics = InstanceTopics::resolve(
+        &config,
+        &document_rates(),
+        &BTreeMap::new(),
+        &TopicRateOverrides::default(),
+    );
+    let mut watch = InstanceWatch::new(
+        ProducerRef::new("core_a", "sim_1"),
+        "simulator",
+        "v1",
+        topics,
+        ClockHost::Machine,
+    );
+    let endpoints = |watch: &InstanceWatch| -> Vec<(String, RateCheck)> {
+        watch
+            .published_topics()
+            .into_iter()
+            .map(|topic| {
+                let endpoint = topic.endpoint.expect("a topic of a contract");
+                (endpoint.to_string(), topic.check)
+            })
+            .collect()
+    };
+    let linked = |names: &[&str]| SlotLinks {
+        linked_members: names.iter().map(|name| name.parse().unwrap()).collect(),
+        ..SlotLinks::default()
+    };
+    let own_key = "*/core_a/*/sim_1/topic/contract/arm/v1/own/joint_state";
+    let left_key = "*/core_a/*/sim_1/topic/contract/arm/v1/arms.alpha.left/joint_state";
+
+    let both = linked(&["arms/alpha.left", "arms/bravo.left"]);
+    for second in 0..8 {
+        let at_their_rates = vec![
+            publisher(own_key, second * 100),
+            publisher(left_key, second * 100),
+        ];
+        watch.observe(&answer_at(second, at_their_rates), &both);
+    }
+    let on_rate = RateCheck::OnRate(hertz(100.0));
+    assert_eq!(
+        endpoints(&watch),
+        vec![
+            ("arms/alpha.left".to_owned(), on_rate),
+            (
+                "arms/bravo.left".to_owned(),
+                RateCheck::BelowRate(hertz(100.0))
+            ),
+            ("own".to_owned(), on_rate),
+        ]
+    );
+    let flagged: Vec<String> = watch
+        .flagged()
+        .into_iter()
+        .map(|topic| topic.topic)
+        .collect();
+    assert_eq!(
+        flagged,
+        ["joint_state (contract arm:v1) on arms/bravo.left"]
+    );
+
+    watch.observe(&answer_at(8, Vec::new()), &linked(&[]));
+    let left: Vec<String> = endpoints(&watch)
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    assert_eq!(left, ["own"], "nothing is linked to the named ones");
 }
 
 /// A slot with no peer publishes nothing, so its pairing topic has no key and
@@ -892,7 +994,7 @@ fn a_slot_with_two_peers_publishes_its_topic_on_one_key_for_each() {
 // ─── What an instance receives ───────────────────────────────────────────
 
 const FRAMES_KEY: &str = "*/core_b/*/camera_1/topic/node/uvc_camera/v2/_/frames";
-const WIDTH_KEY: &str = "*/core_a/*/gripper_1/topic/contract/gripper/v1/_/width";
+const WIDTH_KEY: &str = "*/core_a/*/gripper_1/topic/contract/gripper/v1/gripper/width";
 /// The clock of the daemon, which every node subscribes to: not a topic of
 /// the stack.
 const DAEMON_CLOCK_KEY: &str = "*/core_a/*/daemon_1/topic/node/core_a/core/_/clock";
@@ -1491,7 +1593,8 @@ fn a_source_whose_producer_is_gone_is_left_out() {
         .flat_map(|subscription| &subscription.sources)
         .map(|source| &source.from)
         .collect();
-    assert_eq!(sources, vec![&ProducerRef::new("core_a", "gripper_1")]);
+    let gripper = ProducerRef::new("core_a", "gripper_1").at("gripper".parse().unwrap());
+    assert_eq!(sources, vec![&gripper]);
 }
 
 // ─── The watches of a daemon ─────────────────────────────────────────────
@@ -1529,8 +1632,8 @@ fn a_followed_instance_takes_the_answers_of_its_node() {
     assert_eq!(
         fell_below,
         vec![
-            "joint_state (contract arm:v1)",
-            "wrench (contract arm:v1)",
+            "joint_state (contract arm:v1) on arm",
+            "wrench (contract arm:v1) on arm",
             "diagnostics",
             "frames"
         ]

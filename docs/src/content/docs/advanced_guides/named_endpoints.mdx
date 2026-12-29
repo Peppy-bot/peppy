@@ -1,0 +1,247 @@
+---
+title: Named endpoints
+description: Let one node offer several devices of the same contract, such as the cameras of a rig or the limbs of each robot of a simulator, each under a name that a link can point to
+sidebar:
+  order: 7
+---
+
+import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
+import rigCamera from '../guides/snippets/contracts/rig_camera/peppy.json5?raw';
+import cameraRigPythonConfig from '../guides/snippets/python/camera_rig/peppy.json5?raw';
+import cameraRigRustConfig from '../guides/snippets/rust/camera_rig/peppy.json5?raw';
+import cameraRigPython from '../guides/snippets/python/camera_rig/src/camera_rig/__main__.py?raw';
+import cameraRigRust from '../guides/snippets/rust/camera_rig/src/main.rs?raw';
+import cameraViewerPythonConfig from '../guides/snippets/python/camera_viewer/peppy.json5?raw';
+import cameraViewerRustConfig from '../guides/snippets/rust/camera_viewer/peppy.json5?raw';
+import cameraViewerPython from '../guides/snippets/python/camera_viewer/src/camera_viewer/__main__.py?raw';
+import cameraViewerRust from '../guides/snippets/rust/camera_viewer/src/main.rs?raw';
+
+A node that implements a [contract](/advanced_guides/contract_implementation/) offers it at an **endpoint**: the place that a consumer links to, reads from, calls and [writes to](/advanced_guides/two_way_contracts/). Most nodes drive one device and offer one endpoint for each entry of `implements`. Some processes drive several devices of one kind: a rig with a camera on each side, or a simulator that hosts several robots, each with its own cameras and limbs. Such a node offers **several endpoints at one slot, each under a name**.
+
+Each named endpoint is a device of its own. Its topics, services, actions and [write access](/advanced_guides/two_way_contracts/) are apart from those of the others, and a consumer of one gets nothing from another.
+
+## How a link names an endpoint
+
+A link target, in a launcher and on the command line, has up to three parts:
+
+| Target | Names |
+| --- | --- |
+| `<instance>` | The instance. Peppy finds the slot when one slot of the instance fits. |
+| `<instance>/<slot>` | One `implements` slot of the instance, by its `link_id`. |
+| `<instance>/<slot>/<endpoint>` | One named endpoint of a slot that offers several. |
+
+```json5
+links: {
+  rear_camera: "camera_rig_1/cameras/left",
+  cameras: ["camera_rig_1/cameras/left", "camera_rig_1/cameras/right"],
+}
+```
+
+```sh
+peppy node run --link cameras@camera_rig_1/cameras/left --link cameras@camera_rig_1/cameras/right camera_viewer:v1
+```
+
+A target has to name the slot when the instance implements the contract at two slots, and the endpoint when the slot offers named ones. A target that leaves one out is refused, with the slots that fit:
+
+```text
+link `cameras` on instance `viewer_1`: target `camera_rig_1` names no endpoint, and the contract is offered as named endpoints at: `cameras`. Write `<instance>/<slot>/<endpoint>`
+```
+
+## Offer several endpoints
+
+`cardinality` on an entry of `implements` says how many endpoints the slot offers:
+
+| `cardinality` | The slot offers |
+| --- | --- |
+| `"one"` (the default) | One endpoint, with no name. It is there as long as the instance runs. |
+| `"one_or_more"` | Named endpoints, at least one while the node runs. |
+| `"zero_or_more"` | Named endpoints, or none, as a simulator before the first robot attaches. |
+
+The contract itself says nothing about it. This one is of a single camera:
+
+<Code code={rigCamera} lang="json5" title="contracts/rig_camera/peppy.json5" />
+
+`camera_rig` offers it once for each of its cameras:
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={cameraRigPythonConfig} lang="json5" title="camera_rig/peppy.json5" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={cameraRigRustConfig} lang="json5" title="camera_rig/peppy.json5" />
+  </TabItem>
+</Tabs>
+
+The node names its endpoints while it runs, since only it knows what it found. `open_endpoints` opens a **group** of them. Every generated function of the slot then takes the endpoint that it is about, next to the `node_runner`:
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={cameraRigPython} lang="python" title="src/camera_rig/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={cameraRigRust} lang="rust" title="src/main.rs" />
+  </TabItem>
+</Tabs>
+
+A group has three steps:
+
+1. **Open** it with the names at each slot. The endpoints exist, so the node can declare its publishers and serve its services and actions at them. No consumer reaches them yet.
+2. **Offer** it once everything is served. The links that wait for one of these endpoints are ready when `offer` returns, and a writer that waited has its turn.
+3. **Withdraw** it when the devices are gone. When `withdraw` returns, the publishers and the services of these endpoints are closed, each running goal got a cancel, and no command of a writer can have an effect any more. A publish at a withdrawn endpoint fails with `Error::EndpointWithdrawn` in Rust and `EndpointWithdrawn` in Python. The same names can be opened again from then on, as new endpoints: nothing of the earlier ones reaches their consumers.
+
+Keep the group as long as the node offers the endpoints: a group that is dropped is withdrawn. The endpoints of a process that stops or crashes end with it.
+
+### Work only while a consumer is linked
+
+`watch_links` tells a device whether a consumer is linked to one of its endpoints, and each change of it: the first link that comes, and the last one that goes. A camera that nobody reads then costs nothing, and the first frame comes soon after the first reader:
+
+<Tabs>
+  <TabItem label="Python">
+```python
+links = camera.watch_links()
+while not links.is_linked():
+    await links.changed()
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+let mut links = camera.watch_links();
+while !links.is_linked() {
+    links.changed().await;
+}
+```
+  </TabItem>
+</Tabs>
+
+A link counts from the start of the consumer until its end, whether it reads, calls or writes. A slot that offers one endpoint tells the same through `node_runner.device_endpoint("<link_id>")`.
+
+## Consume named endpoints
+
+A consumer needs nothing special. It declares the slot as every other, and the launcher decides what it is linked to. The producer that the generated code gives with each message is the full address, with the endpoint in it, so two cameras of one instance are two producers:
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={cameraViewerPythonConfig} lang="json5" title="camera_viewer/peppy.json5" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={cameraViewerRustConfig} lang="json5" title="camera_viewer/peppy.json5" />
+  </TabItem>
+</Tabs>
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={cameraViewerPython} lang="python" title="src/camera_viewer/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={cameraViewerRust} lang="rust" title="src/main.rs" />
+  </TabItem>
+</Tabs>
+
+```text
+camera_rig_1/cameras/left exposes 0.02 s
+camera_rig_1/cameras/right exposes 0.01 s
+```
+
+Compare producers as a whole, and use them as the key of a map. The instance id alone does not tell the cameras of one rig apart. `endpoint` gives the parts of the name: `slot`, `part` and `copy`.
+
+## The parts of a robot
+
+A simulator hosts robots that join and leave while it runs, and each robot has its own parts. The endpoints of a robot are named after its [copy](/guides/launch_files/#copies) and the part: `alpha.wrist_left` is the part `wrist_left` of the copy `alpha`. The simulator opens one group for each robot, with the name of the copy:
+
+<Tabs>
+  <TabItem label="Python">
+```python
+robot = node_runner.open_endpoints("alpha", {"cameras": ["wrist_left", "chest"], "lidars": ["base"]})
+# ... serve each endpoint ...
+await robot.offer()
+# ... until the robot leaves ...
+await robot.withdraw()
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+let parts = BTreeMap::from([
+    ("cameras".to_owned(), vec!["wrist_left".to_owned(), "chest".to_owned()]),
+    ("lidars".to_owned(), vec!["base".to_owned()]),
+]);
+let robot = node_runner.open_endpoints(Some("alpha"), &parts)?;
+// ... serve each endpoint ...
+robot.offer().await?;
+// ... until the robot leaves ...
+robot.withdraw().await;
+```
+  </TabItem>
+</Tabs>
+
+`None` stands for a robot outside any copy, whose endpoints have the name of the part alone.
+
+The fragment of the robot names the part, and Peppy puts the name of the copy before it, as it does for the instance ids of the copy:
+
+```json5
+// openarm/fragments/cameras.json5: runs once in each copy of the robot
+deployments: [
+  {
+    source: { name: "sim_rgb_camera", tag: "v1" },
+    instances: [
+      // In the copy `alpha`, this is `alpha_wrist_left`, linked to
+      // `simulation_inst/rgb_cameras/alpha.wrist_left`.
+      { instance_id: "wrist_left", links: { simulation: "simulation_inst/rgb_cameras/wrist_left" } },
+    ],
+  },
+],
+```
+
+Outside a copy, a target is used as it is written, so a node of the stack that watches one robot names it: `simulation_inst/rgb_cameras/alpha.wrist_left`. An endpoint of a copy also belongs to its robot for the [leases of a fleet](/advanced_guides/fleet/), whatever instance serves it.
+
+### A link can wait for its endpoint
+
+A link to a named endpoint is made when its consumer starts, whether the endpoint is there or not. It is **ready** once the device offers the endpoint, and it waits again when the device withdraws it. A link that waits stops nobody: the consumer starts, its slot is silent, and its calls find no answer. The instance is `not_ready` meanwhile, and `peppy stack list` says what it waits for:
+
+```text
+Links not ready
+  viewer_1
+    camera: `alpha` is not attached to `simulation_inst` yet
+```
+
+A part that the robot does not have is a mistake, which waiting does not repair. It shows once the robot is attached, because the simulator then offers every part of that robot:
+
+- **In the robot that joins, or in the launch**, the whole join or launch is refused and undone. The other robots of the simulator go on:
+
+  ```text
+  these links name an endpoint that their device does not offer:
+    `alpha_wrist_left.links.simulation`: `simulation_inst` offers no `wrist_lefft` at `rgb_cameras` for `alpha`: it offers `chest`, `wrist_left`
+  ```
+- **In a reader outside the robot**, only that reader is concerned: it stays `not_ready` with the reason, and the robot joins.
+
+## One contract at two slots
+
+A node can also implement one contract in several entries of `implements`, each with its own `link_id`, when the devices have a different role or shape in its code: a wide camera and a close one with another picture size, say. Each entry lists every member of the contract, and has its own modules and its own [refinements](/advanced_guides/contract_implementation/#refining-the-contracts-generic-arrays):
+
+```json5
+implements: [
+  { name: "limb_motion", tag: "v1", link_id: "left_arm" },
+  { name: "limb_motion", tag: "v1", link_id: "right_arm" },
+],
+```
+
+Name the slot in the link: `backbone_inst/left_arm`. The choice between the two is simple: declare a slot for each role that the manifest knows, and named endpoints for what only the running node knows.
+
+## On the command line
+
+`peppy node describe` lists the endpoints that a slot offers now. `peppy node call`, `peppy node echo` and `peppy node free` take the same three-part target as a link:
+
+```sh
+$ peppy node describe camera_rig_1
+...
+Contract rig_camera:v1 through slot `cameras` (sha256: 3409…4e14)
+  One camera: a stream of its frames, and a service that sets its exposure.
+  Endpoints: `left`, `right`
+...
+$ peppy node echo camera_rig_1/cameras/left frames
+$ peppy node call camera_rig_1/cameras/left set_exposure --set seconds=0.02
+{"outcome":"completed","response":{}}
+```
+
+## Test a node with named endpoints
+
+The [test harness](/advanced_guides/testing/#named-endpoints) links a reader or a writer to one endpoint of the node under test, and mocks several endpoints of one producer for a consumer.

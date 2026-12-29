@@ -1,5 +1,8 @@
 #![cfg(feature = "multi_daemon_e2e")]
 
+#[path = "multi_daemon_e2e/named_endpoints.rs"]
+mod named_endpoints;
+
 use std::assert_matches;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -2324,6 +2327,18 @@ impl Substrate {
                 fully_placed_clock_launcher(),
             ),
             (UNKNOWN_CLOCK_LAUNCHER_FILE, unknown_clock_launcher()),
+            (
+                named_endpoints::HOSTED_RIGS_LAUNCHER_FILE,
+                named_endpoints::HOSTED_RIGS_LAUNCHER.to_owned(),
+            ),
+            (
+                named_endpoints::RELAY_CIRCLE_LAUNCHER_FILE,
+                named_endpoints::relay_launcher("\"near_inst/right\""),
+            ),
+            (
+                named_endpoints::RELAY_LINE_LAUNCHER_FILE,
+                named_endpoints::relay_launcher(""),
+            ),
         ] {
             std::fs::write(launcher_dir.path().join(file_name), launcher).unwrap_or_else(|error| {
                 panic!("writing {file_name} into the launcher mount: {error}")
@@ -7339,7 +7354,8 @@ async fn the_coordinator_serves_the_fleet_of_a_federated_launch_on_every_machine
     assert_eq!(section["leases"], serde_json::json!([]), "{section}");
     assert_participant_status(&report, cloud);
 
-    let coordinator = ProducerRef::new(robot, section["instance_id"].as_str().unwrap());
+    let coordinator = ProducerRef::new(robot, section["instance_id"].as_str().unwrap())
+        .at(DaemonInterface::RobotLeases.endpoint());
     let reader = fleet_reader(federation.substrate.router.port).await;
     let listed = fleet_listing(&reader, &coordinator).await;
     assert_eq!(

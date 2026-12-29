@@ -3,9 +3,13 @@ use super::CancellationToken;
 use crate::clock::ClockCell;
 use crate::error::Result;
 use crate::messaging::ProducerRef;
-use crate::write_access::{DeviceEndpoint, EndpointWriter, WriteHub, WriterWatch};
+use crate::write_access::{
+    DeviceEndpoint, DeviceEndpoints, EndpointGroup, EndpointWriter, OwnDaemon, WriteHub,
+    WriterWatch, endpoint_of,
+};
 use crate::{MessengerHandle, SessionScope};
-use config::write_access::WriteEndpoint;
+use config::runtime::Name;
+use config::write_access::ContractEndpoint;
 use pmi::ClientCredential;
 
 use futures::FutureExt;
@@ -43,6 +47,18 @@ pub struct NodeRunner {
     failure: NodeFailure,
     /// The write access of this node to the devices it depends on.
     write_hub: WriteHub,
+    /// What this node implements.
+    device_endpoints: DeviceEndpoints,
+}
+
+/// Who tells a node which of its endpoints are linked, and is told which it
+/// offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EndpointAuthority {
+    /// The daemon that started the node, or the harness in its place.
+    Daemon,
+    /// Nobody: each endpoint counts as linked.
+    Nobody,
 }
 
 /// The failure a task of the runtime ends its node with, which
@@ -152,10 +168,16 @@ impl NodeRunner {
             Some(path) => messenger.signing_calls_with(ClientCredential::read(path)?.into_signer()),
             None => messenger,
         };
+        let authority = if processor.has_daemon() || drop_wait == pmi::DropWait::Harness {
+            EndpointAuthority::Daemon
+        } else {
+            EndpointAuthority::Nobody
+        };
         Ok(Self::over_messenger(
             messenger,
             processor,
             cancellation_token,
+            authority,
         ))
     }
 
@@ -164,15 +186,25 @@ impl NodeRunner {
         messenger: MessengerHandle,
         processor: Processor,
         cancellation_token: CancellationToken,
+        authority: EndpointAuthority,
     ) -> Self {
         let endpoints = AnnouncedEndpoints::new(processor.declared_endpoints().clone());
         let failure = NodeFailure::new(cancellation_token.clone());
+        let instance = ProducerRef::new(processor.bound_core_node(), processor.bound_instance_id());
         let write_hub = WriteHub::new(
             messenger.clone(),
-            ProducerRef::new(processor.bound_core_node(), processor.bound_instance_id()),
+            instance.clone(),
             processor.process(),
             cancellation_token.clone(),
         );
+        let daemon = (authority == EndpointAuthority::Daemon).then(|| {
+            OwnDaemon::of(
+                messenger.clone(),
+                instance.clone(),
+                cancellation_token.clone(),
+            )
+        });
+        let device_endpoints = DeviceEndpoints::of(processor.implements(), instance, daemon);
         Self {
             messenger,
             processor,
@@ -182,6 +214,7 @@ impl NodeRunner {
             clock: ClockCell::new(),
             failure,
             write_hub,
+            device_endpoints,
         }
     }
 
@@ -295,18 +328,60 @@ impl NodeRunner {
         Ok(super::PeerSlotSet::new(self.peer_set_watch(link_id)?))
     }
 
-    /// The contract that this node implements at `link_id`, for one with
-    /// topics that its consumers emit: who writes to this node, and which
-    /// writers it takes. Errors when the manifest declares no such slot.
+    /// The endpoint of the implementation slot `link_id`, which offers one:
+    /// whether it is linked, who writes to it, and which writers it takes.
+    /// Errors for a slot that offers named endpoints, which
+    /// [`Self::open_endpoints`] opens, and when the manifest declares no such
+    /// slot.
     pub fn device_endpoint(&self, link_id: &str) -> Result<DeviceEndpoint> {
-        self.processor
-            .device_endpoints()
-            .at(link_id)
-            .cloned()
-            .ok_or_else(|| crate::error::Error::NoWriteSlot {
-                link_id: link_id.to_owned(),
-                reason: "it implements no contract whose commands this node consumes".to_owned(),
+        self.device_endpoints.at_slot(link_id)
+    }
+
+    /// Opens the endpoints `parts` of one robot copy at the implementation
+    /// slots that offer named ones: for each slot, the names without the one of
+    /// the copy. A slot that `parts` leaves out offers none for the copy.
+    ///
+    /// `copy` is the name of the robot copy whose parts the endpoints are, or
+    /// `None` for a robot outside any copy. In a node that belongs to a copy
+    /// itself, `None` stands for that copy.
+    ///
+    /// Declare what the node serves at the endpoints, then offer them with
+    /// [`EndpointGroup::offer`]. The endpoints of one copy are open once: they
+    /// are opened again after [`EndpointGroup::withdraw`] returned.
+    pub fn open_endpoints(
+        &self,
+        copy: Option<&str>,
+        parts: &BTreeMap<String, Vec<String>>,
+    ) -> Result<EndpointGroup> {
+        let copy = copy
+            .or_else(|| self.copy())
+            .map(|copy| {
+                Name::new(copy).map_err(|error| crate::error::Error::EndpointsRefused {
+                    copy: Some(copy.to_owned()),
+                    reason: format!("the copy has no valid name: {error}"),
+                })
             })
+            .transpose()?;
+        self.device_endpoints.open_group(copy, parts)
+    }
+
+    /// Checks at the end of setup that each slot that offers one endpoint at
+    /// least offers one. The runtime calls this when `setup_fn` returns, beside
+    /// [`Self::seal_endpoints`].
+    pub fn check_offered_endpoints(&self) -> Result<()> {
+        self.device_endpoints.check_offered()
+    }
+
+    pub(crate) fn device_endpoints(&self) -> &DeviceEndpoints {
+        &self.device_endpoints
+    }
+
+    /// This node, as the producer of what it serves.
+    pub(crate) fn producer(&self) -> ProducerRef {
+        ProducerRef::new(
+            self.processor.bound_core_node(),
+            self.processor.bound_instance_id(),
+        )
     }
 
     /// The writer slot at `link_id` of this node, on `device`, one of the
@@ -332,13 +407,10 @@ impl NodeRunner {
         &self.write_hub
     }
 
-    fn bound_endpoint(&self, link_id: &str, device: &ProducerRef) -> Result<WriteEndpoint> {
-        let contract = self.processor.contract_at(link_id)?.clone();
+    fn bound_endpoint(&self, link_id: &str, device: &ProducerRef) -> Result<ContractEndpoint> {
+        let contract = self.processor.contract_at(link_id)?;
         self.processor.ensure_target_bound(link_id, device)?;
-        Ok(WriteEndpoint {
-            device: device.clone(),
-            contract,
-        })
+        endpoint_of(device, contract)
     }
 
     /// The copy this instance belongs to, as the launch composed it; `None`

@@ -31,8 +31,9 @@ pub(crate) fn members(node_runner: &NodeRunner, targets: &[String]) -> Vec<Fleet
                 .map(|member| FleetMember {
                     target: target.clone(),
                     // A member of a copy is named inside it by the id the
-                    // copy's fragment wrote; one outside every copy by the
-                    // id it runs as.
+                    // copy's fragment wrote, or by the part of the robot that
+                    // a device offers; one outside every copy by the id it
+                    // runs as.
                     name: match &member.copy {
                         Some(copy) => copy.instance_id.as_str().to_owned(),
                         None => member.producer.instance_id.clone(),
@@ -41,6 +42,7 @@ pub(crate) fn members(node_runner: &NodeRunner, targets: &[String]) -> Vec<Fleet
                     address: MemberAddress {
                         core_node: member.producer.core_node,
                         instance_id: member.producer.instance_id,
+                        endpoint: member.producer.endpoint,
                     },
                 })
         })
@@ -79,12 +81,9 @@ fn start_pumps(
     by_target
 }
 
-/// The wire address `member` publishes from.
-fn address_of(member: &FleetMember) -> ProducerRef {
-    ProducerRef::new(
-        member.address.core_node.clone(),
-        member.address.instance_id.clone(),
-    )
+/// The producer at `address`.
+pub(crate) fn producer_at(address: MemberAddress) -> ProducerRef {
+    ProducerRef::new(address.core_node, address.instance_id).with_endpoint(address.endpoint)
 }
 
 /// Registers `member`'s resources and routes each entry's messages to the
@@ -97,7 +96,7 @@ fn attach(
     let Some(target) = ingests.get(&member.target) else {
         return false;
     };
-    let producer = address_of(member);
+    let producer = producer_at(member.address.clone());
     let mut publishes = false;
     for (entry, ingest) in handle.attach(member) {
         if let Some(entry_ingests) = target.get(&entry.name) {
@@ -122,7 +121,7 @@ fn detach(
     let Some(target) = ingests.get(&member.target) else {
         return false;
     };
-    let producer = address_of(member);
+    let producer = producer_at(member.address.clone());
     let mut published = false;
     for entry_ingests in target.values() {
         published |= entry_ingests

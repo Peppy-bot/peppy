@@ -1,0 +1,17 @@
+{
+  peppy_schema: "contract/v1",
+  manifest: {
+    name: "relay",
+    tag: "v1",
+    description: ["A test contract: a service that names who answers it."],
+  },
+  interfaces: {
+    services: [
+      {
+        name: "answer",
+        description: "Names the instance and the slot that answer.",
+        response_message_format: { by: "string" },
+      },
+    ],
+  },
+}

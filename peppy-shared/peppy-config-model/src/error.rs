@@ -357,12 +357,15 @@ pub enum ParsingError {
     )]
     PairingLinkIdReservedChar { link_id: String, reserved: char },
     #[error(
-        "Duplicate producer `{instance_id}@{core_node}` in a slot's bound set: a producer is a member of a slot once"
+        "Duplicate producer `{0}` in a slot's bound set: a producer is a member of a slot once"
     )]
-    DuplicateBoundProducer {
-        core_node: String,
-        instance_id: String,
-    },
+    DuplicateBoundProducer(String),
+    #[error(
+        "`{0}` names no endpoint: write a part (`wrist_left`), or the copy and the part of a robot (`alpha.wrist_left`)"
+    )]
+    InvalidEndpointMember(String),
+    #[error("`{0}` addresses an instance and none of its endpoints")]
+    AddressNamesNoEndpoint(String),
     #[error(
         "Copy tag `{copy}`/`{instance_id}`: an instance of a copy carries both the copy's name and the id the copy's fragment wrote for it, and an instance outside every copy carries neither"
     )]
@@ -502,10 +505,6 @@ pub enum ParsingError {
         "The `name` `{name}` of an entry in `{section}` holds no ASCII letter or digit: write a `name` with at least one ASCII letter or digit"
     )]
     InterfaceNameWithoutLetterOrDigit { section: String, name: String },
-    #[error(
-        "Duplicate contract `{name}:{tag}` in manifest.implements — a node implements each contract at most once; multiplicity is the job of node instances/pairings"
-    )]
-    DuplicateImplementsContract { name: String, tag: String },
     #[error(
         "Contracts `{name}:{tag_a}` and `{name}:{tag_b}` in manifest.implements collide after tag sanitization (`-` becomes `_` in generated code and on the wire)"
     )]

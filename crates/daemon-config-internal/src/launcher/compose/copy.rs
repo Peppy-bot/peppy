@@ -4,8 +4,8 @@
 
 use super::super::composition::{ArgumentOverrides, OriginatedAdjustment};
 use super::super::types::{
-    CoreNodeLink, Deployment, DeploymentInstance, LauncherFramework, LinkTargets, LinkValue,
-    PeppyLauncher, Placements, Selection, split_link_target,
+    CoreNodeLink, Deployment, DeploymentInstance, DuplicateLinkTarget, LauncherFramework,
+    LinkTargets, LinkValue, PeppyLauncher, Placements, Selection,
 };
 use super::adjustments::Routed;
 use super::constraints::{self, ConstraintInPlay, ConstraintScope};
@@ -21,7 +21,9 @@ use super::report::{
     render_option, transition,
 };
 use super::select::{CopyOrigin, PartMachines, UnitSelection, resolve_copy};
-use config::runtime::{CopyName, CopyTag, CoreNodeName, Name, instance_id_in_copy};
+use config::runtime::{
+    CopyName, CopyTag, CoreNodeName, EndpointRef, LinkTarget, Name, instance_id_in_copy,
+};
 use core_node_api::encoding::{ArgumentOverride, AxisSelection, SetMember};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -129,13 +131,15 @@ pub(super) struct ComposedCopy {
     pub skipped: Vec<SkippedAdjustment>,
 }
 
-/// Whether `target`, `instance` or `instance/link_id`, names one of
-/// `instances`.
-fn names_one_of(instances: &[CopyInstance], target: &str) -> bool {
-    let (instance, _) = split_link_target(target);
-    instances
-        .iter()
-        .any(|owned| owned.instance_id.as_str() == instance)
+/// Whether `target` belongs to the copy `name` that runs `instances`: it names
+/// one of them, or an endpoint that another instance offers for the copy, as a
+/// simulator does for a robot.
+fn owns_target(name: &CopyName, instances: &[CopyInstance], target: &LinkTarget) -> bool {
+    let offered_for = target.endpoint.as_ref().and_then(EndpointRef::copy);
+    offered_for == Some(name.as_name())
+        || instances
+            .iter()
+            .any(|owned| owned.instance_id == target.instance_id)
 }
 
 impl CopyRecord {
@@ -152,10 +156,10 @@ impl CopyRecord {
         self.instances.iter().map(|owned| &owned.instance_id)
     }
 
-    /// Whether `target`, `instance` or `instance/link_id`, names one of the
-    /// copy's own instances.
-    pub fn owns_target(&self, target: &str) -> bool {
-        names_one_of(&self.instances, target)
+    /// Whether `target` names one of the copy's own instances, or an endpoint
+    /// that another instance offers for the copy.
+    pub fn owns_target(&self, target: &LinkTarget) -> bool {
+        owns_target(&self.name, &self.instances, target)
     }
 
     /// Each filled own axis of the copy, in the order the copied option
@@ -198,10 +202,10 @@ impl CopyRecord {
 }
 
 impl ComposedCopy {
-    /// Whether `target`, `instance` or `instance/link_id`, names one of the
-    /// copy's own instances.
-    fn owns(&self, target: &str) -> bool {
-        names_one_of(&self.instances, target)
+    /// Whether `target` names one of the copy's own instances, or an endpoint
+    /// that another instance offers for the copy.
+    fn owns_target(&self, target: &LinkTarget) -> bool {
+        owns_target(&self.name, &self.instances, target)
     }
 
     pub(super) fn record(&self) -> CopyRecord {
@@ -402,13 +406,9 @@ pub(super) fn compose_copy(
         }
         minted.insert(id.to_owned(), name_for);
     }
-    let rewrite = |target: &str| -> String {
-        let (id, suffix) = split_link_target(target);
-        match (minted.get(id), suffix) {
-            (Some(minted), Some(link)) => format!("{minted}/{link}"),
-            (Some(minted), None) => minted.to_string(),
-            (None, _) => target.to_owned(),
-        }
+    let rewrite = Rewrite {
+        copy: name,
+        minted: &minted,
     };
 
     let mut deployments: Vec<Deployment> = Vec::new();
@@ -419,7 +419,7 @@ pub(super) fn compose_copy(
             let Some(minted) = minted.get(instance.instance_id.as_str()) else {
                 continue;
             };
-            rewrite_links(name, &mut instance, &rewrite)?;
+            rewrite.links_of(&mut instance)?;
             if let Some(core_node) = &instance.core_node {
                 return Err(CompositionError::CopyInstancePlaced {
                     copy: name.to_string(),
@@ -452,8 +452,7 @@ pub(super) fn compose_copy(
     let mut core_nodes: Vec<CoreNodeLink> = expanded.core_nodes;
     core_nodes.push(CoreNodeLink::Required(name.to_string()));
     let owns = |target: &str| minted.values().any(|id| id.as_str() == target);
-    let applied: Vec<AppliedAdjustment> =
-        rewrite_report(name, expanded.applied, &minted, &rewrite)?;
+    let applied = rewrite.report(expanded.applied)?;
     refuse_daemon_scopes(name, &loaded.name, &applied)?;
     let stack_writes = applied
         .iter()
@@ -571,78 +570,110 @@ fn apply_overrides(
     Ok(())
 }
 
-fn rewrite_links(
-    copy: &CopyName,
-    instance: &mut DeploymentInstance,
-    rewrite: &impl Fn(&str) -> String,
-) -> Result<(), CompositionError> {
-    for value in instance.links.values_mut() {
-        rewrite_link(value, rewrite).map_err(|reason| CompositionError::PrefixedLinksCollide {
-            copy: copy.to_string(),
-            instance: instance.instance_id.to_string(),
-            reason,
-        })?;
-    }
-    Ok(())
+/// Turns what the documents of a copy write into what the stack runs. The ids
+/// of the copy's own instances follow `minted`, and an endpoint that another
+/// instance offers for the copy, which a fragment writes as a part, carries the
+/// name of the copy.
+struct Rewrite<'a> {
+    copy: &'a CopyName,
+    minted: &'a HashMap<String, Name>,
 }
 
-fn rewrite_link(value: &mut LinkValue, rewrite: &impl Fn(&str) -> String) -> Result<(), String> {
+impl Rewrite<'_> {
+    fn instance_id(&self, target: &LinkTarget) -> Name {
+        self.minted
+            .get(target.instance_id.as_str())
+            .unwrap_or(&target.instance_id)
+            .clone()
+    }
+
+    /// A target that the copy writes.
+    fn written(&self, target: &LinkTarget) -> LinkTarget {
+        target
+            .clone()
+            .in_copy(self.instance_id(target), self.copy.as_name())
+    }
+
+    /// A target that a stack instance held before the copy wrote to it. The
+    /// name of an endpoint there is whole as it is.
+    fn held(&self, target: &LinkTarget) -> LinkTarget {
+        LinkTarget {
+            instance_id: self.instance_id(target),
+            endpoint: target.endpoint.clone(),
+        }
+    }
+
+    fn links_of(&self, instance: &mut DeploymentInstance) -> Result<(), CompositionError> {
+        let instance_id = &instance.instance_id;
+        for value in instance.links.values_mut() {
+            rewrite_link(value, |target| self.written(target))
+                .map_err(|reason| self.collision(instance_id.as_str(), &reason))?;
+        }
+        Ok(())
+    }
+
+    /// Renames the targets and the link values of the report the way the plan
+    /// was.
+    fn report(
+        &self,
+        applied: Vec<AppliedAdjustment>,
+    ) -> Result<Vec<AppliedAdjustment>, CompositionError> {
+        applied
+            .into_iter()
+            .map(|mut entry| {
+                let owned = self.minted.get(&entry.target);
+                if let Some(minted) = owned {
+                    entry.target = minted.to_string();
+                }
+                let before = |target: &LinkTarget| match owned {
+                    Some(_) => self.written(target),
+                    None => self.held(target),
+                };
+                let collide = |reason: DuplicateLinkTarget| self.collision(&entry.target, &reason);
+                match &mut entry.change {
+                    AppliedChange::Argument { .. }
+                    | AppliedChange::Clock { .. }
+                    | AppliedChange::DaemonScope { .. }
+                    | AppliedChange::Restart { .. }
+                    | AppliedChange::EnvFromLaunch { .. }
+                    | AppliedChange::TopicRates { .. } => {}
+                    AppliedChange::LinkSet { old, new, .. } => {
+                        if let Some(old) = old {
+                            rewrite_link(old, before).map_err(collide)?;
+                        }
+                        rewrite_link(new, |target| self.written(target)).map_err(collide)?;
+                    }
+                    AppliedChange::LinkAdded { target, .. } => *target = self.written(target),
+                    AppliedChange::LinkRemoved { old, .. } => {
+                        rewrite_link(old, before).map_err(collide)?;
+                    }
+                }
+                Ok(entry)
+            })
+            .collect()
+    }
+
+    fn collision(&self, instance: &str, reason: &DuplicateLinkTarget) -> CompositionError {
+        CompositionError::PrefixedLinksCollide {
+            copy: self.copy.to_string(),
+            instance: instance.to_owned(),
+            reason: reason.to_string(),
+        }
+    }
+}
+
+fn rewrite_link(
+    value: &mut LinkValue,
+    rewrite: impl Fn(&LinkTarget) -> LinkTarget,
+) -> Result<(), DuplicateLinkTarget> {
     match value {
         LinkValue::Bound(Selection::Scalar(target)) => *target = rewrite(target),
         LinkValue::Bound(Selection::Array(targets) | Selection::Flags(targets)) => {
-            *targets = LinkTargets::new(
-                targets
-                    .as_slice()
-                    .iter()
-                    .map(|target| rewrite(target))
-                    .collect(),
-            )
-            .map_err(|e| e.to_string())?;
+            *targets = LinkTargets::new(targets.as_slice().iter().map(rewrite).collect())?;
         }
         LinkValue::Vacant(_) => {}
     }
     Ok(())
-}
-
-/// Renames the report's targets and link values the way the plan was.
-fn rewrite_report(
-    copy: &CopyName,
-    applied: Vec<AppliedAdjustment>,
-    minted: &HashMap<String, Name>,
-    rewrite: &impl Fn(&str) -> String,
-) -> Result<Vec<AppliedAdjustment>, CompositionError> {
-    applied
-        .into_iter()
-        .map(|mut entry| {
-            if let Some(minted) = minted.get(&entry.target) {
-                entry.target = minted.to_string();
-            }
-            let collide = |reason: String| CompositionError::PrefixedLinksCollide {
-                copy: copy.to_string(),
-                instance: entry.target.clone(),
-                reason,
-            };
-            match &mut entry.change {
-                AppliedChange::Argument { .. }
-                | AppliedChange::Clock { .. }
-                | AppliedChange::DaemonScope { .. }
-                | AppliedChange::Restart { .. }
-                | AppliedChange::EnvFromLaunch { .. }
-                | AppliedChange::TopicRates { .. } => {}
-                AppliedChange::LinkSet { old, new, .. } => {
-                    if let Some(old) = old {
-                        rewrite_link(old, rewrite).map_err(collide)?;
-                    }
-                    rewrite_link(new, rewrite).map_err(collide)?;
-                }
-                AppliedChange::LinkAdded { target, .. } => *target = rewrite(target),
-                AppliedChange::LinkRemoved { old, .. } => {
-                    rewrite_link(old, rewrite).map_err(collide)?;
-                }
-            }
-            Ok(entry)
-        })
-        .collect()
 }
 
 /// Who wrote a stack field so far, for the copies-must-agree rule.
@@ -834,12 +865,12 @@ pub(super) fn attach(
                 }
             }
             AppliedChange::LinkAdded { slot, target } => {
-                if !copy.owns(target) {
+                if !copy.owns_target(target) {
                     return Err(CompositionError::JoinAddsStackMember {
                         name: copy.name.to_string(),
                         instance: entry.instance.clone(),
                         slot: slot.clone(),
-                        target: target.clone(),
+                        target: Box::new(target.clone()),
                     });
                 }
                 apply_write(running, &entry.write, &format!("copy `{}`", copy.name))?;
@@ -1053,14 +1084,19 @@ fn pairs_into(copy: &ComposedCopy, instance: &str, slot: &str) -> bool {
         .filter_map(LinkValue::selection)
         .flat_map(Selection::targets)
         .any(|target| {
-            let (target_instance, target_slot) = split_link_target(target);
-            target_instance == instance && target_slot.is_none_or(|named| named == slot)
+            target.instance_id.as_str() == instance
+                && target
+                    .endpoint
+                    .as_ref()
+                    .is_none_or(|named| named.slot().as_str() == slot)
         })
 }
 
 /// The running stack without one copy: its instances, the members it added
 /// to stack sets, and its placement link gone. A stack instance linking to
-/// one of the copy's instances through any other link keeps the copy.
+/// one of the copy's instances through any other link keeps the copy. A link
+/// to an endpoint that a stack instance offers for the copy keeps nothing: it
+/// waits for the next copy of that name.
 pub(super) fn detach(
     existing: &PeppyLauncher,
     copy: &CopyRecord,
@@ -1098,7 +1134,7 @@ pub(super) fn detach(
                 continue;
             };
             for target in selection.targets() {
-                if removed.contains(split_link_target(target).0) {
+                if removed.contains(target.instance_id.as_str()) {
                     linked.push(format!("{}.{slot} -> {target}", instance.instance_id));
                 }
             }

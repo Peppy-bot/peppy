@@ -22,7 +22,7 @@ mod types;
 
 use config::description::Description;
 use config::node::RestartPolicy;
-use config::runtime::Name;
+use config::runtime::{LinkTarget, Name};
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
@@ -158,35 +158,20 @@ fn parse_key_value_arg(s: &str) -> Result<(String, String), String> {
 }
 
 /// Parses a `KEY@TARGET` `--link` argument, the unified flag for every kind of
-/// launcher link. KEY is a `link_id` from this node's `depends_on` (a producer
-/// slot under `{nodes,contracts}`, or a participant/observer slot under
-/// `pairings`); TARGET is `<instance>` (a producer instance to bind, or a peer
-/// / source instance to pair with / observe) with an optional `/<link_id>`
-/// suffix that pins a specific slot on the target (used to disambiguate a
-/// pairing peer or an observed source that plays the role through more than one
-/// slot). Splits on the first `@`; both halves must be non-empty. KEY and the
-/// optional target `/<link_id>` are validated as wire segments via the strict
-/// `pmi::Segment::try_from`, which rejects an empty segment, one that holds a
-/// character of `config::consts::WIRE_SEGMENT_RESERVED_CHARS`, and the
-/// reserved sentinels `*`, `**` and `_`. The instance part is left free-form for the
-/// daemon-side validators to resolve against the stack. The slot KIND is not
-/// known here (it needs the manifest), so classification is deferred to
-/// validation.
-fn parse_link_kv(raw: &str) -> Result<(String, String), String> {
-    let (key, value) = parse_key_at_target(raw, "--link", "KEY@TARGET")?;
-    let (key, value) = (key.as_str(), value.as_str());
-    pmi::Segment::try_from(key).map_err(|e| format!("invalid --link KEY '{key}': {e}"))?;
-    let (instance, link) = daemon_config::launcher::split_link_target(value);
-    if instance.is_empty() {
-        return Err(format!(
-            "invalid --link value '{raw}': target instance cannot be empty"
-        ));
-    }
-    if let Some(link) = link {
-        pmi::Segment::try_from(link)
-            .map_err(|e| format!("invalid --link target slot '{link}': {e}"))?;
-    }
-    Ok((key.to_string(), value.to_string()))
+/// launcher link. KEY is a `link_id` from this node's `depends_on`; TARGET is
+/// what a launch file writes for it. Which targets the slot takes depends on
+/// the manifests, so the validators of a launch check that part.
+fn parse_link_kv(raw: &str) -> Result<(String, LinkTarget), String> {
+    let (key, target) = parse_key_at_target(raw, "--link", "KEY@TARGET")?;
+    key.parse::<pmi::Segment>()
+        .map_err(|e| format!("invalid --link KEY '{key}': {e}"))?;
+    let target = target.parse().map_err(|e| {
+        format!(
+            "invalid --link TARGET '{target}': {e}. Expected INSTANCE_ID, INSTANCE_ID/SLOT or \
+             INSTANCE_ID/SLOT/ENDPOINT"
+        )
+    })?;
+    Ok((key, target))
 }
 
 /// Splits the `KEY@TARGET` grammar shared by `node run --link` and
@@ -223,38 +208,6 @@ pub(crate) fn parse_key_at_target(
     Ok((key.to_owned(), value.to_owned()))
 }
 
-/// The implementation slots that an `INSTANCE_ID[/SLOT]` argument names: the
-/// one of `link_id`, or each slot of the instance.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ImplementationSlots {
-    pub instance_id: Name,
-    pub link_id: Option<String>,
-}
-
-impl std::fmt::Display for ImplementationSlots {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match &self.link_id {
-            Some(link_id) => write!(f, "{}/{link_id}", self.instance_id),
-            None => write!(f, "{}", self.instance_id),
-        }
-    }
-}
-
-fn parse_implementation_slots(raw: &str) -> Result<ImplementationSlots, String> {
-    let (instance_id, link_id) = match raw.split_once('/') {
-        Some((instance_id, link_id)) => (instance_id, Some(link_id)),
-        None => (raw, None),
-    };
-    if let Some(link_id) = link_id {
-        pmi::Segment::try_from(link_id).map_err(|e| format!("invalid SLOT '{link_id}': {e}"))?;
-    }
-    Ok(ImplementationSlots {
-        instance_id: Name::new(instance_id)
-            .map_err(|e| format!("invalid INSTANCE_ID '{instance_id}': {e}"))?,
-        link_id: link_id.map(str::to_owned),
-    })
-}
-
 /// Parses a `--vacant-link SLOT=<why>` argument: a slot the node's manifest
 /// declares `cardinality: "zero_or_one"`, left unresolved at launch on purpose,
 /// plus the reason the operator gives for it. Splits on the first `=` via
@@ -264,7 +217,8 @@ fn parse_implementation_slots(raw: &str) -> Result<ImplementationSlots, String> 
 fn parse_vacant_link(raw: &str) -> Result<(String, VacantReason), String> {
     let (link_id, reason) = parse_key_value_arg(raw)
         .map_err(|_| format!("invalid --vacant-link value '{raw}': expected SLOT=<why>"))?;
-    pmi::Segment::try_from(link_id.as_str())
+    link_id
+        .parse::<pmi::Segment>()
         .map_err(|e| format!("invalid --vacant-link SLOT '{link_id}': {e}"))?;
     let reason =
         VacantReason::new(&reason).map_err(|e| format!("invalid --vacant-link '{raw}': {e}"))?;
@@ -283,10 +237,10 @@ fn parse_vacant_link(raw: &str) -> Result<(String, VacantReason), String> {
 /// error, rejected by `LinkTargets` like every other path that builds a bound
 /// set, and a slot given both flags is rejected here: one key, one value.
 fn merge_link_flags(
-    links: &[(String, String)],
+    links: &[(String, LinkTarget)],
     vacant_links: &[(String, VacantReason)],
 ) -> Result<BTreeMap<String, LinkValue>, String> {
-    let mut accumulated: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut accumulated: BTreeMap<String, Vec<LinkTarget>> = BTreeMap::new();
     for (key, target) in links {
         accumulated
             .entry(key.clone())
@@ -422,12 +376,13 @@ pub enum NodeCommands {
         #[arg(long, value_name = "N", requires = "restart", allow_negative_numbers = true, value_parser = run::parse_max_restarts)]
         max_restarts: Option<NonZeroU32>,
         /// Link a `link_id` from this node's `depends_on` to a target:
-        /// `KEY@TARGET`. One flag for every link kind: a producer binding
-        /// (TARGET is a producer `instance_id`), a pairing (TARGET is a peer
-        /// `instance_id[/peer_link_id]`), or an observer source (TARGET is a
-        /// source `instance_id[/source_link_id]`). Repeatable across slots
-        /// (`--link a@p1 --link b@p2`) or comma-separated (`--link a@p1,b@p2`);
-        /// repeating a KEY accumulates a multi-cardinality slot's set in flag
+        /// `KEY@TARGET`. One flag for every link kind: a node (TARGET is its
+        /// `instance_id`), a contract (TARGET is the
+        /// `instance_id[/slot[/endpoint]]` that implements it), a pairing
+        /// (TARGET is a peer `instance_id[/peer_link_id]`), or an observer
+        /// source (TARGET is a source `instance_id[/source_link_id]`).
+        /// Repeatable across slots (`--link a@p1 --link b@p2`) or
+        /// comma-separated (`--link a@p1,b@p2`); repeating a KEY accumulates a multi-cardinality slot's set in flag
         /// order, on every link kind, and is rejected on a scalar `one` /
         /// `zero_or_one` slot. Only valid alongside `--run`: without a
         /// chained run there is no instance to apply the links to, so
@@ -440,7 +395,7 @@ pub enum NodeCommands {
             action = clap::ArgAction::Append,
             requires = "run",
         )]
-        links: Vec<(String, String)>,
+        links: Vec<(String, LinkTarget)>,
         /// Explicitly start with a slot unresolved, saying why: `SLOT=<why>`.
         /// Valid on a slot the node's manifest declares
         /// `cardinality: "zero_or_one"`. Repeatable. The reason is free prose (no
@@ -581,14 +536,18 @@ pub enum NodeCommands {
         #[arg(long, value_name = "N", requires = "restart", allow_negative_numbers = true, value_parser = run::parse_max_restarts)]
         max_restarts: Option<NonZeroU32>,
         /// Link a `link_id` from this node's `depends_on` to a target:
-        /// `KEY@TARGET`. One flag for every link kind. For a producer binding,
-        /// TARGET is the producer's `instance_id` (see `peppy stack list --json`),
-        /// repeatable across slots (`--link a@p1 --link b@p2`) or
-        /// comma-separated (`--link a@p1,b@p2`); repeating a KEY accumulates a
-        /// multi-cardinality slot's set in flag order and is rejected on a
-        /// scalar `one` / `zero_or_one` slot. For a pairing or observer link, TARGET is a peer/source
-        /// `instance_id[/link_id]`, where the `/link_id` suffix disambiguates
-        /// when the target plays the role through several slots. A slot left
+        /// `KEY@TARGET`. One flag for every link kind, repeatable across slots
+        /// (`--link a@p1 --link b@p2`) or comma-separated (`--link a@p1,b@p2`);
+        /// repeating a KEY accumulates a multi-cardinality slot's set in flag
+        /// order and is rejected on a scalar `one` / `zero_or_one` slot. For a
+        /// node, TARGET is its `instance_id` (see `peppy stack list --json`).
+        /// For a contract, TARGET is the `instance_id` that implements it,
+        /// `instance_id/slot` when several of its slots do, and
+        /// `instance_id/slot/endpoint` for a slot that offers named endpoints,
+        /// as in `sim_inst/rgb_cameras/alpha.wrist_left`. For a pairing or
+        /// observer link, TARGET is a peer/source `instance_id[/link_id]`,
+        /// where the `/link_id` suffix disambiguates when the target plays the
+        /// role through several slots. A slot left
         /// unlinked aborts the run unless it is a `zero_or_more` producer or
         /// observer slot.
         #[arg(
@@ -597,7 +556,7 @@ pub enum NodeCommands {
             value_parser = parse_link_kv,
             action = clap::ArgAction::Append,
         )]
-        links: Vec<(String, String)>,
+        links: Vec<(String, LinkTarget)>,
         /// Explicitly start with a slot unresolved, saying why: `SLOT=<why>`.
         /// Valid on a slot the node's manifest declares
         /// `cardinality: "zero_or_one"`. Repeatable. The reason is free prose (no
@@ -645,11 +604,13 @@ pub enum NodeCommands {
     /// when it needs it can ask again, and one that has it for as long as it is
     /// linked gets it back at its next start.
     Free {
-        /// The instance that takes the commands, and one of its
-        /// `manifest.implements` slots. Without a slot, every slot of the
-        /// instance
-        #[arg(value_name = "INSTANCE_ID[/SLOT]", value_parser = parse_implementation_slots)]
-        slots: ImplementationSlots,
+        /// The instance that takes the commands, one of its
+        /// `manifest.implements` slots, and one endpoint of a slot that offers
+        /// several, such as `simulation_inst/arms/alpha.left`. Without an
+        /// endpoint, every endpoint of the slot, and without a slot, every one
+        /// of the instance
+        #[arg(value_name = "INSTANCE_ID[/SLOT[/ENDPOINT]]")]
+        target: LinkTarget,
     },
     /// Remove a node from the node stack
     Remove {
@@ -686,8 +647,12 @@ pub enum NodeCommands {
     /// goal sends a cancel and waits for the end of the goal; a second Ctrl-C
     /// exits at once with 130.
     Call {
-        /// Id of the instance, on the daemon that `--core-node` targets
-        instance_id: String,
+        /// Id of the instance, on the daemon that `--core-node` targets. Add
+        /// the slot that serves the member, and the endpoint of a slot that
+        /// offers named ones, such as `simulation_inst/arms/alpha.left`:
+        /// `peppy node describe` lists them
+        #[arg(value_name = "INSTANCE_ID[/SLOT[/ENDPOINT]]")]
+        target: LinkTarget,
         /// The member: `<slot>.<member>` for a member of a contract that the
         /// node implements through the slot `<slot>` of its manifest, the
         /// name alone for a member of the node's own, or for the one service
@@ -715,8 +680,12 @@ pub enum NodeCommands {
     /// Print the messages of a topic of a running instance, one JSON object
     /// per line, until Ctrl-C
     Echo {
-        /// Id of the instance, on the daemon that `--core-node` targets
-        instance_id: String,
+        /// Id of the instance, on the daemon that `--core-node` targets. Add
+        /// the slot that serves the topic, and the endpoint of a slot that
+        /// offers named ones, such as `simulation_inst/rgb_cameras/alpha.mast`:
+        /// `peppy node describe` lists them
+        #[arg(value_name = "INSTANCE_ID[/SLOT[/ENDPOINT]]")]
+        target: LinkTarget,
         /// The topic: `<slot>.<topic>` for a topic that the node emits
         /// through the slot `<slot>` of its manifest (a contract that it
         /// implements, or a pairing that it plays a role of), the name alone
@@ -929,7 +898,7 @@ impl Command for NodeCommand {
                 info!("Stopping node instance {}...", instance_id);
                 stop::stop_node(ctx, instance_id)
             }
-            NodeCommands::Free { slots } => free::free(ctx, &slots),
+            NodeCommands::Free { target } => free::free(ctx, &target),
             NodeCommands::Remove {
                 node_ref: (node_name, tag),
                 stop_instances,
@@ -945,7 +914,7 @@ impl Command for NodeCommand {
                 info::node_info(ctx, node_name, node_tag)
             }
             NodeCommands::Call {
-                instance_id,
+                target,
                 member,
                 kind,
                 args,
@@ -954,7 +923,7 @@ impl Command for NodeCommand {
             } => call::call(
                 ctx,
                 CallParams {
-                    instance_id,
+                    target,
                     member,
                     kind,
                     message: request::MessageArguments {
@@ -964,9 +933,7 @@ impl Command for NodeCommand {
                     },
                 },
             ),
-            NodeCommands::Echo { instance_id, topic } => {
-                echo::echo(ctx, EchoParams { instance_id, topic })
-            }
+            NodeCommands::Echo { target, topic } => echo::echo(ctx, EchoParams { target, topic }),
             NodeCommands::Describe { instance_id, json } => {
                 describe::describe(ctx, DescribeParams { instance_id, json })
             }
@@ -996,6 +963,7 @@ mod tests {
             pairing_slots: BTreeMap::new(),
             endpoints: Vec::new(),
             flagged_topics: Vec::new(),
+            unready_links: Vec::new(),
             restart_status: core_node_api::RestartStatus::default(),
         };
         let states = [
@@ -1019,23 +987,22 @@ mod tests {
     }
 
     #[test]
-    fn free_takes_an_instance_and_optionally_one_of_its_slots() {
-        for (raw, link_id) in [
-            ("backbone_inst", None),
-            ("backbone_inst/drive", Some("drive")),
+    fn free_takes_an_instance_a_slot_and_an_endpoint() {
+        for raw in [
+            "backbone_inst",
+            "backbone_inst/drive",
+            "simulation_inst/arms/alpha.left",
         ] {
-            let NodeCommands::Free { slots } = parse("free", &[raw]) else {
+            let NodeCommands::Free { target } = parse("free", &[raw]) else {
                 panic!("expected NodeCommands::Free");
             };
-            assert_eq!(slots.instance_id.as_str(), "backbone_inst");
-            assert_eq!(slots.link_id.as_deref(), link_id);
-            assert_eq!(slots.to_string(), raw);
+            assert_eq!(target, raw.parse().expect("a target"));
         }
         for raw in [
             "",
             "/drive",
             "backbone_inst/",
-            "backbone_inst/a/b",
+            "backbone_inst/a/b/c",
             "backbone_inst/*",
         ] {
             assert!(try_parse("free", &[raw]).is_err(), "{raw}");
@@ -1086,14 +1053,18 @@ mod tests {
         }
     }
 
-    fn parse_run_links(args: &[&str]) -> Vec<(String, String)> {
+    fn link(key: &str, target: &str) -> (String, LinkTarget) {
+        (key.to_owned(), target.parse().expect("a valid target"))
+    }
+
+    fn parse_run_links(args: &[&str]) -> Vec<(String, LinkTarget)> {
         match parse("run", args) {
             NodeCommands::Run { links, .. } => links,
             _ => panic!("expected Run variant"),
         }
     }
 
-    fn parse_add_links(args: &[&str]) -> Vec<(String, String)> {
+    fn parse_add_links(args: &[&str]) -> Vec<(String, LinkTarget)> {
         match parse("add", args) {
             NodeCommands::Add { links, .. } => links,
             _ => panic!("expected Add variant"),
@@ -1244,10 +1215,7 @@ mod tests {
     fn link_repeated() {
         assert_eq!(
             parse_run_links(&["foo:v1", "--link", "feed@cam_a", "--link", "ctl@cam_b"]),
-            vec![
-                ("feed".to_string(), "cam_a".to_string()),
-                ("ctl".to_string(), "cam_b".to_string())
-            ]
+            vec![link("feed", "cam_a"), link("ctl", "cam_b")]
         );
     }
 
@@ -1255,10 +1223,7 @@ mod tests {
     fn link_comma_delimited() {
         assert_eq!(
             parse_run_links(&["foo:v1", "--link", "feed@cam_a,ctl@cam_b"]),
-            vec![
-                ("feed".to_string(), "cam_a".to_string()),
-                ("ctl".to_string(), "cam_b".to_string())
-            ]
+            vec![link("feed", "cam_a"), link("ctl", "cam_b")]
         );
     }
 
@@ -1288,7 +1253,7 @@ mod tests {
     #[test]
     fn add_with_run_accepts_link() {
         let links = parse_add_links(&[".", "-r", "--link", "feed@cam_a"]);
-        assert_eq!(links, vec![("feed".to_string(), "cam_a".to_string())]);
+        assert_eq!(links, vec![link("feed", "cam_a")]);
     }
 
     /// Comma-delimited form and repeated `--link` both feed the same `links`
@@ -1297,10 +1262,7 @@ mod tests {
     fn add_with_run_link_repeated_and_comma_delimited() {
         let repeated = parse_add_links(&[".", "-r", "--link", "feed@cam_a", "--link", "ctl@cam_b"]);
         let comma = parse_add_links(&[".", "-r", "--link", "feed@cam_a,ctl@cam_b"]);
-        let expected = vec![
-            ("feed".to_string(), "cam_a".to_string()),
-            ("ctl".to_string(), "cam_b".to_string()),
-        ];
+        let expected = vec![link("feed", "cam_a"), link("ctl", "cam_b")];
         assert_eq!(repeated, expected);
         assert_eq!(comma, expected);
     }
@@ -1320,7 +1282,7 @@ mod tests {
                 ..
             } => {
                 assert!(sync && build && run, "-sbr should set all three");
-                assert_eq!(links, vec![("feed".to_string(), "cam_a".to_string())]);
+                assert_eq!(links, vec![link("feed", "cam_a")]);
             }
             _ => panic!("expected Add variant"),
         }
@@ -1406,16 +1368,15 @@ mod tests {
 
     #[test]
     fn link_kv_parses_plain_and_pinned_targets() {
-        assert_eq!(
-            parse_link_kv("arm@arm_1").unwrap(),
-            ("arm".to_string(), "arm_1".to_string())
-        );
+        assert_eq!(parse_link_kv("arm@arm_1").unwrap(), link("arm", "arm_1"));
         // The `/link_id` pin rides through as part of the target string; the
         // daemon-side validator splits and resolves it against the manifest.
         assert_eq!(
             parse_link_kv("controller@cmd_1/left_arm").unwrap(),
-            ("controller".to_string(), "cmd_1/left_arm".to_string())
+            link("controller", "cmd_1/left_arm")
         );
+        let (_, target) = parse_link_kv("camera@sim/cams/alpha.mast").unwrap();
+        assert_eq!(target.to_string(), "sim/cams/alpha.mast");
     }
 
     #[test]
@@ -1426,12 +1387,15 @@ mod tests {
         assert!(parse_link_kv("arm@").unwrap_err().contains("TARGET"));
         // KEY must be a wire segment: the reserved sentinel is rejected.
         assert!(parse_link_kv("_@arm_1").unwrap_err().contains("KEY"));
-        // So must a wildcard target slot suffix.
-        assert!(
-            parse_link_kv("arm@arm_1/*")
-                .unwrap_err()
-                .contains("target slot")
-        );
+        // The target has the grammar of a launch file.
+        for target in ["arm_1/*", "/arm", "arm_1/", "sim/cams/a.b.c", "a/b/c/d"] {
+            let error = parse_link_kv(&format!("arm@{target}")).unwrap_err();
+            assert!(
+                error.contains(&format!("invalid --link TARGET '{target}'"))
+                    && error.contains("INSTANCE_ID/SLOT/ENDPOINT"),
+                "{error}"
+            );
+        }
     }
 
     #[test]
@@ -1487,10 +1451,7 @@ mod tests {
             } => {
                 assert_eq!(
                     links,
-                    vec![
-                        ("left".to_string(), "arm_1".to_string()),
-                        ("right".to_string(), "arm_2/controller".to_string()),
-                    ]
+                    vec![link("left", "arm_1"), link("right", "arm_2/controller"),]
                 );
                 // A reason is prose: the comma stays in it rather than
                 // splitting the flag the way `--link` values split.
@@ -1515,12 +1476,10 @@ mod tests {
     fn repeated_link_keys_accumulate_and_exact_duplicates_are_rejected() {
         let flags = |targets: &[&str]| {
             LinkValue::Bound(Selection::Flags(
-                LinkTargets::new(targets.iter().map(ToString::to_string).collect())
+                LinkTargets::new(targets.iter().map(|raw| raw.parse().unwrap()).collect())
                     .expect("test targets are unique"),
             ))
         };
-        let link = |key: &str, target: &str| (key.to_string(), target.to_string());
-
         let map = merge_link_flags(&[link("arm", "arm_1"), link("grip", "grip_1")], &[])
             .expect("distinct keys should collect");
         assert_eq!(map.get("arm"), Some(&flags(&["arm_1"])));
@@ -1556,7 +1515,7 @@ mod tests {
     #[test]
     fn a_slot_cannot_be_both_linked_and_vacant_on_the_command_line() {
         let err = merge_link_flags(
-            &[("arm".to_string(), "arm_1".to_string())],
+            &[link("arm", "arm_1")],
             &[("arm".to_string(), vacant_reason("no arm here"))],
         )
         .expect_err("one slot cannot take both flags");
@@ -1589,7 +1548,7 @@ mod tests {
     #[test]
     fn vacant_flags_join_the_same_links_map() {
         let map = merge_link_flags(
-            &[("arm".to_string(), "arm_1".to_string())],
+            &[link("arm", "arm_1")],
             &[(
                 "gripper".to_string(),
                 vacant_reason("  no gripper on this rig  "),

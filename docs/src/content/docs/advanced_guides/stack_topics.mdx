@@ -194,8 +194,8 @@ The synthetic latency of each interface, measured with probes that carry no real
     {
       "topic": "joint_state",
       "owner": { "kind": "contract", "name": "arm", "tag": "v1" },
-      "key_expr": "*/core_a/*/arm_1/topic/contract/arm/v1/_/joint_state",
-      "from": { "core_node": "core_a", "instance_id": "arm_1" },
+      "key_expr": "*/core_a/*/arm_1/topic/contract/arm/v1/state_out/joint_state",
+      "from": { "core_node": "core_a", "instance_id": "arm_1", "endpoint": "state_out" },
       "publisher": {
         "core_node": "core_a",
         "instance_id": "arm_1",
@@ -234,7 +234,7 @@ The synthetic latency of each interface, measured with probes that carry no real
 }
 ```
 
-- **`topics`**: one entry for each key a topic is published on, with its `publisher` and the list of its `subscribers`. `owner.kind` is `node`, `contract` or `pairing`. `publisher` is `null` for a topic whose producer runs on a core node that gave no answer, or that the command did not ask, as with `--core-node`.
+- **`topics`**: one entry for each key a topic is published on, with its `publisher` and the list of its `subscribers`. `owner.kind` is `node`, `contract` or `pairing`. `from.endpoint` is the endpoint that the producer publishes a topic of a contract at: a slot, or [one named endpoint](/advanced_guides/named_endpoints/) of it, such as `cameras/left`. It is `null` for a topic of no contract. `publisher` is `null` for a topic whose producer runs on a core node that gave no answer, or that the command did not ask, as with `--core-node`.
 - **`publisher.state`**: `unchecked` for a topic with no declared rate, `pending` for one the daemon did not follow for one window yet, then `on-rate` or `below-rate`. `flagged` is `true` for `below-rate`. `published` and `received` are counts of messages; `rate_hz` is `null` while the table shows `-`.
 - **`delivery.clock`**: `no-sample`, `same-host`, `corrected` or `flagged`, as the `CLOCK` column. The times are in nanoseconds and are `null` with no latency; `uncertainty_ns` is set for `corrected`, and `note` for `flagged`.
 - **`unmeasured`**: the instances whose node gave no measurement, each with its `reason`.

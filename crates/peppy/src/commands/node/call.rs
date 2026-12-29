@@ -39,6 +39,7 @@ use crate::commands::robot_leases::fleet_daemon;
 use crate::context::AppContext;
 use crate::error::{CallEnd, Error, Result};
 use config::node::InterfaceKind;
+use config::runtime::LinkTarget;
 use mcp_server::{MarkedGoal, MoveClearance, MoveRefused, MoveRules};
 use peppy_codec::ConversionError;
 use peppy_codec::consumer::{
@@ -70,7 +71,9 @@ const RESULT_WAIT: Duration = Duration::from_mins(1);
 /// What `peppy node call` calls.
 #[derive(Debug)]
 pub struct CallParams {
-    pub instance_id: String,
+    /// The instance, one of its slots, and one endpoint of a slot that offers
+    /// several.
+    pub target: LinkTarget,
     pub member: String,
     /// The kind of the member, which tells apart a service and an action of
     /// one name; `None` looks among both.
@@ -105,9 +108,13 @@ pub async fn call_writing(
     out: &mut impl Write,
 ) -> Result<()> {
     let conn = ctx.connect_to_daemon().await?;
-    let interfaces = super::interfaces::fetch(&conn, &params.instance_id).await?;
+    let interfaces = super::interfaces::fetch(&conn, params.target.instance_id.as_str()).await?;
     let selected = interfaces
-        .select(&params.member, kinds_to_call(params.kind))
+        .select(
+            params.target.endpoint.as_ref(),
+            &params.member,
+            kinds_to_call(params.kind),
+        )
         .map_err(Error::ExecutionFailed)?;
     let call = MemberCall::new(&selected, &params.message)?;
     let caller = crate::commands::command_line_caller(&conn);
@@ -639,19 +646,21 @@ fn topic_is_not_called(name: &str) -> Error {
 mod tests {
     use super::super::interfaces::InstanceInterfaces;
     use super::super::test_fixtures::{
-        CORE_NODE, INSTANCE, caller, codec, documents, mock_messenger, payload,
+        CORE_NODE, INSTANCE, caller, codec, documents, documents_offering, endpoint,
+        mock_messenger, payload,
     };
     use super::*;
     use crate::commands::action_poll::test_support::{
         Presses, next_goal, presses, presses_on_demand,
     };
     use config::failure_kind::FailureKindName;
+    use core_node_api::encoding::InstanceDocuments;
     use daemon_config::daemon_interface::DaemonInterface;
     use daemon_config::daemon_interface::robot_leases::{ChangeKind, FleetChange, FleetListing};
     use peppylib::Payload;
     use peppylib::messaging::{
-        CancelCause, ConcurrentAction, GoalContext, NonEmptyPayload, SenderTarget, ServiceAnswer,
-        ServiceMessenger,
+        CancelCause, ConcurrentAction, GoalContext, NonEmptyPayload, SenderTarget, ServedTarget,
+        ServiceAnswer, ServiceMessenger,
     };
     use serde_json::json;
 
@@ -685,9 +694,20 @@ mod tests {
 
     /// The call of `member` with the fields `settings` give.
     fn member_call(member: &str, settings: &[&str]) -> MemberCall {
-        let interfaces = InstanceInterfaces::from_documents(&documents()).expect("the interfaces");
+        call_of(&documents(), None, member, settings)
+    }
+
+    /// The call of `member`, at the endpoint `at` when it names one, on the
+    /// instance that `documents` describe.
+    fn call_of(
+        documents: &InstanceDocuments,
+        at: Option<&str>,
+        member: &str,
+        settings: &[&str],
+    ) -> MemberCall {
+        let interfaces = InstanceInterfaces::from_documents(documents).expect("the interfaces");
         let selected = interfaces
-            .select(member, kinds_to_call(None))
+            .select(at.map(endpoint).as_ref(), member, kinds_to_call(None))
             .expect("the member");
         let arguments = MessageArguments {
             args: None,
@@ -709,24 +729,32 @@ mod tests {
             .collect()
     }
 
-    /// The instance's `check_move` service, which answers each request with
-    /// `answer`.
+    /// What the instance serves of `limb_motion:v1` at the endpoint `at`.
+    fn limb_motion(at: &str) -> ServedTarget {
+        SenderTarget::contract("limb_motion", "v1")
+            .expect("a target")
+            .at(endpoint(at))
+    }
+
+    /// The instance's `check_move` service at the endpoint `at`, which answers
+    /// each request with `answer`.
     async fn serve_check_move(
         messenger: &MessengerHandle,
+        at: &str,
         answer: impl Fn(Value) -> ServiceAnswer + Send + Sync + 'static,
     ) {
-        let mut endpoint = ServiceMessenger::listen(
+        let mut served = ServiceMessenger::listen(
             messenger,
             CORE_NODE,
             INSTANCE,
-            SenderTarget::contract("limb_motion", "v1").expect("a target"),
+            limb_motion(at),
             "check_move",
         )
         .await
         .expect("the service listens");
         let request = codec(r#"{ joints: { $type: "array", $items: "f64" } }"#);
         tokio::spawn(async move {
-            let _ = endpoint
+            let _ = served
                 .handle_requests(|context| {
                     let decoded = request
                         .decode(context.message().payload_bytes().as_ref())
@@ -744,7 +772,7 @@ mod tests {
             messenger,
             CORE_NODE,
             INSTANCE,
-            SenderTarget::contract("limb_motion", "v1").expect("a target"),
+            limb_motion("motion"),
             "move_to",
             true,
         )
@@ -776,9 +804,11 @@ mod tests {
     /// The per-boot instance id of the daemon of the fleet.
     const FLEET_DAEMON: &str = "core-boot";
 
-    fn robot_leases() -> SenderTarget {
+    fn robot_leases() -> ServedTarget {
         let interface = DaemonInterface::RobotLeases;
-        SenderTarget::contract(interface.name(), interface.tag()).expect("a target")
+        SenderTarget::contract(interface.name(), interface.tag())
+            .expect("a target")
+            .at(interface.endpoint())
     }
 
     /// The codec of one side of a member of `robot_leases:v1`.
@@ -796,7 +826,7 @@ mod tests {
         MoveRules::new(
             messenger.clone(),
             caller(),
-            ProducerRef::new(CORE_NODE, FLEET_DAEMON),
+            ProducerRef::new(CORE_NODE, FLEET_DAEMON).at(DaemonInterface::RobotLeases.endpoint()),
         )
         .expect("the codecs of robot_leases:v1 lay out")
     }
@@ -964,7 +994,7 @@ mod tests {
     #[tokio::test]
     async fn a_service_that_responds_gives_its_response_and_exit_code_0() {
         let messenger = mock_messenger().await;
-        serve_check_move(&messenger, |request| {
+        serve_check_move(&messenger, "motion", |request| {
             assert_eq!(request, json!({"joints": [0.1, 0.2, 0.3]}));
             Ok(payload(
                 r#"{ reachable: "bool" }"#,
@@ -987,6 +1017,40 @@ mod tests {
             lines(&out),
             [json!({"outcome": "completed", "response": {"reachable": true}})]
         );
+    }
+
+    /// One instance serves a contract at each of its named endpoints: the call
+    /// reaches the one that the command names.
+    #[tokio::test]
+    async fn a_call_reaches_the_named_endpoint_only() {
+        let messenger = mock_messenger().await;
+        for (at, reachable) in [("motion/alpha.left", false), ("motion/alpha.right", true)] {
+            serve_check_move(&messenger, at, move |_| {
+                Ok(payload(
+                    r#"{ reachable: "bool" }"#,
+                    &json!({"reachable": reachable}),
+                ))
+            })
+            .await;
+        }
+        let documents = documents_offering(&["motion/alpha.left", "motion/alpha.right"]);
+
+        for (at, reachable) in [("motion/alpha.left", false), ("motion/alpha.right", true)] {
+            let mut out = Vec::new();
+            run(
+                &call_of(&documents, Some(at), "check_move", &[JOINTS]),
+                &messenger,
+                &mut presses(0),
+                &mut out,
+            )
+            .await
+            .expect("the endpoint responds");
+            assert_eq!(
+                lines(&out),
+                [json!({"outcome": "completed", "response": {"reachable": reachable}})],
+                "{at}"
+            );
+        }
     }
 
     /// A service of the node's own is served under the node's name and tag,
@@ -1038,7 +1102,7 @@ mod tests {
     #[tokio::test]
     async fn an_error_reply_is_a_refusal_with_its_kind_and_exit_code_3() {
         let messenger = mock_messenger().await;
-        serve_check_move(&messenger, |_| Err(unreachable())).await;
+        serve_check_move(&messenger, "motion", |_| Err(unreachable())).await;
         let mut out = Vec::new();
 
         let error = run(
@@ -1070,7 +1134,7 @@ mod tests {
     #[tokio::test]
     async fn an_error_reply_with_a_kind_the_member_does_not_list_is_a_refusal() {
         let messenger = mock_messenger().await;
-        serve_check_move(&messenger, |_| Err(overheated())).await;
+        serve_check_move(&messenger, "motion", |_| Err(overheated())).await;
         let mut out = Vec::new();
 
         let error = run(
@@ -1354,7 +1418,7 @@ mod tests {
     fn a_topic_is_not_called() {
         let interfaces = InstanceInterfaces::from_documents(&documents()).expect("the interfaces");
         let selected = interfaces
-            .select("heartbeat", &[InterfaceKind::Topic])
+            .select(None, "heartbeat", &[InterfaceKind::Topic])
             .expect("the topic");
         let Err(error) = MemberCall::new(&selected, &MessageArguments::default()) else {
             panic!("a topic has no call");

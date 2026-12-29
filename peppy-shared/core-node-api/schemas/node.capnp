@@ -56,6 +56,21 @@ struct PairingTopic {
     peer @1 :ObservedPeer;
 }
 
+# ─── call_links: daemon to daemon ────────────────────────────────────────
+
+struct CallLinksRequest {}
+
+struct CallLinksResponse {
+    links @0 :List(CallLink);
+}
+
+struct CallLink {
+    # The instance that calls a service or runs an action, and its slot.
+    caller @0 :InstanceAddress;
+    linkId @1 :Text;
+    callee @2 :InstanceAddress;
+}
+
 # Stack List service
 struct StackListRequest {}
 
@@ -513,6 +528,10 @@ struct NodeRunGoal {
 struct InstanceAddress {
     coreNode @0 :Text;
     instanceId @1 :Text;
+    # The endpoint of a contract that the address names on the instance:
+    # `leader_left_arm`, or `rgb_cameras/alpha.wrist_left` in a slot that offers
+    # several. Empty for the address of an instance alone.
+    endpoint @2 :Text;
 }
 
 struct VacantPair {
@@ -763,6 +782,10 @@ struct NodeInstanceInfo {
     # `SerializedInstance.flagged_topics`: the topics the instance publishes
     # below their declared rate. Empty string when it has none.
     flaggedTopicsJson @15 :Text;
+    # JSON-encoded `Vec<UnreadyLink>` mirroring
+    # `SerializedInstance.unready_links`: the contract links of the instance
+    # that no device offers. Empty string when it has none.
+    unreadyLinksJson @16 :Text;
 }
 
 # Why the last start of an instance ended: its process's exit, or a start
@@ -859,4 +882,7 @@ struct InstanceDocumentsResponse {
     # Each pairing document the manifest names, in `depends_on.pairings`
     # order, then `depends_on.pairing_observers` order.
     pairings @4 :List(PinnedDocument);
+    # The named endpoints that the instance offers at the time of the answer,
+    # each as `slot/endpoint`, sorted.
+    offeredEndpoints @5 :List(Text);
 }

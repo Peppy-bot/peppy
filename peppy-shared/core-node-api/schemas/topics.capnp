@@ -181,6 +181,11 @@ struct PublishedTopic {
     # emit. Both empty for a topic that goes to every subscriber.
     toCoreNode @5 :Text;
     toInstanceId @6 :Text;
+    # The endpoint of the device, or empty for the peer of a pairing topic.
+    toEndpoint @11 :Text;
+    # The endpoint of the publishing instance that the topic is published at, or
+    # empty for a topic of a node, of a pairing or to a device.
+    endpoint @12 :Text;
     # The messages the node put on the wire since it declared the publisher.
     published @7 :UInt64;
     # The rate over the window of the topic: 5 seconds, or 5 periods of the
@@ -211,6 +216,9 @@ struct TopicSource {
     # them.
     fromCoreNode @2 :Text;
     fromInstanceId @3 :Text;
+    # The endpoint of the publishing instance that a contract topic comes from;
+    # empty for any other topic.
+    fromEndpoint @8 :Text;
     # The messages that arrived since the subscription was declared.
     received @4 :UInt64;
     # The rate over the last 5 seconds.

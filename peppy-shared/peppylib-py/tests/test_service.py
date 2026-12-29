@@ -26,9 +26,6 @@ NODE_TAG = "v1"
 SERVICE_NAME = "test_service"
 REQUEST_PAYLOAD = b"Hello request"
 RESPONSE_PAYLOAD = b"Hello response"
-# The reserved link_id segment a service queryable is declared under
-# (`config::consts::DEFAULT_LINK_ID_SENTINEL`).
-DEFAULT_LINK_ID_SENTINEL = "_"
 
 
 @pytest.mark.asyncio
@@ -100,7 +97,6 @@ async def test_service_request_context_exposes_caller_identity_and_body():
             message = request.message
             seen.update(
                 request_id=request.request_id,
-                link_id=request.link_id,
                 payload=request.payload,
                 core_node=request.core_node,
                 instance_id=request.instance_id,
@@ -130,7 +126,6 @@ async def test_service_request_context_exposes_caller_identity_and_body():
         assert seen["instance_id"] == INSTANCE_ID
         # A correlation id minted per request; its shape is opaque to callers.
         assert seen["request_id"]
-        assert seen["link_id"] == DEFAULT_LINK_ID_SENTINEL
 
         # The wrapped message repeats the body and the caller's identity...
         assert seen["message_payload"] == REQUEST_PAYLOAD
@@ -318,7 +313,7 @@ async def test_service_iface_scoped_native_and_conformed_do_not_collide():
             iface_handle,
             CORE_NODE,
             INSTANCE_ID,
-            SenderTarget.contract("camera", "v1"),
+            SenderTarget.contract("camera", "v1").at("camera"),
             "control",
         )
 
@@ -349,7 +344,7 @@ async def test_service_iface_scoped_native_and_conformed_do_not_collide():
             INSTANCE_ID,
             SenderTarget.contract("camera", "v1"),
             "control",
-            ProducerRef(CORE_NODE, INSTANCE_ID),
+            ProducerRef(CORE_NODE, INSTANCE_ID, "camera"),
             b"ping_iface",
             2.0,
         )

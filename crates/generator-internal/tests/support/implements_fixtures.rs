@@ -4,7 +4,7 @@
 //! tests can tell the generated files apart.
 
 use config::node::{
-    GoalServiceEndpoint, MessageFormat, NativeEmittedTopic, NativeExposedAction,
+    Cardinality, GoalServiceEndpoint, MessageFormat, NativeEmittedTopic, NativeExposedAction,
     NativeExposedService, QoSProfile, SchemaType, TopicRetention, TypeToken,
 };
 use generator::{ContractOrigin, DeploymentInterface, InterfaceVariant};
@@ -71,6 +71,7 @@ fn contract_origin(link_id: &str, name: &str, tag: &str) -> Option<ContractOrigi
         link_id: link_id.to_string(),
         contract_name: name.to_string(),
         contract_tag: tag.to_string(),
+        cardinality: Cardinality::One,
         failure_kinds: Default::default(),
     })
 }

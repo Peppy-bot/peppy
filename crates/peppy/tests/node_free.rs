@@ -1,8 +1,8 @@
 use peppy::commands::Command;
-use peppy::commands::node::{ImplementationSlots, NodeCommand, NodeCommands};
+use peppy::commands::node::{NodeCommand, NodeCommands};
 use peppy::test_support::ServeCommandEmulation;
 
-use super::common::serve_app_context;
+use super::common::{link_target, serve_app_context};
 
 /// The command asks the daemon, which knows whether the instance has an
 /// endpoint to free. What the daemon removes is tested beside the daemon.
@@ -16,10 +16,7 @@ async fn node_free_reports_the_refusal_of_the_daemon() {
 
     let error = NodeCommand {
         command: NodeCommands::Free {
-            slots: ImplementationSlots {
-                instance_id: config::runtime::Name::new("backbone_inst").expect("a valid name"),
-                link_id: Some("drive".to_owned()),
-            },
+            target: link_target("backbone_inst/drive"),
         },
     }
     .execute(&ctx)

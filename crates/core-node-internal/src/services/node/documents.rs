@@ -2,13 +2,14 @@
 //! the manifest the stack holds and the contract and pairing documents its
 //! code was generated from, as the entity of its node keeps them, with the
 //! document of each daemon interface its daemon targets name, as compiled
-//! into peppy.
+//! into peppy, and the named endpoints that the instance offers now.
 
+use super::contract_links::ContractLinkCoordinator;
 use crate::Result;
 use crate::services::response::failure;
 use config::failure_kind::PeppyFailureKind;
 use config::node::NodeConfig;
-use config::runtime::Name;
+use config::runtime::{EndpointRef, Name};
 use core_node_api::ServiceId;
 use core_node_api::encoding::{self, InstanceDocuments, InstanceDocumentsRequest};
 use core_node_api::names;
@@ -27,6 +28,7 @@ pub(crate) async fn listen_for_instance_documents(
     instance_id: &str,
     node_name: &str,
     node_stack: Arc<NodeStack>,
+    contract_links: Arc<ContractLinkCoordinator>,
 ) -> Result<JoinHandle<Result<()>>> {
     let mut endpoint = ServiceMessenger::listen(
         messenger,
@@ -40,7 +42,7 @@ pub(crate) async fn listen_for_instance_documents(
     Ok(tokio::spawn(async move {
         endpoint
             .handle_requests(|context| {
-                std::future::ready(answer(&core_node, &node_stack, &context))
+                std::future::ready(answer(&core_node, &node_stack, &contract_links, &context))
             })
             .await
             .map_err(Into::into)
@@ -52,6 +54,7 @@ pub(crate) async fn listen_for_instance_documents(
 fn answer(
     core_node: &str,
     node_stack: &NodeStack,
+    contract_links: &ContractLinkCoordinator,
     context: &ServiceRequestContext,
 ) -> ServiceAnswer {
     let request = InstanceDocumentsRequest::decode(context.message().payload_bytes().as_ref())
@@ -81,6 +84,7 @@ fn answer(
             &request.instance_id,
             guard.config(),
             guard.documents(),
+            contract_links.offered_members_of(&request.instance_id),
         )?
     };
     documents.encode().map_err(|e| {
@@ -96,12 +100,14 @@ fn answer(
 /// documents in the order of `documents` followed by the document of each
 /// daemon target in the order of `depends_on.daemon`, and the pairing
 /// documents in the order of `documents`. The document of a daemon target
-/// ships with peppy, so the entity keeps no pin of it.
+/// ships with peppy, so the entity keeps no pin of it. `offered_endpoints` are
+/// the named endpoints that the instance offers.
 fn instance_documents(
     core_node: &str,
     instance_id: &str,
     config: &NodeConfig,
     documents: &[PinnedDocument],
+    offered_endpoints: Vec<EndpointRef>,
 ) -> std::result::Result<InstanceDocuments, Failure> {
     let manifest = json5_pretty::to_string_pretty(config).map_err(|e| {
         failure(
@@ -159,6 +165,7 @@ fn instance_documents(
         ),
         contracts,
         pairings,
+        offered_endpoints,
     })
 }
 
@@ -210,12 +217,14 @@ mod tests {
         let limb_motion = document(PinKind::Contract, "limb_motion");
         let arm_link = document(PinKind::Pairing, "arm_link");
         let camera = document(PinKind::Contract, "camera");
+        let offered: Vec<EndpointRef> = vec!["cams/alpha.mast".parse().expect("an endpoint")];
 
         let documents = instance_documents(
             "robot",
             "arm_inst",
             &config,
             &[limb_motion.clone(), arm_link.clone(), camera.clone()],
+            offered.clone(),
         )
         .expect("the documents are in hand");
 
@@ -229,6 +238,7 @@ mod tests {
         );
         assert_eq!(documents.contracts, [sent(&limb_motion), sent(&camera)]);
         assert_eq!(documents.pairings, [sent(&arm_link)]);
+        assert_eq!(documents.offered_endpoints, offered);
     }
 
     /// The document of each daemon target comes after the pinned contract
@@ -255,6 +265,7 @@ mod tests {
             "director_inst",
             &config,
             std::slice::from_ref(&limb_motion),
+            Vec::new(),
         )
         .expect("the documents are in hand");
 

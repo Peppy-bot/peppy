@@ -138,7 +138,7 @@ mod tests {
                     .unwrap();
             assert_eq!(
                 rendered,
-                HonezWireFormat::service_reply_keyexpr(&receiver, "_", "dstcore", "dstinst"),
+                HonezWireFormat::service_reply_keyexpr(&receiver, "dstcore", "dstinst"),
                 "reply-builder mismatch for {kind:?}",
             );
         }
@@ -181,7 +181,7 @@ mod tests {
             ActionWireReceiver::new("daemoncore", "daemoninst", target, "stack_launch").unwrap();
         assert_eq!(
             rendered,
-            HonezWireFormat::action_feedback_publish(&receiver, "_", "goal-123"),
+            HonezWireFormat::action_feedback_publish(&receiver, "goal-123"),
         );
     }
 

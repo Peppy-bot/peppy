@@ -42,6 +42,7 @@ fn pinned_service_name(id: ServiceId) -> &'static str {
         ServiceId::DatastoreStoreExclusive => "datastore_store_exclusive",
         ServiceId::StackReset => "stack_reset",
         ServiceId::StackLinks => "stack_links",
+        ServiceId::CallLinks => "call_links",
         ServiceId::StackList => "stack_list",
         ServiceId::ParticipantReserve => "participant_reserve",
         ServiceId::ParticipantSliceBegin => "participant_slice_begin",
@@ -63,15 +64,17 @@ fn pinned_service_name(id: ServiceId) -> &'static str {
         ServiceId::StackTopics => "stack_topics",
         ServiceId::InstanceClock => "instance_clock",
         ServiceId::NodeTopicStats => "node_topic_stats",
-        ServiceId::WriteLink => "write_link",
-        ServiceId::WriteUnlink => "write_unlink",
+        ServiceId::ContractLink => "contract_link",
+        ServiceId::ContractUnlink => "contract_unlink",
         ServiceId::WriteAcquire => "write_acquire",
         ServiceId::WriteRelease => "write_release",
-        ServiceId::WriteState => "write_state",
+        ServiceId::EndpointState => "endpoint_state",
         ServiceId::WriteFree => "write_free",
-        ServiceId::WriterLinked => "writer_linked",
+        ServiceId::EndpointOffer => "endpoint_offer",
+        ServiceId::EndpointWithdraw => "endpoint_withdraw",
+        ServiceId::ConsumerLinked => "consumer_linked",
         ServiceId::WriteAdmission => "write_admission",
-        ServiceId::WriteTurnUpdate => "write_turn_update",
+        ServiceId::EndpointUpdate => "endpoint_update",
     }
 }
 
@@ -95,7 +98,7 @@ fn pinned_topic_name(id: TopicId) -> &'static str {
     match id {
         TopicId::Clock => "clock",
         TopicId::DaemonHeartbeat => "daemon_heartbeat",
-        TopicId::WriteTurns => "write_turns",
+        TopicId::EndpointStates => "endpoint_states",
     }
 }
 

@@ -13,15 +13,15 @@ use super::slot_stream::{FollowedSlot, SlotStream, StreamWiring, start_slot_stre
 use super::{CancellationToken, NodeRunner, watch_bound_set};
 use crate::error::{Error, Result};
 use crate::messaging::{
-    BoundSetState, MessengerHandle, ProducerRef, SenderTarget, Subscription, TopicBuffer,
+    BoundSetState, Lifetime, MessengerHandle, ProducerRef, SenderTarget, Subscription, TopicBuffer,
     TopicMessenger,
 };
 use crate::types::{Message, Payload};
 use crate::write_access::{
-    DeviceEndpoint, EndpointWriter, Turn, WriteFollow, WriteGate, WriteGrant, WriteHub,
+    DeviceEndpoint, EndpointWriter, Turn, WriteFollow, WriteGate, WriteGrant, WriteHub, endpoint_of,
 };
 use config::node::QoSProfile;
-use config::write_access::{ContractKey, TurnId, WriteEndpoint};
+use config::write_access::{ContractEndpoint, ContractKey, TurnId};
 use pmi::MessengerPublisher;
 use std::sync::Arc;
 use tokio::sync::watch;
@@ -31,6 +31,7 @@ use tokio::sync::watch;
 pub struct CommandSubscription {
     subscription: Subscription,
     gate: WriteGate,
+    lifetime: Option<Lifetime>,
     shutdown: CancellationToken,
 }
 
@@ -52,7 +53,7 @@ impl CommandSubscription {
             &device.core_node,
             &device.instance_id,
             SenderTarget::contract(&contract.name, &contract.tag)?,
-            device,
+            &device.clone().at(endpoint.name().clone()),
             topic,
             qos,
             buffer,
@@ -61,6 +62,7 @@ impl CommandSubscription {
         Ok(Self {
             subscription,
             gate: endpoint.gate().clone(),
+            lifetime: endpoint.lifetime().cloned(),
             shutdown: shutdown.clone(),
         })
     }
@@ -68,12 +70,17 @@ impl CommandSubscription {
     /// The next command of the writer that has the turn, with that turn. A
     /// command of any other writer never surfaces. Keep the turn with the
     /// command and check it again when the command is applied: the turn can end
-    /// in between. `None` once the node is shutting down.
+    /// in between. `None` once the endpoint is withdrawn or the node is shutting
+    /// down.
     pub async fn on_next_message(&mut self) -> Option<(Turn, Message)> {
         loop {
+            if self.lifetime.as_ref().is_some_and(Lifetime::has_ended) {
+                return None;
+            }
             let message = tokio::select! {
                 biased;
                 message = self.subscription.on_next_message() => message?,
+                () = ended(self.lifetime.as_ref()) => return None,
                 () = self.shutdown.cancelled() => return None,
             };
             if let Some(turn) = self.gate.take(message.turn()) {
@@ -83,19 +90,25 @@ impl CommandSubscription {
     }
 }
 
+async fn ended(lifetime: Option<&Lifetime>) {
+    match lifetime {
+        Some(lifetime) => lifetime.ended().await,
+        None => std::future::pending().await,
+    }
+}
+
 /// Subscribes to one consumer-emitted topic of the contract that this node
-/// implements at `link_id`.
+/// implements at `endpoint`.
 pub async fn subscribe_commands(
     node_runner: &NodeRunner,
-    link_id: &str,
+    endpoint: &DeviceEndpoint,
     topic: &str,
     qos: QoSProfile,
 ) -> Result<CommandSubscription> {
-    let processor = node_runner.processor();
     CommandSubscription::declare(
         node_runner.messenger(),
-        &ProducerRef::new(processor.bound_core_node(), processor.bound_instance_id()),
-        &node_runner.device_endpoint(link_id)?,
+        &node_runner.producer(),
+        endpoint,
         topic,
         qos,
         TopicBuffer::Backpressure,
@@ -163,7 +176,7 @@ impl DevicePublishers {
             .ok_or_else(|| Error::TargetNotBound {
                 link_id: self.link_id.clone(),
                 core_node: device.core_node.clone(),
-                instance_id: device.instance_id.clone(),
+                target: device.link_target(),
             })?;
         publisher
             .publish_in_turn(payload.into_inner(), Some(turn))
@@ -233,18 +246,15 @@ impl LinkedPublisher {
         let mut writers = self.writers.lock().await;
         if let Some(writer) = writers
             .iter()
-            .find(|writer| writer.endpoint().device == *device)
+            .find(|writer| writer.endpoint().device() == device)
         {
             return Ok(writer.clone());
         }
         {
             let bound = self.devices.bound.borrow();
-            writers.retain(|writer| bound.producers.contains(&writer.endpoint().device));
+            writers.retain(|writer| bound.producers.contains(writer.endpoint().device()));
         }
-        let endpoint = WriteEndpoint {
-            device: device.clone(),
-            contract: self.contract.clone(),
-        };
+        let endpoint = endpoint_of(device, &self.contract)?;
         let writer = self.hub.writer(&self.devices.link_id, &endpoint).await?;
         writers.push(writer.clone());
         Ok(writer)
@@ -267,7 +277,7 @@ pub fn declare_linked_publisher(
     })
 }
 
-fn no_write_access(endpoint: &WriteEndpoint) -> Error {
+fn no_write_access(endpoint: &ContractEndpoint) -> Error {
     Error::NoWriteAccess {
         endpoint: endpoint.to_string(),
     }
@@ -363,22 +373,23 @@ impl WrittenSubscription {
         }
     }
 
+    async fn follow(&self, device: &ProducerRef) -> Result<WriteFollow> {
+        let endpoint = endpoint_of(device, &self.contract)?;
+        self.hub.follow(&endpoint).await
+    }
+
     async fn takes(&mut self, device: &ProducerRef, turn: TurnId) -> bool {
         let known = self
             .follows
             .iter()
-            .position(|follow| follow.endpoint().device == *device);
+            .position(|follow| follow.endpoint().device() == device);
         let at = if let Some(at) = known {
             at
         } else {
-            let endpoint = WriteEndpoint {
-                device: device.clone(),
-                contract: self.contract.clone(),
-            };
-            match self.hub.follow(&endpoint).await {
+            match self.follow(device).await {
                 Ok(follow) => self.follows.push(follow),
                 Err(error) => {
-                    tracing::warn!("dropped a command to {endpoint}: {error}");
+                    tracing::warn!("dropped a command to {}: {error}", device.link_target());
                     return false;
                 }
             }

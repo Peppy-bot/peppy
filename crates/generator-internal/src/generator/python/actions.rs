@@ -1,6 +1,7 @@
 use super::PythonSchemaInfo;
 use super::code_builder::{PythonCodeBuilder, emit_format_as_dataclass, emit_nested_classes};
 use super::deserialization;
+use super::endpoints::OwnMember;
 use super::failures::emit_failure_items;
 use super::serialization;
 use super::services::sender_target_python_expr;
@@ -217,8 +218,11 @@ def refuse(kind: FailureKind, message: str) -> "GoalDecision":
     builder.add_import("import peppylib");
     builder.add_import("from typing import Self");
     builder.add_import("from typing import Callable");
-    let expose_target_expr =
-        sender_target_python_expr(origin, "node_runner.node_name()", "node_runner.node_tag()");
+    let member = OwnMember::of(
+        origin,
+        "expose_at_endpoint",
+        "peppylib.ConcurrentAction.expose",
+    );
     let has_feedback_py = if has_feedback { "True" } else { "False" };
 
     // The answer of the handler to one goal. A handler shared between
@@ -259,19 +263,21 @@ if decision.refusal is not None:
         // expose
         builder.line("@classmethod");
         builder.block(
-            "async def expose(cls, node_runner: peppylib.NodeRunner) -> Self:",
+            &format!(
+                "async def expose(cls, node_runner: peppylib.NodeRunner{}) -> Self:",
+                member.param
+            ),
             |builder| {
-                builder.call(
-                    "inner = await peppylib.ConcurrentAction.expose(",
-                    &[
-                        "node_runner.messenger(),",
-                        "node_runner.bound_core_node(),",
-                        "node_runner.bound_instance_id(),",
-                        &format!("{expose_target_expr},"),
-                        "ACTION_NAME,",
-                        &format!("{has_feedback_py},"),
-                    ],
-                    ")",
+                let summary = "Serves this action, whose goals `handle_goal_next_request` gives.";
+                if member.doc.is_empty() {
+                    builder.docstring(summary);
+                } else {
+                    builder.multiline_docstring(summary, member.doc);
+                }
+                member.emit_open(
+                    builder,
+                    "inner =",
+                    &["ACTION_NAME,", &format!("{has_feedback_py},")],
                 );
                 builder.py(r"
 handle = cls()
@@ -380,20 +386,21 @@ def goal_id(self) -> str:
 async def cancel_signal(self) -> None:
     """Waits for the cancel signal of this goal.
 
-    A cancel request of its caller, or the end of its sender, sends it (see
-    cancel_cause). React by calling complete_cancelled.
+    A cancel request of its caller, the end of its sender, or the withdrawal of
+    the endpoint that serves the action sends it (see cancel_cause). React by
+    calling complete_cancelled.
     """
     await self._inner.cancel_signal()
 def is_cancelled(self) -> bool:
     return self._inner.is_cancelled()
-def cancel_cause(self) -> Literal["caller", "sender_gone"] | None:
+def cancel_cause(self) -> Literal["caller", "sender_gone", "endpoint_withdrawn"] | None:
     """Why this goal received its cancel signal; None before it did."""
     return self._inner.cancel_cause
 def cancel_reason(self) -> str | None:
     """The reason that the cause of the cancel signal gives, for complete_cancelled.
 
-    "cancelled by its caller" or "its sender is gone"; None before the goal
-    received its cancel signal.
+    "cancelled by its caller", "its sender is gone" or "its endpoint is
+    withdrawn"; None before the goal received its cancel signal.
     """
     return self._inner.cancel_reason
 async def fail(self, kind: FailureKind, message: str) -> None:

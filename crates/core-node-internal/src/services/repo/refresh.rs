@@ -19,8 +19,8 @@ use crate::services::repo::init::write_default_repos;
 use crate::services::repo::parallel::map_in_parallel;
 use crate::services::repo::status::{self, RepoStatus, RepoStatusFailure};
 use crate::services::repo::{
-    REPOS_FILE, RepoOwners, normalize_repo_entries, parse_repo_entry, repo_entry_id,
-    source_identity,
+    ContentVersion, REPOS_FILE, RepoOwners, normalize_repo_entries, parse_repo_entry,
+    repo_entry_id, source_identity,
 };
 use crate::source_url::SourceUrl;
 use core_node_api::ActionId;
@@ -29,7 +29,7 @@ use core_node_api::encoding::{
     GitRepoRef, PEPPY_RELEASE_REF, PeppyBuild, ReadRef, RepoItemKind, RepoRefreshFeedback,
     RepoRefreshGoal, RepoRefreshGoalResponse, RepoRefreshResult, RepoSource, RepoSourceKind,
 };
-use daemon_config::consts::{PeppyDirs, peppy_build};
+use daemon_config::consts::PeppyDirs;
 use daemon_config::repository::GitCommit;
 use peppylib::messaging::{Failure, PendingGoal};
 use peppylib::runtime::CancellationToken;
@@ -49,6 +49,7 @@ pub(crate) async fn listen_for_repo_refresh(
     instance_id: &str,
     node_name: &str,
     peppy_dirs: PeppyDirs,
+    content_version: ContentVersion,
     raw_calls: RawCallGate,
 ) -> Result<JoinHandle<Result<()>>> {
     let action = expose_daemon_action(
@@ -61,7 +62,8 @@ pub(crate) async fn listen_for_repo_refresh(
     .await?;
 
     let handler = RepoRefreshGoalHandler {
-        peppy_dirs: peppy_dirs.clone(),
+        peppy_dirs,
+        content_version,
         gate: ConcurrencyGate::new(),
     };
 
@@ -75,6 +77,7 @@ pub(crate) async fn listen_for_repo_refresh(
 #[derive(Clone)]
 struct RepoRefreshGoalHandler {
     peppy_dirs: PeppyDirs,
+    content_version: ContentVersion,
     gate: ConcurrencyGate,
 }
 
@@ -114,6 +117,7 @@ impl GoalHandler for RepoRefreshGoalHandler {
         };
 
         let peppy_dirs = self.peppy_dirs.clone();
+        let content_version = self.content_version.clone();
         let feedback_publisher = goal_ctx
             .feedback_publisher()
             .expect("repo_refresh declares a feedback topic");
@@ -141,7 +145,7 @@ impl GoalHandler for RepoRefreshGoalHandler {
             // itself.
             let refreshed = refresh_and_write_caches(
                 &peppy_dirs,
-                peppy_build(),
+                content_version,
                 RefreshScope::Every,
                 SystemTime::now(),
                 move |feedback| {
@@ -218,10 +222,13 @@ pub(crate) fn failure_report(failures: &[RepoFailure]) -> String {
 /// response rather than in a log nobody reads: this is the recovery
 /// path, where a user who just added, removed or excluded a repository
 /// to unblock themselves needs to know whether it worked.
-pub(crate) async fn reindex_after_change(peppy_dirs: &PeppyDirs) -> Option<String> {
+pub(crate) async fn reindex_after_change(
+    peppy_dirs: &PeppyDirs,
+    version: ContentVersion,
+) -> Option<String> {
     let refreshed = refresh_and_write_caches(
         peppy_dirs,
-        peppy_build(),
+        version,
         RefreshScope::Every,
         SystemTime::now(),
         |_| {},
@@ -235,8 +242,8 @@ pub(crate) async fn reindex_after_change(peppy_dirs: &PeppyDirs) -> Option<Strin
     }
 }
 
-/// Refreshes the repositories `scope` names, with `@{peppy-release}`
-/// resolved for `build`, and publishes the caches of the result, under
+/// Refreshes the repositories `scope` names, as a peppy of `version` reads
+/// them, and publishes the caches of the result, under
 /// [`refresh_lock`](crate::services::repo::refresh_lock). Runs on tokio's
 /// blocking pool: a refresh clones repositories over the network. A panic
 /// of the refresh is returned as an error.
@@ -253,7 +260,7 @@ pub(crate) async fn reindex_after_change(peppy_dirs: &PeppyDirs) -> Option<Strin
 /// [`Error::RefreshCancelled`](crate::Error::RefreshCancelled).
 pub(crate) async fn refresh_and_write_caches(
     peppy_dirs: &PeppyDirs,
-    build: PeppyBuild,
+    version: ContentVersion,
     scope: RefreshScope,
     now: SystemTime,
     mut on_feedback: impl FnMut(RepoRefreshFeedback) + Send + 'static,
@@ -265,7 +272,7 @@ pub(crate) async fn refresh_and_write_caches(
         let _guard = crate::services::repo::refresh_lock().lock();
         let refreshed = process_refresh(
             &peppy_dirs,
-            &build,
+            &version,
             &scope,
             now,
             &mut on_feedback,
@@ -373,7 +380,7 @@ pub(crate) enum VersionRefresh {
 /// version.
 pub(crate) async fn refresh_release_repositories_for_this_version(
     peppy_dirs: &PeppyDirs,
-    build: &PeppyBuild,
+    version: &ContentVersion,
     now: SystemTime,
 ) -> Result<VersionRefresh> {
     let ids = {
@@ -383,7 +390,7 @@ pub(crate) async fn refresh_release_repositories_for_this_version(
             &repos,
             &ExclusionSet::load(peppy_dirs),
             &status::read(peppy_dirs),
-            build,
+            &version.build,
         )
     };
     if ids.is_empty() {
@@ -391,7 +398,7 @@ pub(crate) async fn refresh_release_repositories_for_this_version(
     }
     let refreshed = refresh_and_write_caches(
         peppy_dirs,
-        build.clone(),
+        version.clone(),
         RefreshScope::Only(ids.clone()),
         now,
         |_| {},
@@ -658,8 +665,8 @@ impl RefreshScope {
 /// `now` is passed in rather than read from the clock so that tests are
 /// deterministic.
 ///
-/// Reads the repositories `scope` names, with `@{peppy-release}` resolved
-/// for `build`. A repository outside `scope` is not read: it keeps the
+/// Reads the repositories `scope` names, as a peppy of `version` reads them.
+/// A repository outside `scope` is not read: it keeps the
 /// entries the caches hold for it and its status line, in its own slot of
 /// the id order, so the caches written from the result still hold every
 /// repository.
@@ -677,7 +684,7 @@ impl RefreshScope {
 /// [`Error::RefreshCancelled`](crate::Error::RefreshCancelled).
 pub(crate) fn process_refresh(
     peppy_dirs: &PeppyDirs,
-    build: &PeppyBuild,
+    version: &ContentVersion,
     scope: &RefreshScope,
     now: SystemTime,
     on_feedback: &mut dyn FnMut(RepoRefreshFeedback),
@@ -742,7 +749,7 @@ pub(crate) fn process_refresh(
         on_feedback,
         |source, on_feedback| {
             (!is_cancelled(cancel))
-                .then(|| read_repo(source, &exclusions, build, peppy_dirs, on_feedback))
+                .then(|| read_repo(source, &exclusions, version, peppy_dirs, on_feedback))
         },
     )
     .into_iter()
@@ -799,7 +806,7 @@ pub(crate) fn process_refresh(
                 let retained = retained_items(&previous, &owners, id);
                 let failure = RepoFailure {
                     id,
-                    label: shown_label(&source, build),
+                    label: shown_label(&source, &version.build),
                     read_failure,
                     detail,
                     retained: retained.len(),
@@ -918,14 +925,15 @@ struct RepoRead {
     read_ref: Option<ReadRef>,
 }
 
-/// Reads one repository, with `@{peppy-release}` resolved for `build`.
+/// Reads one repository, as a peppy of `version` reads it.
 fn read_repo(
     source: &RepoSource,
     exclusions: &ExclusionSet,
-    build: &PeppyBuild,
+    version: &ContentVersion,
     peppy_dirs: &PeppyDirs,
     on_feedback: &mut dyn FnMut(RepoRefreshFeedback),
 ) -> RepoRead {
+    let build = &version.build;
     let (read, read_ref) = match source {
         RepoSource::Fs(path) => (read_fs_repo(path, exclusions, on_feedback), None),
         RepoSource::Git { repo_url, repo_ref } => {
@@ -944,7 +952,7 @@ fn read_repo(
             (read, read_ref)
         }
         RepoSource::Oci(repository) => (
-            super::oci::read_oci_repo(repository, peppy_dirs, on_feedback),
+            super::oci::read_oci_repo(repository, &version.artifacts, peppy_dirs, on_feedback),
             None,
         ),
     };
@@ -1179,6 +1187,7 @@ fn shown_label(source: &RepoSource, build: &PeppyBuild) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use daemon_config::consts::NoArtifactVersion;
     use std::assert_matches;
 
     #[test]
@@ -1412,7 +1421,21 @@ mod tests {
             .unwrap_or_else(|e| panic!("remove {removed_rel}: {e}"));
     }
 
-    /// Refreshes every configured repository as this binary reads it.
+    /// A peppy without a release tag.
+    fn untagged() -> ContentVersion {
+        content_version(PeppyBuild::Unreleased)
+    }
+
+    /// A peppy of `build` that uses no OCI registry.
+    fn content_version(build: PeppyBuild) -> ContentVersion {
+        ContentVersion {
+            build,
+            artifacts: Err(NoArtifactVersion::Untagged),
+        }
+    }
+
+    /// Refreshes every configured repository as a peppy without a release
+    /// tag reads it.
     fn refresh_every(
         peppy_dirs: &PeppyDirs,
         now: SystemTime,
@@ -1420,7 +1443,7 @@ mod tests {
     ) -> Result<RefreshedRepos> {
         process_refresh(
             peppy_dirs,
-            &peppy_build(),
+            &untagged(),
             &RefreshScope::Every,
             now,
             on_feedback,
@@ -1535,7 +1558,7 @@ mod tests {
         write_repos(&peppy_dirs, &fs_repos(&[(1, &repo)]));
         publish_repo(&repo);
 
-        assert_eq!(reindex_after_change(&peppy_dirs).await, None);
+        assert_eq!(reindex_after_change(&peppy_dirs, untagged()).await, None);
 
         let cached = load_repo_cache::<NodeCacheEntry>(&peppy_dirs)
             .expect("the re-index published the node cache");
@@ -1559,15 +1582,7 @@ mod tests {
         publish_repo(&inside);
         publish_repo(&outside);
         let refresh = |scope: &RefreshScope| {
-            process_refresh(
-                &peppy_dirs,
-                &peppy_build(),
-                scope,
-                TEST_NOW,
-                &mut |_| {},
-                None,
-            )
-            .unwrap()
+            process_refresh(&peppy_dirs, &untagged(), scope, TEST_NOW, &mut |_| {}, None).unwrap()
         };
         write_all_caches(&peppy_dirs, &refresh(&RefreshScope::Every)).unwrap();
         write_node_json5(&outside.join("third"), "third", "v1");
@@ -1616,7 +1631,7 @@ mod tests {
         let mut feedback = Vec::new();
         let read = process_refresh(
             &peppy_dirs,
-            &peppy_build(),
+            &untagged(),
             &RefreshScope::Every,
             TEST_NOW,
             &mut |line| feedback.push(line),
@@ -1631,7 +1646,7 @@ mod tests {
 
         let published = refresh_and_write_caches(
             &peppy_dirs,
-            peppy_build(),
+            untagged(),
             RefreshScope::Every,
             TEST_NOW,
             |_| {},
@@ -1666,7 +1681,7 @@ mod tests {
             ]"#,
         );
 
-        let report = reindex_after_change(&peppy_dirs)
+        let report = reindex_after_change(&peppy_dirs, untagged())
             .await
             .expect("a re-read that failed outright is reported");
         assert!(report.starts_with("re-indexing failed:"), "got: {report}");
@@ -3133,7 +3148,7 @@ mod tests {
 
         let refreshed = process_refresh(
             &peppy_dirs,
-            &release("v0.31.2"),
+            &content_version(release("v0.31.2")),
             &RefreshScope::Every,
             TEST_NOW,
             &mut |_| {},
@@ -3212,7 +3227,7 @@ mod tests {
 
         let read_for_the_old_version = process_refresh(
             &peppy_dirs,
-            &release("v0.31.1"),
+            &content_version(release("v0.31.1")),
             &RefreshScope::Every,
             TEST_NOW,
             &mut |_| {},
@@ -3224,7 +3239,7 @@ mod tests {
 
         let upgraded = refresh_release_repositories_for_this_version(
             &peppy_dirs,
-            &release("v0.31.2"),
+            &content_version(release("v0.31.2")),
             TEST_NOW,
         )
         .await
@@ -3244,7 +3259,7 @@ mod tests {
         assert_matches!(
             refresh_release_repositories_for_this_version(
                 &peppy_dirs,
-                &release("v0.31.2"),
+                &content_version(release("v0.31.2")),
                 TEST_NOW
             )
             .await
@@ -3256,7 +3271,7 @@ mod tests {
         for _ in 0..2 {
             let unreachable = refresh_release_repositories_for_this_version(
                 &peppy_dirs,
-                &release("v0.31.3"),
+                &content_version(release("v0.31.3")),
                 TEST_NOW,
             )
             .await

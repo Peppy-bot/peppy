@@ -162,7 +162,8 @@ pub(crate) fn read_producer(
 ) -> Result<config::runtime::ProducerRef> {
     let segment = |field, name: &str| -> Result<String> {
         let text = read_text(field, codec, name)?;
-        pmi::Segment::try_from(text.as_str()).map_err(|e| field_error(codec, name, e))?;
+        text.parse::<pmi::Segment>()
+            .map_err(|e| field_error(codec, name, e))?;
         Ok(text)
     };
     Ok(config::runtime::ProducerRef::new(

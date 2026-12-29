@@ -378,6 +378,12 @@ pub struct SerializedInstance {
     /// daemon of another build writes it, reads as an instance with none.
     #[serde(default)]
     pub flagged_topics: Vec<FlaggedTopic>,
+    /// The contract links of the instance that its devices do not offer, as
+    /// their daemons say when the graph is read. Empty for an instance whose
+    /// links are all ready, and always on the wire so a reader sees the list
+    /// the daemon holds.
+    #[serde(default)]
+    pub unready_links: Vec<UnreadyLink>,
     /// The instance's restart policy and how its restarts went, its fields
     /// beside the others on the wire.
     #[serde(flatten)]
@@ -395,11 +401,24 @@ pub struct FlaggedTopic {
     pub measured_hz: MeasuredHz,
 }
 
+/// A contract link of a running instance whose endpoint no device offers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnreadyLink {
+    /// The slot of the instance that holds the link.
+    pub link_id: String,
+    /// What the link waits for, or the part that its device does not have.
+    pub reason: String,
+}
+
 /// The health of an instance as `peppy stack list` shows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstanceHealth {
-    /// The instance answers its health checks, and no topic is flagged.
+    /// The instance answers its health checks, each of its links is ready, and
+    /// no topic is flagged.
     Healthy,
+    /// The instance answers its health checks, and a device does not offer an
+    /// endpoint that it is linked to.
+    NotReady,
     /// The instance answers its health checks, and it publishes one topic or
     /// more below its declared rate.
     Degraded,
@@ -409,29 +428,37 @@ pub enum InstanceHealth {
 
 impl InstanceHealth {
     /// The health of an instance in `state` whose last health check gave
-    /// `healthy` and which publishes `flagged_topics` below their declared
-    /// rate, or `None` when it has no process to check. An instance that
-    /// answers no health check is unhealthy whatever its topics: liveness
-    /// comes first. The one rule `peppy stack list` and `peppy node info`
-    /// both read, so the two never show two healths for one instance.
+    /// `healthy`, whose `unready_links` wait for a device and which publishes
+    /// `flagged_topics` below their declared rate, or `None` when it has no
+    /// process to check. An instance that answers no health check is unhealthy
+    /// whatever its links and its topics: liveness comes first. A link comes
+    /// before a topic, whose rate can depend on it. The one rule `peppy stack
+    /// list` and `peppy node info` both read, so the two never show two healths
+    /// for one instance.
     pub fn of(
         state: InstanceState,
         healthy: bool,
+        unready_links: &[UnreadyLink],
         flagged_topics: &[FlaggedTopic],
     ) -> Option<Self> {
         if !state.has_process() {
             return None;
         }
-        Some(match (healthy, flagged_topics.is_empty()) {
-            (false, _) => Self::Unhealthy,
-            (true, false) => Self::Degraded,
-            (true, true) => Self::Healthy,
+        Some(if !healthy {
+            Self::Unhealthy
+        } else if !unready_links.is_empty() {
+            Self::NotReady
+        } else if !flagged_topics.is_empty() {
+            Self::Degraded
+        } else {
+            Self::Healthy
         })
     }
 
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Healthy => "healthy",
+            Self::NotReady => "not_ready",
             Self::Degraded => "degraded",
             Self::Unhealthy => "unhealthy",
         }
@@ -488,6 +515,7 @@ impl SerializedInstance {
             pairing_slots: BTreeMap::new(),
             endpoints: Vec::new(),
             flagged_topics: Vec::new(),
+            unready_links: Vec::new(),
             restart_status: RestartStatus::default(),
         }
     }
@@ -495,7 +523,12 @@ impl SerializedInstance {
     /// The health of the instance as `peppy stack list` shows it, or `None`
     /// when it has no process to check.
     pub fn health(&self) -> Option<InstanceHealth> {
-        InstanceHealth::of(self.state, self.healthy, &self.flagged_topics)
+        InstanceHealth::of(
+            self.state,
+            self.healthy,
+            &self.unready_links,
+            &self.flagged_topics,
+        )
     }
 }
 
@@ -676,6 +709,29 @@ mod tests {
             declared_hz: RateHz::new(100.0).expect("a rate above zero"),
             measured_hz: MeasuredHz::new(31.5).expect("a rate from zero up"),
         }
+    }
+
+    #[test]
+    fn a_link_that_waits_makes_a_live_instance_not_ready_whatever_its_topics() {
+        let waiting = SerializedInstance {
+            unready_links: vec![UnreadyLink {
+                link_id: "source".into(),
+                reason: "`alpha` is not attached to `simulation` yet".into(),
+            }],
+            flagged_topics: vec![flagged("frames")],
+            ..SerializedInstance::of("camera_1".into(), InstanceState::Running)
+        };
+        assert_eq!(waiting.health(), Some(InstanceHealth::NotReady));
+        assert_eq!(InstanceHealth::NotReady.as_str(), "not_ready");
+        let json = serde_json::to_string(&waiting).expect("serialize");
+        let decoded: SerializedInstance = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(decoded, waiting);
+
+        let silent = SerializedInstance {
+            healthy: false,
+            ..waiting
+        };
+        assert_eq!(silent.health(), Some(InstanceHealth::Unhealthy));
     }
 
     /// Liveness comes first: an instance that answers no health check is

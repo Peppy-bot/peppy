@@ -5,6 +5,7 @@ use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyCFunction, PyDict};
 use pythonize::{depythonize, pythonize};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -1297,6 +1298,16 @@ impl PyNodeRunner {
             .map_err(crate::messaging::to_py_err)
     }
 
+    /// Checks at the end of `setup` that each implementation slot with one named
+    /// endpoint at least offers one. `NodeBuilder().run(...)` does this itself,
+    /// beside [`seal_endpoints`](Self::seal_endpoints). Raises `ValueError`
+    /// naming a slot that offers none.
+    fn check_offered_endpoints(&self) -> PyResult<()> {
+        self.inner
+            .check_offered_endpoints()
+            .map_err(crate::messaging::to_py_err)
+    }
+
     /// Ends the announcement window and checks the set against the
     /// manifest: every declared label must have been announced.
     /// `NodeBuilder().run(...)` does this itself when `setup` returns; a
@@ -1421,30 +1432,127 @@ impl PyNodeRunner {
         })
     }
 
-    /// The contract that this node implements at `link_id`, for one with
-    /// topics that its consumers emit. Raises `ValueError` if the manifest
-    /// declares no such slot. Spliced by the generated
-    /// `peppygen.write_access.<link_id>` functions of an implementation slot.
+    /// The endpoint of the implementation slot `link_id`, which offers one:
+    /// whether it is linked, who writes to it, and which writers it takes.
+    /// Raises `ValueError` if the manifest declares no such slot, and for a slot
+    /// that offers named endpoints, which
+    /// [`open_endpoints`](Self::open_endpoints) opens.
     fn device_endpoint(&self, link_id: &str) -> PyResult<crate::messaging::PyDeviceEndpoint> {
         self.inner
             .device_endpoint(link_id)
-            .map(|inner| crate::messaging::PyDeviceEndpoint { inner })
+            .map(crate::messaging::PyDeviceEndpoint::from)
             .map_err(crate::messaging::to_py_err)
     }
 
-    /// Subscribes to one consumer-emitted topic of the contract that this
-    /// node implements at `link_id`. The subscription yields
-    /// `(turn, message)` tuples, of the writer that has the turn alone.
+    /// Opens the endpoints `parts` of one robot copy at the implementation slots
+    /// that offer named ones: a dict of the names without the one of the copy,
+    /// by slot. A slot that `parts` leaves out offers none for the copy.
+    ///
+    /// `copy` is the name of the robot copy whose parts the endpoints are, or
+    /// `None` for a robot outside any copy. In a node that belongs to a copy
+    /// itself, `None` stands for that copy.
+    ///
+    /// Declare what the node serves at the endpoints, then offer them with
+    /// `await group.offer()`. The endpoints of one copy are open once: they are
+    /// opened again after `await group.withdraw()` returned. Raises `ValueError`
+    /// with the reason that the endpoints cannot be opened.
+    #[pyo3(signature = (copy, parts))]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "PyO3 hands a converted dict over by value"
+    )]
+    fn open_endpoints(
+        &self,
+        copy: Option<&str>,
+        parts: BTreeMap<String, Vec<String>>,
+    ) -> PyResult<crate::messaging::PyEndpointGroup> {
+        let _runtime = pyo3_async_runtimes::tokio::get_runtime().enter();
+        self.inner
+            .open_endpoints(copy, &parts)
+            .map(crate::messaging::PyEndpointGroup::from)
+            .map_err(crate::messaging::to_py_err)
+    }
+
+    /// Declares the publisher of one topic that this node emits at `endpoint`. A
+    /// publish after the endpoint was withdrawn raises `EndpointWithdrawn`.
+    fn declare_endpoint_publisher<'py>(
+        &self,
+        py: Python<'py>,
+        endpoint: crate::messaging::PyDeviceEndpoint,
+        topic: String,
+        qos: crate::config::PyQoSProfile,
+        retention: crate::config::PyTopicRetention,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let node_runner = Arc::clone(&self.inner);
+        crate::py_future::future_into_py(py, async move {
+            peppylib::runtime::declare_endpoint_publisher(
+                &node_runner,
+                &endpoint.inner,
+                &topic,
+                qos.into(),
+                retention.into(),
+            )
+            .await
+            .map(crate::messaging::PyTopicPublisher::from)
+            .map_err(crate::messaging::to_py_err)
+        })
+    }
+
+    /// Serves one service of the contract at `endpoint`, as a
+    /// `ServiceEndpoint`. Its stream of requests ends when the endpoint is
+    /// withdrawn.
+    fn listen_at_endpoint<'py>(
+        &self,
+        py: Python<'py>,
+        endpoint: crate::messaging::PyDeviceEndpoint,
+        service: String,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let node_runner = Arc::clone(&self.inner);
+        crate::py_future::future_into_py(py, async move {
+            peppylib::runtime::listen_at_endpoint(&node_runner, &endpoint.inner, &service)
+                .await
+                .map(crate::messaging::PyServiceEndpoint::from)
+                .map_err(crate::messaging::to_py_err)
+        })
+    }
+
+    /// Serves one action of the contract at `endpoint`, as a
+    /// `ConcurrentAction`. When the endpoint is withdrawn, no goal comes any more
+    /// and each goal that did not end gets its cancel signal.
+    fn expose_at_endpoint<'py>(
+        &self,
+        py: Python<'py>,
+        endpoint: crate::messaging::PyDeviceEndpoint,
+        action: String,
+        has_feedback: bool,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let node_runner = Arc::clone(&self.inner);
+        crate::py_future::future_into_py(py, async move {
+            peppylib::runtime::expose_at_endpoint(
+                &node_runner,
+                &endpoint.inner,
+                &action,
+                has_feedback,
+            )
+            .await
+            .map(crate::messaging::PyConcurrentAction::from)
+            .map_err(crate::messaging::to_py_err)
+        })
+    }
+
+    /// Subscribes to one consumer-emitted topic of the contract at `endpoint`.
+    /// The subscription yields `(turn, message)` tuples, of the writer that has
+    /// the turn alone, and ends when the endpoint is withdrawn.
     fn subscribe_commands<'py>(
         &self,
         py: Python<'py>,
-        link_id: String,
+        endpoint: crate::messaging::PyDeviceEndpoint,
         topic: String,
         qos: crate::config::PyQoSProfile,
     ) -> PyResult<Bound<'py, PyAny>> {
         let node_runner = Arc::clone(&self.inner);
         crate::py_future::future_into_py(py, async move {
-            peppylib::runtime::subscribe_commands(&node_runner, &link_id, &topic, qos.into())
+            peppylib::runtime::subscribe_commands(&node_runner, &endpoint.inner, &topic, qos.into())
                 .await
                 .map(crate::messaging::PyCommandSubscription::from)
                 .map_err(crate::messaging::to_py_err)
@@ -1751,8 +1859,11 @@ impl PyStandaloneConfig {
         }
     }
 
-    /// Append the producer at `(producer_core_node, producer_instance_id)` to
-    /// the bound set of the consumer slot at `link_id`. Repeat calls with the
+    /// Append the producer at the link target `target` on `producer_core_node` to
+    /// the bound set of the consumer slot at `link_id`: `<instance_id>` for a
+    /// node dependency, `<instance_id>/<slot>` for a contract that the producer
+    /// implements at its slot `<slot>`, and `<instance_id>/<slot>/<endpoint>`
+    /// for a slot that offers named endpoints. Repeat calls with the
     /// same `link_id` accumulate in call order, mirroring how repeated
     /// `--bind KEY@instance` flags accumulate: the resulting set must satisfy
     /// the slot's declared cardinality at startup (exactly one for `one`, at
@@ -1766,35 +1877,34 @@ impl PyStandaloneConfig {
         &self,
         link_id: String,
         producer_core_node: String,
-        producer_instance_id: String,
+        target: String,
     ) -> Self {
         Self {
-            inner: self.inner.clone().with_bound_producer(
-                link_id,
-                producer_core_node,
-                producer_instance_id,
-            ),
+            inner: self
+                .inner
+                .clone()
+                .with_bound_producer(link_id, producer_core_node, target),
         }
     }
 
     /// `with_bound_producer` for a producer whose instance belongs to the copy
-    /// named `copy`, under the id `instance_id` the copy's fragment wrote: the
-    /// producer runs under the id a launch mints from the two,
-    /// `<copy>_<instance_id>`, and the member the node reads for it carries
+    /// named `copy`: `target` names the instance under the id that the copy's
+    /// fragment wrote. The producer runs under the id a launch mints from the
+    /// two, `<copy>_<instance_id>`, and the member the node reads for it carries
     /// both.
     fn with_bound_producer_in_copy(
         &self,
         link_id: String,
         producer_core_node: String,
         copy: String,
-        instance_id: String,
+        target: String,
     ) -> Self {
         Self {
             inner: self.inner.clone().with_bound_producer_in_copy(
                 link_id,
                 producer_core_node,
                 copy,
-                instance_id,
+                target,
             ),
         }
     }

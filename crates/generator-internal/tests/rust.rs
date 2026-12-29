@@ -2,6 +2,8 @@
 mod command_fixtures;
 #[path = "support/daemon_target_fixtures.rs"]
 mod daemon_target_fixtures;
+#[path = "support/endpoint_fixtures.rs"]
+mod endpoint_fixtures;
 #[path = "helpers.rs"]
 mod helpers;
 #[path = "support/implements_fixtures.rs"]
@@ -27,6 +29,8 @@ mod daemon_target_client;
 mod generate_lib;
 #[path = "rust/multi_binding_communication.rs"]
 mod multi_binding_communication;
+#[path = "rust/named_endpoints.rs"]
+mod named_endpoints;
 #[path = "rust/pairing_lib.rs"]
 mod pairing_lib;
 #[path = "rust/read_limit.rs"]

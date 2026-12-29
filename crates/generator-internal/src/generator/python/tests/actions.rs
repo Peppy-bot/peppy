@@ -345,7 +345,7 @@ fn exposed_action() {
             "def goal_id(self) -> str:",
             "async def cancel_signal(self) -> None:",
             "def is_cancelled(self) -> bool:",
-            "def cancel_cause(self) -> Literal[\"caller\", \"sender_gone\"] | None:",
+            "def cancel_cause(self) -> Literal[\"caller\", \"sender_gone\", \"endpoint_withdrawn\"] | None:",
             "def cancel_reason(self) -> str | None:",
             "return self._inner.cancel_reason",
             "async def fail(self, kind: FailureKind, message: str) -> None:",

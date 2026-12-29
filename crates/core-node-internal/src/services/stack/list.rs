@@ -1,9 +1,11 @@
 use crate::Result;
 use crate::services::current_host_name;
+use crate::services::node::ContractLinkCoordinator;
 use crate::services::response::into_service_answer;
 use core_node_api::ServiceId;
 use core_node_api::encoding::{StackListRequest, StackListResponse};
 use core_node_api::names;
+use futures::future::join_all;
 use node_stack::NodeStack;
 use peppylib::messaging::SenderTarget;
 use peppylib::messaging::ServiceAnswer;
@@ -20,6 +22,7 @@ pub(crate) async fn listen_for_stack_list(
     instance_id: &str,
     node_name: &str,
     node_stack: Arc<NodeStack>,
+    contract_links: Arc<ContractLinkCoordinator>,
     ownership: Arc<crate::services::federation::SliceOwnership>,
 ) -> Result<JoinHandle<Result<()>>> {
     let mut endpoint = ServiceMessenger::listen(
@@ -42,6 +45,7 @@ pub(crate) async fn listen_for_stack_list(
                 handle_stack_list_request(
                     context,
                     Arc::clone(&node_stack),
+                    Arc::clone(&contract_links),
                     core_node.clone(),
                     instance_id.clone(),
                     Arc::clone(&ownership),
@@ -54,29 +58,29 @@ pub(crate) async fn listen_for_stack_list(
     Ok(handle)
 }
 
-#[expect(
-    clippy::unused_async,
-    reason = "the listener calls a handler that returns a future"
-)]
 async fn handle_stack_list_request(
     context: ServiceRequestContext,
     node_stack: Arc<NodeStack>,
+    contract_links: Arc<ContractLinkCoordinator>,
     core_node: String,
     instance_id: String,
     ownership: Arc<crate::services::federation::SliceOwnership>,
 ) -> ServiceAnswer {
-    into_service_answer(handle_stack_list_request_inner(
+    let answer = handle_stack_list_request_inner(
         &context,
         &node_stack,
+        &contract_links,
         core_node,
         instance_id,
         &ownership,
-    ))
+    );
+    into_service_answer(answer.await)
 }
 
-fn handle_stack_list_request_inner(
+async fn handle_stack_list_request_inner(
     context: &ServiceRequestContext,
     node_stack: &Arc<NodeStack>,
+    contract_links: &ContractLinkCoordinator,
     core_node: String,
     instance_id: String,
     ownership: &crate::services::federation::SliceOwnership,
@@ -90,7 +94,15 @@ fn handle_stack_list_request_inner(
 
     // `to_serialized_graph` carries each instance's last health-monitor result,
     // so `stack list` reports health without a separate `node_health` round-trip.
-    let serialized_graph = node_stack.to_serialized_graph();
+    let mut serialized_graph = node_stack.to_serialized_graph();
+    let instances = serialized_graph
+        .nodes
+        .iter_mut()
+        .flat_map(|node| &mut node.instances);
+    join_all(instances.map(async |instance| {
+        instance.unready_links = contract_links.unready_links(&instance.instance_id).await;
+    }))
+    .await;
     let graph_json = serde_json::to_string(&serialized_graph).unwrap_or_else(|_| "{}".to_string());
     // The slice names the launch it belongs to. That is what makes it
     // self-describing, and therefore what lets a coordinator rediscover its

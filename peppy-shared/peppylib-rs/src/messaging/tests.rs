@@ -2271,7 +2271,7 @@ impl OneGoalExchange {
                 let publisher_tx = std::sync::Mutex::new(publisher_tx.lock().unwrap().take());
                 async move {
                     let declared = factory
-                        .declare_from_wire("_", request.message().payload().into_inner())
+                        .declare_from_wire(request.message().payload().into_inner())
                         .await
                         .expect("declare from wire");
                     assert_eq!(request.message().core_node(), caller_for_goal.core_node);
@@ -2582,7 +2582,7 @@ async fn action_communication_goal_cancelled() {
                 let publisher_tx = std::sync::Mutex::new(publisher_tx.lock().unwrap().take());
                 async move {
                     let declared = factory
-                        .declare_from_wire("_", request.message().payload().into_inner())
+                        .declare_from_wire(request.message().payload().into_inner())
                         .await
                         .expect("declare from wire");
                     assert_eq!(request.message().core_node(), CALLER_CORE_NODE);
@@ -2849,7 +2849,7 @@ async fn single_action_communication_multiple_polls() {
 
                         async move {
                             let declared = factory
-                                .declare_from_wire("_", request.message().payload().into_inner())
+                                .declare_from_wire(request.message().payload().into_inner())
                                 .await
                                 .expect("declare from wire");
                             let payload_str = std::str::from_utf8(&declared.user_payload)
@@ -3074,7 +3074,7 @@ async fn action_wildcard_send_goal_runs_handler_on_winner_only() {
                 &handle,
                 spec.core,
                 spec.inst,
-                spec.target,
+                spec.target.at("arm".parse().expect("an endpoint")),
                 spec.action_name,
             )
             .await
@@ -3405,7 +3405,7 @@ async fn action_send_goal_full_wildcard_discovers() {
                 &handle,
                 spec.core,
                 spec.inst,
-                spec.target,
+                spec.target.at("arm".parse().expect("an endpoint")),
                 spec.action_name,
             )
             .await

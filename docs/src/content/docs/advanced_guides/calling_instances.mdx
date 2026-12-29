@@ -8,8 +8,10 @@ sidebar:
 Three CLI commands let you inspect and interact with any running node instance directly from your terminal or scripts, without writing code:
 
 - `peppy node describe <instance>`: prints all interfaces, descriptions, and message formats.
-- `peppy node call <instance> <member>`: calls a service or action and prints JSON output with structured exit codes.
-- `peppy node echo <instance> <topic>`: streams topic messages as JSON lines until Ctrl+C.
+- `peppy node call <target> <member>`: calls a service or action and prints JSON output with structured exit codes.
+- `peppy node echo <target> <topic>`: streams topic messages as JSON lines until Ctrl+C.
+
+`<target>` is written as [the target of a link](/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint): an instance id, or an instance id with one of its `implements` slots, such as `backbone_inst/left_arm`, or with one named endpoint of a slot, such as `camera_rig_1/cameras/left`. The instance id alone is enough unless the member is at several slots or its slot offers named endpoints. The error then gives the slots and the endpoints to choose from.
 
 Pass `--core-node <name>` to target a remote daemon instead of the local one.
 
@@ -30,7 +32,7 @@ This gives access to all exposed interfaces on the instance: implemented contrac
 | Emitted pairing topic | `<slot>.<topic>` | `controller.joint_states` |
 | Native node member | `<member>` | `set_depth_gain` |
 
-You can omit `<slot>.` whenever the short name is unambiguous among the matching kind (`call` searches services and actions; `echo` searches topics). If a service and an action share the same full name, disambiguate with `--kind service` or `--kind action`.
+You can omit `<slot>.` whenever the target names the slot, or the short name is unambiguous among the matching kind (`call` searches services and actions; `echo` searches topics). If a service and an action share the same full name, disambiguate with `--kind service` or `--kind action`.
 
 ## `peppy node describe`
 
@@ -102,7 +104,7 @@ Pairing arm_link:v1 through slot `controller`, role `arm` (sha256: dbfa…d07c)
     }
 ```
 
-The [description](/reference/concepts/#descriptions) of the node follows the first lines, and the description of each contract and pairing follows its heading, one paragraph at a time. Each member shows the full name that `call` and `echo` take, its description, its message formats with the `$description` of their fields, and the [failure kinds](/advanced_guides/actions/#how-a-goal-ends) of its contract that it lists. Every member can also give the failure kinds of peppy, which the listing does not repeat. The descriptions wrap to the width of the terminal. `--json` prints the same as one JSON document, for a program: the node and each contract and pairing have `description`, the list of their paragraphs, and each member has `description`.
+The [description](/reference/concepts/#descriptions) of the node follows the first lines, and the description of each contract and pairing follows its heading, one paragraph at a time. A slot that offers [named endpoints](/advanced_guides/named_endpoints/) has an `Endpoints:` line with those that it offers at that moment, such as ``Endpoints: `left`, `right` ``. Each member shows the full name that `call` and `echo` take, its description, its message formats with the `$description` of their fields, and the [failure kinds](/advanced_guides/actions/#how-a-goal-ends) of its contract that it lists. Every member can also give the failure kinds of peppy, which the listing does not repeat. The descriptions wrap to the width of the terminal. `--json` prints the same as one JSON document, for a program: the node and each contract and pairing have `description`, the list of their paragraphs, and each member has `description`.
 
 ## `peppy node call`
 

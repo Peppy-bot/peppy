@@ -27,7 +27,7 @@ use config::runtime::{ClockDomainId, ClockIncarnation};
 use core_node_api::InstanceState;
 use core_node_api::encoding::InstanceEndpoints;
 use core_node_api::{
-    DaemonFailure, FlaggedTopic, InstanceEndpoint, InstanceHealth, SerializedNodeGraph,
+    DaemonFailure, FlaggedTopic, InstanceEndpoint, InstanceHealth, SerializedNodeGraph, UnreadyLink,
 };
 use peppy_codec::consumer::ConsumerIdentity;
 
@@ -101,9 +101,10 @@ pub(crate) const INCARNATION_LABEL_DIGITS: usize = 8;
 
 /// The health cell for an instance. An instance without a process
 /// (`restarting`, `finished`, `failed`) has no health and renders a neutral
-/// `-`. A live one renders the word of its health: `healthy`, `degraded` when
-/// it publishes a topic below its declared rate, or `unhealthy` when it
-/// answers no health check. Shared by `stack list` and `node info`, which
+/// `-`. A live one renders the word of its health: `healthy`, `not_ready` when
+/// a device does not offer an endpoint it is linked to, `degraded` when it
+/// publishes a topic below its declared rate, or `unhealthy` when it answers no
+/// health check. Shared by `stack list` and `node info`, which
 /// both take the health from [`InstanceHealth::of`], so the two never
 /// diverge.
 pub(crate) fn instance_health_label(health: Option<InstanceHealth>) -> &'static str {
@@ -120,8 +121,28 @@ pub(crate) fn shown_flagged_topics(
 ) -> &[FlaggedTopic] {
     match health {
         Some(InstanceHealth::Degraded) => flagged_topics,
-        Some(InstanceHealth::Healthy | InstanceHealth::Unhealthy) | None => &[],
+        Some(InstanceHealth::Healthy | InstanceHealth::NotReady | InstanceHealth::Unhealthy)
+        | None => &[],
     }
+}
+
+/// The links `stack list` and `node info` show under an instance with `health`:
+/// the ones that make it `not_ready`.
+pub(crate) fn shown_unready_links(
+    health: Option<InstanceHealth>,
+    unready_links: &[UnreadyLink],
+) -> &[UnreadyLink] {
+    match health {
+        Some(InstanceHealth::NotReady) => unready_links,
+        Some(InstanceHealth::Healthy | InstanceHealth::Degraded | InstanceHealth::Unhealthy)
+        | None => &[],
+    }
+}
+
+/// One line for each link of an instance that is not ready, as `stack list` and
+/// `node info` list them under the instance.
+pub(crate) fn unready_link_line(link: &UnreadyLink) -> String {
+    format!("{}: {}", link.link_id, link.reason)
 }
 
 /// One line for each topic an instance publishes below its declared rate, as
@@ -476,17 +497,27 @@ mod tests {
     /// cannot drift apart.
     #[test]
     fn instance_health_label_is_the_word_of_the_health() {
-        let label = |state, healthy, flagged: &[FlaggedTopic]| {
-            instance_health_label(InstanceHealth::of(state, healthy, flagged))
+        let label = |state, healthy, unready: &[UnreadyLink], flagged: &[FlaggedTopic]| {
+            instance_health_label(InstanceHealth::of(state, healthy, unready, flagged))
         };
-        assert_eq!(label(InstanceState::Running, true, &[]), "healthy");
+        let unready = [UnreadyLink {
+            link_id: "simulation".to_string(),
+            reason: "`alpha` is not attached to `simulation_inst` yet".to_string(),
+        }];
+        let flagged = [flagged_joint_state()];
+        assert_eq!(label(InstanceState::Running, true, &[], &[]), "healthy");
         assert_eq!(
-            label(InstanceState::Running, true, &[flagged_joint_state()]),
+            label(InstanceState::Running, true, &[], &flagged),
             "degraded"
         );
-        assert_eq!(label(InstanceState::Starting, false, &[]), "unhealthy");
         assert_eq!(
-            label(InstanceState::Running, false, &[flagged_joint_state()]),
+            label(InstanceState::Running, true, &unready, &flagged),
+            "not_ready",
+            "a link comes before a topic"
+        );
+        assert_eq!(label(InstanceState::Starting, false, &[], &[]), "unhealthy");
+        assert_eq!(
+            label(InstanceState::Running, false, &unready, &flagged),
             "unhealthy",
             "liveness comes first"
         );
@@ -499,7 +530,7 @@ mod tests {
         for state in [InstanceState::Finished, InstanceState::Failed] {
             for healthy in [true, false] {
                 assert_eq!(
-                    instance_health_label(InstanceHealth::of(state, healthy, &[])),
+                    instance_health_label(InstanceHealth::of(state, healthy, &[], &[])),
                     "-"
                 );
             }

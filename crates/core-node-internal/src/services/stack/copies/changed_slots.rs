@@ -7,7 +7,7 @@ use super::super::STACK_QUERY_TIMEOUT;
 use super::super::action::StackChangeContext;
 use super::super::launch::PlannedDeployment;
 use config::node::Cardinality;
-use config::runtime::{BoundProducers, Name, SlotBindings};
+use config::runtime::{BoundProducers, LinkTarget, Name, ProducerRef, SlotBindings};
 use core_node_api::encoding::{
     ObservationTargets, ParticipantSetsUpdateRequest, SlotMembers, SlotSet,
     slots_in_first_added_order,
@@ -298,9 +298,31 @@ pub(super) fn whole_sets(
         .collect()
 }
 
-/// Each of `sets` without the members `copy`'s instances run, as a producer, an
+/// Whether `copy` added `producer` to the slot `link_id` of `instance_id`. The
+/// record says it, not the name of the producer: a stack instance can hold a
+/// link of its own to an endpoint that a device offers for the copy.
+pub(super) fn is_added_by(
+    copy: &CopyRecord,
+    instance_id: &str,
+    link_id: &str,
+    producer: &ProducerRef,
+) -> bool {
+    copy.set_members
+        .iter()
+        .filter(|member| member.instance_id.as_str() == instance_id && member.link_id == link_id)
+        .any(|member| {
+            let LinkTarget {
+                instance_id,
+                endpoint,
+            } = &member.target;
+            instance_id.as_str() == producer.instance_id
+                && (endpoint.is_none() || *endpoint == producer.endpoint)
+        })
+}
+
+/// Each of `sets` without the members that `copy` added, as a producer, an
 /// observed source or the peer an observation is pinned to: the whole set it
-/// held before a join added them, since a join adds only its own instances.
+/// held before the join.
 fn without_members_of(sets: &[SlotSet], copy: &CopyRecord) -> Vec<SlotSet> {
     let owned = |instance_id: &str| copy.owns_instance(instance_id);
     sets.iter()
@@ -312,7 +334,14 @@ fn without_members_of(sets: &[SlotSet], copy: &CopyRecord) -> Vec<SlotSet> {
                     BoundProducers::try_from(
                         producers
                             .iter()
-                            .filter(|member| !owned(&member.producer.instance_id))
+                            .filter(|member| {
+                                !is_added_by(
+                                    copy,
+                                    set.instance_id.as_str(),
+                                    &set.link_id,
+                                    &member.producer,
+                                )
+                            })
                             .cloned()
                             .collect::<Vec<_>>(),
                     )
@@ -348,9 +377,9 @@ pub(super) const UNDELIVERED_REMEDY: &str = "An instance that is not running hol
      it whole";
 
 /// Delivers the sets a join grew, and, when a delivery fails, puts back what
-/// those sets held before the copy: the grown set minus the copy's own
-/// instances, since a join adds only those. Fails either way: a set an
-/// instance never took fails the join, which rolls back.
+/// those sets held before the copy: the grown set minus what the copy added.
+/// Fails either way: a set an instance never took fails the join, which rolls
+/// back.
 pub(super) async fn grow_or_restore<D, F>(
     deliver: D,
     grown: Vec<SlotSet>,
@@ -473,7 +502,6 @@ mod tests {
     use super::*;
     use crate::services::stack::fixtures::{graph_holding, placements_with, planned_deployment};
     use config::failure_kind::PeppyFailureKind;
-    use config::runtime::ProducerRef;
     use core_node_api::encoding::ObservationTarget;
     use core_node_api::encoding::SetMember;
     use daemon_config::launcher::{CopyInstance, PeppyLauncherParser, UnitSelection};
@@ -541,7 +569,7 @@ mod tests {
                 .map(|(slot, target)| SetMember {
                     instance_id: Name::new("monitor_inst").unwrap(),
                     link_id: (*slot).into(),
-                    target: (*target).into(),
+                    target: target.parse().expect("a link target"),
                 })
                 .collect(),
         }
@@ -638,6 +666,49 @@ mod tests {
              not declare; declare a `one_or_more` or `zero_or_more` slot in `monitor:v1`'s \
              `depends_on`, run `peppy node sync` and launch again, or drop `ghosts` from the \
              option's `add_links`"
+        );
+    }
+
+    /// The stack can link one of its own instances to an endpoint that a device
+    /// offers for the copy. The copy's record names what it added, so its
+    /// removal leaves the link of the stack.
+    #[test]
+    fn a_removal_takes_the_endpoints_that_the_copy_added_and_no_other() {
+        let producer = |target: &str| -> ProducerRef {
+            let LinkTarget {
+                instance_id,
+                endpoint,
+            } = target.parse().expect("a link target");
+            ProducerRef::new("cn-robot", instance_id).with_endpoint(endpoint)
+        };
+        let set = |targets: &[&str]| SlotSet {
+            instance_id: Name::new("monitor_inst").unwrap(),
+            link_id: "camera_profiles".into(),
+            members: SlotMembers::Producers(
+                BoundProducers::try_from(
+                    targets
+                        .iter()
+                        .map(|target| producer(target))
+                        .collect::<Vec<_>>(),
+                )
+                .unwrap(),
+            ),
+        };
+        let copy = copy_adding(&[
+            ("camera_profiles", "sim_inst/cams/alpha.chest"),
+            ("robots", "sim_inst/cams/alpha.nose"),
+        ]);
+        let grown = set(&[
+            "sim_inst/cams/alpha.nose",
+            "sim_inst/cams/alpha.chest",
+            "sim_inst/cams/bravo.chest",
+        ]);
+        assert_eq!(
+            without_members_of(&[grown], &copy),
+            [set(&[
+                "sim_inst/cams/alpha.nose",
+                "sim_inst/cams/bravo.chest"
+            ])]
         );
     }
 

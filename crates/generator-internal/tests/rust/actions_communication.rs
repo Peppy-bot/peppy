@@ -4,15 +4,15 @@ use crate::helpers::{
     RUST_STUB_EXECUTION, STUB_NODE_CONFIG, TEST_CORE_NODE, assert_exited_successfully, bind_slot,
     compile_project, compile_project_expecting_failure, consumed_move_arm_action_messages,
     consumer_stub_node_config, contract_consumer_stub_node_config, contract_dep,
-    contract_dep_with_kinds, failure_kinds, generate_node_project, init_cargo_user_node,
-    native_dep, save_runtime_config, shut_down_test_node, spawn_cargo_run, test_contract_target,
-    test_node_runtime_config, test_node_target, test_wait_context,
+    contract_dep_with_kinds, failure_kinds, generate_node_project, implementer_stub_node_config,
+    init_cargo_user_node, native_dep, save_runtime_config, shut_down_test_node, spawn_cargo_run,
+    test_contract_target, test_node_runtime_config, test_node_target, test_wait_context,
     wait_for_action_reachable_via_target_or_exit, wait_for_action_service_reachable_or_exit,
     wait_for_child, wait_for_health_service_reachable_or_exit,
 };
 use config::consts::RUNTIME_CONFIG_VAR_NAME;
 use config::failure_kind::MemberSection;
-use config::node::{ConsumedAction, NativeExposedAction, Refines};
+use config::node::{Cardinality, ConsumedAction, NativeExposedAction, Refines};
 use generator::{ConsumedActionMessage, ContractOrigin, LanguageGenerator};
 use peppylib::messaging::SenderTarget;
 use std::{fs, time::Duration};
@@ -22,6 +22,8 @@ use tempfile::TempDir;
 const CONSUMER_NODE_NAME: &str = "consumer_node";
 const CONSUMER_INSTANCE_ID: &str = "consumer_instance";
 const EXPOSER_INSTANCE_ID: &str = "exposer_instance";
+/// The slot at which the exposer implements a contract, as a link names it.
+const EXPOSER_ENDPOINT: &str = "exposer_instance/arm_impl";
 const BRAIN_NODE_NAME: &str = "brain";
 
 const CONSUMED_ACTION_EXAMPLE: &str = r#"
@@ -118,9 +120,16 @@ fn prepare_brain_exposer(
     NodeProject::new(temp_dir, dir, runtime_config)
 }
 
+/// The action that the consumer fires at.
+struct ServedAction<'a> {
+    name: &'a str,
+    target: SenderTarget,
+    /// Where the exposer serves it, written as the target of a link.
+    producer: &'a str,
+}
+
 /// Runs `consumer` against `exposer`, deployed as the [`EXPOSER_INSTANCE_ID`]
-/// instance of `exposer_node_name` and serving `action_name` at
-/// `action_target`, the target the consumer fires at. Both projects are
+/// instance of `exposer_node_name` and serving `action`. Both projects are
 /// compiled first. The exposer starts first and the consumer once the action
 /// is reachable. Both nodes are shut down once both health services answer:
 /// a node registers its health service only after its setup returned, so by
@@ -132,8 +141,7 @@ async fn run_consumer_against_exposer(
     consumer: &NodeProject,
     exposer: &NodeProject,
     exposer_node_name: &str,
-    action_target: SenderTarget,
-    action_name: &str,
+    action: ServedAction<'_>,
 ) -> ConsumerExposerOutput {
     compile_project(&consumer.dir);
     compile_project(&exposer.dir);
@@ -149,9 +157,9 @@ async fn run_consumer_against_exposer(
     );
     wait_for_action_reachable_via_target_or_exit(
         &ctx,
-        action_target,
-        action_name,
-        None,
+        action.target,
+        action.name,
+        Some(action.producer),
         &mut exposer_child,
         &exposer.dir,
         DEFAULT_WAIT_TIMEOUT,
@@ -234,8 +242,11 @@ async fn run_move_arm_flow(
         &consumer,
         &exposer,
         BRAIN_NODE_NAME,
-        test_node_target(BRAIN_NODE_NAME),
-        "move_arm",
+        ServedAction {
+            name: "move_arm",
+            target: test_node_target(BRAIN_NODE_NAME),
+            producer: EXPOSER_INSTANCE_ID,
+        },
     )
     .await
 }
@@ -1818,7 +1829,7 @@ async fn actions_communication_via_contract_slot(
         consumer_runtime_config,
         "arm",
         TEST_CORE_NODE,
-        EXPOSER_INSTANCE_ID,
+        EXPOSER_ENDPOINT,
     );
     let consumer_runtime_config = crate::helpers::apply_topology(consumer_runtime_config, topology);
     let consumer_runtime_config_str =
@@ -1951,7 +1962,7 @@ fn main() -> Result<()> {
     let exposed_action: NativeExposedAction = json5::from_str(EXPOSED_ACTION_EXAMPLE).unwrap();
     let user_node_exposer = generate_node_project::<generator::RustGenerator>(
         &temp_dir_exposer,
-        STUB_NODE_CONFIG,
+        &implementer_stub_node_config(ARM_CONTRACT_NAME, "arm_impl", RUST_STUB_EXECUTION),
         |generator| {
             generator
                 .add_exposed_action(
@@ -1960,6 +1971,7 @@ fn main() -> Result<()> {
                         link_id: "arm_impl".to_string(),
                         contract_name: ARM_CONTRACT_NAME.to_string(),
                         contract_tag: "v1".to_string(),
+                        cardinality: Cardinality::One,
                         failure_kinds: failure_kinds(
                             ARM_CONTRACT_FAILURE_KINDS,
                             &[(MemberSection::Action, "move_arm")],
@@ -2069,8 +2081,11 @@ fn main() -> Result<()> {
         &consumer,
         &exposer,
         ARM_SERVER_NODE_NAME,
-        test_contract_target(ARM_CONTRACT_NAME),
-        "move_arm",
+        ServedAction {
+            name: "move_arm",
+            target: test_contract_target(ARM_CONTRACT_NAME),
+            producer: EXPOSER_ENDPOINT,
+        },
     )
     .await;
     assert!(
@@ -2162,7 +2177,7 @@ async fn actions_refined_producer_interoperates_with_generic_consumer() {
         consumer_runtime_config,
         "arm",
         TEST_CORE_NODE,
-        EXPOSER_INSTANCE_ID,
+        EXPOSER_ENDPOINT,
     );
     let consumer_runtime_config = crate::helpers::apply_topology(consumer_runtime_config, topology);
     let consumer_runtime_config_str =
@@ -2266,7 +2281,7 @@ fn main() -> Result<()> {
         .expect("the contract member admits both pins");
     let user_node_exposer = generate_node_project::<generator::RustGenerator>(
         &temp_dir_exposer,
-        STUB_NODE_CONFIG,
+        &implementer_stub_node_config(JOINTS_CONTRACT_NAME, "arm_impl", RUST_STUB_EXECUTION),
         |generator| {
             generator
                 .add_exposed_action(
@@ -2275,6 +2290,7 @@ fn main() -> Result<()> {
                         link_id: "arm_impl".to_string(),
                         contract_name: JOINTS_CONTRACT_NAME.to_string(),
                         contract_tag: "v1".to_string(),
+                        cardinality: Cardinality::One,
                         failure_kinds: Default::default(),
                     }),
                 )
@@ -2359,8 +2375,11 @@ fn main() -> Result<()> {
         &consumer,
         &exposer,
         ARM_SERVER_NODE_NAME,
-        test_contract_target(JOINTS_CONTRACT_NAME),
-        "move_arm_joints",
+        ServedAction {
+            name: "move_arm_joints",
+            target: test_contract_target(JOINTS_CONTRACT_NAME),
+            producer: EXPOSER_ENDPOINT,
+        },
     )
     .await;
     for needle in [

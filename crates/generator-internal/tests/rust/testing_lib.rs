@@ -24,13 +24,9 @@ use config::node::{
     Cardinality, ConsumedAction, ConsumedService, ConsumedTopic, MessageFormat, NativeEmittedTopic,
     NativeExposedService, TopicRetention,
 };
-use daemon_config::consts::PEPPYLIB_OUTPUT_PATH;
 use generator::{ConsumedActionMessage, DependencyContext, LanguageGenerator, PeerContext};
-use std::fs;
 
-use crate::helpers::{
-    generate_node_project, peppygen_dev_dependency_line, run_cargo_test, test_wrapper_crate_name,
-};
+use crate::helpers::{generate_node_project, run_harness_tests};
 
 // The manifest must declare the slots the generated code addresses: the
 // standalone processor sizes its bound/peer sets from `depends_on`, and the
@@ -439,32 +435,6 @@ fn generated_mocks_and_fixtures_drive_a_node_end_to_end() {
             generator.add_peer_emitted_topic(&commands, &limbs).unwrap();
         });
 
-    // The node crate: lib.rs holds the importable setup (the split node init
-    // scaffolds), the test drives it through the generated harness.
-    let crate_name = test_wrapper_crate_name(&user_node);
-    let manifest = format!(
-        r#"[package]
-name = "{crate_name}"
-version = "0.1.0"
-edition = "2024"
-
-[lib]
-name = "{crate_name}"
-path = "src/lib.rs"
-
-[dependencies]
-tokio = {{ version = "1", features = ["macros", "rt-multi-thread", "time"] }}
-peppylib = {{ path = "{PEPPYLIB_OUTPUT_PATH}" }}
-{main_dep}
-{dev_dep}
-"#,
-        main_dep = crate::helpers::peppygen_dependency_line(&user_node),
-        dev_dep = peppygen_dev_dependency_line(&user_node),
-    );
-    fs::write(user_node.join("Cargo.toml"), manifest).unwrap();
-    fs::create_dir_all(user_node.join("src")).unwrap();
-    fs::write(user_node.join("src/lib.rs"), NODE_LIB).unwrap();
-
     // The harness's queue for a `reliable` topic: the standard tier's size,
     // which a harness session takes from `SubscriberBufferSizes::default()`.
     let status_queue = pmi::SubscriberBufferSizes::default().standard;
@@ -494,7 +464,7 @@ async fn mocks_and_fixtures_drive_the_node_end_to_end() {{
         ],
         ..Config::default()
     }};
-    let (mut harness, mut mocks) = Harness::start_with(config, {crate_name}::setup)
+    let (mut harness, mut mocks) = Harness::start_with(config, NODE::setup)
         .await
         .expect("harness should start");
 
@@ -672,7 +642,7 @@ async fn next_status(harness: &mut Harness) -> String {{
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn failures_reach_the_node_typed() {{
     let (mut harness, mut mocks) =
-        Harness::start_with(Config::default(), {crate_name}::setup_failures)
+        Harness::start_with(Config::default(), NODE::setup_failures)
             .await
             .expect("harness should start");
 
@@ -755,7 +725,7 @@ async fn a_clock_consumer_reads_the_instants_the_test_drives() {{
             clock: peppylib::testing::HarnessClock::Consumer,
             ..Default::default()
         }},
-        {crate_name}::setup_clock_consumer,
+        NODE::setup_clock_consumer,
     )
     .await
     .expect("harness should start on the clock domain");
@@ -791,7 +761,7 @@ async fn a_clock_publisher_supplies_the_instants_the_test_reads() {{
             clock: peppylib::testing::HarnessClock::Publisher,
             ..Default::default()
         }},
-        {crate_name}::setup_clock_publisher,
+        NODE::setup_clock_publisher,
     )
     .await
     .expect("harness should start with the node publishing its domain");
@@ -846,7 +816,7 @@ async fn a_clock_publisher_supplies_the_instants_the_test_reads() {{
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_unread_emitted_topic_never_holds_up_the_harness() {{
     let (mut harness, mocks) =
-        Harness::start_with(Config::default(), {crate_name}::setup_status_burst)
+        Harness::start_with(Config::default(), NODE::setup_status_burst)
             .await
             .expect("harness should start");
 
@@ -881,8 +851,5 @@ async fn an_unread_emitted_topic_never_holds_up_the_harness() {{
 }}
 "#
     );
-    fs::create_dir_all(user_node.join("tests")).unwrap();
-    fs::write(user_node.join("tests/e2e.rs"), node_test).unwrap();
-
-    run_cargo_test(&user_node);
+    run_harness_tests(&user_node, NODE_LIB, &node_test);
 }

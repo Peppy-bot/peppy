@@ -795,6 +795,11 @@ pub(crate) fn add_built_node(ctx: &Arc<AppContext>, dir: &std::path::Path, confi
         .expect("node add should succeed");
 }
 
+/// The target of a link, as `--link` reads it.
+pub(crate) fn link_target(target: &str) -> config::runtime::LinkTarget {
+    target.parse().expect("a link target")
+}
+
 /// Builds the standard `node run` command used by pairing/observer e2e tests.
 pub(crate) fn node_run_command(
     instance_id: &str,
@@ -802,6 +807,10 @@ pub(crate) fn node_run_command(
     links: Vec<(String, String)>,
     vacant_links: Vec<(String, String)>,
 ) -> peppy::commands::node::NodeCommand {
+    let links = links
+        .into_iter()
+        .map(|(link_id, target)| (link_id, link_target(&target)))
+        .collect();
     let vacant_links = vacant_links
         .into_iter()
         .map(|(link_id, reason)| {

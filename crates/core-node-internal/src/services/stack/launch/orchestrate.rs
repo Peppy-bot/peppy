@@ -3,17 +3,19 @@ use super::phases::{DrainOnCancel, run_phase};
 use super::{NodeKey, PhaseGoal, PlannedDeployment};
 use crate::services::action_loop::WorkStop;
 use crate::services::node::{
-    NodeAddActionContext, NodeBuildActionContext, NodeRunActionContext, create_add_log,
-    dispatch_node_add, run_node_build_for_entity, run_node_run,
+    NodeAddActionContext, NodeBuildActionContext, NodeRunActionContext, calls_of, create_add_log,
+    dispatch_node_add, find_call_circle, run_node_build_for_entity, run_node_run,
 };
 use crate::services::stack::action::StackChangeContext;
 use crate::services::stack::{ChangeResult, attempt_failed, rejected};
+use config::runtime::{ProducerRef, SlotBindings};
 use core_node_api::encoding::{
-    LaunchFeedbackStep, NodeAddGoal, NodeAddResult, NodeBuildResult, NodeRunGoal, NodeRunResult,
+    CallLink, LaunchFeedbackStep, NodeAddGoal, NodeAddResult, NodeBuildResult, NodeRunGoal,
+    NodeRunResult,
 };
 use futures::FutureExt;
 use node_stack::{ActionLog, Announcer};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::Notify;
@@ -30,7 +32,7 @@ pub(in crate::services::stack) async fn add_node_directly(
     };
 
     let activity_notify = Arc::new(Notify::new());
-    let (feedback_tx, forwarder_handle) = spawn_feedback_forwarder(
+    let (feedback_tx, forwarder) = spawn_feedback_forwarder(
         &ctx.feedback_publisher,
         LaunchFeedbackStep::AddingNode,
         &ctx.log,
@@ -73,8 +75,7 @@ pub(in crate::services::stack) async fn add_node_directly(
     )
     .await;
 
-    // Wait for feedback forwarder to drain.
-    let _ = forwarder_handle.await;
+    forwarder.senders_gone().await;
 
     (result, Some(log_for_timeout.path()))
 }
@@ -102,7 +103,7 @@ pub(in crate::services::stack) async fn build_node_directly(
     let log_path = log.path();
 
     let activity_notify = Arc::new(Notify::new());
-    let (feedback_tx, forwarder_handle) = spawn_feedback_forwarder(
+    let (feedback_tx, forwarder) = spawn_feedback_forwarder(
         &ctx.feedback_publisher,
         LaunchFeedbackStep::BuildingNode,
         &ctx.log,
@@ -162,7 +163,7 @@ pub(in crate::services::stack) async fn build_node_directly(
     )
     .await;
 
-    let _ = forwarder_handle.await;
+    forwarder.senders_gone().await;
 
     (result, Some(log_path))
 }
@@ -176,7 +177,7 @@ pub(in crate::services::stack) async fn start_node_directly(
 ) -> (ChangeResult<NodeRunResult>, Option<PathBuf>) {
     let log_path = log.path();
     let activity_notify = Arc::new(Notify::new());
-    let (feedback_tx, _forwarder_handle) = spawn_feedback_forwarder(
+    let (feedback_tx, forwarder) = spawn_feedback_forwarder(
         &ctx.feedback_publisher,
         LaunchFeedbackStep::RunningNode,
         &ctx.log,
@@ -244,8 +245,7 @@ pub(in crate::services::stack) async fn start_node_directly(
     )
     .await;
 
-    // Don't await _forwarder_handle: the node process is still running and
-    // output readers keep the internal channel alive.
+    forwarder.finish().await;
 
     (result, Some(log_path))
 }
@@ -283,7 +283,7 @@ pub(in crate::services::stack) async fn fail_and_clear_stack(
 /// the launcher's binding validator resolves them. Every declared slot of an
 /// instance appears: a `zero_or_more` slot with no binding and a vacant
 /// `zero_or_one` slot appear with an empty set.
-type ResolvedSlotBindings = std::collections::BTreeMap<String, config::runtime::SlotBindings>;
+type ResolvedSlotBindings = BTreeMap<String, SlotBindings>;
 
 /// A plan whose dependencies, slot bindings, pairings and observations the
 /// launcher's validators accepted, with the order its nodes start in.
@@ -441,6 +441,12 @@ pub(in crate::services::stack) async fn validate_and_order_dependencies(
         publish_error(ctx, msg.clone(), LaunchFeedbackStep::LauncherStep).await;
         return Err(msg);
     }
+    let calls = planned_calls(planned, placements, &validated.slot_bindings);
+    if let Some(circle) = find_call_circle(&calls) {
+        let msg = circle.to_string();
+        publish_error(ctx, msg.clone(), LaunchFeedbackStep::LauncherStep).await;
+        return Err(msg);
+    }
 
     // Build the dependency graph for topological ordering.
     let mut deps_for: HashMap<NodeKey, HashSet<NodeKey>> = HashMap::new();
@@ -479,6 +485,27 @@ pub(in crate::services::stack) async fn validate_and_order_dependencies(
         pairings: validated.planned_pairings,
         observations: validated.planned_observations,
     })
+}
+
+/// The calls that the instances of `planned` make over `bindings`, each on the
+/// machine where `placements` puts it.
+fn planned_calls(
+    planned: &[PlannedDeployment],
+    placements: &daemon_config::launcher::Placements,
+    bindings: &ResolvedSlotBindings,
+) -> Vec<CallLink> {
+    planned
+        .iter()
+        .flat_map(|item| {
+            let instances = item.deployment.instances.iter();
+            instances.map(move |instance| (item, instance.instance_id.as_str()))
+        })
+        .filter_map(|(item, id)| Some((item, id, bindings.get(id)?)))
+        .flat_map(|(item, id, bindings)| {
+            let caller = ProducerRef::new(placements.of(id), id);
+            calls_of(&caller, &item.config, bindings)
+        })
+        .collect()
 }
 
 /// Perform a stable topological sort.

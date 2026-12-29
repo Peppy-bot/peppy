@@ -297,7 +297,7 @@ mod tests {
     use pmi::{Messenger, MessengerAdapter, MessengerBackend, MockAdapter};
 
     use super::*;
-    use crate::runtime::{Processor, STANDALONE_CORE_NODE, StandaloneConfig};
+    use crate::runtime::{EndpointAuthority, Processor, STANDALONE_CORE_NODE, StandaloneConfig};
     use crate::testing::DaemonBeats;
 
     /// A grace period no scripted test reaches unless it waits for it: a watch
@@ -784,8 +784,12 @@ mod tests {
         .expect("the manifest parses");
         let processor = Processor::standalone_from_manifest(manifest, &StandaloneConfig::new())
             .expect("a standalone processor");
-        let node_runner =
-            NodeRunner::over_messenger(messenger.clone(), processor, CancellationToken::new());
+        let node_runner = NodeRunner::over_messenger(
+            messenger.clone(),
+            processor,
+            CancellationToken::new(),
+            EndpointAuthority::Nobody,
+        );
         (node_runner, messenger)
     }
 

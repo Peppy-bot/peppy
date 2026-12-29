@@ -7,6 +7,7 @@ mod actions;
 mod bound_set;
 mod call_check;
 mod discovery;
+mod lifetime;
 mod non_empty;
 mod observation;
 mod pairing;
@@ -30,6 +31,7 @@ pub use actions::{
 };
 pub use bound_set::{BoundSetState, NonEmptyMembers, NonEmptyProducers};
 pub use call_check::{CallCheck, CallerKind, ReceivedCall, VerifiedCaller};
+pub(crate) use lifetime::Lifetime;
 pub use non_empty::NonEmpty;
 pub use observation::{
     NonEmptyObservedSources, ObservationState, ObservedMemberState, ObservedSource,
@@ -50,7 +52,7 @@ pub use topics::{Subscription, TopicMessenger, TopicPublisher};
 // a removal shrinks it. Wire operations stay per-producer: a bound-set topic
 // subscription opens one pinned subscription per member, and poll / send_goal
 // take the single selected member.
-pub use config::runtime::{BoundMember, CopyTag, ProducerRef};
+pub use config::runtime::{BoundMember, CopyTag, EndpointRef, ProducerRef};
 
 // Curated pmi re-exports. peppylib is a thin layer over PMI, so these types are
 // the shared vocabulary of its public messaging API rather than hidden
@@ -67,7 +69,7 @@ pub use config::runtime::{BoundMember, CopyTag, ProducerRef};
 pub use pmi::{
     ActionWireSender, ClientPresence, ContractIdentifier, CoreNodePresence, Failure, FeedbackBound,
     FeedbackBuffer, LivelinessEvent, LivelinessToken, LivelinessWatch, NodeIdentifier,
-    PairingIdentifier, SenderTarget, SenderTargetError, TopicBuffer,
+    PairingIdentifier, SenderTarget, SenderTargetError, ServedTarget, TopicBuffer,
 };
 // The name of a failure kind, which a [`Failure`] holds. Generated code
 // builds it from the kinds its member declares, and a generated crate
@@ -566,8 +568,12 @@ impl MessengerHandle {
         instance_id: &str,
     ) -> Result<ClientPresence> {
         let client = ClientPresence {
-            core_node: Segment::try_from(core_node).map_err(SenderTargetError::from)?,
-            instance_id: Segment::try_from(instance_id).map_err(SenderTargetError::from)?,
+            core_node: core_node
+                .parse::<Segment>()
+                .map_err(SenderTargetError::from)?,
+            instance_id: instance_id
+                .parse::<Segment>()
+                .map_err(SenderTargetError::from)?,
             generation: self.client_presence.generation.clone(),
         };
         let identity = (client.core_node.clone(), client.instance_id.clone());
@@ -644,18 +650,21 @@ impl MessengerHandle {
             .map_err(Error::PeppyMessagingInterface)
     }
 
-    /// Pre-bind a per-goal action-feedback publisher under the `link_id` the
-    /// consumer targeted in the goal request.
+    /// Forgets what the session declared on `topic`, whose endpoint ended.
+    async fn forget_topic(&self, topic: &TopicWireSender) {
+        self.messenger.lock().await.forget_topic(topic);
+    }
+
+    /// Pre-bind a per-goal action-feedback publisher.
     pub(crate) async fn declare_action_feedback_publisher(
         &self,
         recv: &ActionWireReceiver,
-        link_id: &str,
         goal_id: &str,
         qos: PublisherQoS,
     ) -> Result<MessengerPublisher> {
         let messenger = self.messenger.lock().await;
         messenger
-            .declare_action_feedback_publisher(recv, link_id, goal_id, qos)
+            .declare_action_feedback_publisher(recv, goal_id, qos)
             .map_err(Error::PeppyMessagingInterface)
     }
 

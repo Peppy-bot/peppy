@@ -4,15 +4,16 @@ use crate::helpers::{
     SHUTDOWN_SENDER_INSTANCE_ID, STUB_PYTHON_NODE_CONFIG, TEST_CORE_NODE,
     assert_exited_successfully, bind_slot, consumed_move_arm_action_messages,
     contract_consumer_stub_node_config, contract_dep, contract_dep_with_kinds, failure_kinds,
-    generate_node_project, init_python_project_venv, init_python_user_node, native_dep,
-    python_consumer_stub_node_config, save_runtime_config, shut_down_test_node, spawn_python_run,
-    test_contract_target, test_node_runtime_config, test_wait_context, try_send_shutdown,
-    wait_for_action_reachable_via_target_or_exit, wait_for_action_service_reachable_or_exit,
-    wait_for_child, wait_for_health_service_reachable_or_exit, wait_for_service_reachable_or_exit,
+    generate_node_project, implementer_stub_node_config, init_python_project_venv,
+    init_python_user_node, native_dep, python_consumer_stub_node_config, save_runtime_config,
+    shut_down_test_node, spawn_python_run, test_contract_target, test_node_runtime_config,
+    test_wait_context, try_send_shutdown, wait_for_action_reachable_via_target_or_exit,
+    wait_for_action_service_reachable_or_exit, wait_for_child,
+    wait_for_health_service_reachable_or_exit, wait_for_service_reachable_or_exit,
 };
 use config::consts::RUNTIME_CONFIG_VAR_NAME;
 use config::failure_kind::MemberSection;
-use config::node::{ConsumedAction, NativeExposedAction, NativeExposedService};
+use config::node::{Cardinality, ConsumedAction, NativeExposedAction, NativeExposedService};
 use generator::{ConsumedActionMessage, ContractOrigin, LanguageGenerator};
 use std::{fs, time::Duration};
 use tempfile::TempDir;
@@ -21,6 +22,8 @@ use tempfile::TempDir;
 const CONSUMER_NODE_NAME: &str = "consumer_node";
 const CONSUMER_INSTANCE_ID: &str = "consumer_instance";
 const EXPOSER_INSTANCE_ID: &str = "exposer_instance";
+/// The slot at which the exposer implements a contract, as a link names it.
+const EXPOSER_ENDPOINT: &str = "exposer_instance/arm_impl";
 const BRAIN_NODE_NAME: &str = "brain";
 const ACTION_FLOW_DONE_SERVICE: &str = "move_arm_flow_done";
 const ACTION_CANCEL_FLOW_DONE_SERVICE: &str = "move_arm_cancel_flow_done";
@@ -1329,7 +1332,7 @@ async fn actions_communication_via_contract_slot(
         consumer_runtime_config,
         "arm",
         TEST_CORE_NODE,
-        EXPOSER_INSTANCE_ID,
+        EXPOSER_ENDPOINT,
     );
     let consumer_runtime_config = crate::helpers::apply_topology(consumer_runtime_config, topology);
     let consumer_runtime_config_str =
@@ -1430,7 +1433,7 @@ if __name__ == "__main__":
     let exposed_action: NativeExposedAction = json5::from_str(EXPOSED_ACTION_EXAMPLE).unwrap();
     let user_node_exposer = generate_node_project::<generator::PythonGenerator>(
         &temp_dir_exposer,
-        STUB_PYTHON_NODE_CONFIG,
+        &implementer_stub_node_config(ARM_CONTRACT_NAME, "arm_impl", PYTHON_STUB_EXECUTION),
         |generator| {
             generator
                 .add_exposed_action(
@@ -1439,6 +1442,7 @@ if __name__ == "__main__":
                         link_id: "arm_impl".to_string(),
                         contract_name: ARM_CONTRACT_NAME.to_string(),
                         contract_tag: "v1".to_string(),
+                        cardinality: Cardinality::One,
                         failure_kinds: failure_kinds(
                             ARM_CONTRACT_FAILURE_KINDS,
                             &[(MemberSection::Action, "move_arm")],
@@ -1530,7 +1534,7 @@ if __name__ == "__main__":
         &ctx,
         test_contract_target(ARM_CONTRACT_NAME),
         "move_arm",
-        None,
+        Some(EXPOSER_ENDPOINT),
         &mut exposer_child,
         &user_node_exposer,
         DEFAULT_WAIT_TIMEOUT,
@@ -1687,7 +1691,7 @@ async fn actions_refined_producer_interoperates_with_generic_consumer() {
         consumer_runtime_config,
         "arm",
         TEST_CORE_NODE,
-        EXPOSER_INSTANCE_ID,
+        EXPOSER_ENDPOINT,
     );
     let consumer_runtime_config = crate::helpers::apply_topology(consumer_runtime_config, topology);
     let consumer_runtime_config_str =
@@ -1757,7 +1761,7 @@ if __name__ == "__main__":
         .expect("the contract member admits both pins");
     let user_node_exposer = generate_node_project::<generator::PythonGenerator>(
         &temp_dir_exposer,
-        STUB_PYTHON_NODE_CONFIG,
+        &implementer_stub_node_config(JOINTS_CONTRACT_NAME, "arm_impl", PYTHON_STUB_EXECUTION),
         |generator| {
             generator
                 .add_exposed_action(
@@ -1766,6 +1770,7 @@ if __name__ == "__main__":
                         link_id: "arm_impl".to_string(),
                         contract_name: JOINTS_CONTRACT_NAME.to_string(),
                         contract_tag: "v1".to_string(),
+                        cardinality: Cardinality::One,
                         failure_kinds: Default::default(),
                     }),
                 )
@@ -1837,7 +1842,7 @@ if __name__ == "__main__":
         &ctx,
         test_contract_target(JOINTS_CONTRACT_NAME),
         "move_arm_joints",
-        None,
+        Some(EXPOSER_ENDPOINT),
         &mut exposer_child,
         &user_node_exposer,
         DEFAULT_WAIT_TIMEOUT,

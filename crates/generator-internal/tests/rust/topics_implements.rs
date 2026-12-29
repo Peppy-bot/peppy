@@ -10,10 +10,9 @@
 //!      `emitted_topics/{link_id}/{topic}.rs` while keeping the native
 //!      artifact at `emitted_topics/{topic}.rs`.
 //!   2. Each `mod.rs` declares the right children.
-//!   3. The rendered `declare_publisher` inside each leaf passes the matching
-//!      sender target (`SenderTarget::contract("name", "tag")?` for contract-backed,
-//!      `SenderTarget::node("name", "tag")?` for native) to
-//!      `peppylib::TopicMessenger::declare_publisher`.
+//!   3. The rendered `declare_publisher` inside each leaf publishes at its own
+//!      address: the endpoint of the slot for a contract-backed leaf, and
+//!      `SenderTarget::node("name", "tag")?` for the native one.
 
 use crate::helpers::{generate_test_peppygen_lib, prepare_directories};
 use crate::implements_fixtures::{contract_backed_topic, make_video_stream_topic};
@@ -56,9 +55,8 @@ const NODE_CONFIG: &str = r#"{
 ///   2. Each container `mod.rs` declares its direct child modules, and the
 ///      top-level `emitted_topics.rs` lists the native leaf plus one entry per
 ///      implemented contract directory.
-///   3. Each leaf calls `peppylib::TopicMessenger::declare_publisher` with the
-///      matching sender target: `SenderTarget::contract("name", "tag")?` for
-///      contract-backed leaves and `SenderTarget::node("name", "tag")?` for the native leaf.
+///   3. Each contract-backed leaf publishes at the endpoint of its slot, and
+///      the native leaf as `SenderTarget::node("name", "tag")?`.
 ///   4. The per-interface marker fields land in their own files, proof the
 ///      four artifacts weren't cross-wired during generation.
 #[test]
@@ -141,10 +139,9 @@ fn nests_contract_backed_topics_under_link_id() {
         );
     }
 
-    // Each leaf calls `peppylib::TopicMessenger::declare_publisher(...)` with the
-    // sender target threaded through. Conformed leaves splice in
-    // `SenderTarget::contract("name", "tag")?` while the native leaf passes
-    // `SenderTarget::node("name", "tag")?`.
+    // The native leaf publishes as the node, `SenderTarget::node("name", "tag")?`,
+    // and each conformed leaf at the endpoint of its slot, which holds the
+    // contract.
     let native_src = fs::read_to_string(&native_path).expect("read native");
     assert!(
         native_src.contains("TopicMessenger::declare_publisher"),
@@ -157,36 +154,23 @@ fn nests_contract_backed_topics_under_link_id() {
 
     let depth_v1_src = fs::read_to_string(&depth_v1).expect("read depth v1");
     assert!(
-        depth_v1_src.contains("SenderTarget::contract("),
-        "depth_v1 leaf should be contract-addressed via `SenderTarget::contract(...)`:\n{depth_v1_src}",
-    );
-    assert!(
-        depth_v1_src.contains("\"depth_camera\""),
-        "depth_v1 leaf should pass contract_name `depth_camera`:\n{depth_v1_src}",
-    );
-    assert!(
-        depth_v1_src.contains("\"v1\""),
-        "depth_v1 leaf should pass contract_tag `v1`:\n{depth_v1_src}",
+        depth_v1_src.contains("declare_endpoint_publisher")
+            && depth_v1_src.contains("device_endpoint(\"depth_v1\")"),
+        "depth_v1 leaf should publish at the endpoint of its slot:\n{depth_v1_src}",
     );
 
     let depth_v2_src = fs::read_to_string(&depth_v2).expect("read depth v2");
     assert!(
-        depth_v2_src.contains("SenderTarget::contract("),
-        "depth_v2 leaf should be contract-addressed via `SenderTarget::contract(...)`:\n{depth_v2_src}",
-    );
-    assert!(
-        depth_v2_src.contains("\"depth_camera\"") && depth_v2_src.contains("\"v2\""),
-        "depth_v2 leaf should pass `depth_camera`,`v2`:\n{depth_v2_src}",
+        depth_v2_src.contains("declare_endpoint_publisher")
+            && depth_v2_src.contains("device_endpoint(\"depth_v2\")"),
+        "depth_v2 leaf should publish at the endpoint of its slot:\n{depth_v2_src}",
     );
 
     let uvc_v1_src = fs::read_to_string(&uvc_v1).expect("read uvc v1");
     assert!(
-        uvc_v1_src.contains("SenderTarget::contract("),
-        "uvc_v1 leaf should be contract-addressed via `SenderTarget::contract(...)`:\n{uvc_v1_src}",
-    );
-    assert!(
-        uvc_v1_src.contains("\"uvc_camera\"") && uvc_v1_src.contains("\"v1\""),
-        "uvc_v1 leaf should pass `uvc_camera`,`v1`:\n{uvc_v1_src}",
+        uvc_v1_src.contains("declare_endpoint_publisher")
+            && uvc_v1_src.contains("device_endpoint(\"uvc_v1\")"),
+        "uvc_v1 leaf should publish at the endpoint of its slot:\n{uvc_v1_src}",
     );
 
     // Distinguishing fields preserve per-leaf message format identity, a
@@ -212,9 +196,8 @@ fn nests_contract_backed_topics_under_link_id() {
 
 /// Exercises hyphen-to-underscore normalization of the slot `link_id` for the
 /// Rust generator: a `link_id` `depth-beta` becomes the directory `depth_beta`
-/// (Rust module names can't carry hyphens) while the literal `"v1-beta"` tag is
-/// still embedded in the `declare_publisher` body; messaging.rs normalizes hyphens
-/// at the wire boundary, so the generator keeps the raw value.
+/// (Rust module names can't carry hyphens) while `declare_publisher` names the
+/// slot by its literal `link_id`.
 #[test]
 fn hyphenated_link_id_lands_in_underscore_directory() {
     let temp_dir = TempDir::new_in(config_test_support::test_tmp_root()).expect("temp dir");
@@ -242,7 +225,7 @@ fn hyphenated_link_id_lands_in_underscore_directory() {
     );
     let src = fs::read_to_string(&leaf).expect("read leaf");
     assert!(
-        src.contains("\"v1-beta\""),
-        "generator must pass the raw tag (messaging.rs normalizes hyphens):\n{src}",
+        src.contains("device_endpoint(\"depth-beta\")"),
+        "the generated code names the slot by its raw link_id:\n{src}",
     );
 }

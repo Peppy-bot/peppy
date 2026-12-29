@@ -2,6 +2,8 @@
 mod command_fixtures;
 #[path = "support/daemon_target_fixtures.rs"]
 mod daemon_target_fixtures;
+#[path = "support/endpoint_fixtures.rs"]
+mod endpoint_fixtures;
 #[path = "helpers.rs"]
 mod helpers;
 #[path = "support/implements_fixtures.rs"]
@@ -25,6 +27,8 @@ mod daemon_target_client;
 mod failure_kinds;
 #[path = "python/generate_lib.rs"]
 mod generate_lib;
+#[path = "python/named_endpoints.rs"]
+mod named_endpoints;
 #[path = "python/pairing_lib.rs"]
 mod pairing_lib;
 #[path = "python/services_communication.rs"]

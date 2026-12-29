@@ -3,9 +3,9 @@
 //! publish tests build real containers, as `container_e2e` does.
 //!
 //! An OCI registry holds the artifacts of each peppy version under tags that
-//! name it, so these tests need a peppy built with `PEPPY_GIT_TAG` set:
-//! `PEPPY_GIT_TAG=v0.0.0-registry-e2e cargo test -p core-node --features
-//! registry_e2e --test registry_e2e`.
+//! name it, so these tests start their daemons with a version of their own:
+//! `cargo test -p core-node --features registry_e2e --test registry_e2e` runs
+//! them in a build with or without a release tag.
 
 #[cfg(feature = "registry_e2e")]
 #[path = "."]
@@ -16,7 +16,7 @@ mod registry_e2e_tests {
         FeedbackDrainOutcome, GOAL_TIMEOUT, GoalEnd, NodeAddSource, NodeRunTestTimeouts,
         StartedCoreNode, drain_feedback, fetch_end, goal_answer, send_daemon_goal,
         send_node_add_and_wait, send_node_run_and_wait, setup_budget,
-        start_core_node_publishing_to, start_core_node_with_mock_messenger,
+        start_core_node_publishing_to, start_core_node_with_mock_messenger_of_version,
     };
     use config::failure_kind::PeppyFailureKind;
     use config::node::Toolchain;
@@ -28,7 +28,7 @@ mod registry_e2e_tests {
         PublishRefusals, RepoRefreshFeedback, RepoRefreshGoal, RepoRefreshGoalResponse,
         RepoRefreshResult, StackBudgets, StackBuildGoal, StackPublish,
     };
-    use daemon_config::consts::{HOST_ARTIFACT_PLATFORM, artifact_version};
+    use daemon_config::consts::HOST_ARTIFACT_PLATFORM;
     use oci_registry::manifest::{
         BlobDescriptor, EMPTY_CONFIG, NodeArtifact, NodeArtifactManifest,
     };
@@ -45,11 +45,9 @@ mod registry_e2e_tests {
     /// How long a container build or a pull of a test may take.
     const BUILD_TIMEOUT: Duration = Duration::from_mins(15);
 
-    /// The version of the artifacts of this peppy.
+    /// The version of the artifacts of the daemons of these tests.
     fn version() -> ArtifactVersion {
-        artifact_version().unwrap_or_else(|reason| {
-            panic!("the registry tests need a peppy built with PEPPY_GIT_TAG set: {reason}")
-        })
+        ArtifactVersion::parse("v0.0.0-registry-e2e").expect("version")
     }
 
     fn other_platform() -> ArtifactPlatform {
@@ -354,6 +352,7 @@ mod registry_e2e_tests {
         let registry = LocalRegistry::start(RegistryAuth::Anonymous);
         let publisher = start_core_node_publishing_to(
             repository(&registry),
+            version.clone(),
             Duration::from_mins(2),
             setup_budget(60),
         )
@@ -437,6 +436,7 @@ mod registry_e2e_tests {
 
         let puller = start_core_node_publishing_to(
             repository(&registry),
+            version.clone(),
             Duration::from_mins(2),
             setup_budget(60),
         )
@@ -558,7 +558,7 @@ mod registry_e2e_tests {
         );
         common::publish_repo_index(fs_repository.path());
 
-        let started = start_core_node_with_mock_messenger().await;
+        let started = start_core_node_with_mock_messenger_of_version(version.clone()).await;
         configure_repositories(&started, &registry, Some(fs_repository.path()));
         let (_, feedback) = refresh(&started).await;
 
@@ -630,7 +630,7 @@ mod registry_e2e_tests {
         ));
         std::fs::write(&blob, vec![8u8; 4096]).expect("tamper the stored blob");
 
-        let started = start_core_node_with_mock_messenger().await;
+        let started = start_core_node_with_mock_messenger_of_version(version.clone()).await;
         configure_repositories(&started, &registry, None);
         refresh(&started).await;
         let end = send_node_add_and_wait(
@@ -665,7 +665,7 @@ mod registry_e2e_tests {
     async fn a_new_image_replaces_the_earlier_one_once_the_node_is_replaced() {
         let version = version();
         let registry = LocalRegistry::start(RegistryAuth::Anonymous);
-        let started = start_core_node_with_mock_messenger().await;
+        let started = start_core_node_with_mock_messenger_of_version(version.clone()).await;
         configure_repositories(&started, &registry, None);
         let mut images = Vec::new();
         for (seed, sif) in [("r1", "the first image"), ("r2", "the next image")] {
@@ -720,6 +720,7 @@ mod registry_e2e_tests {
         .await;
         let started = start_core_node_publishing_to(
             repository(&registry),
+            version.clone(),
             Duration::from_mins(2),
             setup_budget(60),
         )

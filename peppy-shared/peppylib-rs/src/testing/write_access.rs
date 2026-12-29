@@ -1,6 +1,6 @@
-//! Write access in a harness: the daemon of the devices, the devices and the
-//! mocked writers. The turns come from the [`WriteAuthority`] that a daemon
-//! runs, so a node meets the same answers here as in a stack.
+//! The links of a harness: the daemon of the devices, the devices, the mocked
+//! writers and the mocked readers. The turns come from the [`WriteAuthority`]
+//! that a daemon runs, so a node meets the same answers here as in a stack.
 
 use super::{READINESS_TIMEOUT, connect_messenger};
 use crate::ServiceMessenger;
@@ -12,29 +12,32 @@ use crate::runtime::{CancellationToken, NodeRunner, TaskHandle, spawn};
 use crate::services::refusal;
 use crate::types::{Message, Payload};
 use crate::write_access::{
-    DeviceEndpoint, EndpointWriter, Freed, ProcessCounter, Turn, TurnNews, WriteAuthority,
-    WriteGate, WriteGrant, WriteHub, WritePorts, WriterStanding, WriterWatch,
+    ConsumerStanding, DeviceEndpoint, DeviceEndpoints, EndpointGroupOffer, EndpointWriter, Freed,
+    ProcessCounter, RefusedLink, StateNews, Turn, WriteAuthority, WriteGate, WriteGrant, WriteHub,
+    WritePorts, WriterWatch, endpoint_of,
 };
 use config::node::{QoSProfile, WriteAccess};
-use config::runtime::ProducerRef;
+use config::runtime::{EndpointRef, ProducerRef};
 use config::write_access::{
-    ContractKey, ProcessId, TurnId, WriteEndpoint, WriteState, WriteTurn, WriterRef,
+    ConsumerRef, ContractEndpoint, ContractKey, EndpointState, LinkAccess, ProcessId, Standing,
+    TurnId, WriteTurn, WriterRef,
 };
 use core_node_api::encoding::{
-    WriteAck, WriteAcquireRequest, WriteReleaseRequest, WriteStateRequest, WriteStateResponse,
+    EndpointOfferRequest, EndpointStateRequest, EndpointStateResponse, EndpointWithdrawRequest,
+    LinkAck, WriteAcquireRequest, WriteReleaseRequest,
 };
 use core_node_api::{ServiceId, names};
 use pmi::MessengerPublisher;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 use tokio::sync::watch;
 
-/// The core node of the mocked writers.
-const MOCK_WRITER_CORE_NODE: &str = "mock-core";
+/// The core node of the mocked consumers.
+const MOCK_CONSUMER_CORE_NODE: &str = "mock-core";
 
-/// The processes of the mocked writers. A mock that takes the instance id of one
-/// that ended is a new writer, as the next start of a node is.
+/// The processes of the mocked consumers. A mock that takes the instance id of
+/// one that ended is a new consumer, as the next start of a node is.
 static MOCK_PROCESSES: ProcessCounter = ProcessCounter::starting_at(0);
 
 /// The daemons of the harnesses of this process, by router and core node. Two
@@ -44,8 +47,8 @@ static DAEMONS: LazyLock<tokio::sync::Mutex<HashMap<DaemonKey, Weak<Daemon>>>> =
 
 type DaemonKey = (String, u16, String);
 
-/// The daemon of the devices on one core node, as far as write access goes.
-/// Clones share one daemon, which ends with the last of them.
+/// The daemon of the devices on one core node, as far as the links to their
+/// endpoints go. Clones share one daemon, which ends with the last of them.
 #[derive(Debug, Clone)]
 struct WriteDaemon {
     daemon: Arc<Daemon>,
@@ -55,6 +58,9 @@ struct WriteDaemon {
 struct Daemon {
     core_node: String,
     authority: Arc<WriteAuthority<HarnessPorts>>,
+    /// The groups that the mocks of the daemon offered. Its lock orders the
+    /// starts of the mocks.
+    mock_groups: tokio::sync::Mutex<u64>,
     serving: Vec<TaskHandle<()>>,
 }
 
@@ -66,31 +72,66 @@ impl Drop for Daemon {
     }
 }
 
-/// Every device runs in this process, and every writer is linked until a test
+/// Every device runs in this process, and every consumer is linked until a test
 /// says otherwise.
 #[derive(Debug)]
 struct HarnessPorts {
-    devices: Mutex<HashMap<WriteEndpoint, DeviceEndpoint>>,
-    standings: Mutex<HashMap<WriterRef, WriterStanding>>,
-    news: TurnNews,
+    /// The devices, by their instance id.
+    devices: Mutex<HashMap<String, Device>>,
+    standings: Mutex<HashMap<ConsumerRef, ConsumerStanding>>,
+    news: StateNews,
+}
+
+/// A device of the harness, with its endpoints.
+#[derive(Debug)]
+enum Device {
+    /// The endpoints that the mocks of one instance stand for.
+    Mocks(Vec<DeviceEndpoint>),
+    Node(DeviceEndpoints),
 }
 
 impl HarnessPorts {
-    fn device(&self, endpoint: &WriteEndpoint) -> std::result::Result<DeviceEndpoint, String> {
+    fn device(&self, endpoint: &ContractEndpoint) -> std::result::Result<DeviceEndpoint, String> {
+        let devices = self.devices.lock().unwrap_or_else(PoisonError::into_inner);
+        match devices.get(&endpoint.device().instance_id) {
+            Some(Device::Mocks(mocks)) => mocks
+                .iter()
+                .find(|mock| mock.name() == endpoint.name())
+                .cloned(),
+            Some(Device::Node(endpoints)) => endpoints.find(endpoint.name()),
+            None => None,
+        }
+        .ok_or_else(|| format!("the harness runs no {endpoint}"))
+    }
+
+    fn add_node(&self, instance_id: &str, endpoints: DeviceEndpoints) {
         self.devices
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get(endpoint)
-            .cloned()
-            .ok_or_else(|| format!("the harness runs no {endpoint}"))
+            .insert(instance_id.to_owned(), Device::Node(endpoints));
+    }
+
+    /// Adds `mock` to the ones of `instance_id`, in the place of an earlier one
+    /// with its name. Answers the names of all of them.
+    fn add_mock(&self, instance_id: &str, mock: DeviceEndpoint) -> Vec<EndpointRef> {
+        let mut devices = self.devices.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut mocks = match devices.remove(instance_id) {
+            Some(Device::Mocks(mocks)) => mocks,
+            Some(Device::Node(_)) | None => Vec::new(),
+        };
+        mocks.retain(|other| other.name() != mock.name());
+        mocks.push(mock);
+        let names = mocks.iter().map(|mock| mock.name().clone()).collect();
+        devices.insert(instance_id.to_owned(), Device::Mocks(mocks));
+        names
     }
 }
 
 impl WritePorts for HarnessPorts {
     async fn install(
         &self,
-        endpoint: &WriteEndpoint,
-        state: &WriteState,
+        endpoint: &ContractEndpoint,
+        state: &EndpointState,
     ) -> std::result::Result<(), String> {
         if self.device(endpoint)?.gate().install(state.clone()).await {
             Ok(())
@@ -101,23 +142,27 @@ impl WritePorts for HarnessPorts {
 
     async fn admit(
         &self,
-        endpoint: &WriteEndpoint,
+        endpoint: &ContractEndpoint,
         writer: &WriterRef,
         access: WriteAccess,
     ) -> std::result::Result<(), String> {
         self.device(endpoint)?.admits(writer, access)
     }
 
-    async fn standing(&self, _endpoint: &WriteEndpoint, writer: &WriterRef) -> WriterStanding {
+    async fn standing(
+        &self,
+        _endpoint: &ContractEndpoint,
+        consumer: &ConsumerRef,
+    ) -> ConsumerStanding {
         self.standings
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get(writer)
+            .get(consumer)
             .cloned()
-            .unwrap_or(WriterStanding::Linked)
+            .unwrap_or(ConsumerStanding::Linked)
     }
 
-    async fn announce(&self, endpoint: &WriteEndpoint, state: &WriteState) {
+    async fn announce(&self, endpoint: &ContractEndpoint, state: &EndpointState) {
         if let Err(error) = self.news.tell(endpoint, state).await {
             tracing::warn!("the harness did not tell who writes to {endpoint}: {error}");
         }
@@ -141,75 +186,106 @@ impl WriteDaemon {
             HarnessPorts {
                 devices: Mutex::default(),
                 standings: Mutex::default(),
-                news: TurnNews::declare(&messenger, &identity).await?,
+                news: StateNews::declare(&messenger, &identity).await?,
             },
         ));
         let mut serving = Vec::new();
+        serving.push(spawn({
+            let authority = Arc::clone(&authority);
+            async move { authority.keep_settled().await }
+        }));
         for service in [
             ServiceId::WriteAcquire,
             ServiceId::WriteRelease,
-            ServiceId::WriteState,
+            ServiceId::EndpointState,
+            ServiceId::EndpointOffer,
+            ServiceId::EndpointWithdraw,
         ] {
             serving.push(serve(&messenger, &identity, service, Arc::clone(&authority)).await?);
         }
         let daemon = Arc::new(Daemon {
             core_node: core_node.to_owned(),
             authority,
+            mock_groups: tokio::sync::Mutex::default(),
             serving,
         });
         daemons.insert(key, Arc::downgrade(&daemon));
         Ok(Self { daemon })
     }
 
-    /// The endpoint of `device` in the instance `instance_id` of this daemon.
-    fn endpoint_of(&self, instance_id: &str, device: &DeviceEndpoint) -> WriteEndpoint {
-        WriteEndpoint {
-            device: ProducerRef::new(&self.daemon.core_node, instance_id),
-            contract: device.contract().clone(),
-        }
+    /// The endpoint `device` of the instance `instance_id` of this daemon.
+    fn endpoint_of(&self, instance_id: &str, device: &DeviceEndpoint) -> ContractEndpoint {
+        ContractEndpoint::new(
+            ProducerRef::new(&self.daemon.core_node, instance_id),
+            device.name().clone(),
+            device.contract().clone(),
+        )
     }
 
-    /// Runs `device`, which is in this process, as `endpoint`.
-    async fn run_device(&self, endpoint: &WriteEndpoint, device: DeviceEndpoint) {
-        self.daemon
-            .authority
-            .ports()
-            .devices
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(endpoint.clone(), device);
-        for refused in self
-            .daemon
-            .authority
-            .device_up(std::slice::from_ref(endpoint))
-            .await
-        {
-            tracing::warn!("{} was refused: {}", refused.writer, refused.reason);
-        }
+    /// Runs `mock`, one endpoint of the instance `instance_id`. A mock that
+    /// joins others of one robot copy offers all of them again, which ends the
+    /// turns of their writers.
+    async fn run_mock(&self, instance_id: &str, mock: DeviceEndpoint) {
+        let mut last_group = self.daemon.mock_groups.lock().await;
+        let authority = &self.daemon.authority;
+        let endpoint = self.endpoint_of(instance_id, &mock);
+        let mocks = authority.ports().add_mock(instance_id, mock);
+        let refused = match endpoint.name().member() {
+            None => authority.device_up(instance_id, &[endpoint]).await,
+            Some(joined) => {
+                *last_group += 1;
+                let mut slots = BTreeMap::<_, BTreeSet<_>>::new();
+                for name in &mocks {
+                    if let Some(member) = name.member()
+                        && member.copy() == joined.copy()
+                    {
+                        let parts = slots.entry(name.slot().clone()).or_default();
+                        parts.insert(member.part().clone());
+                    }
+                }
+                let offer = EndpointGroupOffer {
+                    id: *last_group,
+                    copy: joined.copy().cloned(),
+                    slots,
+                };
+                authority.offer(instance_id, offer).await
+            }
+        };
+        warn_refused(&refused);
     }
 
-    /// Links `writer` to `endpoint`, as the daemon of the writer does at its
+    /// Runs the node `instance_id` with `endpoints`, once its setup returned.
+    async fn node_is_set_up(&self, instance_id: &str, endpoints: &DeviceEndpoints) {
+        let scalar: Vec<ContractEndpoint> = endpoints
+            .of_scalar_slots()
+            .iter()
+            .map(|endpoint| self.endpoint_of(instance_id, endpoint))
+            .collect();
+        warn_refused(&self.daemon.authority.device_up(instance_id, &scalar).await);
+    }
+
+    /// Links `consumer` to `endpoint`, as the daemon of the consumer does at its
     /// start. The error is the reason of the refusal.
     async fn link(
         &self,
-        endpoint: &WriteEndpoint,
-        writer: &WriterRef,
-        access: WriteAccess,
+        endpoint: &ContractEndpoint,
+        consumer: &ConsumerRef,
+        access: LinkAccess,
     ) -> std::result::Result<(), String> {
-        self.daemon.authority.link(endpoint, writer, access).await
+        self.daemon.authority.link(endpoint, consumer, access).await
     }
 
-    /// Removes the link of `writer`, as its daemon does at its end.
+    /// Removes the link of `consumer`, as its daemon does at its end.
     async fn unlink(
         &self,
-        endpoint: &WriteEndpoint,
-        writer: &WriterRef,
+        endpoint: &ContractEndpoint,
+        consumer: &ConsumerRef,
     ) -> std::result::Result<(), String> {
-        self.daemon.authority.unlink(endpoint, writer).await
+        self.daemon.authority.unlink(endpoint, consumer).await
     }
 
     /// Frees `endpoint`, as an operator does with `peppy node free`.
-    async fn free(&self, endpoint: &WriteEndpoint) -> Vec<Freed> {
+    async fn free(&self, endpoint: &ContractEndpoint) -> Vec<Freed> {
         self.daemon
             .authority
             .free(std::slice::from_ref(endpoint))
@@ -218,7 +294,7 @@ impl WriteDaemon {
 
     /// Answers `standing` for `writer` from now on, in the place of its
     /// daemon.
-    fn set_standing(&self, writer: &WriterRef, standing: WriterStanding) {
+    fn set_standing(&self, writer: &WriterRef, standing: ConsumerStanding) {
         self.daemon
             .authority
             .ports()
@@ -226,6 +302,12 @@ impl WriteDaemon {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(writer.clone(), standing);
+    }
+}
+
+fn warn_refused(refused: &[RefusedLink]) {
+    for link in refused {
+        tracing::warn!("{} was refused: {}", link.writer, link.reason);
     }
 }
 
@@ -252,7 +334,7 @@ async fn serve(
             let authority = Arc::clone(&authority);
             let answering = requests
                 .spawn_next_request_handler(async move |context| {
-                    answer(service, &authority, &context.message().payload_bytes()).await
+                    answer(service, &authority, context.message()).await
                 })
                 .await;
             if !matches!(answering, Ok(Some(_))) {
@@ -265,8 +347,9 @@ async fn serve(
 async fn answer(
     service: ServiceId,
     authority: &WriteAuthority<HarnessPorts>,
-    request: &[u8],
+    message: &Message,
 ) -> ServiceAnswer {
+    let request = &message.payload_bytes();
     let answer = match service {
         ServiceId::WriteAcquire => {
             let request = WriteAcquireRequest::decode(request).map_err(refusal)?;
@@ -281,11 +364,24 @@ async fn answer(
                 .release(&request.endpoint, &request.writer, request.attempt)
                 .await
                 .map_err(refusal)?;
-            WriteAck.encode()
+            LinkAck.encode()
         }
-        ServiceId::WriteState => {
-            let request = WriteStateRequest::decode(request).map_err(refusal)?;
-            WriteStateResponse(authority.state(&request.endpoint).await).encode()
+        ServiceId::EndpointState => {
+            let request = EndpointStateRequest::decode(request).map_err(refusal)?;
+            EndpointStateResponse(authority.state(&request.endpoint).await).encode()
+        }
+        ServiceId::EndpointOffer => {
+            let offer = EndpointOfferRequest::decode(request).map_err(refusal)?;
+            warn_refused(&authority.offer(message.instance_id(), offer.into()).await);
+            LinkAck.encode()
+        }
+        ServiceId::EndpointWithdraw => {
+            let EndpointWithdrawRequest { group, copy } =
+                EndpointWithdrawRequest::decode(request).map_err(refusal)?;
+            authority
+                .withdraw(message.instance_id(), copy.as_ref(), group)
+                .await;
+            LinkAck.encode()
         }
         other => {
             return Err(refusal(format!(
@@ -297,78 +393,198 @@ async fn answer(
     answer.map_err(refusal)
 }
 
-/// A device of a harness, with the daemon that gives its writers their turns:
-/// the mock that the node under test sends commands to, or the node under test
-/// itself. Clones share one device.
+/// How far the setup of a node under test is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Setup {
+    Running,
+    Returned,
+    /// It failed or was stopped, so the node takes no writer any more.
+    Ended,
+}
+
+/// The node under test as a device, with the daemon that its endpoints are
+/// offered to and that links their consumers. A harness core holds one and
+/// tells it how the setup of its node ends. Clones share it.
+#[derive(Debug, Clone)]
+pub struct HarnessNode {
+    /// `None` for a node that implements no contract.
+    daemon: Option<WriteDaemon>,
+    instance_id: String,
+    endpoints: DeviceEndpoints,
+    setup: watch::Sender<Setup>,
+}
+
+impl HarnessNode {
+    pub async fn of(node: &NodeRunner) -> Result<Self> {
+        let endpoints = node.device_endpoints().clone();
+        let instance_id = node.processor().bound_instance_id().to_owned();
+        let daemon = if endpoints.is_empty() {
+            None
+        } else {
+            let core_node = node.processor().bound_core_node();
+            let daemon = daemon_beside(node.messenger(), core_node).await?;
+            let ports = daemon.daemon.authority.ports();
+            ports.add_node(&instance_id, endpoints.clone());
+            Some(daemon)
+        };
+        Ok(Self {
+            daemon,
+            instance_id,
+            endpoints,
+            setup: watch::Sender::new(Setup::Running),
+        })
+    }
+
+    /// The setup of the node returned well: each link that waited for it is
+    /// made.
+    pub async fn setup_returned(&self) {
+        if let Some(daemon) = &self.daemon {
+            daemon
+                .node_is_set_up(&self.instance_id, &self.endpoints)
+                .await;
+        }
+        self.setup.send_replace(Setup::Returned);
+    }
+
+    /// The setup of the node ended. One that did not return well before never
+    /// does.
+    pub fn setup_ended(&self) {
+        self.setup.send_if_modified(|setup| {
+            let failed = *setup == Setup::Running;
+            if failed {
+                *setup = Setup::Ended;
+            }
+            failed
+        });
+    }
+
+    /// The endpoint `name` of the node, as the device of the writers that a test
+    /// links to it: `<slot>`, or `<slot>/<endpoint>` for one that the node has
+    /// open. `session` is one of the harness.
+    pub fn device(&self, session: &MessengerHandle, name: &str) -> Result<HarnessDevice> {
+        let (daemon, name) = self.daemon_and_name(name)?;
+        let device = self
+            .endpoints
+            .find(&name)
+            .ok_or_else(|| other(format!("the node under test has no endpoint `{name}` open")))?;
+        Ok(HarnessDevice {
+            messenger: session.clone(),
+            endpoint: daemon.endpoint_of(&self.instance_id, &device),
+            daemon: daemon.clone(),
+            device,
+            setup: self.setup.subscribe(),
+        })
+    }
+
+    /// Links a mocked reader to the endpoint `name` of the node, also before the
+    /// node offers it, for as long as the answer is kept.
+    pub async fn reader_as(&self, instance_id: &str, name: &str) -> Result<HarnessReader> {
+        let (daemon, name) = self.daemon_and_name(name)?;
+        let contract = self
+            .endpoints
+            .contract_of(&name)
+            .ok_or_else(|| other(format!("the node under test implements no `{name}`")))?;
+        let device = ProducerRef::new(&daemon.daemon.core_node, &self.instance_id);
+        let endpoint = ContractEndpoint::new(device, name, contract);
+        let consumer = ConsumerRef {
+            process: MOCK_PROCESSES.next(),
+            ..consumer_slot(
+                &ProducerRef::new(MOCK_CONSUMER_CORE_NODE, instance_id),
+                "mock_reader",
+            )
+        };
+        daemon
+            .link(&endpoint, &consumer, LinkAccess::Read)
+            .await
+            .map_err(|reason| refused(&endpoint, reason))?;
+        Ok(HarnessReader {
+            daemon: daemon.clone(),
+            endpoint,
+            consumer,
+            runtime: tokio::runtime::Handle::current(),
+        })
+    }
+
+    fn daemon_and_name(&self, name: &str) -> Result<(&WriteDaemon, EndpointRef)> {
+        let daemon = self
+            .daemon
+            .as_ref()
+            .ok_or_else(|| other("the node under test implements no contract".to_owned()))?;
+        let name = name
+            .parse()
+            .map_err(|error| other(format!("`{name}` names no endpoint: {error}")))?;
+        Ok((daemon, name))
+    }
+}
+
+/// A mocked reader that is linked to an endpoint of the node under test. The
+/// link lasts until it is dropped.
+#[derive(Debug)]
+pub struct HarnessReader {
+    daemon: WriteDaemon,
+    endpoint: ContractEndpoint,
+    consumer: ConsumerRef,
+    runtime: tokio::runtime::Handle,
+}
+
+impl HarnessReader {
+    pub fn endpoint(&self) -> &ContractEndpoint {
+        &self.endpoint
+    }
+}
+
+impl Drop for HarnessReader {
+    fn drop(&mut self) {
+        let daemon = self.daemon.clone();
+        let (endpoint, consumer) = (self.endpoint.clone(), self.consumer.clone());
+        self.runtime.spawn(async move {
+            if let Err(reason) = daemon.unlink(&endpoint, &consumer).await {
+                tracing::debug!("{endpoint} did not confirm that {consumer} is gone: {reason}");
+            }
+        });
+    }
+}
+
+/// An endpoint of a device of a harness, with the daemon that gives its writers
+/// their turns: the mock that the node under test sends commands to, or the node
+/// under test itself. Clones share one endpoint.
 #[derive(Debug, Clone)]
 pub struct HarnessDevice {
     messenger: MessengerHandle,
     daemon: WriteDaemon,
     device: DeviceEndpoint,
-    endpoint: WriteEndpoint,
-    /// Whether the daemon runs the device, so that it takes writers.
-    runs: watch::Receiver<bool>,
+    endpoint: ContractEndpoint,
+    /// The setup of the device, which takes writers once it returned.
+    setup: watch::Receiver<Setup>,
 }
 
 impl HarnessDevice {
-    /// Runs the mock `instance_id`, which implements `contract`, on the router
-    /// that `messenger` is connected to.
+    /// Runs `mock`, an instance that implements `contract` at the endpoint of
+    /// its address, on the router that `messenger` is connected to.
     pub async fn mock(
         messenger: &MessengerHandle,
-        core_node: &str,
-        instance_id: &str,
+        mock: &ProducerRef,
         contract: ContractKey,
     ) -> Result<Self> {
-        let daemon = daemon_beside(messenger, core_node).await?;
-        let device = DeviceEndpoint::new(contract);
-        let endpoint = daemon.endpoint_of(instance_id, &device);
-        daemon.run_device(&endpoint, device.clone()).await;
+        let endpoint = endpoint_of(mock, &contract)?;
+        let daemon = daemon_beside(messenger, &mock.core_node).await?;
+        let device = DeviceEndpoint::of_mock(endpoint.name().clone(), contract);
+        daemon.run_mock(&mock.instance_id, device.clone()).await;
         Ok(Self {
             messenger: messenger.clone(),
             daemon,
             device,
             endpoint,
-            runs: watch::channel(true).1,
-        })
-    }
-
-    /// The contract that `node` implements at `link_id`. The node takes its
-    /// first writer once `set_up` says that its setup returned, as in a stack.
-    pub async fn of_node(
-        messenger: &MessengerHandle,
-        node: &NodeRunner,
-        link_id: &str,
-        mut set_up: watch::Receiver<bool>,
-    ) -> Result<Self> {
-        let daemon = daemon_beside(messenger, node.processor().bound_core_node()).await?;
-        let device = node.device_endpoint(link_id)?;
-        let endpoint = daemon.endpoint_of(node.processor().bound_instance_id(), &device);
-        let (running, runs) = watch::channel(false);
-        spawn({
-            let (daemon, device, endpoint) = (daemon.clone(), device.clone(), endpoint.clone());
-            async move {
-                if set_up.wait_for(|set_up| *set_up).await.is_err() {
-                    return;
-                }
-                daemon.run_device(&endpoint, device).await;
-                running.send_replace(true);
-            }
-        });
-        Ok(Self {
-            messenger: messenger.clone(),
-            daemon,
-            device,
-            endpoint,
-            runs,
+            setup: watch::channel(Setup::Returned).1,
         })
     }
 
     /// Links the writer slot `link_id` of `node` to the device, as the daemon
     /// of the node does at its start.
     pub async fn link(&self, node: &ProducerRef, link_id: &str, access: WriteAccess) -> Result<()> {
-        let writer = writer_slot(node, link_id);
+        let writer = consumer_slot(node, link_id);
         self.daemon
-            .link(&self.endpoint, &writer, access)
+            .link(&self.endpoint, &writer, LinkAccess::Write(access))
             .await
             .map_err(|reason| refused(&self.endpoint, reason))
     }
@@ -377,20 +593,22 @@ impl HarnessDevice {
     /// runs. The error names the writer that excludes it, or gives the reason
     /// of the device.
     pub async fn writer_as(&self, instance_id: &str, access: WriteAccess) -> Result<MockWriter> {
-        if self.runs.clone().wait_for(|runs| *runs).await.is_err() {
-            return Err(Error::Io(std::io::Error::other(format!(
+        let mut setup = self.setup.clone();
+        let ended = setup.wait_for(|setup| *setup != Setup::Running).await;
+        if !ended.is_ok_and(|setup| *setup == Setup::Returned) {
+            return Err(other(format!(
                 "{} takes no writer: the setup of its node did not return",
                 self.endpoint
-            ))));
+            )));
         }
-        let identity = ProducerRef::new(MOCK_WRITER_CORE_NODE, instance_id);
+        let identity = ProducerRef::new(MOCK_CONSUMER_CORE_NODE, instance_id);
         MockWriter::link(self, &identity, access).await
     }
 
     /// Subscribes to every command that writers send to the device on one
     /// topic.
     pub async fn commands(&self, topic: &str, qos: QoSProfile) -> Result<HarnessCommands> {
-        let WriteEndpoint { device, contract } = &self.endpoint;
+        let (device, contract) = (self.endpoint.device(), self.endpoint.contract());
         let subscription = TopicMessenger::subscribe_written_to(
             &self.messenger,
             &device.core_node,
@@ -405,7 +623,7 @@ impl HarnessDevice {
         Ok(HarnessCommands { subscription })
     }
 
-    pub fn endpoint(&self) -> &WriteEndpoint {
+    pub fn endpoint(&self) -> &ContractEndpoint {
         &self.endpoint
     }
 
@@ -440,7 +658,7 @@ impl HarnessDevice {
     pub fn stop(&self) {
         let (daemon, instance_id) = (
             self.daemon.clone(),
-            self.endpoint.device.instance_id.clone(),
+            self.endpoint.device().instance_id.clone(),
         );
         spawn(async move { daemon.daemon.authority.device_down(&instance_id).await });
     }
@@ -494,10 +712,10 @@ impl MockWriter {
         } = device;
         let writer = WriterRef {
             process: MOCK_PROCESSES.next(),
-            ..writer_slot(identity, "mock_writer")
+            ..consumer_slot(identity, "mock_writer")
         };
         daemon
-            .link(endpoint, &writer, access)
+            .link(endpoint, &writer, LinkAccess::Write(access))
             .await
             .map_err(|reason| refused(endpoint, reason))?;
         let shutdown = CancellationToken::new();
@@ -533,9 +751,9 @@ impl MockWriter {
             &self.messenger,
             &self.writer.instance.core_node,
             &self.writer.instance.instance_id,
-            SenderTarget::contract(&endpoint.contract.name, &endpoint.contract.tag)?,
+            SenderTarget::contract(&endpoint.contract().name, &endpoint.contract().tag)?,
             topic,
-            &endpoint.device,
+            endpoint.device(),
             qos,
         )
         .await?;
@@ -575,7 +793,8 @@ impl MockWriter {
     /// Ends the mock without a word of it: the daemon of the device finds out
     /// when it asks.
     pub fn crash(self) {
-        self.daemon.set_standing(&self.writer, WriterStanding::Gone);
+        self.daemon
+            .set_standing(&self.writer, ConsumerStanding::Gone);
     }
 
     /// Cuts the daemon of the mock off, so that nobody can tell whether the
@@ -583,7 +802,7 @@ impl MockWriter {
     pub fn cut_off(&self) {
         let reason = "the mock is cut off".to_owned();
         self.daemon
-            .set_standing(&self.writer, WriterStanding::Unknown(reason));
+            .set_standing(&self.writer, ConsumerStanding::Unknown(reason));
     }
 }
 
@@ -607,8 +826,8 @@ impl MockTurns {
     /// dropped, as a daemon does.
     pub async fn start(&self, instance_id: &str) -> Turn {
         let turn = TurnId::new(self.next()).expect("the count starts at 1");
-        let writer = writer_slot(
-            &ProducerRef::new(MOCK_WRITER_CORE_NODE, instance_id),
+        let writer = consumer_slot(
+            &ProducerRef::new(MOCK_CONSUMER_CORE_NODE, instance_id),
             "mock_writer",
         );
         self.install(turn.get(), Some((turn, writer))).await;
@@ -629,9 +848,12 @@ impl MockTurns {
 
     async fn install(&self, sequence: u64, turn: Option<(TurnId, WriterRef)>) {
         self.gate
-            .install(WriteState {
+            .install(EndpointState {
                 epoch: 1,
                 sequence,
+                group: 0,
+                standing: Standing::Offered,
+                linked: true,
                 turn: turn.map(|(id, writer)| WriteTurn {
                     id,
                     writer,
@@ -688,32 +910,36 @@ impl MockCommandPublisher {
             &self.messenger,
             &self.identity.core_node,
             &self.identity.instance_id,
-            SenderTarget::contract(&endpoint.contract.name, &endpoint.contract.tag)?,
+            SenderTarget::contract(&endpoint.contract().name, &endpoint.contract().tag)?,
             &self.topic,
-            &endpoint.device,
+            endpoint.device(),
             READINESS_TIMEOUT,
         )
         .await?;
         if !visible {
-            return Err(Error::Io(std::io::Error::other(format!(
+            return Err(other(format!(
                 "{endpoint} did not subscribe to `{}` within {READINESS_TIMEOUT:?}",
                 self.topic
-            ))));
+            )));
         }
         self.matched.store(true, Ordering::Relaxed);
         Ok(())
     }
 }
 
-fn writer_slot(instance: &ProducerRef, link_id: &str) -> WriterRef {
-    WriterRef {
+fn consumer_slot(instance: &ProducerRef, link_id: &str) -> ConsumerRef {
+    ConsumerRef {
         instance: instance.clone(),
         link_id: link_id.to_owned(),
         process: ProcessId::default(),
     }
 }
 
-fn refused(endpoint: &WriteEndpoint, reason: String) -> Error {
+fn other(reason: String) -> Error {
+    Error::Io(std::io::Error::other(reason))
+}
+
+fn refused(endpoint: &ContractEndpoint, reason: String) -> Error {
     Error::WriteAccessRefused {
         endpoint: endpoint.to_string(),
         reason,
@@ -722,10 +948,9 @@ fn refused(endpoint: &WriteEndpoint, reason: String) -> Error {
 
 /// The daemon of `core_node` on the router that `messenger` is connected to.
 async fn daemon_beside(messenger: &MessengerHandle, core_node: &str) -> Result<WriteDaemon> {
-    let (host, port) = messenger.messaging_endpoint().await.ok_or_else(|| {
-        Error::Io(std::io::Error::other(
-            "a device of a harness needs a session on a router",
-        ))
-    })?;
+    let (host, port) = messenger
+        .messaging_endpoint()
+        .await
+        .ok_or_else(|| other("a device of a harness needs a session on a router".to_owned()))?;
     WriteDaemon::on(&host, port, core_node).await
 }

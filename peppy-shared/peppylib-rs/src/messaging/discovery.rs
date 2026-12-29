@@ -55,10 +55,7 @@ pub(super) async fn discover_producer(
             discovery_timeout,
         )
         .await?;
-    Ok(ProducerRef::new(
-        response.core_node(),
-        response.instance_id(),
-    ))
+    response.producer_of(probe_sender.to_target())
 }
 
 /// Returns the part of the caller's end-to-end budget `total` that is left

@@ -20,15 +20,16 @@ pub mod mock;
 
 pub use parameters::Parameters;
 pub use peppylib::messaging::{
-    CancelCause, ClientPresence, DEFAULT_FEEDBACK_BOUND, FeedbackBound, ObservedSource, PeerInfo,
-    PeerMember, ProducerRef,
+    CancelCause, ClientPresence, DEFAULT_FEEDBACK_BOUND, EndpointRef, FeedbackBound,
+    ObservedSource, PeerInfo, PeerMember, ProducerRef,
 };
 pub use peppylib::runtime::{
     EndpointBinding, GrantedPublisher, LinkedPublisher, NodeBuilder, NodeRunner, PeerPublisher,
     StandaloneConfig,
 };
 pub use peppylib::write_access::{
-    Turn, TurnPermit, WriteAccess, WriteGrant, WriterRef, WriterWatch,
+    DeviceEndpoint, EndpointGroup, LinkWatch, Turn, TurnPermit, WriteAccess, WriteGrant,
+    WriterRef, WriterWatch,
 };
 pub use peppylib::{
     MessengerHandle, PeppyError as Error, PeppyResult as Result, ServiceMessenger,

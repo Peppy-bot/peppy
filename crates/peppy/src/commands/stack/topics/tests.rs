@@ -1,12 +1,13 @@
 use super::*;
 use config::rate::RateHz;
+use config::runtime::EndpointRef;
 use core_node_api::encoding::LatencyStats;
 
-const JOINT_STATE_KEY: &str = "*/core_a/*/arm_1/topic/contract/arm/v1/_/joint_state";
+const JOINT_STATE_KEY: &str = "*/core_a/*/arm_1/topic/contract/arm/v1/arm/joint_state";
 const FRAMES_KEY: &str = "*/core_b/*/camera_1/topic/node/uvc_camera/v2/_/frames";
 const STATE_KEY: &str = "core_b/core_a/leader_1/arm_1/topic/pairing/arm_link/v1/link/state/out";
 /// A key that the instances of a daemon with no answer publish on.
-const WIDTH_KEY: &str = "*/core_c/*/gripper_1/topic/contract/gripper/v1/_/width";
+const WIDTH_KEY: &str = "*/core_c/*/gripper_1/topic/contract/gripper/v1/gripper/width";
 
 fn hertz(hz: f64) -> RateHz {
     RateHz::new(hz).expect("a rate above zero")
@@ -41,6 +42,13 @@ fn frames() -> TopicName {
     name(TopicOwnerKind::Node, "uvc_camera", "v2", "frames")
 }
 
+/// The endpoint that the topic `name` is published on: the slot of a contract
+/// has the name of the contract here.
+fn endpoint_of(name: &TopicName) -> Option<EndpointRef> {
+    (name.owner_kind == TopicOwnerKind::Contract)
+        .then(|| name.owner_name.parse().expect("an endpoint"))
+}
+
 fn published(
     keyexpr: &str,
     name: TopicName,
@@ -51,6 +59,7 @@ fn published(
 ) -> PublishedTopic {
     PublishedTopic {
         keyexpr: keyexpr.to_string(),
+        endpoint: endpoint_of(&name),
         name,
         instance_id: instance_id.to_string(),
         node_name: node.to_string(),
@@ -79,8 +88,8 @@ fn source(
 ) -> TopicSource {
     TopicSource {
         keyexpr: keyexpr.to_string(),
+        from: ProducerRef::new(from.0, from.1).with_endpoint(endpoint_of(&name)),
         name,
-        from: ProducerRef::new(from.0, from.1),
         received: 4_100,
         rate_hz: Some(measured(29.5)),
         transport_lost: 7,
@@ -233,7 +242,7 @@ fn each_subscriber_of_each_key_has_a_row_whatever_daemon_reported_it() {
         ],
         // The joint state of the arm, read on its own daemon and on core_b.
         vec![
-            "joint_state (contract arm:v1)",
+            "joint_state (contract arm:v1) on arm",
             "arm_1 @core_a",
             "planner_1 @core_a",
             "100 Hz",
@@ -247,7 +256,7 @@ fn each_subscriber_of_each_key_has_a_row_whatever_daemon_reported_it() {
             "same-host",
         ],
         vec![
-            "joint_state (contract arm:v1)",
+            "joint_state (contract arm:v1) on arm",
             "arm_1 @core_a",
             "viewer_1 @core_b",
             "100 Hz",
@@ -311,7 +320,7 @@ fn a_key_no_daemon_reported_as_published_keeps_its_subscribers() {
     assert_eq!(
         plain_rows(&gathered),
         vec![vec![
-            "width (contract gripper:v1)",
+            "width (contract gripper:v1) on gripper",
             "gripper_1 @core_c",
             "arm_1 @core_a",
             "-",
@@ -376,8 +385,8 @@ fn the_table_has_its_headers_and_a_note_for_each_flagged_latency() {
     assert_eq!(
         notes,
         vec![
-            "flagged: joint_state (contract arm:v1) from arm_1@core_a to viewer_1@core_b: the \
-             clocks of the producer and of the subscriber are too far apart"
+            "flagged: joint_state (contract arm:v1) from arm_1/arm@core_a to viewer_1@core_b: \
+             the clocks of the producer and of the subscriber are too far apart"
         ]
     );
 }
@@ -458,7 +467,7 @@ fn the_json_groups_the_subscribers_of_each_key_under_its_publisher() {
             "topic": "joint_state",
             "owner": { "kind": "contract", "name": "arm", "tag": "v1" },
             "key_expr": JOINT_STATE_KEY,
-            "from": { "core_node": "core_a", "instance_id": "arm_1" },
+            "from": { "core_node": "core_a", "instance_id": "arm_1", "endpoint": "arm" },
             "publisher": {
                 "core_node": "core_a",
                 "instance_id": "arm_1",
@@ -527,7 +536,7 @@ fn the_json_groups_the_subscribers_of_each_key_under_its_publisher() {
     assert_eq!(state["owner"]["kind"], "pairing");
     assert_eq!(
         state["publisher"]["to_peer"],
-        serde_json::json!({ "core_node": "core_b", "instance_id": "leader_1" })
+        serde_json::json!({ "core_node": "core_b", "instance_id": "leader_1", "endpoint": null })
     );
     assert_eq!(state["publisher"]["state"], "pending");
     assert!(state["publisher"]["rate_hz"].is_null());

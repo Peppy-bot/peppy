@@ -175,17 +175,24 @@ fn server_route(server: &MessengerHandle, clock: PeppyClock) -> Route {
         core_node: CORE_NODE.to_owned(),
         instance_id: SERVER_INSTANCE.to_owned(),
     };
-    let daemon = ProducerRef::new(CORE_NODE, DAEMON);
+    let fleet = daemon_at(DaemonInterface::RobotLeases);
     Route {
         messenger: server.clone(),
         identity: identity.clone(),
-        bound_producer: {
-            let daemon = daemon.clone();
-            Arc::new(move |_target| daemon.clone())
-        },
-        rules: MoveRules::new(server.clone(), identity, daemon).expect("the rules lay out"),
+        bound_producer: Arc::new(|target| {
+            daemon_at(match target {
+                "stack" => DaemonInterface::RobotMembership,
+                _ => DaemonInterface::RobotLeases,
+            })
+        }),
+        rules: MoveRules::new(server.clone(), identity, fleet).expect("the rules lay out"),
         clock,
     }
+}
+
+/// The daemon, at the endpoint that serves `interface`.
+fn daemon_at(interface: DaemonInterface) -> ProducerRef {
+    ProducerRef::new(CORE_NODE, DAEMON).at(interface.endpoint())
 }
 
 /// The work of the daemon, such as a robot that joins the stack, takes the
@@ -234,7 +241,7 @@ async fn the_entries_of_a_daemon_target_reach_the_daemon_within_their_scope() {
         &daemon_session,
         CORE_NODE,
         DAEMON,
-        robot_membership.clone(),
+        robot_membership.clone().at(interface.endpoint()),
         "list",
     )
     .await
@@ -245,7 +252,7 @@ async fn the_entries_of_a_daemon_target_reach_the_daemon_within_their_scope() {
         SERVER_INSTANCE,
         robot_membership,
         "list",
-        &ProducerRef::new(CORE_NODE, DAEMON),
+        &daemon_at(interface),
         READINESS_TIMEOUT,
     )
     .await

@@ -18,6 +18,7 @@ use peppylib::messaging::{
     ServiceTarget,
 };
 use peppylib::types::Payload;
+use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -606,18 +607,16 @@ async fn force_kill_leftovers(
     // node is spawned as a group leader), so descendants die too. An already-dead
     // group yields ESRCH, which kill_process_group ignores.
     //
-    // We do take one snapshot here purely to classify which nodes are still
+    // We do look at each leader here purely to classify which nodes are still
     // alive (i.e. ignored the cooperative shutdown) so the user is warned that
     // they were force-killed rather than having exited gracefully.
-    let mut snapshot = empty_process_table();
-    refresh_pids(&mut snapshot, &doomed_pids(doomed));
     let outcomes = doomed
         .iter()
         .map(|d| {
             let Some(pid) = d.pid else {
                 return StopOutcome::NoProcess; // Nothing to force-kill or reap.
             };
-            if !pid_running_in(&snapshot, pid) {
+            if !process_runs(pid) {
                 debug!(
                     "Node instance '{}' exited gracefully within the grace period",
                     d.instance_id.as_str()
@@ -1115,77 +1114,70 @@ fn collect_doomed_instances(node_stack: &NodeStack) -> Vec<DoomedInstance> {
     doomed
 }
 
-/// Polls until every instance with a known pid has exited (or become a
-/// zombie). Refreshes only the watched pids each tick rather than rescanning
-/// every process on the machine. Unbounded on its own; callers wrap it in
+/// Polls until every instance with a known pid has exited, as
+/// [`process_runs`] tells. Unbounded on its own; callers wrap it in
 /// `tokio::time::timeout` so [`force_stop_instances`] can apply different
 /// graceful and reap budgets to the same primitive.
 async fn wait_until_all_gone(doomed: &[DoomedInstance]) {
-    let pids = doomed_pids(doomed);
-    if pids.is_empty() {
-        return;
-    }
-    let mut system = empty_process_table();
-    loop {
-        refresh_pids(&mut system, &pids);
-        if pids
-            .iter()
-            .all(|&pid| !pid_running_in(&system, pid.as_u32()))
-        {
-            return;
-        }
+    while doomed.iter().filter_map(|d| d.pid).any(process_runs) {
         tokio::time::sleep(PROCESS_POLL_INTERVAL).await;
     }
 }
 
-/// The known pids of `doomed`, in `sysinfo` form, for [`refresh_pids`].
-fn doomed_pids(doomed: &[DoomedInstance]) -> Vec<sysinfo::Pid> {
-    doomed
-        .iter()
-        .filter_map(|d| d.pid)
-        .map(sysinfo::Pid::from_u32)
-        .collect()
-}
-
-/// A process table with no process in it yet, for [`refresh_pids`] to fill.
-/// sysinfo cannot make one only on a platform it does not support, and the
-/// daemon runs on Linux and macOS, which it supports.
-fn empty_process_table() -> sysinfo::System {
-    sysinfo::System::new().expect("sysinfo reads the process table of Linux and macOS")
-}
-
-/// Refreshes only `pids` in `system` (existence + status), reading just those
-/// `/proc` entries instead of rescanning every process on the machine. Dead
-/// pids are dropped from the set so [`pid_running_in`] reports them gone.
-fn refresh_pids(system: &mut sysinfo::System, pids: &[sysinfo::Pid]) {
-    system.refresh_processes_specifics(
-        sysinfo::ProcessesToUpdate::Some(pids),
-        true,
-        sysinfo::ProcessRefreshKind::nothing(),
-    );
-}
-
-/// Whether the process `pid` runs: present and not a zombie. It reads the
-/// process table and reaps nothing, so a child of the daemon that exited
-/// stays a zombie, which holds its pid, until the daemon reaps it.
+/// Whether the process `pid`, which this daemon spawned, runs: it has a
+/// thread left. The kernel answers for the whole process. The state of `pid`
+/// in the process table is the state of its main thread alone, and that
+/// thread is a zombie while the others run in a program that ends it, or, for
+/// a moment, in one that replaces itself from another thread, as `apptainer
+/// run` does once it has unpacked an image.
+///
+/// It reaps nothing: a process that exited stays a zombie, which holds its
+/// pid, until the daemon reaps it. A reaped process is no child of the daemon
+/// any more, and does not run.
 pub(super) fn process_runs(pid: u32) -> bool {
-    let mut system = empty_process_table();
-    refresh_pids(&mut system, &[sysinfo::Pid::from_u32(pid)]);
-    pid_running_in(&system, pid)
-}
-
-/// Whether `pid` is present and not a zombie in an already-refreshed `system`.
-fn pid_running_in(system: &sysinfo::System, pid: u32) -> bool {
-    match system.process(sysinfo::Pid::from_u32(pid)) {
-        Some(process) => process.status() != sysinfo::ProcessStatus::Zombie,
-        None => false,
-    }
+    let Some(pid) = i32::try_from(pid).ok().and_then(Pid::from_raw) else {
+        return false;
+    };
+    let exited_unreaped = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+    matches!(waitid(WaitId::Pid(pid), exited_unreaped), Ok(None))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::assert_matches;
+
+    /// A child that exited does not run, and stays for its owner to reap; a
+    /// reaped one does not run either.
+    #[test]
+    fn a_child_runs_until_it_exits_and_the_check_reaps_nothing() {
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "read line; exit 3"])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .expect("sh runs");
+        let pid = child.id();
+        assert!(process_runs(pid), "the child waits for a line");
+
+        drop(child.stdin.take());
+        let raw_pid = Pid::from_raw(i32::try_from(pid).unwrap()).unwrap();
+        waitid(
+            WaitId::Pid(raw_pid),
+            WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
+        )
+        .expect("the child exits");
+        assert!(!process_runs(pid), "the child exited");
+        assert_eq!(child.wait().expect("left to reap").code(), Some(3));
+        assert!(!process_runs(pid), "the child is reaped");
+    }
+
+    /// Pid 0 names the group of the caller to `waitid`, and no process.
+    #[test]
+    fn a_pid_that_names_no_process_does_not_run() {
+        for pid in [0, u32::MAX] {
+            assert!(!process_runs(pid), "{pid}");
+        }
+    }
 
     /// Each bound sums its terms: a stop's is its force phase (the force-kill
     /// deadline, the in-VM kill and the reap) and the notice of its end; a

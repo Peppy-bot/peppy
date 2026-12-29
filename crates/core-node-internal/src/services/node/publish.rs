@@ -50,31 +50,16 @@ pub(crate) fn check_target(
     config: &NodeConfig,
     pulled_from: Option<&OciRepository>,
 ) -> Result<PublishTarget, Failure> {
-    check_target_of_version(
-        request,
-        settings,
-        config,
-        pulled_from,
-        daemon_config::consts::artifact_version(),
-    )
-}
-
-/// [`check_target`] with the artifact version of this peppy made explicit,
-/// so the order of the checks is testable in a build of any version.
-fn check_target_of_version(
-    request: &NodePublishRequest,
-    settings: &node_stack::PublishSettings,
-    config: &NodeConfig,
-    pulled_from: Option<&OciRepository>,
-    version: Result<ArtifactVersion, daemon_config::consts::NoArtifactVersion>,
-) -> Result<PublishTarget, Failure> {
     let refuse = |message: String| Failure::new(PeppyFailureKind::PreconditionFailed, message);
     let node = node_label(config);
     let repository = match &request.repository {
         Some(repository) => repository.clone(),
         None => configured_repository(settings).map_err(refuse)?,
     };
-    let version = version.map_err(|e| refuse(e.to_string()))?;
+    let version = settings
+        .version
+        .clone()
+        .map_err(|e| refuse(e.to_string()))?;
     if config.execution.container.is_none() {
         return Err(refuse(format!(
             "{node} is a process node (`build_cmd`/`run_cmd`). Only a container node can be \
@@ -744,19 +729,21 @@ mod tests {
         }
     }
 
+    /// The settings of a daemon of a peppy with a release tag.
     fn settings(repository: Option<&str>) -> node_stack::PublishSettings {
         node_stack::PublishSettings {
             repository: repository.map(|url| OciRepository::parse(url).expect("url")),
             config_source: "/data/peppy/conf/peppy_config.json5".to_owned(),
+            version: Ok(ArtifactVersion::parse("v0.36.0").expect("version")),
         }
     }
 
-    #[expect(
-        clippy::unnecessary_wraps,
-        reason = "a test shorthand for a value that the code under test gives wrapped"
-    )]
-    fn version() -> Result<ArtifactVersion, NoArtifactVersion> {
-        Ok(ArtifactVersion::parse("v0.36.0").expect("version"))
+    /// The settings of a daemon of a peppy without a release tag.
+    fn untagged_settings(repository: Option<&str>) -> node_stack::PublishSettings {
+        node_stack::PublishSettings {
+            version: Err(NoArtifactVersion::Untagged),
+            ..settings(repository)
+        }
     }
 
     fn pulled() -> OciRepository {
@@ -775,35 +762,31 @@ mod tests {
     #[test]
     fn the_checks_stop_at_the_first_failure_in_their_order() {
         let process = config(false);
-        let untagged = || Err(NoArtifactVersion::Untagged);
 
-        let first = refusal(check_target_of_version(
+        let first = refusal(check_target(
             &request(),
-            &settings(None),
+            &untagged_settings(None),
             &process,
             Some(&pulled()),
-            untagged(),
         ));
         assert!(
             first.starts_with("no publish_repository in `/data/peppy/conf/peppy_config.json5`"),
             "{first}"
         );
 
-        let second = refusal(check_target_of_version(
+        let second = refusal(check_target(
             &request(),
-            &settings(Some("oci://ghcr.io/acme/peppy-nodes")),
+            &untagged_settings(Some("oci://ghcr.io/acme/peppy-nodes")),
             &process,
             Some(&pulled()),
-            untagged(),
         ));
         assert!(second.contains("without a release tag"), "{second}");
 
-        let third = refusal(check_target_of_version(
+        let third = refusal(check_target(
             &request(),
             &settings(Some("oci://ghcr.io/acme/peppy-nodes")),
             &process,
             Some(&pulled()),
-            version(),
         ));
         assert_eq!(
             third,
@@ -814,12 +797,11 @@ mod tests {
             )
         );
 
-        let fourth = refusal(check_target_of_version(
+        let fourth = refusal(check_target(
             &request(),
             &settings(Some("oci://ghcr.io/acme/peppy-nodes")),
             &config(true),
             Some(&pulled()),
-            version(),
         ));
         assert!(
             fourth.contains("comes from the oci repository `oci://ghcr.io/acme/nodes`"),
@@ -829,7 +811,7 @@ mod tests {
 
     #[test]
     fn the_repository_of_the_request_wins_over_the_one_of_the_daemon() {
-        let target = check_target_of_version(
+        let target = check_target(
             &NodePublishRequest {
                 repository: Some(
                     OciRepository::parse("oci://coordinator/acme/nodes").expect("url"),
@@ -839,19 +821,17 @@ mod tests {
             &settings(Some("oci://ghcr.io/acme/peppy-nodes")),
             &config(true),
             None,
-            version(),
         )
         .unwrap_or_else(|failure| panic!("the checks pass: {failure}"));
         assert_eq!(
             target.repository.to_string(),
             "oci://coordinator/acme/nodes"
         );
-        let own = check_target_of_version(
+        let own = check_target(
             &request(),
             &settings(Some("oci://ghcr.io/acme/peppy-nodes")),
             &config(true),
             None,
-            version(),
         )
         .unwrap_or_else(|failure| panic!("the checks pass: {failure}"));
         assert_eq!(own.repository.to_string(), "oci://ghcr.io/acme/peppy-nodes");

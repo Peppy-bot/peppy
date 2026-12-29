@@ -116,10 +116,11 @@ async def setup_reader(_parameters, node_runner):
             await reports.publish(status.build_message(line))
 
     async def name_writers():
+        writer = writers.writer() or await writers.changed()
         while True:
-            writer = await writers.changed()
             line = "no writer" if writer is None else f"writer {writer.instance.instance_id}"
             await reports.publish(status.build_message(line))
+            writer = await writers.changed()
 
     _spawn(follow())
     _spawn(name_writers())
@@ -186,7 +187,7 @@ async def the_node_drives_a_base_under_a_grant():
         return await next_line(running)
 
     async with harness.start(
-        node.setup_on_demand, bases_instance_ids=["left", "right"]
+        node.setup_on_demand, bases_targets=["left", "right"]
     ) as running:
         left, right = running.mocks.deps.bases
         other = await right.device.writer_as("other", WriteAccess.OnDemand)

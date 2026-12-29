@@ -12,6 +12,7 @@ use crate::bridges::{
 };
 use crate::test_support::ScriptedSurface;
 use config::failure_kind::{FailureKindName, MemberFailureKinds, PeppyFailureKind};
+use config::runtime::EndpointRef;
 use daemon_config::daemon_interface::DaemonInterface;
 use daemon_config::daemon_interface::robot_leases::{ChangeKind, FleetChange, FleetListing};
 use peppy_codec::MessageCodec;
@@ -59,8 +60,18 @@ fn robot_leases_contract() -> SenderTarget {
     SenderTarget::contract(interface.name(), interface.tag()).expect("a valid contract identity")
 }
 
+/// The daemon of the fleet, at the endpoint that serves `robot_leases:v1`.
+fn daemon_producer() -> ProducerRef {
+    ProducerRef::new(CORE_NODE, DAEMON).at(DaemonInterface::RobotLeases.endpoint())
+}
+
 fn arm_contract() -> SenderTarget {
     SenderTarget::contract("limb_motion", "v1").expect("a valid contract identity")
+}
+
+/// The endpoint at which the arm serves `limb_motion:v1`.
+fn arm_endpoint() -> EndpointRef {
+    "motion".parse().expect("an endpoint")
 }
 
 async fn mesh() -> Mesh {
@@ -74,7 +85,7 @@ async fn mesh() -> Mesh {
         &daemon,
         CORE_NODE,
         DAEMON,
-        robot_leases_contract(),
+        robot_leases_contract().at(DaemonInterface::RobotLeases.endpoint()),
         "check_move",
     )
     .await
@@ -83,7 +94,7 @@ async fn mesh() -> Mesh {
         &daemon,
         CORE_NODE,
         DAEMON,
-        robot_leases_contract(),
+        robot_leases_contract().at(DaemonInterface::RobotLeases.endpoint()),
         "changes",
         true,
     )
@@ -93,20 +104,19 @@ async fn mesh() -> Mesh {
         &arm_session,
         CORE_NODE,
         ARM,
-        arm_contract(),
+        arm_contract().at(arm_endpoint()),
         "move_arm",
         false,
     )
     .await
     .expect("the arm serves move_arm");
-    let daemon_producer = ProducerRef::new(CORE_NODE, DAEMON);
     wait_service_reachable(
         &server,
         CORE_NODE,
         SERVER,
         robot_leases_contract(),
         "check_move",
-        &daemon_producer,
+        &daemon_producer(),
         READINESS_TIMEOUT,
     )
     .await
@@ -117,7 +127,7 @@ async fn mesh() -> Mesh {
         SERVER,
         robot_leases_contract(),
         "changes",
-        &daemon_producer,
+        &daemon_producer(),
         READINESS_TIMEOUT,
     )
     .await
@@ -151,16 +161,12 @@ fn identity() -> ConsumerIdentity {
 }
 
 fn arm_producer() -> ProducerRef {
-    ProducerRef::new(CORE_NODE, ARM)
+    ProducerRef::new(CORE_NODE, ARM).at(arm_endpoint())
 }
 
 fn rules(mesh: &Mesh) -> MoveRules {
-    MoveRules::new(
-        mesh.server.clone(),
-        identity(),
-        ProducerRef::new(CORE_NODE, DAEMON),
-    )
-    .expect("the codecs of robot_leases:v1 lay out")
+    MoveRules::new(mesh.server.clone(), identity(), daemon_producer())
+        .expect("the codecs of robot_leases:v1 lay out")
 }
 
 /// The codec of one side of a member of `robot_leases:v1`.
@@ -320,8 +326,8 @@ async fn a_marked_call_goes_on_only_when_the_daemon_allows_it() {
         robot_leases_codec("check_move", "request")
             .decode(asked.message.payload_bytes().as_ref())
             .expect("the request decodes"),
-        json!({ "instance": ARM }),
-        "the server names the instance that it calls"
+        json!({ "instance": format!("{ARM}/motion") }),
+        "the server names the endpoint that it calls"
     );
 
     mesh.check_move.enqueue_response(check_move_answer(
@@ -354,7 +360,7 @@ async fn a_marked_call_goes_on_only_when_the_daemon_allows_it() {
             .await
             .expect("the daemon answers with an error");
     });
-    assert_matches!(&refused, Err(MoveRefused::Unanswered(message)) if message.contains("the daemon did not answer the move check of `alpha_arm_inst`"),
+    assert_matches!(&refused, Err(MoveRefused::Unanswered(message)) if message.contains("the daemon did not answer the move check of `alpha_arm_inst/motion`"),
         "{refused:?}"
     );
 }

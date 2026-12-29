@@ -15,9 +15,9 @@
 use super::super::naming::{claim_sanitized_name, to_camel_case};
 use super::super::testgen::{
     CommandsSpec, DepActionSpec, DepLinkSpec, DepServiceSpec, DepTopicSpec, MOCK_CORE_NODE,
-    MOCK_PEER_LINK_ID, MOCK_SOURCE_LINK_ID, ObservedLinkSpec, PairTopicSpec, PairingLinkSpec,
-    TargetSpec, TestGenRegistry, dep_member_name, mock_instance_id, reserved_member_owners,
-    unreserved_member_name,
+    MOCK_PEER_LINK_ID, MOCK_SLOT, MOCK_SOURCE_LINK_ID, ObservedLinkSpec, PairTopicSpec,
+    PairingLinkSpec, TargetSpec, TestGenRegistry, dep_member_name, mock_instance_id,
+    reserved_member_owners, unreserved_member_name,
 };
 use super::code_builder::{PythonCodeBuilder, emit_format_as_dataclass};
 use super::deserialization;
@@ -204,13 +204,13 @@ struct MockMember {
 }
 
 /// Emits the shared `Mock` aggregate class from its member list.
-fn emit_mock_class(
+fn emit_mock_class<S: AsRef<str>>(
     builder: &mut PythonCodeBuilder,
     doc: &str,
     start_doc: &str,
     stop_doc: &str,
     start_params: &str,
-    start_prologue: &[String],
+    start_prologue: &[S],
     members: &[MockMember],
 ) {
     builder.block("class Mock:", |builder| {
@@ -280,6 +280,102 @@ fn emit_mock_class(
 // deps
 // ---------------------------------------------------------------------------
 
+/// Where the mock of a dependency slot serves: its instance itself, or an
+/// endpoint of it for a contract.
+struct MockAddress {
+    target: String,
+    at_an_endpoint: bool,
+}
+
+impl MockAddress {
+    fn of(target: &TargetSpec) -> Self {
+        Self {
+            target: target_python_expr(target),
+            at_an_endpoint: target.is_at_an_endpoint(),
+        }
+    }
+
+    /// The parameters after `cls` of the function that opens a member, which
+    /// `Mock.start` passes in the same order.
+    fn member_params(&self) -> &'static str {
+        if self.at_an_endpoint {
+            "session, instance_id, endpoint"
+        } else {
+            "session, instance_id"
+        }
+    }
+
+    /// What the services and actions of the mock are served as.
+    fn served(&self) -> String {
+        if self.at_an_endpoint {
+            format!("{}.at(endpoint)", self.target)
+        } else {
+            self.target.clone()
+        }
+    }
+
+    /// Emits the functions that give the wire identity of a mock.
+    fn emit_accessors(&self, builder: &mut PythonCodeBuilder) {
+        builder.py(r#"
+def producer_ref() -> peppylib.ProducerRef:
+    """The default mock's wire identity, as the harness seeds it."""
+    return producer_ref_for(MOCK_INSTANCE_ID)
+"#);
+        builder.blank_line();
+        if self.at_an_endpoint {
+            builder.py(r#"
+def producer_ref_for(target: str) -> peppylib.ProducerRef:
+    """`producer_ref` of the mock that `Mock.start` starts for `target`."""
+    instance_id, endpoint = peppylib.testing.mock_address(target, MOCK_SLOT)
+    return peppylib.ProducerRef(MOCK_CORE_NODE, instance_id, endpoint)
+"#);
+        } else {
+            builder.py(r#"
+def producer_ref_for(instance_id: str) -> peppylib.ProducerRef:
+    """`producer_ref` under an explicit instance id (multi-instance slots)."""
+    return peppylib.ProducerRef(MOCK_CORE_NODE, instance_id)
+"#);
+        }
+        builder.blank_line();
+    }
+
+    fn start(&self) -> MockStart {
+        if self.at_an_endpoint {
+            return MockStart {
+                doc: "Connects a dedicated session and declares every interface of this \
+                      dependency now (publishers, queryables, action engines). `target` names \
+                      the mock as a launcher writes the target of a link: \
+                      `<instance_id>/<slot>/<endpoint>` for a named endpoint, \
+                      `<instance_id>/<slot>`, or `<instance_id>` for the slot `MOCK_SLOT`; \
+                      `None` is `MOCK_INSTANCE_ID`. Mocks of one instance are its endpoints.",
+                params: "cls, router: peppylib.testing.EphemeralRouter, target: Optional[str] = None",
+                prologue: &[
+                    "if target is None:",
+                    "    target = MOCK_INSTANCE_ID",
+                    "instance_id, endpoint = peppylib.testing.mock_address(target, MOCK_SLOT)",
+                ],
+            };
+        }
+        MockStart {
+            doc: "Connects a dedicated session and declares every interface of this dependency \
+                  now (publishers, queryables, action engines), under `MOCK_INSTANCE_ID` unless \
+                  an explicit instance id is given (multi-instance slots).",
+            params: "cls, router: peppylib.testing.EphemeralRouter, instance_id: Optional[str] = None",
+            prologue: &[
+                "if instance_id is None:",
+                "    instance_id = MOCK_INSTANCE_ID",
+            ],
+        }
+    }
+}
+
+/// How `Mock.start` takes the name of a mock and reads it.
+struct MockStart {
+    doc: &'static str,
+    params: &'static str,
+    prologue: &'static [&'static str],
+}
+
 fn render_dep_link(
     generator: &mut PythonGenerator,
     link_id: &str,
@@ -291,7 +387,7 @@ fn render_dep_link(
     builder.add_import("from typing import Optional");
     let mut loaders = HashSet::new();
     let mut owners = reserved_member_owners();
-    let target = target_python_expr(&spec.target);
+    let address = MockAddress::of(&spec.target);
     let default_instance = mock_instance_id(link_id);
 
     builder.lines([
@@ -299,21 +395,14 @@ fn render_dep_link(
         format!("MOCK_CORE_NODE = {MOCK_CORE_NODE:?}"),
         format!("MOCK_INSTANCE_ID = {default_instance:?}"),
     ]);
+    if address.at_an_endpoint {
+        builder.lines([
+            "#: The implementation slot of a mock whose target names none.".to_string(),
+            format!("MOCK_SLOT = {MOCK_SLOT:?}"),
+        ]);
+    }
     builder.blank_line();
-
-    builder.py(r#"
-def producer_ref() -> peppylib.ProducerRef:
-    """The default mock's wire identity, as the harness seeds it."""
-    return producer_ref_for(MOCK_INSTANCE_ID)
-"#);
-    builder.blank_line();
-
-    builder.py(r#"
-def producer_ref_for(instance_id: str) -> peppylib.ProducerRef:
-    """`producer_ref` under an explicit instance id (multi-instance slots)."""
-    return peppylib.ProducerRef(MOCK_CORE_NODE, instance_id)
-"#);
-    builder.blank_line();
+    address.emit_accessors(&mut builder);
 
     let mut members: Vec<MockMember> = Vec::new();
     for topic in &spec.topics {
@@ -324,7 +413,7 @@ def producer_ref_for(instance_id: str) -> peppylib.ProducerRef:
             &mut builder,
             &mut loaders,
             topic,
-            &target,
+            &address,
             attr,
         )?);
     }
@@ -337,7 +426,7 @@ def producer_ref_for(instance_id: str) -> peppylib.ProducerRef:
             &mut loaders,
             &spec.producer_name,
             service,
-            &target,
+            &address,
             attr,
         )?);
     }
@@ -350,7 +439,7 @@ def producer_ref_for(instance_id: str) -> peppylib.ProducerRef:
             &mut loaders,
             &spec.producer_name,
             action,
-            &target,
+            &address,
             attr,
         )?);
     }
@@ -371,21 +460,17 @@ def producer_ref_for(instance_id: str) -> peppylib.ProducerRef:
          the real wire under the identity the harness seeds into the slot's bound set. \
          One messaging session per mock, so `stop()` is a whole-producer loss."
     );
+    let start = address.start();
     emit_mock_class(
         &mut builder,
         &doc,
-        "Connects a dedicated session and declares every interface of this dependency \
-         now (publishers, queryables, action engines), under `MOCK_INSTANCE_ID` unless \
-         an explicit instance id is given (multi-instance slots).",
+        start.doc,
         "Simulates this producer dying mid-flight, deterministically: live action \
          goals are disarmed (their eventual release emits no clean close), then every \
          declaration and the session are released, dropping the liveliness tokens \
          consumers latch on.",
-        "cls, router: peppylib.testing.EphemeralRouter, instance_id: Optional[str] = None",
-        &[
-            "if instance_id is None:".to_string(),
-            "    instance_id = MOCK_INSTANCE_ID".to_string(),
-        ],
+        start.params,
+        start.prologue,
         &members,
     );
 
@@ -410,8 +495,8 @@ fn render_device(
     members.push(MockMember {
         attr: "device".to_string(),
         construct: format!(
-            "device = await peppylib.testing.HarnessDevice.mock(session, MOCK_CORE_NODE, \
-             instance_id, {:?}, {:?})",
+            "device = await peppylib.testing.HarnessDevice.mock(session, \
+             peppylib.ProducerRef(MOCK_CORE_NODE, instance_id, endpoint), {:?}, {:?})",
             spec.contract_name, spec.contract_tag
         ),
         action_stop: Some("self.device.stop()".to_string()),
@@ -645,10 +730,22 @@ fn render_dep_topic(
     builder: &mut PythonCodeBuilder,
     loaders: &mut HashSet<String>,
     spec: &DepTopicSpec,
-    target: &str,
+    address: &MockAddress,
     attr: String,
 ) -> Result<MockMember> {
     let topic_name = spec.name.as_str();
+    let mut declare_args = vec![
+        "session,".to_string(),
+        "MOCK_CORE_NODE,".to_string(),
+        "instance_id,".to_string(),
+        format!("{},", address.target),
+        format!("{topic_name:?},"),
+        "peppylib.QoSProfile.Standard,".to_string(),
+        format!("retention={},", retention_python(spec.retention)),
+    ];
+    if address.at_an_endpoint {
+        declare_args.push("link_id=endpoint.to_wire_segment(),".to_string());
+    }
     // `module_link` is the slot's consumer-side link_id, the same value
     // `add_consumed_topic` keys the schema on. The mock must pass exactly what
     // the consumer passes so both resolve one per-slot capnp file (and the
@@ -673,17 +770,9 @@ fn render_dep_topic(
                  subscription to match (no sleeps), and no subscriber within the readiness \
                  timeout is a loud error."
             ),
-            declare_params: "session, instance_id",
+            declare_params: address.member_params(),
             declare_call: "core = await peppylib.testing.TestTopicPublisher.declare(",
-            declare_args: vec![
-                "session,".to_string(),
-                "MOCK_CORE_NODE,".to_string(),
-                "instance_id,".to_string(),
-                format!("{target},"),
-                format!("{topic_name:?},"),
-                "peppylib.QoSProfile.Standard,".to_string(),
-                format!("retention={},", retention_python(spec.retention)),
-            ],
+            declare_args,
             publish_doc: "Publishes one typed message; lazily waits for the node's subscription \
                           before the first delivery.",
             wait_doc: "Waits until the node's subscription for this topic is visible; returns \
@@ -801,10 +890,11 @@ fn render_dep_service(
     loaders: &mut HashSet<String>,
     producer_name: &str,
     spec: &DepServiceSpec,
-    target: &str,
+    address: &MockAddress,
     attr: String,
 ) -> Result<MockMember> {
     let service_name = spec.name.as_str();
+    let params = address.member_params();
     let production = production_module_path(
         "consumed_services",
         &[spec.module_link.as_str(), service_name],
@@ -913,14 +1003,14 @@ def __init__(self, core) -> None:
 ");
         builder.blank_line();
         builder.line("@classmethod");
-        builder.block("async def _listen(cls, session, instance_id):", |builder| {
+        builder.block(&format!("async def _listen(cls, {params}):"), |builder| {
             builder.call(
                 "core = await peppylib.testing.MockServiceCore.listen(",
                 &[
                     "session,",
                     "MOCK_CORE_NODE,",
                     "instance_id,",
-                    &format!("{target},"),
+                    &format!("{},", address.served()),
                     &format!("{service_name:?},"),
                 ],
                 ")",
@@ -1010,7 +1100,7 @@ def __init__(self, core) -> None:
     builder.blank_line();
 
     Ok(MockMember {
-        construct: format!("{attr} = await {camel}Service._listen(session, instance_id)"),
+        construct: format!("{attr} = await {camel}Service._listen({params})"),
         action_stop: None,
         service_close: Some(format!("await self.{attr}._close()")),
         attr,
@@ -1023,10 +1113,11 @@ fn render_dep_action(
     loaders: &mut HashSet<String>,
     producer_name: &str,
     spec: &DepActionSpec,
-    target: &str,
+    address: &MockAddress,
     attr: String,
 ) -> Result<MockMember> {
     let action_name = spec.name.as_str();
+    let params = address.member_params();
     let production = production_module_path(
         "consumed_actions",
         &[spec.module_link.as_str(), action_name],
@@ -1149,7 +1240,7 @@ def __init__(self, context) -> None:
         builder.blank_line();
         builder.add_import("from typing import Literal");
         builder.block(
-            "def cancel_cause(self) -> Literal[\"caller\", \"sender_gone\"] | None:",
+            "def cancel_cause(self) -> Literal[\"caller\", \"sender_gone\", \"endpoint_withdrawn\"] | None:",
             |builder| {
                 builder.docstring("Why this goal received its cancel signal; None before it did.");
                 builder.line("return self._context.cancel_cause");
@@ -1267,14 +1358,14 @@ def __init__(self, core) -> None:
 ");
         builder.blank_line();
         builder.line("@classmethod");
-        builder.block("async def _expose(cls, session, instance_id):", |builder| {
+        builder.block(&format!("async def _expose(cls, {params}):"), |builder| {
             builder.call(
                 "core = await peppylib.testing.MockActionServerCore.expose(",
                 &[
                     "session,",
                     "MOCK_CORE_NODE,",
                     "instance_id,",
-                    &format!("{target},"),
+                    &format!("{},", address.served()),
                     &format!("{action_name:?},"),
                     if has_feedback { "True," } else { "False," },
                 ],
@@ -1309,7 +1400,7 @@ def __init__(self, core) -> None:
     builder.blank_line();
 
     Ok(MockMember {
-        construct: format!("{attr} = await {camel}Action._expose(session, instance_id)"),
+        construct: format!("{attr} = await {camel}Action._expose({params})"),
         action_stop: Some(format!("self.{attr}._stop()")),
         service_close: None,
         attr,

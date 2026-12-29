@@ -7,7 +7,7 @@
 use super::bindings::BindingValidationItem;
 use crate::error::{ParsingError, WritersExclude};
 use config::node::{WriteAccess, writer_slots};
-use config::runtime::{BoundProducers, SlotBindings};
+use config::runtime::{BoundProducers, ProducerRef, SlotBindings};
 use std::collections::BTreeMap;
 
 /// One instance slot that writes to an endpoint.
@@ -24,8 +24,7 @@ pub(super) fn validate_writers(
     items: &[BindingValidationItem<'_>],
     slot_bindings: &BTreeMap<String, SlotBindings>,
 ) -> Vec<ParsingError> {
-    // An instance id is unique in one stack, so the device needs no core node.
-    let mut endpoints: BTreeMap<(&str, &str, &str), Vec<PlannedWriter<'_>>> = BTreeMap::new();
+    let mut endpoints: BTreeMap<&ProducerRef, Vec<PlannedWriter<'_>>> = BTreeMap::new();
     let mut errors = Vec::new();
     for item in items {
         let contracts = item
@@ -44,10 +43,7 @@ pub(super) fn validate_writers(
                     .into_iter()
                     .flat_map(BoundProducers::producers);
                 for device in devices {
-                    let device = device.instance_id.as_str();
-                    let writers = endpoints
-                        .entry((device, slot.contract_name, slot.contract_tag))
-                        .or_default();
+                    let writers = endpoints.entry(device).or_default();
                     let blocker = writers
                         .iter()
                         .find(|earlier| earlier.access.excludes(writer.access));
@@ -60,7 +56,7 @@ pub(super) fn validate_writers(
                         link_id: writer.link_id.to_owned(),
                         access: writer.access,
                         contract: format!("{}:{}", slot.contract_name, slot.contract_tag),
-                        device_instance_id: device.to_owned(),
+                        device: device.link_target(),
                         existing_instance_id: blocker.instance_id.to_owned(),
                         existing_link_id: blocker.link_id.to_owned(),
                         existing_access: blocker.access,
@@ -85,8 +81,13 @@ mod tests {
     /// controller per entry of `controllers`: its instance id, its
     /// `write_access`, whether it emits the command, and the bases it links.
     fn refusals(controllers: &[(&str, &str, bool, &[&str])]) -> Vec<String> {
-        let implements: Vec<ImplementsEntry> =
-            json5::from_str(r#"[{ name: "drive_link", tag: "v1", link_id: "base" }]"#).unwrap();
+        let implements: Vec<ImplementsEntry> = json5::from_str(
+            r#"[
+                { name: "drive_link", tag: "v1", link_id: "base" },
+                { name: "drive_link", tag: "v1", link_id: "wheels", cardinality: "zero_or_more" }
+            ]"#,
+        )
+        .unwrap();
         let bases: Vec<DeploymentInstance> =
             json5::from_str(r#"[{ instance_id: "base_a" }, { instance_id: "base_b" }]"#).unwrap();
         let command: Vec<EmittedTopic> =
@@ -146,7 +147,7 @@ mod tests {
 
     fn refusal(writer: (&str, &str), device: &str, existing: (&str, &str)) -> String {
         format!(
-            "link `drives` of instance `{}` writes to `drive_link:v1` of `{device}` with \
+            "link `drives` of instance `{}` writes to `drive_link:v1` at `{device}` with \
              `write_access: \"{}\"`, and link `drives` of instance `{}` writes to it with \
              `write_access: \"{}\"`. An endpoint takes one `while_linked` writer or any number of \
              `on_demand` writers: remove one of the two links, or give both nodes \
@@ -179,6 +180,33 @@ mod tests {
         );
     }
 
+    /// Two endpoints of one instance and one contract have writers of their own.
+    #[test]
+    fn writers_of_two_endpoints_exclude_nobody() {
+        let left = (
+            "left_drive",
+            "while_linked",
+            true,
+            &["base_a/wheels/left"][..],
+        );
+        let right = (
+            "right_drive",
+            "while_linked",
+            true,
+            &["base_a/wheels/right"][..],
+        );
+        let spare = ("spare", "while_linked", true, &["base_a/wheels/left"][..]);
+        assert_eq!(refusals(&[left, right]), Vec::<String>::new());
+        assert_eq!(
+            refusals(&[left, right, spare]),
+            [refusal(
+                ("spare", "while_linked"),
+                "base_a/wheels/left",
+                ("left_drive", "while_linked")
+            )]
+        );
+    }
+
     #[test]
     fn a_permanent_writer_excludes_every_other_writer_of_its_endpoint() {
         let planner = ("planner", "while_linked", true, &["base_a"][..]);
@@ -190,12 +218,12 @@ mod tests {
             [
                 refusal(
                     ("headset", "on_demand"),
-                    "base_a",
+                    "base_a/base",
                     ("planner", "while_linked")
                 ),
                 refusal(
                     ("spare", "while_linked"),
-                    "base_a",
+                    "base_a/base",
                     ("planner", "while_linked")
                 ),
             ]
@@ -204,7 +232,7 @@ mod tests {
             refusals(&[headset, planner]),
             [refusal(
                 ("planner", "while_linked"),
-                "base_a",
+                "base_a/base",
                 ("headset", "on_demand")
             )],
             "the order of the plan names the existing writer"

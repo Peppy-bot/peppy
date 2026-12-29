@@ -4,12 +4,7 @@
 //! generated harness and mocks, over a real router.
 
 use crate::command_fixtures::{command_node_config, register_command_node};
-use crate::helpers::{
-    RUST_STUB_EXECUTION, generate_node_project, peppygen_dependency_line,
-    peppygen_dev_dependency_line, run_cargo_test, test_wrapper_crate_name,
-};
-use daemon_config::consts::PEPPYLIB_OUTPUT_PATH;
-use std::fs;
+use crate::helpers::{RUST_STUB_EXECUTION, generate_node_project, run_harness_tests};
 
 const NODE_LIB: &str = r#"
 use peppygen::emitted_topics::status;
@@ -136,12 +131,17 @@ pub async fn setup_reader(
         peppygen::Result::Ok(())
     });
     tokio::spawn(async move {
+        let mut writer = writers.writer();
+        if writer.is_none() {
+            writer = writers.changed().await;
+        }
         loop {
-            let line = match writers.changed().await {
+            let line = match writer {
                 Some(writer) => format!("writer {}", writer.instance.instance_id),
                 None => "no writer".to_owned(),
             };
             writer_reports.publish(status::build_message(line)?).await?;
+            writer = writers.changed().await;
         }
         #[allow(unreachable_code)]
         peppygen::Result::Ok(())
@@ -227,7 +227,7 @@ async fn the_node_takes_the_commands_of_one_writer_at_a_time() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_node_drives_a_base_under_a_grant() {
     let config = Config {
-        bases_instance_ids: vec!["left".to_owned(), "right".to_owned()],
+        bases_targets: vec!["left".to_owned(), "right".to_owned()],
         ..Config::default()
     };
     let (mut harness, mut mocks) = Harness::start_with(config, NODE::setup_on_demand)
@@ -329,35 +329,5 @@ fn a_generated_node_takes_sends_and_reads_commands() {
         },
     );
 
-    let crate_name = test_wrapper_crate_name(&user_node);
-    let manifest = format!(
-        r#"[package]
-name = "{crate_name}"
-version = "0.1.0"
-edition = "2024"
-
-[lib]
-name = "{crate_name}"
-path = "src/lib.rs"
-
-[dependencies]
-tokio = {{ version = "1", features = ["macros", "rt-multi-thread", "time"] }}
-peppylib = {{ path = "{PEPPYLIB_OUTPUT_PATH}" }}
-{main_dep}
-{dev_dep}
-"#,
-        main_dep = peppygen_dependency_line(&user_node),
-        dev_dep = peppygen_dev_dependency_line(&user_node),
-    );
-    fs::write(user_node.join("Cargo.toml"), manifest).unwrap();
-    fs::create_dir_all(user_node.join("src")).unwrap();
-    fs::write(user_node.join("src/lib.rs"), NODE_LIB).unwrap();
-    fs::create_dir_all(user_node.join("tests")).unwrap();
-    fs::write(
-        user_node.join("tests/write_access.rs"),
-        NODE_TESTS.replace("NODE::", &format!("{crate_name}::")),
-    )
-    .unwrap();
-
-    run_cargo_test(&user_node);
+    run_harness_tests(&user_node, NODE_LIB, NODE_TESTS);
 }

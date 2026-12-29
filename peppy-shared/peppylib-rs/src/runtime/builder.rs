@@ -17,7 +17,7 @@ use crate::services::peer_update::listen_for_peer_update;
 use crate::services::ready::listen_for_node_ready;
 use crate::services::shutdown::listen_for_shutdown;
 use crate::services::topic_stats::listen_for_node_topic_stats;
-use crate::services::write_access::{listen_for_write_admission, listen_for_write_turn_update};
+use crate::services::write_access::{listen_for_endpoint_update, listen_for_write_admission};
 use config::consts::{DEFAULT_MESSAGING_HOST, DEFAULT_MESSAGING_PORT, NODE_CONFIG_FILE};
 use config::node::NodeConfig;
 
@@ -40,25 +40,17 @@ pub struct PeerPin {
     pub copy: Option<String>,
 }
 
-/// One producer a standalone consumer slot binds at boot: the machine it runs
-/// on and how the seed names its instance.
+/// One producer a standalone consumer slot binds at boot. Its texts are parsed
+/// when the node starts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoundPin {
+    /// The machine that the producer runs on.
     pub core_node: String,
-    pub instance: PinnedInstance,
-}
-
-/// How a standalone seed names a producer's instance.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PinnedInstance {
-    /// An instance the launcher deploys outside any copy, under the id it
-    /// runs as.
-    AsWritten(String),
-    /// An instance of a copy: the copy's name and the id the copy's fragment
-    /// wrote for it. The node starts it under the id a launch mints from the
-    /// two, and the member it reads carries both. Each half is checked as a
-    /// name when the node starts, as [`PeerPin`]'s copy is.
-    InCopy { copy: String, instance_id: String },
+    /// The producer, as a launcher writes a link to it.
+    pub target: String,
+    /// The copy whose fragment `target` is written in, or `None` for a target
+    /// that names the instance as it runs.
+    pub copy: Option<String>,
 }
 
 /// Configuration for standalone execution.
@@ -255,8 +247,12 @@ impl StandaloneConfig {
         self
     }
 
-    /// Append the producer at `(producer_core_node, producer_instance_id)`
-    /// to the bound set of the consumer slot at `link_id`. Repeat calls
+    /// Append `producer`, which runs on `producer_core_node`, to the bound set
+    /// of the consumer slot at `link_id`. It is written as a link target: the
+    /// instance id for a `depends_on.nodes` slot, and the endpoint of the
+    /// instance for a `depends_on.contracts` slot, as in
+    /// `backbone_inst/leader_left_arm` or
+    /// `simulation_inst/rgb_cameras/alpha.wrist_left`. Repeat calls
     /// with the same `link_id` accumulate in call order, mirroring how
     /// repeated `--bind KEY@instance` flags accumulate: the resulting set
     /// must satisfy the slot's declared cardinality at startup (exactly one
@@ -271,50 +267,41 @@ impl StandaloneConfig {
         self,
         link_id: impl Into<String>,
         producer_core_node: impl Into<String>,
-        producer_instance_id: impl Into<String>,
+        producer: impl Into<String>,
     ) -> Self {
-        self.push_bound_pin(
-            link_id,
-            producer_core_node,
-            PinnedInstance::AsWritten(producer_instance_id.into()),
-        )
+        self.push_bound_pin(link_id, producer_core_node, producer, None)
     }
 
     /// [`with_bound_producer`](Self::with_bound_producer) for a producer whose
-    /// instance belongs to the copy named `copy`, under the id `instance_id`
-    /// the copy's fragment wrote: the producer runs under the id a launch
-    /// mints from the two, `<copy>_<instance_id>`, and the member the node
-    /// reads for it carries both.
+    /// instance belongs to the copy named `copy`, written as the copy's
+    /// fragment writes it: the producer runs under the id a launch mints from
+    /// the two, `<copy>_<instance_id>`, and the member the node reads for it
+    /// carries both.
     #[must_use]
     pub fn with_bound_producer_in_copy(
         self,
         link_id: impl Into<String>,
         producer_core_node: impl Into<String>,
         copy: impl Into<String>,
-        instance_id: impl Into<String>,
+        producer: impl Into<String>,
     ) -> Self {
-        self.push_bound_pin(
-            link_id,
-            producer_core_node,
-            PinnedInstance::InCopy {
-                copy: copy.into(),
-                instance_id: instance_id.into(),
-            },
-        )
+        self.push_bound_pin(link_id, producer_core_node, producer, Some(copy.into()))
     }
 
     fn push_bound_pin(
         mut self,
         link_id: impl Into<String>,
         producer_core_node: impl Into<String>,
-        instance: PinnedInstance,
+        target: impl Into<String>,
+        copy: Option<String>,
     ) -> Self {
         self.bound_producers
             .entry(link_id.into())
             .or_default()
             .push(BoundPin {
                 core_node: producer_core_node.into(),
-                instance,
+                target: target.into(),
+                copy,
             });
         self
     }
@@ -719,6 +706,7 @@ where
                 // Setup is over: the announced endpoints are sealed and checked
                 // against the manifest before anything reports them.
                 let endpoints = node_runner.seal_endpoints()?;
+                node_runner.check_offered_endpoints()?;
                 run_post_setup_services(
                     Arc::clone(&node_runner),
                     pre_setup,
@@ -780,9 +768,10 @@ where
                     return Ok(());
                 }
             }
-            // The same check daemon mode runs: every declared endpoint was
+            // The same checks daemon mode runs: every declared endpoint was
             // announced. There is no daemon to report the set to.
             node_runner.seal_endpoints()?;
+            node_runner.check_offered_endpoints()?;
 
             // Wait for a shutdown signal (or programmatic cancel) before exiting
             info!("Node running. Press Ctrl+C to shutdown.");
@@ -964,28 +953,28 @@ async fn start_pre_setup_services(node_runner: Arc<NodeRunner>) -> Result<PreSet
     )
     .await?;
 
-    // A device takes its writers and their turns over these two. The daemon
-    // asks a device only once it runs, but a node may block in `setup_fn`
-    // forever and still run.
+    // A device takes its writers and the states of its endpoints over these two.
+    // The daemon asks a device about an endpoint once the device offers it,
+    // which can be during setup.
     let mut write_access_handles = Vec::new();
-    if !processor.device_endpoints().is_empty() {
+    if !node_runner.device_endpoints().is_empty() {
         write_access_handles.push(
             listen_for_write_admission(
                 node_runner.messenger(),
                 processor.bound_core_node(),
                 processor.bound_instance_id(),
                 as_identity.clone(),
-                processor.device_endpoints().clone(),
+                node_runner.device_endpoints().clone(),
             )
             .await?,
         );
         write_access_handles.push(
-            listen_for_write_turn_update(
+            listen_for_endpoint_update(
                 node_runner.messenger(),
                 processor.bound_core_node(),
                 processor.bound_instance_id(),
                 as_identity.clone(),
-                processor.device_endpoints().clone(),
+                node_runner.device_endpoints().clone(),
             )
             .await?,
         );
@@ -1138,6 +1127,7 @@ async fn wait_for_handles(handles: Vec<TaskHandle<Result<()>>>) -> Result<()> {
 mod tests {
     use super::*;
     use crate::messaging::{MessengerHandle, NODE_READY_SERVICE, SHUTDOWN_SERVICE};
+    use crate::runtime::EndpointAuthority;
     use pmi::{Messenger, MessengerAdapter, MessengerBackend, MockAdapter};
 
     /// The node serves the shutdown request before it answers ready, and
@@ -1166,6 +1156,7 @@ mod tests {
             MessengerHandle::from_shared(Arc::clone(&shared)),
             processor,
             CancellationToken::new(),
+            EndpointAuthority::Nobody,
         ));
 
         let _services = start_pre_setup_services(node_runner)

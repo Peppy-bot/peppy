@@ -5,8 +5,10 @@
 //! refining the goal of `move_to`, which moves the robot, to three joints; it
 //! declares a service and
 //! a topic of its own, and emits `joint_states` through its `arm_link:v1`
-//! pairing slot `controller`, where it plays `arm`.
+//! pairing slot `controller`, where it plays `arm`. [`documents_offering`]
+//! gives the same node with named endpoints at `motion`.
 
+use config::runtime::EndpointRef;
 use core_node_api::encoding::{InstanceDocuments, PinnedDocument};
 use peppy_codec::MessageCodec;
 use peppy_codec::consumer::ConsumerIdentity;
@@ -128,7 +130,28 @@ pub(crate) fn documents() -> InstanceDocuments {
         manifest: PinnedDocument::new("arm", "v1", MANIFEST),
         contracts: vec![PinnedDocument::new("limb_motion", "v1", LIMB_MOTION)],
         pairings: vec![PinnedDocument::new("arm_link", "v1", ARM_LINK)],
+        offered_endpoints: Vec::new(),
     }
+}
+
+/// The documents of the instance when its node offers named endpoints at
+/// `motion`, and offers `offered` now.
+pub(crate) fn documents_offering(offered: &[&str]) -> InstanceDocuments {
+    let manifest = MANIFEST.replace(
+        r#"link_id: "motion" }],"#,
+        r#"link_id: "motion", cardinality: "zero_or_more" }],"#,
+    );
+    assert_ne!(manifest, MANIFEST, "the slot has a cardinality");
+    InstanceDocuments {
+        manifest: PinnedDocument::new("arm", "v1", &manifest),
+        offered_endpoints: offered.iter().map(|text| endpoint(text)).collect(),
+        ..documents()
+    }
+}
+
+/// The endpoint that `text` names.
+pub(crate) fn endpoint(text: &str) -> EndpointRef {
+    text.parse().expect("an endpoint")
 }
 
 /// Who the command is on the wire in the tests.

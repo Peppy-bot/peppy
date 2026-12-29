@@ -234,6 +234,7 @@ pub enum PinStatus {
 pub struct Implementer {
     pub node: IndexedNode,
     pub link_id: String,
+    pub cardinality: Cardinality,
     pub sha256: Option<String>,
     pub pin: PinStatus,
 }
@@ -636,6 +637,7 @@ fn usage_report(
                 implementers.push(Implementer {
                     node: indexed(repo, node),
                     link_id: claim.link_id.clone(),
+                    cardinality: claim.cardinality,
                     sha256: claim.sha256.clone(),
                     pin: contract_pin(claim.sha256.as_deref()),
                 });
@@ -1225,6 +1227,7 @@ mod tests {
             vec![Implementer {
                 node: node("cam"),
                 link_id: "camera".to_owned(),
+                cardinality: Cardinality::One,
                 sha256: Some(contract_sha),
                 pin: PinStatus::Current,
             }]

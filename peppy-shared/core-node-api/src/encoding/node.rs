@@ -11,9 +11,9 @@ pub(super) mod stop;
 pub(super) mod sync;
 
 use crate::Result;
-use crate::encoding::required_text;
+use crate::encoding::{read_optional_endpoint, required_text};
 use crate::node_capnp;
-use config::runtime::{ObservedPeer, ProducerRef};
+use config::runtime::{EndpointRef, ObservedPeer, ProducerRef};
 
 /// Writes `(key, value)` pairs into a `List(EnvVar)` builder that the caller
 /// sized, because only the caller can name its goal's field in the error.
@@ -49,6 +49,7 @@ pub(super) fn write_instance_address(
 ) {
     address.set_core_node(&producer.core_node);
     address.set_instance_id(&producer.instance_id);
+    address.set_endpoint(EndpointRef::to_wire(producer.endpoint.as_ref()));
 }
 
 /// A local endpoint carries its core-node name too.
@@ -63,13 +64,18 @@ pub(super) fn read_instance_address(
              even when the target is on the receiving daemon"
         )));
     }
-    Ok(ProducerRef::new(
+    let instance = ProducerRef::new(
         core_node,
         required_text(
             address.get_instance_id()?.to_str()?,
             &format!("{context} instance_id"),
         )?,
-    ))
+    );
+    let endpoint = read_optional_endpoint(
+        address.get_endpoint()?.to_str()?,
+        &format!("{context} endpoint"),
+    )?;
+    Ok(instance.with_endpoint(endpoint))
 }
 
 pub(super) fn write_observed_peer(

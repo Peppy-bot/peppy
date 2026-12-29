@@ -91,10 +91,10 @@ impl RelationshipCoordinators {
         failures
     }
 
-    /// Delivers `producers` as the set of the slot `link_id`. A writer slot is
-    /// linked to each device it gains before the instance learns of the device,
-    /// and the links to those it loses go once the instance holds the set. A set
-    /// that is not in place changes no link.
+    /// Delivers `producers` as the set of the slot `link_id`. A contract slot is
+    /// linked to each endpoint it gains before the instance learns of the
+    /// endpoint, and the links to those it loses go once the instance holds the
+    /// set. A set that is not in place changes no link.
     async fn replace_producers(
         &self,
         instance_id: &Name,
@@ -102,7 +102,7 @@ impl RelationshipCoordinators {
         producers: BoundProducers,
     ) -> Result<(), String> {
         let gained = self
-            .write_access
+            .contract_links
             .link_gained(instance_id, link_id, &producers)
             .await?;
         let replaced = self
@@ -111,11 +111,11 @@ impl RelationshipCoordinators {
             .await;
         match &replaced {
             Ok(()) => {
-                self.write_access
+                self.contract_links
                     .unlink_lost(instance_id, link_id, &producers)
                     .await;
             }
-            Err(_) => self.write_access.unlink_each(gained).await,
+            Err(_) => self.contract_links.unlink_each(gained).await,
         }
         replaced
     }

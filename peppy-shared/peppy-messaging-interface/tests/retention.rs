@@ -718,6 +718,46 @@ async fn a_second_declaration_states_the_same_retention_and_qos() {
     );
 }
 
+/// A subscriber that joins after the topic was forgotten and its publisher
+/// dropped reads nothing of it, and the next publisher starts anew.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_forgotten_topic_retains_nothing() {
+    let _lock = HONEZ_SERIAL.lock().await;
+    let router = start_router().await;
+    for topology in TOPOLOGIES {
+        let topic = topic_in(topology, "forgotten");
+        let publisher_session = open_session(&router, topology).await;
+        let earlier = declare(
+            &publisher_session,
+            &sender(&topic),
+            PublisherQoS::Standard,
+            latest(1),
+        )
+        .expect("declare the retaining publisher");
+        publish(&earlier, [1]).await;
+        routed(&router, topology, &topic, &[1]).await;
+
+        publisher_session.forget_topic(&sender(&topic));
+        drop(earlier);
+        let publisher = declare(
+            &publisher_session,
+            &sender(&topic),
+            PublisherQoS::Standard,
+            latest(3),
+        )
+        .expect("the topic takes another depth");
+        let subscriber_session = open_session(&router, topology).await;
+        let subscription = subscribe(&subscriber_session, &topic, latest(3)).await;
+        wait_for_subscriber(&publisher_session, &sender(&topic)).await;
+        publish(&publisher, [9]).await;
+        assert_eq!(
+            next(&subscription, "the new publisher's value").await,
+            9,
+            "{topology:?}"
+        );
+    }
+}
+
 /// After a stop and a start, the session declares the topic with another
 /// depth, and the first value a new subscriber reads is the new session's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

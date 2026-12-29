@@ -4,7 +4,7 @@ use super::composition::{
     OptionDeployment, SelectionConstraint,
 };
 use super::launch_variables::{LaunchVariables, VariableGivenTwoValues, VariablesGivenTwoValues};
-use crate::error::StructuredError;
+use crate::error::{EndpointProblem, LinkTargetEndpoint, ParsingError, StructuredError};
 use config::validate_named_items;
 use config::{
     AnyType,
@@ -12,7 +12,7 @@ use config::{
     description::DocumentDescription,
     node::RestartDeclaration,
     rate::TopicRateOverrides,
-    runtime::{CoreNodeName, Name, SELF_CORE_NODE},
+    runtime::{CoreNodeName, LinkTarget, Name, SELF_CORE_NODE},
     schema::PeppySchema,
 };
 use serde::{
@@ -464,16 +464,15 @@ fn check_instance_links(
             };
             return Err(err.json5_message());
         }
-        // Only the instance part of a target names a deployed instance; a
-        // pairing/observer target's optional `/<link_id>` suffix selects a
-        // slot on that instance and is resolved (against the manifest) at
-        // plan time. A vacant slot selects nothing, so it names no instance
-        // to check.
+        // Only the instance part of a target names a deployed instance; the
+        // rest selects a slot or an endpoint of that instance and is resolved
+        // (against the manifest) at plan time. A vacant slot selects nothing,
+        // so it names no instance to check.
         let Some(selection) = value.selection() else {
             continue;
         };
         for target in selection.targets() {
-            let (target_instance, _link_suffix) = split_link_target(target);
+            let target_instance = target.instance_id.as_str();
             if known_ids.contains(target_instance) {
                 continue;
             }
@@ -648,9 +647,8 @@ pub enum LinkValue {
 pub enum Selection {
     /// `camera: "front_camera"` / `arm: "arm_1/controller"`: the launch-file
     /// scalar shape. Valid on a `cardinality: "one"` producer slot and on
-    /// every pairing/observer slot (whose single target may carry a
-    /// `/<link_id>` disambiguation suffix).
-    Scalar(String),
+    /// every pairing/observer slot.
+    Scalar(LinkTarget),
     /// `camera: ["front_camera", "rear_camera"]`: the launch-file array
     /// shape, valid only on `one_or_more` / `zero_or_more` producer slots
     /// (where `[]` is a valid definition for `zero_or_more`).
@@ -683,29 +681,11 @@ impl LinkValue {
 }
 
 impl Selection {
-    /// The target ids in declaration order, shape-erased.
-    pub fn targets(&self) -> &[String] {
+    /// The targets in declaration order, shape-erased.
+    pub fn targets(&self) -> &[LinkTarget] {
         match self {
             Self::Scalar(target) => std::slice::from_ref(target),
             Self::Array(targets) | Self::Flags(targets) => targets.as_slice(),
-        }
-    }
-
-    /// The single target of a scalar participant pairing link, or `None`
-    /// when the selection carries a set of targets. A `one` or `zero_or_one`
-    /// slot holds one pair, so it takes exactly one `<instance>[/<link_id>]`
-    /// target and its validator calls this to reject a multi-target value up
-    /// front; a multi slot takes every target as one pair. Observer slots are
-    /// sized by their `cardinality` instead and go through
-    /// `check_cardinality_shape`. A launch-file scalar and a
-    /// single CLI `--link KEY@target` occurrence (a one-element
-    /// [`Selection::Flags`]) both count as one target; an array or a repeated
-    /// flag does not.
-    pub fn as_scalar(&self) -> Option<&str> {
-        match self {
-            Self::Scalar(target) => Some(target),
-            Self::Flags(targets) if targets.len() == 1 => Some(&targets.as_slice()[0]),
-            Self::Array(_) | Self::Flags(_) => None,
         }
     }
 }
@@ -869,18 +849,15 @@ pub(super) fn check_cardinality_shape(
 /// at each boundary. Declaration order is preserved.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
-pub struct LinkTargets(Vec<String>);
+pub struct LinkTargets(Vec<LinkTarget>);
 
 impl LinkTargets {
-    /// Parses a raw target list, rejecting the first target that appears
-    /// more than once within it.
-    pub fn new(targets: Vec<String>) -> Result<Self, DuplicateLinkTarget> {
+    /// Takes a target list, rejecting the first target that appears more than
+    /// once within it.
+    pub fn new(targets: Vec<LinkTarget>) -> Result<Self, DuplicateLinkTarget> {
         let duplicate = {
             let mut seen = HashSet::with_capacity(targets.len());
-            targets
-                .iter()
-                .find(|target| !seen.insert(target.as_str()))
-                .cloned()
+            targets.iter().find(|target| !seen.insert(*target)).cloned()
         };
         if let Some(target) = duplicate {
             return Err(DuplicateLinkTarget { target });
@@ -888,7 +865,7 @@ impl LinkTargets {
         Ok(Self(targets))
     }
 
-    pub fn as_slice(&self) -> &[String] {
+    pub fn as_slice(&self) -> &[LinkTarget] {
         &self.0
     }
 
@@ -907,7 +884,7 @@ impl LinkTargets {
 /// on the CLI); the rule sentence is [`EACH_TARGET_ONCE`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DuplicateLinkTarget {
-    pub target: String,
+    pub target: LinkTarget,
 }
 
 impl std::fmt::Display for DuplicateLinkTarget {
@@ -921,6 +898,52 @@ impl std::fmt::Display for DuplicateLinkTarget {
 }
 
 impl std::error::Error for DuplicateLinkTarget {}
+
+impl<'de> Deserialize<'de> for LinkTargets {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let targets = Vec::<String>::deserialize(deserializer)?
+            .iter()
+            .map(|target| parse_target(target))
+            .collect::<Result<_, _>>()
+            .map_err(de::Error::custom)?;
+        Self::new(targets).map_err(de::Error::custom)
+    }
+}
+
+/// Parses one target of a `links` or an `add_links` entry. The error states the
+/// grammar beside the part that breaks it.
+fn parse_target(raw: &str) -> Result<LinkTarget, String> {
+    raw.parse().map_err(|error| {
+        format!(
+            "target `{raw}` is malformed: {error}. Expected `<instance>`, `<instance>/<slot>` or \
+             `<instance>/<slot>/<endpoint>`"
+        )
+    })
+}
+
+/// The slot that the target of a pairing or an observer link names, which
+/// names no endpoint inside it.
+pub(super) fn slot_of_peer<'a>(
+    owner_instance_id: &str,
+    link: &str,
+    target: &'a LinkTarget,
+) -> Result<Option<&'a str>, ParsingError> {
+    let Some(endpoint) = &target.endpoint else {
+        return Ok(None);
+    };
+    if endpoint.member().is_some() {
+        return Err(LinkTargetEndpoint::error(
+            owner_instance_id,
+            link,
+            target,
+            EndpointProblem::OnPairing,
+        ));
+    }
+    Ok(Some(endpoint.slot().as_str()))
+}
 
 /// The `vacant` key, the launch-file grammar's only object-valued link.
 const VACANT_KEY: &str = "vacant";
@@ -936,7 +959,7 @@ impl Serialize for LinkValue {
         S: serde::Serializer,
     {
         match self {
-            Self::Bound(Selection::Scalar(target)) => serializer.serialize_str(target),
+            Self::Bound(Selection::Scalar(target)) => target.serialize(serializer),
             Self::Bound(Selection::Array(targets) | Selection::Flags(targets)) => {
                 targets.serialize(serializer)
             }
@@ -962,24 +985,20 @@ impl<'de> Deserialize<'de> for LinkValue {
 
             fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 formatter.write_str(
-                    "a target instance_id string, an array of instance_id strings, or \
-                     { vacant: \"<why>\" }",
+                    "a target string, an array of target strings, or { vacant: \"<why>\" }",
                 )
             }
 
             fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
-                Ok(LinkValue::Bound(Selection::Scalar(v.to_string())))
+                let target = parse_target(v).map_err(E::custom)?;
+                Ok(LinkValue::Bound(Selection::Scalar(target)))
             }
 
-            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+            fn visit_seq<A>(self, seq: A) -> Result<Self::Value, A::Error>
             where
                 A: de::SeqAccess<'de>,
             {
-                let mut targets: Vec<String> = Vec::with_capacity(seq.size_hint().unwrap_or(0));
-                while let Some(target) = seq.next_element::<String>()? {
-                    targets.push(target);
-                }
-                let targets = LinkTargets::new(targets).map_err(de::Error::custom)?;
+                let targets = LinkTargets::deserialize(de::value::SeqAccessDeserializer::new(seq))?;
                 Ok(LinkValue::Bound(Selection::Array(targets)))
             }
 
@@ -1042,8 +1061,14 @@ pub struct DeploymentInstance {
     /// The unified per-instance link map: own `link_id` → target(s). One
     /// key namespace covers all three link kinds, disambiguated at plan time
     /// against the node's `depends_on`:
-    ///   - a producer slot (`depends_on.{nodes,contracts}`) takes a scalar or
-    ///     an array of producer `instance_id`s per its cardinality;
+    ///   - a node slot (`depends_on.nodes`) takes a scalar or an array of
+    ///     producer `instance_id`s per its cardinality;
+    ///   - a contract slot (`depends_on.contracts`) takes a scalar or an array
+    ///     of endpoints per its cardinality: `"<instance_id>"` when one slot of
+    ///     the instance implements the contract, `"<instance_id>/<slot>"` to
+    ///     name one of several, and `"<instance_id>/<slot>/<endpoint>"` for a
+    ///     slot that offers several endpoints. In the fragment of a copy, the
+    ///     endpoint is a part of the robot, and Peppy adds the name of the copy;
     ///   - a participant pairing slot takes one peer target per pair
     ///     (`"<instance_id>"` or `"<instance_id>/<peer_link_id>"` to
     ///     disambiguate), a scalar on a `one` or `zero_or_one` slot and an
@@ -1112,10 +1137,10 @@ pub struct DeploymentInstance {
 /// parses here because the launch parser has no manifest knowledge; whether a
 /// value's shape matches its slot kind is enforced at plan time. Shape-local
 /// rules fail at parse: keys are validated for non-emptiness and
-/// intra-collection duplicates via [`validate_named_items`], targets must be
-/// non-empty strings with well-formed `<instance>[/<link_id>]` grammar, and a
-/// target appearing more than once within one slot's array is rejected by
-/// [`LinkTargets`] as the value parses. The reserved producer-default
+/// intra-collection duplicates via [`validate_named_items`], each target
+/// parses into a [`LinkTarget`], and a target appearing more than once within
+/// one slot's array is rejected by [`LinkTargets`] as the value parses. The
+/// reserved producer-default
 /// sentinel ([`DEFAULT_LINK_ID_SENTINEL`]) is rejected as a key, and each
 /// target's instance existence is checked, at the [`PeppyLauncher`] level once
 /// all deployments have been parsed.
@@ -1126,35 +1151,7 @@ where
     let entries = deserializer.deserialize_map(LinkEntriesVisitor)?;
     validate_named_items(entries.iter().map(|(k, _)| k.as_str()), "link")
         .map_err(de::Error::custom)?;
-    let mut out = BTreeMap::new();
-    for (key, value) in entries {
-        // A vacant slot selects no targets, so the target rules below have
-        // nothing to judge; its own rule (a reason that says something) was
-        // enforced as the value parsed.
-        let Some(selection) = value.selection() else {
-            out.insert(key, value);
-            continue;
-        };
-        for target in selection.targets() {
-            if target.trim().is_empty() {
-                return Err(de::Error::custom(format!(
-                    "link target for key `{key}` cannot be empty"
-                )));
-            }
-            // Reject malformed `/` grammar at parse time (kind-agnostic:
-            // producer targets never carry a suffix, pairing/observer
-            // targets carry at most one). A bad suffix here would otherwise
-            // surface later as a confusing "no complementary slot" error.
-            if split_well_formed_link_target(target).is_none() {
-                return Err(de::Error::custom(format!(
-                    "link target `{target}` for key `{key}` is malformed: expected \
-                     `<instance>` or `<instance>/<link_id>`"
-                )));
-            }
-        }
-        out.insert(key, value);
-    }
-    Ok(out)
+    Ok(entries.into_iter().collect())
 }
 
 /// The per-instance `daemon_scopes` map: each key names a target, so it says
@@ -1191,32 +1188,6 @@ where
         crate::internal::env::check_env_var(name, value).map_err(de::Error::custom)?;
     }
     Ok(env_vars)
-}
-
-/// Splits a launcher `links` scalar target (or CLI `--link` right-hand side)
-/// into `(instance_id, Option<link_id>)`. The `/` separator cannot appear
-/// inside wire segments, so the split is unambiguous.
-pub fn split_link_target(value: &str) -> (&str, Option<&str>) {
-    match value.split_once('/') {
-        Some((instance, link)) => (instance, Some(link)),
-        None => (value, None),
-    }
-}
-
-/// Splits a link target written as `<instance>` or `<instance>/<link_id>`, or
-/// returns `None` when it is malformed: an empty instance, or a `/` followed
-/// by an empty link id or by a second `/`. A launcher `links` value and an
-/// adjustment's `add_links` value fill the same slots, so both follow this
-/// one grammar.
-pub(crate) fn split_well_formed_link_target(target: &str) -> Option<(&str, Option<&str>)> {
-    let (instance, link) = split_link_target(target);
-    if instance.is_empty() {
-        return None;
-    }
-    if link.is_some_and(|link| link.is_empty() || link.contains('/')) {
-        return None;
-    }
-    Some((instance, link))
 }
 
 /// Map visitor for the unified `links` deserializer. Collects into a Vec so
@@ -1394,23 +1365,25 @@ impl Placements {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::ParsingError;
+
+    fn target(raw: &str) -> LinkTarget {
+        raw.parse().expect("a valid link target")
+    }
 
     /// Test shorthand: an `Array` binding value from unique literals.
     fn array(targets: &[&str]) -> LinkValue {
         LinkValue::Bound(Selection::Array(
-            LinkTargets::new(targets.iter().map(ToString::to_string).collect())
+            LinkTargets::new(targets.iter().map(|raw| target(raw)).collect())
                 .expect("test targets are unique"),
         ))
     }
 
     /// Test shorthand: the single target of a bound scalar link.
-    fn scalar_target<'a>(instance: &'a DeploymentInstance, link_id: &str) -> Option<&'a str> {
-        instance
-            .links
-            .get(link_id)
-            .and_then(LinkValue::selection)
-            .and_then(Selection::as_scalar)
+    fn scalar_target(instance: &DeploymentInstance, link_id: &str) -> Option<String> {
+        match instance.links.get(link_id)?.selection()? {
+            Selection::Scalar(target) => Some(target.to_string()),
+            Selection::Array(_) | Selection::Flags(_) => None,
+        }
     }
 
     /// The each-producer-once rule lives in `LinkTargets::new`, the one
@@ -1419,21 +1392,17 @@ mod tests {
     /// bound set naming a producer twice.
     #[test]
     fn binding_targets_reject_duplicates_at_construction() {
-        let err = LinkTargets::new(vec![
-            "prod1".to_string(),
-            "prod2".to_string(),
-            "prod1".to_string(),
-        ])
-        .expect_err("duplicate target must be rejected");
-        assert_eq!(err.target, "prod1");
+        let err = LinkTargets::new(vec![target("prod1"), target("prod2"), target("prod1")])
+            .expect_err("duplicate target must be rejected");
+        assert_eq!(err.target, target("prod1"));
         assert!(
             err.to_string().contains("once"),
             "error must state the each-producer-once rule: {err}"
         );
 
-        let targets = LinkTargets::new(vec!["prod1".to_string(), "prod2".to_string()])
+        let targets = LinkTargets::new(vec![target("prod1"), target("prod2")])
             .expect("unique targets construct");
-        assert_eq!(targets.as_slice(), ["prod1", "prod2"]);
+        assert_eq!(targets.as_slice(), [target("prod1"), target("prod2")]);
     }
 
     #[test]
@@ -1635,9 +1604,7 @@ mod tests {
         assert_eq!(backbone.links.len(), 3);
         assert_eq!(
             backbone.links.get("torso_camera"),
-            Some(&LinkValue::Bound(Selection::Scalar(
-                "cam_torso".to_string()
-            )))
+            Some(&LinkValue::Bound(Selection::Scalar(target("cam_torso"))))
         );
     }
 
@@ -1660,9 +1627,7 @@ mod tests {
             json5::from_str(json5).expect("both shapes should parse");
         assert_eq!(
             instance.links.get("main"),
-            Some(&LinkValue::Bound(Selection::Scalar(
-                "camera_inst".to_string()
-            )))
+            Some(&LinkValue::Bound(Selection::Scalar(target("camera_inst"))))
         );
         assert_eq!(
             instance.links.get("arm_states"),
@@ -1705,7 +1670,7 @@ mod tests {
                 "an empty target inside an array",
                 "commander",
                 r#"{ arm_states: ["arm_inst", ""] }"#,
-                &["empty"],
+                &["malformed"],
             ),
             (
                 "an empty binding key",
@@ -1717,7 +1682,7 @@ mod tests {
                 "an empty binding value",
                 "backbone",
                 r#"{ torso_camera: "" }"#,
-                &["empty"],
+                &["malformed"],
             ),
             (
                 // The raw map deserializer surfaces a duplicate key before
@@ -1737,7 +1702,7 @@ mod tests {
                 "an empty pairing target",
                 "ctrl_1",
                 r#"{ "arm": "" }"#,
-                &["empty"],
+                &["malformed"],
             ),
             (
                 "an empty pairing key",
@@ -1822,15 +1787,11 @@ mod tests {
             json5::from_str(json5).expect("two keys may name one producer");
         assert_eq!(
             instance.links.get("a"),
-            Some(&LinkValue::Bound(Selection::Scalar(
-                "cam_torso".to_string()
-            )))
+            Some(&LinkValue::Bound(Selection::Scalar(target("cam_torso"))))
         );
         assert_eq!(
             instance.links.get("b"),
-            Some(&LinkValue::Bound(Selection::Scalar(
-                "cam_torso".to_string()
-            )))
+            Some(&LinkValue::Bound(Selection::Scalar(target("cam_torso"))))
         );
     }
 
@@ -1976,7 +1937,7 @@ mod tests {
         }"#;
         let launcher: PeppyLauncher = json5::from_str(json5).expect("launcher should parse");
         let ctrl = &launcher.deployments[1].instances[0];
-        assert_eq!(scalar_target(ctrl, "arm"), Some("arm_1"));
+        assert_eq!(scalar_target(ctrl, "arm").as_deref(), Some("arm_1"));
         assert_eq!(
             ctrl.links
                 .get("spare")
@@ -1989,7 +1950,7 @@ mod tests {
                 .get("watched")
                 .and_then(LinkValue::selection)
                 .map(Selection::targets),
-            Some(["arm_1".to_string()].as_slice())
+            Some([target("arm_1")].as_slice())
         );
 
         // The peer-slot suffix parses and still resolves the instance part.
@@ -2013,12 +1974,10 @@ mod tests {
         let launcher: PeppyLauncher =
             json5::from_str(json5).expect("suffixed pairing should parse");
         let ctrl = &launcher.deployments[1].instances[0];
-        assert_eq!(scalar_target(ctrl, "arm"), Some("arm_1/controller"));
         assert_eq!(
-            split_link_target("arm_1/controller"),
-            ("arm_1", Some("controller"))
+            scalar_target(ctrl, "arm").as_deref(),
+            Some("arm_1/controller")
         );
-        assert_eq!(split_link_target("arm_1"), ("arm_1", None));
     }
 
     /// A pairing value naming an unknown instance is a structured error,
@@ -2055,25 +2014,31 @@ mod tests {
         assert_eq!(instance_id, "ghost");
     }
 
-    /// A pairing target must be `<peer_instance>` or
-    /// `<peer_instance>/<peer_link_id>`; empty parts or extra `/` segments
-    /// fail at parse time with a targeted message instead of surfacing later
-    /// as a plan-phase "no complementary slot" error.
+    /// A target is an instance, a slot of it or an endpoint of that slot. Any
+    /// other text fails as the file parses, in a scalar and in an array.
     #[test]
-    fn pairings_reject_malformed_targets() {
-        for target in ["arm_1/", "/controller", "arm_1/ctl/extra"] {
-            let json5 = format!(
-                r#"{{
-                    instance_id: "ctrl_1",
-                    links: {{ "arm": "{target}" }}
-                }}"#
-            );
-            let err = json5::from_str::<DeploymentInstance>(&json5)
-                .expect_err("malformed pairing target must be rejected");
-            assert!(
-                err.to_string().contains("malformed"),
-                "target `{target}` should be reported as malformed: {err}"
-            );
+    fn links_reject_malformed_targets() {
+        for target in [
+            "",
+            " ",
+            "arm_1/",
+            "/controller",
+            "arm_1/ctl/",
+            "a/b/c/d",
+            "a/b/x.y.z",
+        ] {
+            for value in [format!("\"{target}\""), format!("[\"{target}\"]")] {
+                let json5 = format!(r#"{{ instance_id: "ctrl_1", links: {{ arm: {value} }} }}"#);
+                let err = json5::from_str::<DeploymentInstance>(&json5)
+                    .expect_err("a malformed target must be rejected")
+                    .to_string();
+                assert!(
+                    err.contains("link `arm`")
+                        && err.contains(&format!("target `{target}` is malformed"))
+                        && err.contains("`<instance>/<slot>/<endpoint>`"),
+                    "{value}: {err}"
+                );
+            }
         }
     }
 

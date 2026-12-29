@@ -2,10 +2,12 @@ mod clock;
 mod copy_name;
 mod core_node_name;
 mod core_node_target;
+mod endpoint;
 pub use clock::{ClockBinding, ClockDomainId, ClockIncarnation, ClockRole, InvalidIncarnation};
 pub use copy_name::{CopyName, CopyNameError};
 pub use core_node_name::{CoreNodeName, CoreNodeNameError, MAX_CORE_NODE_NAME_LEN, SELF_CORE_NODE};
 pub use core_node_target::CoreNodeTarget;
+pub use endpoint::{EndpointMember, EndpointRef, LinkTarget};
 
 use crate::common::AnyType;
 use crate::consts::ALLOWED_CONFIG_CHARS;
@@ -122,19 +124,22 @@ impl Ord for Name {
     }
 }
 
-/// Fully-qualified producer address. The wire addresses a producer by the
-/// `(core_node, instance_id)` pair (`instance_id` alone is only unique
-/// within one stack, while the pair is unique across the whole mesh), so
-/// every reference to a producer below the validator carries both halves.
-/// The validator stamps `core_node` when it materializes bindings (the
-/// `validate_bindings` pass in the peppy `daemon-config` crate); after
-/// that point a half-address is unrepresentable.
+/// Fully-qualified producer address: `(core_node, instance_id)`, unique across
+/// the whole mesh, and the endpoint of the instance that a contract link names.
+/// Two endpoints of one instance are two producers. The validator stamps both
+/// halves of the pair and the endpoint when it materializes bindings (the
+/// `validate_bindings` pass in the peppy `daemon-config` crate).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct ProducerRef {
     pub core_node: String,
     pub instance_id: String,
+    /// The endpoint of the instance that implements a contract. `None`
+    /// addresses the instance itself: a node that a `depends_on.nodes` entry
+    /// names, a peer of a pair, a daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<EndpointRef>,
 }
 
 impl ProducerRef {
@@ -142,7 +147,46 @@ impl ProducerRef {
         Self {
             core_node: core_node.into(),
             instance_id: instance_id.into(),
+            endpoint: None,
         }
+    }
+
+    /// The endpoint `endpoint` of this instance.
+    #[must_use]
+    pub fn at(self, endpoint: EndpointRef) -> Self {
+        self.with_endpoint(Some(endpoint))
+    }
+
+    /// This instance with the endpoint that its address names, if any.
+    #[must_use]
+    pub fn with_endpoint(self, endpoint: Option<EndpointRef>) -> Self {
+        Self { endpoint, ..self }
+    }
+
+    /// The instance alone, whatever endpoint of it this names.
+    #[must_use]
+    pub fn instance(&self) -> Self {
+        Self::new(&self.core_node, &self.instance_id)
+    }
+
+    pub fn is_same_instance(&self, other: &Self) -> bool {
+        self.core_node == other.core_node && self.instance_id == other.instance_id
+    }
+
+    /// The link target that names this producer on its machine: the instance
+    /// id, with the endpoint when it names one.
+    pub fn link_target(&self) -> String {
+        match &self.endpoint {
+            Some(endpoint) => format!("{}/{endpoint}", self.instance_id),
+            None => self.instance_id.clone(),
+        }
+    }
+}
+
+/// `<link target>@<core node>`.
+impl std::fmt::Display for ProducerRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}@{}", self.link_target(), self.core_node)
     }
 }
 
@@ -155,11 +199,12 @@ pub fn first_duplicate<T: Eq + std::hash::Hash>(items: &[T]) -> Option<&T> {
     items.iter().find(|item| !seen.insert(*item))
 }
 
-/// The copy an instance belongs to: the copy's name, and the id the copy's
-/// fragment wrote for the instance, which the copy runs as
-/// [`instance_id_in_copy`]. Both halves travel together, so a reader that
-/// groups instances by copy names each one inside its copy without reading
-/// the minted id.
+/// The copy a producer belongs to: the copy's name, and the id the copy's
+/// fragment wrote for it. For an instance of the copy that is the id that the
+/// copy runs as [`instance_id_in_copy`], and for an endpoint of a shared
+/// instance it is the part of the robot. Both halves travel together, so a
+/// reader that groups producers by copy names each one inside its copy without
+/// reading the minted id.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(deny_unknown_fields)]
 pub struct CopyTag {
@@ -198,11 +243,10 @@ impl CopyTag {
 }
 
 /// One member of a bound producer set: the producer's wire address and the
-/// copy its instance belongs to (`None` for an instance the launcher deploys
-/// outside any copy). A node holding members from several copies groups them
-/// by `copy.name` and names each one by `copy.instance_id`. The boot-config,
-/// node-info and delivery twin of the wire's `BoundMember`; the
-/// producer-binding counterpart of [`PairedPeer`].
+/// copy it belongs to (`None` for a producer outside any copy). A node holding
+/// members from several copies groups them by `copy.name` and names each one by
+/// `copy.instance_id`. The boot-config, node-info and delivery twin of the
+/// wire's `BoundMember`; the producer-binding counterpart of [`PairedPeer`].
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(deny_unknown_fields)]
 pub struct BoundMember {
@@ -296,10 +340,7 @@ impl TryFrom<Vec<BoundMember>> for BoundProducers {
         // The first duplicated producer in declaration order names the error.
         let producers: Vec<&ProducerRef> = members.iter().map(|member| &member.producer).collect();
         if let Some(duplicate) = first_duplicate(&producers) {
-            return Err(ParsingError::DuplicateBoundProducer {
-                core_node: duplicate.core_node.clone(),
-                instance_id: duplicate.instance_id.clone(),
-            });
+            return Err(ParsingError::DuplicateBoundProducer(duplicate.to_string()));
         }
         Ok(Self(members))
     }
@@ -1440,15 +1481,10 @@ mod tests {
         ] {
             let err =
                 BoundProducers::try_from(members).expect_err("a repeated producer is rejected");
-            let ParsingError::DuplicateBoundProducer {
-                core_node,
-                instance_id,
-            } = err
-            else {
+            let ParsingError::DuplicateBoundProducer(repeated) = err else {
                 panic!("expected DuplicateBoundProducer, got {err:?}");
             };
-            assert_eq!(core_node, "core_a");
-            assert_eq!(instance_id, "cam");
+            assert_eq!(repeated, "cam@core_a");
         }
     }
 

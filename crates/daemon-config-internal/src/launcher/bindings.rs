@@ -25,11 +25,13 @@ use super::compose::CopyMembership;
 use super::types::Placements;
 use crate::error::{
     BindingContractNotImplemented, BindingCopyFillsSlotTwice, BindingMemberOutsideCopy,
-    BindingSlotUnfulfilled, BindingTargetMismatch, DuplicateInstanceIdAcrossStack, ParsingError,
-    SlotKind,
+    BindingSlotUnfulfilled, BindingTargetMismatch, DuplicateInstanceIdAcrossStack, EndpointProblem,
+    LinkTargetEndpoint, ParsingError, SlotKind,
 };
 use config::node::{Cardinality, DependsOn, EmittedTopic, ImplementsEntry};
-use config::runtime::{BoundMember, BoundProducers, Name, ProducerRef, SlotBindings};
+use config::runtime::{
+    BoundMember, BoundProducers, EndpointRef, LinkTarget, Name, ProducerRef, SlotBindings,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::types::{
@@ -147,10 +149,12 @@ pub struct ValidatedBindings {
 ///    `(name, tag)` identity ([`ParsingError::BindingTargetMismatch`]
 ///    otherwise), contract slots match the target's
 ///    `manifest.implements`
-///    ([`ParsingError::BindingContractNotImplemented`] otherwise).
-///    Duplicate targets within one slot are unrepresentable
-///    ([`super::types::LinkTargets`] rejects them at construction);
-///    declaration order is preserved into the resolution.
+///    ([`ParsingError::BindingContractNotImplemented`] otherwise). A target
+///    of a contract slot settles on one endpoint: the one it names, or the
+///    one slot that implements the contract when it names none
+///    ([`ParsingError::LinkTargetEndpoint`] otherwise). Two targets of one
+///    slot never settle on one endpoint; declaration order is preserved into
+///    the resolution.
 /// 4. Stack-wide `instance_id` uniqueness across every entry in
 ///    `items.instances` is enforced; collisions emit
 ///    [`ParsingError::DuplicateInstanceIdAcrossStack`].
@@ -266,18 +270,18 @@ fn resolve_linked_slot(
     check_value_matches_cardinality(slot, selection, binding_key, instance)
         .map_err(|shape_error| vec![shape_error])?;
 
-    // Rule 3: every target exists and satisfies the slot
-    // (uniqueness holds by `LinkTargets` construction).
+    // Rule 3: every target exists and satisfies the slot.
     // All-or-nothing: a slot with any bad target reports each
     // offender and resolves nothing.
     let mut members: Vec<BoundMember> = Vec::with_capacity(selection.targets().len());
     let mut offenders: Vec<ParsingError> = Vec::new();
-    for target_id in selection.targets() {
-        let Some(target_item) = context.instance_to_item.get(target_id.as_str()) else {
+    for target in selection.targets() {
+        let target_id = target.instance_id.as_str();
+        let Some(target_item) = context.instance_to_item.get(target_id) else {
             offenders.push(ParsingError::UnknownInstanceId {
                 owner_instance_id: instance.instance_id.to_string(),
                 link: binding_key.to_string(),
-                instance_id: target_id.clone(),
+                instance_id: target_id.to_owned(),
             });
             continue;
         };
@@ -291,21 +295,99 @@ fn resolve_linked_slot(
             ));
             continue;
         }
-        // Each member carries its full wire address and the copy
-        // its instance belongs to, with the id it has inside that
-        // copy, so what a node reads for a member is settled here
-        // and nowhere else.
-        members.push(BoundMember {
-            producer: ProducerRef::new(context.placements.of(target_id), target_id.clone()),
-            copy: context.copies.tag_of(target_id).cloned(),
-        });
+        let endpoint = match resolve_endpoint(slot, target_item, target) {
+            Ok(endpoint) => endpoint,
+            Err(problem) => {
+                offenders.push(LinkTargetEndpoint::error(
+                    instance.instance_id.as_str(),
+                    binding_key,
+                    target,
+                    problem,
+                ));
+                continue;
+            }
+        };
+        // Each member carries its full wire address and the copy it
+        // belongs to, with the id it has inside that copy, so what a node
+        // reads for a member is settled here and nowhere else. An endpoint
+        // offered for a copy belongs to it, whichever instance offers it.
+        let copy = endpoint
+            .as_ref()
+            .and_then(EndpointRef::copy_tag)
+            .or_else(|| context.copies.tag_of(target_id).cloned());
+        let producer =
+            ProducerRef::new(context.placements.of(target_id), target_id).with_endpoint(endpoint);
+        if members.iter().any(|member| member.producer == producer) {
+            offenders.push(LinkTargetEndpoint::error(
+                instance.instance_id.as_str(),
+                binding_key,
+                target,
+                EndpointProblem::Repeated,
+            ));
+            continue;
+        }
+        members.push(BoundMember { producer, copy });
     }
     if !offenders.is_empty() {
         return Err(offenders);
     }
 
-    Ok(BoundProducers::try_from(members)
-        .expect("targets are duplicate-free by LinkTargets construction"))
+    Ok(BoundProducers::try_from(members).expect("a repeated member is an offender"))
+}
+
+/// The endpoint that `target` names for `slot`, on an instance of
+/// `target_item`, which satisfies the slot. `None` for a node slot, which
+/// addresses the instance itself.
+fn resolve_endpoint(
+    slot: &SlotMeta<'_>,
+    target_item: &BindingValidationItem<'_>,
+    target: &LinkTarget,
+) -> Result<Option<EndpointRef>, EndpointProblem> {
+    if slot.kind == SlotKind::Node {
+        return match target.endpoint {
+            Some(_) => Err(EndpointProblem::OnNode),
+            None => Ok(None),
+        };
+    }
+    let implementing: Vec<&ImplementsEntry> = implementing_slots(slot, target_item).collect();
+    let slots_named = |slots: &[&ImplementsEntry]| {
+        slots
+            .iter()
+            .map(|entry| entry.link_id.to_string())
+            .collect::<Vec<_>>()
+    };
+    let Some(endpoint) = &target.endpoint else {
+        let scalar: Vec<&ImplementsEntry> = implementing
+            .iter()
+            .copied()
+            .filter(|entry| !entry.has_members())
+            .collect();
+        return match scalar.as_slice() {
+            [only] => Ok(Some(EndpointRef::of_slot(only.link_id.clone()))),
+            [] => Err(EndpointProblem::SlotOfMembersOpen {
+                slots: slots_named(&implementing),
+            }),
+            several => Err(EndpointProblem::SeveralSlots {
+                slots: slots_named(several),
+            }),
+        };
+    };
+    let Some(entry) = implementing
+        .iter()
+        .find(|entry| entry.link_id == *endpoint.slot())
+    else {
+        return Err(EndpointProblem::UnknownSlot {
+            contract: format!("{}:{}", slot.name, slot.tag),
+            slots: slots_named(&implementing),
+        });
+    };
+    match (entry.has_members(), endpoint.member().is_some()) {
+        (true, false) => Err(EndpointProblem::SlotOfMembersOpen {
+            slots: vec![entry.link_id.to_string()],
+        }),
+        (false, true) => Err(EndpointProblem::MemberOfScalar),
+        (true, true) | (false, false) => Ok(Some(endpoint.clone())),
+    }
 }
 
 /// Rule 5: every declared slot must resolve. Keyed on the `links`
@@ -456,7 +538,7 @@ fn member_outside_copy(
     member: &BoundMember,
 ) -> ParsingError {
     ParsingError::BindingMemberOutsideCopy(Box::new(BindingMemberOutsideCopy {
-        instance_id: member.producer.instance_id.clone(),
+        member: member.producer.link_target(),
         owner_instance_id: instance.instance_id.to_string(),
         link_id: link_id.to_string(),
     }))
@@ -578,11 +660,20 @@ fn collect_declared_slots(depends_on: Option<&DependsOn>) -> DeclaredSlots<'_> {
 fn slot_matches_producer(slot: &SlotMeta<'_>, producer: &BindingValidationItem<'_>) -> bool {
     match slot.kind {
         SlotKind::Node => producer.node_name == slot.name && producer.node_tag == slot.tag,
-        SlotKind::Contract => producer
-            .implements
-            .iter()
-            .any(|item| item.name.as_str() == slot.name && item.tag.as_str() == slot.tag),
+        SlotKind::Contract => implementing_slots(slot, producer).next().is_some(),
     }
+}
+
+/// The slots of `producer` that implement the contract of `slot`.
+fn implementing_slots<'a>(
+    slot: &SlotMeta<'a>,
+    producer: &BindingValidationItem<'a>,
+) -> impl Iterator<Item = &'a ImplementsEntry> + use<'a> {
+    let SlotMeta { name, tag, .. } = *slot;
+    producer
+        .implements
+        .iter()
+        .filter(move |entry| entry.name.as_str() == name && entry.tag == tag)
 }
 
 #[cfg(test)]
@@ -726,12 +817,25 @@ mod tests {
         Some(vec![ProducerRef::new(core_node, instance_id)])
     }
 
+    /// The one producer of a contract slot, bound at `slot` of `instance_id`.
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "compared against `slot_binding`, which is an `Option`"
+    )]
+    fn at_slot(instance_id: &str, slot: &str) -> Option<Vec<ProducerRef>> {
+        let endpoint = slot.parse().expect("a valid endpoint");
+        Some(vec![ProducerRef::new(TEST_CORE, instance_id).at(endpoint)])
+    }
+
     /// Test shorthand: a `Flags` binding value from unique literals, as
     /// the CLI's flag accumulation would build it.
     fn flags(targets: &[&str]) -> super::super::types::LinkValue {
         super::super::types::LinkValue::Bound(Selection::Flags(
             super::super::types::LinkTargets::new(
-                targets.iter().map(ToString::to_string).collect(),
+                targets
+                    .iter()
+                    .map(|raw| raw.parse().expect("a valid target"))
+                    .collect(),
             )
             .expect("test targets are unique"),
         ))
@@ -1565,7 +1669,7 @@ mod tests {
         assert!(out.errors.is_empty(), "unexpected errors: {:?}", out.errors);
         assert_eq!(
             slot_binding(&out, "cons1", "depth"),
-            single(TEST_CORE, "webcam_inst_1")
+            at_slot("webcam_inst_1", "cam")
         );
     }
 
@@ -1619,7 +1723,7 @@ mod tests {
         for link_id in ["wrist_left_camera", "wrist_right_camera"] {
             assert_eq!(
                 slot_binding(&out, "backbone_inst_1", link_id),
-                single(TEST_CORE, "depth_cam_inst1")
+                at_slot("depth_cam_inst1", "cam")
             );
         }
     }
@@ -1738,7 +1842,7 @@ mod tests {
         );
         assert_eq!(
             slot_binding(&out, "cons1", "depth"),
-            single(TEST_CORE, "contract_prod_inst")
+            at_slot("contract_prod_inst", "cam")
         );
     }
 
@@ -1968,11 +2072,11 @@ mod tests {
         assert!(out.errors.is_empty(), "unexpected errors: {:?}", out.errors);
         assert_eq!(
             slot_binding(&out, "depth_cons", "feed"),
-            single(TEST_CORE, "multi_prod")
+            at_slot("multi_prod", "depth")
         );
         assert_eq!(
             slot_binding(&out, "uvc_cons", "feed"),
-            single(TEST_CORE, "multi_prod")
+            at_slot("multi_prod", "uvc")
         );
     }
 
@@ -2092,6 +2196,167 @@ mod tests {
         );
     }
 
+    /// The resolution of `links`, the link value of a `zero_or_more` contract
+    /// slot `cams`, against an instance `rig` whose node implements the contract
+    /// at the scalar slots `left` and `right` and at `mounts`, which offers named
+    /// endpoints, and against an instance `webcam` that implements it once.
+    fn resolve_cams(links: &str) -> ValidatedBindings {
+        let consumer = parse_instances(&format!(
+            r#"[{{ instance_id: "viewer", links: {{ cams: {links} }} }}]"#
+        ));
+        let depends_on = parse_depends_on(
+            r#"{ contracts: [
+                { name: "camera", tag: "v1", link_id: "cams", cardinality: "zero_or_more" }
+            ] }"#,
+        );
+        let rig = parse_instances(r#"[{ instance_id: "rig" }]"#);
+        let rig_implements = parse_implements(
+            r#"[
+                { name: "camera", tag: "v1", link_id: "left" },
+                { name: "camera", tag: "v1", link_id: "right" },
+                { name: "camera", tag: "v1", link_id: "mounts", cardinality: "zero_or_more" },
+                { name: "lidar", tag: "v1", link_id: "sweep" }
+            ]"#,
+        );
+        let webcam = parse_instances(r#"[{ instance_id: "webcam" }]"#);
+        let webcam_implements = parse_implements(
+            r#"[
+                { name: "camera", tag: "v1", link_id: "cam" },
+                { name: "camera", tag: "v1", link_id: "extra", cardinality: "zero_or_more" }
+            ]"#,
+        );
+        let items = vec![
+            item("viewer", "v1", &consumer, Some(&depends_on)),
+            item_with_implements("rig", "v1", &rig, None, &rig_implements),
+            item_with_implements("webcam", "v1", &webcam, None, &webcam_implements),
+        ];
+        validate_bindings(&items, &all_local(), &no_copies())
+    }
+
+    /// Each target of a contract slot settles on one endpoint: the one it
+    /// names, or the one scalar slot of an instance that names none. An endpoint
+    /// offered for a copy belongs to that copy, on whichever instance.
+    #[test]
+    fn a_contract_target_settles_on_one_endpoint() {
+        let out = resolve_cams(
+            r#"["webcam", "rig/left", "rig/right", "rig/mounts/mast", "rig/mounts/alpha.mast"]"#,
+        );
+        assert!(out.errors.is_empty(), "unexpected errors: {:?}", out.errors);
+        assert_eq!(
+            out.slot_bindings["viewer"]["cams"]
+                .iter()
+                .map(|member| (
+                    member.producer.link_target(),
+                    member
+                        .copy
+                        .as_ref()
+                        .map(|copy| (copy.name.as_str(), copy.instance_id.as_str()))
+                ))
+                .collect::<Vec<_>>(),
+            [
+                ("webcam/cam".to_owned(), None),
+                ("rig/left".to_owned(), None),
+                ("rig/right".to_owned(), None),
+                ("rig/mounts/mast".to_owned(), None),
+                ("rig/mounts/alpha.mast".to_owned(), Some(("alpha", "mast"))),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_target_that_settles_on_no_endpoint_is_refused() {
+        let slots = |slots: &[&str]| slots.iter().map(ToString::to_string).collect::<Vec<_>>();
+        for (links, refused, problem) in [
+            (
+                r#"["rig"]"#,
+                "rig",
+                EndpointProblem::SeveralSlots {
+                    slots: slots(&["left", "right"]),
+                },
+            ),
+            (
+                r#"["rig/sweep"]"#,
+                "rig/sweep",
+                EndpointProblem::UnknownSlot {
+                    contract: "camera:v1".to_owned(),
+                    slots: slots(&["left", "right", "mounts"]),
+                },
+            ),
+            (
+                r#"["rig/mounts"]"#,
+                "rig/mounts",
+                EndpointProblem::SlotOfMembersOpen {
+                    slots: slots(&["mounts"]),
+                },
+            ),
+            (
+                r#"["rig/left/mast"]"#,
+                "rig/left/mast",
+                EndpointProblem::MemberOfScalar,
+            ),
+            (
+                r#"["webcam", "webcam/cam"]"#,
+                "webcam/cam",
+                EndpointProblem::Repeated,
+            ),
+        ] {
+            let out = resolve_cams(links);
+            let [ParsingError::LinkTargetEndpoint(error)] = out.errors.as_slice() else {
+                panic!("{links}: {:?}", out.errors);
+            };
+            assert_eq!(error.target.to_string(), refused);
+            assert_eq!(error.problem, problem);
+            assert_eq!(
+                error.to_string(),
+                format!("link `cams` on instance `viewer`: target `{refused}` {problem}")
+            );
+            assert!(out.slot_bindings.is_empty(), "{links}");
+        }
+    }
+
+    /// An instance that implements the contract only as named endpoints leaves a
+    /// target that names none of them open.
+    #[test]
+    fn an_instance_of_named_endpoints_needs_one_named() {
+        let consumer = parse_instances(r#"[{ instance_id: "viewer", links: { cam: "sim" } }]"#);
+        let depends_on =
+            parse_depends_on(r#"{ contracts: [{ name: "camera", tag: "v1", link_id: "cam" }] }"#);
+        let sim = parse_instances(r#"[{ instance_id: "sim" }]"#);
+        let implements = parse_implements(
+            r#"[{ name: "camera", tag: "v1", link_id: "cams", cardinality: "zero_or_more" }]"#,
+        );
+        let items = vec![
+            item("viewer", "v1", &consumer, Some(&depends_on)),
+            item_with_implements("sim", "v1", &sim, None, &implements),
+        ];
+        let out = validate_bindings(&items, &all_local(), &no_copies());
+        assert_eq!(out.errors.len(), 1, "unexpected errors: {:?}", out.errors);
+        assert_eq!(
+            out.errors[0].to_string(),
+            "link `cam` on instance `viewer`: target `sim` names no endpoint, and the contract is \
+             offered as named endpoints at: `cams`. Write `<instance>/<slot>/<endpoint>`"
+        );
+    }
+
+    /// A node slot links to the instance itself, so its target names no slot.
+    #[test]
+    fn a_node_slot_takes_no_endpoint() {
+        let consumer =
+            parse_instances(r#"[{ instance_id: "cons1", links: { main: "prod1/left" } }]"#);
+        let depends_on =
+            parse_depends_on(r#"{ nodes: [{ name: "camera", tag: "v1", link_id: "main" }] }"#);
+        let producer = parse_instances(r#"[{ instance_id: "prod1" }]"#);
+        let items = vec![
+            item("cons", "v1", &consumer, Some(&depends_on)),
+            item("camera", "v1", &producer, None),
+        ];
+        let out = validate_bindings(&items, &all_local(), &no_copies());
+        let [ParsingError::LinkTargetEndpoint(error)] = out.errors.as_slice() else {
+            panic!("{:?}", out.errors);
+        };
+        assert_eq!(error.problem, EndpointProblem::OnNode);
+    }
+
     /// Rule 6: a copy filling a once-per-copy slot with two of its own
     /// instances is refused, naming both by the ids its fragment wrote.
     #[test]
@@ -2157,9 +2422,9 @@ mod tests {
         assert_eq!(
             out.errors[0].to_string(),
             "`the_camera` fills `cons1.links.cameras` from outside any copy, and every member of \
-             `cameras` belongs to a copy. Add the instance from the launcher's `adjustments` under \
-             the copy's option, with `add_links: { cameras: [\"<id>\"] }` on `cons1`, and drop it \
-             from `cons1`'s `links`"
+             `cameras` belongs to a copy. Add it from the launcher's `adjustments` under the copy's \
+             option, with `add_links: { cameras: [\"<target>\"] }` on `cons1`, and drop it from \
+             `cons1`'s `links`"
         );
     }
 

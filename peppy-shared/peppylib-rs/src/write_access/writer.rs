@@ -5,7 +5,7 @@ use super::follow::WriteFollow;
 use crate::error::{Error, Result};
 use crate::runtime::CancellationToken;
 use config::runtime::ProducerRef;
-use config::write_access::{TurnId, WriteEndpoint, WriterRef};
+use config::write_access::{ContractEndpoint, TurnId, WriterRef};
 use core_node_api::encoding::WriteAcquireResponse;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -20,6 +20,28 @@ const ACQUIRE_TRIES: u32 = 2;
 /// it, up to [`MAX_RELEASE_DELAY`].
 const FIRST_RELEASE_DELAY: Duration = Duration::from_millis(100);
 const MAX_RELEASE_DELAY: Duration = Duration::from_secs(5);
+
+/// The waits between the tries to give something back to a daemon.
+#[derive(Debug)]
+pub(super) struct ReleaseDelay(Duration);
+
+impl Default for ReleaseDelay {
+    fn default() -> Self {
+        Self(FIRST_RELEASE_DELAY)
+    }
+}
+
+impl ReleaseDelay {
+    /// Waits before the next try. Answers `false` once the node stops.
+    pub(super) async fn wait_unless(&mut self, shutdown: &CancellationToken) -> bool {
+        let delay = self.0;
+        self.0 = (delay * 2).min(MAX_RELEASE_DELAY);
+        tokio::select! {
+            () = tokio::time::sleep(delay) => true,
+            () = shutdown.cancelled() => false,
+        }
+    }
+}
 
 /// The attempts of one process. They count up over all its endpoints, so the
 /// attempts on each one count up too.
@@ -68,7 +90,7 @@ impl EndpointWriter {
         }
     }
 
-    pub fn endpoint(&self) -> &WriteEndpoint {
+    pub fn endpoint(&self) -> &ContractEndpoint {
         self.follow.endpoint()
     }
 
@@ -111,7 +133,7 @@ impl EndpointWriter {
                 claim.forget();
                 Err(Error::WriteAccessHeld {
                     endpoint: self.endpoint().to_string(),
-                    holder,
+                    holder: Box::new(holder),
                 })
             }
             WriteAcquireResponse::Refused(reason) => {
@@ -169,7 +191,7 @@ impl EndpointWriter {
 /// One attempt of a writer. Dropping it lets go of whatever the attempt got,
 /// and tells the daemon of the device until it confirms.
 struct Claim {
-    endpoint: WriteEndpoint,
+    endpoint: ContractEndpoint,
     writer: WriterRef,
     attempt: u64,
     daemon: Arc<dyn DeviceDaemon>,
@@ -226,17 +248,12 @@ impl Claim {
             (self.endpoint.clone(), self.writer.clone(), self.attempt);
         self.runtime.spawn(async move {
             let _confirmed = confirmed;
-            let mut delay = FIRST_RELEASE_DELAY;
-            loop {
-                let Err(error) = daemon.release(&endpoint, &writer, attempt).await else {
-                    return;
-                };
+            let mut delay = ReleaseDelay::default();
+            while let Err(error) = daemon.release(&endpoint, &writer, attempt).await {
                 tracing::debug!("the release of {endpoint} is not confirmed: {error}");
-                tokio::select! {
-                    () = tokio::time::sleep(delay) => {}
-                    () = shutdown.cancelled() => return,
+                if !delay.wait_unless(&shutdown).await {
+                    return;
                 }
-                delay = (delay * 2).min(MAX_RELEASE_DELAY);
             }
         });
         wait
@@ -261,10 +278,10 @@ pub struct WriteGrant {
 
 impl WriteGrant {
     pub fn device(&self) -> &ProducerRef {
-        &self.claim.endpoint.device
+        self.claim.endpoint.device()
     }
 
-    pub fn endpoint(&self) -> &WriteEndpoint {
+    pub fn endpoint(&self) -> &ContractEndpoint {
         &self.claim.endpoint
     }
 

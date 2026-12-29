@@ -9,10 +9,10 @@ use crate::messaging::{
 use crate::types::Payload;
 use config::node::{QoSProfile, TopicRetention, WriteAccess};
 use config::runtime::ProducerRef;
-use config::write_access::{WriteEndpoint, WriteState, WriterRef};
+use config::write_access::{ContractEndpoint, EndpointState, WriterRef};
 use core_node_api::encoding::{
-    WriteAck, WriteAdmissionRequest, WriteAdmissionResponse, WriteStateChange,
-    WriteTurnUpdateRequest,
+    EndpointStateChange, EndpointUpdateRequest, LinkAck, WriteAdmissionRequest,
+    WriteAdmissionResponse,
 };
 use core_node_api::{ServiceId, TopicId, names};
 use std::time::Duration;
@@ -33,26 +33,21 @@ impl DeviceCalls {
         Self { messenger, daemon }
     }
 
-    /// Installs the turn of `state` at the device, which runs as `node`.
+    /// Installs `state` at the device, which runs as `node`.
     pub async fn install(
         &self,
         node: SenderTarget,
-        endpoint: &WriteEndpoint,
-        state: &WriteState,
+        endpoint: &ContractEndpoint,
+        state: &EndpointState,
     ) -> Result<()> {
-        let request = WriteTurnUpdateRequest {
-            contract: endpoint.contract.clone(),
+        let request = EndpointUpdateRequest {
+            endpoint: endpoint.name().clone(),
             state: state.clone(),
         };
         let answer = self
-            .call(
-                node,
-                endpoint,
-                ServiceId::WriteTurnUpdate,
-                request.encode()?,
-            )
+            .call(node, endpoint, ServiceId::EndpointUpdate, request.encode()?)
             .await?;
-        WriteAck::decode(&answer)?;
+        LinkAck::decode(&answer)?;
         Ok(())
     }
 
@@ -61,13 +56,13 @@ impl DeviceCalls {
     pub async fn admit(
         &self,
         node: SenderTarget,
-        endpoint: &WriteEndpoint,
+        endpoint: &ContractEndpoint,
         writer: &WriterRef,
         access: WriteAccess,
     ) -> std::result::Result<(), String> {
         let asked = async {
             let request = WriteAdmissionRequest {
-                contract: endpoint.contract.clone(),
+                endpoint: endpoint.name().clone(),
                 writer: writer.clone(),
                 access,
             };
@@ -79,7 +74,7 @@ impl DeviceCalls {
         asked.await.unwrap_or_else(|error| {
             Err(format!(
                 "`{}` does not say whether it takes {writer}: {error}",
-                endpoint.device.instance_id
+                endpoint.device().instance_id
             ))
         })
     }
@@ -87,7 +82,7 @@ impl DeviceCalls {
     async fn call(
         &self,
         node: SenderTarget,
-        endpoint: &WriteEndpoint,
+        endpoint: &ContractEndpoint,
         service: ServiceId,
         request: Payload,
     ) -> Result<Vec<u8>> {
@@ -97,7 +92,7 @@ impl DeviceCalls {
             &self.daemon.instance_id,
             node,
             service.name(),
-            ServiceTarget::Producer(&endpoint.device),
+            ServiceTarget::Producer(&endpoint.device().instance()),
             request,
             DEVICE_TIMEOUT,
         )
@@ -108,11 +103,11 @@ impl DeviceCalls {
 
 /// Tells every follower the changes of the endpoints of one daemon.
 #[derive(Debug, Clone)]
-pub struct TurnNews {
+pub struct StateNews {
     publisher: TopicPublisher,
 }
 
-impl TurnNews {
+impl StateNews {
     pub async fn declare(messenger: &MessengerHandle, daemon: &ProducerRef) -> Result<Self> {
         let publisher = TopicMessenger::declare_publisher(
             messenger,
@@ -120,7 +115,7 @@ impl TurnNews {
             &daemon.instance_id,
             SenderTarget::node(&daemon.core_node, names::CORE_NODE_TAG)?,
             None,
-            TopicId::WriteTurns.name(),
+            TopicId::EndpointStates.name(),
             QoSProfile::Reliable,
             TopicRetention::LiveOnly,
         )
@@ -128,8 +123,8 @@ impl TurnNews {
         Ok(Self { publisher })
     }
 
-    pub async fn tell(&self, endpoint: &WriteEndpoint, state: &WriteState) -> Result<()> {
-        let change = WriteStateChange {
+    pub async fn tell(&self, endpoint: &ContractEndpoint, state: &EndpointState) -> Result<()> {
+        let change = EndpointStateChange {
             endpoint: endpoint.clone(),
             state: state.clone(),
         };

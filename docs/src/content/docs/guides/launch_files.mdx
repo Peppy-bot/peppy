@@ -457,7 +457,7 @@ Places the instance on one of the logical machine links declared under `core_nod
 
 Wires every `depends_on` slot declared by the node, keyed by `link_id`:
 
-- **Producer slots** (`depends_on.nodes` / `depends_on.contracts`): target producer instance ID (scalar for `one` / `zero_or_one`, array for `one_or_more` / `zero_or_more`). A slot that [commands its producers](/advanced_guides/two_way_contracts/) is linked the same way; the launch refuses two writers of one producer that exclude each other.
+- **Producer slots** (`depends_on.nodes` / `depends_on.contracts`): target producer instance ID (scalar for `one` / `zero_or_one`, array for `one_or_more` / `zero_or_more`). A contract slot also takes `"<instance>/<slot>"` for an instance that implements the contract at several slots, and `"<instance>/<slot>/<endpoint>"` for [one of several named endpoints](/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint) of a slot. A slot that [commands its producers](/advanced_guides/two_way_contracts/) is linked the same way; the launch refuses two writers of one producer that exclude each other.
 - **Pairing participant slots** (`depends_on.pairings`): peer instance ID as `"<peer>"` or `"<peer>/<peer_link_id>"` when the peer has multiple matching slots (scalar or array matching cardinality).
 - **Observer slots** (`depends_on.pairing_observers`): source instance ID as `"<source>"` or `"<source>/<source_link_id>"` (scalar or array matching cardinality, preserving order).
 
@@ -995,6 +995,7 @@ An option fragment can declare its own nested `components` (cardinality `one` or
 An axis with `cardinality: "zero_or_more"` or `"one_or_more"` runs as **copies**: named deployments of an option (such as multiple robots sharing one simulation or fleet stack).
 
 - Every instance defined in the copy's fragment is automatically prefixed with `<copy_name>_` (for example, `backbone_inst` inside copy `alpha` becomes `alpha_backbone_inst`). Links between the copy's own instances follow the prefix; links to shared stack instances (like `simulation_inst`) keep their unprefixed IDs.
+- A link from a copy to a [named endpoint](/advanced_guides/named_endpoints/#the-parts-of-a-robot) of a shared stack instance names the part of the robot alone, and Peppy puts the copy before it: `simulation_inst/rgb_cameras/wrist_left` in the fragment is `simulation_inst/rgb_cameras/alpha.wrist_left` in the copy `alpha`. A join whose link names a part that the robot does not have is refused and undone, with the parts that it has.
 - The unprefixed fragment ID is also the public member name on a [per-robot MCP surface](/advanced_guides/mcp/#per-robot-surfaces) (so renaming it in a fragment changes the name MCP clients pass).
 - **`zero_or_more`**: launches with 0 or more copies; you can add copies at launch (`--join`) or live (`peppy stack join`) and remove any copy (`peppy stack remove`).
 - **`one_or_more`**: requires at least 1 copy at launch (listed in `deployments` or passed via `--join`) and refuses removing the last copy.

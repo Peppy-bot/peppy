@@ -63,10 +63,11 @@ fn process_table() -> sysinfo::System {
     .expect("sysinfo reads the process table of Linux and macOS")
 }
 
-/// True if a process exists and is not a zombie; matches the daemon's own
-/// liveness definition (sysinfo, status != Zombie), so tests agree with what
-/// `node_stop`/teardown consider "gone". A libc `kill(pid, 0)` check would
-/// report a reaped-but-unwaited zombie as still running.
+/// True if a process exists and is not a zombie. It reads the process table,
+/// which also has the processes that a node forked: they are no children of
+/// the test, so the daemon's own check, which asks for the exit of a child,
+/// has no answer for them. A libc `kill(pid, 0)` check would report an
+/// exited but unreaped process as still running.
 pub(crate) fn is_process_running(pid: u32) -> bool {
     let system = process_table();
     match system.process(sysinfo::Pid::from_u32(pid)) {

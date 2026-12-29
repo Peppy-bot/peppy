@@ -14,6 +14,7 @@ mod robot_membership;
 
 use crate::internal::launcher::{Joinable, PreparedLauncher, UnitSelection, VacantReason};
 use config::node::{DaemonTargetDependency, DependsOn};
+use config::runtime::{EndpointRef, Name};
 use core_node_api::names;
 use peppy_codec::contract::{PeppyContract, PeppyContractParser};
 use peppy_mcp_catalog::{DaemonInterfaceRef, ExposureBundle, McpExposure, ResolvedInterface};
@@ -74,6 +75,12 @@ impl DaemonInterface {
     /// The interface as messages name it: `name:tag`.
     pub fn label(self) -> String {
         format!("{}:{}", self.name(), self.tag())
+    }
+
+    /// The endpoint that a daemon serves the interface at.
+    pub fn endpoint(self) -> EndpointRef {
+        let name = Name::new(self.name()).expect("a daemon interface has a wire-safe name");
+        EndpointRef::of_daemon_interface(name)
     }
 
     /// The interface's document in the contract format, as compiled in.

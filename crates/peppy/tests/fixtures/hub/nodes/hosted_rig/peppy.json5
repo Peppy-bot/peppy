@@ -1,0 +1,32 @@
+{
+  peppy_schema: "node/v1",
+  manifest: {
+    name: "hosted_rig",
+    tag: "v1",
+    description: ["A test node."],
+    depends_on: {
+      contracts: [
+        { name: "robot_attachment", tag: "v1", link_id: "simulation" },
+        // Linked before the rig attaches, so the endpoint does not exist yet
+        // when the node starts.
+        { name: "limb_motion", tag: "v1", link_id: "limb" }
+      ]
+    },
+    labels: ["robot"]
+  },
+  execution: {
+    language: "python",
+    build_cmd: ["uv", "sync", "--no-editable"],
+    run_cmd: ["./.venv/bin/python", "-m", "hosted_rig"]
+  },
+  interfaces: {
+    topics: { consumes: [{ link_id: "limb", name: "limb_state" }] },
+    services: { consumes: [{ link_id: "limb", name: "nudge" }] },
+    actions: {
+      consumes: [
+        { link_id: "simulation", name: "attach" },
+        { link_id: "limb", name: "move_to" }
+      ]
+    }
+  }
+}

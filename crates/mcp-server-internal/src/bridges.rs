@@ -7,6 +7,7 @@
 //! target is a call of that interface as any other. Each call of a member
 //! with the mark `moves_robot` keeps the fleet rules (see [`crate::moves`]).
 
+use crate::fleet::producer_at;
 use crate::moves::{
     ANSWER_BOUND, MarkedGoal, MarkedSurface, MoveRefused, MoveRules, follow_unwaited_goal, goal_end,
 };
@@ -502,7 +503,7 @@ impl Route {
     /// a per-robot surface, the producer bound to the target on a fixed one.
     fn producer_of(&self, target: &str, recipient: Recipient) -> ProducerRef {
         match recipient {
-            Recipient::Member(member) => ProducerRef::new(member.core_node, member.instance_id),
+            Recipient::Member(member) => producer_at(member),
             Recipient::BoundProducer => (self.bound_producer)(target),
         }
     }

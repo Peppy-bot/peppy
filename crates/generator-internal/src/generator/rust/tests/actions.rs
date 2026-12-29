@@ -862,6 +862,7 @@ fn an_exposed_contract_action_declares_the_kinds_of_its_contract() {
         link_id: "arm".to_string(),
         contract_name: "arm_contract".to_string(),
         contract_tag: "v2".to_string(),
+        cardinality: Cardinality::One,
         failure_kinds: reach_failure_kinds(),
     };
     let mut generator = RustGenerator::new();

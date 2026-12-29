@@ -114,15 +114,21 @@ async fn topic_native_roundtrip() {
 async fn topic_contract_roundtrip() {
     let _lock = HONEZ_SERIAL.lock().await;
     let target = SenderTarget::contract("manipulator", "v1-rc2").expect("valid target");
-    let sender = TopicWireSender::new("core_pub", "pub_inst", target.clone(), None, "joint_states")
-        .expect("valid wire fields");
+    let sender = TopicWireSender::new(
+        "core_pub",
+        "pub_inst",
+        target.clone(),
+        Some("arms.alpha.left"),
+        "joint_states",
+    )
+    .expect("valid wire fields");
     let receiver = TopicWireReceiver::new(
         "core_sub",
         "sub_inst",
         Some("core_pub"),
         Some("pub_inst"),
         Some(target),
-        None,
+        Some("arms.alpha.left"),
         "joint_states",
     )
     .expect("valid wire fields");
@@ -142,7 +148,8 @@ async fn topic_contract_roundtrip() {
 async fn a_command_to_a_device_arrives_with_its_turn() {
     let _lock = HONEZ_SERIAL.lock().await;
     let contract = SenderTarget::contract("drive_link", "v1").expect("valid target");
-    let device = ProducerRef::new("core_robot", "backbone_inst");
+    let device = ProducerRef::new("core_robot", "backbone_inst")
+        .at("drive".parse().expect("a valid endpoint"));
     let mut instance =
         HonezAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
             .await
@@ -276,9 +283,8 @@ async fn run_service_roundtrip(sender: ServiceWireSender) {
         .await
         .unwrap();
 
-    // Server: wait for the request and verify the producer-bound link_id.
+    // Server: wait for the request.
     let incoming = next_request(&queryable, "the service request").await;
-    assert_eq!(incoming.link_id, pmi::DEFAULT_LINK_ID);
     assert_eq!(incoming.kind, ServiceQueryKind::UserRequest);
 
     // Server: respond via the token.
@@ -413,7 +419,6 @@ async fn action_goal_feedback_result() {
 
     // Server: receive goal request, respond.
     let goal_request = next_request(&goal_queryable, "the goal request").await;
-    assert_eq!(goal_request.link_id, pmi::DEFAULT_LINK_ID);
     goal_request
         .token
         .respond_response(Payload::from_bytes(Bytes::from_static(b"goal_accepted")))
@@ -430,12 +435,7 @@ async fn action_goal_feedback_result() {
     // Server publishes feedback for the goal.
     let feedback_pub = instance
         .messenger()
-        .declare_action_feedback_publisher(
-            &server,
-            pmi::DEFAULT_LINK_ID,
-            goal_id,
-            PublisherQoS::Important,
-        )
+        .declare_action_feedback_publisher(&server, goal_id, PublisherQoS::Important)
         .unwrap();
     feedback_pub
         .publish(Bytes::from_static(b"progress=0.5"))

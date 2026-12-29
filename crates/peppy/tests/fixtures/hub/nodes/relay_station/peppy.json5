@@ -1,0 +1,32 @@
+{
+  peppy_schema: "node/v1",
+  manifest: {
+    name: "relay_station",
+    tag: "v1",
+    description: ["A test node."],
+    implements: [
+      { name: "relay", tag: "v1", link_id: "left" },
+      { name: "relay", tag: "v1", link_id: "right" }
+    ],
+    depends_on: {
+      contracts: [
+        { name: "relay", tag: "v1", link_id: "next", cardinality: "zero_or_more" }
+      ]
+    },
+    labels: ["relay"]
+  },
+  execution: {
+    language: "python",
+    build_cmd: ["uv", "sync", "--no-editable"],
+    run_cmd: ["./.venv/bin/python", "-m", "relay_station"]
+  },
+  interfaces: {
+    services: {
+      exposes: [
+        { link_id: "left", name: "answer" },
+        { link_id: "right", name: "answer" }
+      ],
+      consumes: [{ link_id: "next", name: "answer" }]
+    }
+  }
+}

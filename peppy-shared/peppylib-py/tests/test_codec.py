@@ -47,7 +47,7 @@ TOOLS_DIR = Path(__file__).resolve().parents[2] / "peppy-config-model" / "tools"
 CORE_NODE = "codec_core"
 PROVIDER_ID = "arm_provider"
 CLIENT_ID = "codec_client"
-PROVIDER = ProducerRef(CORE_NODE, PROVIDER_ID)
+PROVIDER = ProducerRef(CORE_NODE, PROVIDER_ID, "arm")
 
 ARM = """// A note for the maintainers, which no reader gets.
 {
@@ -317,7 +317,11 @@ async def test_the_service_client_calls_a_service_of_the_contract(arm):
         provider = await MessengerHandle.from_host_port(router.host, router.port)
         client = await MessengerHandle.from_host_port(router.host, router.port)
         service = await ServiceMessenger.listen(
-            provider, CORE_NODE, PROVIDER_ID, SenderTarget.contract("arm", "v1"), "home"
+            provider,
+            CORE_NODE,
+            PROVIDER_ID,
+            SenderTarget.contract("arm", "v1").at("arm"),
+            "home",
         )
 
         received = []
@@ -386,7 +390,7 @@ async def test_the_action_client_follows_a_goal_to_its_result_and_cancels_one(ar
             provider,
             CORE_NODE,
             PROVIDER_ID,
-            SenderTarget.contract("arm", "v1"),
+            SenderTarget.contract("arm", "v1").at("arm"),
             "move",
             True,
         )
@@ -445,11 +449,12 @@ async def test_the_topic_consumer_reads_the_retained_message_of_a_topic(arm):
             "state",
             QoSProfile.Standard,
             TopicRetention.latest(1),
+            "arm",
         )
         state = {"mode": "moving", "joints": [{"angle": 0.25}, {"angle": -1.0}]}
         await publisher.publish(codec.encode(state))
 
-        producer = ProducerRef(CORE_NODE, f"{PROVIDER_ID}_{test_id}")
+        producer = ProducerRef(CORE_NODE, f"{PROVIDER_ID}_{test_id}", "arm")
         consumer = await TopicConsumer.subscribe(
             client, CORE_NODE, CLIENT_ID, arm, "state", producer
         )

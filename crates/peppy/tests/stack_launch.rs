@@ -32,6 +32,17 @@ use super::common::{
     write_node_config_for_helper,
 };
 
+/// The producer that a contract slot is bound to: the instance, at the slot of
+/// `implements` that offers the contract.
+fn producer_at(
+    core_node: &str,
+    instance_id: &str,
+    implements: &str,
+) -> config::runtime::ProducerRef {
+    config::runtime::ProducerRef::new(core_node, instance_id)
+        .at(implements.parse().expect("an endpoint"))
+}
+
 /// The `run_cmd` of an emulated node that snapshots the boot config the
 /// daemon handed it (the file `PEPPY_RUNTIME_CONFIG` names) to `dump`, then
 /// keeps alive until `instances` drops.
@@ -1394,9 +1405,11 @@ async fn stack_launch_resolves_implements_binding_with_real_contract_doc() {
     let consumer_config = expect_runtime_config(consumer_config, "consumer", &consumer_dump);
     assert_eq!(
         consumer_config.node_instance.slot_bindings.get(link_id),
-        Some(&config::runtime::BoundProducers::from(
-            config::runtime::ProducerRef::new(&core_node_name, producer_instance_id),
-        )),
+        Some(&config::runtime::BoundProducers::from(producer_at(
+            &core_node_name,
+            producer_instance_id,
+            "cam"
+        ),)),
         "contract dep `{link_id}` should resolve to the implementing producer's instance \
          stamped with the daemon's core_node",
     );
@@ -1845,9 +1858,11 @@ async fn stack_launch_binds_contract_slots_in_both_directions() {
             .node_instance
             .slot_bindings
             .get(controller_link_id),
-        Some(&config::runtime::BoundProducers::from(
-            config::runtime::ProducerRef::new(&core_node_name, arm_instance_id),
-        )),
+        Some(&config::runtime::BoundProducers::from(producer_at(
+            &core_node_name,
+            arm_instance_id,
+            "state_out"
+        ),)),
         "arm_controller's `{controller_link_id}` interface slot should materialize with \
          the bound producer's full wire address",
     );
@@ -1855,9 +1870,11 @@ async fn stack_launch_binds_contract_slots_in_both_directions() {
     let arm_config = expect_runtime_config(arm_config, "robot_arm", &arm_dump);
     assert_eq!(
         arm_config.node_instance.slot_bindings.get(arm_link_id),
-        Some(&config::runtime::BoundProducers::from(
-            config::runtime::ProducerRef::new(&core_node_name, controller_instance_id),
-        )),
+        Some(&config::runtime::BoundProducers::from(producer_at(
+            &core_node_name,
+            controller_instance_id,
+            "cmd_out"
+        ),)),
         "robot_arm's `{arm_link_id}` interface slot should materialize with the bound \
          producer's full wire address",
     );
@@ -2025,9 +2042,11 @@ async fn stack_launch_binds_one_zero_or_one_instance_and_vacates_another() {
     let bound_config = expect_runtime_config(bound_config, "bound instance", &bound_dump);
     assert_eq!(
         bound_config.node_instance.slot_bindings.get(link_id),
-        Some(&config::runtime::BoundProducers::from(
-            config::runtime::ProducerRef::new(&core_node_name, producer_instance_id),
-        )),
+        Some(&config::runtime::BoundProducers::from(producer_at(
+            &core_node_name,
+            producer_instance_id,
+            "cam_out"
+        ),)),
         "the linked instance's `{link_id}` slot must carry the implementing producer's full \
          wire address",
     );

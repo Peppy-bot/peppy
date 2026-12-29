@@ -25,12 +25,14 @@ use super::scaffold::sanitize_rust_module_name;
 use super::topics::{qos_profile_tokens, retention_tokens};
 use super::write_access::CommandSchema;
 use super::{
-    ResultDecoder, ResultOutcomeTokens, RustGenerator, build_result_outcome, identifiers,
-    render_tokens,
+    ResultDecoder, ResultOutcomeTokens, RustGenerator, build_result_outcome, doc_attrs,
+    identifiers, render_tokens,
 };
 use crate::error::Result;
 use crate::generator::naming::{claim_sanitized_name, sanitize_node_display_name, to_camel_case};
-use crate::generator::types::{DeviceSlot, InterfaceArtifact, InterfaceKind, scoped_schema_key};
+use crate::generator::types::{
+    ContractOrigin, DeviceSlot, InterfaceArtifact, InterfaceKind, scoped_schema_key,
+};
 use config::node::Cardinality;
 use proc_macro2::{Ident, Span, TokenStream};
 use quote::quote;
@@ -46,6 +48,10 @@ pub(super) fn render(generator: &mut RustGenerator, registry: &TestGenRegistry) 
     let mut owners: HashMap<String, String> = HashMap::new();
     for spec in &registry.own.emitted {
         let (artifact, member) = render_emitted_topic(generator, &node_name, &node_tag, spec)?;
+        generator.push_section(artifact);
+        let Some(member) = member else {
+            continue;
+        };
         // The field ident is origin-scoped (contract-backed topics share
         // leaf names across links), so it doubles as the uniqueness key.
         claim_sanitized_name(
@@ -54,7 +60,6 @@ pub(super) fn render(generator: &mut RustGenerator, registry: &TestGenRegistry) 
             "fixtures emitted",
             &spec.name,
         )?;
-        generator.push_section(artifact);
         emitted_members.push(member);
     }
 
@@ -86,7 +91,7 @@ pub(super) fn render(generator: &mut RustGenerator, registry: &TestGenRegistry) 
 fn own_target_expr(
     node_name: &str,
     node_tag: &str,
-    origin: Option<&crate::generator::types::ContractOrigin>,
+    origin: Option<&ContractOrigin>,
 ) -> TokenStream {
     match origin {
         Some(origin) => target_expr(&TargetSpec::Contract {
@@ -100,6 +105,52 @@ fn own_target_expr(
     }
 }
 
+/// How a fixture that has the `harness` addresses a surface of the node.
+struct NodeAddress {
+    /// The parameter that names the endpoint at a slot that offers several, or
+    /// nothing.
+    param: TokenStream,
+    /// The doc lines of `param`, after the ones of the function.
+    doc: TokenStream,
+    /// The statement that binds `producer`, in a function that returns a
+    /// `crate::Result`.
+    producer: TokenStream,
+}
+
+impl NodeAddress {
+    fn of(origin: Option<&ContractOrigin>) -> Self {
+        let Some(origin) = origin else {
+            return Self {
+                param: TokenStream::new(),
+                doc: TokenStream::new(),
+                producer: quote!(let producer = harness.node_producer_ref();),
+            };
+        };
+        let link_id = origin.link_id.as_str();
+        if !origin.offers_named_endpoints() {
+            return Self {
+                param: TokenStream::new(),
+                doc: TokenStream::new(),
+                producer: quote!(let producer = harness.node_endpoint(#link_id)?;),
+            };
+        }
+        let doc = doc_attrs(&[
+            "",
+            "`endpoint` names one of the endpoints of the slot: `<copy>.<part>`, or",
+            "`<part>` outside a robot copy.",
+        ]);
+        let format = format!("{link_id}/{{endpoint}}");
+        Self {
+            param: quote!(endpoint: &str,),
+            doc: quote!(#( #doc )*),
+            producer: quote! {
+                let endpoint = format!(#format);
+                let producer = harness.node_endpoint(&endpoint)?;
+            },
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // emitted topics
 // ---------------------------------------------------------------------------
@@ -109,14 +160,20 @@ struct EmittedMember {
     module: TokenStream,
     topic: String,
     origin_target: TokenStream,
+    /// The slot whose one endpoint emits the topic, or `None` for a topic of
+    /// the node itself.
+    slot: Option<String>,
 }
 
+/// The fixture of an emitted topic. The harness subscribes to the topics that
+/// the node emits as long as it runs, which the member stands for; a test
+/// subscribes to the ones of an endpoint that the node opens.
 fn render_emitted_topic(
     generator: &mut RustGenerator,
     node_name: &str,
     node_tag: &str,
     spec: &EmittedSpec,
-) -> Result<(InterfaceArtifact, EmittedMember)> {
+) -> Result<(InterfaceArtifact, Option<EmittedMember>)> {
     let topic_name = spec.name.as_str();
     let fn_name = identifiers::rust_identifier_or(topic_name, "topic");
     let schema_key = scoped_schema_key(spec.origin.as_ref(), &fn_name);
@@ -139,11 +196,105 @@ fn render_emitted_topic(
         &deserialize_ident,
     )?;
 
-    let doc = format!(
-        "Typed observation of the node's emitted topic `{topic_name}`: the harness \
-         subscribes before the node boots (pinned to the node's identity) and barriers \
-         on the subscription, so the node's very first publish is captured."
-    );
+    let named_by_the_test = spec
+        .origin
+        .as_ref()
+        .is_some_and(ContractOrigin::offers_named_endpoints);
+    let doc = if named_by_the_test {
+        format!(
+            "Typed observation of the topic `{topic_name}`, which the node emits at each \
+             endpoint of its slot that it opens."
+        )
+    } else {
+        format!(
+            "Typed observation of the node's emitted topic `{topic_name}`: the harness \
+             subscribes before the node boots (pinned to the node's identity) and barriers \
+             on the subscription, so the node's very first publish is captured."
+        )
+    };
+    let open = |session: TokenStream| {
+        quote! {
+            peppylib::TopicMessenger::subscribe(
+                #session,
+                #FIXTURE_CORE_NODE,
+                #FIXTURE_INSTANCE_ID,
+                #target,
+                #topic_name,
+                &producer,
+                #qos,
+                #retention,
+                peppylib::messaging::TopicBuffer::KeepLatest,
+            )
+            .await?
+        }
+    };
+    let (reader_field, subscribe) = if named_by_the_test {
+        let NodeAddress {
+            param,
+            doc,
+            producer,
+        } = NodeAddress::of(spec.origin.as_ref());
+        let open = open(quote!(harness.session()));
+        (
+            quote! {
+                /// The mocked reader of this subscription.
+                _reader: peppylib::testing::HarnessReader,
+            },
+            quote! {
+                /// Subscribes to this topic at one endpoint, also before the node
+                /// opens it, and links a mocked reader to the endpoint for as long
+                /// as the subscription is kept.
+                #doc
+                pub async fn subscribe(
+                    harness: &crate::fixtures::harness::Harness,
+                    #param
+                ) -> crate::Result<Subscription> {
+                    #producer
+                    let inner = #open;
+                    harness
+                        .wait_publisher_ready(&peppylib::testing::PublisherReadiness {
+                            target: #target,
+                            link_id: producer
+                                .endpoint
+                                .as_ref()
+                                .map(peppylib::messaging::EndpointRef::to_wire_segment),
+                            peer: None,
+                            device: None,
+                            topic: #topic_name.to_string(),
+                        })
+                        .await?;
+                    let reader = harness.reader_as(#FIXTURE_INSTANCE_ID, &endpoint).await?;
+                    Ok(Subscription { inner, _reader: reader })
+                }
+            },
+        )
+    } else {
+        let producer = if let Some(origin) = &spec.origin {
+            let link_id = origin.link_id.as_str();
+            quote!(peppylib::testing::node_endpoint(node_instance_id, #link_id)?)
+        } else {
+            quote! {
+                peppylib::messaging::ProducerRef::new(
+                    peppylib::testing::STANDALONE_CORE_NODE,
+                    node_instance_id,
+                )
+            }
+        };
+        let open = open(quote!(session));
+        (
+            TokenStream::new(),
+            quote! {
+                pub(crate) async fn subscribe(
+                    session: &peppylib::MessengerHandle,
+                    node_instance_id: &str,
+                ) -> crate::Result<Subscription> {
+                    let producer = #producer;
+                    let inner = #open;
+                    Ok(Subscription { inner })
+                }
+            },
+        )
+    };
     let module = quote! {
         #![doc = #doc]
 
@@ -155,30 +306,10 @@ fn render_emitted_topic(
         /// never hold up the other messages to the harness's session.
         pub struct Subscription {
             inner: peppylib::messaging::Subscription,
+            #reader_field
         }
 
-        pub(crate) async fn subscribe(
-            session: &peppylib::MessengerHandle,
-            node_instance_id: &str,
-        ) -> crate::Result<Subscription> {
-            let producer = peppylib::messaging::ProducerRef::new(
-                peppylib::testing::STANDALONE_CORE_NODE,
-                node_instance_id,
-            );
-            let inner = peppylib::TopicMessenger::subscribe(
-                session,
-                #FIXTURE_CORE_NODE,
-                #FIXTURE_INSTANCE_ID,
-                #target,
-                #topic_name,
-                &producer,
-                #qos,
-                #retention,
-                peppylib::messaging::TopicBuffer::KeepLatest,
-            )
-            .await?;
-            Ok(Subscription { inner })
-        }
+        #subscribe
 
         impl Subscription {
             /// Awaits the node's next message on this topic; `Ok(None)` once
@@ -213,18 +344,20 @@ fn render_emitted_topic(
     // it is the whole path of this module under `crate::fixtures`.
     let segments: Vec<&str> = module_path.iter().map(String::as_str).collect();
     let production_path = production_module("fixtures", &segments);
+    let member = (!named_by_the_test).then(|| EmittedMember {
+        field,
+        module: production_path,
+        topic: topic_name.to_string(),
+        origin_target: target.clone(),
+        slot: spec.origin.as_ref().map(|origin| origin.link_id.clone()),
+    });
     Ok((
         InterfaceArtifact {
             module_path,
             kind: InterfaceKind::Fixture,
             code_output: render_tokens(&module),
         },
-        EmittedMember {
-            field,
-            module: production_path,
-            topic: topic_name.to_string(),
-            origin_target: own_target_expr(node_name, node_tag, spec.origin.as_ref()),
-        },
+        member,
     ))
 }
 
@@ -239,9 +372,14 @@ fn render_commands(generator: &mut RustGenerator, slot: &DeviceSlot) -> Result<(
         let production = production_module("consumed_topics", &[link_id, topic_name]);
         let schema = CommandSchema::of_device(&slot.origin, topic);
         let publisher = render_command_publisher(generator, &schema, topic)?;
+        let linked_by = if slot.offers_named_endpoints() {
+            "`Harness::device`"
+        } else {
+            "`Harness::devices`"
+        };
         let doc = format!(
             "Typed commands to the node on `{topic_name}`: a mocked writer sends them, \
-             which `Harness::devices` links to the node."
+             which {linked_by} links to the node."
         );
         generator.push_section(InterfaceArtifact {
             module_path: vec![
@@ -352,6 +490,11 @@ fn render_exposed_service(
          from the fixture session, pinned to the node under test, gating on reachability \
          first (the fixture session is a fresh caller)."
     );
+    let NodeAddress {
+        param: endpoint_param,
+        doc: endpoint_doc,
+        producer,
+    } = NodeAddress::of(spec.origin.as_ref());
     let module = quote! {
         #![doc = #doc]
 
@@ -364,12 +507,14 @@ fn render_exposed_service(
         /// bounds the reachability gate and the poll individually. An error
         /// reply of the node is `Error::ServiceFailed`: `Failure::of` reads
         /// its failure.
+        #endpoint_doc
         pub async fn poll(
             harness: &crate::fixtures::harness::Harness,
+            #endpoint_param
             #request_param
             timeout: std::time::Duration,
         ) -> crate::Result<#return_ty> {
-            let producer = harness.node_producer_ref();
+            #producer
             peppylib::testing::wait_service_reachable(
                 harness.session(),
                 #FIXTURE_CORE_NODE,
@@ -573,6 +718,11 @@ fn render_exposed_action(
          the full goal lifecycle from the fixture session, pinned to the node under \
          test, gating on reachability first."
     );
+    let NodeAddress {
+        param: endpoint_param,
+        doc: endpoint_doc,
+        producer,
+    } = NodeAddress::of(spec.origin.as_ref());
     let module = quote! {
         #![doc = #doc]
 
@@ -597,13 +747,15 @@ fn render_exposed_action(
 
         /// Sends a goal to the node and decodes the admission reply. The
         /// handle keeps up to `feedback_bound` unread feedback messages.
+        #endpoint_doc
         pub async fn send_goal(
             harness: &crate::fixtures::harness::Harness,
+            #endpoint_param
             #goal_param
             feedback_bound: peppylib::messaging::FeedbackBound,
             timeout: std::time::Duration,
         ) -> crate::Result<GoalHandle> {
-            let producer = harness.node_producer_ref();
+            #producer
             peppylib::testing::wait_action_reachable(
                 harness.session(),
                 #FIXTURE_CORE_NODE,
@@ -774,6 +926,11 @@ fn render_harness(
         let module = &member.module;
         let topic = member.topic.as_str();
         let target = &member.origin_target;
+        let link_id = if let Some(slot) = &member.slot {
+            quote!(Some(#slot.to_string()))
+        } else {
+            quote!(None)
+        };
         emitted_fields.push(quote!(pub #field: #module::Subscription));
         emitted_subscribes.push(quote! {
             let #field = #module::subscribe(&session, &instance_id).await?;
@@ -782,7 +939,7 @@ fn render_harness(
         parts.publisher_readiness.push(quote! {
             publisher_readiness.push(peppylib::testing::PublisherReadiness {
                 target: #target,
-                link_id: None,
+                link_id: #link_id,
                 peer: None,
                 device: None,
                 topic: #topic.to_string(),
@@ -837,6 +994,7 @@ fn render_harness(
         binding: devices_binding,
         teardown: devices_teardown,
     } = render_device_fixtures(&registry.own.devices);
+    let endpoint_methods = render_endpoint_methods(registry);
 
     let parameters_seed = quote! {
         if let Some(parameters) = &config.parameters {
@@ -1093,6 +1251,8 @@ fn render_harness(
                 )
             }
 
+            #endpoint_methods
+
             /// Whether the node's `setup` has returned.
             pub fn setup_finished(&self) -> bool {
                 self.core.setup_finished()
@@ -1127,8 +1287,79 @@ fn render_harness(
     render_tokens(&tokens)
 }
 
+/// The methods of the harness that address an endpoint of the node, for a node
+/// that implements a contract.
+fn render_endpoint_methods(registry: &TestGenRegistry) -> TokenStream {
+    if !registry.own.implements_a_contract() {
+        return TokenStream::new();
+    }
+    let device = if registry
+        .own
+        .devices
+        .iter()
+        .any(DeviceSlot::offers_named_endpoints)
+    {
+        quote! {
+            /// The endpoint `name` that the node has open, as the device of the
+            /// mocked writers that `writer_as` links to it. `name` is the one of
+            /// [`Harness::node_endpoint`].
+            pub fn device(&self, name: &str) -> crate::Result<peppylib::testing::HarnessDevice> {
+                self.core.device(&self.session, name)
+            }
+        }
+    } else {
+        TokenStream::new()
+    };
+    let emits_at_named_endpoints = registry.own.emitted.iter().any(|topic| {
+        topic
+            .origin
+            .as_ref()
+            .is_some_and(ContractOrigin::offers_named_endpoints)
+    });
+    let wait_publisher_ready = if emits_at_named_endpoints {
+        quote! {
+            pub(crate) async fn wait_publisher_ready(
+                &self,
+                probe: &peppylib::testing::PublisherReadiness,
+            ) -> crate::Result<()> {
+                self.core.wait_publisher_ready(probe).await
+            }
+        }
+    } else {
+        TokenStream::new()
+    };
+    quote! {
+        /// The address of the endpoint `name` of the node under test: `<slot>`
+        /// at an implementation slot that offers one endpoint, and
+        /// `<slot>/<endpoint>` at one that offers several.
+        pub fn node_endpoint(
+            &self,
+            name: &str,
+        ) -> crate::Result<peppylib::messaging::ProducerRef> {
+            peppylib::testing::node_endpoint(&self.instance_id, name)
+        }
+
+        /// Links the mocked reader `instance_id` to the endpoint `name` of the
+        /// node, also before the node opens it, for as long as the answer is
+        /// kept: `DeviceEndpoint::is_linked` answers whether one is linked.
+        /// `name` is the one of [`Harness::node_endpoint`].
+        pub async fn reader_as(
+            &self,
+            instance_id: &str,
+            name: &str,
+        ) -> crate::Result<peppylib::testing::HarnessReader> {
+            self.core.reader_as(instance_id, name).await
+        }
+
+        #device
+
+        #wait_publisher_ready
+    }
+}
+
 /// What the contracts that the node implements add to its harness when their
-/// consumers emit topics. Empty for every other node.
+/// consumers emit topics: a device for each slot that offers one endpoint.
+/// Empty for every other node.
 #[derive(Default)]
 struct DeviceFixtures {
     items: TokenStream,
@@ -1139,17 +1370,20 @@ struct DeviceFixtures {
 }
 
 fn render_device_fixtures(slots: &[DeviceSlot]) -> DeviceFixtures {
-    if slots.is_empty() {
+    let mut slots = slots
+        .iter()
+        .filter(|slot| !slot.offers_named_endpoints())
+        .peekable();
+    if slots.peek().is_none() {
         return DeviceFixtures::default();
     }
     let (fields, inits): (Vec<_>, Vec<_>) = slots
-        .iter()
         .map(|slot| {
             let link_id = slot.origin.link_id.as_str();
             let field = Ident::new(&sanitize_rust_module_name(link_id), Span::call_site());
             (
                 quote!(pub #field: peppylib::testing::HarnessDevice),
-                quote!(#field: core.device(&session, #link_id).await?),
+                quote!(#field: core.device(&session, #link_id)?),
             )
         })
         .unzip();
@@ -1177,6 +1411,61 @@ fn render_device_fixtures(slots: &[DeviceSlot]) -> DeviceFixtures {
     }
 }
 
+/// How a test names the mocks of a dependency slot in the `Config`: by the
+/// target of the link to each one at a contract slot, whose producers are
+/// endpoints, and by its instance id at a node slot.
+struct MockNaming {
+    by_target: bool,
+}
+
+impl MockNaming {
+    fn of(target: &TargetSpec) -> Self {
+        Self {
+            by_target: target.is_at_an_endpoint(),
+        }
+    }
+
+    /// Declares the knob that names the mock of a slot that holds one at most,
+    /// which only a contract slot has.
+    fn declare_sole_knob(&self, parts: &mut HarnessParts, link_id: &str) -> Option<Ident> {
+        if !self.by_target {
+            return None;
+        }
+        let field = suffixed_rust_identifier(link_id, "target");
+        let doc = format!(
+            "The mock producer of the `{link_id}` dependency slot, written as a launcher \
+             writes the target of a link: `<instance_id>/<slot>/<endpoint>`, or an instance \
+             id alone. For nodes that read the name of an endpoint."
+        );
+        parts.config_fields.push(quote! {
+            #[doc = #doc]
+            pub #field: Option<String>
+        });
+        parts.config_defaults.push(quote!(#field: None));
+        Some(field)
+    }
+
+    /// The knob that names the mocks of a slot that holds several, with its
+    /// doc.
+    fn set_knob(&self, link_id: &str, count_field: &Ident) -> (Ident, String) {
+        if self.by_target {
+            let doc = format!(
+                "Explicit mock producers for the `{link_id}` dependency slot, overriding \
+                 `{count_field}` when non-empty. Each is written as a launcher writes the \
+                 target of a link: `<instance_id>/<slot>/<endpoint>`, or an instance id \
+                 alone. For nodes that classify producers by name."
+            );
+            return (suffixed_rust_identifier(link_id, "targets"), doc);
+        }
+        let doc = format!(
+            "Explicit instance ids for the `{link_id}` mock producers, \
+             overriding `{count_field}` when non-empty. For nodes that \
+             classify producers by instance name."
+        );
+        (suffixed_rust_identifier(link_id, "instance_ids"), doc)
+    }
+}
+
 /// The harness parts of one dependency slot: its mock (one, an optional
 /// one or a set, per the slot's cardinality), the binding seeded for it and
 /// the readiness of every service and action the mock serves.
@@ -1189,11 +1478,30 @@ fn render_dep_harness_parts(
     let field = Ident::new(&sanitize_rust_module_name(link_id), Span::call_site());
     let module = production_module("mock", &["deps", link_id]);
     let target = target_expr(&spec.target);
+    let naming = MockNaming::of(&spec.target);
+    // The wire identity of the mock that the `&str` expression `mock` names,
+    // and the producer that the node's slot is seeded with for it.
+    let producer_of = |mock: &TokenStream| {
+        if naming.by_target {
+            quote!(#module::producer_ref_for(#mock)?)
+        } else {
+            quote!(#module::producer_ref_for(#mock))
+        }
+    };
+    let seeded_as = |mock: &TokenStream| {
+        if naming.by_target {
+            let producer = producer_of(mock);
+            quote!(#producer.link_target())
+        } else {
+            quote!(#mock)
+        }
+    };
 
     // One ServiceReadiness entry per served interface per mock instance,
     // probed from the node's session before its setup runs; services first,
     // then actions, mirroring the mock's member layout.
-    let service_entries = |instance_expr: &TokenStream| -> Vec<TokenStream> {
+    let service_entries = |mock: &TokenStream| -> Vec<TokenStream> {
+        let producer = producer_of(mock);
         spec.services
             .iter()
             .map(|service| {
@@ -1213,7 +1521,7 @@ fn render_dep_harness_parts(
                     service_readiness.push(peppylib::testing::ServiceReadiness {
                         target: #target,
                         name: #name.to_string(),
-                        producer: #module::producer_ref_for(#instance_expr),
+                        producer: #producer,
                         kind: #kind,
                     });
                 }
@@ -1226,7 +1534,8 @@ fn render_dep_harness_parts(
         .and_then(|commands| commands.written.as_ref());
     // One PublisherReadiness entry per command that the node sends, per mock
     // instance: the mock subscribes before the node exists.
-    let command_entries = |instance_expr: &TokenStream| -> Vec<TokenStream> {
+    let command_entries = |mock: &TokenStream| -> Vec<TokenStream> {
+        let device = producer_of(mock);
         written
             .iter()
             .flat_map(|written| &written.topics)
@@ -1237,7 +1546,7 @@ fn render_dep_harness_parts(
                         target: #target,
                         link_id: None,
                         peer: None,
-                        device: Some(#module::producer_ref_for(#instance_expr)),
+                        device: Some(#device),
                         topic: #topic_name.to_string(),
                     });
                 }
@@ -1247,13 +1556,13 @@ fn render_dep_harness_parts(
     // Every readiness entry of one mock instance, inside what `wrap` puts
     // around the entries of its slot.
     let push_readiness = |parts: &mut HarnessParts,
-                          instance_expr: TokenStream,
+                          mock: &TokenStream,
                           wrap: &dyn Fn(&[TokenStream]) -> TokenStream| {
-        let services = service_entries(&instance_expr);
+        let services = service_entries(mock);
         if !services.is_empty() {
             parts.service_readiness.push(wrap(&services));
         }
-        let commands = command_entries(&instance_expr);
+        let commands = command_entries(mock);
         if !commands.is_empty() {
             parts.publisher_readiness.push(wrap(&commands));
         }
@@ -1276,21 +1585,31 @@ fn render_dep_harness_parts(
         }}
     };
 
+    // The mock of a slot that holds one at most, which a test can name at a
+    // contract slot.
+    let sole_mock = |parts: &mut HarnessParts| -> TokenStream {
+        let Some(name) = naming.declare_sole_knob(parts, link_id) else {
+            return quote!(#module::MOCK_INSTANCE_ID);
+        };
+        parts.mock_starts.push(quote! {
+            let #name = config.#name.as_deref().unwrap_or(#module::MOCK_INSTANCE_ID);
+        });
+        quote!(#name)
+    };
+
     match spec.cardinality {
         Cardinality::One => {
-            push_readiness(
-                parts,
-                quote!(#module::MOCK_INSTANCE_ID),
-                &|entries| quote! { #( #entries )* },
-            );
+            let mock = sole_mock(parts);
+            push_readiness(parts, &mock, &|entries| quote! { #( #entries )* });
             mocks.fields.push(quote!(pub #field: #module::Mock));
-            let start = started(quote!(#module::Mock::start(&router).await?));
+            let start = started(quote!(#module::Mock::start_as(&router, #mock).await?));
             parts.mock_starts.push(quote!(let #field = #start;));
+            let seeded = seeded_as(&mock);
             parts.seeding.push(quote! {
                 standalone = standalone.with_bound_producer(
                     #link_id,
                     #module::MOCK_CORE_NODE,
-                    #module::MOCK_INSTANCE_ID,
+                    #seeded,
                 );
             });
             mocks.inits.push(field);
@@ -1301,7 +1620,8 @@ fn render_dep_harness_parts(
                  an empty binding)."
             );
             let vacant_field = declare_vacant_knob(parts, link_id, &vacant_doc);
-            push_readiness(parts, quote!(#module::MOCK_INSTANCE_ID), &|entries| {
+            let mock = sole_mock(parts);
+            push_readiness(parts, &mock, &|entries| {
                 quote! {
                     if !config.#vacant_field {
                         #( #entries )*
@@ -1309,7 +1629,7 @@ fn render_dep_harness_parts(
                 }
             });
             mocks.fields.push(quote!(pub #field: Option<#module::Mock>));
-            let start = started(quote!(#module::Mock::start(&router).await?));
+            let start = started(quote!(#module::Mock::start_as(&router, #mock).await?));
             parts.mock_starts.push(quote! {
                 let #field = if config.#vacant_field {
                     None
@@ -1317,6 +1637,7 @@ fn render_dep_harness_parts(
                     Some(#start)
                 };
             });
+            let seeded = seeded_as(&mock);
             parts.seeding.push(quote! {
                 if config.#vacant_field {
                     standalone = standalone.with_vacant_producer_slot(#link_id);
@@ -1324,7 +1645,7 @@ fn render_dep_harness_parts(
                     standalone = standalone.with_bound_producer(
                         #link_id,
                         #module::MOCK_CORE_NODE,
-                        #module::MOCK_INSTANCE_ID,
+                        #seeded,
                     );
                 }
             });
@@ -1337,17 +1658,12 @@ fn render_dep_harness_parts(
                 "How many mock producer instances to start and bind for the \
                  `{link_id}` dependency slot."
             );
-            let ids_field = suffixed_rust_identifier(link_id, "instance_ids");
-            let ids_doc = format!(
-                "Explicit instance ids for the `{link_id}` mock producers, \
-                 overriding `{count_field}` when non-empty. For nodes that \
-                 classify producers by instance name."
-            );
-            let ids_local = suffixed_rust_identifier(link_id, "member_ids");
-            push_readiness(parts, quote!(member_instance_id), &|entries| {
+            let (names_field, names_doc) = naming.set_knob(link_id, &count_field);
+            let names_local = suffixed_rust_identifier(link_id, "member_names");
+            push_readiness(parts, &quote!(member), &|entries| {
                 quote! {
-                    for member_instance_id in &#ids_local {
-                        let member_instance_id = member_instance_id.as_str();
+                    for member in &#names_local {
+                        let member = member.as_str();
                         #( #entries )*
                     }
                 }
@@ -1357,35 +1673,35 @@ fn render_dep_harness_parts(
                 pub #count_field: usize
             });
             parts.config_fields.push(quote! {
-                #[doc = #ids_doc]
-                pub #ids_field: Vec<String>
+                #[doc = #names_doc]
+                pub #names_field: Vec<String>
             });
             parts
                 .config_defaults
                 .push(quote!(#count_field: #default_count));
-            parts.config_defaults.push(quote!(#ids_field: Vec::new()));
+            parts.config_defaults.push(quote!(#names_field: Vec::new()));
             mocks.fields.push(quote!(pub #field: Vec<#module::Mock>));
-            let start =
-                started(quote!(#module::Mock::start_as(&router, member_instance_id).await?));
+            let start = started(quote!(#module::Mock::start_as(&router, member).await?));
             parts.mock_starts.push(quote! {
-                let #ids_local: Vec<String> = if config.#ids_field.is_empty() {
+                let #names_local: Vec<String> = if config.#names_field.is_empty() {
                     (0..config.#count_field)
                         .map(|index| format!("{}-{}", #module::MOCK_INSTANCE_ID, index))
                         .collect()
                 } else {
-                    config.#ids_field.clone()
+                    config.#names_field.clone()
                 };
                 let mut #field = Vec::new();
-                for member_instance_id in &#ids_local {
+                for member in &#names_local {
                     #field.push(#start);
                 }
             });
+            let seeded = seeded_as(&quote!(member));
             parts.seeding.push(quote! {
-                for member_instance_id in &#ids_local {
+                for member in &#names_local {
                     standalone = standalone.with_bound_producer(
                         #link_id,
                         #module::MOCK_CORE_NODE,
-                        member_instance_id.clone(),
+                        #seeded,
                     );
                 }
             });

@@ -39,8 +39,9 @@ use config::{
     runtime::Name,
     schema::PeppySchema,
 };
+use core_node_api::encoding::ArtifactVersion;
 use core_node_api::{ActionId, ServiceId, TopicId};
-use daemon_config::consts::{PEPPY_GIT_TAG, PeppyDirs, peppy_build};
+use daemon_config::consts::{NoArtifactVersion, PEPPY_GIT_TAG, PeppyDirs, peppy_build};
 use futures::future::{BoxFuture, FutureExt, select_all, try_join_all};
 use names_generator2::get_random;
 use node_stack::NodeStack;
@@ -132,6 +133,11 @@ pub struct CoreNodeArguments {
     /// The bounds on the answers to the requests the daemon sends its nodes
     /// and the peer daemons: [`ReplyBounds::DEFAULT`] for a daemon.
     pub reply_bounds: ReplyBounds,
+    /// The version of the OCI registry artifacts that the daemon publishes
+    /// and pulls, or why it uses no registry:
+    /// [`artifact_version`](daemon_config::consts::artifact_version) for a
+    /// daemon.
+    pub artifact_version: std::result::Result<ArtifactVersion, NoArtifactVersion>,
 }
 
 impl CoreNodeArguments {
@@ -229,6 +235,8 @@ pub struct CoreNode {
     /// Settle window the boot presence claim holds its candidacy open before
     /// committing; see [`CoreNodeArguments::name_claim_settle`].
     name_claim_settle: Duration,
+    /// The content that the daemon reads in its repositories.
+    content_version: repo::ContentVersion,
     /// Daemon-global messaging mode + subscriber buffer sizes, read once at startup.
     /// Injected into every spawned node's runtime config (see `node::run`).
     peppy_config: daemon_config::peppy_config::PeppyConfig,
@@ -259,7 +267,7 @@ pub struct CoreNode {
     /// instance is rejected rather than silently re-registering listeners.
     started: AtomicBool,
     /// Who writes to the devices of this daemon, and the links of its writers.
-    write_access: Arc<node::WriteAccessCoordinator>,
+    contract_links: Arc<node::ContractLinkCoordinator>,
     /// The keys of this boot and of the clients of the daemon. The session
     /// signs the calls of the daemon with the key of its boot and checks the
     /// sender of every call that it receives.
@@ -435,6 +443,10 @@ impl CoreNode {
         let name_claim_settle = arguments.name_claim_settle;
         let time_source = arguments.time_source.clone();
         let reply_bounds = arguments.reply_bounds;
+        let content_version = repo::ContentVersion {
+            build: peppy_build(),
+            artifacts: arguments.artifact_version.clone(),
+        };
 
         let node_config = NodeConfig {
             peppy_schema: PeppySchema::NodeV1,
@@ -477,6 +489,7 @@ impl CoreNode {
             .with_publish_settings(node_stack::PublishSettings {
                 repository: peppy_config.publish_repository.clone(),
                 config_source: daemon_config::peppy_config::config_source(&peppy_dirs),
+                version: content_version.artifacts.clone(),
             })
             .with_log_exporter(log_exporter)
             .with_time_source(time_source)
@@ -501,7 +514,7 @@ impl CoreNode {
                 Arc::clone(&node_stack),
             )));
 
-        let write_access = Arc::new(node::WriteAccessCoordinator::new(
+        let contract_links = Arc::new(node::ContractLinkCoordinator::new(
             Arc::clone(&node_stack),
             messenger.clone(),
             config::runtime::ProducerRef::new(
@@ -526,6 +539,7 @@ impl CoreNode {
             clock_publish_interval,
             heartbeat_interval,
             name_claim_settle,
+            content_version,
             peppy_config,
             namespace,
             host_addresses,
@@ -535,7 +549,7 @@ impl CoreNode {
             slice_ownership,
             clock_watches,
             started: AtomicBool::new(false),
-            write_access,
+            contract_links,
             keys,
         }
     }
@@ -550,7 +564,7 @@ impl CoreNode {
     /// serve runner can call it after its shutdown-signal branch fires while the
     /// core node's own future is still pinned. See
     /// [`node::teardown_all_instances`]. The daemons of the other machines learn
-    /// that the writers of this one are gone.
+    /// that the consumers of this one are gone.
     pub async fn teardown_node_stack(&self) {
         teardown_all_instances(
             &self.messenger,
@@ -559,7 +573,7 @@ impl CoreNode {
             &self.node_stack,
         )
         .await;
-        self.write_access.clear().await;
+        self.contract_links.clear().await;
     }
 
     /// Withdraw this core node's liveliness declaration explicitly, while the
@@ -740,12 +754,21 @@ impl CoreNode {
                 Arc::clone(&self.slice_ownership),
             )
             .boxed(),
+            ServiceId::CallLinks => node::listen_for_call_links(
+                &self.messenger,
+                ctx.core_node_name,
+                self.instance_id(),
+                self.node_name(),
+                Arc::clone(&self.node_stack),
+            )
+            .boxed(),
             ServiceId::StackList => stack::listen_for_stack_list(
                 &self.messenger,
                 ctx.core_node_name,
                 self.instance_id(),
                 self.node_name(),
                 Arc::clone(&self.node_stack),
+                Arc::clone(&self.contract_links),
                 Arc::clone(&self.slice_ownership),
             )
             .boxed(),
@@ -849,6 +872,7 @@ impl CoreNode {
                 self.instance_id(),
                 self.node_name(),
                 Arc::clone(&self.node_stack),
+                Arc::clone(&self.contract_links),
                 self.node_startup_timeout,
             )
             .boxed(),
@@ -858,6 +882,7 @@ impl CoreNode {
                 self.instance_id(),
                 self.node_name(),
                 Arc::clone(&self.node_stack),
+                Arc::clone(&self.contract_links),
             )
             .boxed(),
             ServiceId::NodeStop => node::listen_for_node_stop(
@@ -877,6 +902,7 @@ impl CoreNode {
                 self.instance_id(),
                 self.node_name(),
                 self.peppy_dirs.clone(),
+                self.content_version.artifacts.clone(),
                 ctx.raw_calls.clone(),
             )
             .boxed(),
@@ -886,6 +912,7 @@ impl CoreNode {
                 self.instance_id(),
                 self.node_name(),
                 self.peppy_dirs.clone(),
+                self.content_version.clone(),
                 ctx.raw_calls.clone(),
             )
             .boxed(),
@@ -903,43 +930,58 @@ impl CoreNode {
                 self.instance_id(),
                 self.node_name(),
                 self.peppy_dirs.clone(),
+                self.content_version.clone(),
                 ctx.raw_calls.clone(),
             )
             .boxed(),
-            ServiceId::WriteLink => self.write_access(ctx).listen(id, node::answer_link).boxed(),
-            ServiceId::WriteUnlink => self
-                .write_access(ctx)
+            ServiceId::ContractLink => self
+                .contract_links(ctx)
+                .listen(id, node::answer_link)
+                .boxed(),
+            ServiceId::ContractUnlink => self
+                .contract_links(ctx)
                 .listen(id, node::answer_unlink)
                 .boxed(),
+            ServiceId::EndpointOffer => self
+                .contract_links(ctx)
+                .listen(id, node::answer_offer)
+                .boxed(),
+            ServiceId::EndpointWithdraw => self
+                .contract_links(ctx)
+                .listen(id, node::answer_withdraw)
+                .boxed(),
             ServiceId::WriteAcquire => self
-                .write_access(ctx)
+                .contract_links(ctx)
                 .listen(id, node::answer_acquire)
                 .boxed(),
             ServiceId::WriteRelease => self
-                .write_access(ctx)
+                .contract_links(ctx)
                 .listen(id, node::answer_release)
                 .boxed(),
-            ServiceId::WriteState => self
-                .write_access(ctx)
+            ServiceId::EndpointState => self
+                .contract_links(ctx)
                 .listen(id, node::answer_state)
                 .boxed(),
-            ServiceId::WriteFree => self.write_access(ctx).listen(id, node::answer_free).boxed(),
-            ServiceId::WriterLinked => self
-                .write_access(ctx)
-                .listen(id, node::answer_writer_linked)
+            ServiceId::WriteFree => self
+                .contract_links(ctx)
+                .listen(id, node::answer_free)
                 .boxed(),
-            ServiceId::NodeTopicStats | ServiceId::WriteAdmission | ServiceId::WriteTurnUpdate => {
+            ServiceId::ConsumerLinked => self
+                .contract_links(ctx)
+                .listen(id, node::answer_consumer_linked)
+                .boxed(),
+            ServiceId::NodeTopicStats | ServiceId::WriteAdmission | ServiceId::EndpointUpdate => {
                 return Err(NotHostedHere::SpawnedNode);
             }
         })
     }
 
-    fn write_access<'a>(&'a self, ctx: &ListenerCtx<'a>) -> node::WriteAccessListener<'a> {
-        node::WriteAccessListener {
+    fn contract_links<'a>(&'a self, ctx: &ListenerCtx<'a>) -> node::ContractLinkListener<'a> {
+        node::ContractLinkListener {
             messenger: &self.messenger,
             core_node: ctx.core_node_name,
             instance_id: self.instance_id(),
-            coordinator: &self.write_access,
+            coordinator: &self.contract_links,
         }
     }
 
@@ -1048,6 +1090,7 @@ impl CoreNode {
                 self.instance_id(),
                 self.node_name(),
                 self.peppy_dirs.clone(),
+                self.content_version.clone(),
                 ctx.raw_calls.clone(),
             )
             .boxed(),
@@ -1086,11 +1129,11 @@ impl CoreNode {
             // The coordinator publishes each change as it makes it. The
             // publisher is declared at boot, so the first change finds the
             // followers that subscribed before it.
-            TopicId::WriteTurns => async {
-                self.write_access.declare_news().await?;
-                let shutdown_token = self.shutdown_token.clone();
+            TopicId::EndpointStates => async {
+                self.contract_links.declare_news().await?;
+                let contract_links = Arc::clone(&self.contract_links);
                 Ok(tokio::spawn(async move {
-                    shutdown_token.cancelled().await;
+                    contract_links.keep_devices_told().await;
                     Ok(())
                 }))
             }
@@ -1108,7 +1151,7 @@ impl CoreNode {
     async fn refresh_release_repositories_for_this_version(&self) {
         let outcome = repo::refresh_release_repositories_for_this_version(
             &self.peppy_dirs,
-            &peppy_build(),
+            &self.content_version,
             std::time::SystemTime::now(),
         )
         .await;
@@ -1244,7 +1287,7 @@ impl CoreNode {
                 core_node_name,
                 self.instance_id(),
             )),
-            Arc::clone(&self.write_access),
+            Arc::clone(&self.contract_links),
             Arc::new(node::RelationshipNotifier::new(
                 self.messenger.clone(),
                 core_node_name,

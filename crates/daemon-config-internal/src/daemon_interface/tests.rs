@@ -18,7 +18,7 @@ fn every_interface() -> Vec<ResolvedInterface<'static>> {
 
 fn reference(name: &str, tag: &str) -> DaemonInterfaceRef {
     DaemonInterfaceRef {
-        name: config::runtime::Name::new(name).expect("a name"),
+        name: Name::new(name).expect("a name"),
         tag: tag.to_owned(),
     }
 }

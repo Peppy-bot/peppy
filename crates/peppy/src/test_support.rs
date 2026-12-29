@@ -290,6 +290,7 @@ pub fn default_arguments() -> CoreNodeArguments {
         name_claim_settle: Duration::ZERO,
         time_source: core_node::TimeSource::System,
         reply_bounds: core_node::ReplyBounds::DEFAULT,
+        artifact_version: Err(daemon_config::consts::NoArtifactVersion::Untagged),
     }
 }
 

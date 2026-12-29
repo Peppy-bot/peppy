@@ -28,14 +28,16 @@ use super::type_mapping::{qos_profile_python, retention_python};
 use super::write_access::device_schema_key;
 use crate::error::Result;
 use crate::generator::naming::claim_sanitized_name;
-use crate::generator::types::{DeviceSlot, InterfaceArtifact, InterfaceKind, scoped_schema_key};
+use crate::generator::types::{
+    ContractOrigin, DeviceSlot, InterfaceArtifact, InterfaceKind, scoped_schema_key,
+};
 use config::node::{Cardinality, WriteAccess};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
 /// One `publisher_readiness.append(PublisherReadiness(...))` statement's
-/// source lines, for the mock that the topic addresses, if any.
+/// source lines, for the one that the topic addresses, if any.
 fn publisher_readiness_lines(
     target: &str,
     topic: &str,
@@ -53,17 +55,20 @@ fn publisher_readiness_lines(
             lines.push(format!("    peer={peer},"));
         }
         Some(Addressee::Device(device)) => lines.push(format!("    device={device},")),
+        Some(Addressee::ReadersOf(slot)) => lines.push(format!("    link_id={slot:?},")),
     }
     lines.push("))".to_string());
     lines
 }
 
-/// The mock that a topic of the node addresses, as Python expressions.
+/// Who a topic of the node addresses, as Python expressions.
 enum Addressee<'a> {
     /// The peer of the node's pairing slot `link_id`.
     Peer { link_id: &'a str, peer: &'a str },
     /// The device that the node writes to.
     Device(&'a str),
+    /// The readers of the endpoint of the implementation slot.
+    ReadersOf(&'a str),
 }
 
 /// `attr=local` kwargs for one mocks group: every local binding is the
@@ -90,8 +95,11 @@ pub(super) fn render(
     let mut owners: HashMap<String, String> = HashMap::new();
     for spec in &registry.own.emitted {
         let (artifact, member) = render_emitted_topic(generator, &node_name, &node_tag, spec)?;
-        claim_sanitized_name(&mut owners, &member.attr, "fixtures emitted", &spec.name)?;
         generator.push_section(artifact);
+        let Some(member) = member else {
+            continue;
+        };
+        claim_sanitized_name(&mut owners, &member.attr, "fixtures emitted", &spec.name)?;
         emitted_members.push(member);
     }
 
@@ -155,7 +163,7 @@ fn sync_time_node_dir(to_path: &Path) -> String {
 /// as the production module of that interface nests.
 fn own_surface_module_path(
     category: &str,
-    origin: Option<&crate::generator::types::ContractOrigin>,
+    origin: Option<&ContractOrigin>,
     name: &str,
 ) -> Vec<String> {
     let mut module_path = vec![category.to_string()];
@@ -168,11 +176,7 @@ fn own_surface_module_path(
 
 /// The node's own publish/serve identity for a surface, baked at generation
 /// time: its contract target when contract-routed, else the manifest target.
-fn own_target_expr(
-    node_name: &str,
-    node_tag: &str,
-    origin: Option<&crate::generator::types::ContractOrigin>,
-) -> String {
+fn own_target_expr(node_name: &str, node_tag: &str, origin: Option<&ContractOrigin>) -> String {
     match origin {
         Some(origin) => target_python_expr(&TargetSpec::Contract {
             name: origin.contract_name.clone(),
@@ -182,6 +186,44 @@ fn own_target_expr(
             name: node_name.to_string(),
             tag: node_tag.to_string(),
         }),
+    }
+}
+
+/// How a fixture that has the `harness` addresses a surface of the node.
+struct NodeAddress {
+    /// The parameter that names the endpoint at a slot that offers several, or
+    /// nothing.
+    param: &'static str,
+    /// What the docstring of the function says about `param`, with a leading
+    /// space, or nothing.
+    doc: &'static str,
+    /// The `peppylib.ProducerRef`.
+    producer: String,
+}
+
+impl NodeAddress {
+    fn of(origin: Option<&ContractOrigin>) -> Self {
+        let Some(origin) = origin else {
+            return Self {
+                param: "",
+                doc: "",
+                producer: "harness.node_producer_ref()".to_string(),
+            };
+        };
+        let link_id = origin.link_id.as_str();
+        if !origin.offers_named_endpoints() {
+            return Self {
+                param: "",
+                doc: "",
+                producer: format!("harness.node_endpoint({link_id:?})"),
+            };
+        }
+        Self {
+            param: ", endpoint: str",
+            doc: " `endpoint` names one of the endpoints of the slot: `<copy>.<part>`, or \
+                  `<part>` outside a robot copy.",
+            producer: format!("harness.node_endpoint(f\"{link_id}/{{endpoint}}\")"),
+        }
     }
 }
 
@@ -202,14 +244,20 @@ struct EmittedMember {
     module: String,
     topic: String,
     target_expr: String,
+    /// The slot whose one endpoint emits the topic, or `None` for a topic of
+    /// the node itself.
+    slot: Option<String>,
 }
 
+/// The fixture of an emitted topic. The harness subscribes to the topics that
+/// the node emits as long as it runs, which the member stands for; a test
+/// subscribes to the ones of an endpoint that the node opens.
 fn render_emitted_topic(
     generator: &mut PythonGenerator,
     node_name: &str,
     node_tag: &str,
     spec: &EmittedSpec,
-) -> Result<(InterfaceArtifact, EmittedMember)> {
+) -> Result<(InterfaceArtifact, Option<EmittedMember>)> {
     let topic_name = spec.name.as_str();
     // Same key the Python production module registered, so the codec lands
     // on the identical capnp file.
@@ -238,66 +286,137 @@ fn render_emitted_topic(
         "_deserialize_message",
     )?;
 
-    builder.py(r#"
-class Subscription:
-    """A held subscription to the node's emissions on this topic.
+    let named_by_the_test = spec
+        .origin
+        .as_ref()
+        .is_some_and(ContractOrigin::offers_named_endpoints);
+    builder.block("class Subscription:", |builder| {
+        builder.py(r#"
+"""A held subscription to the node's emissions on this topic.
 
-    It keeps the newest messages the test has not read, up to the queue size of
-    the topic's QoS tier, or its retention depth when that is larger: when the
-    queue is full, a new message drops the oldest unread one. A test can leave it
-    unread, and its unread messages never hold up the other messages to the
-    harness's session.
-    """
-
-    def __init__(self, inner) -> None:
-        self._inner = inner
-
-    async def next(self) -> Optional[Message]:
-        """Awaits the node's next message on this topic; `None` once the fixture session closes."""
-        message = await self._inner.on_next_message()
-        if message is None:
-            return None
-        return _deserialize_message(message.payload)
+It keeps the newest messages the test has not read, up to the queue size of
+the topic's QoS tier, or its retention depth when that is larger: when the
+queue is full, a new message drops the oldest unread one. A test can leave it
+unread, and its unread messages never hold up the other messages to the
+harness's session.
+"""
 "#);
+        builder.blank_line();
+        if named_by_the_test {
+            builder.py(r#"
+def __init__(self, inner, reader) -> None:
+    self._inner = inner
+    self._reader = reader
+
+def stop(self) -> None:
+    """Ends the subscription and the link of its mocked reader to the endpoint."""
+    self._inner = None
+    self._reader.stop()
+"#);
+        } else {
+            builder.py(r"
+def __init__(self, inner) -> None:
+    self._inner = inner
+");
+        }
+        builder.blank_line();
+        builder.py(r#"
+async def next(self) -> Optional[Message]:
+    """Awaits the node's next message on this topic; `None` once the fixture session closes."""
+    message = await self._inner.on_next_message()
+    if message is None:
+        return None
+    return _deserialize_message(message.payload)
+"#);
+    });
     builder.blank_line();
 
-    builder.block(
-        "async def subscribe(session, node_instance_id: str) -> Subscription:",
-        |builder| {
-            builder.docstring(
-                "Opens the observation subscription, pinned to the node under test; the \
-                 harness calls this before the node boots and barriers on it, so the node's \
-                 very first publish is captured.",
-            );
-            builder.line(
-                "producer = peppylib.ProducerRef(peppylib.testing.STANDALONE_CORE_NODE, node_instance_id)",
-            );
-            builder.call(
-                "inner = await peppylib.TopicMessenger.subscribe(",
-                &[
-                    "session,",
-                    "FIXTURE_CORE_NODE,",
-                    "FIXTURE_INSTANCE_ID,",
-                    &format!("{target},"),
-                    "TOPIC_NAME,",
-                    "producer,",
-                    &format!("{qos},"),
-                    &format!("retention={},", retention_python(spec.retention)),
-                    "buffer=peppylib.TopicBuffer.KeepLatest,",
-                ],
-                ")",
-            );
-            builder.line("return Subscription(inner)");
-        },
-    );
+    let emit_open = |builder: &mut PythonCodeBuilder, session: &str| {
+        builder.call(
+            "inner = await peppylib.TopicMessenger.subscribe(",
+            &[
+                &format!("{session},"),
+                "FIXTURE_CORE_NODE,",
+                "FIXTURE_INSTANCE_ID,",
+                &format!("{target},"),
+                "TOPIC_NAME,",
+                "producer,",
+                &format!("{qos},"),
+                &format!("retention={},", retention_python(spec.retention)),
+                "buffer=peppylib.TopicBuffer.KeepLatest,",
+            ],
+            ")",
+        );
+    };
+    if named_by_the_test {
+        builder.add_import("import peppylib.testing");
+        let NodeAddress {
+            param,
+            doc,
+            producer,
+        } = NodeAddress::of(spec.origin.as_ref());
+        builder.block(
+            &format!("async def subscribe(harness{param}) -> Subscription:"),
+            |builder| {
+                builder.docstring(&format!(
+                    "Subscribes to this topic at one endpoint, also before the node opens it, \
+                     and links a mocked reader to the endpoint until `Subscription.stop`.{doc}"
+                ));
+                builder.line(&format!("producer = {producer}"));
+                emit_open(builder, "harness.session");
+                builder.call(
+                    "await harness._wait_publisher_ready(peppylib.testing.PublisherReadiness(",
+                    &[
+                        &format!("target={target},"),
+                        "topic=TOPIC_NAME,",
+                        "link_id=producer.endpoint.to_wire_segment(),",
+                    ],
+                    "))",
+                );
+                builder.line(
+                    "reader = await harness.reader_as(FIXTURE_INSTANCE_ID, str(producer.endpoint))",
+                );
+                builder.line("return Subscription(inner, reader)");
+            },
+        );
+    } else {
+        let producer = match &spec.origin {
+            Some(origin) => format!(
+                "peppylib.testing.node_endpoint(node_instance_id, {:?})",
+                origin.link_id
+            ),
+            None => "peppylib.ProducerRef(peppylib.testing.STANDALONE_CORE_NODE, node_instance_id)"
+                .to_string(),
+        };
+        builder.block(
+            "async def subscribe(session, node_instance_id: str) -> Subscription:",
+            |builder| {
+                builder.docstring(
+                    "Opens the observation subscription, pinned to the node under test; the \
+                     harness calls this before the node boots and barriers on it, so the node's \
+                     very first publish is captured.",
+                );
+                builder.line(&format!("producer = {producer}"));
+                emit_open(builder, "session");
+                builder.line("return Subscription(inner)");
+            },
+        );
+    }
 
     let module_path = own_surface_module_path("emitted_topics", spec.origin.as_ref(), topic_name);
     let module = production_module_path("fixtures", &module_path);
-    let doc = format!(
-        "Typed observation of the node's emitted topic `{topic_name}`: the harness \
-         subscribes before the node boots (pinned to the node's identity) and barriers \
-         on the subscription, so the node's very first publish is captured."
-    );
+    let doc = if named_by_the_test {
+        format!(
+            "Typed observation of the topic `{topic_name}`, which the node emits at each \
+             endpoint of its slot that it opens."
+        )
+    } else {
+        format!(
+            "Typed observation of the node's emitted topic `{topic_name}`: the harness \
+             subscribes before the node boots (pinned to the node's identity) and barriers \
+             on the subscription, so the node's very first publish is captured."
+        )
+    };
     let code = format!("\"\"\"{doc}\"\"\"\n\n{}", builder.build());
     Ok((
         InterfaceArtifact {
@@ -305,7 +424,7 @@ class Subscription:
             kind: InterfaceKind::Fixture,
             code_output: code,
         },
-        EmittedMember {
+        (!named_by_the_test).then(|| EmittedMember {
             // Contract-backed topics nest under their link_id in the tree;
             // the flat Emitted attr mirrors that scoping so same-name topics
             // from different links coexist.
@@ -318,7 +437,8 @@ class Subscription:
             module,
             topic: topic_name.to_string(),
             target_expr: target,
-        },
+            slot: spec.origin.as_ref().map(|origin| origin.link_id.clone()),
+        }),
     ))
 }
 
@@ -351,9 +471,14 @@ fn render_commands(generator: &mut PythonGenerator, slot: &DeviceSlot) -> Result
                 topic,
             },
         )?;
+        let linked_by = if slot.offers_named_endpoints() {
+            "`Harness.device`"
+        } else {
+            "`Harness.devices`"
+        };
         let doc = format!(
             "Typed commands to the node on `{topic_name}`: a mocked writer sends them, \
-             which `Harness.devices` links to the node."
+             which {linked_by} links to the node."
         );
         generator.push_section(InterfaceArtifact {
             module_path: vec![
@@ -442,16 +567,24 @@ fn render_exposed_service(
         "None"
     };
 
+    let NodeAddress {
+        param: endpoint_param,
+        doc: endpoint_doc,
+        producer,
+    } = NodeAddress::of(spec.origin.as_ref());
     builder.block(
-        &format!("async def poll(harness{request_param}, timeout: float) -> {return_ty}:"),
+        &format!(
+            "async def poll(harness{endpoint_param}{request_param}, timeout: float) -> {return_ty}:"
+        ),
         |builder| {
             builder.docstring(&format!(
                 "Polls the node's exposed service `{service_name}` once from the fixture \
                  session (a fresh, identity-explicit caller pinned to the node under test), \
                  gating on reachability first. `timeout` bounds the reachability gate and the \
-                 poll individually. An error reply of the node raises the member's `Failure`."
+                 poll individually. An error reply of the node raises the member's \
+                 `Failure`.{endpoint_doc}"
             ));
-            builder.line("producer = harness.node_producer_ref()");
+            builder.line(&format!("producer = {producer}"));
             builder.call(
                 "await peppylib.testing.wait_service_reachable(",
                 &[
@@ -739,20 +872,25 @@ return ResultResponse(
     } else {
         ""
     };
+    let NodeAddress {
+        param: endpoint_param,
+        doc: endpoint_doc,
+        producer,
+    } = NodeAddress::of(spec.origin.as_ref());
     builder.block(
         &format!(
-            "async def send_goal(harness{request_param}, timeout: float, \
+            "async def send_goal(harness{endpoint_param}{request_param}, timeout: float, \
              feedback_bound: Optional[int] = None) -> GoalHandle:"
         ),
         |builder| {
-            builder.docstring(
+            builder.docstring(&format!(
                 "Sends a goal to the node from the fixture session (a fresh, \
                  identity-explicit caller pinned to the node under test), gating on \
                  reachability first, and decodes the admission reply. The handle keeps \
                  up to `feedback_bound` unread feedback messages (None takes the \
-                 default of peppylib).",
-            );
-            builder.line("producer = harness.node_producer_ref()");
+                 default of peppylib).{endpoint_doc}"
+            ));
+            builder.line(&format!("producer = {producer}"));
             builder.call(
                 "await peppylib.testing.wait_action_reachable(",
                 &[
@@ -976,7 +1114,7 @@ fn render_harness(
         parts.publisher_readiness.push(publisher_readiness_lines(
             &member.target_expr,
             &member.topic,
-            None,
+            member.slot.as_deref().map(Addressee::ReadersOf).as_ref(),
         ));
         emitted_attrs.push(member.attr.clone());
     }
@@ -1058,6 +1196,7 @@ Mocks = peppylib.testing.Mocks
         .own
         .devices
         .iter()
+        .filter(|slot| !slot.offers_named_endpoints())
         .map(|slot| {
             let link_id = slot.origin.link_id.as_str();
             (sanitize_python_module_name(link_id), link_id)
@@ -1106,8 +1245,8 @@ def __init__(
     self._router = router
     #: The node-under-test's instance id.
     self.instance_id = instance_id
-    #: The node as the device of mocked writers, or `None` for a node that
-    #: takes no commands.
+    #: The node as the device of mocked writers, one per implementation slot
+    #: that takes commands at its one endpoint, or `None` without such a slot.
     self.devices = devices
 
 @property
@@ -1118,7 +1257,10 @@ def node_runner(self):
 def node_producer_ref(self) -> peppylib.ProducerRef:
     """The node-under-test's wire identity."""
     return peppylib.ProducerRef(self._core.bound_core_node(), self.instance_id)
-
+"#);
+        builder.blank_line();
+        emit_endpoint_methods(builder, registry);
+        builder.py(r#"
 def setup_finished(self) -> bool:
     """Whether the node's `setup` has returned."""
     return self._core.setup_finished()
@@ -1321,7 +1463,7 @@ if parameters is not None:
                         let devices: Vec<String> = device_slots
                             .iter()
                             .map(|(attr, link_id)| {
-                                format!("{attr}=await core.device(session, {link_id:?})")
+                                format!("{attr}=core.device(session, {link_id:?})")
                             })
                             .collect();
                         builder.line(&format!("devices=Devices({}),", devices.join(", ")));
@@ -1347,6 +1489,56 @@ raise
     format!("\"\"\"{doc}\"\"\"\n\n{}", builder.build())
 }
 
+/// The methods of the harness that address an endpoint of the node, for a node
+/// that implements a contract.
+fn emit_endpoint_methods(builder: &mut PythonCodeBuilder, registry: &TestGenRegistry) {
+    if !registry.own.implements_a_contract() {
+        return;
+    }
+    builder.py(r#"
+def node_endpoint(self, name: str) -> peppylib.ProducerRef:
+    """The address of the endpoint `name` of the node under test: `<slot>` at an
+    implementation slot that offers one endpoint, and `<slot>/<endpoint>` at one
+    that offers several."""
+    return peppylib.testing.node_endpoint(self.instance_id, name)
+
+async def reader_as(self, instance_id: str, name: str) -> peppylib.testing.HarnessReader:
+    """Links the mocked reader `instance_id` to the endpoint `name` of the node,
+    also before the node opens it, until `HarnessReader.stop`:
+    `DeviceEndpoint.is_linked` answers whether one is linked. `name` is the one of
+    `node_endpoint`."""
+    return await self._core.reader_as(instance_id, name)
+"#);
+    builder.blank_line();
+    if registry
+        .own
+        .devices
+        .iter()
+        .any(DeviceSlot::offers_named_endpoints)
+    {
+        builder.py(r#"
+def device(self, name: str) -> peppylib.testing.HarnessDevice:
+    """The endpoint `name` that the node has open, as the device of the mocked
+    writers that `writer_as` links to it. `name` is the one of `node_endpoint`."""
+    return self._core.device(self.session, name)
+"#);
+        builder.blank_line();
+    }
+    let emits_at_named_endpoints = registry.own.emitted.iter().any(|topic| {
+        topic
+            .origin
+            .as_ref()
+            .is_some_and(ContractOrigin::offers_named_endpoints)
+    });
+    if emits_at_named_endpoints {
+        builder.py(r"
+async def _wait_publisher_ready(self, probe: peppylib.testing.PublisherReadiness) -> None:
+    await self._core.wait_publisher_ready(probe)
+");
+        builder.blank_line();
+    }
+}
+
 /// The default of a set slot's instance-count kwarg: the fewest instances
 /// its cardinality admits.
 fn default_instance_count(cardinality: Cardinality) -> usize {
@@ -1356,35 +1548,125 @@ fn default_instance_count(cardinality: Cardinality) -> usize {
     }
 }
 
-/// Starts one mock per instance id of a dependency or observer set slot:
-/// the ids come from the `ids_kwarg` override when given, else `count_kwarg`
-/// of them are generated. `after_start` runs after each start, when `{local}`
-/// ends with the started mock. Returns the local holding the ids, which the
-/// slot's seeding iterates.
+/// Starts one mock per member of a dependency or observer set slot: the names
+/// of the members come from the `names_kwarg` override when given, else
+/// `count_kwarg` instance ids are generated. `after_start` runs after each
+/// start, when `{local}` ends with the started mock. Returns the local holding
+/// the names, which the slot's seeding iterates.
 fn push_instance_set_mock_starts(
     parts: &mut HarnessParts,
     alias: &str,
     local: &str,
     count_kwarg: &str,
-    ids_kwarg: &str,
+    names_kwarg: &str,
     after_start: Option<&str>,
 ) -> String {
-    let ids_local = format!("{local}_member_ids");
+    let names_local = format!("{local}_member_names");
     parts.mock_starts.push(format!(
-        "{ids_local} = list({ids_kwarg}) if {ids_kwarg} is not None else \
+        "{names_local} = list({names_kwarg}) if {names_kwarg} is not None else \
          [f\"{{{alias}.MOCK_INSTANCE_ID}}-{{index}}\" for index in range({count_kwarg})]"
     ));
     parts.mock_starts.push(format!("{local} = []"));
     parts
         .mock_starts
-        .push(format!("for member_instance_id in {ids_local}:"));
+        .push(format!("for member in {names_local}:"));
     parts.mock_starts.push(format!(
-        "    {local}.append(await {alias}.Mock.start(router, member_instance_id))"
+        "    {local}.append(await {alias}.Mock.start(router, member))"
     ));
     if let Some(statement) = after_start {
         parts.mock_starts.push(format!("    {statement}"));
     }
-    ids_local
+    names_local
+}
+
+/// How a test names the mocks of a dependency slot in `start`: by the target of
+/// the link to each one at a contract slot, whose producers are endpoints, and
+/// by its instance id at a node slot.
+struct MockNaming {
+    by_target: bool,
+}
+
+impl MockNaming {
+    fn of(target: &TargetSpec) -> Self {
+        Self {
+            by_target: target.is_at_an_endpoint(),
+        }
+    }
+
+    /// The name of the mock of a slot that holds one at most, as a Python
+    /// expression, after the `start` keyword that names it at a contract slot.
+    fn declare_sole(
+        &self,
+        parts: &mut HarnessParts,
+        link_id: &str,
+        attr: &str,
+        alias: &str,
+        local: &str,
+    ) -> String {
+        let default = format!("{alias}.MOCK_INSTANCE_ID");
+        if !self.by_target {
+            return default;
+        }
+        let kwarg = format!("{attr}_target");
+        parts.slot_kwargs.push(SlotKwarg {
+            name: kwarg.clone(),
+            default: "None".to_string(),
+            doc: format!(
+                "{kwarg}: the mock producer of the `{link_id}` dependency slot, written as a \
+                 launcher writes the target of a link: `<instance_id>/<slot>/<endpoint>`, or \
+                 an instance id alone. For nodes that read the name of an endpoint."
+            ),
+        });
+        let name = format!("{local}_target");
+        parts.mock_starts.push(format!(
+            "{name} = {kwarg} if {kwarg} is not None else {default}"
+        ));
+        name
+    }
+
+    /// The `start` keyword that names the mocks of a slot that holds several.
+    fn declare_set(
+        &self,
+        parts: &mut HarnessParts,
+        link_id: &str,
+        attr: &str,
+        count_kwarg: &str,
+    ) -> String {
+        let (kwarg, doc) = if self.by_target {
+            let kwarg = format!("{attr}_targets");
+            let doc = format!(
+                "{kwarg}: explicit mock producers for the `{link_id}` dependency slot, \
+                 overriding `{count_kwarg}` when given. Each is written as a launcher writes \
+                 the target of a link: `<instance_id>/<slot>/<endpoint>`, or an instance id \
+                 alone. For nodes that classify producers by name."
+            );
+            (kwarg, doc)
+        } else {
+            let kwarg = format!("{attr}_instance_ids");
+            let doc = format!(
+                "{kwarg}: explicit instance ids for the `{link_id}` mock producers, \
+                 overriding `{count_kwarg}` when given. For nodes that classify producers by \
+                 instance name."
+            );
+            (kwarg, doc)
+        };
+        parts.slot_kwargs.push(SlotKwarg {
+            name: kwarg.clone(),
+            default: "None".to_string(),
+            doc,
+        });
+        kwarg
+    }
+
+    /// What the node's slot is seeded with for the mock `name`, a Python
+    /// expression.
+    fn seeded_as(&self, alias: &str, name: &str) -> String {
+        if self.by_target {
+            format!("{alias}.producer_ref_for({name}).link_target()")
+        } else {
+            name.to_string()
+        }
+    }
 }
 
 /// The harness statements of one pairing slot: its mock start, its peer
@@ -1582,14 +1864,12 @@ fn render_observed_harness_parts(
                      classify sources by instance name."
                 ),
             });
-            let ids_local =
+            let names_local =
                 push_instance_set_mock_starts(parts, alias, local, &kwarg, &ids_kwarg, None);
-            parts
-                .seeding
-                .push(format!("for member_instance_id in {ids_local}:"));
+            parts.seeding.push(format!("for member in {names_local}:"));
             parts.seeding.push(format!(
                 "    standalone = standalone.with_observed_source({link_id:?}, \
-                 {alias}.MOCK_CORE_NODE, member_instance_id, {alias}.SOURCE_LINK_ID)"
+                 {alias}.MOCK_CORE_NODE, member, {alias}.SOURCE_LINK_ID)"
             ));
         }
     }
@@ -1607,10 +1887,11 @@ fn render_dep_harness_parts(
     parts: &mut HarnessParts,
 ) {
     let target = target_python_expr(&spec.target);
+    let naming = MockNaming::of(&spec.target);
 
     // One ServiceReadiness entry per served interface per mock instance,
     // probed from the node's session before its setup runs.
-    let per_instance_readiness = |instance_expr: &str, indent: &str| -> Vec<String> {
+    let per_instance_readiness = |mock: &str, indent: &str| -> Vec<String> {
         let mut entries = Vec::new();
         for (name, kind) in spec
             .services
@@ -1625,7 +1906,7 @@ fn render_dep_harness_parts(
             entries.push(format!(
                 "{indent}service_readiness.append(peppylib.testing.ServiceReadiness(\
                  target={target}, name={name:?}, producer={alias}.producer_ref_for(\
-                 {instance_expr}), kind={kind:?}))"
+                 {mock}), kind={kind:?}))"
             ));
         }
         entries
@@ -1637,8 +1918,8 @@ fn render_dep_harness_parts(
         .and_then(|commands| commands.written.as_ref());
     // One PublisherReadiness entry per command that the node sends, per mock
     // instance: the mock subscribes before the node exists.
-    let per_instance_commands = |instance_expr: &str| -> Vec<Vec<String>> {
-        let device = format!("{alias}.producer_ref_for({instance_expr})");
+    let per_instance_commands = |mock: &str| -> Vec<Vec<String>> {
+        let device = format!("{alias}.producer_ref_for({mock})");
         written
             .iter()
             .flat_map(|written| &written.topics)
@@ -1678,21 +1959,22 @@ fn render_dep_harness_parts(
 
     match spec.cardinality {
         Cardinality::One => {
-            parts
-                .mock_starts
-                .push(format!("{local} = await {alias}.Mock.start(router)"));
+            let mock = naming.declare_sole(parts, link_id, attr, alias, local);
+            parts.mock_starts.push(format!(
+                "{local} = await {alias}.Mock.start(router, {mock})"
+            ));
             parts.mock_starts.extend(link(local));
             parts
                 .publisher_readiness
-                .extend(per_instance_commands(&format!("{alias}.MOCK_INSTANCE_ID")));
+                .extend(per_instance_commands(&mock));
             parts.seeding.push(format!(
                 "standalone = standalone.with_bound_producer({link_id:?}, \
-                 {alias}.MOCK_CORE_NODE, {alias}.MOCK_INSTANCE_ID)"
+                 {alias}.MOCK_CORE_NODE, {})",
+                naming.seeded_as(alias, &mock)
             ));
-            parts.service_readiness.extend(per_instance_readiness(
-                &format!("{alias}.MOCK_INSTANCE_ID"),
-                "",
-            ));
+            parts
+                .service_readiness
+                .extend(per_instance_readiness(&mock, ""));
         }
         Cardinality::ZeroOrOne => {
             let kwarg = format!("{attr}_vacant");
@@ -1704,17 +1986,18 @@ fn render_dep_harness_parts(
                      cardinality admits an empty binding)."
                 ),
             });
+            let mock = naming.declare_sole(parts, link_id, attr, alias, local);
             parts.mock_starts.push(format!("{local} = None"));
             parts.mock_starts.push(format!("if not {kwarg}:"));
-            parts
-                .mock_starts
-                .push(format!("    {local} = await {alias}.Mock.start(router)"));
+            parts.mock_starts.push(format!(
+                "    {local} = await {alias}.Mock.start(router, {mock})"
+            ));
             parts
                 .mock_starts
                 .extend(link(local).map(|statement| format!("    {statement}")));
             parts.publisher_readiness.extend(guarded(
                 &format!("if not {kwarg}:"),
-                per_instance_commands(&format!("{alias}.MOCK_INSTANCE_ID")),
+                per_instance_commands(&mock),
             ));
             parts.seeding.push(format!("if {kwarg}:"));
             parts.seeding.push(format!(
@@ -1723,9 +2006,10 @@ fn render_dep_harness_parts(
             parts.seeding.push("else:".to_string());
             parts.seeding.push(format!(
                 "    standalone = standalone.with_bound_producer({link_id:?}, \
-                 {alias}.MOCK_CORE_NODE, {alias}.MOCK_INSTANCE_ID)"
+                 {alias}.MOCK_CORE_NODE, {})",
+                naming.seeded_as(alias, &mock)
             ));
-            let entries = per_instance_readiness(&format!("{alias}.MOCK_INSTANCE_ID"), "    ");
+            let entries = per_instance_readiness(&mock, "    ");
             if !entries.is_empty() {
                 parts.service_readiness.push(format!("if not {kwarg}:"));
                 parts.service_readiness.extend(entries);
@@ -1741,40 +2025,30 @@ fn render_dep_harness_parts(
                      the `{link_id}` dependency slot."
                 ),
             });
-            let ids_kwarg = format!("{attr}_instance_ids");
-            parts.slot_kwargs.push(SlotKwarg {
-                name: ids_kwarg.clone(),
-                default: "None".to_string(),
-                doc: format!(
-                    "{ids_kwarg}: explicit instance ids for the `{link_id}` mock \
-                     producers, overriding `{kwarg}` when given. For nodes that \
-                     classify producers by instance name."
-                ),
-            });
-            let ids_local = push_instance_set_mock_starts(
+            let names_kwarg = naming.declare_set(parts, link_id, attr, &kwarg);
+            let names_local = push_instance_set_mock_starts(
                 parts,
                 alias,
                 local,
                 &kwarg,
-                &ids_kwarg,
+                &names_kwarg,
                 link(&format!("{local}[-1]")).as_deref(),
             );
             parts.publisher_readiness.extend(guarded(
-                &format!("for member_instance_id in {ids_local}:"),
-                per_instance_commands("member_instance_id"),
+                &format!("for member in {names_local}:"),
+                per_instance_commands("member"),
             ));
-            parts
-                .seeding
-                .push(format!("for member_instance_id in {ids_local}:"));
+            parts.seeding.push(format!("for member in {names_local}:"));
             parts.seeding.push(format!(
                 "    standalone = standalone.with_bound_producer({link_id:?}, \
-                 {alias}.MOCK_CORE_NODE, member_instance_id)"
+                 {alias}.MOCK_CORE_NODE, {})",
+                naming.seeded_as(alias, "member")
             ));
-            let entries = per_instance_readiness("member_instance_id", "    ");
+            let entries = per_instance_readiness("member", "    ");
             if !entries.is_empty() {
                 parts
                     .service_readiness
-                    .push(format!("for member_instance_id in {ids_local}:"));
+                    .push(format!("for member in {names_local}:"));
                 parts.service_readiness.extend(entries);
             }
         }

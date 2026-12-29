@@ -4,6 +4,7 @@
 //! A command has one schema key per slot, which the module of the topic and
 //! the test surfaces of the same slot share.
 
+use super::endpoints::SlotEndpoint;
 use super::identifiers::rust_identifier_or;
 use super::topics::{
     build_bound_producer_accessor_fn, build_subscription_struct, build_topic_build_message,
@@ -11,7 +12,7 @@ use super::topics::{
 };
 use super::{
     GenerationContext, RustGenerator, SUBSCRIBED_MESSAGE_STRUCT_NAME, collect_function_params,
-    map_declared_message_format, render_tokens,
+    doc_attrs, map_declared_message_format, render_tokens,
 };
 use crate::error::Result;
 use crate::generator::naming::{consumed_topic_schema_key, sanitize_component, to_camel_case};
@@ -50,8 +51,9 @@ impl CommandSchema {
 
 /// Who a generated command subscription belongs to.
 enum CommandReader<'a> {
-    /// The node that implements the contract and takes the commands.
-    Device,
+    /// The node that implements the contract at this slot and takes the
+    /// commands.
+    Device(&'a ContractOrigin),
     /// A node that depends on the contract and only looks at the commands.
     Consumer(&'a DependencyContext),
 }
@@ -60,9 +62,14 @@ pub(super) fn add_device_slot(generator: &mut RustGenerator, slot: &DeviceSlot) 
     let link_id = slot.origin.link_id.as_str();
     for topic in &slot.commands {
         let schema = CommandSchema::of_device(&slot.origin, topic);
-        add_subscription(generator, link_id, topic, &schema, &CommandReader::Device)?;
+        let reader = CommandReader::Device(&slot.origin);
+        add_subscription(generator, link_id, topic, &schema, &reader)?;
     }
-    push_write_access(generator, link_id, &build_device_access(link_id));
+    // The endpoints of a slot that offers several have their writers on
+    // themselves: the caller holds each one.
+    if !slot.origin.offers_named_endpoints() {
+        push_write_access(generator, link_id, &build_device_access(link_id));
+    }
     Ok(())
 }
 
@@ -189,68 +196,20 @@ fn add_subscription(
     )?;
     let message_structs = message.context.into_tokens();
 
-    let (accessor, struct_doc, inner_type, next_doc, tag, subscribe_doc, subscribe_fn) =
-        match reader {
-            CommandReader::Device => (
-                TokenStream::new(),
-                quote! {
-                    /// A held subscription to the commands of the writer that
-                    /// has the turn on this node. A command of any other writer
-                    /// never surfaces.
-                },
-                quote!(peppylib::runtime::CommandSubscription),
-                quote! {
-                    /// Awaits the next command.
-                    ///
-                    /// Returns `Ok(Some((turn, message)))` for each command,
-                    /// `Ok(None)` once the node is shutting down, and `Err(..)`
-                    /// if a received payload fails to deserialize.
-                    ///
-                    /// The turn can end after this call returned and before the
-                    /// command is applied, and then the command must have no
-                    /// effect. Keep `turn` with the command, and change what the
-                    /// command changes only while the permit of
-                    /// `turn.try_apply()` is held. `turn.is_active()` answers
-                    /// whether an applied command may still have an effect.
-                },
-                SubscriptionTag::Turn,
-                quote! {
-                    /// Subscribes to the commands that the consumers of the
-                    /// contract send to this node on this topic. Call this once,
-                    /// then loop on `Subscription::next`.
-                },
-                quote!(peppylib::runtime::subscribe_commands),
-            ),
-            CommandReader::Consumer(dependency) => {
-                let follows_the_set = follows_the_set_attrs(dependency.cardinality);
-                (
-                    build_bound_producer_accessor_fn(dependency),
-                    quote! {
-                        /// A held subscription to the commands that the devices
-                        /// bound to this slot take from their writers. A command
-                        /// of a writer without the turn never surfaces.
-                        #( #follows_the_set )*
-                    },
-                    quote!(peppylib::runtime::WrittenSubscription),
-                    quote! {
-                        /// Awaits the next command that a bound device takes.
-                        ///
-                        /// Returns `Ok(Some((device, message)))` for each
-                        /// command, `Ok(None)` once the node is shutting down,
-                        /// and `Err(..)` if a received payload fails to
-                        /// deserialize.
-                    },
-                    SubscriptionTag::Device,
-                    quote! {
-                        /// Subscribes to what the devices bound to this slot are
-                        /// commanded on this topic. This node only looks at the
-                        /// commands: it needs no write access, and it never holds
-                        /// up a writer.
-                    },
-                    quote!(peppylib::runtime::subscribe_written),
-                )
-            }
-        };
+    let topic_name = topic.name.as_str();
+    let SubscriptionParts {
+        accessor,
+        struct_doc,
+        inner_type,
+        next_doc,
+        tag,
+        subscribe_doc,
+        endpoint_param,
+        subscribe,
+    } = match reader {
+        CommandReader::Device(origin) => device_subscription(origin, topic_name),
+        CommandReader::Consumer(dependency) => consumer_subscription(dependency, topic_name),
+    };
     let subscription = build_subscription_struct(
         &struct_doc,
         &inner_type,
@@ -260,7 +219,6 @@ fn add_subscription(
         &message.struct_ident,
     );
 
-    let topic_name = topic.name.as_str();
     let qos = qos_profile_tokens(&topic.qos_profile);
     generator.push_section(InterfaceArtifact {
         module_path: vec![link_id.to_string(), topic_name.to_string()],
@@ -273,9 +231,10 @@ fn add_subscription(
             #subscribe_doc
             pub async fn subscribe(
                 node_runner: &crate::NodeRunner,
+                #endpoint_param
             ) -> crate::Result<Subscription> {
                 let qos = #qos;
-                let inner = #subscribe_fn(node_runner, #link_id, #topic_name, qos).await?;
+                let inner = #subscribe.await?;
                 Ok(Subscription { inner })
             }
 
@@ -283,6 +242,97 @@ fn add_subscription(
         }),
     });
     Ok(())
+}
+
+/// What tells the generated command subscription of a device from the one of a
+/// consumer.
+struct SubscriptionParts {
+    accessor: TokenStream,
+    struct_doc: TokenStream,
+    inner_type: TokenStream,
+    next_doc: TokenStream,
+    tag: SubscriptionTag,
+    subscribe_doc: TokenStream,
+    endpoint_param: TokenStream,
+    /// The call that opens the subscription, with `qos` in scope.
+    subscribe: TokenStream,
+}
+
+fn device_subscription(origin: &ContractOrigin, topic_name: &str) -> SubscriptionParts {
+    let SlotEndpoint { param, doc, expr } = SlotEndpoint::of(origin);
+    let none_once = doc_attrs(&[if origin.offers_named_endpoints() {
+        "`Ok(None)` once the endpoint is withdrawn or the node is shutting down,"
+    } else {
+        "`Ok(None)` once the node is shutting down,"
+    }]);
+    SubscriptionParts {
+        accessor: TokenStream::new(),
+        struct_doc: quote! {
+            /// A held subscription to the commands of the writer that
+            /// has the turn on this node. A command of any other writer
+            /// never surfaces.
+        },
+        inner_type: quote!(peppylib::runtime::CommandSubscription),
+        next_doc: quote! {
+            /// Awaits the next command.
+            ///
+            /// Returns `Ok(Some((turn, message)))` for each command,
+            #( #none_once )*
+            /// and `Err(..)` if a received payload fails to deserialize.
+            ///
+            /// The turn can end after this call returned and before the
+            /// command is applied, and then the command must have no
+            /// effect. Keep `turn` with the command, and change what the
+            /// command changes only while the permit of
+            /// `turn.try_apply()` is held. `turn.is_active()` answers
+            /// whether an applied command may still have an effect.
+        },
+        tag: SubscriptionTag::Turn,
+        subscribe_doc: quote! {
+            /// Subscribes to the commands that the consumers of the
+            /// contract send to this node on this topic. Call this once,
+            /// then loop on `Subscription::next`.
+            #doc
+        },
+        endpoint_param: param,
+        subscribe: quote! {
+            peppylib::runtime::subscribe_commands(node_runner, #expr, #topic_name, qos)
+        },
+    }
+}
+
+fn consumer_subscription(dependency: &DependencyContext, topic_name: &str) -> SubscriptionParts {
+    let link_id = dependency.link_id.as_str();
+    let follows_the_set = follows_the_set_attrs(dependency.cardinality);
+    SubscriptionParts {
+        accessor: build_bound_producer_accessor_fn(dependency),
+        struct_doc: quote! {
+            /// A held subscription to the commands that the devices
+            /// bound to this slot take from their writers. A command
+            /// of a writer without the turn never surfaces.
+            #( #follows_the_set )*
+        },
+        inner_type: quote!(peppylib::runtime::WrittenSubscription),
+        next_doc: quote! {
+            /// Awaits the next command that a bound device takes.
+            ///
+            /// Returns `Ok(Some((device, message)))` for each
+            /// command, `Ok(None)` once the node is shutting down,
+            /// and `Err(..)` if a received payload fails to
+            /// deserialize.
+        },
+        tag: SubscriptionTag::Device,
+        subscribe_doc: quote! {
+            /// Subscribes to what the devices bound to this slot are
+            /// commanded on this topic. This node only looks at the
+            /// commands: it needs no write access, and it never holds
+            /// up a writer.
+        },
+        endpoint_param: TokenStream::new(),
+        subscribe: quote! {
+            peppylib::runtime::subscribe_written(node_runner, #link_id, #topic_name, qos)
+        },
+    }
 }
 
 /// The write access of a contract that the node implements.

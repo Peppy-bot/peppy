@@ -310,7 +310,7 @@ async fn resolve_launcher_origin(
             .await
             .map_err(|e| format!("launcher resolver join error: {e}"))?;
 
-            let _ = forwarder.await;
+            forwarder.senders_gone().await;
             result
         }
     }
@@ -452,7 +452,7 @@ pub(in crate::services::stack) async fn resolve_planned(
     );
     let resolved = resolve_one(ctx, &deployment, placements, node_entries, &feedback_tx).await;
     drop(feedback_tx);
-    let _ = forwarder.await;
+    forwarder.senders_gone().await;
     let ResolvedDeployment {
         config,
         root,

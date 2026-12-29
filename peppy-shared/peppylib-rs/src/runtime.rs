@@ -6,6 +6,7 @@ pub(crate) mod observation;
 mod pairing;
 mod processor;
 mod recipients;
+mod served;
 mod slot_stream;
 mod write_access;
 
@@ -16,6 +17,8 @@ pub use binding::{
 pub(crate) use builder::converge_on_shutdown;
 pub use builder::{NodeBuilder, NodeContext, StandaloneConfig};
 pub use endpoints::{AnnouncedEndpoint, EndpointBinding, bind_preferred};
+#[cfg(test)]
+pub(crate) use node_runner::EndpointAuthority;
 pub(crate) use node_runner::NodeFailure;
 pub use node_runner::NodeRunner;
 pub use observation::{
@@ -28,6 +31,7 @@ pub use pairing::{
     subscribe_peer_with_watch,
 };
 pub use processor::{Processor, STANDALONE_CORE_NODE};
+pub use served::{declare_endpoint_publisher, expose_at_endpoint, listen_at_endpoint};
 pub use write_access::{
     CommandSubscription, GrantedPublisher, LinkedPublisher, WrittenSubscription,
     declare_granted_publisher, declare_linked_publisher, subscribe_commands, subscribe_written,

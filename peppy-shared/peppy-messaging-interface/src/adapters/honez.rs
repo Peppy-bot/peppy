@@ -950,11 +950,8 @@ impl MessengerBackend for HonezAdapter {
                 .size_for(SubscriberQoS::Standard),
         );
 
-        // One queryable per listen call. The declared keyexpr has `*` at the
-        // link_id slot so a single queryable absorbs every bound link_id:
-        // `process_inbound_query` does the dispatch by parsing the selector.
-        // Two queryables for one process would let a caller's wildcard
-        // `*` selector double-deliver via `QueryTarget::All`.
+        // One queryable per listen call: two for one address would
+        // double-deliver each request via `QueryTarget::All`.
         let declare_keyexpr = HonezWireFormat::service_queryable_declare(recv);
         let recv_clone = recv.clone();
         let namespace = open.namespace().to_owned();
@@ -1087,12 +1084,9 @@ impl MessengerBackend for HonezAdapter {
         goal_id: &str,
         buffer: FeedbackBuffer,
     ) -> Result<Subscription> {
-        // Action feedback shares the wildcard-link_id keyexpr shape with
-        // topic subscribe but doesn't multi-publish per goal: feedback is
-        // emitted under the single link_id chosen at goal time (see the
-        // `action_feedback_publish` comment in `wire::honez_format`). So
-        // there are no secondaries to drop, and a goal's feedback is not a
-        // topic the session measures.
+        // The feedback of a goal is published once, under the link_id slot
+        // that its action is served under. So there are no secondaries to
+        // drop, and a goal's feedback is not a topic the session measures.
         self.subscribe_keyexpr(
             HonezWireFormat::action_feedback_subscribe(sender, goal_id),
             // A feedback buffer takes its own bound, so the QoS tier, which
@@ -1302,11 +1296,17 @@ impl HonezAdapter {
         self.declare_publisher_keyexpr(HonezWireFormat::topic_publish(sender), qos, retention)
     }
 
+    /// Forgets the topic of `sender`, see
+    /// [`Messenger::forget_topic`](crate::Messenger::forget_topic).
+    pub fn forget_topic(&self, sender: &TopicWireSender) {
+        self.declared_topics()
+            .forget(&HonezWireFormat::topic_publish(sender));
+    }
+
     /// Pre-bind a per-goal action-feedback publisher.
     pub fn declare_action_feedback_publisher(
         &self,
         recv: &ActionWireReceiver,
-        link_id: &str,
         goal_id: &str,
         qos: PublisherQoS,
     ) -> Result<HonezPublisher> {
@@ -1314,7 +1314,7 @@ impl HonezAdapter {
         Ok(HonezPublisher {
             route: PublishRoute::live(
                 session,
-                HonezWireFormat::action_feedback_publish(recv, link_id, goal_id),
+                HonezWireFormat::action_feedback_publish(recv, goal_id),
                 qos,
             ),
             // A goal's feedback is not a topic: no snapshot lists its stream.
@@ -1665,17 +1665,17 @@ fn declare_retaining_publisher(
         .map_err(|e| Error::PublisherCreationError(e.to_string()))
 }
 
-/// Per-query inbound handler. Parses the selector, verifies the caller's
-/// `link_id` slot resolves to the producer's default `_` segment via
-/// `ParsedInboundQuery::claim`, builds an [`IncomingRequest`] with a
+/// Per-query inbound handler. Parses the selector, verifies that its
+/// `link_id` slot is one that the producer answers
+/// (`ParsedInboundQuery::claims`), builds an [`IncomingRequest`] with a
 /// [`ResponseToken::Honez`] (carrying the concrete reply keyexpr) and pushes
 /// it onto `tx`.
 ///
 /// The parser also re-validates concrete target core / instance slots against
 /// this receiver. That is defensive: Honez's matcher should already have
 /// filtered them out, but a stale peer-routing view must not let a pinned
-/// action goal run on a sibling instance. Queries whose `link_id` slot is neither
-/// `*` nor `_` are dropped silently for the same reason.
+/// action goal run on a sibling instance or endpoint. Queries for another
+/// `link_id` slot are dropped silently for the same reason.
 ///
 /// This runs inside honez's reception callback, so the function is sync:
 /// `flume::Sender::send` blocks the honez worker thread when the buffer is
@@ -1706,21 +1706,17 @@ fn process_inbound_query(
         }
     };
 
-    let Some(chosen_link_id) = parsed.claim() else {
+    if !parsed.claims(recv) {
         tracing::trace!(
             query_keyexpr = %query.key_expr().as_str(),
             parsed_link_id = %parsed.link_id,
-            "dropping inbound query: link_id slot is neither '*' nor '_'",
+            "dropping an inbound query for another link_id slot",
         );
         return;
-    };
+    }
 
-    let reply_keyexpr = HonezWireFormat::service_reply_keyexpr(
-        recv,
-        chosen_link_id,
-        &parsed.caller_core,
-        &parsed.caller_inst,
-    );
+    let reply_keyexpr =
+        HonezWireFormat::service_reply_keyexpr(recv, &parsed.caller_core, &parsed.caller_inst);
     // honez removes the namespace of the session from the key expression of
     // an inbound query, so this is the selector that its caller built.
     let key_expr = query.key_expr().as_str().to_owned();
@@ -1753,7 +1749,6 @@ fn process_inbound_query(
     let request = IncomingRequest {
         payload,
         kind: parsed.kind,
-        link_id: chosen_link_id.to_string(),
         caller_core: parsed.caller_core,
         caller_inst: parsed.caller_inst,
         key_expr,
@@ -2224,8 +2219,8 @@ mod tests {
         let action_sender =
             ActionWireSender::new("caller_core", "caller_instance", None, node, "move")
                 .expect("valid action sender");
-        let core_node = Segment::try_from("core").expect("valid segment");
-        let instance = Segment::try_from("instance").expect("valid segment");
+        let core_node = "core".parse::<Segment>().expect("valid segment");
+        let instance = "instance".parse::<Segment>().expect("valid segment");
         let timeout = std::time::Duration::from_secs(1);
         let payload = || Payload::from_bytes(bytes::Bytes::from_static(b"payload"));
 

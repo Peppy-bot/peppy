@@ -2,7 +2,7 @@ use crate::Result;
 use crate::services::raw_calls::RawCallGate;
 use crate::services::repo::cache::repositories_list_path;
 use crate::services::repo::refresh::{read_or_create_repos, reindex_after_change};
-use crate::services::repo::{repo_entry_id, write_repo_entries};
+use crate::services::repo::{ContentVersion, repo_entry_id, write_repo_entries};
 use crate::services::response::{failure, into_service_answer};
 use config::failure_kind::PeppyFailureKind;
 use core_node_api::ServiceId;
@@ -21,6 +21,7 @@ pub(crate) async fn listen_for_repo_remove(
     instance_id: &str,
     node_name: &str,
     peppy_dirs: PeppyDirs,
+    content_version: ContentVersion,
     raw_calls: RawCallGate,
 ) -> Result<JoinHandle<Result<()>>> {
     let mut endpoint = ServiceMessenger::listen(
@@ -36,7 +37,7 @@ pub(crate) async fn listen_for_repo_remove(
         endpoint
             .handle_requests(
                 raw_calls.guard(ServiceId::RepoRemove.name(), move |context| {
-                    handle_repo_remove_request(context, peppy_dirs.clone())
+                    handle_repo_remove_request(context, peppy_dirs.clone(), content_version.clone())
                 }),
             )
             .await
@@ -49,12 +50,13 @@ pub(crate) async fn listen_for_repo_remove(
 async fn handle_repo_remove_request(
     context: ServiceRequestContext,
     peppy_dirs: PeppyDirs,
+    content_version: ContentVersion,
 ) -> ServiceAnswer {
     remove_repository(&context, &peppy_dirs)?;
 
     // The removal itself already landed; the report says whether the
     // re-read that makes it take effect worked.
-    let response = match reindex_after_change(&peppy_dirs).await {
+    let response = match reindex_after_change(&peppy_dirs, content_version).await {
         Some(report) => {
             warn!("Re-indexing after the removal reported problems: {report}");
             RepoRemoveResponse::with_refresh_report(report)

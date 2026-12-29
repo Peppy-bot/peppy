@@ -9,9 +9,9 @@ use crate::services::repo::{
 use crate::services::response::{failure, into_service_answer};
 use config::failure_kind::PeppyFailureKind;
 use core_node_api::ServiceId;
-use core_node_api::encoding::{RepoAddRequest, RepoAddResponse, RepoSource};
+use core_node_api::encoding::{ArtifactVersion, RepoAddRequest, RepoAddResponse, RepoSource};
 use core_node_api::names;
-use daemon_config::consts::PeppyDirs;
+use daemon_config::consts::{NoArtifactVersion, PeppyDirs};
 use peppylib::messaging::SenderTarget;
 use peppylib::messaging::{Failure, ServiceAnswer, ServiceRequestContext};
 use peppylib::{MessengerHandle, ServiceMessenger};
@@ -25,6 +25,7 @@ pub(crate) async fn listen_for_repo_add(
     instance_id: &str,
     node_name: &str,
     peppy_dirs: PeppyDirs,
+    artifact_version: std::result::Result<ArtifactVersion, NoArtifactVersion>,
     raw_calls: RawCallGate,
 ) -> Result<JoinHandle<Result<()>>> {
     let mut endpoint = ServiceMessenger::listen(
@@ -39,7 +40,7 @@ pub(crate) async fn listen_for_repo_add(
     let handle = tokio::spawn(async move {
         endpoint
             .handle_requests(raw_calls.guard(ServiceId::RepoAdd.name(), move |context| {
-                handle_repo_add_request(context, peppy_dirs.clone())
+                handle_repo_add_request(context, peppy_dirs.clone(), artifact_version.clone())
             }))
             .await
             .map_err(Into::into)
@@ -61,6 +62,7 @@ pub(crate) async fn listen_for_repo_add(
 async fn handle_repo_add_request(
     context: ServiceRequestContext,
     peppy_dirs: PeppyDirs,
+    artifact_version: std::result::Result<ArtifactVersion, NoArtifactVersion>,
 ) -> ServiceAnswer {
     let sender_instance_id = context.message().instance_id();
     let payload = context.message().payload_bytes();
@@ -79,7 +81,7 @@ async fn handle_repo_add_request(
     // An oci repository holds the artifacts of each peppy version under its
     // own tags, which a build without a release tag cannot name.
     if let RepoSource::Oci(repository) = &request.source
-        && let Err(reason) = daemon_config::consts::artifact_version()
+        && let Err(reason) = artifact_version
     {
         return Err(failure(
             PeppyFailureKind::PreconditionFailed,

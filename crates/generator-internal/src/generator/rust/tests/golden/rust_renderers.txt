@@ -45,24 +45,20 @@ pub async fn declare_publisher(
     let qos = peppylib::config::QoSProfile::SensorData;
     let retention = peppylib::config::TopicRetention::LiveOnly;
     let as_topic = "video_stream";
-    let as_instance_id = node_runner.processor().bound_instance_id();
-    let with_core_node = node_runner.processor().bound_core_node();
-    let as_target = peppylib::messaging::SenderTarget::node(
-        node_runner.processor().node_name(),
-        node_runner.processor().node_tag(),
-    )?;
-    let publisher = peppylib::TopicMessenger::declare_publisher(
+    peppylib::TopicMessenger::declare_publisher(
             node_runner.messenger(),
-            with_core_node,
-            as_instance_id,
-            as_target,
+            node_runner.processor().bound_core_node(),
+            node_runner.processor().bound_instance_id(),
+            peppylib::messaging::SenderTarget::node(
+                node_runner.processor().node_name(),
+                node_runner.processor().node_tag(),
+            )?,
             None,
             as_topic,
             qos,
             retention,
         )
-        .await?;
-    Ok(publisher)
+        .await
 }
 
 
@@ -89,7 +85,7 @@ pub fn build_message(
         );
         let mut root = capnp_msg
             .init_root::<
-                crate::capnp::camera_feed_v1_video_stream_message_capnp::video_stream_message::Builder,
+                crate::capnp::implements_feed_video_stream_message_capnp::video_stream_message::Builder,
             >();
         let mut builder_0 = root.reborrow().init_header();
         let timestamp_1 = peppylib::encoding::convert_time((header).stamp);
@@ -113,21 +109,14 @@ pub async fn declare_publisher(
     let qos = peppylib::config::QoSProfile::SensorData;
     let retention = peppylib::config::TopicRetention::LiveOnly;
     let as_topic = "video_stream";
-    let as_instance_id = node_runner.processor().bound_instance_id();
-    let with_core_node = node_runner.processor().bound_core_node();
-    let as_target = peppylib::messaging::SenderTarget::contract("camera_feed", "v1")?;
-    let publisher = peppylib::TopicMessenger::declare_publisher(
-            node_runner.messenger(),
-            with_core_node,
-            as_instance_id,
-            as_target,
-            None,
+    peppylib::runtime::declare_endpoint_publisher(
+            node_runner,
+            &node_runner.device_endpoint("feed")?,
             as_topic,
             qos,
             retention,
         )
-        .await?;
-    Ok(publisher)
+        .await
 }
 
 
@@ -149,24 +138,20 @@ pub async fn declare_publisher(
     let qos = peppylib::config::QoSProfile::Reliable;
     let retention = peppylib::config::TopicRetention::LiveOnly;
     let as_topic = "heartbeat";
-    let as_instance_id = node_runner.processor().bound_instance_id();
-    let with_core_node = node_runner.processor().bound_core_node();
-    let as_target = peppylib::messaging::SenderTarget::node(
-        node_runner.processor().node_name(),
-        node_runner.processor().node_tag(),
-    )?;
-    let publisher = peppylib::TopicMessenger::declare_publisher(
+    peppylib::TopicMessenger::declare_publisher(
             node_runner.messenger(),
-            with_core_node,
-            as_instance_id,
-            as_target,
+            node_runner.processor().bound_core_node(),
+            node_runner.processor().bound_instance_id(),
+            peppylib::messaging::SenderTarget::node(
+                node_runner.processor().node_name(),
+                node_runner.processor().node_tag(),
+            )?,
             None,
             as_topic,
             qos,
             retention,
         )
-        .await?;
-    Ok(publisher)
+        .await
 }
 
 
@@ -227,24 +212,20 @@ pub async fn declare_publisher(
         RETENTION
     };
     let as_topic = "camera_state";
-    let as_instance_id = node_runner.processor().bound_instance_id();
-    let with_core_node = node_runner.processor().bound_core_node();
-    let as_target = peppylib::messaging::SenderTarget::node(
-        node_runner.processor().node_name(),
-        node_runner.processor().node_tag(),
-    )?;
-    let publisher = peppylib::TopicMessenger::declare_publisher(
+    peppylib::TopicMessenger::declare_publisher(
             node_runner.messenger(),
-            with_core_node,
-            as_instance_id,
-            as_target,
+            node_runner.processor().bound_core_node(),
+            node_runner.processor().bound_instance_id(),
+            peppylib::messaging::SenderTarget::node(
+                node_runner.processor().node_name(),
+                node_runner.processor().node_tag(),
+            )?,
             None,
             as_topic,
             qos,
             retention,
         )
-        .await?;
-    Ok(publisher)
+        .await
 }
 
 
@@ -1264,11 +1245,9 @@ pub async fn handle_requests<F>(
 where
     F: Fn(Request) -> std::result::Result<Response, Failure>,
 {
-    let mut service = peppylib::ServiceMessenger::listen(
-            node_runner.messenger(),
-            node_runner.processor().bound_core_node(),
-            node_runner.processor().bound_instance_id(),
-            peppylib::messaging::SenderTarget::contract("camera_feed", "v1")?,
+    let mut service = peppylib::runtime::listen_at_endpoint(
+            node_runner,
+            &node_runner.device_endpoint("feed")?,
             SERVICE_NAME,
         )
         .await?;
@@ -1301,7 +1280,7 @@ fn serialize_response(response: Response) -> peppylib::Payload {
         );
         let mut root = capnp_msg
             .init_root::<
-                crate::capnp::camera_feed_v1_enable_camera_response_message_capnp::enable_camera_response_message::Builder,
+                crate::capnp::implements_feed_enable_camera_response_message_capnp::enable_camera_response_message::Builder,
             >();
         root.set_enabled(response.enabled);
         if let Some(value_0) = (response.error_msg).as_ref() {
@@ -1324,7 +1303,7 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
         ))?;
     let root = message_reader
         .get_root::<
-            crate::capnp::camera_feed_v1_enable_camera_message_capnp::enable_camera_message::Reader,
+            crate::capnp::implements_feed_enable_camera_message_capnp::enable_camera_message::Reader,
         >()
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -1504,6 +1483,7 @@ pub struct GoalContext {
     request: GoalRequest,
 }
 impl ActionHandle {
+    /// Serves this action, whose goals `handle_goal_next_request` gives.
     pub async fn expose(node_runner: &crate::NodeRunner) -> crate::Result<Self> {
         let inner = peppylib::messaging::ConcurrentAction::expose(
                 node_runner.messenger(),
@@ -1900,6 +1880,7 @@ pub struct GoalContext {
     request: GoalRequest,
 }
 impl ActionHandle {
+    /// Serves this action, whose goals `handle_goal_next_request` gives.
     pub async fn expose(node_runner: &crate::NodeRunner) -> crate::Result<Self> {
         let inner = peppylib::messaging::ConcurrentAction::expose(
                 node_runner.messenger(),
@@ -2157,6 +2138,7 @@ pub struct GoalContext {
     request: GoalRequest,
 }
 impl ActionHandle {
+    /// Serves this action, whose goals `handle_goal_next_request` gives.
     pub async fn expose(node_runner: &crate::NodeRunner) -> crate::Result<Self> {
         let inner = peppylib::messaging::ConcurrentAction::expose(
                 node_runner.messenger(),
@@ -2435,6 +2417,7 @@ pub struct GoalContext {
     request: GoalRequest,
 }
 impl ActionHandle {
+    /// Serves this action, whose goals `handle_goal_next_request` gives.
     pub async fn expose(node_runner: &crate::NodeRunner) -> crate::Result<Self> {
         let inner = peppylib::messaging::ConcurrentAction::expose(
                 node_runner.messenger(),
@@ -2713,12 +2696,11 @@ pub struct GoalContext {
     request: GoalRequest,
 }
 impl ActionHandle {
+    /// Serves this action, whose goals `handle_goal_next_request` gives.
     pub async fn expose(node_runner: &crate::NodeRunner) -> crate::Result<Self> {
-        let inner = peppylib::messaging::ConcurrentAction::expose(
-                node_runner.messenger(),
-                node_runner.processor().bound_core_node(),
-                node_runner.processor().bound_instance_id(),
-                peppylib::messaging::SenderTarget::contract("camera_feed", "v1")?,
+        let inner = peppylib::runtime::expose_at_endpoint(
+                node_runner,
+                &node_runner.device_endpoint("feed")?,
                 ACTION_NAME,
                 true,
             )
@@ -2778,7 +2760,7 @@ impl ActionHandle {
                         );
                         let mut root = capnp_msg
                             .init_root::<
-                                crate::capnp::camera_feed_v1_move_arm_goal_response_message_capnp::move_arm_goal_response_message::Builder,
+                                crate::capnp::implements_feed_move_arm_goal_response_message_capnp::move_arm_goal_response_message::Builder,
                             >();
                         root.set_accepted(response.accepted);
                         peppylib::Payload::from(capnp_msg.into_bytes())
@@ -2842,7 +2824,7 @@ impl GoalContext {
             );
             let mut root = capnp_msg
                 .init_root::<
-                    crate::capnp::camera_feed_v1_emit_move_arm_feedback_message_capnp::move_arm_feedback_message::Builder,
+                    crate::capnp::implements_feed_emit_move_arm_feedback_message_capnp::move_arm_feedback_message::Builder,
                 >();
             let mut list_0 = root.reborrow().init_new_position(3);
             for (idx_1, value_2) in (new_position).iter().enumerate() {
@@ -2879,7 +2861,7 @@ impl GoalContext {
             );
             let mut root = capnp_msg
                 .init_root::<
-                    crate::capnp::camera_feed_v1_move_arm_result_response_message_capnp::move_arm_result_message::Builder,
+                    crate::capnp::implements_feed_move_arm_result_response_message_capnp::move_arm_result_message::Builder,
                 >();
             root.set_success(success);
             if let Some(value_0) = (error_msg).as_ref() {
@@ -2911,7 +2893,7 @@ impl GoalContext {
             );
             let mut root = capnp_msg
                 .init_root::<
-                    crate::capnp::camera_feed_v1_move_arm_result_response_message_capnp::move_arm_result_message::Builder,
+                    crate::capnp::implements_feed_move_arm_result_response_message_capnp::move_arm_result_message::Builder,
                 >();
             root.set_success(success);
             if let Some(value_0) = (error_msg).as_ref() {
@@ -2937,7 +2919,7 @@ fn deserialize_goal_request(payload: &[u8]) -> crate::Result<GoalRequestData> {
         ))?;
     let root = message_reader
         .get_root::<
-            crate::capnp::camera_feed_v1_move_arm_goal_message_capnp::move_arm_goal_message::Reader,
+            crate::capnp::implements_feed_move_arm_goal_message_capnp::move_arm_goal_message::Reader,
         >()
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -7916,13 +7898,19 @@ pub const LINK_ID: &str = "left_arm";
 pub const MOCK_CORE_NODE: &str = "mock-core";
 /// Default instance segment of the mock's wire identity.
 pub const MOCK_INSTANCE_ID: &str = "mock-left_arm";
+/// The implementation slot of a mock whose target names none.
+pub const MOCK_SLOT: &str = "mock_slot";
 /// The default mock's wire identity, as the harness seeds it.
-pub fn producer_ref() -> peppylib::messaging::ProducerRef {
+pub fn producer_ref() -> crate::Result<peppylib::messaging::ProducerRef> {
     producer_ref_for(MOCK_INSTANCE_ID)
 }
-/// [`producer_ref`] under an explicit instance id (multi-instance slots).
-pub fn producer_ref_for(instance_id: &str) -> peppylib::messaging::ProducerRef {
-    peppylib::messaging::ProducerRef::new(MOCK_CORE_NODE, instance_id)
+/// [`producer_ref`] of the mock that [`Mock::start_as`] starts for
+/// `target`.
+pub fn producer_ref_for(
+    target: &str,
+) -> crate::Result<peppylib::messaging::ProducerRef> {
+    let (instance_id, endpoint) = peppylib::testing::mock_address(target, MOCK_SLOT)?;
+    Ok(peppylib::messaging::ProducerRef::new(MOCK_CORE_NODE, instance_id).at(endpoint))
 }
 /// One mocked producer instance for this slot. Fields are the typed
 /// per-interface surfaces; construct with [`Mock::start`].
@@ -7940,16 +7928,27 @@ impl Mock {
     ) -> crate::Result<Self> {
         Self::start_as(router, MOCK_INSTANCE_ID).await
     }
-    /// [`Mock::start`] under an explicit instance id, for slots bound
-    /// to several mock instances.
+    /// [`Mock::start`] for an explicit target, written as a launcher
+    /// writes the target of a link: `<instance_id>/<slot>/<endpoint>` for
+    /// a named endpoint, `<instance_id>/<slot>`, or `<instance_id>` for
+    /// the slot [`MOCK_SLOT`]. Mocks of one instance are its endpoints.
     pub async fn start_as(
         router: &peppylib::testing::EphemeralRouter,
-        instance_id: &str,
+        target: &str,
     ) -> crate::Result<Self> {
+        let (instance_id, endpoint) = peppylib::testing::mock_address(
+            target,
+            MOCK_SLOT,
+        )?;
+        let instance_id = instance_id.as_str();
         let session = router.connect().await?;
-        let video_stream = video_stream::Publisher::declare(&session, instance_id)
+        let video_stream = video_stream::Publisher::declare(
+                &session,
+                instance_id,
+                &endpoint,
+            )
             .await?;
-        let move_arm = move_arm::Action::expose(&session, instance_id).await?;
+        let move_arm = move_arm::Action::expose(&session, instance_id, &endpoint).await?;
         Ok(Self {
             _session: session,
             video_stream,
@@ -7976,13 +7975,14 @@ pub mod video_stream {
         pub(super) async fn declare(
             session: &peppylib::MessengerHandle,
             instance_id: &str,
+            endpoint: &peppylib::messaging::EndpointRef,
         ) -> crate::Result<Self> {
             let core = peppylib::testing::TestTopicPublisher::declare(
                     session,
                     super::MOCK_CORE_NODE,
                     instance_id,
                     peppylib::messaging::SenderTarget::contract("arm_control", "v1")?,
-                    None,
+                    Some(&endpoint.to_wire_segment()),
                     "video_stream",
                     peppylib::config::QoSProfile::Standard,
                     {
@@ -8050,12 +8050,14 @@ pub mod move_arm {
         pub(super) async fn expose(
             session: &peppylib::MessengerHandle,
             instance_id: &str,
+            endpoint: &peppylib::messaging::EndpointRef,
         ) -> crate::Result<Self> {
             let core = peppylib::testing::MockActionServerCore::expose(
                     session,
                     super::MOCK_CORE_NODE,
                     instance_id,
-                    peppylib::messaging::SenderTarget::contract("arm_control", "v1")?,
+                    peppylib::messaging::SenderTarget::contract("arm_control", "v1")?
+                        .at(endpoint.clone()),
                     "move_arm",
                     true,
                 )
@@ -9879,10 +9881,7 @@ pub(crate) async fn subscribe(
     session: &peppylib::MessengerHandle,
     node_instance_id: &str,
 ) -> crate::Result<Subscription> {
-    let producer = peppylib::messaging::ProducerRef::new(
-        peppylib::testing::STANDALONE_CORE_NODE,
-        node_instance_id,
-    );
+    let producer = peppylib::testing::node_endpoint(node_instance_id, "feed")?;
     let inner = peppylib::TopicMessenger::subscribe(
             session,
             "fixture-core",
@@ -9937,7 +9936,7 @@ fn deserialize_message(payload: &[u8]) -> crate::Result<Message> {
         ))?;
     let root = message_reader
         .get_root::<
-            crate::capnp::camera_feed_v1_video_stream_message_capnp::video_stream_message::Reader,
+            crate::capnp::implements_feed_video_stream_message_capnp::video_stream_message::Reader,
         >()
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -10537,7 +10536,7 @@ pub async fn poll(
     request: &RequestData,
     timeout: std::time::Duration,
 ) -> crate::Result<Response> {
-    let producer = harness.node_producer_ref();
+    let producer = harness.node_endpoint("feed")?;
     peppylib::testing::wait_service_reachable(
             harness.session(),
             "fixture-core",
@@ -10567,7 +10566,7 @@ fn serialize_request(value: &RequestData) -> peppylib::Payload {
         let mut capnp_msg = peppylib::encoding::WireMessage::with_capacity(2);
         let mut root = capnp_msg
             .init_root::<
-                crate::capnp::camera_feed_v1_enable_camera_message_capnp::enable_camera_message::Builder,
+                crate::capnp::implements_feed_enable_camera_message_capnp::enable_camera_message::Builder,
             >();
         root.set_enable(value.enable);
         peppylib::Payload::from(capnp_msg.into_bytes())
@@ -10587,7 +10586,7 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
         ))?;
     let root = message_reader
         .get_root::<
-            crate::capnp::camera_feed_v1_enable_camera_response_message_capnp::enable_camera_response_message::Reader,
+            crate::capnp::implements_feed_enable_camera_response_message_capnp::enable_camera_response_message::Reader,
         >()
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -11459,7 +11458,7 @@ pub async fn send_goal(
     feedback_bound: peppylib::messaging::FeedbackBound,
     timeout: std::time::Duration,
 ) -> crate::Result<GoalHandle> {
-    let producer = harness.node_producer_ref();
+    let producer = harness.node_endpoint("feed")?;
     peppylib::testing::wait_action_reachable(
             harness.session(),
             "fixture-core",
@@ -11608,7 +11607,7 @@ fn serialize_goal_request(value: &GoalRequestData) -> peppylib::Payload {
         );
         let mut root = capnp_msg
             .init_root::<
-                crate::capnp::camera_feed_v1_move_arm_goal_message_capnp::move_arm_goal_message::Builder,
+                crate::capnp::implements_feed_move_arm_goal_message_capnp::move_arm_goal_message::Builder,
             >();
         root.set_arm_id(value.arm_id);
         let mut list_0 = root.reborrow().init_desired_position(3);
@@ -11632,7 +11631,7 @@ fn deserialize_goal_response(payload: &[u8]) -> crate::Result<GoalResponse> {
         ))?;
     let root = message_reader
         .get_root::<
-            crate::capnp::camera_feed_v1_move_arm_goal_response_message_capnp::move_arm_goal_response_message::Reader,
+            crate::capnp::implements_feed_move_arm_goal_response_message_capnp::move_arm_goal_response_message::Reader,
         >()
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -11656,7 +11655,7 @@ fn deserialize_feedback(payload: &[u8]) -> crate::Result<Feedback> {
         ))?;
     let root = message_reader
         .get_root::<
-            crate::capnp::camera_feed_v1_emit_move_arm_feedback_message_capnp::move_arm_feedback_message::Reader,
+            crate::capnp::implements_feed_emit_move_arm_feedback_message_capnp::move_arm_feedback_message::Reader,
         >()
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -11704,7 +11703,7 @@ fn deserialize_result(payload: &[u8]) -> crate::Result<ResultData> {
         ))?;
     let root = message_reader
         .get_root::<
-            crate::capnp::camera_feed_v1_move_arm_result_response_message_capnp::move_arm_result_message::Reader,
+            crate::capnp::implements_feed_move_arm_result_response_message_capnp::move_arm_result_message::Reader,
         >()
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -11796,6 +11795,8 @@ pub struct Config {
     pub camera_zero_or_more_instances: usize,
     ///Explicit instance ids for the `camera_zero_or_more` mock producers, overriding `camera_zero_or_more_instances` when non-empty. For nodes that classify producers by instance name.
     pub camera_zero_or_more_instance_ids: Vec<String>,
+    ///The mock producer of the `left_arm` dependency slot, written as a launcher writes the target of a link: `<instance_id>/<slot>/<endpoint>`, or an instance id alone. For nodes that read the name of an endpoint.
+    pub left_arm_target: Option<String>,
     ///Boot with the `zero_or_one` pairing slot `controller_zero_or_one` unpaired: the peer pin is not seeded, so the node's `paired()` stays `None`, its publishes on this slot are no-ops, and the still-started mock's subscriptions stay silent.
     pub controller_zero_or_one_vacant: bool,
     ///How many mock peers to pair into the `controller_one_or_more` pairing slot, each under its own instance id and outside any copy.
@@ -11829,6 +11830,7 @@ impl Default for Config {
             camera_one_or_more_instance_ids: Vec::new(),
             camera_zero_or_more_instances: 0usize,
             camera_zero_or_more_instance_ids: Vec::new(),
+            left_arm_target: None,
             controller_zero_or_one_vacant: false,
             controller_one_or_more_instances: 1usize,
             controller_one_or_more_members: Vec::new(),
@@ -11925,13 +11927,23 @@ impl Harness {
             .instance_id
             .clone()
             .unwrap_or_else(peppylib::testing::unique_test_instance_id);
-        let camera_one = crate::mock::deps::camera_one::Mock::start(&router).await?;
+        let camera_one = crate::mock::deps::camera_one::Mock::start_as(
+                &router,
+                crate::mock::deps::camera_one::MOCK_INSTANCE_ID,
+            )
+            .await?;
         let camera_zero_or_one = if config.camera_zero_or_one_vacant {
             None
         } else {
-            Some(crate::mock::deps::camera_zero_or_one::Mock::start(&router).await?)
+            Some(
+                crate::mock::deps::camera_zero_or_one::Mock::start_as(
+                        &router,
+                        crate::mock::deps::camera_zero_or_one::MOCK_INSTANCE_ID,
+                    )
+                    .await?,
+            )
         };
-        let camera_one_or_more_member_ids: Vec<String> = if config
+        let camera_one_or_more_member_names: Vec<String> = if config
             .camera_one_or_more_instance_ids
             .is_empty()
         {
@@ -11947,17 +11959,17 @@ impl Harness {
             config.camera_one_or_more_instance_ids.clone()
         };
         let mut camera_one_or_more = Vec::new();
-        for member_instance_id in &camera_one_or_more_member_ids {
+        for member in &camera_one_or_more_member_names {
             camera_one_or_more
                 .push(
                     crate::mock::deps::camera_one_or_more::Mock::start_as(
                             &router,
-                            member_instance_id,
+                            member,
                         )
                         .await?,
                 );
         }
-        let camera_zero_or_more_member_ids: Vec<String> = if config
+        let camera_zero_or_more_member_names: Vec<String> = if config
             .camera_zero_or_more_instance_ids
             .is_empty()
         {
@@ -11973,17 +11985,25 @@ impl Harness {
             config.camera_zero_or_more_instance_ids.clone()
         };
         let mut camera_zero_or_more = Vec::new();
-        for member_instance_id in &camera_zero_or_more_member_ids {
+        for member in &camera_zero_or_more_member_names {
             camera_zero_or_more
                 .push(
                     crate::mock::deps::camera_zero_or_more::Mock::start_as(
                             &router,
-                            member_instance_id,
+                            member,
                         )
                         .await?,
                 );
         }
-        let left_arm = crate::mock::deps::left_arm::Mock::start(&router).await?;
+        let left_arm_target = config
+            .left_arm_target
+            .as_deref()
+            .unwrap_or(crate::mock::deps::left_arm::MOCK_INSTANCE_ID);
+        let left_arm = crate::mock::deps::left_arm::Mock::start_as(
+                &router,
+                left_arm_target,
+            )
+            .await?;
         let controller_one = crate::mock::pairings::controller_one::Mock::start(
                 &router,
                 &instance_id,
@@ -12168,27 +12188,28 @@ impl Harness {
                     crate::mock::deps::camera_zero_or_one::MOCK_INSTANCE_ID,
                 );
         }
-        for member_instance_id in &camera_one_or_more_member_ids {
+        for member in &camera_one_or_more_member_names {
             standalone = standalone
                 .with_bound_producer(
                     "camera_one_or_more",
                     crate::mock::deps::camera_one_or_more::MOCK_CORE_NODE,
-                    member_instance_id.clone(),
+                    member,
                 );
         }
-        for member_instance_id in &camera_zero_or_more_member_ids {
+        for member in &camera_zero_or_more_member_names {
             standalone = standalone
                 .with_bound_producer(
                     "camera_zero_or_more",
                     crate::mock::deps::camera_zero_or_more::MOCK_CORE_NODE,
-                    member_instance_id.clone(),
+                    member,
                 );
         }
         standalone = standalone
             .with_bound_producer(
                 "left_arm",
                 crate::mock::deps::left_arm::MOCK_CORE_NODE,
-                crate::mock::deps::left_arm::MOCK_INSTANCE_ID,
+                crate::mock::deps::left_arm::producer_ref_for(left_arm_target)?
+                    .link_target(),
             );
         standalone = standalone
             .with_peer_pin(
@@ -12358,7 +12379,7 @@ impl Harness {
                     "camera_feed",
                     "v1",
                 )?,
-                link_id: None,
+                link_id: Some("feed".to_string()),
                 peer: None,
                 device: None,
                 topic: "video_stream".to_string(),
@@ -12401,14 +12422,14 @@ impl Harness {
                     kind: peppylib::testing::ServiceReadinessKind::Service,
                 });
         }
-        for member_instance_id in &camera_one_or_more_member_ids {
-            let member_instance_id = member_instance_id.as_str();
+        for member in &camera_one_or_more_member_names {
+            let member = member.as_str();
             service_readiness
                 .push(peppylib::testing::ServiceReadiness {
                     target: peppylib::messaging::SenderTarget::node("uvc_camera", "v1")?,
                     name: "enable_camera".to_string(),
                     producer: crate::mock::deps::camera_one_or_more::producer_ref_for(
-                        member_instance_id,
+                        member,
                     ),
                     kind: peppylib::testing::ServiceReadinessKind::Service,
                 });
@@ -12417,19 +12438,19 @@ impl Harness {
                     target: peppylib::messaging::SenderTarget::node("uvc_camera", "v1")?,
                     name: "move_arm".to_string(),
                     producer: crate::mock::deps::camera_one_or_more::producer_ref_for(
-                        member_instance_id,
+                        member,
                     ),
                     kind: peppylib::testing::ServiceReadinessKind::Action,
                 });
         }
-        for member_instance_id in &camera_zero_or_more_member_ids {
-            let member_instance_id = member_instance_id.as_str();
+        for member in &camera_zero_or_more_member_names {
+            let member = member.as_str();
             service_readiness
                 .push(peppylib::testing::ServiceReadiness {
                     target: peppylib::messaging::SenderTarget::node("uvc_camera", "v1")?,
                     name: "enable_camera".to_string(),
                     producer: crate::mock::deps::camera_zero_or_more::producer_ref_for(
-                        member_instance_id,
+                        member,
                     ),
                     kind: peppylib::testing::ServiceReadinessKind::Service,
                 });
@@ -12442,8 +12463,8 @@ impl Harness {
                 )?,
                 name: "move_arm".to_string(),
                 producer: crate::mock::deps::left_arm::producer_ref_for(
-                    crate::mock::deps::left_arm::MOCK_INSTANCE_ID,
-                ),
+                    left_arm_target,
+                )?,
                 kind: peppylib::testing::ServiceReadinessKind::Action,
             });
         let core = peppylib::testing::HarnessCore::start::<
@@ -12509,6 +12530,26 @@ impl Harness {
             &self.instance_id,
         )
     }
+    /// The address of the endpoint `name` of the node under test: `<slot>`
+    /// at an implementation slot that offers one endpoint, and
+    /// `<slot>/<endpoint>` at one that offers several.
+    pub fn node_endpoint(
+        &self,
+        name: &str,
+    ) -> crate::Result<peppylib::messaging::ProducerRef> {
+        peppylib::testing::node_endpoint(&self.instance_id, name)
+    }
+    /// Links the mocked reader `instance_id` to the endpoint `name` of the
+    /// node, also before the node opens it, for as long as the answer is
+    /// kept: `DeviceEndpoint::is_linked` answers whether one is linked.
+    /// `name` is the one of [`Harness::node_endpoint`].
+    pub async fn reader_as(
+        &self,
+        instance_id: &str,
+        name: &str,
+    ) -> crate::Result<peppylib::testing::HarnessReader> {
+        self.core.reader_as(instance_id, name).await
+    }
     /// Whether the node's `setup` has returned.
     pub fn setup_finished(&self) -> bool {
         self.core.setup_finished()
@@ -12570,92 +12611,6 @@ CapnpSchema :: arm_control_move_arm_get_result_response_message (key arm_control
 struct ResultResponseMessageMessage {
   success @0 :Bool;
   errorMsg @1 :Text;
-}
-
-
-================================================================
-CapnpSchema :: camera_feed_v1_emit_move_arm_feedback_message (key camera_feed_v1_emit_move_arm_feedback, module move_arm_feedback_message)
-================================================================
-@0xdf234f10b3fe2897;
-
-struct MoveArmFeedbackMessage {
-  newPosition @0 :List(Int32);
-}
-
-
-================================================================
-CapnpSchema :: camera_feed_v1_enable_camera_message (key camera_feed_v1_enable_camera, module enable_camera_message)
-================================================================
-@0xcf78664c1ccf57cf;
-
-struct EnableCameraMessage {
-  enable @0 :Bool;
-}
-
-
-================================================================
-CapnpSchema :: camera_feed_v1_enable_camera_response_message (key camera_feed_v1_enable_camera_response, module enable_camera_response_message)
-================================================================
-@0x9f35799343f924b7;
-
-struct EnableCameraResponseMessage {
-  enabled @0 :Bool;
-  errorMsg @1 :Text;
-}
-
-
-================================================================
-CapnpSchema :: camera_feed_v1_move_arm_goal_message (key camera_feed_v1_move_arm_goal, module move_arm_goal_message)
-================================================================
-@0xa43ac7d0fbce5659;
-
-struct MoveArmGoalMessage {
-  armId @0 :UInt16;
-  desiredPosition @1 :List(Int32);
-}
-
-
-================================================================
-CapnpSchema :: camera_feed_v1_move_arm_goal_response_message (key camera_feed_v1_move_arm_goal_response, module move_arm_goal_response_message)
-================================================================
-@0xdbae0713061cb0db;
-
-struct MoveArmGoalResponseMessage {
-  accepted @0 :Bool;
-}
-
-
-================================================================
-CapnpSchema :: camera_feed_v1_move_arm_result_response_message (key camera_feed_v1_move_arm_result_response, module move_arm_result_message)
-================================================================
-@0x87250f95fd8e891d;
-
-struct MoveArmResultMessage {
-  success @0 :Bool;
-  errorMsg @1 :Text;
-}
-
-
-================================================================
-CapnpSchema :: camera_feed_v1_video_stream_message (key camera_feed_v1_video_stream, module video_stream_message)
-================================================================
-@0x83c3076e70806afd;
-
-struct VideoStreamMessage {
-  header @0 :HeaderStruct;
-  encoding @1 :Text;
-  width @2 :UInt32;
-  frame @3 :Data;
-
-  struct HeaderStruct {
-    stamp @0 :Timestamp;
-    frameId @1 :UInt32;
-  }
-}
-
-struct Timestamp {
-  sec @0 :Int64;
-  nsec @1 :UInt32;
 }
 
 
@@ -12739,6 +12694,92 @@ CapnpSchema :: heartbeat_message (key heartbeat, module heartbeat_message)
 @0xff29a08298a13117;
 
 struct HeartbeatMessage {
+}
+
+
+================================================================
+CapnpSchema :: implements_feed_emit_move_arm_feedback_message (key implements_feed_emit_move_arm_feedback, module move_arm_feedback_message)
+================================================================
+@0x9ef225fcb51d8a3d;
+
+struct MoveArmFeedbackMessage {
+  newPosition @0 :List(Int32);
+}
+
+
+================================================================
+CapnpSchema :: implements_feed_enable_camera_message (key implements_feed_enable_camera, module enable_camera_message)
+================================================================
+@0x902e290afad45d5b;
+
+struct EnableCameraMessage {
+  enable @0 :Bool;
+}
+
+
+================================================================
+CapnpSchema :: implements_feed_enable_camera_response_message (key implements_feed_enable_camera_response, module enable_camera_response_message)
+================================================================
+@0x8dffb274e2476bfd;
+
+struct EnableCameraResponseMessage {
+  enabled @0 :Bool;
+  errorMsg @1 :Text;
+}
+
+
+================================================================
+CapnpSchema :: implements_feed_move_arm_goal_message (key implements_feed_move_arm_goal, module move_arm_goal_message)
+================================================================
+@0xd447995b17a606b3;
+
+struct MoveArmGoalMessage {
+  armId @0 :UInt16;
+  desiredPosition @1 :List(Int32);
+}
+
+
+================================================================
+CapnpSchema :: implements_feed_move_arm_goal_response_message (key implements_feed_move_arm_goal_response, module move_arm_goal_response_message)
+================================================================
+@0xd86bb4f036937a11;
+
+struct MoveArmGoalResponseMessage {
+  accepted @0 :Bool;
+}
+
+
+================================================================
+CapnpSchema :: implements_feed_move_arm_result_response_message (key implements_feed_move_arm_result_response, module move_arm_result_message)
+================================================================
+@0xe654b6e53adbb533;
+
+struct MoveArmResultMessage {
+  success @0 :Bool;
+  errorMsg @1 :Text;
+}
+
+
+================================================================
+CapnpSchema :: implements_feed_video_stream_message (key implements_feed_video_stream, module video_stream_message)
+================================================================
+@0xddf0834a673b3845;
+
+struct VideoStreamMessage {
+  header @0 :HeaderStruct;
+  encoding @1 :Text;
+  width @2 :UInt32;
+  frame @3 :Data;
+
+  struct HeaderStruct {
+    stamp @0 :Timestamp;
+    frameId @1 :UInt32;
+  }
+}
+
+struct Timestamp {
+  sec @0 :Int64;
+  nsec @1 :UInt32;
 }
 
 
@@ -13295,24 +13336,20 @@ pub async fn declare_publisher(
     let qos = peppylib::config::QoSProfile::SensorData;
     let retention = peppylib::config::TopicRetention::LiveOnly;
     let as_topic = "rich_stream";
-    let as_instance_id = node_runner.processor().bound_instance_id();
-    let with_core_node = node_runner.processor().bound_core_node();
-    let as_target = peppylib::messaging::SenderTarget::node(
-        node_runner.processor().node_name(),
-        node_runner.processor().node_tag(),
-    )?;
-    let publisher = peppylib::TopicMessenger::declare_publisher(
+    peppylib::TopicMessenger::declare_publisher(
             node_runner.messenger(),
-            with_core_node,
-            as_instance_id,
-            as_target,
+            node_runner.processor().bound_core_node(),
+            node_runner.processor().bound_instance_id(),
+            peppylib::messaging::SenderTarget::node(
+                node_runner.processor().node_name(),
+                node_runner.processor().node_tag(),
+            )?,
             None,
             as_topic,
             qos,
             retention,
         )
-        .await?;
-    Ok(publisher)
+        .await
 }
 
 
@@ -14305,6 +14342,7 @@ pub struct GoalContext {
     request: GoalRequest,
 }
 impl ActionHandle {
+    /// Serves this action, whose goals `handle_goal_next_request` gives.
     pub async fn expose(node_runner: &crate::NodeRunner) -> crate::Result<Self> {
         let inner = peppylib::messaging::ConcurrentAction::expose(
                 node_runner.messenger(),
@@ -20287,7 +20325,11 @@ impl Harness {
             .instance_id
             .clone()
             .unwrap_or_else(peppylib::testing::unique_test_instance_id);
-        let rich_link = crate::mock::deps::rich_link::Mock::start(&router).await?;
+        let rich_link = crate::mock::deps::rich_link::Mock::start_as(
+                &router,
+                crate::mock::deps::rich_link::MOCK_INSTANCE_ID,
+            )
+            .await?;
         let rich_sensor_bus = crate::mock::pairings::rich_sensor_bus::Mock::start(
                 &router,
                 &instance_id,
@@ -21610,7 +21652,11 @@ impl Harness {
             .instance_id
             .clone()
             .unwrap_or_else(peppylib::testing::unique_test_instance_id);
-        let bare_link = crate::mock::deps::bare_link::Mock::start(&router).await?;
+        let bare_link = crate::mock::deps::bare_link::Mock::start_as(
+                &router,
+                crate::mock::deps::bare_link::MOCK_INSTANCE_ID,
+            )
+            .await?;
         let session = router.connect().await?;
         let mut clock = peppylib::testing::MockClock::start(
                 &session,
@@ -22945,7 +22991,10 @@ impl Harness {
             .instance_id
             .clone()
             .unwrap_or_else(peppylib::testing::unique_test_instance_id);
-        let optional_link = crate::mock::deps::optional_link::Mock::start(&router)
+        let optional_link = crate::mock::deps::optional_link::Mock::start_as(
+                &router,
+                crate::mock::deps::optional_link::MOCK_INSTANCE_ID,
+            )
             .await?;
         let session = router.connect().await?;
         let mut clock = peppylib::testing::MockClock::start(
@@ -23134,8 +23183,8 @@ impl Subscription {
     /// Awaits the next command.
     ///
     /// Returns `Ok(Some((turn, message)))` for each command,
-    /// `Ok(None)` once the node is shutting down, and `Err(..)`
-    /// if a received payload fails to deserialize.
+    /// `Ok(None)` once the node is shutting down,
+    /// and `Err(..)` if a received payload fails to deserialize.
     ///
     /// The turn can end after this call returned and before the
     /// command is applied, and then the command must have no
@@ -23162,7 +23211,7 @@ pub async fn subscribe(node_runner: &crate::NodeRunner) -> crate::Result<Subscri
     let qos = peppylib::config::QoSProfile::SensorData;
     let inner = peppylib::runtime::subscribe_commands(
             node_runner,
-            "drive",
+            &node_runner.device_endpoint("drive")?,
             "drive_setpoints",
             qos,
         )
@@ -23183,7 +23232,7 @@ fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
         ))?;
     let root = message_reader
         .get_root::<
-            crate::capnp::drive_link_v1_drive_setpoints_message_capnp::drive_setpoints_message::Reader,
+            crate::capnp::implements_drive_drive_setpoints_message_capnp::drive_setpoints_message::Reader,
         >()
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -23917,13 +23966,19 @@ pub const LINK_ID: &str = "driven_bases";
 pub const MOCK_CORE_NODE: &str = "mock-core";
 /// Default instance segment of the mock's wire identity.
 pub const MOCK_INSTANCE_ID: &str = "mock-driven_bases";
+/// The implementation slot of a mock whose target names none.
+pub const MOCK_SLOT: &str = "mock_slot";
 /// The default mock's wire identity, as the harness seeds it.
-pub fn producer_ref() -> peppylib::messaging::ProducerRef {
+pub fn producer_ref() -> crate::Result<peppylib::messaging::ProducerRef> {
     producer_ref_for(MOCK_INSTANCE_ID)
 }
-/// [`producer_ref`] under an explicit instance id (multi-instance slots).
-pub fn producer_ref_for(instance_id: &str) -> peppylib::messaging::ProducerRef {
-    peppylib::messaging::ProducerRef::new(MOCK_CORE_NODE, instance_id)
+/// [`producer_ref`] of the mock that [`Mock::start_as`] starts for
+/// `target`.
+pub fn producer_ref_for(
+    target: &str,
+) -> crate::Result<peppylib::messaging::ProducerRef> {
+    let (instance_id, endpoint) = peppylib::testing::mock_address(target, MOCK_SLOT)?;
+    Ok(peppylib::messaging::ProducerRef::new(MOCK_CORE_NODE, instance_id).at(endpoint))
 }
 /// One mocked producer instance for this slot. Fields are the typed
 /// per-interface surfaces; construct with [`Mock::start`].
@@ -23943,17 +23998,24 @@ impl Mock {
     ) -> crate::Result<Self> {
         Self::start_as(router, MOCK_INSTANCE_ID).await
     }
-    /// [`Mock::start`] under an explicit instance id, for slots bound
-    /// to several mock instances.
+    /// [`Mock::start`] for an explicit target, written as a launcher
+    /// writes the target of a link: `<instance_id>/<slot>/<endpoint>` for
+    /// a named endpoint, `<instance_id>/<slot>`, or `<instance_id>` for
+    /// the slot [`MOCK_SLOT`]. Mocks of one instance are its endpoints.
     pub async fn start_as(
         router: &peppylib::testing::EphemeralRouter,
-        instance_id: &str,
+        target: &str,
     ) -> crate::Result<Self> {
+        let (instance_id, endpoint) = peppylib::testing::mock_address(
+            target,
+            MOCK_SLOT,
+        )?;
+        let instance_id = instance_id.as_str();
         let session = router.connect().await?;
         let device = peppylib::testing::HarnessDevice::mock(
                 &session,
-                MOCK_CORE_NODE,
-                instance_id,
+                &peppylib::messaging::ProducerRef::new(MOCK_CORE_NODE, instance_id)
+                    .at(endpoint.clone()),
                 peppylib::write_access::ContractKey::new("drive_link", "v1"),
             )
             .await?;
@@ -24071,13 +24133,19 @@ pub const LINK_ID: &str = "driven_base";
 pub const MOCK_CORE_NODE: &str = "mock-core";
 /// Default instance segment of the mock's wire identity.
 pub const MOCK_INSTANCE_ID: &str = "mock-driven_base";
+/// The implementation slot of a mock whose target names none.
+pub const MOCK_SLOT: &str = "mock_slot";
 /// The default mock's wire identity, as the harness seeds it.
-pub fn producer_ref() -> peppylib::messaging::ProducerRef {
+pub fn producer_ref() -> crate::Result<peppylib::messaging::ProducerRef> {
     producer_ref_for(MOCK_INSTANCE_ID)
 }
-/// [`producer_ref`] under an explicit instance id (multi-instance slots).
-pub fn producer_ref_for(instance_id: &str) -> peppylib::messaging::ProducerRef {
-    peppylib::messaging::ProducerRef::new(MOCK_CORE_NODE, instance_id)
+/// [`producer_ref`] of the mock that [`Mock::start_as`] starts for
+/// `target`.
+pub fn producer_ref_for(
+    target: &str,
+) -> crate::Result<peppylib::messaging::ProducerRef> {
+    let (instance_id, endpoint) = peppylib::testing::mock_address(target, MOCK_SLOT)?;
+    Ok(peppylib::messaging::ProducerRef::new(MOCK_CORE_NODE, instance_id).at(endpoint))
 }
 /// One mocked producer instance for this slot. Fields are the typed
 /// per-interface surfaces; construct with [`Mock::start`].
@@ -24097,17 +24165,24 @@ impl Mock {
     ) -> crate::Result<Self> {
         Self::start_as(router, MOCK_INSTANCE_ID).await
     }
-    /// [`Mock::start`] under an explicit instance id, for slots bound
-    /// to several mock instances.
+    /// [`Mock::start`] for an explicit target, written as a launcher
+    /// writes the target of a link: `<instance_id>/<slot>/<endpoint>` for
+    /// a named endpoint, `<instance_id>/<slot>`, or `<instance_id>` for
+    /// the slot [`MOCK_SLOT`]. Mocks of one instance are its endpoints.
     pub async fn start_as(
         router: &peppylib::testing::EphemeralRouter,
-        instance_id: &str,
+        target: &str,
     ) -> crate::Result<Self> {
+        let (instance_id, endpoint) = peppylib::testing::mock_address(
+            target,
+            MOCK_SLOT,
+        )?;
+        let instance_id = instance_id.as_str();
         let session = router.connect().await?;
         let device = peppylib::testing::HarnessDevice::mock(
                 &session,
-                MOCK_CORE_NODE,
-                instance_id,
+                &peppylib::messaging::ProducerRef::new(MOCK_CORE_NODE, instance_id)
+                    .at(endpoint.clone()),
                 peppylib::write_access::ContractKey::new("drive_link", "v1"),
             )
             .await?;
@@ -24225,13 +24300,19 @@ pub const LINK_ID: &str = "watched_base";
 pub const MOCK_CORE_NODE: &str = "mock-core";
 /// Default instance segment of the mock's wire identity.
 pub const MOCK_INSTANCE_ID: &str = "mock-watched_base";
+/// The implementation slot of a mock whose target names none.
+pub const MOCK_SLOT: &str = "mock_slot";
 /// The default mock's wire identity, as the harness seeds it.
-pub fn producer_ref() -> peppylib::messaging::ProducerRef {
+pub fn producer_ref() -> crate::Result<peppylib::messaging::ProducerRef> {
     producer_ref_for(MOCK_INSTANCE_ID)
 }
-/// [`producer_ref`] under an explicit instance id (multi-instance slots).
-pub fn producer_ref_for(instance_id: &str) -> peppylib::messaging::ProducerRef {
-    peppylib::messaging::ProducerRef::new(MOCK_CORE_NODE, instance_id)
+/// [`producer_ref`] of the mock that [`Mock::start_as`] starts for
+/// `target`.
+pub fn producer_ref_for(
+    target: &str,
+) -> crate::Result<peppylib::messaging::ProducerRef> {
+    let (instance_id, endpoint) = peppylib::testing::mock_address(target, MOCK_SLOT)?;
+    Ok(peppylib::messaging::ProducerRef::new(MOCK_CORE_NODE, instance_id).at(endpoint))
 }
 /// One mocked producer instance for this slot. Fields are the typed
 /// per-interface surfaces; construct with [`Mock::start`].
@@ -24250,17 +24331,24 @@ impl Mock {
     ) -> crate::Result<Self> {
         Self::start_as(router, MOCK_INSTANCE_ID).await
     }
-    /// [`Mock::start`] under an explicit instance id, for slots bound
-    /// to several mock instances.
+    /// [`Mock::start`] for an explicit target, written as a launcher
+    /// writes the target of a link: `<instance_id>/<slot>/<endpoint>` for
+    /// a named endpoint, `<instance_id>/<slot>`, or `<instance_id>` for
+    /// the slot [`MOCK_SLOT`]. Mocks of one instance are its endpoints.
     pub async fn start_as(
         router: &peppylib::testing::EphemeralRouter,
-        instance_id: &str,
+        target: &str,
     ) -> crate::Result<Self> {
+        let (instance_id, endpoint) = peppylib::testing::mock_address(
+            target,
+            MOCK_SLOT,
+        )?;
+        let instance_id = instance_id.as_str();
         let session = router.connect().await?;
         let device = peppylib::testing::HarnessDevice::mock(
                 &session,
-                MOCK_CORE_NODE,
-                instance_id,
+                &peppylib::messaging::ProducerRef::new(MOCK_CORE_NODE, instance_id)
+                    .at(endpoint.clone()),
                 peppylib::write_access::ContractKey::new("drive_link", "v1"),
             )
             .await?;
@@ -24337,13 +24425,19 @@ pub const LINK_ID: &str = "shared_bases";
 pub const MOCK_CORE_NODE: &str = "mock-core";
 /// Default instance segment of the mock's wire identity.
 pub const MOCK_INSTANCE_ID: &str = "mock-shared_bases";
+/// The implementation slot of a mock whose target names none.
+pub const MOCK_SLOT: &str = "mock_slot";
 /// The default mock's wire identity, as the harness seeds it.
-pub fn producer_ref() -> peppylib::messaging::ProducerRef {
+pub fn producer_ref() -> crate::Result<peppylib::messaging::ProducerRef> {
     producer_ref_for(MOCK_INSTANCE_ID)
 }
-/// [`producer_ref`] under an explicit instance id (multi-instance slots).
-pub fn producer_ref_for(instance_id: &str) -> peppylib::messaging::ProducerRef {
-    peppylib::messaging::ProducerRef::new(MOCK_CORE_NODE, instance_id)
+/// [`producer_ref`] of the mock that [`Mock::start_as`] starts for
+/// `target`.
+pub fn producer_ref_for(
+    target: &str,
+) -> crate::Result<peppylib::messaging::ProducerRef> {
+    let (instance_id, endpoint) = peppylib::testing::mock_address(target, MOCK_SLOT)?;
+    Ok(peppylib::messaging::ProducerRef::new(MOCK_CORE_NODE, instance_id).at(endpoint))
 }
 /// One mocked producer instance for this slot. Fields are the typed
 /// per-interface surfaces; construct with [`Mock::start`].
@@ -24363,17 +24457,24 @@ impl Mock {
     ) -> crate::Result<Self> {
         Self::start_as(router, MOCK_INSTANCE_ID).await
     }
-    /// [`Mock::start`] under an explicit instance id, for slots bound
-    /// to several mock instances.
+    /// [`Mock::start`] for an explicit target, written as a launcher
+    /// writes the target of a link: `<instance_id>/<slot>/<endpoint>` for
+    /// a named endpoint, `<instance_id>/<slot>`, or `<instance_id>` for
+    /// the slot [`MOCK_SLOT`]. Mocks of one instance are its endpoints.
     pub async fn start_as(
         router: &peppylib::testing::EphemeralRouter,
-        instance_id: &str,
+        target: &str,
     ) -> crate::Result<Self> {
+        let (instance_id, endpoint) = peppylib::testing::mock_address(
+            target,
+            MOCK_SLOT,
+        )?;
+        let instance_id = instance_id.as_str();
         let session = router.connect().await?;
         let device = peppylib::testing::HarnessDevice::mock(
                 &session,
-                MOCK_CORE_NODE,
-                instance_id,
+                &peppylib::messaging::ProducerRef::new(MOCK_CORE_NODE, instance_id)
+                    .at(endpoint.clone()),
                 peppylib::write_access::ContractKey::new("drive_link", "v1"),
             )
             .await?;
@@ -24609,7 +24710,7 @@ fn serialize_message(value: &Message) -> peppylib::Payload {
         let mut capnp_msg = peppylib::encoding::WireMessage::with_capacity(5);
         let mut root = capnp_msg
             .init_root::<
-                crate::capnp::drive_link_v1_drive_setpoints_message_capnp::drive_setpoints_message::Builder,
+                crate::capnp::implements_drive_drive_setpoints_message_capnp::drive_setpoints_message::Builder,
             >();
         root.set_motion_epoch(value.motion_epoch);
         let mut builder_0 = root.reborrow().init_twist();
@@ -24666,14 +24767,18 @@ pub struct Config {
     pub clock: peppylib::testing::HarnessClock,
     ///How many mock producer instances to start and bind for the `driven_bases` dependency slot.
     pub driven_bases_instances: usize,
-    ///Explicit instance ids for the `driven_bases` mock producers, overriding `driven_bases_instances` when non-empty. For nodes that classify producers by instance name.
-    pub driven_bases_instance_ids: Vec<String>,
+    ///Explicit mock producers for the `driven_bases` dependency slot, overriding `driven_bases_instances` when non-empty. Each is written as a launcher writes the target of a link: `<instance_id>/<slot>/<endpoint>`, or an instance id alone. For nodes that classify producers by name.
+    pub driven_bases_targets: Vec<String>,
+    ///The mock producer of the `driven_base` dependency slot, written as a launcher writes the target of a link: `<instance_id>/<slot>/<endpoint>`, or an instance id alone. For nodes that read the name of an endpoint.
+    pub driven_base_target: Option<String>,
     ///Leave the `watched_base` dependency slot vacant (its cardinality admits an empty binding).
     pub watched_base_vacant: bool,
+    ///The mock producer of the `watched_base` dependency slot, written as a launcher writes the target of a link: `<instance_id>/<slot>/<endpoint>`, or an instance id alone. For nodes that read the name of an endpoint.
+    pub watched_base_target: Option<String>,
     ///How many mock producer instances to start and bind for the `shared_bases` dependency slot.
     pub shared_bases_instances: usize,
-    ///Explicit instance ids for the `shared_bases` mock producers, overriding `shared_bases_instances` when non-empty. For nodes that classify producers by instance name.
-    pub shared_bases_instance_ids: Vec<String>,
+    ///Explicit mock producers for the `shared_bases` dependency slot, overriding `shared_bases_instances` when non-empty. Each is written as a launcher writes the target of a link: `<instance_id>/<slot>/<endpoint>`, or an instance id alone. For nodes that classify producers by name.
+    pub shared_bases_targets: Vec<String>,
 }
 #[allow(clippy::derivable_impls)]
 impl Default for Config {
@@ -24683,10 +24788,12 @@ impl Default for Config {
             instance_id: None,
             clock: peppylib::testing::HarnessClock::Wall,
             driven_bases_instances: 0usize,
-            driven_bases_instance_ids: Vec::new(),
+            driven_bases_targets: Vec::new(),
+            driven_base_target: None,
             watched_base_vacant: false,
+            watched_base_target: None,
             shared_bases_instances: 1usize,
-            shared_bases_instance_ids: Vec::new(),
+            shared_bases_targets: Vec::new(),
         }
     }
 }
@@ -24763,8 +24870,8 @@ impl Harness {
             .instance_id
             .clone()
             .unwrap_or_else(peppylib::testing::unique_test_instance_id);
-        let driven_bases_member_ids: Vec<String> = if config
-            .driven_bases_instance_ids
+        let driven_bases_member_names: Vec<String> = if config
+            .driven_bases_targets
             .is_empty()
         {
             (0..config.driven_bases_instances)
@@ -24776,15 +24883,15 @@ impl Harness {
                 })
                 .collect()
         } else {
-            config.driven_bases_instance_ids.clone()
+            config.driven_bases_targets.clone()
         };
         let mut driven_bases = Vec::new();
-        for member_instance_id in &driven_bases_member_ids {
+        for member in &driven_bases_member_names {
             driven_bases
                 .push({
                     let mock = crate::mock::deps::driven_bases::Mock::start_as(
                             &router,
-                            member_instance_id,
+                            member,
                         )
                         .await?;
                     let node = peppylib::messaging::ProducerRef::new(
@@ -24801,8 +24908,16 @@ impl Harness {
                     mock
                 });
         }
+        let driven_base_target = config
+            .driven_base_target
+            .as_deref()
+            .unwrap_or(crate::mock::deps::driven_base::MOCK_INSTANCE_ID);
         let driven_base = {
-            let mock = crate::mock::deps::driven_base::Mock::start(&router).await?;
+            let mock = crate::mock::deps::driven_base::Mock::start_as(
+                    &router,
+                    driven_base_target,
+                )
+                .await?;
             let node = peppylib::messaging::ProducerRef::new(
                 peppylib::testing::STANDALONE_CORE_NODE,
                 &instance_id,
@@ -24816,13 +24931,23 @@ impl Harness {
                 .await?;
             mock
         };
+        let watched_base_target = config
+            .watched_base_target
+            .as_deref()
+            .unwrap_or(crate::mock::deps::watched_base::MOCK_INSTANCE_ID);
         let watched_base = if config.watched_base_vacant {
             None
         } else {
-            Some(crate::mock::deps::watched_base::Mock::start(&router).await?)
+            Some(
+                crate::mock::deps::watched_base::Mock::start_as(
+                        &router,
+                        watched_base_target,
+                    )
+                    .await?,
+            )
         };
-        let shared_bases_member_ids: Vec<String> = if config
-            .shared_bases_instance_ids
+        let shared_bases_member_names: Vec<String> = if config
+            .shared_bases_targets
             .is_empty()
         {
             (0..config.shared_bases_instances)
@@ -24834,15 +24959,15 @@ impl Harness {
                 })
                 .collect()
         } else {
-            config.shared_bases_instance_ids.clone()
+            config.shared_bases_targets.clone()
         };
         let mut shared_bases = Vec::new();
-        for member_instance_id in &shared_bases_member_ids {
+        for member in &shared_bases_member_names {
             shared_bases
                 .push({
                     let mock = crate::mock::deps::shared_bases::Mock::start_as(
                             &router,
-                            member_instance_id,
+                            member,
                         )
                         .await?;
                     let node = peppylib::messaging::ProducerRef::new(
@@ -24874,19 +24999,21 @@ impl Harness {
         if let Some(parameters) = &config.parameters {
             standalone = standalone.with_parameters(parameters);
         }
-        for member_instance_id in &driven_bases_member_ids {
+        for member in &driven_bases_member_names {
             standalone = standalone
                 .with_bound_producer(
                     "driven_bases",
                     crate::mock::deps::driven_bases::MOCK_CORE_NODE,
-                    member_instance_id.clone(),
+                    crate::mock::deps::driven_bases::producer_ref_for(member)?
+                        .link_target(),
                 );
         }
         standalone = standalone
             .with_bound_producer(
                 "driven_base",
                 crate::mock::deps::driven_base::MOCK_CORE_NODE,
-                crate::mock::deps::driven_base::MOCK_INSTANCE_ID,
+                crate::mock::deps::driven_base::producer_ref_for(driven_base_target)?
+                    .link_target(),
             );
         if config.watched_base_vacant {
             standalone = standalone.with_vacant_producer_slot("watched_base");
@@ -24895,20 +25022,24 @@ impl Harness {
                 .with_bound_producer(
                     "watched_base",
                     crate::mock::deps::watched_base::MOCK_CORE_NODE,
-                    crate::mock::deps::watched_base::MOCK_INSTANCE_ID,
+                    crate::mock::deps::watched_base::producer_ref_for(
+                            watched_base_target,
+                        )?
+                        .link_target(),
                 );
         }
-        for member_instance_id in &shared_bases_member_ids {
+        for member in &shared_bases_member_names {
             standalone = standalone
                 .with_bound_producer(
                     "shared_bases",
                     crate::mock::deps::shared_bases::MOCK_CORE_NODE,
-                    member_instance_id.clone(),
+                    crate::mock::deps::shared_bases::producer_ref_for(member)?
+                        .link_target(),
                 );
         }
         let mut publisher_readiness: Vec<peppylib::testing::PublisherReadiness> = Vec::new();
-        for member_instance_id in &driven_bases_member_ids {
-            let member_instance_id = member_instance_id.as_str();
+        for member in &driven_bases_member_names {
+            let member = member.as_str();
             publisher_readiness
                 .push(peppylib::testing::PublisherReadiness {
                     target: peppylib::messaging::SenderTarget::contract(
@@ -24918,9 +25049,7 @@ impl Harness {
                     link_id: None,
                     peer: None,
                     device: Some(
-                        crate::mock::deps::driven_bases::producer_ref_for(
-                            member_instance_id,
-                        ),
+                        crate::mock::deps::driven_bases::producer_ref_for(member)?,
                     ),
                     topic: "drive_setpoints".to_string(),
                 });
@@ -24931,14 +25060,12 @@ impl Harness {
                 link_id: None,
                 peer: None,
                 device: Some(
-                    crate::mock::deps::driven_base::producer_ref_for(
-                        crate::mock::deps::driven_base::MOCK_INSTANCE_ID,
-                    ),
+                    crate::mock::deps::driven_base::producer_ref_for(driven_base_target)?,
                 ),
                 topic: "drive_setpoints".to_string(),
             });
-        for member_instance_id in &shared_bases_member_ids {
-            let member_instance_id = member_instance_id.as_str();
+        for member in &shared_bases_member_names {
+            let member = member.as_str();
             publisher_readiness
                 .push(peppylib::testing::PublisherReadiness {
                     target: peppylib::messaging::SenderTarget::contract(
@@ -24948,9 +25075,7 @@ impl Harness {
                     link_id: None,
                     peer: None,
                     device: Some(
-                        crate::mock::deps::shared_bases::producer_ref_for(
-                            member_instance_id,
-                        ),
+                        crate::mock::deps::shared_bases::producer_ref_for(member)?,
                     ),
                     topic: "drive_setpoints".to_string(),
                 });
@@ -24966,7 +25091,7 @@ impl Harness {
         clock.attach(core.node_runner()).await?;
         let harness = Harness {
             devices: Devices {
-                drive: core.device(&session, "drive").await?,
+                drive: core.device(&session, "drive")?,
             },
             core,
             emitted: Emitted {},
@@ -25006,6 +25131,26 @@ impl Harness {
             &self.instance_id,
         )
     }
+    /// The address of the endpoint `name` of the node under test: `<slot>`
+    /// at an implementation slot that offers one endpoint, and
+    /// `<slot>/<endpoint>` at one that offers several.
+    pub fn node_endpoint(
+        &self,
+        name: &str,
+    ) -> crate::Result<peppylib::messaging::ProducerRef> {
+        peppylib::testing::node_endpoint(&self.instance_id, name)
+    }
+    /// Links the mocked reader `instance_id` to the endpoint `name` of the
+    /// node, also before the node opens it, for as long as the answer is
+    /// kept: `DeviceEndpoint::is_linked` answers whether one is linked.
+    /// `name` is the one of [`Harness::node_endpoint`].
+    pub async fn reader_as(
+        &self,
+        instance_id: &str,
+        name: &str,
+    ) -> crate::Result<peppylib::testing::HarnessReader> {
+        self.core.reader_as(instance_id, name).await
+    }
     /// Whether the node's `setup` has returned.
     pub fn setup_finished(&self) -> bool {
         self.core.setup_finished()
@@ -25029,9 +25174,9 @@ impl Harness {
 
 
 ================================================================
-CapnpSchema :: drive_link_v1_drive_setpoints_message (key drive_link_v1_drive_setpoints, module drive_setpoints_message)
+CapnpSchema :: implements_drive_drive_setpoints_message (key implements_drive_drive_setpoints, module drive_setpoints_message)
 ================================================================
-@0xcdc039357144fd7d;
+@0xffa92747bca7845d;
 
 struct DriveSetpointsMessage {
   motionEpoch @0 :UInt64;
@@ -25121,6 +25266,2115 @@ struct WatchedBaseDriveSetpointsMessage {
     linear @0 :Float64;
     angular @1 :Float64;
   }
+}
+
+
+================================================================
+EmittedTopic :: cameras/video_stream
+================================================================
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct MessageHeader {
+    pub stamp: std::time::SystemTime,
+    pub frame_id: u32,
+}
+#[allow(clippy::too_many_arguments)]
+pub fn build_message(
+    header: MessageHeader,
+    encoding: String,
+    width: u32,
+    frame: Vec<u8>,
+) -> crate::Result<peppylib::Payload> {
+    let payload = {
+        let mut capnp_msg = peppylib::encoding::WireMessage::with_capacity(
+            9 + peppylib::encoding::text_words(encoding.len())
+                + peppylib::encoding::scalar_list_words(frame.len(), 8),
+        );
+        let mut root = capnp_msg
+            .init_root::<
+                crate::capnp::implements_cameras_video_stream_message_capnp::video_stream_message::Builder,
+            >();
+        let mut builder_0 = root.reborrow().init_header();
+        let timestamp_1 = peppylib::encoding::convert_time((header).stamp);
+        let mut timestamp_builder_2 = builder_0.reborrow().init_stamp();
+        timestamp_builder_2.set_sec(timestamp_1.sec);
+        timestamp_builder_2.set_nsec(timestamp_1.nsec);
+        builder_0.set_frame_id((header).frame_id);
+        root.set_encoding(encoding.as_str());
+        root.set_width(width);
+        root.set_frame(frame.as_ref());
+        peppylib::Payload::from(capnp_msg.into_bytes())
+    };
+    Ok(payload)
+}
+/// Declares the topic publisher: takes the central messenger lock once
+/// and returns a lock-free `peppylib::TopicPublisher`. Declare once,
+/// then call `publisher.publish(build_message(...)?)` per message.
+///
+/// `endpoint` is an endpoint of this slot that `NodeRunner::open_endpoints`
+/// opened. What it serves ends when it is withdrawn.
+pub async fn declare_publisher(
+    node_runner: &crate::NodeRunner,
+    endpoint: &peppylib::write_access::DeviceEndpoint,
+) -> crate::Result<peppylib::TopicPublisher> {
+    let qos = peppylib::config::QoSProfile::SensorData;
+    let retention = peppylib::config::TopicRetention::LiveOnly;
+    let as_topic = "video_stream";
+    peppylib::runtime::declare_endpoint_publisher(
+            node_runner,
+            endpoint.at_slot("cameras")?,
+            as_topic,
+            qos,
+            retention,
+        )
+        .await
+}
+
+
+================================================================
+ExposedService :: cameras/enable_camera
+================================================================
+const SERVICE_NAME: &str = "enable_camera";
+/// A failure kind of this member: a kind of peppy, or a kind of its
+/// contract that it lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[allow(dead_code)]
+pub enum FailureKind {
+    /// The attempt gave no result
+    AttemptFailed,
+    /// The bound of the provider passed
+    Timeout,
+    /// A precondition failed
+    PreconditionFailed,
+    /// A robot, limb or host is gone
+    ResourceUnavailable,
+    /// The provider refused the goal, and no other kind says why
+    Rejected,
+    /// The lens of the camera is covered
+    LensCovered,
+}
+#[allow(dead_code)]
+impl FailureKind {
+    /// Every kind of this member: the kinds of peppy, then the
+    /// kinds of its contract that it lists.
+    pub const ALL: [Self; 6] = [
+        Self::AttemptFailed,
+        Self::Timeout,
+        Self::PreconditionFailed,
+        Self::ResourceUnavailable,
+        Self::Rejected,
+        Self::LensCovered,
+    ];
+    /// The name of the kind on the wire.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::AttemptFailed => "attempt_failed",
+            Self::Timeout => "timeout",
+            Self::PreconditionFailed => "precondition_failed",
+            Self::ResourceUnavailable => "resource_unavailable",
+            Self::Rejected => "rejected",
+            Self::LensCovered => "lens_covered",
+        }
+    }
+    /// The kind named `name`, or `None` when this member does not
+    /// declare it.
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.as_str() == name)
+    }
+}
+impl std::fmt::Display for FailureKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+/// Why this member refused or failed a goal, or gave an error
+/// reply: a kind that it declares, and a message for a person.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(dead_code)]
+pub struct Failure {
+    pub kind: FailureKind,
+    pub message: String,
+}
+#[allow(dead_code)]
+impl Failure {
+    pub fn new(kind: FailureKind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+        }
+    }
+    /// The wire form of the failure.
+    pub(crate) fn to_wire(&self) -> peppylib::messaging::Failure {
+        let kind = peppylib::messaging::FailureKindName::parse(self.kind.as_str())
+            .expect("each kind of a member is a valid failure kind name");
+        peppylib::messaging::Failure::new(kind, self.message.clone())
+    }
+    /// Parses a failure from the wire. A kind that this member does
+    /// not declare is a deserialization error, whose text keeps the
+    /// message of the provider.
+    pub(crate) fn from_wire(
+        failure: &peppylib::messaging::Failure,
+    ) -> crate::Result<Self> {
+        let kind = FailureKind::parse(failure.kind().as_str())
+            .ok_or_else(|| {
+                crate::Error::Deserialization(
+                    format!(
+                        "the failure kind `{}` is not a kind of `{}` (message: {:?})",
+                        failure.kind(), SERVICE_NAME, failure.message()
+                    ),
+                )
+            })?;
+        Ok(Self::new(kind, failure.message()))
+    }
+    /// The failure of the error reply that `error` holds: `None`
+    /// when `error` is not an error reply of a provider, or when
+    /// its kind is not a kind of this member.
+    pub fn of(error: &crate::Error) -> Option<Self> {
+        let crate::Error::ServiceFailed { failure, .. } = error else {
+            return None;
+        };
+        Self::from_wire(failure).ok()
+    }
+    /// `error` itself, unless it is an error reply with a kind this
+    /// member does not declare: such a reply breaks the contract of
+    /// the member, and gives a deserialization error instead.
+    pub(crate) fn reject_undeclared_kind(error: crate::Error) -> crate::Error {
+        let crate::Error::ServiceFailed { failure, .. } = &error else {
+            return error;
+        };
+        match Self::from_wire(failure) {
+            Ok(_) => error,
+            Err(undeclared) => undeclared,
+        }
+    }
+}
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.kind, self.message)
+    }
+}
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct Response {
+    pub enabled: bool,
+    pub error_msg: Option<String>,
+}
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct Request {
+    pub instance_id: String,
+    pub core_node: String,
+    pub data: RequestData,
+}
+impl Response {
+    pub fn new(enabled: bool, error_msg: Option<String>) -> Self {
+        Self { enabled, error_msg }
+    }
+}
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct RequestData {
+    pub enable: bool,
+}
+/// Answers each request of this service with `handler` until the
+/// request stream of the service ends. The service listens once,
+/// so it stays reachable between two requests. The response of
+/// the handler is a success; its `Failure` gives the caller an
+/// error reply of a kind that this member declares. A request
+/// that does not decode gets an error reply of the kind
+/// `rejected`. A reply that does not reach its caller is logged,
+/// and the service answers the next request. Returns
+/// `Ok(())` when the request stream ends, and an error when the
+/// service cannot listen.
+///
+/// `endpoint` is an endpoint of this slot that `NodeRunner::open_endpoints`
+/// opened. What it serves ends when it is withdrawn.
+pub async fn handle_requests<F>(
+    node_runner: &crate::NodeRunner,
+    endpoint: &peppylib::write_access::DeviceEndpoint,
+    handler: F,
+) -> crate::Result<()>
+where
+    F: Fn(Request) -> std::result::Result<Response, Failure>,
+{
+    let mut service = peppylib::runtime::listen_at_endpoint(
+            node_runner,
+            endpoint.at_slot("cameras")?,
+            SERVICE_NAME,
+        )
+        .await?;
+    service
+        .handle_requests(move |request_context| {
+            let message = request_context.message();
+            let payload = message.payload_bytes();
+            let core_node = message.core_node().to_string();
+            let instance_id = message.instance_id().to_string();
+            let answer = handle_request_payload(
+                    payload.as_ref(),
+                    &handler,
+                    core_node,
+                    instance_id,
+                )
+                .map_err(|failure| failure.to_wire());
+            std::future::ready(answer)
+        })
+        .await?;
+    Ok(())
+}
+fn serialize_response(response: Response) -> peppylib::Payload {
+    {
+        let mut capnp_msg = peppylib::encoding::WireMessage::with_capacity(
+            3
+                + response
+                    .error_msg
+                    .as_ref()
+                    .map_or(0, |value| peppylib::encoding::text_words(value.len())),
+        );
+        let mut root = capnp_msg
+            .init_root::<
+                crate::capnp::implements_cameras_enable_camera_response_message_capnp::enable_camera_response_message::Builder,
+            >();
+        root.set_enabled(response.enabled);
+        if let Some(value_0) = (response.error_msg).as_ref() {
+            root.set_error_msg(value_0.as_str());
+        }
+        peppylib::Payload::from(capnp_msg.into_bytes())
+    }
+}
+fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
+    #[allow(clippy::all)]
+    let context = String::from(SERVICE_NAME);
+    let options = peppylib::encoding::reader_options(payload);
+    let mut payload = payload;
+    let message_reader = capnp::serialize::read_message_from_flat_slice(
+            &mut payload,
+            options,
+        )
+        .map_err(|source| crate::Error::Deserialization(
+            format!("{}: {}", context, source),
+        ))?;
+    let root = message_reader
+        .get_root::<
+            crate::capnp::implements_cameras_enable_camera_message_capnp::enable_camera_message::Reader,
+        >()
+        .map_err(|source| crate::Error::Deserialization(
+            format!("{}: {}", context, source),
+        ))?;
+    let enable_0 = root.reborrow().get_enable();
+    Ok(RequestData { enable: enable_0 })
+}
+fn handle_request_payload<F>(
+    payload: &[u8],
+    handler: &F,
+    core_node: String,
+    instance_id: String,
+) -> std::result::Result<peppylib::Payload, Failure>
+where
+    F: Fn(Request) -> std::result::Result<Response, Failure>,
+{
+    let request_data = deserialize_request(payload)
+        .map_err(|error| {
+            Failure::new(
+                FailureKind::Rejected,
+                format!("request does not decode: {error}"),
+            )
+        })?;
+    let request = Request {
+        instance_id,
+        core_node,
+        data: request_data,
+    };
+    let response = handler(request)?;
+    Ok(serialize_response(response))
+}
+
+
+================================================================
+ExposedAction :: cameras/move_arm
+================================================================
+const ACTION_NAME: &str = "move_arm";
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct GoalResponse {
+    pub accepted: bool,
+}
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct GoalRequest {
+    pub instance_id: String,
+    pub core_node: String,
+    pub data: GoalRequestData,
+}
+impl GoalResponse {
+    pub fn new(accepted: bool) -> Self {
+        Self { accepted }
+    }
+}
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct GoalRequestData {
+    pub arm_id: u16,
+    pub desired_position: [i32; 3],
+}
+/// A failure kind of this member: a kind of peppy, or a kind of its
+/// contract that it lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[allow(dead_code)]
+pub enum FailureKind {
+    /// The attempt gave no result
+    AttemptFailed,
+    /// The bound of the provider passed
+    Timeout,
+    /// A precondition failed
+    PreconditionFailed,
+    /// A robot, limb or host is gone
+    ResourceUnavailable,
+    /// The provider refused the goal, and no other kind says why
+    Rejected,
+    /// The lens of the camera is covered
+    LensCovered,
+}
+#[allow(dead_code)]
+impl FailureKind {
+    /// Every kind of this member: the kinds of peppy, then the
+    /// kinds of its contract that it lists.
+    pub const ALL: [Self; 6] = [
+        Self::AttemptFailed,
+        Self::Timeout,
+        Self::PreconditionFailed,
+        Self::ResourceUnavailable,
+        Self::Rejected,
+        Self::LensCovered,
+    ];
+    /// The name of the kind on the wire.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::AttemptFailed => "attempt_failed",
+            Self::Timeout => "timeout",
+            Self::PreconditionFailed => "precondition_failed",
+            Self::ResourceUnavailable => "resource_unavailable",
+            Self::Rejected => "rejected",
+            Self::LensCovered => "lens_covered",
+        }
+    }
+    /// The kind named `name`, or `None` when this member does not
+    /// declare it.
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.as_str() == name)
+    }
+}
+impl std::fmt::Display for FailureKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+/// Why this member refused or failed a goal, or gave an error
+/// reply: a kind that it declares, and a message for a person.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(dead_code)]
+pub struct Failure {
+    pub kind: FailureKind,
+    pub message: String,
+}
+#[allow(dead_code)]
+impl Failure {
+    pub fn new(kind: FailureKind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+        }
+    }
+    /// The wire form of the failure.
+    pub(crate) fn to_wire(&self) -> peppylib::messaging::Failure {
+        let kind = peppylib::messaging::FailureKindName::parse(self.kind.as_str())
+            .expect("each kind of a member is a valid failure kind name");
+        peppylib::messaging::Failure::new(kind, self.message.clone())
+    }
+    /// Parses a failure from the wire. A kind that this member does
+    /// not declare is a deserialization error, whose text keeps the
+    /// message of the provider.
+    pub(crate) fn from_wire(
+        failure: &peppylib::messaging::Failure,
+    ) -> crate::Result<Self> {
+        let kind = FailureKind::parse(failure.kind().as_str())
+            .ok_or_else(|| {
+                crate::Error::Deserialization(
+                    format!(
+                        "the failure kind `{}` is not a kind of `{}` (message: {:?})",
+                        failure.kind(), ACTION_NAME, failure.message()
+                    ),
+                )
+            })?;
+        Ok(Self::new(kind, failure.message()))
+    }
+}
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.kind, self.message)
+    }
+}
+#[allow(dead_code)]
+pub enum GoalDecision {
+    Accept(GoalResponse),
+    Refuse(Failure),
+}
+#[allow(dead_code)]
+impl GoalDecision {
+    /// Accepts the goal and replies with the declared response.
+    pub fn accept(response: GoalResponse) -> Self {
+        Self::Accept(response)
+    }
+    /// Refuses the goal with a failure kind that this member
+    /// declares and a message for a person. A refusal carries no
+    /// goal response.
+    pub fn refuse(kind: FailureKind, message: impl Into<String>) -> Self {
+        Self::Refuse(Failure::new(kind, message))
+    }
+}
+pub struct ActionHandle {
+    inner: peppylib::messaging::ConcurrentAction,
+}
+pub struct GoalContext {
+    inner: peppylib::messaging::GoalContext,
+    request: GoalRequest,
+}
+impl ActionHandle {
+    /// Serves this action, whose goals `handle_goal_next_request` gives.
+    ///
+    /// `endpoint` is an endpoint of this slot that `NodeRunner::open_endpoints`
+    /// opened. What it serves ends when it is withdrawn.
+    pub async fn expose(
+        node_runner: &crate::NodeRunner,
+        endpoint: &peppylib::write_access::DeviceEndpoint,
+    ) -> crate::Result<Self> {
+        let inner = peppylib::runtime::expose_at_endpoint(
+                node_runner,
+                endpoint.at_slot("cameras")?,
+                ACTION_NAME,
+                true,
+            )
+            .await?;
+        Ok(Self { inner })
+    }
+    /// Sets the sender grace of the action: how long it keeps the goals
+    /// of a sender that is gone before they receive their cancel signal,
+    /// with the cause `CancelCause::SenderGone`. Zero by default. It
+    /// applies to each sender found gone after the call.
+    pub fn set_sender_grace(&self, grace: std::time::Duration) {
+        self.inner.set_sender_grace(grace);
+    }
+    pub async fn handle_goal_next_request<F>(
+        &mut self,
+        decider: F,
+    ) -> crate::Result<Option<GoalContext>>
+    where
+        F: Fn(&GoalRequest) -> crate::Result<GoalDecision>,
+    {
+        loop {
+            let Some(pending) = self.inner.recv_next_goal().await? else {
+                return Ok(None);
+            };
+            let request_data = match deserialize_goal_request(pending.request_bytes()) {
+                Ok(request_data) => request_data,
+                Err(error) => {
+                    let refusal = Failure::new(
+                        FailureKind::Rejected,
+                        format!("goal request does not decode: {error}"),
+                    );
+                    pending.refuse(refusal.to_wire()).await?;
+                    continue;
+                }
+            };
+            let request = GoalRequest {
+                instance_id: pending.instance_id().to_string(),
+                core_node: pending.core_node().to_string(),
+                data: request_data,
+            };
+            let decision = match decider(&request) {
+                Ok(decision) => decision,
+                Err(error) => {
+                    let refusal = Failure::new(
+                        FailureKind::AttemptFailed,
+                        format!("the goal decider failed: {error}"),
+                    );
+                    pending.refuse(refusal.to_wire()).await?;
+                    continue;
+                }
+            };
+            match decision {
+                GoalDecision::Accept(response) => {
+                    let response_payload = {
+                        let mut capnp_msg = peppylib::encoding::WireMessage::with_capacity(
+                            2,
+                        );
+                        let mut root = capnp_msg
+                            .init_root::<
+                                crate::capnp::implements_cameras_move_arm_goal_response_message_capnp::move_arm_goal_response_message::Builder,
+                            >();
+                        root.set_accepted(response.accepted);
+                        peppylib::Payload::from(capnp_msg.into_bytes())
+                    };
+                    let inner = pending.accept(response_payload).await?;
+                    return Ok(Some(GoalContext { inner, request }));
+                }
+                GoalDecision::Refuse(failure) => {
+                    pending.refuse(failure.to_wire()).await?;
+                }
+            }
+        }
+    }
+}
+impl GoalContext {
+    /// The decoded goal request (caller identity and, if any, data).
+    pub fn request(&self) -> &GoalRequest {
+        &self.request
+    }
+    /// The client-generated correlation id for this goal.
+    pub fn goal_id(&self) -> &str {
+        self.inner.goal_id()
+    }
+    /// The process that sent this goal. The action cancels the goal
+    /// when this process is gone and its sender grace passed.
+    pub fn sender(&self) -> &peppylib::messaging::ClientPresence {
+        self.inner.sender()
+    }
+    /// Resolves when this goal receives its cancel signal: a cancel
+    /// request of its caller, or the end of its sender (see
+    /// `cancel_cause`). React by calling `complete_cancelled`.
+    pub async fn cancel_signal(&self) {
+        self.inner.cancel_signal().await
+    }
+    /// Whether this goal received its cancel signal.
+    pub fn is_cancelled(&self) -> bool {
+        self.inner.is_cancelled()
+    }
+    /// Why this goal received its cancel signal; `None` before it did.
+    /// `CancelCause::reason` gives a reason for `complete_cancelled`.
+    pub fn cancel_cause(&self) -> Option<peppylib::messaging::CancelCause> {
+        self.inner.cancel_cause()
+    }
+    /// Ends the goal with the status failed: a failure kind that this
+    /// member declares, a message for a person, and no result. The
+    /// first of `complete`, `fail` and `complete_cancelled` ends the
+    /// goal; later calls do nothing.
+    pub async fn fail(
+        &self,
+        kind: FailureKind,
+        message: impl Into<String>,
+    ) -> crate::Result<()> {
+        self.inner.fail(Failure::new(kind, message).to_wire()).await?;
+        Ok(())
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub async fn publish_feedback(&self, new_position: [i32; 3]) -> crate::Result<()> {
+        let payload = {
+            let mut capnp_msg = peppylib::encoding::WireMessage::with_capacity(
+                2 + peppylib::encoding::scalar_list_words(new_position.len(), 32),
+            );
+            let mut root = capnp_msg
+                .init_root::<
+                    crate::capnp::implements_cameras_emit_move_arm_feedback_message_capnp::move_arm_feedback_message::Builder,
+                >();
+            let mut list_0 = root.reborrow().init_new_position(3);
+            for (idx_1, value_2) in (new_position).iter().enumerate() {
+                list_0.set(idx_1 as u32, *value_2);
+            }
+            peppylib::Payload::from(capnp_msg.into_bytes())
+        };
+        let payload = peppylib::messaging::NonEmptyPayload::try_new(payload)
+            .map_err(|_| peppylib::PeppyError::Io(
+                std::io::Error::other(
+                    "publish_feedback produced an empty payload (codec serialized \
+                     to zero bytes); empty is reserved for end-of-stream",
+                ),
+            ))?;
+        self.inner.publish_feedback(payload).await?;
+        Ok(())
+    }
+    /// Ends the goal with the status completed and its result:
+    /// the goal is a success. The first of `complete`, `fail`
+    /// and `complete_cancelled` ends the goal; later calls do
+    /// nothing.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn complete(
+        &self,
+        success: bool,
+        error_msg: Option<String>,
+    ) -> crate::Result<()> {
+        let payload = {
+            let mut capnp_msg = peppylib::encoding::WireMessage::with_capacity(
+                3
+                    + error_msg
+                        .as_ref()
+                        .map_or(0, |value| peppylib::encoding::text_words(value.len())),
+            );
+            let mut root = capnp_msg
+                .init_root::<
+                    crate::capnp::implements_cameras_move_arm_result_response_message_capnp::move_arm_result_message::Builder,
+                >();
+            root.set_success(success);
+            if let Some(value_0) = (error_msg).as_ref() {
+                root.set_error_msg(value_0.as_str());
+            }
+            peppylib::Payload::from(capnp_msg.into_bytes())
+        };
+        self.inner.complete(payload).await?;
+        Ok(())
+    }
+    /// Ends the goal with the status cancelled, for `reason`, with its result.
+    /// A worker calls it after the cancel signal
+    /// (`CancelCause::reason` gives a reason), and a member
+    /// that ends the goals of other clients calls it with a
+    /// reason of its own.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn complete_cancelled(
+        &self,
+        reason: impl Into<String>,
+        success: bool,
+        error_msg: Option<String>,
+    ) -> crate::Result<()> {
+        let payload = {
+            let mut capnp_msg = peppylib::encoding::WireMessage::with_capacity(
+                3
+                    + error_msg
+                        .as_ref()
+                        .map_or(0, |value| peppylib::encoding::text_words(value.len())),
+            );
+            let mut root = capnp_msg
+                .init_root::<
+                    crate::capnp::implements_cameras_move_arm_result_response_message_capnp::move_arm_result_message::Builder,
+                >();
+            root.set_success(success);
+            if let Some(value_0) = (error_msg).as_ref() {
+                root.set_error_msg(value_0.as_str());
+            }
+            peppylib::Payload::from(capnp_msg.into_bytes())
+        };
+        self.inner.complete_cancelled(reason, payload).await?;
+        Ok(())
+    }
+}
+fn deserialize_goal_request(payload: &[u8]) -> crate::Result<GoalRequestData> {
+    #[allow(clippy::all)]
+    let context = format!("{} {}", stringify!(deserialize_goal_request), ACTION_NAME);
+    let options = peppylib::encoding::reader_options(payload);
+    let mut payload = payload;
+    let message_reader = capnp::serialize::read_message_from_flat_slice(
+            &mut payload,
+            options,
+        )
+        .map_err(|source| crate::Error::Deserialization(
+            format!("{}: {}", context, source),
+        ))?;
+    let root = message_reader
+        .get_root::<
+            crate::capnp::implements_cameras_move_arm_goal_message_capnp::move_arm_goal_message::Reader,
+        >()
+        .map_err(|source| crate::Error::Deserialization(
+            format!("{}: {}", context, source),
+        ))?;
+    let arm_id_0 = root.reborrow().get_arm_id();
+    let list_1 = root
+        .reborrow()
+        .get_desired_position()
+        .map_err(|source| {
+            #[allow(clippy::all)]
+            let context = format!(
+                "{} {}", stringify!(deserialize_goal_request), ACTION_NAME
+            );
+            crate::Error::Deserialization(
+                format!("field '{}' in {}: {}", "desired_position", context, source),
+            )
+        })?;
+    if list_1.len() as usize != 3 {
+        let actual = list_1.len() as usize;
+        return Err(
+            crate::Error::Deserialization(
+                format!(
+                    "invalid fixed list length for field '{}': expected {}, got {}",
+                    "desired_position", 3, actual
+                ),
+            ),
+        );
+    }
+    let mut desired_position_2: [i32; 3] = [i32::default(); 3];
+    for (idx, element) in list_1.iter().enumerate() {
+        desired_position_2[idx] = element;
+    }
+    Ok(GoalRequestData {
+        arm_id: arm_id_0,
+        desired_position: desired_position_2,
+    })
+}
+
+
+================================================================
+EmittedTopic :: spare_cameras/video_stream
+================================================================
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct MessageHeader {
+    pub stamp: std::time::SystemTime,
+    pub frame_id: u32,
+}
+#[allow(clippy::too_many_arguments)]
+pub fn build_message(
+    header: MessageHeader,
+    encoding: String,
+    width: u32,
+    frame: Vec<u8>,
+) -> crate::Result<peppylib::Payload> {
+    let payload = {
+        let mut capnp_msg = peppylib::encoding::WireMessage::with_capacity(
+            9 + peppylib::encoding::text_words(encoding.len())
+                + peppylib::encoding::scalar_list_words(frame.len(), 8),
+        );
+        let mut root = capnp_msg
+            .init_root::<
+                crate::capnp::implements_spare_cameras_video_stream_message_capnp::video_stream_message::Builder,
+            >();
+        let mut builder_0 = root.reborrow().init_header();
+        let timestamp_1 = peppylib::encoding::convert_time((header).stamp);
+        let mut timestamp_builder_2 = builder_0.reborrow().init_stamp();
+        timestamp_builder_2.set_sec(timestamp_1.sec);
+        timestamp_builder_2.set_nsec(timestamp_1.nsec);
+        builder_0.set_frame_id((header).frame_id);
+        root.set_encoding(encoding.as_str());
+        root.set_width(width);
+        root.set_frame(frame.as_ref());
+        peppylib::Payload::from(capnp_msg.into_bytes())
+    };
+    Ok(payload)
+}
+/// Declares the topic publisher: takes the central messenger lock once
+/// and returns a lock-free `peppylib::TopicPublisher`. Declare once,
+/// then call `publisher.publish(build_message(...)?)` per message.
+///
+/// `endpoint` is an endpoint of this slot that `NodeRunner::open_endpoints`
+/// opened. What it serves ends when it is withdrawn.
+pub async fn declare_publisher(
+    node_runner: &crate::NodeRunner,
+    endpoint: &peppylib::write_access::DeviceEndpoint,
+) -> crate::Result<peppylib::TopicPublisher> {
+    let qos = peppylib::config::QoSProfile::SensorData;
+    let retention = peppylib::config::TopicRetention::LiveOnly;
+    let as_topic = "video_stream";
+    peppylib::runtime::declare_endpoint_publisher(
+            node_runner,
+            endpoint.at_slot("spare_cameras")?,
+            as_topic,
+            qos,
+            retention,
+        )
+        .await
+}
+
+
+================================================================
+ConsumedTopic :: bases/drive_setpoints
+================================================================
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct MessageTwist {
+    pub linear: f64,
+    pub angular: f64,
+}
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct Message {
+    pub motion_epoch: u64,
+    pub twist: MessageTwist,
+}
+/// A held subscription to the commands of the writer that
+/// has the turn on this node. A command of any other writer
+/// never surfaces.
+pub struct Subscription {
+    inner: peppylib::runtime::CommandSubscription,
+}
+impl Subscription {
+    /// Awaits the next command.
+    ///
+    /// Returns `Ok(Some((turn, message)))` for each command,
+    /// `Ok(None)` once the endpoint is withdrawn or the node is shutting down,
+    /// and `Err(..)` if a received payload fails to deserialize.
+    ///
+    /// The turn can end after this call returned and before the
+    /// command is applied, and then the command must have no
+    /// effect. Keep `turn` with the command, and change what the
+    /// command changes only while the permit of
+    /// `turn.try_apply()` is held. `turn.is_active()` answers
+    /// whether an applied command may still have an effect.
+    #[allow(clippy::should_implement_trait)]
+    pub async fn next(
+        &mut self,
+    ) -> crate::Result<Option<(peppylib::write_access::Turn, Message)>> {
+        let Some((turn, message)) = self.inner.on_next_message().await else {
+            return Ok(None);
+        };
+        let payload = message.payload_bytes();
+        let message = deseralize_payload(payload.as_ref())?;
+        Ok(Some((turn, message)))
+    }
+}
+/// Subscribes to the commands that the consumers of the
+/// contract send to this node on this topic. Call this once,
+/// then loop on `Subscription::next`.
+///
+/// `endpoint` is an endpoint of this slot that `NodeRunner::open_endpoints`
+/// opened. What it serves ends when it is withdrawn.
+pub async fn subscribe(
+    node_runner: &crate::NodeRunner,
+    endpoint: &peppylib::write_access::DeviceEndpoint,
+) -> crate::Result<Subscription> {
+    let qos = peppylib::config::QoSProfile::SensorData;
+    let inner = peppylib::runtime::subscribe_commands(
+            node_runner,
+            endpoint.at_slot("bases")?,
+            "drive_setpoints",
+            qos,
+        )
+        .await?;
+    Ok(Subscription { inner })
+}
+fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
+    #[allow(clippy::all)]
+    let context = String::from("Message");
+    let options = peppylib::encoding::reader_options(payload);
+    let mut payload = payload;
+    let message_reader = capnp::serialize::read_message_from_flat_slice(
+            &mut payload,
+            options,
+        )
+        .map_err(|source| crate::Error::Deserialization(
+            format!("{}: {}", context, source),
+        ))?;
+    let root = message_reader
+        .get_root::<
+            crate::capnp::implements_bases_drive_setpoints_message_capnp::drive_setpoints_message::Reader,
+        >()
+        .map_err(|source| crate::Error::Deserialization(
+            format!("{}: {}", context, source),
+        ))?;
+    let motion_epoch_0 = root.reborrow().get_motion_epoch();
+    let reader_1 = root
+        .reborrow()
+        .get_twist()
+        .map_err(|source| {
+            #[allow(clippy::all)]
+            let context = String::from("Message");
+            crate::Error::Deserialization(
+                format!("field '{}' in {}: {}", "twist", context, source),
+            )
+        })?;
+    let linear_2 = reader_1.reborrow().get_linear();
+    let angular_3 = reader_1.reborrow().get_angular();
+    let twist_4 = MessageTwist {
+        linear: linear_2,
+        angular: angular_3,
+    };
+    Ok(Message {
+        motion_epoch: motion_epoch_0,
+        twist: twist_4,
+    })
+}
+
+
+================================================================
+Fixture :: emitted_topics/cameras/video_stream
+================================================================
+//!Typed observation of the topic `video_stream`, which the node emits at each endpoint of its slot that it opens.
+/// A held subscription to the node's emissions on this topic. It
+/// keeps the newest messages the test has not read, up to the queue
+/// size of the topic's QoS tier, or its retention depth when that is
+/// larger: when the queue is full, a new message drops the oldest
+/// unread one. A test can leave it unread, and its unread messages
+/// never hold up the other messages to the harness's session.
+pub struct Subscription {
+    inner: peppylib::messaging::Subscription,
+    /// The mocked reader of this subscription.
+    _reader: peppylib::testing::HarnessReader,
+}
+/// Subscribes to this topic at one endpoint, also before the node
+/// opens it, and links a mocked reader to the endpoint for as long
+/// as the subscription is kept.
+///
+/// `endpoint` names one of the endpoints of the slot: `<copy>.<part>`, or
+/// `<part>` outside a robot copy.
+pub async fn subscribe(
+    harness: &crate::fixtures::harness::Harness,
+    endpoint: &str,
+) -> crate::Result<Subscription> {
+    let endpoint = format!("cameras/{endpoint}");
+    let producer = harness.node_endpoint(&endpoint)?;
+    let inner = peppylib::TopicMessenger::subscribe(
+            harness.session(),
+            "fixture-core",
+            "fixture-observer",
+            peppylib::messaging::SenderTarget::contract("camera_feed", "v1")?,
+            "video_stream",
+            &producer,
+            peppylib::config::QoSProfile::SensorData,
+            peppylib::config::TopicRetention::LiveOnly,
+            peppylib::messaging::TopicBuffer::KeepLatest,
+        )
+        .await?;
+    harness
+        .wait_publisher_ready(
+            &peppylib::testing::PublisherReadiness {
+                target: peppylib::messaging::SenderTarget::contract(
+                    "camera_feed",
+                    "v1",
+                )?,
+                link_id: producer
+                    .endpoint
+                    .as_ref()
+                    .map(peppylib::messaging::EndpointRef::to_wire_segment),
+                peer: None,
+                device: None,
+                topic: "video_stream".to_string(),
+            },
+        )
+        .await?;
+    let reader = harness.reader_as("fixture-observer", &endpoint).await?;
+    Ok(Subscription {
+        inner,
+        _reader: reader,
+    })
+}
+impl Subscription {
+    /// Awaits the node's next message on this topic; `Ok(None)` once
+    /// the fixture session closes.
+    #[allow(clippy::should_implement_trait)]
+    pub async fn next(&mut self) -> crate::Result<Option<Message>> {
+        let Some(message) = self.inner.on_next_message().await else {
+            return Ok(None);
+        };
+        let message = deserialize_message(message.payload_bytes().as_ref())?;
+        Ok(Some(message))
+    }
+}
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct MessageHeader {
+    pub stamp: std::time::SystemTime,
+    pub frame_id: u32,
+}
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct Message {
+    pub header: MessageHeader,
+    pub encoding: String,
+    pub width: u32,
+    pub frame: Vec<u8>,
+}
+fn deserialize_message(payload: &[u8]) -> crate::Result<Message> {
+    #[allow(clippy::all)]
+    let context = String::from("fixtures observe video_stream");
+    let options = peppylib::encoding::reader_options(payload);
+    let mut payload = payload;
+    let message_reader = capnp::serialize::read_message_from_flat_slice(
+            &mut payload,
+            options,
+        )
+        .map_err(|source| crate::Error::Deserialization(
+            format!("{}: {}", context, source),
+        ))?;
+    let root = message_reader
+        .get_root::<
+            crate::capnp::implements_cameras_video_stream_message_capnp::video_stream_message::Reader,
+        >()
+        .map_err(|source| crate::Error::Deserialization(
+            format!("{}: {}", context, source),
+        ))?;
+    let reader_0 = root
+        .reborrow()
+        .get_header()
+        .map_err(|source| {
+            #[allow(clippy::all)]
+            let context = String::from("fixtures observe video_stream");
+            crate::Error::Deserialization(
+                format!("field '{}' in {}: {}", "header", context, source),
+            )
+        })?;
+    let timestamp_2 = reader_0
+        .reborrow()
+        .get_stamp()
+        .map_err(|source| {
+            #[allow(clippy::all)]
+            let context = String::from("fixtures observe video_stream");
+            crate::Error::Deserialization(
+                format!("field '{}' in {}: {}", "stamp", context, source),
+            )
+        })?;
+    let capnp_timestamp_3 = peppylib::encoding::CapnpTimestamp {
+        sec: timestamp_2.get_sec(),
+        nsec: timestamp_2.get_nsec(),
+    };
+    let stamp_1 = peppylib::encoding::convert_time_from_capnp(capnp_timestamp_3);
+    let frame_id_4 = reader_0.reborrow().get_frame_id();
+    let header_5 = MessageHeader {
+        stamp: stamp_1,
+        frame_id: frame_id_4,
+    };
+    let text_7 = root
+        .reborrow()
+        .get_encoding()
+        .map_err(|source| {
+            #[allow(clippy::all)]
+            let context = String::from("fixtures observe video_stream");
+            crate::Error::Deserialization(
+                format!("field '{}' in {}: {}", "encoding", context, source),
+            )
+        })?;
+    let encoding_6 = text_7
+        .to_str()
+        .map_err(|source| {
+            #[allow(clippy::all)]
+            let context = String::from("fixtures observe video_stream");
+            crate::Error::Deserialization(
+                format!("field '{}' in {}: {}", "encoding", context, source),
+            )
+        })?
+        .to_owned();
+    let width_8 = root.reborrow().get_width();
+    let data_9 = root
+        .reborrow()
+        .get_frame()
+        .map_err(|source| {
+            #[allow(clippy::all)]
+            let context = String::from("fixtures observe video_stream");
+            crate::Error::Deserialization(
+                format!("field '{}' in {}: {}", "frame", context, source),
+            )
+        })?;
+    let frame_10 = data_9.to_vec();
+    Ok(Message {
+        header: header_5,
+        encoding: encoding_6,
+        width: width_8,
+        frame: frame_10,
+    })
+}
+
+
+================================================================
+Fixture :: emitted_topics/spare_cameras/video_stream
+================================================================
+//!Typed observation of the topic `video_stream`, which the node emits at each endpoint of its slot that it opens.
+/// A held subscription to the node's emissions on this topic. It
+/// keeps the newest messages the test has not read, up to the queue
+/// size of the topic's QoS tier, or its retention depth when that is
+/// larger: when the queue is full, a new message drops the oldest
+/// unread one. A test can leave it unread, and its unread messages
+/// never hold up the other messages to the harness's session.
+pub struct Subscription {
+    inner: peppylib::messaging::Subscription,
+    /// The mocked reader of this subscription.
+    _reader: peppylib::testing::HarnessReader,
+}
+/// Subscribes to this topic at one endpoint, also before the node
+/// opens it, and links a mocked reader to the endpoint for as long
+/// as the subscription is kept.
+///
+/// `endpoint` names one of the endpoints of the slot: `<copy>.<part>`, or
+/// `<part>` outside a robot copy.
+pub async fn subscribe(
+    harness: &crate::fixtures::harness::Harness,
+    endpoint: &str,
+) -> crate::Result<Subscription> {
+    let endpoint = format!("spare_cameras/{endpoint}");
+    let producer = harness.node_endpoint(&endpoint)?;
+    let inner = peppylib::TopicMessenger::subscribe(
+            harness.session(),
+            "fixture-core",
+            "fixture-observer",
+            peppylib::messaging::SenderTarget::contract("camera_feed", "v1")?,
+            "video_stream",
+            &producer,
+            peppylib::config::QoSProfile::SensorData,
+            peppylib::config::TopicRetention::LiveOnly,
+            peppylib::messaging::TopicBuffer::KeepLatest,
+        )
+        .await?;
+    harness
+        .wait_publisher_ready(
+            &peppylib::testing::PublisherReadiness {
+                target: peppylib::messaging::SenderTarget::contract(
+                    "camera_feed",
+                    "v1",
+                )?,
+                link_id: producer
+                    .endpoint
+                    .as_ref()
+                    .map(peppylib::messaging::EndpointRef::to_wire_segment),
+                peer: None,
+                device: None,
+                topic: "video_stream".to_string(),
+            },
+        )
+        .await?;
+    let reader = harness.reader_as("fixture-observer", &endpoint).await?;
+    Ok(Subscription {
+        inner,
+        _reader: reader,
+    })
+}
+impl Subscription {
+    /// Awaits the node's next message on this topic; `Ok(None)` once
+    /// the fixture session closes.
+    #[allow(clippy::should_implement_trait)]
+    pub async fn next(&mut self) -> crate::Result<Option<Message>> {
+        let Some(message) = self.inner.on_next_message().await else {
+            return Ok(None);
+        };
+        let message = deserialize_message(message.payload_bytes().as_ref())?;
+        Ok(Some(message))
+    }
+}
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct MessageHeader {
+    pub stamp: std::time::SystemTime,
+    pub frame_id: u32,
+}
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct Message {
+    pub header: MessageHeader,
+    pub encoding: String,
+    pub width: u32,
+    pub frame: Vec<u8>,
+}
+fn deserialize_message(payload: &[u8]) -> crate::Result<Message> {
+    #[allow(clippy::all)]
+    let context = String::from("fixtures observe video_stream");
+    let options = peppylib::encoding::reader_options(payload);
+    let mut payload = payload;
+    let message_reader = capnp::serialize::read_message_from_flat_slice(
+            &mut payload,
+            options,
+        )
+        .map_err(|source| crate::Error::Deserialization(
+            format!("{}: {}", context, source),
+        ))?;
+    let root = message_reader
+        .get_root::<
+            crate::capnp::implements_spare_cameras_video_stream_message_capnp::video_stream_message::Reader,
+        >()
+        .map_err(|source| crate::Error::Deserialization(
+            format!("{}: {}", context, source),
+        ))?;
+    let reader_0 = root
+        .reborrow()
+        .get_header()
+        .map_err(|source| {
+            #[allow(clippy::all)]
+            let context = String::from("fixtures observe video_stream");
+            crate::Error::Deserialization(
+                format!("field '{}' in {}: {}", "header", context, source),
+            )
+        })?;
+    let timestamp_2 = reader_0
+        .reborrow()
+        .get_stamp()
+        .map_err(|source| {
+            #[allow(clippy::all)]
+            let context = String::from("fixtures observe video_stream");
+            crate::Error::Deserialization(
+                format!("field '{}' in {}: {}", "stamp", context, source),
+            )
+        })?;
+    let capnp_timestamp_3 = peppylib::encoding::CapnpTimestamp {
+        sec: timestamp_2.get_sec(),
+        nsec: timestamp_2.get_nsec(),
+    };
+    let stamp_1 = peppylib::encoding::convert_time_from_capnp(capnp_timestamp_3);
+    let frame_id_4 = reader_0.reborrow().get_frame_id();
+    let header_5 = MessageHeader {
+        stamp: stamp_1,
+        frame_id: frame_id_4,
+    };
+    let text_7 = root
+        .reborrow()
+        .get_encoding()
+        .map_err(|source| {
+            #[allow(clippy::all)]
+            let context = String::from("fixtures observe video_stream");
+            crate::Error::Deserialization(
+                format!("field '{}' in {}: {}", "encoding", context, source),
+            )
+        })?;
+    let encoding_6 = text_7
+        .to_str()
+        .map_err(|source| {
+            #[allow(clippy::all)]
+            let context = String::from("fixtures observe video_stream");
+            crate::Error::Deserialization(
+                format!("field '{}' in {}: {}", "encoding", context, source),
+            )
+        })?
+        .to_owned();
+    let width_8 = root.reborrow().get_width();
+    let data_9 = root
+        .reborrow()
+        .get_frame()
+        .map_err(|source| {
+            #[allow(clippy::all)]
+            let context = String::from("fixtures observe video_stream");
+            crate::Error::Deserialization(
+                format!("field '{}' in {}: {}", "frame", context, source),
+            )
+        })?;
+    let frame_10 = data_9.to_vec();
+    Ok(Message {
+        header: header_5,
+        encoding: encoding_6,
+        width: width_8,
+        frame: frame_10,
+    })
+}
+
+
+================================================================
+Fixture :: exposed_services/cameras/enable_camera
+================================================================
+//!Identity-explicit caller for the node's exposed service `enable_camera`: polls from the fixture session, pinned to the node under test, gating on reachability first (the fixture session is a fresh caller).
+pub use crate::exposed_services::cameras::enable_camera::RequestData;
+pub use crate::exposed_services::cameras::enable_camera::Response;
+pub use crate::exposed_services::cameras::enable_camera::{Failure, FailureKind};
+#[allow(unused_imports)]
+use crate::exposed_services::cameras::enable_camera::*;
+/// Polls the node's service once and decodes the reply. `timeout`
+/// bounds the reachability gate and the poll individually. An error
+/// reply of the node is `Error::ServiceFailed`: `Failure::of` reads
+/// its failure.
+///
+/// `endpoint` names one of the endpoints of the slot: `<copy>.<part>`, or
+/// `<part>` outside a robot copy.
+pub async fn poll(
+    harness: &crate::fixtures::harness::Harness,
+    endpoint: &str,
+    request: &RequestData,
+    timeout: std::time::Duration,
+) -> crate::Result<Response> {
+    let endpoint = format!("cameras/{endpoint}");
+    let producer = harness.node_endpoint(&endpoint)?;
+    peppylib::testing::wait_service_reachable(
+            harness.session(),
+            "fixture-core",
+            "fixture-observer",
+            peppylib::messaging::SenderTarget::contract("camera_feed", "v1")?,
+            "enable_camera",
+            &producer,
+            timeout,
+        )
+        .await?;
+    let response_message = peppylib::ServiceMessenger::poll(
+            harness.session(),
+            "fixture-core",
+            "fixture-observer",
+            peppylib::messaging::SenderTarget::contract("camera_feed", "v1")?,
+            "enable_camera",
+            peppylib::messaging::ServiceTarget::Producer(&producer),
+            serialize_request(request),
+            timeout,
+        )
+        .await
+        .map_err(Failure::reject_undeclared_kind)?;
+    deserialize_response(response_message.payload_bytes().as_ref())
+}
+fn serialize_request(value: &RequestData) -> peppylib::Payload {
+    {
+        let mut capnp_msg = peppylib::encoding::WireMessage::with_capacity(2);
+        let mut root = capnp_msg
+            .init_root::<
+                crate::capnp::implements_cameras_enable_camera_message_capnp::enable_camera_message::Builder,
+            >();
+        root.set_enable(value.enable);
+        peppylib::Payload::from(capnp_msg.into_bytes())
+    }
+}
+fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
+    #[allow(clippy::all)]
+    let context = String::from("fixtures poll enable_camera response");
+    let options = peppylib::encoding::reader_options(payload);
+    let mut payload = payload;
+    let message_reader = capnp::serialize::read_message_from_flat_slice(
+            &mut payload,
+            options,
+        )
+        .map_err(|source| crate::Error::Deserialization(
+            format!("{}: {}", context, source),
+        ))?;
+    let root = message_reader
+        .get_root::<
+            crate::capnp::implements_cameras_enable_camera_response_message_capnp::enable_camera_response_message::Reader,
+        >()
+        .map_err(|source| crate::Error::Deserialization(
+            format!("{}: {}", context, source),
+        ))?;
+    let enabled_0 = root.reborrow().get_enabled();
+    let error_msg_opt_1 = if root.reborrow().has_error_msg() {
+        let text_3 = root
+            .reborrow()
+            .get_error_msg()
+            .map_err(|source| {
+                #[allow(clippy::all)]
+                let context = String::from("fixtures poll enable_camera response");
+                crate::Error::Deserialization(
+                    format!("field '{}' in {}: {}", "error_msg", context, source),
+                )
+            })?;
+        let error_msg_2 = text_3
+            .to_str()
+            .map_err(|source| {
+                #[allow(clippy::all)]
+                let context = String::from("fixtures poll enable_camera response");
+                crate::Error::Deserialization(
+                    format!("field '{}' in {}: {}", "error_msg", context, source),
+                )
+            })?
+            .to_owned();
+        Some(error_msg_2)
+    } else {
+        None
+    };
+    Ok(Response {
+        enabled: enabled_0,
+        error_msg: error_msg_opt_1,
+    })
+}
+
+
+================================================================
+Fixture :: exposed_actions/cameras/move_arm
+================================================================
+//!Identity-explicit caller for the node's exposed action `move_arm`: drives the full goal lifecycle from the fixture session, pinned to the node under test, gating on reachability first.
+pub use crate::exposed_actions::cameras::move_arm::GoalRequestData;
+pub use crate::exposed_actions::cameras::move_arm::GoalResponse;
+pub use crate::exposed_actions::cameras::move_arm::{Failure, FailureKind};
+#[allow(unused_imports)]
+use crate::exposed_actions::cameras::move_arm::*;
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct Feedback {
+    pub new_position: [i32; 3],
+}
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct ResultData {
+    pub success: bool,
+    pub error_msg: Option<String>,
+}
+/// A goal in flight against the node's action.
+pub struct GoalHandle {
+    messenger: peppylib::MessengerHandle,
+    inner: peppylib::messaging::ActionGoalHandle,
+    /// Whether the node accepted the goal: `refusal` is `None`.
+    pub accepted: bool,
+    /// The failure the node refused the goal with; `None` for an
+    /// accepted goal.
+    pub refusal: Option<Failure>,
+    /// The declared goal response of an accepted goal;
+    /// `None` for a refused goal.
+    pub data: Option<GoalResponse>,
+}
+/// Sends a goal to the node and decodes the admission reply. The
+/// handle keeps up to `feedback_bound` unread feedback messages.
+///
+/// `endpoint` names one of the endpoints of the slot: `<copy>.<part>`, or
+/// `<part>` outside a robot copy.
+pub async fn send_goal(
+    harness: &crate::fixtures::harness::Harness,
+    endpoint: &str,
+    request: &GoalRequestData,
+    feedback_bound: peppylib::messaging::FeedbackBound,
+    timeout: std::time::Duration,
+) -> crate::Result<GoalHandle> {
+    let endpoint = format!("cameras/{endpoint}");
+    let producer = harness.node_endpoint(&endpoint)?;
+    peppylib::testing::wait_action_reachable(
+            harness.session(),
+            "fixture-core",
+            "fixture-observer",
+            peppylib::messaging::SenderTarget::contract("camera_feed", "v1")?,
+            "move_arm",
+            &producer,
+            timeout,
+        )
+        .await?;
+    let inner = peppylib::ActionMessenger::send_goal(
+            harness.session(),
+            "fixture-core",
+            "fixture-observer",
+            peppylib::messaging::SenderTarget::contract("camera_feed", "v1")?,
+            "move_arm",
+            Some(&producer),
+            serialize_goal_request(request),
+            feedback_bound,
+            timeout,
+        )
+        .await?;
+    let reply = inner.goal_reply();
+    let refusal = reply.refusal().map(Failure::from_wire).transpose()?;
+    let data = match &reply.answer {
+        peppylib::messaging::GoalAnswer::Accepted(response) => {
+            Some(deserialize_goal_response(response.as_ref())?)
+        }
+        peppylib::messaging::GoalAnswer::Refused(_) => None,
+    };
+    Ok(GoalHandle {
+        messenger: harness.session().clone(),
+        accepted: refusal.is_none(),
+        inner,
+        refusal,
+        data,
+    })
+}
+/// How a finished goal ended.
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub enum ResultOutcome {
+    /// The goal is a success.
+    Completed(ResultData),
+    /// The goal ended cancelled, for `reason`.
+    Cancelled { reason: String, data: ResultData },
+    /// The goal failed: a failure kind that the action declares,
+    /// a message, and no result.
+    Failed(Failure),
+    /// The goal ended without a result: its worker dropped it, or
+    /// the provider is gone.
+    Abandoned,
+    /// The goal ended, and the provider no longer keeps its result.
+    Expired,
+}
+/// The decoded result reply.
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct ResultResponse {
+    pub instance_id: String,
+    pub core_node: String,
+    pub outcome: ResultOutcome,
+}
+/// Cancel acknowledgement states, mirroring the runtime's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum CancelState {
+    Signalled,
+    AlreadyTerminal,
+    Unknown,
+}
+impl GoalHandle {
+    /// Receives the next decoded feedback message for this goal.
+    ///
+    /// Terminal errors that end a drain loop:
+    /// `Error::ActionFeedbackChannelClosed` on a clean close,
+    /// `Error::ActionFeedbackProducerGone` when the node instance
+    /// disappeared without closing the stream, and
+    /// `Error::ActionFeedbackOverflow` when this caller fell
+    /// behind by more unread messages than its bound.
+    pub async fn on_next_feedback(&mut self) -> crate::Result<Feedback> {
+        let feedback = self.inner.on_next_feedback().await?;
+        let payload = feedback.payload_bytes();
+        deserialize_feedback(payload.as_ref())
+    }
+    /// Requests cancellation of this goal.
+    pub async fn cancel_goal(
+        &self,
+        timeout: std::time::Duration,
+    ) -> crate::Result<CancelState> {
+        let response = peppylib::ActionMessenger::cancel_goal(
+                &self.messenger,
+                &self.inner,
+                timeout,
+            )
+            .await?;
+        let state = match peppylib::messaging::decode_cancel_ack(
+            response.payload_bytes().as_ref(),
+        )? {
+            peppylib::messaging::CancelState::Signalled => CancelState::Signalled,
+            peppylib::messaging::CancelState::AlreadyTerminal => {
+                CancelState::AlreadyTerminal
+            }
+            peppylib::messaging::CancelState::Unknown => CancelState::Unknown,
+        };
+        Ok(state)
+    }
+    /// Retrieves the goal's terminal result.
+    pub async fn get_result(
+        &self,
+        timeout: std::time::Duration,
+    ) -> crate::Result<ResultResponse> {
+        let reply = peppylib::ActionMessenger::request_result(
+                &self.messenger,
+                &self.inner,
+                timeout,
+            )
+            .await?;
+        let outcome = match reply.outcome {
+            peppylib::messaging::GoalOutcome::Completed(result) => {
+                ResultOutcome::Completed(deserialize_result(result.as_ref())?)
+            }
+            peppylib::messaging::GoalOutcome::Cancelled { reason, result } => {
+                ResultOutcome::Cancelled {
+                    reason,
+                    data: deserialize_result(result.as_ref())?,
+                }
+            }
+            peppylib::messaging::GoalOutcome::Failed(failure) => {
+                ResultOutcome::Failed(Failure::from_wire(&failure)?)
+            }
+            peppylib::messaging::GoalOutcome::Abandoned => ResultOutcome::Abandoned,
+            peppylib::messaging::GoalOutcome::Expired => ResultOutcome::Expired,
+        };
+        Ok(ResultResponse {
+            instance_id: reply.instance_id,
+            core_node: reply.core_node,
+            outcome,
+        })
+    }
+}
+fn serialize_goal_request(value: &GoalRequestData) -> peppylib::Payload {
+    {
+        let mut capnp_msg = peppylib::encoding::WireMessage::with_capacity(
+            3 + peppylib::encoding::scalar_list_words(value.desired_position.len(), 32),
+        );
+        let mut root = capnp_msg
+            .init_root::<
+                crate::capnp::implements_cameras_move_arm_goal_message_capnp::move_arm_goal_message::Builder,
+            >();
+        root.set_arm_id(value.arm_id);
+        let mut list_0 = root.reborrow().init_desired_position(3);
+        for (idx_1, value_2) in (value.desired_position).iter().enumerate() {
+            list_0.set(idx_1 as u32, *value_2);
+        }
+        peppylib::Payload::from(capnp_msg.into_bytes())
+    }
+}
+fn deserialize_goal_response(payload: &[u8]) -> crate::Result<GoalResponse> {
+    #[allow(clippy::all)]
+    let context = String::from("fixtures move_arm goal response");
+    let options = peppylib::encoding::reader_options(payload);
+    let mut payload = payload;
+    let message_reader = capnp::serialize::read_message_from_flat_slice(
+            &mut payload,
+            options,
+        )
+        .map_err(|source| crate::Error::Deserialization(
+            format!("{}: {}", context, source),
+        ))?;
+    let root = message_reader
+        .get_root::<
+            crate::capnp::implements_cameras_move_arm_goal_response_message_capnp::move_arm_goal_response_message::Reader,
+        >()
+        .map_err(|source| crate::Error::Deserialization(
+            format!("{}: {}", context, source),
+        ))?;
+    let accepted_0 = root.reborrow().get_accepted();
+    Ok(GoalResponse {
+        accepted: accepted_0,
+    })
+}
+fn deserialize_feedback(payload: &[u8]) -> crate::Result<Feedback> {
+    #[allow(clippy::all)]
+    let context = String::from("fixtures move_arm feedback");
+    let options = peppylib::encoding::reader_options(payload);
+    let mut payload = payload;
+    let message_reader = capnp::serialize::read_message_from_flat_slice(
+            &mut payload,
+            options,
+        )
+        .map_err(|source| crate::Error::Deserialization(
+            format!("{}: {}", context, source),
+        ))?;
+    let root = message_reader
+        .get_root::<
+            crate::capnp::implements_cameras_emit_move_arm_feedback_message_capnp::move_arm_feedback_message::Reader,
+        >()
+        .map_err(|source| crate::Error::Deserialization(
+            format!("{}: {}", context, source),
+        ))?;
+    let list_0 = root
+        .reborrow()
+        .get_new_position()
+        .map_err(|source| {
+            #[allow(clippy::all)]
+            let context = String::from("fixtures move_arm feedback");
+            crate::Error::Deserialization(
+                format!("field '{}' in {}: {}", "new_position", context, source),
+            )
+        })?;
+    if list_0.len() as usize != 3 {
+        let actual = list_0.len() as usize;
+        return Err(
+            crate::Error::Deserialization(
+                format!(
+                    "invalid fixed list length for field '{}': expected {}, got {}",
+                    "new_position", 3, actual
+                ),
+            ),
+        );
+    }
+    let mut new_position_1: [i32; 3] = [i32::default(); 3];
+    for (idx, element) in list_0.iter().enumerate() {
+        new_position_1[idx] = element;
+    }
+    Ok(Feedback {
+        new_position: new_position_1,
+    })
+}
+fn deserialize_result(payload: &[u8]) -> crate::Result<ResultData> {
+    #[allow(clippy::all)]
+    let context = String::from("fixtures move_arm result");
+    let options = peppylib::encoding::reader_options(payload);
+    let mut payload = payload;
+    let message_reader = capnp::serialize::read_message_from_flat_slice(
+            &mut payload,
+            options,
+        )
+        .map_err(|source| crate::Error::Deserialization(
+            format!("{}: {}", context, source),
+        ))?;
+    let root = message_reader
+        .get_root::<
+            crate::capnp::implements_cameras_move_arm_result_response_message_capnp::move_arm_result_message::Reader,
+        >()
+        .map_err(|source| crate::Error::Deserialization(
+            format!("{}: {}", context, source),
+        ))?;
+    let success_0 = root.reborrow().get_success();
+    let error_msg_opt_1 = if root.reborrow().has_error_msg() {
+        let text_3 = root
+            .reborrow()
+            .get_error_msg()
+            .map_err(|source| {
+                #[allow(clippy::all)]
+                let context = String::from("fixtures move_arm result");
+                crate::Error::Deserialization(
+                    format!("field '{}' in {}: {}", "error_msg", context, source),
+                )
+            })?;
+        let error_msg_2 = text_3
+            .to_str()
+            .map_err(|source| {
+                #[allow(clippy::all)]
+                let context = String::from("fixtures move_arm result");
+                crate::Error::Deserialization(
+                    format!("field '{}' in {}: {}", "error_msg", context, source),
+                )
+            })?
+            .to_owned();
+        Some(error_msg_2)
+    } else {
+        None
+    };
+    Ok(ResultData {
+        success: success_0,
+        error_msg: error_msg_opt_1,
+    })
+}
+
+
+================================================================
+Fixture :: consumed_topics/bases/drive_setpoints
+================================================================
+//!Typed commands to the node on `drive_setpoints`: a mocked writer sends them, which `Harness::device` links to the node.
+pub use crate::consumed_topics::bases::drive_setpoints::Message;
+#[allow(unused_imports)]
+use crate::consumed_topics::bases::drive_setpoints::*;
+/// The commands of one mocked writer on this topic.
+pub struct Publisher {
+    core: peppylib::testing::MockCommandPublisher,
+}
+impl Publisher {
+    /// Declares the publisher of `writer`, which
+    /// `HarnessDevice::writer_as` links to the device.
+    pub async fn declare(writer: &peppylib::testing::MockWriter) -> crate::Result<Self> {
+        let core = writer
+            .publisher("drive_setpoints", peppylib::config::QoSProfile::SensorData)
+            .await?;
+        Ok(Self { core })
+    }
+    /// Publishes one command under the turn that the writer has now, or
+    /// under none while it has none. The first publish waits for the
+    /// subscription of the device.
+    pub async fn publish(&self, message: &Message) -> crate::Result<()> {
+        self.core.publish(serialize_message(message)).await
+    }
+    /// Publishes one command under `turn`, which may have ended: a late
+    /// command that the device must drop.
+    pub async fn publish_in_turn(
+        &self,
+        turn: peppylib::write_access::TurnId,
+        message: &Message,
+    ) -> crate::Result<()> {
+        self.core.publish_in_turn(turn, serialize_message(message)).await
+    }
+}
+fn serialize_message(value: &Message) -> peppylib::Payload {
+    {
+        let mut capnp_msg = peppylib::encoding::WireMessage::with_capacity(5);
+        let mut root = capnp_msg
+            .init_root::<
+                crate::capnp::implements_bases_drive_setpoints_message_capnp::drive_setpoints_message::Builder,
+            >();
+        root.set_motion_epoch(value.motion_epoch);
+        let mut builder_0 = root.reborrow().init_twist();
+        builder_0.set_linear((value.twist).linear);
+        builder_0.set_angular((value.twist).angular);
+        peppylib::Payload::from(capnp_msg.into_bytes())
+    }
+}
+
+
+================================================================
+Fixture :: harness
+================================================================
+//!Generated test harness: ephemeral router + started mocks + seeded `StandaloneConfig` + the node running in-process behind the readiness barriers. Construct with [`Harness::start`] (or [`Harness::start_with`] for parameter/slot overrides); tear down with [`Harness::shutdown`].
+/// Wire identity of the fixture caller/observer session.
+pub const FIXTURE_CORE_NODE: &str = "fixture-core";
+pub const FIXTURE_INSTANCE_ID: &str = "fixture-observer";
+/// The node's manifest identity, baked at sync time.
+pub const NODE_NAME: &str = "simulator_node";
+pub const NODE_TAG: &str = "v1";
+/// The node's `peppy.json5`, resolved relative to the generated
+/// crate's manifest (always `<node>/.peppy/libs/peppygen`).
+pub const PEPPY_CONFIG_PATH: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"), "/../../../peppy.json5"
+);
+/// One mock peer of a multi pairing slot, as [`Config`] names it:
+/// its instance id and the copy it belongs to, `None` outside a copy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeerMemberSpec {
+    pub instance_id: String,
+    pub copy: Option<String>,
+}
+/// Optional overrides for [`Harness::start_with`].
+pub struct Config {
+    /// Typed parameters for the node; `None` uses the schema
+    /// defaults (an error at boot if a required parameter has none).
+    pub parameters: Option<crate::Parameters>,
+    /// Explicit node instance id; `None` generates a unique one.
+    pub instance_id: Option<String>,
+    /// Which clock the node boots on, the test-side spelling of a
+    /// deployment's `framework.clock`.
+    ///
+    /// `Wall` (the default) reads OS wall time, which the harness
+    /// clock ticks like a daemon. `Consumer` binds the node to the
+    /// harness's simulated domain, where `peppygen::clock::now_ns`
+    /// reads no time until the test advances it with
+    /// [`Harness::clock`]'s `tick`. `Publisher` makes the node the
+    /// instance supplying that domain: it publishes its own instants
+    /// and the test reads them back with
+    /// `peppylib::clock::subscribe(harness.node_runner(),
+    /// peppylib::messaging::TopicBuffer::KeepLatest)`, which keeps
+    /// the newest ticks and never holds up the node's session when
+    /// the test reads late.
+    pub clock: peppylib::testing::HarnessClock,
+}
+#[allow(clippy::derivable_impls)]
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            parameters: None,
+            instance_id: None,
+            clock: peppylib::testing::HarnessClock::Wall,
+        }
+    }
+}
+/// Every started mock, one field per link. Returned alongside the
+/// harness so a test can consume an individual mock (`stop()` is
+/// producer-loss) without giving up the harness.
+pub struct Mocks {
+    pub deps: DepMocks,
+    pub pairings: PairingMocks,
+    pub observed: ObservedMocks,
+}
+pub struct DepMocks {}
+pub struct PairingMocks {}
+pub struct ObservedMocks {}
+/// Typed subscriptions to the node's emitted topics, opened before
+/// the node booted (so its very first publish is captured). Each
+/// keeps the newest messages the test has not read and never holds
+/// up the harness's session.
+pub struct Emitted {}
+pub struct Harness {
+    core: peppylib::testing::HarnessCore,
+    /// Observation subscriptions to the node's own emissions.
+    pub emitted: Emitted,
+    /// The daemon-clock stand-in serving `peppylib`'s
+    /// `clock::synchronize` and the `clock` topic, in the shape
+    /// `Config::clock` asked for. The service answers wall time in
+    /// every mode (skewable via `set_offset_ns`); `tick` drives the
+    /// simulated domain, is only accepted under
+    /// `HarnessClock::Consumer`, and resolves once the instance's
+    /// clock has read the tick.
+    pub clock: peppylib::testing::MockClock,
+    session: peppylib::MessengerHandle,
+    router: Option<peppylib::testing::EphemeralRouter>,
+    instance_id: String,
+}
+impl Harness {
+    /// Boots the full fixture under default configuration. `setup`
+    /// is the node's real entry point (the exact closure shape
+    /// `NodeBuilder::run` takes), spawned only after every readiness
+    /// barrier passed.
+    pub async fn start<F, Fut>(setup: F) -> crate::Result<(Self, Mocks)>
+    where
+        F: FnOnce(crate::Parameters, std::sync::Arc<crate::NodeRunner>) -> Fut,
+        Fut: std::future::Future<Output = crate::Result<()>> + Send + 'static,
+    {
+        Self::start_with(Config::default(), setup).await
+    }
+    /// [`Harness::start`] with parameter / slot overrides.
+    #[allow(clippy::vec_init_then_push)]
+    pub async fn start_with<F, Fut>(
+        config: Config,
+        setup: F,
+    ) -> crate::Result<(Self, Mocks)>
+    where
+        F: FnOnce(crate::Parameters, std::sync::Arc<crate::NodeRunner>) -> Fut,
+        Fut: std::future::Future<Output = crate::Result<()>> + Send + 'static,
+    {
+        let router = peppylib::testing::EphemeralRouter::start().await?;
+        let instance_id = config
+            .instance_id
+            .clone()
+            .unwrap_or_else(peppylib::testing::unique_test_instance_id);
+        let session = router.connect().await?;
+        let mut clock = peppylib::testing::MockClock::start(
+                &session,
+                peppylib::testing::STANDALONE_CORE_NODE,
+                peppylib::testing::MOCK_CLOCK_INSTANCE_ID,
+                config.clock,
+            )
+            .await?;
+        let mut standalone = peppylib::runtime::StandaloneConfig::new()
+            .with_messaging(router.host(), router.port())
+            .with_instance_id(instance_id.clone())
+            .with_clock(clock.binding()?);
+        if let Some(parameters) = &config.parameters {
+            standalone = standalone.with_parameters(parameters);
+        }
+        let publisher_readiness: Vec<peppylib::testing::PublisherReadiness> = Vec::new();
+        let mut service_readiness: Vec<peppylib::testing::ServiceReadiness> = Vec::new();
+        service_readiness.push(clock.readiness()?);
+        let core = peppylib::testing::HarnessCore::start::<
+            crate::Parameters,
+            _,
+            _,
+        >(PEPPY_CONFIG_PATH, standalone, &publisher_readiness, &service_readiness, setup)
+            .await?;
+        clock.attach(core.node_runner()).await?;
+        let harness = Harness {
+            core,
+            emitted: Emitted {},
+            clock,
+            session,
+            router: Some(router),
+            instance_id,
+        };
+        let mocks = Mocks {
+            deps: DepMocks {},
+            pairings: PairingMocks {},
+            observed: ObservedMocks {},
+        };
+        Ok((harness, mocks))
+    }
+    /// The running node, for calling its runtime surface directly.
+    pub fn node_runner(&self) -> &std::sync::Arc<crate::NodeRunner> {
+        self.core.node_runner()
+    }
+    /// The fixture caller/observer session (not the node's).
+    pub fn session(&self) -> &peppylib::MessengerHandle {
+        &self.session
+    }
+    /// The node-under-test's instance id.
+    pub fn instance_id(&self) -> &str {
+        &self.instance_id
+    }
+    /// The node-under-test's wire identity.
+    pub fn node_producer_ref(&self) -> peppylib::messaging::ProducerRef {
+        peppylib::messaging::ProducerRef::new(
+            self.core.bound_core_node(),
+            &self.instance_id,
+        )
+    }
+    /// The address of the endpoint `name` of the node under test: `<slot>`
+    /// at an implementation slot that offers one endpoint, and
+    /// `<slot>/<endpoint>` at one that offers several.
+    pub fn node_endpoint(
+        &self,
+        name: &str,
+    ) -> crate::Result<peppylib::messaging::ProducerRef> {
+        peppylib::testing::node_endpoint(&self.instance_id, name)
+    }
+    /// Links the mocked reader `instance_id` to the endpoint `name` of the
+    /// node, also before the node opens it, for as long as the answer is
+    /// kept: `DeviceEndpoint::is_linked` answers whether one is linked.
+    /// `name` is the one of [`Harness::node_endpoint`].
+    pub async fn reader_as(
+        &self,
+        instance_id: &str,
+        name: &str,
+    ) -> crate::Result<peppylib::testing::HarnessReader> {
+        self.core.reader_as(instance_id, name).await
+    }
+    /// The endpoint `name` that the node has open, as the device of the
+    /// mocked writers that `writer_as` links to it. `name` is the one of
+    /// [`Harness::node_endpoint`].
+    pub fn device(&self, name: &str) -> crate::Result<peppylib::testing::HarnessDevice> {
+        self.core.device(&self.session, name)
+    }
+    pub(crate) async fn wait_publisher_ready(
+        &self,
+        probe: &peppylib::testing::PublisherReadiness,
+    ) -> crate::Result<()> {
+        self.core.wait_publisher_ready(probe).await
+    }
+    /// Whether the node's `setup` has returned.
+    pub fn setup_finished(&self) -> bool {
+        self.core.setup_finished()
+    }
+    /// Tears the fixture down in lifecycle order: node convergence
+    /// (cancel → bounded setup await → shutdown hooks, propagating a
+    /// setup error or the failure that ended the node), then the
+    /// clock stand-in, then the fixture session, then the router.
+    pub async fn shutdown(self) -> crate::Result<()> {
+        let Harness { core, clock, session, router, .. } = self;
+        let result = core.shutdown().await;
+        drop(clock);
+        drop(session);
+        if let Some(router) = router {
+            router.shutdown().await?;
+        }
+        result
+    }
+}
+
+
+================================================================
+CapnpSchema :: implements_bases_drive_setpoints_message (key implements_bases_drive_setpoints, module drive_setpoints_message)
+================================================================
+@0xe1d1465b90c21aab;
+
+struct DriveSetpointsMessage {
+  motionEpoch @0 :UInt64;
+  twist @1 :TwistStruct;
+
+  struct TwistStruct {
+    linear @0 :Float64;
+    angular @1 :Float64;
+  }
+}
+
+
+================================================================
+CapnpSchema :: implements_cameras_emit_move_arm_feedback_message (key implements_cameras_emit_move_arm_feedback, module move_arm_feedback_message)
+================================================================
+@0xc8f4e5d6c2b132c5;
+
+struct MoveArmFeedbackMessage {
+  newPosition @0 :List(Int32);
+}
+
+
+================================================================
+CapnpSchema :: implements_cameras_enable_camera_message (key implements_cameras_enable_camera, module enable_camera_message)
+================================================================
+@0xd041ce20f2dcd503;
+
+struct EnableCameraMessage {
+  enable @0 :Bool;
+}
+
+
+================================================================
+CapnpSchema :: implements_cameras_enable_camera_response_message (key implements_cameras_enable_camera_response, module enable_camera_response_message)
+================================================================
+@0x92f665635aa09d05;
+
+struct EnableCameraResponseMessage {
+  enabled @0 :Bool;
+  errorMsg @1 :Text;
+}
+
+
+================================================================
+CapnpSchema :: implements_cameras_move_arm_goal_message (key implements_cameras_move_arm_goal, module move_arm_goal_message)
+================================================================
+@0xbf7a6d831f63193b;
+
+struct MoveArmGoalMessage {
+  armId @0 :UInt16;
+  desiredPosition @1 :List(Int32);
+}
+
+
+================================================================
+CapnpSchema :: implements_cameras_move_arm_goal_response_message (key implements_cameras_move_arm_goal_response, module move_arm_goal_response_message)
+================================================================
+@0xb896e9d6f6372a89;
+
+struct MoveArmGoalResponseMessage {
+  accepted @0 :Bool;
+}
+
+
+================================================================
+CapnpSchema :: implements_cameras_move_arm_result_response_message (key implements_cameras_move_arm_result_response, module move_arm_result_message)
+================================================================
+@0xb044afed56e1805b;
+
+struct MoveArmResultMessage {
+  success @0 :Bool;
+  errorMsg @1 :Text;
+}
+
+
+================================================================
+CapnpSchema :: implements_cameras_video_stream_message (key implements_cameras_video_stream, module video_stream_message)
+================================================================
+@0xfb09f31b386097cd;
+
+struct VideoStreamMessage {
+  header @0 :HeaderStruct;
+  encoding @1 :Text;
+  width @2 :UInt32;
+  frame @3 :Data;
+
+  struct HeaderStruct {
+    stamp @0 :Timestamp;
+    frameId @1 :UInt32;
+  }
+}
+
+struct Timestamp {
+  sec @0 :Int64;
+  nsec @1 :UInt32;
+}
+
+
+================================================================
+CapnpSchema :: implements_spare_cameras_video_stream_message (key implements_spare_cameras_video_stream, module video_stream_message)
+================================================================
+@0xc6d9c3c8db682da1;
+
+struct VideoStreamMessage {
+  header @0 :HeaderStruct;
+  encoding @1 :Text;
+  width @2 :UInt32;
+  frame @3 :Data;
+
+  struct HeaderStruct {
+    stamp @0 :Timestamp;
+    frameId @1 :UInt32;
+  }
+}
+
+struct Timestamp {
+  sec @0 :Int64;
+  nsec @1 :UInt32;
 }
 
 

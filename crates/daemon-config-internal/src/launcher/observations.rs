@@ -23,16 +23,14 @@ use crate::error::{
     ObservationTargetNotObservable, ObservationTargetUnpaired, PairingSha256Mismatch, ParsingError,
 };
 use config::node::{PairingObserverDependency, PairingParticipantDependency};
-use config::runtime::{ObservedPeer, ProducerRef};
+use config::runtime::{LinkTarget, ObservedPeer, ProducerRef};
 use core_node_api::encoding::ObservationTarget;
 use std::collections::{BTreeMap, HashSet};
 
 use super::pairings::{
     AlreadyPairedSlots, PairingValidationItem, PlannedPairing, build_instance_lookup,
 };
-use super::types::{
-    CardinalityShapeViolation, Selection, check_cardinality_shape, split_link_target,
-};
+use super::types::{CardinalityShapeViolation, Selection, check_cardinality_shape, slot_of_peer};
 
 /// One validated observation, ready for the daemon to deliver to the observer
 /// once resolved. The observer subscribes fully pinned to
@@ -299,12 +297,13 @@ fn resolve_observation(
     owner_id: &str,
     own_dep: &PairingObserverDependency,
     key: &str,
-    target: &str,
+    target: &LinkTarget,
     lookup: &BTreeMap<&str, &PairingValidationItem<'_>>,
     placements: &Placements,
     pairs: &ObservablePairs,
 ) -> Result<PlannedObservation, ParsingError> {
-    let (target_instance, requested_link) = split_link_target(target);
+    let target_instance = target.instance_id.as_str();
+    let requested_link = slot_of_peer(owner_id, key, target)?;
     let Some(target_item) = lookup.get(target_instance) else {
         return Err(ParsingError::UnknownInstanceId {
             owner_instance_id: owner_id.to_string(),
@@ -1045,7 +1044,10 @@ mod tests {
                 "observed_arm".to_string(),
                 super::super::types::LinkValue::Bound(Selection::Flags(
                     super::super::types::LinkTargets::new(
-                        targets.iter().map(ToString::to_string).collect(),
+                        targets
+                            .iter()
+                            .map(|raw| raw.parse().expect("a valid target"))
+                            .collect(),
                     )
                     .expect("distinct flag targets"),
                 )),

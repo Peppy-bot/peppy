@@ -23,8 +23,9 @@ use crate::generator::golden_support::{
     CONSUMED_TOPIC, CONSUMED_TOPIC_FORMAT, EMITTED, EXPOSED_ACTION_FEEDBACK_ONLY,
     EXPOSED_SERVICE_FULL, GoldenDocument, PEER_TOPIC, arm_control_dependency,
     assert_matches_golden, full_action_messages, parse, peer, push_artifact_section, push_section,
-    register_bodyless_dependency, register_command_slots, register_optional_scalar_services,
-    register_own_emitted_topics, register_own_services_and_actions,
+    register_bodyless_dependency, register_command_slots, register_named_endpoints,
+    register_optional_scalar_services, register_own_emitted_topics,
+    register_own_services_and_actions,
 };
 
 const GOLDEN: GoldenDocument = GoldenDocument {
@@ -308,6 +309,15 @@ fn render_command_slots() -> RenderedSurface {
     render_test_surfaces(generator)
 }
 
+/// The slots of [`register_named_endpoints`], whose generated functions take
+/// the endpoint that they act at.
+fn render_named_endpoints() -> RenderedSurface {
+    let mut generator = RustGenerator::new();
+    generator.set_node_identity("simulator_node", "v1");
+    register_named_endpoints(&mut generator);
+    render_test_surfaces(generator)
+}
+
 /// The harness of a node with no slots and no own surface at all.
 fn render_bare_harness() -> RenderedSurface {
     let mut generator = RustGenerator::new();
@@ -324,6 +334,7 @@ fn render_all_scenarios() -> Vec<RenderedSurface> {
         render_bare_harness(),
         render_optional_scalar_formats(),
         render_command_slots(),
+        render_named_endpoints(),
     ]
 }
 

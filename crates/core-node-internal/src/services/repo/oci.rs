@@ -16,7 +16,7 @@ use config::node::NodeConfigParser;
 use core_node_api::encoding::{
     ArtifactPlatform, ArtifactTag, ArtifactVersion, OciDigest, OciRepository, RepoRefreshFeedback,
 };
-use daemon_config::consts::{HOST_ARTIFACT_PLATFORM, PeppyDirs, artifact_version};
+use daemon_config::consts::{HOST_ARTIFACT_PLATFORM, NoArtifactVersion, PeppyDirs};
 use daemon_config::repository::{ItemName, ItemTag, ManifestFingerprint, OciArtifact};
 use futures::StreamExt as _;
 use oci_registry::manifest::{BlobDescriptor, ManifestError, NodeArtifactManifest};
@@ -34,17 +34,18 @@ const NODE_MANIFEST_FILE: &str = "peppy.json5";
 /// What one read of a repository yields, or why it failed.
 type ReadResult = Result<Vec<PublishedItem>, (RepoReadFailure, String)>;
 
-/// Reads an `oci` repository for this daemon: its version and its
-/// platform. A node the repository holds no artifact of for this platform
+/// Reads the artifacts of `version` for the platform of this machine in an
+/// `oci` repository, or fails with why this daemon has no version. A node the repository holds no artifact of for this platform
 /// is not recorded, so a repository with a higher id serves it. A node whose
 /// artifacts contradict each other is refused, and the refresh says why.
 pub(crate) fn read_oci_repo(
     repository: &OciRepository,
+    version: &Result<ArtifactVersion, NoArtifactVersion>,
     peppy_dirs: &PeppyDirs,
     on_feedback: &mut dyn FnMut(RepoRefreshFeedback),
 ) -> ReadResult {
     let unreachable = |detail: String| (RepoReadFailure::Unreachable, detail);
-    let version = artifact_version().map_err(|e| unreachable(e.to_string()))?;
+    let version = version.as_ref().map_err(|e| unreachable(e.to_string()))?;
     on_feedback(RepoRefreshFeedback::Progress {
         message: format!("Listing the artifacts of {repository} for peppy {version}"),
     });
@@ -62,9 +63,9 @@ pub(crate) fn read_oci_repo(
     )
     .map_err(|e| unreachable(e.to_string()))?;
     let listed = runtime
-        .block_on(list_artifacts(&client, &version))
+        .block_on(list_artifacts(&client, version))
         .map_err(|e| unreachable(format!("{repository}: {e}")))?;
-    let grouped = group_node_artifacts(listed, &version, HOST_ARTIFACT_PLATFORM);
+    let grouped = group_node_artifacts(listed, version, HOST_ARTIFACT_PLATFORM);
     let mut refusals = grouped.refused;
     let mut items = Vec::new();
     let published: Vec<Result<PublishedItem, String>> = runtime.block_on(
@@ -366,7 +367,7 @@ async fn published_node(
                 .to_owned(),
         ));
     }
-    let name = ItemName::parse(&node.node_name).map_err(&refuse)?;
+    let name = ItemName::parse(&node.node_name).map_err(refuse)?;
     let tag = ItemTag::parse(&node.node_tag).map_err(refuse)?;
     Ok(PublishedItem {
         name,

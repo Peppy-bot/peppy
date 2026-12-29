@@ -211,6 +211,10 @@ struct FederationAck {
 struct InstanceAddress {
     coreNode @0 :Text;
     instanceId @1 :Text;
+    # The endpoint of a contract that the address names on the instance:
+    # `leader_left_arm`, or `rgb_cameras/alpha.wrist_left` in a slot that offers
+    # several. Empty for the address of an instance alone.
+    endpoint @2 :Text;
 }
 
 # Asks a peer daemon to record its half of a cross-daemon pair and deliver the

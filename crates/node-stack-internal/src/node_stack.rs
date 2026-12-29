@@ -30,18 +30,18 @@ use crate::error::{Error, Result};
 use crate::instance_tasks::InstanceTasks;
 use crate::process_group::{ProcessGroup, kill_process_group};
 use crate::reply_bounds::ReplyBounds;
-use crate::service_action_cycle::{CycleCheckNode, find_service_action_cycle};
 use crate::time_source::TimeSource;
 use config::node::{
     MissingDependencyPolicy, NodeConfig, PairingParticipantDependency,
     collect_contract_implementation_edges, collect_dependency_specs, validate_dependency_specs,
 };
 use config::runtime::Name;
-use core_node_api::encoding::OciRepository;
+use core_node_api::encoding::{ArtifactVersion, OciRepository};
 use core_node_api::encoding::{LaunchIdentity, ObservationTargets};
 use core_node_api::{
     InstanceState, SerializedEdge, SerializedNode, SerializedNodeGraph, SerializedPairingSlot,
 };
+use daemon_config::consts::NoArtifactVersion;
 use daemon_config::peppy_config::PackagesBaseUrl;
 use daemon_config::repository::PinnedDocument;
 use log_export::LogExporter;
@@ -202,10 +202,7 @@ impl NodeStackInner {
         allow_missing_dependencies: bool,
     ) -> Result<()> {
         if allow_missing_dependencies {
-            // A permissive (missing-dependency) push skips the full dependency
-            // check, but must still not close a service/action cycle; run the
-            // cycle check on the candidate's incoming config regardless.
-            return self.validate_no_service_action_cycle(entity);
+            return Ok(());
         }
         self.validate_dependencies(entity)
     }
@@ -231,64 +228,6 @@ impl NodeStackInner {
 
         if let Some(err) = errors.into_iter().next() {
             return Err(err.into());
-        }
-
-        self.validate_no_service_action_cycle(entity)?;
-
-        Ok(())
-    }
-
-    /// Reject a service/action dependency cycle that the candidate would close.
-    ///
-    /// Interface deps are absent from the node-dep graph, so a caller-driven
-    /// cycle routed through contracts is invisible to the structural check.
-    /// This runs over the whole stack plus the candidate (using the candidate's
-    /// incoming config on a re-add, not the stale stored one) so a cycle
-    /// completed across separate invocations is caught the moment the second
-    /// node is added.
-    fn validate_no_service_action_cycle(&self, entity: &NodeEntity) -> Result<()> {
-        let candidate_key = key_from_entity(entity);
-
-        // On a re-add the candidate already lives in the graph, and
-        // `push_config_impl` calls us while holding that entity's *write* lock
-        // (it validates and replaces the entity under one held lock). Reading
-        // its handle here would re-enter a lock the current thread already
-        // holds; `parking_lot::RwLock` is not reentrant, so it would
-        // self-deadlock. Identify the candidate's slot by index up front and
-        // skip it without ever locking it; its incoming config is appended
-        // below instead of the stale stored one.
-        let candidate_index = self.key_to_index.get(&candidate_key).copied();
-
-        let mut configs: Vec<(String, String, NodeConfig)> =
-            Vec::with_capacity(self.graph.node_count() + 1);
-        for index in self.graph.node_indices() {
-            if Some(index) == candidate_index {
-                continue;
-            }
-            let Some(handle) = self.graph.node_weight(index) else {
-                continue;
-            };
-            let guard = handle.read();
-            let key = key_from_entity(&guard);
-            configs.push((key.name, key.tag, guard.config().clone()));
-        }
-        configs.push((
-            candidate_key.name,
-            candidate_key.tag,
-            entity.config().clone(),
-        ));
-
-        let view: Vec<CycleCheckNode<'_>> = configs
-            .iter()
-            .map(|(name, tag, config)| CycleCheckNode { name, tag, config })
-            .collect();
-
-        if let Some(cycle) = find_service_action_cycle(&view) {
-            return Err(Error::ServiceActionContractCycle {
-                nodes: cycle.nodes,
-                closing_dependency: cycle.closing_dependency,
-                kind: cycle.kind.to_string(),
-            });
         }
 
         Ok(())
@@ -1108,11 +1047,14 @@ pub struct NodeStack {
 /// Where the publishes of this daemon push the `.sif` of container nodes:
 /// `publish_repository` in `peppy_config.json5`, and where the daemon read
 /// that setting, which a publish without one names.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublishSettings {
     pub repository: Option<OciRepository>,
     /// The file (or the `PEPPY_CONFIG` override) the setting comes from.
     pub config_source: String,
+    /// The version of the artifacts that the publishes push, or why this
+    /// daemon publishes none.
+    pub version: std::result::Result<ArtifactVersion, NoArtifactVersion>,
 }
 
 impl NodeStack {
@@ -1145,7 +1087,11 @@ impl NodeStack {
             add_log_paths: Arc::new(parking_lot::Mutex::new(HashMap::new())),
             shutdown_grace: Duration::from_secs(config::peppy_config::DEFAULT_SHUTDOWN_GRACE_SECS),
             pypi_mirror: None,
-            publish_settings: PublishSettings::default(),
+            publish_settings: PublishSettings {
+                repository: None,
+                config_source: String::new(),
+                version: Err(NoArtifactVersion::Untagged),
+            },
             log_exporter: LogExporter::disabled(),
             time: TimeSource::System,
             reply_bounds: ReplyBounds::DEFAULT,

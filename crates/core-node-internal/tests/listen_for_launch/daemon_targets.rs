@@ -136,10 +136,10 @@ async fn a_launch_binds_the_daemon_target_of_a_node_to_the_daemon() {
         .collect();
     assert_eq!(
         fleet,
-        [config::runtime::ProducerRef::new(
-            &list.core_node,
-            &list.instance_id
-        )],
+        [
+            config::runtime::ProducerRef::new(&list.core_node, &list.instance_id)
+                .at(daemon_config::daemon_interface::DaemonInterface::RobotLeases.endpoint())
+        ],
         "the daemon that runs the director is the producer of its daemon target"
     );
     assert_eq!(

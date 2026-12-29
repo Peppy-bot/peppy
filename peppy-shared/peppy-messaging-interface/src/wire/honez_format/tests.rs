@@ -6,6 +6,7 @@
 use super::*;
 use crate::adapters::mock::MockAdapter;
 use crate::call_proof::{CallReceiver, CallSigning, ClientCredential, ClientKey, ClientPublicKey};
+use crate::wire::ProducerSlots;
 use crate::wire::test_support::{node, seg};
 use config::namespace::Namespace;
 use std::assert_matches;
@@ -24,6 +25,20 @@ fn contract_target(name: &str, tag: &str) -> SenderTarget {
 /// Test-local shorthand: build a pairing-shaped target. Panics on invalid input.
 fn pairing(name: &str, tag: &str) -> SenderTarget {
     SenderTarget::pairing(name, tag).expect("test pairing target should be valid")
+}
+
+/// Test-local shorthand: an endpoint from the text of a link target.
+fn endpoint(text: &str) -> EndpointRef {
+    text.parse().expect("test endpoint should be valid")
+}
+
+/// Test-local shorthand: a call that pins a node and names no endpoint.
+fn pinned(core_node: &str, instance_id: &str) -> ProducerSlots {
+    ProducerSlots {
+        core_node: Some(seg(core_node)),
+        instance_id: Some(seg(instance_id)),
+        link_id: None,
+    }
 }
 
 /// Test-local shorthand: encoded bytes for a default `UserRequest` query
@@ -549,14 +564,13 @@ fn sample_service_receiver(kind: ServiceKind) -> ServiceWireReceiver {
 
 #[test]
 fn service_queryable_declare_node_identity_plain_service() {
-    // One queryable per `listen_service`. The link_id slot is `*` so the
-    // queryable absorbs both `*` (callers always wildcard the link_id slot)
-    // and `_` (the default literal) at that wire slot.
+    // A node serves its own interfaces under the reserved `_`, which the `*`
+    // of a caller matches.
     let recv = sample_service_receiver(ServiceKind::Service);
     let key = HonezWireFormat::service_queryable_declare(&recv);
     assert_eq!(
         key,
-        "server_core/*/server_inst/*/service/node/robot_arm/v1/*/ping"
+        "server_core/*/server_inst/*/service/node/robot_arm/v1/_/ping"
     );
 }
 
@@ -572,7 +586,7 @@ fn service_queryable_declare_action_goal_appends_suffix() {
     .expect("valid receiver");
     assert_eq!(
         HonezWireFormat::service_queryable_declare(&recv),
-        "server_core/*/server_inst/*/action/node/robot_arm/v1/*/pick_place/goal"
+        "server_core/*/server_inst/*/action/node/robot_arm/v1/_/pick_place/goal"
     );
 }
 
@@ -581,14 +595,14 @@ fn service_queryable_declare_contract_identity_normalizes_tag() {
     let recv = ServiceWireReceiver::new(
         "server_core",
         "server_inst",
-        contract_target("manipulator", "v2-beta"),
+        contract_target("manipulator", "v2-beta").at(endpoint("arms/alpha.left")),
         "ping",
         ServiceKind::Service,
     )
     .expect("valid receiver");
     assert_eq!(
         HonezWireFormat::service_queryable_declare(&recv),
-        "server_core/*/server_inst/*/service/contract/manipulator/v2_beta/*/ping"
+        "server_core/*/server_inst/*/service/contract/manipulator/v2_beta/arms.alpha.left/ping"
     );
 }
 
@@ -598,8 +612,7 @@ fn sample_service_sender(kind: ServiceKind) -> ServiceWireSender {
     ServiceWireSender {
         bound_core_node: seg("caller_core"),
         as_instance_id: seg("caller_inst"),
-        target_core_node: Some(seg("target_core")),
-        target_instance_id: Some(seg("target_inst")),
+        producer: pinned("target_core", "target_inst"),
         to_target: node("robot_arm", "v1"),
         to_service_name: seg("ping"),
         kind,
@@ -618,10 +631,10 @@ fn service_get_selector_specific_target() {
 
 #[test]
 fn service_get_selector_broadcast_instance() {
-    // `target_instance_id: None` becomes the Honez single-chunk wildcard,
-    // which `session.get` accepts.
+    // An open slot becomes the Honez single-chunk wildcard, which
+    // `session.get` accepts.
     let mut sender = sample_service_sender(ServiceKind::Service);
-    sender.target_instance_id = None;
+    sender.producer.instance_id = None;
     assert_eq!(
         HonezWireFormat::service_get_selector(&sender),
         "target_core/caller_core/*/caller_inst/service/node/robot_arm/v1/*/ping"
@@ -631,7 +644,7 @@ fn service_get_selector_broadcast_instance() {
 #[test]
 fn service_get_selector_broadcast_core() {
     let mut sender = sample_service_sender(ServiceKind::Service);
-    sender.target_core_node = None;
+    sender.producer.core_node = None;
     assert_eq!(
         HonezWireFormat::service_get_selector(&sender),
         "*/caller_core/target_inst/caller_inst/service/node/robot_arm/v1/*/ping"
@@ -641,8 +654,7 @@ fn service_get_selector_broadcast_core() {
 #[test]
 fn service_get_selector_full_broadcast() {
     let mut sender = sample_service_sender(ServiceKind::Service);
-    sender.target_core_node = None;
-    sender.target_instance_id = None;
+    sender.producer = ProducerSlots::default();
     assert_eq!(
         HonezWireFormat::service_get_selector(&sender),
         "*/caller_core/*/caller_inst/service/node/robot_arm/v1/*/ping"
@@ -664,19 +676,19 @@ fn service_get_selector_scoped_to_core_node() {
 }
 
 #[test]
-fn service_get_selector_always_wildcards_link_id_slot() {
-    // The link_id wire slot is always `*`: producers advertise under `_`
-    // and Honez's matcher unifies the two. There is no caller-side knob to
-    // pin a concrete literal.
-    let sender = sample_service_sender(ServiceKind::Service);
-    let key = HonezWireFormat::service_get_selector(&sender);
-    assert!(
-        key.contains("/robot_arm/v1/*/ping"),
-        "selector must wildcard the link_id slot: {key}"
-    );
-    assert!(
-        !key.contains("/robot_arm/v1/_/ping"),
-        "selector must NOT pin the default link_id literal: {key}"
+fn service_get_selector_of_a_contract_names_the_endpoint() {
+    let sender = ServiceWireSender::new(
+        "caller_core",
+        "caller_inst",
+        Some(&ProducerRef::new("target_core", "target_inst").at(endpoint("arms/alpha.left"))),
+        contract_target("manipulator", "v1"),
+        "ping",
+        ServiceKind::Service,
+    )
+    .expect("valid sender");
+    assert_eq!(
+        HonezWireFormat::service_get_selector(&sender),
+        "target_core/caller_core/target_inst/caller_inst/service/contract/manipulator/v1/arms.alpha.left/ping"
     );
 }
 
@@ -699,7 +711,7 @@ fn service_reply_keyexpr_topic_shape_addresses_caller() {
     // responder's identity via `TopicMessage::core_node()` / `instance_id()`.
     let receiver = sample_service_receiver(ServiceKind::Service);
     assert_eq!(
-        HonezWireFormat::service_reply_keyexpr(&receiver, "_", "caller_core", "caller_inst"),
+        HonezWireFormat::service_reply_keyexpr(&receiver, "caller_core", "caller_inst"),
         "caller_core/server_core/caller_inst/server_inst/service/node/robot_arm/v1/_/ping"
     );
 }
@@ -709,14 +721,14 @@ fn service_reply_keyexpr_action_result_appends_suffix() {
     let receiver = ServiceWireReceiver::new(
         "server_core",
         "server_inst",
-        contract_target("manipulator", "v1"),
+        contract_target("manipulator", "v1").at(endpoint("left_arm")),
         "pick_place",
         ServiceKind::ActionResult,
     )
     .expect("valid receiver");
     assert_eq!(
-        HonezWireFormat::service_reply_keyexpr(&receiver, "_", "caller_core", "caller_inst"),
-        "caller_core/server_core/caller_inst/server_inst/action/contract/manipulator/v1/_/pick_place/result"
+        HonezWireFormat::service_reply_keyexpr(&receiver, "caller_core", "caller_inst"),
+        "caller_core/server_core/caller_inst/server_inst/action/contract/manipulator/v1/left_arm/pick_place/result"
     );
 }
 
@@ -731,20 +743,15 @@ fn parse_inbound_query_extracts_caller_identity_and_literal_link_id() {
             .expect("should parse");
     assert_eq!(parsed.caller_core, "caller_core");
     assert_eq!(parsed.caller_inst, "caller_inst");
-    assert_eq!(
-        parsed.link_id, "_",
-        "default-link-id producer selector should surface `_` literal"
-    );
+    assert!(parsed.claims(&receiver));
     assert_eq!(parsed.kind, ServiceQueryKind::UserRequest);
 }
 
 #[test]
 fn parse_inbound_query_accepts_wildcard_in_target_slots_and_link_id() {
     // A consumer's selector may wildcard the to_core/to_inst slots and the
-    // link_id slot with Honez `*`. The producer-side parser surfaces the
-    // `*` at the link_id slot so the adapter's dispatcher can claim a bound
-    // link_id; wildcard target slots remain acceptable to every producer
-    // that Honez matched.
+    // link_id slot with Honez `*`, which every producer that Honez matched
+    // accepts.
     let receiver = sample_service_receiver(ServiceKind::Service);
     let query = "*/caller_core/*/caller_inst/service/node/robot_arm/v1/*/ping";
     let parsed =
@@ -752,10 +759,7 @@ fn parse_inbound_query_accepts_wildcard_in_target_slots_and_link_id() {
             .expect("should parse");
     assert_eq!(parsed.caller_core, "caller_core");
     assert_eq!(parsed.caller_inst, "caller_inst");
-    assert_eq!(
-        parsed.link_id, "*",
-        "wildcard-link_id selector should surface `*` at the link_id slot"
-    );
+    assert!(parsed.claims(&receiver));
 }
 
 #[test]
@@ -872,6 +876,7 @@ fn sample_action_receiver() -> ActionWireReceiver {
         bound_core_node: seg("server_core"),
         as_instance_id: seg("server_inst"),
         as_identity: node("robot_arm", "v1"),
+        link_id: Segment::default_link_id(),
         as_action_name: seg("pick_place"),
     }
 }
@@ -880,8 +885,7 @@ fn sample_action_sender() -> ActionWireSender {
     ActionWireSender {
         as_core_node: seg("client_core"),
         as_instance_id: seg("client_inst"),
-        target_core_node: Some(seg("server_core")),
-        target_instance_id: Some(seg("server_inst")),
+        producer: pinned("server_core", "server_inst"),
         to_target: node("robot_arm", "v1"),
         to_action_name: seg("pick_place"),
     }
@@ -891,18 +895,23 @@ fn sample_action_sender() -> ActionWireSender {
 fn action_feedback_publish_node_identity() {
     let recv = sample_action_receiver();
     assert_eq!(
-        HonezWireFormat::action_feedback_publish(&recv, "_", "goal_xyz"),
+        HonezWireFormat::action_feedback_publish(&recv, "goal_xyz"),
         "*/server_core/*/server_inst/action/node/robot_arm/v1/_/pick_place/feedback/server_inst/goal_xyz"
     );
 }
 
 #[test]
 fn action_feedback_publish_normalizes_contract_tag() {
-    let mut recv = sample_action_receiver();
-    recv.as_identity = contract_target("manipulator", "v1-rc1");
+    let recv = ActionWireReceiver::new(
+        "server_core",
+        "server_inst",
+        contract_target("manipulator", "v1-rc1").at(endpoint("arms/left")),
+        "pick_place",
+    )
+    .expect("valid receiver");
     assert_eq!(
-        HonezWireFormat::action_feedback_publish(&recv, "_", "goal_xyz"),
-        "*/server_core/*/server_inst/action/contract/manipulator/v1_rc1/_/pick_place/feedback/server_inst/goal_xyz"
+        HonezWireFormat::action_feedback_publish(&recv, "goal_xyz"),
+        "*/server_core/*/server_inst/action/contract/manipulator/v1_rc1/arms.left/pick_place/feedback/server_inst/goal_xyz"
     );
 }
 
@@ -918,8 +927,7 @@ fn action_feedback_subscribe_targeted() {
 #[test]
 fn action_feedback_subscribe_untargeted() {
     let mut sender = sample_action_sender();
-    sender.target_core_node = None;
-    sender.target_instance_id = None;
+    sender.producer = ProducerSlots::default();
     assert_eq!(
         HonezWireFormat::action_feedback_subscribe(&sender, "goal_xyz"),
         "client_core/*/client_inst/*/action/node/robot_arm/v1/*/pick_place/feedback/*/goal_xyz"
@@ -929,8 +937,7 @@ fn action_feedback_subscribe_untargeted() {
 #[test]
 fn action_feedback_subscribe_partial_target_uses_wildcard_only_for_missing() {
     let mut sender = sample_action_sender();
-    sender.target_core_node = Some(seg("server_core"));
-    sender.target_instance_id = None;
+    sender.producer.instance_id = None;
     assert_eq!(
         HonezWireFormat::action_feedback_subscribe(&sender, "goal_xyz"),
         "client_core/server_core/client_inst/*/action/node/robot_arm/v1/*/pick_place/feedback/*/goal_xyz"
@@ -944,7 +951,7 @@ fn action_liveliness_token_uses_concrete_producer_identity() {
     let receiver = sample_action_receiver();
     assert_eq!(
         HonezWireFormat::action_liveliness_token(&receiver),
-        "action_liveliness/server_core/server_inst/node/robot_arm/v1/pick_place"
+        "action_liveliness/server_core/server_inst/node/robot_arm/v1/_/pick_place"
     );
 }
 
@@ -953,18 +960,58 @@ fn action_liveliness_watch_uses_pinned_target_identity() {
     let sender = sample_action_sender();
     assert_eq!(
         HonezWireFormat::action_liveliness_watch(&sender),
-        "action_liveliness/server_core/server_inst/node/robot_arm/v1/pick_place"
+        "action_liveliness/server_core/server_inst/node/robot_arm/v1/*/pick_place"
     );
+}
+
+/// The caller of an action at one endpoint watches, and hears the feedback of,
+/// that endpoint alone.
+#[test]
+fn an_action_of_a_contract_is_watched_and_heard_at_its_endpoint() {
+    let contract = || contract_target("manipulator", "v1");
+    let serve = |at: &str| {
+        ActionWireReceiver::new("core", "sim", contract().at(endpoint(at)), "move")
+            .expect("valid receiver")
+    };
+    let sender = ActionWireSender::new(
+        "caller_core",
+        "caller_inst",
+        Some(&ProducerRef::new("core", "sim").at(endpoint("arms/alpha.left"))),
+        contract(),
+        "move",
+    )
+    .expect("valid sender");
+    assert_eq!(
+        HonezWireFormat::action_liveliness_watch(&sender),
+        "action_liveliness/core/sim/contract/manipulator/v1/arms.alpha.left/move"
+    );
+    let own = serve("arms/alpha.left");
+    let other = serve("arms/beta.left");
+    assert_eq!(
+        HonezWireFormat::action_liveliness_token(&own),
+        HonezWireFormat::action_liveliness_watch(&sender)
+    );
+    assert_ne!(
+        HonezWireFormat::action_liveliness_token(&other),
+        HonezWireFormat::action_liveliness_watch(&sender)
+    );
+    let hears = |by| {
+        MockAdapter::key_exprs_intersect(
+            &HonezWireFormat::action_feedback_publish(by, "g1"),
+            &HonezWireFormat::action_feedback_subscribe(&sender, "g1"),
+        )
+    };
+    assert!(hears(&own));
+    assert!(!hears(&other));
 }
 
 #[test]
 fn action_liveliness_watch_wildcards_unpinned_producer_slots() {
     let mut sender = sample_action_sender();
-    sender.target_core_node = None;
-    sender.target_instance_id = None;
+    sender.producer = ProducerSlots::default();
     assert_eq!(
         HonezWireFormat::action_liveliness_watch(&sender),
-        "action_liveliness/*/*/node/robot_arm/v1/pick_place"
+        "action_liveliness/*/*/node/robot_arm/v1/*/pick_place"
     );
 }
 
@@ -1176,8 +1223,7 @@ fn service_get_selector_distinguishes_node_and_contract_with_same_name_tag() {
     let base = ServiceWireSender {
         bound_core_node: seg("caller_core"),
         as_instance_id: seg("caller_inst"),
-        target_core_node: Some(seg("target_core")),
-        target_instance_id: Some(seg("target_inst")),
+        producer: pinned("target_core", "target_inst"),
         to_target: node("placeholder", "v1"),
         to_service_name: seg("ping"),
         kind: ServiceKind::Service,
@@ -1202,6 +1248,7 @@ fn action_feedback_distinguishes_node_and_contract_with_same_name_tag() {
         bound_core_node: seg("server_core"),
         as_instance_id: seg("server_inst"),
         as_identity: node("placeholder", "v1"),
+        link_id: Segment::default_link_id(),
         as_action_name: seg("pick_place"),
     };
     let mut as_node = base.clone();
@@ -1209,8 +1256,8 @@ fn action_feedback_distinguishes_node_and_contract_with_same_name_tag() {
     let mut as_contract = base;
     as_contract.as_identity = contract_target("widget", "v1");
 
-    let node_key = HonezWireFormat::action_feedback_publish(&as_node, "_", "goal_xyz");
-    let contract_key = HonezWireFormat::action_feedback_publish(&as_contract, "_", "goal_xyz");
+    let node_key = HonezWireFormat::action_feedback_publish(&as_node, "goal_xyz");
+    let contract_key = HonezWireFormat::action_feedback_publish(&as_contract, "goal_xyz");
 
     assert_ne!(node_key, contract_key);
     assert!(node_key.contains("/action/node/widget/v1/_/pick_place/"));
@@ -1344,7 +1391,7 @@ fn parse_inbound_query_node_receiver_rejects_contract_shaped_query() {
     let contract_receiver = ServiceWireReceiver::new(
         "server_core",
         "server_inst",
-        contract_target("widget", "v1"),
+        contract_target("widget", "v1").at(endpoint("widget")),
         "ping",
         ServiceKind::Service,
     )
@@ -1644,44 +1691,40 @@ fn service_reply_attachment_decode_rejects_unknown_kind_byte() {
     );
 }
 
-// ─── ParsedInboundQuery::claim ───────────────────────────────────────────
+// ─── ParsedInboundQuery::claims ──────────────────────────────────────────
 
 #[test]
-fn claim_accepts_wildcard_link_id() {
-    let parsed = ParsedInboundQuery {
+fn a_query_is_answered_by_the_endpoint_it_names_and_by_no_other() {
+    let query_at = |link_id: &str| ParsedInboundQuery {
         caller_core: "caller_core".to_string(),
         caller_inst: "caller_inst".to_string(),
-        link_id: SINGLE_CHUNK_WILDCARD.to_string(),
+        link_id: link_id.to_string(),
         kind: ServiceQueryKind::UserRequest,
         proof: None,
     };
-    assert_eq!(parsed.claim(), Some("_"));
-}
-
-#[test]
-fn claim_accepts_default_link_id_literal() {
-    let parsed = ParsedInboundQuery {
-        caller_core: "caller_core".to_string(),
-        caller_inst: "caller_inst".to_string(),
-        link_id: "_".to_string(),
-        kind: ServiceQueryKind::UserRequest,
-        proof: None,
-    };
-    assert_eq!(parsed.claim(), Some("_"));
-}
-
-#[test]
-fn claim_rejects_other_literals_defensively() {
-    // Producers only advertise under `_`; any non-default literal at the
-    // link_id slot is a mid-rollout protocol skew and is dropped.
-    let parsed = ParsedInboundQuery {
-        caller_core: "caller_core".to_string(),
-        caller_inst: "caller_inst".to_string(),
-        link_id: "wrist_left".to_string(),
-        kind: ServiceQueryKind::UserRequest,
-        proof: None,
-    };
-    assert!(parsed.claim().is_none());
+    let of_node = sample_service_receiver(ServiceKind::Service);
+    let of_contract = ServiceWireReceiver::new(
+        "server_core",
+        "server_inst",
+        contract_target("depth_camera", "v1").at(endpoint("cameras/alpha.wrist")),
+        "ping",
+        ServiceKind::Service,
+    )
+    .expect("valid receiver");
+    for (link_id, by_node, by_contract) in [
+        (SINGLE_CHUNK_WILDCARD, true, true),
+        ("_", true, false),
+        ("cameras.alpha.wrist", false, true),
+        ("cameras.beta.wrist", false, false),
+    ] {
+        let query = query_at(link_id);
+        assert_eq!(query.claims(&of_node), by_node, "{link_id} at the node");
+        assert_eq!(
+            query.claims(&of_contract),
+            by_contract,
+            "{link_id} at the contract"
+        );
+    }
 }
 
 // ─── parse_topic_keyexpr extracts link_id ────────────────────────────────

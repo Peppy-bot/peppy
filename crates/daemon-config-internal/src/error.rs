@@ -1,6 +1,7 @@
 //! Errors for the daemon-side document models.
 
 use config::node::Cardinality;
+use config::runtime::LinkTarget;
 use thiserror::Error;
 
 /// The literal a wall domain is written as, as the clock refusals
@@ -120,6 +121,74 @@ pub struct BindingContractNotImplemented {
     pub producer_tag: String,
 }
 
+/// Payload for [`ParsingError::LinkTargetEndpoint`]. The part of a link target
+/// after the instance does not name what the link connects to. Boxed in the
+/// variant for the same `result_large_err` reason as the other payloads.
+#[derive(Debug, Clone, Error)]
+#[error("link `{link}` on instance `{owner_instance_id}`: target `{target}` {problem}")]
+pub struct LinkTargetEndpoint {
+    pub owner_instance_id: String,
+    pub link: String,
+    pub target: LinkTarget,
+    pub problem: EndpointProblem,
+}
+
+impl LinkTargetEndpoint {
+    pub(crate) fn error(
+        owner_instance_id: &str,
+        link: &str,
+        target: &LinkTarget,
+        problem: EndpointProblem,
+    ) -> ParsingError {
+        ParsingError::LinkTargetEndpoint(Box::new(Self {
+            owner_instance_id: owner_instance_id.to_owned(),
+            link: link.to_owned(),
+            target: target.clone(),
+            problem,
+        }))
+    }
+}
+
+/// Why a link target settles on no endpoint. The text follows the target in
+/// the message of [`LinkTargetEndpoint`].
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum EndpointProblem {
+    #[error(
+        "names a slot, and a `depends_on.nodes` slot links to the instance itself: write \
+         `<instance>`"
+    )]
+    OnNode,
+    #[error(
+        "names an endpoint of a slot, and a `depends_on.pairings` slot links to the slot of its \
+         peer: write `<instance>` or `<instance>/<slot>`"
+    )]
+    OnPairing,
+    #[error(
+        "names a slot that does not implement `{contract}`; it is implemented at: {}",
+        format_quoted_list(slots)
+    )]
+    UnknownSlot {
+        contract: String,
+        slots: Vec<String>,
+    },
+    #[error(
+        "leaves the slot open, and several implement the contract: {}. Name one of them, as in \
+         `<instance>/<slot>`",
+        format_quoted_list(slots)
+    )]
+    SeveralSlots { slots: Vec<String> },
+    #[error(
+        "names no endpoint, and the contract is offered as named endpoints at: {}. Write \
+         `<instance>/<slot>/<endpoint>`",
+        format_quoted_list(slots)
+    )]
+    SlotOfMembersOpen { slots: Vec<String> },
+    #[error("names an endpoint of a slot that is one endpoint: write `<instance>/<slot>`")]
+    MemberOfScalar,
+    #[error("names an endpoint that another target of the link names: a slot lists each once")]
+    Repeated,
+}
+
 /// Payload for [`ParsingError::DuplicateInstanceIdAcrossStack`]. Boxed in
 /// the variant for the same `result_large_err` reason as the other binding
 /// variants.
@@ -185,17 +254,14 @@ impl std::error::Error for BindingCopyFillsSlotTwice {}
 /// `result_large_err` reason as the other binding payloads.
 #[derive(Debug, Clone, Error)]
 #[error(
-    "`{instance_id}` fills `{owner_instance_id}.links.{link_id}` from outside any copy, and \
-     every member of `{link_id}` belongs to a copy. Add the instance from the launcher's \
-     `adjustments` under the copy's option, with `add_links: {{ {link_id}: [\"<id>\"] }}` on \
+    "`{member}` fills `{owner_instance_id}.links.{link_id}` from outside any copy, and \
+     every member of `{link_id}` belongs to a copy. Add it from the launcher's \
+     `adjustments` under the copy's option, with `add_links: {{ {link_id}: [\"<target>\"] }}` on \
      `{owner_instance_id}`, and drop it from `{owner_instance_id}`'s `links`"
 )]
-#[expect(
-    clippy::struct_field_names,
-    reason = "each field is an id that the launcher vocabulary and the error text name so"
-)]
 pub struct BindingMemberOutsideCopy {
-    pub instance_id: String,
+    /// The member, as a link writes it.
+    pub member: String,
     pub owner_instance_id: String,
     pub link_id: String,
 }
@@ -205,8 +271,8 @@ pub struct BindingMemberOutsideCopy {
 /// access for as long as it is linked.
 #[derive(Debug, Clone, Error)]
 #[error(
-    "link `{link_id}` of instance `{owner_instance_id}` writes to `{contract}` of \
-     `{device_instance_id}` with `write_access: \"{access}\"`, and link `{existing_link_id}` of \
+    "link `{link_id}` of instance `{owner_instance_id}` writes to `{contract}` at \
+     `{device}` with `write_access: \"{access}\"`, and link `{existing_link_id}` of \
      instance `{existing_instance_id}` writes to it with `write_access: \"{existing_access}\"`. An \
      endpoint takes one `while_linked` writer or any number of `on_demand` writers: remove one of \
      the two links, or give both nodes `write_access: \"on_demand\"`"
@@ -216,7 +282,8 @@ pub struct WritersExclude {
     pub link_id: String,
     pub access: config::node::WriteAccess,
     pub contract: String,
-    pub device_instance_id: String,
+    /// The endpoint, as a link writes it.
+    pub device: String,
     pub existing_instance_id: String,
     pub existing_link_id: String,
     pub existing_access: config::node::WriteAccess,
@@ -758,6 +825,10 @@ pub enum ParsingError {
     /// the same `result_large_err` reason as the other binding variants.
     #[error(transparent)]
     BindingContractNotImplemented(Box<BindingContractNotImplemented>),
+    /// The slot or the endpoint of a `links:` target does not name what the
+    /// link connects to.
+    #[error(transparent)]
+    LinkTargetEndpoint(Box<LinkTargetEndpoint>),
     /// Two instances anywhere in the running stack share an `instance_id`.
     /// Boxed for the same `result_large_err` reason as the other binding
     /// variants.

@@ -632,7 +632,7 @@ fn wait_for_daemon_ready(
             env.daemon_ready_deadline,
             || start.elapsed(),
             || thread::sleep(env.daemon_ready_poll_interval),
-            || probe_daemon_once(runner, new_peppy).map_err(&did_not_run),
+            || probe_daemon_once(runner, new_peppy).map_err(did_not_run),
             |last_error| {
                 let detail = if last_error.is_empty() {
                     String::new()

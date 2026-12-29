@@ -10,56 +10,109 @@ use crate::messaging::{
 };
 use crate::runtime::PyNodeRunner;
 use peppylib::testing::{
-    HarnessCommands, HarnessDevice, MockCommandPublisher, MockTurns, MockWriter,
+    HarnessCommands, HarnessDevice, HarnessNode, HarnessReader, MockCommandPublisher, MockTurns,
+    MockWriter,
 };
 use peppylib::types::Payload;
 use peppylib::write_access::{ContractKey, TurnId};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use std::sync::{Arc, Mutex, PoisonError};
-use tokio::sync::watch;
 
-/// How the `setup` of a harness ended, as the harness tells its devices.
-#[pyclass(name = "SetupSignal", frozen)]
+/// The node under test as a device, with the daemon that its endpoints are
+/// offered to and that links their consumers. `HarnessCore` holds one and tells
+/// it how the `setup` of its node ends.
+#[pyclass(name = "HarnessNode", frozen)]
 #[derive(Debug)]
-pub struct PySetupSignal {
-    /// Gone once the setup ended.
-    running: Mutex<Option<watch::Sender<bool>>>,
-    told: watch::Receiver<bool>,
+pub struct PyHarnessNode {
+    inner: HarnessNode,
 }
 
 #[pymethods]
-impl PySetupSignal {
-    #[new]
-    fn new() -> Self {
-        let (running, told) = watch::channel(false);
+impl PyHarnessNode {
+    #[staticmethod]
+    fn of<'py>(py: Python<'py>, node_runner: &PyNodeRunner) -> PyResult<Bound<'py, PyAny>> {
+        let node_runner = node_runner.shared();
+        crate::py_future::future_into_py(py, async move {
+            HarnessNode::of(&node_runner)
+                .await
+                .map(|inner| Self { inner })
+                .map_err(to_py_err)
+        })
+    }
+
+    /// `setup` returned well: each link that waited for it is made.
+    fn setup_returned<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let node = self.inner.clone();
+        future_into_py_unit(py, async move {
+            node.setup_returned().await;
+            Ok(())
+        })
+    }
+
+    /// `setup` ended. One that did not return well before never does.
+    fn setup_ended(&self) {
+        self.inner.setup_ended();
+    }
+
+    /// The endpoint `name` of the node, as the device of the writers that a test
+    /// links to it.
+    fn device(&self, session: &PyMessengerHandle, name: &str) -> PyResult<PyHarnessDevice> {
+        self.inner
+            .device(&session.inner, name)
+            .map(PyHarnessDevice::from)
+            .map_err(to_py_err)
+    }
+
+    /// Links a mocked reader to the endpoint `name` of the node, also before the
+    /// node offers it.
+    fn reader_as<'py>(
+        &self,
+        py: Python<'py>,
+        instance_id: String,
+        name: String,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let node = self.inner.clone();
+        crate::py_future::future_into_py(py, async move {
+            node.reader_as(&instance_id, &name)
+                .await
+                .map(PyHarnessReader::from)
+                .map_err(to_py_err)
+        })
+    }
+}
+
+/// A mocked reader that is linked to an endpoint of the node under test, from
+/// its creation to its `stop`, or to the end of the last reference to it.
+#[pyclass(name = "HarnessReader", frozen)]
+#[derive(Debug)]
+pub struct PyHarnessReader {
+    linked: Mutex<Option<HarnessReader>>,
+}
+
+impl From<HarnessReader> for PyHarnessReader {
+    fn from(reader: HarnessReader) -> Self {
         Self {
-            running: Mutex::new(Some(running)),
-            told,
+            linked: Mutex::new(Some(reader)),
         }
     }
+}
 
-    /// `setup` returned, so the node takes its writers.
-    fn returned(&self) {
-        let running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(running) = &*running {
-            running.send_replace(true);
-        }
-    }
-
-    /// `setup` ended. A node whose `setup` did not return before takes no
-    /// writer any more.
-    fn ended(&self) {
-        self.running
+#[pymethods]
+impl PyHarnessReader {
+    /// Ends the link, as the end of the reader's process does. The endpoint
+    /// hears of it a moment later.
+    fn stop(&self) {
+        self.linked
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
     }
 }
 
-/// A device of a harness, with the daemon that gives its writers their turns:
-/// the mock that the node under test sends commands to, or the node under test
-/// itself.
+/// An endpoint of a device of a harness, with the daemon that gives its writers
+/// their turns: the mock that the node under test sends commands to, or the node
+/// under test itself.
 #[pyclass(name = "HarnessDevice", frozen)]
 #[derive(Debug, Clone)]
 pub struct PyHarnessDevice {
@@ -74,42 +127,20 @@ impl From<HarnessDevice> for PyHarnessDevice {
 
 #[pymethods]
 impl PyHarnessDevice {
-    /// Runs the mock `instance_id`, which implements the contract, on the
-    /// router that `messenger` is connected to.
+    /// Runs `mock`, an instance that implements the contract at the endpoint of
+    /// its address, on the router that `messenger` is connected to.
     #[staticmethod]
     fn mock<'py>(
         py: Python<'py>,
         messenger: &PyMessengerHandle,
-        core_node: String,
-        instance_id: String,
+        mock: PyProducerRef,
         contract_name: String,
         contract_tag: String,
     ) -> PyResult<Bound<'py, PyAny>> {
         let messenger = messenger.inner.clone();
         crate::py_future::future_into_py(py, async move {
             let contract = ContractKey::new(contract_name, contract_tag);
-            HarnessDevice::mock(&messenger, &core_node, &instance_id, contract)
-                .await
-                .map(Self::from)
-                .map_err(to_py_err)
-        })
-    }
-
-    /// The contract that `node_runner` implements at `link_id`. `HarnessCore`
-    /// calls it with the signal of its `setup`.
-    #[staticmethod]
-    fn of_node<'py>(
-        py: Python<'py>,
-        messenger: &PyMessengerHandle,
-        node_runner: &PyNodeRunner,
-        link_id: String,
-        set_up: &PySetupSignal,
-    ) -> PyResult<Bound<'py, PyAny>> {
-        let messenger = messenger.inner.clone();
-        let node_runner = node_runner.shared();
-        let set_up = set_up.told.clone();
-        crate::py_future::future_into_py(py, async move {
-            HarnessDevice::of_node(&messenger, &node_runner, &link_id, set_up)
+            HarnessDevice::mock(&messenger, mock.as_inner(), contract)
                 .await
                 .map(Self::from)
                 .map_err(to_py_err)
@@ -171,10 +202,10 @@ impl PyHarnessDevice {
         })
     }
 
-    /// The instance that is the device.
+    /// The address of the device, with its endpoint.
     #[getter]
     fn device(&self) -> PyProducerRef {
-        PyProducerRef::from(self.inner.endpoint().device.clone())
+        PyProducerRef::from(self.inner.endpoint().device().clone())
     }
 
     /// The writer whose commands the device takes now, or `None`.
@@ -421,7 +452,8 @@ impl PyMockTurns {
 
 pub(crate) fn register(parent_module: &Bound<'_, PyModule>) -> PyResult<()> {
     let testing_module = PyModule::new(parent_module.py(), "testing")?;
-    testing_module.add_class::<PySetupSignal>()?;
+    testing_module.add_class::<PyHarnessNode>()?;
+    testing_module.add_class::<PyHarnessReader>()?;
     testing_module.add_class::<PyHarnessDevice>()?;
     testing_module.add_class::<PyHarnessCommands>()?;
     testing_module.add_class::<PyMockWriter>()?;

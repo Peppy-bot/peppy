@@ -64,7 +64,7 @@ fn optional_pairing_slot_gets_a_vacant_kwarg_guarding_only_the_pin() {
 }
 
 #[test]
-fn multi_instance_dep_slot_gets_an_instance_id_override() {
+fn a_multi_instance_contract_slot_gets_a_target_override() {
     let mut registry = TestGenRegistry::default();
     registry.record_node_identity("relay_node", "v1");
     registry.deps.insert(
@@ -87,8 +87,8 @@ fn multi_instance_dep_slot_gets_an_instance_id_override() {
         &rendered,
         &[
             "motor_health_instances",
-            "motor_health_instance_ids",
-            "if motor_health_instance_ids is not None else",
+            "motor_health_targets",
+            "if motor_health_targets is not None else",
         ],
     );
 }

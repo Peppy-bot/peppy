@@ -1,3 +1,5 @@
+#[path = "listen_for_launch/call_circles.rs"]
+mod call_circles;
 mod common;
 #[path = "listen_for_launch/copies.rs"]
 mod copies;
@@ -5,6 +7,8 @@ mod copies;
 mod daemon_targets;
 #[path = "listen_for_launch/launch_variables.rs"]
 mod launch_variables;
+#[path = "listen_for_launch/named_endpoints.rs"]
+mod named_endpoints;
 #[path = "listen_for_launch/robot_leases.rs"]
 mod robot_leases;
 #[path = "listen_for_launch/robot_membership.rs"]
@@ -45,6 +49,8 @@ use crate::common::{
 struct NodeConfigOptions<'a> {
     build_cmd: &'a [&'a str],
     run_cmd: &'a [&'a str],
+    /// The manifest's `implements` list, written as is; empty for none.
+    implements: &'a str,
     /// The manifest's `depends_on` object, written as is; empty for none.
     depends_on: &'a str,
     /// The node's `interfaces` object, written as is; empty for none.
@@ -56,6 +62,7 @@ impl Default for NodeConfigOptions<'_> {
         Self {
             build_cmd: &["true"],
             run_cmd: &[],
+            implements: "",
             depends_on: "",
             interfaces: "",
         }
@@ -195,6 +202,7 @@ fn write_node_config_with_options(
     let NodeConfigOptions {
         build_cmd,
         run_cmd,
+        implements: raw_implements,
         depends_on: raw_depends_on,
         interfaces: raw_interfaces,
     } = options;
@@ -219,6 +227,12 @@ fn write_node_config_with_options(
         format!("interfaces: {raw_interfaces},")
     };
 
+    let implements = if raw_implements.is_empty() {
+        String::new()
+    } else {
+        format!("implements: {raw_implements},")
+    };
+
     let depends_on = if raw_depends_on.is_empty() {
         String::new()
     } else {
@@ -234,6 +248,7 @@ fn write_node_config_with_options(
                 name: "{node_name}",
                 tag: "{node_tag}",
                 description: ["A test node."],
+                {implements}
                 {depends_on}
               },
               {interfaces}
@@ -245,6 +260,7 @@ fn write_node_config_with_options(
             }"#
         .replace("{node_name}", node_name)
         .replace("{node_tag}", node_tag)
+        .replace("{implements}", &implements)
         .replace("{depends_on}", &depends_on)
         .replace("{build_cmd_json5}", &build_cmd_json5)
         .replace("{run_cmd_json5}", &run_cmd_json5)
@@ -2206,25 +2222,6 @@ async fn launch_scripted_node_above(
     .await
     .expect("launch should complete");
     let records = log_export::test_support::drain_records(&mut exported);
-    // The launch log gets the output of a node from a task of its own, which
-    // may still be writing when the result arrives.
-    let output: Vec<&str> = records
-        .iter()
-        .filter(|record| matches!(record.origin, log_export::LineOrigin::Captured(_)))
-        .map(|record| record.body.as_str())
-        .collect();
-    poll_until(
-        RESULT_TIMEOUT,
-        "the launch log should hold the output it relays",
-        || {
-            let launch_log = fs::read_to_string(&result.log_path).ok()?;
-            output
-                .iter()
-                .all(|line| launch_log.contains(line))
-                .then_some(())
-        },
-    )
-    .await;
     (result, records, started_core_node)
 }
 
@@ -2330,6 +2327,34 @@ async fn a_launch_relays_run_output_to_its_file() {
         .find(|record| record.body.contains(SCRIPT_OUTPUT))
         .expect("checked above");
     assert_eq!(run_record.identity.instance_id.as_deref(), Some("s1"));
+}
+
+/// The launch log holds a failed start in the order it happened: each line the
+/// node printed, then the failure. The process of the node prints a line and
+/// exits, and leaves a child that prints until the daemon kills the group, so
+/// lines are on their way to the launch log when the start ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_launch_logs_every_line_of_a_node_before_the_failure_of_its_start() {
+    const PRINTED: &str = "printed-by-the-node";
+    let print_and_fail = format!("echo {PRINTED}; yes {PRINTED} & exit 1");
+    let (result, _records, _core_node) = launch_scripted_node("true", &print_and_fail).await;
+    result.assert_failed(
+        PeppyFailureKind::AttemptFailed,
+        "failed to start node scripted_node:v1 instance s1",
+    );
+
+    let entries = log_entries(&result.log_path);
+    let failure = entries
+        .iter()
+        .position(|entry| entry.starts_with("Launch failed: "))
+        .expect("the launch log holds the failure");
+    let (before, after) = entries.split_at(failure);
+    let printed = |entries: &[String]| entries.iter().filter(|entry| *entry == PRINTED).count();
+    assert!(
+        printed(before) > 0,
+        "the launch log holds the output: {entries:#?}"
+    );
+    assert_eq!(printed(after), 0, "lines printed before the failure");
 }
 
 /// The entries of the log at `path`.

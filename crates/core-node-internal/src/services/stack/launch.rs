@@ -24,6 +24,7 @@ use self::start::start_node_instances;
 use self::watchers::{LifecycleWatchers, lifecycle_watchers};
 use super::action::{StackAction, StackChangeContext};
 use super::container_mounts::{LocalMounts, hosts_container_nodes, prepare_local_container_mounts};
+use super::offered_parts::check_offered_parts;
 use super::state::{ActiveLaunch, StackCopy};
 use super::{ChangeEnd, attempt_failed, precondition_failed, rejected};
 use crate::services::action_loop::WorkStop;
@@ -751,7 +752,15 @@ pub(super) async fn process_launch(mut goal: LaunchGoal, ctx: StackChangeContext
             restart,
             &launch_values,
         )
+        .await?;
+        check_offered_parts(
+            ctx.relationships.contract_links(),
+            planned_by_key.values(),
+            &resolved_slot_bindings,
+            |_, _, _| true,
+        )
         .await
+        .map_err(|reason| attempt_failed(reason).into())
     }
     .await;
 
@@ -794,10 +803,13 @@ async fn prepare_stack_publish(
     ctx: &StackChangeContext,
     request: &core_node_api::encoding::StackPublish,
 ) -> Result<PhasePublish, peppylib::messaging::Failure> {
-    let repository =
-        crate::services::node::publish::configured_repository(ctx.node_stack.publish_settings())
-            .map_err(precondition_failed)?;
-    daemon_config::consts::artifact_version().map_err(|e| precondition_failed(e.to_string()))?;
+    let settings = ctx.node_stack.publish_settings();
+    let repository = crate::services::node::publish::configured_repository(settings)
+        .map_err(precondition_failed)?;
+    settings
+        .version
+        .as_ref()
+        .map_err(|e| precondition_failed(e.to_string()))?;
     publish_stdout(
         ctx,
         format!(

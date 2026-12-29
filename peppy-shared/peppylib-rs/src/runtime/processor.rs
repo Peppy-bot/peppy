@@ -7,8 +7,8 @@ use crate::messaging::{
 use config::{
     AnyType, NodeArguments,
     consts::{PEPPYGEN_OUTPUT_PATH, RUNTIME_CONFIG_VAR_NAME},
-    node::{Cardinality, EndpointLabel, NodeConfig, load_standalone_node_config},
-    runtime::{Name, NodeInstanceConfig, RuntimeConfig},
+    node::{Cardinality, EndpointLabel, ImplementsEntry, NodeConfig, load_standalone_node_config},
+    runtime::{EndpointRef, LinkTarget, Name, NodeInstanceConfig, RuntimeConfig},
     validate_node_arguments,
     write_access::{ContractKey, ProcessId},
 };
@@ -16,12 +16,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use tokio::sync::watch;
 
-use super::builder::{BoundPin, PeerPin, PinnedInstance, StandaloneConfig};
+use super::builder::{BoundPin, PeerPin, StandaloneConfig};
 use crate::services::binding_update::BindingSlotChannels;
 use crate::services::observation_update::ObservationSlotChannels;
 use crate::services::peer_update::PairingSlotChannels;
 use crate::services::slot_update::SlotChannel;
-use crate::write_access::DeviceEndpoints;
 
 /// The core-node identity segment every standalone (daemon-less) node runs
 /// under. Generated test surfaces pin subscriptions and producer refs to the
@@ -68,9 +67,8 @@ pub struct Processor {
     /// observing less than its manifest declares, and gates every delivery the
     /// daemon makes into it.
     observation_slots: ObservationSlotChannels,
-    /// The contracts this node implements and consumes commands of, each with
-    /// the turn that the daemon installs in it.
-    device_endpoints: DeviceEndpoints,
+    /// The implementation slots of the node.
+    implements: Arc<[ImplementsEntry]>,
     /// The contract of each `depends_on.contracts` slot, by its `link_id`.
     contracts: Arc<BTreeMap<String, ContractKey>>,
     /// The labels the manifest declares under `execution.endpoints`: the set
@@ -267,7 +265,7 @@ impl Processor {
             bound_slots,
             pairing_slots,
             observation_slots,
-            device_endpoints: DeviceEndpoints::of(node_config),
+            implements: node_config.manifest.implements.as_slice().into(),
             contracts: Arc::new(contracts_by_slot(node_config)),
             endpoint_labels: declared_endpoint_labels(node_config),
         })
@@ -506,7 +504,7 @@ impl Processor {
         Err(Error::TargetNotBound {
             link_id: link_id.to_string(),
             core_node: target.core_node.clone(),
-            instance_id: target.instance_id.clone(),
+            target: target.link_target(),
         })
     }
 
@@ -637,18 +635,22 @@ impl Processor {
         self.runtime_config.node_instance.process
     }
 
-    pub(crate) fn device_endpoints(&self) -> &DeviceEndpoints {
-        &self.device_endpoints
+    /// The implementation slots of the node, in the order of its manifest.
+    pub(crate) fn implements(&self) -> &[ImplementsEntry] {
+        &self.implements
+    }
+
+    /// Whether a daemon started this node.
+    pub(crate) fn has_daemon(&self) -> bool {
+        self.bound_core_node() != STANDALONE_CORE_NODE
     }
 
     /// The contract of the `depends_on.contracts` slot at `link_id`.
     pub(crate) fn contract_at(&self, link_id: &str) -> Result<&ContractKey> {
-        self.contracts
-            .get(link_id)
-            .ok_or_else(|| Error::NoWriteSlot {
-                link_id: link_id.to_owned(),
-                reason: "it is no contract dependency".to_owned(),
-            })
+        self.contracts.get(link_id).ok_or_else(|| Error::WrongSlot {
+            link_id: link_id.to_owned(),
+            reason: "it is no contract dependency".to_owned(),
+        })
     }
 
     /// The labels the manifest declares under `execution.endpoints`, in
@@ -872,6 +874,9 @@ fn build_bound_slots(
     let mut sets = BTreeMap::new();
     let mut scalars = BTreeMap::new();
     let slot_bindings = &runtime_config.node_instance.slot_bindings;
+    let depends_on = node_config.manifest.depends_on.as_ref();
+    let binds_endpoints =
+        |link_id: &str| depends_on.is_some_and(|depends_on| depends_on.binds_endpoints(link_id));
     for (link_id, cardinality) in consumer_slots(node_config) {
         let bound = match slot_bindings.get(link_id) {
             Some(bound) => bound.clone(),
@@ -890,6 +895,7 @@ fn build_bound_slots(
                 bound: bound.len(),
             });
         }
+        check_addresses(link_id, binds_endpoints(link_id), &bound)?;
         let (channel, _rx) = watch::channel(BoundSetState::seeded(bound));
         if cardinality.is_scalar() {
             let producer = channel
@@ -905,6 +911,36 @@ fn build_bound_slots(
     Ok(BoundSlots {
         sets: Arc::new(sets),
         scalars: Arc::new(scalars),
+    })
+}
+
+/// Checks that each producer in `bound` names an endpoint when the slot binds
+/// endpoints, and none when it binds whole instances.
+fn check_addresses(
+    link_id: &str,
+    binds_endpoints: bool,
+    bound: &config::runtime::BoundProducers,
+) -> Result<()> {
+    let misnamed = bound
+        .into_iter()
+        .map(|member| &member.producer)
+        .find(|producer| producer.endpoint.is_some() != binds_endpoints);
+    let Some(producer) = misnamed else {
+        return Ok(());
+    };
+    let instance_id = &producer.instance_id;
+    let reason = if binds_endpoints {
+        format!(
+            "it names no endpoint of the contract: write `{instance_id}/<slot>`, with the \
+             `link_id` of the producer's `implements` entry"
+        )
+    } else {
+        format!("the slot depends on a node, not on a contract: write `{instance_id}`")
+    };
+    Err(Error::InvalidProducerTarget {
+        link_id: link_id.to_owned(),
+        target: producer.link_target(),
+        reason,
     })
 }
 
@@ -1034,31 +1070,41 @@ fn seed_pairing_slots(
     Ok(pairing_slots)
 }
 
-/// The member a standalone seed pins to slot `link_id`: an instance under
-/// the id it runs as, or one of a copy, minted under the copy's name and
-/// carrying both halves of its tag.
+/// The member a standalone seed pins to slot `link_id`: a producer under the id
+/// it runs as, or one of a copy, minted under the copy's name and carrying both
+/// halves of its tag.
 fn seed_bound_member(link_id: &str, pin: &BoundPin) -> Result<config::runtime::BoundMember> {
-    let (instance_id, copy) = match &pin.instance {
-        PinnedInstance::AsWritten(instance_id) => (instance_id.clone(), None),
-        PinnedInstance::InCopy { copy, instance_id } => {
-            let name = seed_copy_name(link_id, copy)?;
-            let in_copy = Name::new(instance_id).map_err(|e| Error::InvalidInstanceIdInCopy {
-                link_id: link_id.to_string(),
-                copy: copy.clone(),
-                instance_id: instance_id.clone(),
-                reason: e.to_string(),
+    let written: LinkTarget =
+        pin.target
+            .parse()
+            .map_err(|error: config::ParsingError| Error::InvalidProducerTarget {
+                link_id: link_id.to_owned(),
+                target: pin.target.clone(),
+                reason: error.to_string(),
             })?;
-            (
-                config::runtime::instance_id_in_copy(&name, in_copy.as_str()).to_string(),
-                Some(config::runtime::CopyTag {
-                    name,
-                    instance_id: in_copy,
-                }),
-            )
+    let (
+        LinkTarget {
+            instance_id,
+            endpoint,
+        },
+        copy,
+    ) = match &pin.copy {
+        None => (written, None),
+        Some(copy) => {
+            let name = seed_copy_name(link_id, copy)?;
+            let tag = config::runtime::CopyTag {
+                name: name.clone(),
+                instance_id: written.instance_id.clone(),
+            };
+            let instance_id =
+                config::runtime::instance_id_in_copy(&name, written.instance_id.as_str());
+            (written.in_copy(instance_id, &name), Some(tag))
         }
     };
+    let copy = endpoint.as_ref().and_then(EndpointRef::copy_tag).or(copy);
     Ok(config::runtime::BoundMember {
-        producer: config::runtime::ProducerRef::new(pin.core_node.clone(), instance_id),
+        producer: config::runtime::ProducerRef::new(pin.core_node.clone(), instance_id.to_string())
+            .with_endpoint(endpoint),
         copy,
     })
 }
@@ -1493,7 +1539,9 @@ mod tests {
                 arguments: BTreeMap::from([("port".to_string(), AnyType::Int(9000))]),
                 slot_bindings: BTreeMap::from([(
                     "camera".to_string(),
-                    config::runtime::ProducerRef::new("epic-whale-6789", "the_camera").into(),
+                    config::runtime::ProducerRef::new("epic-whale-6789", "the_camera")
+                        .at("rgb".parse().expect("an endpoint"))
+                        .into(),
                 )]),
                 ..config::runtime::NodeInstanceConfig::new(
                     config::runtime::Name::new("mcp").expect("valid instance id"),
@@ -1517,6 +1565,7 @@ mod tests {
         assert_eq!(
             processor.sole_bound_producer("camera"),
             &config::runtime::ProducerRef::new("epic-whale-6789", "the_camera")
+                .at("rgb".parse().expect("an endpoint"))
         );
         assert!(processor.daemon_scopes().is_empty());
     }
@@ -1536,7 +1585,9 @@ mod tests {
                 arguments: BTreeMap::from([("port".to_string(), AnyType::Int(8903))]),
                 slot_bindings: BTreeMap::from([(
                     "camera".to_string(),
-                    config::runtime::ProducerRef::new("epic-whale-6789", "the_camera").into(),
+                    config::runtime::ProducerRef::new("epic-whale-6789", "the_camera")
+                        .at("rgb".parse().expect("an endpoint"))
+                        .into(),
                 )]),
                 daemon_scopes: BTreeMap::from([("stack".to_string(), scope.clone())]),
                 ..config::runtime::NodeInstanceConfig::new(
@@ -1577,7 +1628,9 @@ mod tests {
                 )]),
                 slot_bindings: BTreeMap::from([(
                     "camera".to_string(),
-                    config::runtime::ProducerRef::new("epic-whale-6789", "the_camera").into(),
+                    config::runtime::ProducerRef::new("epic-whale-6789", "the_camera")
+                        .at("rgb".parse().expect("an endpoint"))
+                        .into(),
                 )]),
                 ..config::runtime::NodeInstanceConfig::new(
                     config::runtime::Name::new("mcp").expect("valid instance id"),
@@ -1600,8 +1653,11 @@ mod tests {
 
     #[test]
     fn standalone_mode_from_an_in_memory_manifest_reads_it_like_the_file() {
-        let config =
-            StandaloneConfig::new().with_bound_producer("camera", "standalone-core", "the_camera");
+        let config = StandaloneConfig::new().with_bound_producer(
+            "camera",
+            "standalone-core",
+            "the_camera/rgb",
+        );
         let processor = Processor::standalone_from_manifest(in_memory_manifest(), &config)
             .expect("should create processor");
 
@@ -1616,6 +1672,7 @@ mod tests {
         assert_eq!(
             processor.sole_bound_producer("camera"),
             &config::runtime::ProducerRef::new("standalone-core", "the_camera")
+                .at("rgb".parse().expect("an endpoint"))
         );
     }
 
@@ -1630,7 +1687,9 @@ mod tests {
             config::runtime::NodeInstanceConfig {
                 slot_bindings: BTreeMap::from([(
                     "camera".to_string(),
-                    config::runtime::ProducerRef::new("epic-whale-6789", "the_camera").into(),
+                    config::runtime::ProducerRef::new("epic-whale-6789", "the_camera")
+                        .at("rgb".parse().expect("an endpoint"))
+                        .into(),
                 )]),
                 ..config::runtime::NodeInstanceConfig::new(
                     config::runtime::Name::new("mcp").expect("valid instance id"),
@@ -1672,8 +1731,11 @@ mod tests {
 
     #[test]
     fn standalone_mode_reads_the_setup_budget_of_the_manifest() {
-        let config =
-            StandaloneConfig::new().with_bound_producer("camera", "standalone-core", "the_camera");
+        let config = StandaloneConfig::new().with_bound_producer(
+            "camera",
+            "standalone-core",
+            "the_camera/rgb",
+        );
 
         let mut declaring = in_memory_manifest();
         declaring.execution.setup_timeout_secs =
@@ -2234,12 +2296,13 @@ mod tests {
     fn a_daemon_target_is_a_scalar_slot_bound_to_its_daemon() {
         let processor = daemon_processor_with_bindings(
             DAEMON_TARGET_PEPPY_CONFIG,
-            Some(r#"{ fleet: [{ producer: { core_node: "core-1234", instance_id: "brave-otter-1234" } }] }"#),
+            Some(r#"{ fleet: [{ producer: { core_node: "core-1234", instance_id: "brave-otter-1234", endpoint: "robot_leases" } }] }"#),
         )
         .expect("a daemon target bound to its daemon constructs");
         assert_eq!(
             processor.sole_bound_producer("fleet"),
             &config::runtime::ProducerRef::new("core-1234", "brave-otter-1234")
+                .at("robot_leases".parse().expect("an endpoint"))
         );
 
         let Err(err) = daemon_processor_with_bindings(DAEMON_TARGET_PEPPY_CONFIG, None) else {
@@ -2251,6 +2314,34 @@ mod tests {
                     if link_id == "fleet" && *cardinality == Cardinality::One,
             "expected SlotUnbound for `fleet`, got: {err}"
         );
+    }
+
+    /// A slot of a contract is bound to endpoints, and a slot of a node to
+    /// whole instances.
+    #[test]
+    fn a_binding_names_an_endpoint_for_a_contract_slot_alone() {
+        let refused = |manifest: &str, bindings: &str| match daemon_processor_with_bindings(
+            manifest,
+            Some(bindings),
+        ) {
+            Err(crate::error::Error::InvalidProducerTarget { target, reason, .. }) => {
+                (target, reason)
+            }
+            other => panic!("not refused: {other:?}"),
+        };
+        let (target, reason) = refused(
+            DAEMON_TARGET_PEPPY_CONFIG,
+            r#"{ fleet: [{ producer: { core_node: "core-1234", instance_id: "brave-otter-1234" } }] }"#,
+        );
+        assert_eq!(target, "brave-otter-1234");
+        assert!(reason.contains("`brave-otter-1234/<slot>`"), "{reason}");
+
+        let (target, reason) = refused(
+            MULTI_SLOT_PEPPY_CONFIG,
+            r#"{ main: [{ producer: { core_node: "core-1234", instance_id: "camera_1", endpoint: "rgb" } }] }"#,
+        );
+        assert_eq!(target, "camera_1/rgb");
+        assert!(reason.contains("write `camera_1`"), "{reason}");
     }
 
     /// Daemon processor over [`MULTI_SLOT_PEPPY_CONFIG`] with the standard
@@ -2321,8 +2412,8 @@ mod tests {
             .expect_err("cross-slot target must fail the membership check");
         assert_matches!(
                 &err,
-                crate::error::Error::TargetNotBound { link_id, instance_id, .. }
-                    if link_id == "main" && instance_id == "right_arm",
+                crate::error::Error::TargetNotBound { link_id, target, .. }
+                    if link_id == "main" && target == "right_arm",
             "expected TargetNotBound, got: {err}"
         );
     }
@@ -2969,8 +3060,8 @@ mod tests {
         };
         assert_matches!(
                 &err,
-                crate::error::Error::InvalidInstanceIdInCopy { link_id, instance_id, .. }
-                    if link_id == "arms" && instance_id == "not a name",
+                crate::error::Error::InvalidProducerTarget { link_id, target, .. }
+                    if link_id == "arms" && target == "not a name",
             "got: {err:?}"
         );
     }

@@ -8,12 +8,10 @@ use crate::context::AppContext;
 use crate::error::{Error, Result};
 use core_node_api::encoding::{CopyAction, CopyChange, LaunchIdentity, StackListRequest};
 use core_node_api::{
-    FlaggedTopic, InstanceHealth, InstanceState, NodeStage, SerializedEdge, SerializedInstance,
-    SerializedNode,
+    InstanceHealth, InstanceState, NodeStage, SerializedEdge, SerializedInstance, SerializedNode,
 };
 use daemon_config::daemon_interface::robot_leases::FleetLease;
 use futures::future::join_all;
-use peppylib::messaging::ProducerRef;
 
 use peppylib::{CoreNodePresenceMessenger, core_node::transport::poll};
 
@@ -203,7 +201,7 @@ async fn collect_sections(ctx: &Arc<AppContext>) -> Result<Vec<StackSection>> {
                     Some(id) => {
                         robot_leases::list(
                             conn,
-                            &ProducerRef::new(&section.core_node, id),
+                            &robot_leases::fleet_of(&section.core_node, id),
                             REQUEST_TIMEOUT,
                         )
                         .await
@@ -339,9 +337,10 @@ fn sort_graph(nodes: &mut [SerializedNode], edges: &mut [SerializedEdge]) {
 }
 
 /// The nodes as the daemon serialized them, each instance with one more key:
-/// `health`, the word the HEALTH column shows for it (`healthy`, `degraded` or
-/// `unhealthy`), or `null` for an instance with no process. The instance
-/// keeps `healthy`, the result of its health checks alone, and
+/// `health`, the word the HEALTH column shows for it (`healthy`, `not_ready`,
+/// `degraded` or `unhealthy`), or `null` for an instance with no process. The
+/// instance keeps `healthy`, the result of its health checks alone,
+/// `unready_links`, the links whose endpoint no device offers, and
 /// `flagged_topics`, the topics the daemon judges below their declared rate.
 fn nodes_json(nodes: &[SerializedNode]) -> serde_json::Value {
     let nodes: Vec<serde_json::Value> = nodes
@@ -524,7 +523,11 @@ fn write_copies(body: &mut String, section: &StackSection) {
             let _ = writeln!(
                 body,
                 "    {instance_id}.links.{link_id} → {}",
-                targets.join(", ")
+                targets
+                    .into_iter()
+                    .map(config::runtime::LinkTarget::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
             );
         }
     }
@@ -673,6 +676,11 @@ fn format_stack_body(
         render_bindings_table(&mut out, &binding_nodes, colorize, max_width);
     }
 
+    // The links that make an instance `not_ready`. Only rendered when some
+    // instance has one: one line per link under its instance, with what it
+    // waits for or the part that its device does not have.
+    write_unready_links(&mut out, nodes, colorize);
+
     // The topics that make an instance `degraded`. Only rendered when some
     // instance publishes a topic below its declared rate: one line per topic
     // under its instance, with the measured and the declared rate.
@@ -738,39 +746,55 @@ fn format_stack_body(
 /// `Flagged topics` heading: nothing when no instance has one. `peppy stack
 /// topics` shows every topic with its rates.
 fn write_flagged_topics(out: &mut String, nodes: &[SerializedNode], colorize: bool) {
+    write_faults(out, "Flagged topics", nodes, colorize, |instance| {
+        crate::commands::shown_flagged_topics(instance.health(), &instance.flagged_topics)
+            .iter()
+            .map(crate::commands::flagged_topic_line)
+            .collect()
+    });
+}
+
+/// The links of each live instance whose endpoint no device offers, under a
+/// `Links not ready` heading: nothing when every link is ready.
+fn write_unready_links(out: &mut String, nodes: &[SerializedNode], colorize: bool) {
+    write_faults(out, "Links not ready", nodes, colorize, |instance| {
+        crate::commands::shown_unready_links(instance.health(), &instance.unready_links)
+            .iter()
+            .map(crate::commands::unready_link_line)
+            .collect()
+    });
+}
+
+/// The lines that `faults` gives for each instance, under the instance and one
+/// `heading`: nothing when no instance has one.
+fn write_faults(
+    out: &mut String,
+    heading: &str,
+    nodes: &[SerializedNode],
+    colorize: bool,
+    faults: impl Fn(&SerializedInstance) -> Vec<String>,
+) {
     use std::fmt::Write as _;
 
-    let degraded: Vec<(&SerializedInstance, &[FlaggedTopic])> = nodes
+    let faulty: Vec<(&SerializedInstance, Vec<String>)> = nodes
         .iter()
         .flat_map(|node| &node.instances)
-        .map(|instance| {
-            let shown =
-                crate::commands::shown_flagged_topics(instance.health(), &instance.flagged_topics);
-            (instance, shown)
-        })
-        .filter(|(_, shown)| !shown.is_empty())
+        .map(|instance| (instance, faults(instance)))
+        .filter(|(_, lines)| !lines.is_empty())
         .collect();
-    if degraded.is_empty() {
+    if faulty.is_empty() {
         return;
     }
-    let _ = writeln!(out, "Flagged topics");
+    let _ = writeln!(out, "{heading}");
     let _ = writeln!(out);
-    for (instance, shown) in degraded {
+    for (instance, lines) in faulty {
         let _ = writeln!(
             out,
             "  {}",
             paint(colorize, INSTANCE_COLOR, &instance.instance_id)
         );
-        for flagged in shown {
-            let _ = writeln!(
-                out,
-                "    {}",
-                paint(
-                    colorize,
-                    HEALTH_DEGRADED_COLOR,
-                    &crate::commands::flagged_topic_line(flagged)
-                )
-            );
+        for line in lines {
+            let _ = writeln!(out, "    {}", paint(colorize, HEALTH_DEGRADED_COLOR, &line));
         }
     }
     let _ = writeln!(out);
@@ -1043,6 +1067,7 @@ fn format_instance_status(instance: &SerializedInstance, colorize: bool) -> Stri
 
 /// The instance's health for the HEALTH column, as
 /// [`SerializedInstance::health`] gives it: green for `healthy`, yellow for
+/// `not_ready` (a device does not offer what it is linked to) and for
 /// `degraded` (it publishes a topic below its declared rate), red for
 /// `unhealthy` (it answers no health check), so an instance with a fault
 /// stands out. An instance without a process (restarting/finished/failed) has
@@ -1055,7 +1080,7 @@ fn format_instance_health(instance: &SerializedInstance, colorize: bool) -> Stri
     };
     let color = match health {
         InstanceHealth::Healthy => HEALTH_HEALTHY_COLOR,
-        InstanceHealth::Degraded => HEALTH_DEGRADED_COLOR,
+        InstanceHealth::NotReady | InstanceHealth::Degraded => HEALTH_DEGRADED_COLOR,
         InstanceHealth::Unhealthy => HEALTH_UNHEALTHY_COLOR,
     };
     paint(colorize, color, label)
@@ -1087,8 +1112,8 @@ fn format_instance_bindings(instance: &SerializedInstance, colorize: bool) -> Ve
 }
 
 /// Right-hand side of a `link_id -> …` binding line: the slot's bound
-/// producer set in declaration order, each member rendered as
-/// `instance_id@core_node` (the full wire address every binding carries)
+/// producer set in declaration order, each member rendered as its full address,
+/// `<link target>@<core node>`, so the endpoints of one instance stay apart,
 /// followed by ` [copy NAME]` for a member a copy brought, and joined with
 /// commas. An empty set (a `zero_or_more` slot bound to nothing, or a
 /// `zero_or_one` slot the deployment declared vacant) renders as
@@ -1101,9 +1126,8 @@ fn format_slot_binding(bound: &config::runtime::BoundProducers) -> String {
         .iter()
         .map(|member| {
             format!(
-                "{}@{}{}",
-                member.producer.instance_id,
-                member.producer.core_node,
+                "{}{}",
+                member.producer,
                 copy_label(member.copy.as_ref().map(|copy| &copy.name))
             )
         })
@@ -1202,6 +1226,7 @@ mod tests {
     use crate::commands::serialized_node;
     use crate::commands::table::strip_ansi;
     use config::runtime::ClockBinding;
+    use peppylib::messaging::ProducerRef;
     use unicode_width::UnicodeWidthStr;
 
     /// A publisher that stopped leaves its consumers reading the instant it
@@ -1620,17 +1645,17 @@ mod tests {
                         "commander=web_commander".parse().unwrap(),
                         "brain=ai_brain_vla@cn-gpu-box".parse().unwrap(),
                     ],
-                    set_members: ["alpha_wrist_left", "alpha_chest"]
+                    set_members: ["sim_inst/cams/alpha.wrist_left", "alpha_chest"]
                         .into_iter()
                         .map(|target| core_node_api::encoding::SetMember {
                             instance_id: config::runtime::Name::new("panel_inst").unwrap(),
                             link_id: "cameras".to_string(),
-                            target: target.to_string(),
+                            target: target.parse().unwrap(),
                         })
                         .chain([core_node_api::encoding::SetMember {
                             instance_id: config::runtime::Name::new("monitor_inst").unwrap(),
                             link_id: "robots".to_string(),
-                            target: "alpha_arm_inst".to_string(),
+                            target: "alpha_arm_inst".parse().unwrap(),
                         }])
                         .collect(),
                 },
@@ -1693,7 +1718,9 @@ mod tests {
             "the copy lists the set members it added:\n{out}"
         );
         assert!(
-            out.contains("    panel_inst.links.cameras → alpha_wrist_left, alpha_chest"),
+            out.contains(
+                "    panel_inst.links.cameras → sim_inst/cams/alpha.wrist_left, alpha_chest"
+            ),
             "every member of one slot shares that slot's row:\n{out}"
         );
         assert!(
@@ -2276,6 +2303,33 @@ mod tests {
         );
     }
 
+    /// Two links to one instance are told apart by their endpoints.
+    #[test]
+    fn a_binding_shows_the_endpoint_that_it_names() {
+        let camera = |endpoint: &str| {
+            ProducerRef::new("core_a", "rig-1").at(endpoint.parse().expect("an endpoint"))
+        };
+        let nodes = vec![binding_node(
+            "viewer",
+            vec![(
+                "viewer-1",
+                InstanceState::Running,
+                vec![(
+                    "cameras",
+                    vec![camera("cameras/left"), camera("cameras/alpha.right")],
+                )],
+            )],
+        )];
+
+        let out = format_stack_body(&nodes, &[], false, None);
+
+        assert!(
+            bindings_section(&out)
+                .contains("cameras → rig-1/cameras/left@core_a, rig-1/cameras/alpha.right@core_a"),
+            "{out}"
+        );
+    }
+
     /// The RESTARTS column carries the count of times a restarted process of
     /// the instance reached running, under its header and on the instance's
     /// first row only.
@@ -2445,8 +2499,8 @@ mod tests {
         );
     }
 
-    fn flagged(topic: &str, measured_hz: f64) -> FlaggedTopic {
-        FlaggedTopic {
+    fn flagged(topic: &str, measured_hz: f64) -> core_node_api::FlaggedTopic {
+        core_node_api::FlaggedTopic {
             topic: topic.to_string(),
             declared_hz: config::rate::RateHz::new(100.0).unwrap(),
             measured_hz: config::rate::MeasuredHz::new(measured_hz).unwrap(),
@@ -2541,6 +2595,42 @@ mod tests {
                 "    joint_state (contract arm:v1) at 31.2 Hz, declared 100 Hz",
                 "    wrench at 0 Hz, declared 100 Hz",
             ]
+        );
+    }
+
+    #[test]
+    fn an_instance_whose_link_waits_is_not_ready_with_the_reason() {
+        let mut node = node_with_a_degraded_instance();
+        for instance in &mut node.instances {
+            instance.unready_links = vec![core_node_api::UnreadyLink {
+                link_id: "source".to_string(),
+                reason: "`simulation` offers no `wrist` at `cameras`: it offers `head`".to_string(),
+            }];
+        }
+        node.instances
+            .retain(|instance| instance.instance_id != "steady-1");
+        let out = format_stack_body(std::slice::from_ref(&node), &[], false, None);
+        assert_eq!(health_cell(&out, "slow-1"), "not_ready");
+        assert_eq!(health_cell(&out, "down-1"), "unhealthy");
+        assert!(!out.contains("Flagged topics"), "{out}");
+        let listed: Vec<&str> = out
+            .lines()
+            .skip_while(|line| *line != "Links not ready")
+            .skip(2)
+            .take_while(|line| !line.is_empty())
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                "  slow-1",
+                "    source: `simulation` offers no `wrist` at `cameras`: it offers `head`",
+            ]
+        );
+        let json = nodes_json(&[node]);
+        assert_eq!(json[0]["instances"][0]["health"], "not_ready");
+        assert_eq!(
+            json[0]["instances"][0]["unready_links"][0]["link_id"],
+            "source"
         );
     }
 

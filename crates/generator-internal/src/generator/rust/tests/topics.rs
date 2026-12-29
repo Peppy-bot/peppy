@@ -176,17 +176,16 @@ fn emit_topic() {
     );
 }
 
-/// An emitted topic declared through a `manifest.implements` slot is
-/// contract-addressed: the generated `declare_publisher` splices
-/// `SenderTarget::contract(contract_name, contract_tag)` instead of the
-/// runtime's own node identity.
+/// An emitted topic declared through a `manifest.implements` slot is published
+/// at the endpoint of the slot, and not under the identity of the node itself.
 #[test]
-fn emitted_topic_via_contract_origin_targets_contract() {
+fn emitted_topic_via_contract_origin_publishes_at_the_endpoint_of_its_slot() {
     let topic = parse_emitted_topic(EMITTED_TOPIC_EXAMPLE);
     let origin = ContractOrigin {
         link_id: "depth_cam".to_string(),
         contract_name: "depth_camera".to_string(),
         contract_tag: "v1".to_string(),
+        cardinality: Cardinality::One,
         failure_kinds: Default::default(),
     };
 
@@ -199,7 +198,10 @@ fn emitted_topic_via_contract_origin_targets_contract() {
 
     assert_contains_all(
         &rendered,
-        &["SenderTarget::contract(", "\"depth_camera\"", "\"v1\""],
+        &[
+            "declare_endpoint_publisher(",
+            "device_endpoint(\"depth_cam\")",
+        ],
     );
     assert_rendered!(
         !rendered.contains("SenderTarget::node"),

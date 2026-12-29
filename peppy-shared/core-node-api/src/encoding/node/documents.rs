@@ -1,11 +1,16 @@
 //! Cap'n Proto encoding of the `instance_documents` service: the pinned
-//! documents of one instance of the stack.
+//! documents of one instance of the stack, and the named endpoints that it
+//! offers.
 
 use capnp::message::Builder;
 
-use crate::encoding::{capnp_list_len, decode_message, encode_message, required_text};
+use crate::encoding::{
+    capnp_list_len, decode_message, encode_message, read_endpoint_name, read_text_list,
+    required_text, write_text_list,
+};
 use crate::node_capnp;
 use crate::{Error, Payload, Result};
+use config::runtime::EndpointRef;
 
 /// Request payload for the `instance_documents` service: one instance of
 /// the stack of the daemon that answers, by its id.
@@ -126,6 +131,9 @@ pub struct InstanceDocuments {
     /// Each pairing document the manifest names, in `depends_on.pairings`
     /// order, then `depends_on.pairing_observers` order.
     pub pairings: Vec<PinnedDocument>,
+    /// The named endpoints that the instance offers at the time of the answer,
+    /// sorted.
+    pub offered_endpoints: Vec<EndpointRef>,
 }
 
 impl InstanceDocuments {
@@ -144,8 +152,20 @@ impl InstanceDocuments {
                 &self.contracts,
             );
             write_documents(
-                response.init_pairings(capnp_list_len(self.pairings.len(), "pairings")?),
+                response
+                    .reborrow()
+                    .init_pairings(capnp_list_len(self.pairings.len(), "pairings")?),
                 &self.pairings,
+            );
+            write_text_list(
+                response.init_offered_endpoints(capnp_list_len(
+                    self.offered_endpoints.len(),
+                    "offeredEndpoints",
+                )?),
+                self.offered_endpoints
+                    .iter()
+                    .map(EndpointRef::to_string)
+                    .collect::<Vec<_>>(),
             );
         }
         encode_message(&builder)
@@ -160,6 +180,10 @@ impl InstanceDocuments {
             manifest: PinnedDocument::read(response.get_manifest()?)?,
             contracts: read_documents(response.get_contracts()?)?,
             pairings: read_documents(response.get_pairings()?)?,
+            offered_endpoints: read_text_list(response.get_offered_endpoints()?)?
+                .iter()
+                .map(|endpoint| read_endpoint_name(endpoint, "offeredEndpoints"))
+                .collect::<Result<_>>()?,
         })
     }
 }
@@ -201,6 +225,10 @@ mod tests {
                 PinnedDocument::new("gripper", "v2", "{ b: 2 }"),
             ],
             pairings: vec![PinnedDocument::new("arm_link", "v1", "{ c: 3 }")],
+            offered_endpoints: ["grippers/alpha.left", "grippers/tool"]
+                .iter()
+                .map(|endpoint| endpoint.parse().unwrap())
+                .collect(),
         }
     }
 

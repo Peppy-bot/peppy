@@ -237,10 +237,17 @@ pub(crate) fn parse<T: serde::de::DeserializeOwned>(example: &str) -> T {
 }
 
 pub(crate) fn contract_origin(link_id: &str) -> ContractOrigin {
+    camera_feed_origin(link_id, Cardinality::One)
+}
+
+/// The slot of `camera_feed` at `link_id`, which offers one endpoint or, with
+/// a set `cardinality`, named endpoints.
+pub(crate) fn camera_feed_origin(link_id: &str, cardinality: Cardinality) -> ContractOrigin {
     ContractOrigin {
         link_id: link_id.to_string(),
         contract_name: "camera_feed".to_string(),
         contract_tag: "v1".to_string(),
+        cardinality,
         failure_kinds: failure_kinds(
             &[("lens_covered", "The lens of the camera is covered")],
             &[
@@ -361,6 +368,35 @@ pub(crate) fn register_own_services_and_actions(generator: &mut impl LanguageGen
         .unwrap();
 }
 
+/// Registers slots whose endpoints have names: two slots of `camera_feed`, the
+/// first with a member of each kind and the second with a topic only, and a
+/// slot of `drive_link` that takes commands.
+pub(crate) fn register_named_endpoints(generator: &mut impl LanguageGenerator) {
+    let cameras = camera_feed_origin("cameras", Cardinality::ZeroOrMore);
+    let topic: NativeEmittedTopic = parse(EMITTED);
+    let service: NativeExposedService = parse(EXPOSED_SERVICE_FULL);
+    let action: NativeExposedAction = parse(EXPOSED_ACTION_FULL);
+    generator.add_emitted_topic(&topic, Some(&cameras)).unwrap();
+    generator
+        .add_exposed_service(&service, Some(&cameras))
+        .unwrap();
+    generator
+        .add_exposed_action(&action, Some(&cameras))
+        .unwrap();
+
+    let spare_cameras = camera_feed_origin("spare_cameras", Cardinality::OneOrMore);
+    generator
+        .add_emitted_topic(&topic, Some(&spare_cameras))
+        .unwrap();
+
+    generator
+        .add_device_slot(&DeviceSlot {
+            origin: drive_origin("bases", Cardinality::OneOrMore),
+            commands: vec![drive_command("drive_setpoints")],
+        })
+        .unwrap();
+}
+
 /// Registers a dependency slot whose service and action declare no message
 /// bodies at all. Every consumer-side renderer distinguishes "declared but
 /// empty" from "carries a payload", and the maximal scenario only reaches the
@@ -432,6 +468,17 @@ pub(crate) fn drive_command(name: &str) -> CommandTopic {
     }
 }
 
+/// The slot at `link_id` that implements `drive_link`.
+fn drive_origin(link_id: &str, cardinality: Cardinality) -> ContractOrigin {
+    ContractOrigin {
+        link_id: link_id.to_string(),
+        contract_name: "drive_link".to_string(),
+        contract_tag: "v1".to_string(),
+        cardinality,
+        failure_kinds: ContractKinds::default(),
+    }
+}
+
 /// A slot of `drive_link` at `link_id` that writes `written` and reads `read`.
 pub(crate) fn drive_slot(
     link_id: &str,
@@ -461,12 +508,7 @@ pub(crate) fn drive_slot(
 pub(crate) fn register_command_slots(generator: &mut impl LanguageGenerator) {
     generator
         .add_device_slot(&DeviceSlot {
-            origin: ContractOrigin {
-                link_id: "drive".to_string(),
-                contract_name: "drive_link".to_string(),
-                contract_tag: "v1".to_string(),
-                failure_kinds: ContractKinds::default(),
-            },
+            origin: drive_origin("drive", Cardinality::One),
             commands: vec![drive_command("drive_setpoints")],
         })
         .unwrap();

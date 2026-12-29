@@ -5,6 +5,7 @@
 )]
 
 mod actions;
+mod calling_nodes;
 mod daemon;
 mod fixtures;
 mod lifecycle;
@@ -14,6 +15,7 @@ mod services;
 // Flat re-exports, so a test calls `common::foo()` whichever group defines
 // it; each test binary uses a different subset of the groups.
 pub(crate) use actions::*;
+pub(crate) use calling_nodes::*;
 pub(crate) use daemon::*;
 pub(crate) use fixtures::*;
 pub(crate) use lifecycle::*;

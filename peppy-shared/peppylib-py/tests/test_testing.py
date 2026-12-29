@@ -499,7 +499,7 @@ async def test_harness_core_shutdown_raises_the_failure_that_ended_the_node():
         harness = HarnessCore(
             _NodeThatTheRuntimeEnded(),
             asyncio.create_task(ran()),
-            peppy_testing._SetupSignal(),
+            None,
         )
         with pytest.raises(RuntimeError, match=error):
             await harness.shutdown()

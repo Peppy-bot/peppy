@@ -24,6 +24,8 @@ use super::types::{
 
 /// Core-node segment every mock publishes/serves under.
 pub(crate) const MOCK_CORE_NODE: &str = "mock-core";
+/// The implementation slot of a mock whose target names none.
+pub(crate) const MOCK_SLOT: &str = "mock_slot";
 /// The mock peer's own slot id: what the node's `PeerInfo.peer_link_id`
 /// reports under the harness.
 pub(crate) const MOCK_PEER_LINK_ID: &str = "mock_peer";
@@ -111,6 +113,11 @@ pub(crate) enum TargetSpec {
 }
 
 impl TargetSpec {
+    /// Whether a producer of this target serves it at an endpoint.
+    pub(crate) fn is_at_an_endpoint(&self) -> bool {
+        matches!(self, Self::Contract { .. })
+    }
+
     pub(crate) fn from_dependency(dependency: &DependencyContext) -> Self {
         match &dependency.origin {
             Some(origin) => Self::Contract {
@@ -275,6 +282,16 @@ pub(crate) struct OwnSurfaceSpec {
     pub actions: Vec<ExposedActionSpec>,
     /// The contracts whose commands the node takes from the test.
     pub devices: Vec<DeviceSlot>,
+}
+
+impl OwnSurfaceSpec {
+    /// Whether the node offers an endpoint of a contract.
+    pub(crate) fn implements_a_contract(&self) -> bool {
+        !self.devices.is_empty()
+            || self.emitted.iter().any(|topic| topic.origin.is_some())
+            || self.services.iter().any(|service| service.origin.is_some())
+            || self.actions.iter().any(|action| action.origin.is_some())
+    }
 }
 
 /// Accumulates test-surface specs while the backend's `add_*` methods run;

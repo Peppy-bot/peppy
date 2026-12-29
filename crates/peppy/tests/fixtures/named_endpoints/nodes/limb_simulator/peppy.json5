@@ -1,0 +1,27 @@
+{
+  peppy_schema: "node/v1",
+  manifest: {
+    name: "limb_simulator",
+    tag: "v1",
+    description: ["A test node: hosts the limbs of several robots."],
+    implements: [
+      { name: "robot_attachment", tag: "v1", link_id: "robots" },
+      { name: "limb_motion", tag: "v1", link_id: "limbs", cardinality: "zero_or_more" },
+    ],
+  },
+  execution: {
+    language: "rust",
+    build_cmd: ["cargo", "build"],
+    run_cmd: ["./target/debug/limb_simulator"],
+  },
+  interfaces: {
+    topics: { emits: [{ link_id: "limbs", name: "limb_state" }] },
+    services: { exposes: [{ link_id: "limbs", name: "nudge" }] },
+    actions: {
+      exposes: [
+        { link_id: "robots", name: "attach" },
+        { link_id: "limbs", name: "move_to" },
+      ],
+    },
+  },
+}

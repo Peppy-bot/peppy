@@ -8,6 +8,7 @@ pub(crate) mod fleet_listing;
 mod launch;
 mod links;
 mod list;
+mod offered_parts;
 mod reset;
 pub(crate) mod state;
 mod topics;

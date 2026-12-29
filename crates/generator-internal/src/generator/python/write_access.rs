@@ -3,6 +3,7 @@
 //! Mirrors `rust/write_access.rs`.
 
 use super::code_builder::PythonCodeBuilder;
+use super::endpoints::SlotEndpoint;
 use super::services::emit_bound_producer_accessor_fn;
 use super::topics::{
     emit_build_message_fn, emit_consumed_message, emit_published_message_types,
@@ -17,6 +18,15 @@ use crate::generator::types::{
     InterfaceKind, SubscriptionTag,
 };
 use config::node::WriteAccess;
+
+/// Who a generated command subscription belongs to.
+enum CommandReader<'a> {
+    /// The node that implements the contract at this slot and takes the
+    /// commands.
+    Device(&'a ContractOrigin),
+    /// A node that depends on the contract and only looks at the commands.
+    Consumer(&'a DependencyContext),
+}
 
 /// The schema key of a command that the node takes.
 pub(super) fn device_schema_key(origin: &ContractOrigin, topic: &CommandTopic) -> String {
@@ -35,7 +45,8 @@ pub(super) fn add_device_slot(generator: &mut PythonGenerator, slot: &DeviceSlot
             &device_schema_key(&slot.origin, topic),
             &topic.message_format,
         )?;
-        let code = build_subscription(link_id, topic, &schema_info, None)?;
+        let reader = CommandReader::Device(&slot.origin);
+        let code = build_subscription(link_id, topic, &schema_info, &reader)?;
         push_topic(
             generator,
             link_id,
@@ -44,7 +55,11 @@ pub(super) fn add_device_slot(generator: &mut PythonGenerator, slot: &DeviceSlot
             code,
         );
     }
-    push_write_access(generator, link_id, build_device_access(link_id));
+    // The endpoints of a slot that offers several have their writers on
+    // themselves: the caller holds each one.
+    if !slot.offers_named_endpoints() {
+        push_write_access(generator, link_id, build_device_access(link_id));
+    }
     Ok(())
 }
 
@@ -61,7 +76,8 @@ pub(super) fn add_command_slot(generator: &mut PythonGenerator, slot: &CommandSl
     for topic in &slot.read {
         let schema_info = generator
             .register_schema(&consumer_schema_key(link_id, topic), &topic.message_format)?;
-        let code = build_subscription(link_id, topic, &schema_info, Some(&slot.dependency))?;
+        let reader = CommandReader::Consumer(&slot.dependency);
+        let code = build_subscription(link_id, topic, &schema_info, &reader)?;
         push_topic(
             generator,
             link_id,
@@ -154,34 +170,41 @@ fn build_publisher(
     Ok(builder.build())
 }
 
-/// The subscription to a command: of the node that takes it, or, with its
-/// `dependency`, of a node that only reads it.
 fn build_subscription(
     link_id: &str,
     topic: &CommandTopic,
     schema_info: &PythonSchemaInfo,
-    dependency: Option<&DependencyContext>,
+    reader: &CommandReader<'_>,
 ) -> Result<String> {
     let mut builder = PythonCodeBuilder::new();
     builder.add_import("from typing import Optional, Tuple");
     emit_consumed_message(&mut builder, &topic.message_format, schema_info)?;
     emit_topic_constants(&mut builder, link_id, topic);
 
-    let (subscription_doc, tag, subscribe_doc, method) = match dependency {
-        None => (
-            "A held subscription to the commands of the writer that has the turn on this \
-             node. A command of any other writer never surfaces. Each message comes with its \
-             turn, which can end before the command is applied, and then the command must \
-             have no effect: keep the turn with the command, and change what the command \
-             changes only while the permit of `turn.try_apply()` is held. `turn.is_active()` \
-             answers whether an applied command may still have an effect."
-                .to_string(),
-            SubscriptionTag::Turn,
-            "Subscribe to the commands that the consumers of the contract send to this node \
-             on this topic. Call this once, then loop on `Subscription.next`.",
-            "subscribe_commands",
-        ),
-        Some(dependency) => {
+    let (subscription_doc, tag, subscribe_doc, param, method, reads) = match reader {
+        CommandReader::Device(origin) => {
+            let SlotEndpoint { param, doc, expr } = SlotEndpoint::of(origin);
+            let mut subscribe_doc = vec![
+                "Subscribe to the commands that the consumers of the contract send to this node \
+                 on this topic. Call this once, then loop on `Subscription.next`.",
+            ];
+            subscribe_doc.extend(doc);
+            (
+                "A held subscription to the commands of the writer that has the turn on this \
+                 node. A command of any other writer never surfaces. Each message comes with \
+                 its turn, which can end before the command is applied, and then the command \
+                 must have no effect: keep the turn with the command, and change what the \
+                 command changes only while the permit of `turn.try_apply()` is held. \
+                 `turn.is_active()` answers whether an applied command may still have an effect."
+                    .to_string(),
+                SubscriptionTag::Turn,
+                subscribe_doc.join(" "),
+                param,
+                "subscribe_commands",
+                expr,
+            )
+        }
+        CommandReader::Consumer(dependency) => {
             emit_bound_producer_accessor_fn(&mut builder, dependency);
             builder.blank_line();
             let follows_the_set = follows_the_set_suffix(dependency.cardinality);
@@ -194,19 +217,22 @@ fn build_subscription(
                 SubscriptionTag::Device,
                 "Subscribe to what the devices bound to this slot are commanded on this \
                  topic. This node only looks at the commands: it needs no write access, and \
-                 it never holds up a writer.",
+                 it never holds up a writer."
+                    .to_string(),
+                "",
                 "subscribe_written",
+                "LINK_ID".to_string(),
             )
         }
     };
     emit_subscription_class(&mut builder, &subscription_doc, tag);
     builder.blank_line();
     builder.block(
-        "async def subscribe(node_runner: peppylib.NodeRunner) -> Subscription:",
+        &format!("async def subscribe(node_runner: peppylib.NodeRunner{param}) -> Subscription:"),
         |builder| {
-            builder.docstring(subscribe_doc);
+            builder.docstring(&subscribe_doc);
             builder.line(&format!(
-                "return Subscription(await node_runner.{method}(LINK_ID, TOPIC_NAME, QOS))"
+                "return Subscription(await node_runner.{method}({reads}, TOPIC_NAME, QOS))"
             ));
         },
     );

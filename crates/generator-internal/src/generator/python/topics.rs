@@ -1,6 +1,7 @@
 use super::PythonSchemaInfo;
 use super::code_builder::{PythonCodeBuilder, emit_nested_classes};
 use super::deserialization;
+use super::endpoints::OwnMember;
 use super::serialization;
 use super::services::sender_target_python_expr;
 use super::type_mapping::{
@@ -227,9 +228,11 @@ pub(super) fn build_emitted_topic(
 
     let qos = qos_profile_python(&topic.qos_profile);
     let retention = retention_python(topic.retention);
-    let retention_doc = retention_doc(topic.retention);
-    let target_expr =
-        sender_target_python_expr(origin, "node_runner.node_name()", "node_runner.node_tag()");
+    let publisher = OwnMember::of(
+        origin,
+        "declare_endpoint_publisher",
+        "peppylib.TopicMessenger.declare_publisher",
+    );
 
     // Module-level topic constants, shared by build_message and
     // declare_publisher.
@@ -250,24 +253,19 @@ pub(super) fn build_emitted_topic(
     // Declare once, then publish per message (a camera streaming frames, a
     // sensor at rate), paired with build_message.
     builder.block(
-        "async def declare_publisher(node_runner: peppylib.NodeRunner) -> peppylib.TopicPublisher:",
+        &format!(
+            "async def declare_publisher(node_runner: peppylib.NodeRunner{}) -> peppylib.TopicPublisher:",
+            publisher.param
+        ),
         |builder| {
-            if let Some(sentence) = &retention_doc {
-                builder.docstring(sentence);
+            let doc: Vec<String> = retention_doc(topic.retention)
+                .into_iter()
+                .chain(publisher.doc.iter().map(ToString::to_string))
+                .collect();
+            if !doc.is_empty() {
+                builder.docstring(&doc.join(" "));
             }
-            builder.call(
-                "return await peppylib.TopicMessenger.declare_publisher(",
-                &[
-                    "node_runner.messenger(),",
-                    "node_runner.bound_core_node(),",
-                    "node_runner.bound_instance_id(),",
-                    &format!("{target_expr},"),
-                    "TOPIC_NAME,",
-                    "QOS,",
-                    "retention=RETENTION,",
-                ],
-                ")",
-            );
+            publisher.emit_open(builder, "return", &["TOPIC_NAME,", "QOS,", "RETENTION,"]);
         },
     );
 

@@ -1,4 +1,5 @@
 use super::deserialization::build_deserialize_fn;
+use super::endpoints::OwnMember;
 use super::serialization::MessageEncodingSpec;
 use super::serialization::build_serialize_payload;
 use super::services::{
@@ -27,20 +28,44 @@ pub(super) fn build_action_expose_method(
     has_feedback: bool,
     origin: Option<&crate::generator::types::ContractOrigin>,
 ) -> TokenStream {
-    let target_expr = super::topics::sender_target_expression(origin);
+    let OwnMember {
+        param: endpoint_param,
+        doc: endpoint_doc,
+        open: expose,
+    } = OwnMember::of(
+        origin,
+        |endpoint| {
+            quote! {
+                peppylib::runtime::expose_at_endpoint(
+                    node_runner,
+                    #endpoint,
+                    ACTION_NAME,
+                    #has_feedback,
+                )
+            }
+        },
+        |target| {
+            quote! {
+                peppylib::messaging::ConcurrentAction::expose(
+                    node_runner.messenger(),
+                    node_runner.processor().bound_core_node(),
+                    node_runner.processor().bound_instance_id(),
+                    #target,
+                    ACTION_NAME,
+                    #has_feedback,
+                )
+            }
+        },
+    );
 
     quote! {
-        pub async fn expose(node_runner: &crate::NodeRunner) -> crate::Result<Self> {
-            let inner = peppylib::messaging::ConcurrentAction::expose(
-                node_runner.messenger(),
-                node_runner.processor().bound_core_node(),
-                node_runner.processor().bound_instance_id(),
-                #target_expr,
-                ACTION_NAME,
-                #has_feedback,
-            )
-            .await?;
-
+        /// Serves this action, whose goals `handle_goal_next_request` gives.
+        #endpoint_doc
+        pub async fn expose(
+            node_runner: &crate::NodeRunner,
+            #endpoint_param
+        ) -> crate::Result<Self> {
+            let inner = #expose.await?;
             Ok(Self { inner })
         }
 

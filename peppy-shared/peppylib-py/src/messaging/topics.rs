@@ -2,7 +2,7 @@ use super::target::{PyProducerRef, PySenderTarget};
 use super::{PyMessengerHandle, duration_from_secs_f64, future_into_py_unit, to_py_err};
 use crate::config::{PyQoSProfile, PyTopicRetention};
 use config::node::TopicRetention;
-use peppylib::messaging::{Subscription, TopicBuffer, TopicMessenger, TopicPublisher};
+use peppylib::messaging::{ProducerRef, Subscription, TopicBuffer, TopicMessenger, TopicPublisher};
 use peppylib::runtime::BoundSetSubscription;
 use peppylib::types::{Message, Payload};
 use pyo3::prelude::*;
@@ -51,15 +51,15 @@ impl PyTopicMessage {
         self.inner.link_id()
     }
 
-    /// The publisher's full `(core_node, instance_id)` identity as a structured
-    /// [`PyProducerRef`]. This is what generated consumed-topic callbacks return
-    /// alongside the message; consumers key per-slot state on it.
+    /// The instance that published the message, as a structured
+    /// [`PyProducerRef`] with no endpoint. A subscription of a consumer slot
+    /// yields the full address of the bound producer beside the message.
     #[getter]
     fn producer(&self) -> PyProducerRef {
-        PyProducerRef::new(
-            self.inner.core_node().to_string(),
-            self.inner.instance_id().to_string(),
-        )
+        PyProducerRef::from(ProducerRef::new(
+            self.inner.core_node(),
+            self.inner.instance_id(),
+        ))
     }
 }
 
@@ -455,8 +455,9 @@ impl PyTopicMessenger {
     /// frames, a sensor at rate).
     ///
     /// `link_id` binds the publisher under a concrete producer-side `link_id`
-    /// wire segment (pairing slot publishers pass their own slot `link_id`);
-    /// `None` falls back to the reserved default `_` segment.
+    /// wire segment: the slot of a pairing publisher, or the endpoint of a
+    /// contract publisher, whose segment is `<slot>` or `<slot>.<endpoint>`.
+    /// `None` is the reserved default `_` segment of a node's own topic.
     ///
     /// `retention` is the topic's declared policy.
     /// With `TopicRetention.latest(depth)` the node's session keeps the
@@ -497,6 +498,12 @@ impl PyTopicMessenger {
             .map_err(to_py_err)?;
             Ok(PyTopicPublisher { inner: publisher })
         })
+    }
+}
+
+impl From<TopicPublisher> for PyTopicPublisher {
+    fn from(inner: TopicPublisher) -> Self {
+        Self { inner }
     }
 }
 

@@ -47,11 +47,11 @@
 //!   two machines on one own axis, a machine for a part that brings nothing,
 //!   and a `one` own axis left unfilled are refused, each by its variant.
 
+use config::runtime::LinkTarget;
 use core_node_api::encoding::{CopyReference, LaunchWord};
 use daemon_config::launcher::{
     AppliedChange, ComposedLaunch, CompositionError, CopyRecord, CoreNodeLink, DeploymentInstance,
     JoinRequest, PeppyLauncher, PeppyLauncherParser, PreparedLauncher, RunningStack, SkipReason,
-    split_link_target,
 };
 use daemon_config::{DaemonConfigError, ParsingError};
 use hegel::TestCase;
@@ -1382,12 +1382,27 @@ fn instance_id(instance: &DeploymentInstance) -> String {
     instance.instance_id.to_string()
 }
 
+/// The instance and the slot that a target names, as the documents of this
+/// file write them.
+fn parts_of(target: &str) -> (&str, Option<&str>) {
+    match target.split_once('/') {
+        Some((instance, slot)) => (instance, Some(slot)),
+        None => (target, None),
+    }
+}
+
 /// The targets of each bound link of `instance`, by slot.
 fn link_targets(instance: &DeploymentInstance) -> BTreeMap<String, Vec<String>> {
     instance
         .links
         .iter()
-        .filter_map(|(slot, value)| Some((slot.clone(), value.selection()?.targets().to_vec())))
+        .filter_map(|(slot, value)| {
+            let targets = value.selection()?.targets();
+            Some((
+                slot.clone(),
+                targets.iter().map(LinkTarget::to_string).collect(),
+            ))
+        })
         .collect()
 }
 
@@ -1750,7 +1765,7 @@ fn a_launch_composes_exactly_when_its_links_name_instances_it_runs(tc: TestCase)
         .iter()
         .flat_map(|instance| {
             instance.links.iter().map(|(slot, target)| {
-                let id = split_link_target(target).0;
+                let id = parts_of(target).0;
                 (instance.id.clone(), slot.clone(), id.to_owned())
             })
         })
@@ -1889,7 +1904,7 @@ impl CopyOption {
             .iter()
             .flat_map(|instance| instance.links.values())
             .any(|target| {
-                let (id, slot) = split_link_target(target);
+                let (id, slot) = parts_of(target);
                 id == holder && slot.is_none_or(|slot| slot == PEER)
             })
     }
@@ -2273,7 +2288,7 @@ impl Fleet {
         let copied = copies.iter().flat_map(|(option, name)| {
             option.instances.iter().map(move |instance| {
                 let rewrite = |target: &String| {
-                    let (id, port) = split_link_target(target);
+                    let (id, port) = parts_of(target);
                     match (option.owns(id), port) {
                         (true, Some(port)) => format!("{name}_{id}/{port}"),
                         (true, None) => format!("{name}_{id}"),

@@ -5,6 +5,7 @@
 //! The types below are the messages of the interface in their canonical
 //! JSON form, as the run-time codec gives them and takes them.
 
+use config::runtime::LinkTarget;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -343,8 +344,17 @@ pub struct FleetDocument {
 pub struct FleetNode {
     pub name: String,
     pub tag: String,
+    pub endpoints: Vec<NodeEndpoint>,
     pub machines: Vec<NodeMachine>,
     pub instances: Vec<NodeInstance>,
+}
+
+/// An implementation slot of a node that offers one endpoint of a contract.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeEndpoint {
+    pub slot: String,
+    pub contract: String,
+    pub contract_tag: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -396,8 +406,8 @@ pub struct OfferRequest {
     pub receiver: String,
 }
 
-/// The request of `check_move`: the instance that the client calls, or the
-/// robot that it names.
+/// The request of `check_move`: what the client calls, as a link names it, or
+/// the robot that it names.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckMoveRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -406,37 +416,25 @@ pub struct CheckMoveRequest {
     pub robot: Option<String>,
 }
 
-/// What a `check_move` request asks about, parsed: exactly one of the
-/// instance and the robot.
+/// What a `check_move` request asks about, parsed: exactly one of what the
+/// client calls and the robot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MoveTarget {
-    Instance(String),
+    Called(LinkTarget),
     Robot(String),
 }
 
 impl TryFrom<CheckMoveRequest> for MoveTarget {
-    type Error = &'static str;
+    type Error = String;
 
     fn try_from(request: CheckMoveRequest) -> Result<Self, Self::Error> {
         match (request.instance, request.robot) {
-            (Some(instance), None) => Ok(Self::Instance(instance)),
+            (Some(called), None) => called
+                .parse()
+                .map(Self::Called)
+                .map_err(|error| format!("`{called}` names no instance to call: {error}")),
             (None, Some(robot)) => Ok(Self::Robot(robot)),
-            _ => Err("a check names exactly one of `instance` and `robot`"),
-        }
-    }
-}
-
-impl From<MoveTarget> for CheckMoveRequest {
-    fn from(target: MoveTarget) -> Self {
-        match target {
-            MoveTarget::Instance(instance) => Self {
-                instance: Some(instance),
-                robot: None,
-            },
-            MoveTarget::Robot(robot) => Self {
-                instance: None,
-                robot: Some(robot),
-            },
+            _ => Err("a check names exactly one of `instance` and `robot`".to_owned()),
         }
     }
 }
@@ -651,20 +649,31 @@ mod tests {
     }
 
     #[test]
-    fn a_check_names_exactly_one_target() {
+    fn a_check_names_exactly_one_target_and_an_endpoint_as_a_link_does() {
         let request = |instance: Option<&str>, robot: Option<&str>| CheckMoveRequest {
             instance: instance.map(str::to_owned),
             robot: robot.map(str::to_owned),
         };
-        assert_eq!(
-            MoveTarget::try_from(request(Some("alpha_backbone"), None)),
-            Ok(MoveTarget::Instance("alpha_backbone".to_owned()))
-        );
+        for called in [
+            "alpha_backbone",
+            "alpha_backbone/motion",
+            "simulation_inst/arms/alpha.left",
+        ] {
+            assert_eq!(
+                MoveTarget::try_from(request(Some(called), None)),
+                Ok(MoveTarget::Called(called.parse().expect("a target")))
+            );
+        }
         assert_eq!(
             MoveTarget::try_from(request(None, Some("alpha"))),
             Ok(MoveTarget::Robot("alpha".to_owned()))
         );
         MoveTarget::try_from(request(None, None)).unwrap_err();
         MoveTarget::try_from(request(Some("a"), Some("b"))).unwrap_err();
+        let error = MoveTarget::try_from(request(Some("a//b"), None)).unwrap_err();
+        assert!(
+            error.starts_with("`a//b` names no instance to call: "),
+            "{error}"
+        );
     }
 }

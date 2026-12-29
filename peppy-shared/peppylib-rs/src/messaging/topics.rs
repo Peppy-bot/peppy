@@ -1,8 +1,10 @@
-use super::{MessengerHandle, PeerInfo, ProducerRef};
+use super::lifetime::LimitedPublisher;
+use super::{Lifetime, MessengerHandle, PeerInfo, ProducerRef};
 use crate::error::{Error, Result};
 use crate::runtime::PeerPublisher;
 use crate::types::{Message, Payload};
 use config::node::{QoSProfile, TopicRetention};
+use config::runtime::EndpointRef;
 use pmi::{
     MessengerPublisher, PairingRecipient, SenderTarget, TopicBuffer, TopicWireReceiver,
     TopicWireSender, WirePeer,
@@ -56,9 +58,10 @@ impl TopicMessenger {
     /// target to consult is an infra topic and goes through
     /// [`Self::subscribe_target_scoped`].
     /// `from_producer` is one producer: its full `(core_node, instance_id)`
-    /// pair is pinned on the wire, so only that producer's publishes ever
-    /// reach this subscription. There is no separate `core_node` parameter:
-    /// producer identity always travels as the whole pair. Generated
+    /// pair is pinned on the wire, with its endpoint for a topic of a contract,
+    /// so only that producer's publishes ever reach this subscription. There is
+    /// no separate `core_node` parameter: producer identity always travels as
+    /// a whole. Generated
     /// consumed topics never splice this: they go through
     /// [`crate::runtime::subscribe_bound_set`], which follows the slot's
     /// complete bound set for every cardinality.
@@ -86,13 +89,20 @@ impl TopicMessenger {
         retention: TopicRetention,
         buffer: TopicBuffer,
     ) -> Result<Subscription> {
+        if from_target.is_contract() && from_producer.endpoint.is_none() {
+            return Err(pmi::PeppyMessagingInterfaceError::ContractNamesNoEndpoint.into());
+        }
+        let endpoint = from_producer
+            .endpoint
+            .as_ref()
+            .map(EndpointRef::to_wire_segment);
         let recv = TopicWireReceiver::new(
             as_core_node,
             as_instance_id,
             Some(from_producer.core_node.as_str()),
             Some(from_producer.instance_id.as_str()),
             Some(from_target),
-            None,
+            endpoint.as_deref(),
             to_topic,
         )?;
         let subscription = messenger
@@ -550,6 +560,41 @@ impl TopicMessenger {
             .await?;
         Ok(TopicPublisher::new(Arc::new(inner)))
     }
+
+    /// Declares the publisher of one topic of the contract `contract`, which
+    /// the instance publishes at `endpoint`. The publisher ends with
+    /// `lifetime`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the arguments are the segments of the wire address and the options of the call"
+    )]
+    pub(crate) async fn declare_endpoint_publisher(
+        messenger: &MessengerHandle,
+        producer: &ProducerRef,
+        contract: SenderTarget,
+        endpoint: &EndpointRef,
+        as_topic_name: &str,
+        qos: QoSProfile,
+        retention: TopicRetention,
+        lifetime: Option<&Lifetime>,
+    ) -> Result<TopicPublisher> {
+        let sender = TopicWireSender::new(
+            &producer.core_node,
+            &producer.instance_id,
+            contract,
+            Some(&endpoint.to_wire_segment()),
+            as_topic_name,
+        )?;
+        let publisher = messenger
+            .declare_topic_publisher(&sender, qos.into(), retention)
+            .await?;
+        let Some(lifetime) = lifetime else {
+            return Ok(TopicPublisher::new(Arc::new(publisher)));
+        };
+        Ok(TopicPublisher {
+            route: PublisherRoute::Limited(lifetime.own(messenger, sender, publisher)),
+        })
+    }
 }
 
 /// The wire sender of a pairing emission: this node's slot to one peer.
@@ -598,6 +643,8 @@ pub struct TopicPublisher {
 enum PublisherRoute {
     /// One wire publisher, whose key is fixed when it is declared.
     Fixed(Arc<MessengerPublisher>),
+    /// The same for a topic of an endpoint that can be withdrawn.
+    Limited(LimitedPublisher),
     /// A topic of a scalar pairing slot: one wire publisher per peer, each
     /// with a key that names it.
     SolePeer(Arc<PeerPublisher>),
@@ -626,6 +673,7 @@ impl TopicPublisher {
                 .publish(payload.into_inner())
                 .await
                 .map_err(Error::PeppyMessagingInterface),
+            PublisherRoute::Limited(publisher) => publisher.publish(payload).await,
             // Boxed: the peer publisher publishes through the fixed
             // `TopicPublisher` of the peer, so its future holds this one.
             PublisherRoute::SolePeer(publisher) => {

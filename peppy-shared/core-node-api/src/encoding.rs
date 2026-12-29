@@ -64,6 +64,7 @@ pub use stack::benchmark::{
     StackBenchmarkFeedback, StackBenchmarkGoal, StackBenchmarkGoalResponse, StackBenchmarkResult,
 };
 pub use stack::budgets::{DEFAULT_IDLE_TIMEOUT_SECS, StackBudgets};
+pub use stack::calls::{CallLink, CallLinksRequest, CallLinksResponse};
 pub use stack::join::{ArgumentOverride, ArgumentOverrideError, GoalClient, StackJoinGoal};
 pub use stack::launch::{
     InstanceEndpoints, LaunchEnvironment, LaunchFeedback, LaunchFeedbackStep, LaunchGoal,
@@ -88,10 +89,11 @@ pub use topics::{
     UnmeasuredInstance,
 };
 pub use write_access::{
-    FreedWriter, WriteAck, WriteAcquireRequest, WriteAcquireResponse, WriteAdmissionRequest,
-    WriteAdmissionResponse, WriteFreeRequest, WriteFreeResponse, WriteLinkRequest,
-    WriteReleaseRequest, WriteStateChange, WriteStateRequest, WriteStateResponse,
-    WriteTurnUpdateRequest, WriteUnlinkRequest, WriterLinkedRequest, WriterLinkedResponse,
+    ConsumerLinkedRequest, ConsumerLinkedResponse, ContractLinkRequest, ContractUnlinkRequest,
+    EndpointOfferRequest, EndpointStateChange, EndpointStateRequest, EndpointStateResponse,
+    EndpointUpdateRequest, EndpointWithdrawRequest, FreedWriter, LinkAck, OfferedSlot,
+    WriteAcquireRequest, WriteAcquireResponse, WriteAdmissionRequest, WriteAdmissionResponse,
+    WriteFreeRequest, WriteFreeResponse, WriteReleaseRequest,
 };
 
 use capnp::introspect::Introspect;
@@ -149,6 +151,30 @@ pub(crate) fn required_text(value: &str, field: &str) -> Result<String> {
 /// names the field.
 pub(crate) fn read_name(value: &str, field: &str) -> Result<config::runtime::Name> {
     config::runtime::Name::new(value).map_err(|e| crate::Error::Decoding(format!("`{field}`: {e}")))
+}
+
+/// A text field that must be the target of a link.
+pub(crate) fn read_link_target(value: &str, field: &str) -> Result<config::runtime::LinkTarget> {
+    value
+        .parse()
+        .map_err(|e| crate::Error::Decoding(format!("`{field}`: {e}")))
+}
+
+/// The endpoint that a text field of an address names, or `None` for the address
+/// of an instance alone.
+pub(crate) fn read_optional_endpoint(
+    value: &str,
+    field: &str,
+) -> Result<Option<config::runtime::EndpointRef>> {
+    config::runtime::EndpointRef::from_wire(value)
+        .map_err(|e| crate::Error::Decoding(format!("`{field}`: {e}")))
+}
+
+/// A text field that must name an endpoint.
+pub(crate) fn read_endpoint_name(value: &str, field: &str) -> Result<config::runtime::EndpointRef> {
+    required_text(value, field)?
+        .parse()
+        .map_err(|e| crate::Error::Decoding(format!("`{field}`: {e}")))
 }
 
 /// A text field that must be a [`CoreNodeName`](config::runtime::CoreNodeName);

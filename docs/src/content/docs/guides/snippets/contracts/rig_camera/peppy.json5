@@ -1,0 +1,25 @@
+{
+  peppy_schema: "contract/v1",
+  manifest: {
+    name: "rig_camera",
+    tag: "v1",
+    description: ["One camera: a stream of its frames, and a service that sets its exposure."],
+  },
+  interfaces: {
+    topics: [
+      {
+        name: "frames",
+        description: "Each picture of the camera, with the exposure that it was taken with, in seconds.",
+        qos_profile: "sensor_data",
+        message_format: { exposure: "f64", pixels: { $type: "array", $items: "u8" } },
+      },
+    ],
+    services: [
+      {
+        name: "set_exposure",
+        description: "Sets the exposure of the camera, in seconds, from the next frame on.",
+        request_message_format: { seconds: "f64" },
+      },
+    ],
+  },
+}

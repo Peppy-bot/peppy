@@ -13,6 +13,7 @@ use thiserror::Error;
 
 use super::super::types::EACH_TARGET_ONCE;
 use super::select::WrittenWord;
+use config::runtime::LinkTarget;
 use core_node_api::encoding::{LaunchWord, OptionChoice};
 
 /// Payload for [`CompositionError::AdjustmentTargetAmbiguous`], boxed past
@@ -338,8 +339,9 @@ pub enum CompositionError {
 
     #[error(
         "joining `{name}` would add `{target}` to `{instance}.links.{slot}`, and `{target}` is \
-         not one of `{name}`'s instances; a join adds only its own. In the option's `add_links` \
-         name an id the option's fragments deploy (the join mints it as `{name}_<id>`), or list \
+         neither one of `{name}`'s instances nor an endpoint offered for `{name}`; a join adds \
+         only its own. In the option's `add_links` name an id the option's fragments deploy (the \
+         join mints it as `{name}_<id>`), or list \
          `{name}` under the option's `instances` in the launcher, then `peppy stack reset` and \
          `peppy stack launch`"
     )]
@@ -347,7 +349,7 @@ pub enum CompositionError {
         name: String,
         instance: String,
         slot: String,
-        target: String,
+        target: Box<LinkTarget>,
     },
 
     #[error(
@@ -638,7 +640,7 @@ pub enum CompositionError {
         origin: String,
         target: String,
         slot: String,
-        added: String,
+        added: Box<LinkTarget>,
     },
 
     #[error("the flattened launcher does not validate: {0}")]

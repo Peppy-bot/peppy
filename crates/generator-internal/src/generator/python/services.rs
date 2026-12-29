@@ -1,6 +1,7 @@
 use super::PythonSchemaInfo;
 use super::code_builder::{PythonCodeBuilder, emit_format_as_dataclass};
 use super::deserialization;
+use super::endpoints::OwnMember;
 use super::failures::emit_failure_items;
 use super::serialization;
 use super::topics::emit_capnp_schema_loader;
@@ -244,42 +245,38 @@ if isinstance(response, peppylib.FailureError):
         },
     );
 
-    // handle_requests async function: one endpoint for the whole loop.
+    // handle_requests async function: one queryable for the whole loop.
     builder.add_import("import peppylib");
     builder.blank_line();
-    let target_expr =
-        sender_target_python_expr(origin, "node_runner.node_name()", "node_runner.node_tag()");
+    let member = OwnMember::of(
+        origin,
+        "listen_at_endpoint",
+        "peppylib.ServiceMessenger.listen",
+    );
     builder.block(
         &format!(
-            "async def handle_requests(node_runner: peppylib.NodeRunner, handler: {handler_type}) -> None:"
+            "async def handle_requests(node_runner: peppylib.NodeRunner{}, handler: {handler_type}) -> None:",
+            member.param
         ),
         |builder| {
+            let mut doc = vec![
+                "The service listens once and serves until its request stream ends, so it",
+                "stays reachable between two requests. The response of the handler is a",
+                "success. A `Failure` that it raises or returns gives the caller an error",
+                "reply of its kind. So does any `peppylib.FailureError`, such as the",
+                "`Failure` of another member, when this member declares its kind. A request",
+                "that does not decode gets an error reply of the kind `rejected`, and any",
+                "other exception, or a kind that this member does not declare, one of the",
+                "kind `attempt_failed`. A reply that does not reach its caller is logged,",
+                "and the service answers the next request. Returns when the request stream",
+                "ends. Raises when the service cannot listen.",
+            ];
+            doc.extend(member.doc);
             builder.multiline_docstring(
                 "Answers each request of this service with `handler`.",
-                [
-                    "The service listens once and serves until its request stream ends, so it",
-                    "stays reachable between two requests. The response of the handler is a",
-                    "success. A `Failure` that it raises or returns gives the caller an error",
-                    "reply of its kind. So does any `peppylib.FailureError`, such as the",
-                    "`Failure` of another member, when this member declares its kind. A request",
-                    "that does not decode gets an error reply of the kind `rejected`, and any",
-                    "other exception, or a kind that this member does not declare, one of the",
-                    "kind `attempt_failed`. A reply that does not reach its caller is logged,",
-                    "and the service answers the next request. Returns when the request stream",
-                    "ends. Raises when the service cannot listen.",
-                ],
+                doc,
             );
-            builder.call(
-                "endpoint = await peppylib.ServiceMessenger.listen(",
-                &[
-                    "node_runner.messenger(),",
-                    "node_runner.bound_core_node(),",
-                    "node_runner.bound_instance_id(),",
-                    &format!("{target_expr},"),
-                    "SERVICE_NAME,",
-                ],
-                ")",
-            );
+            member.emit_open(builder, "service =", &["SERVICE_NAME,"]);
 
             // _on_request wrapper
             builder.block("async def _on_request(request_context):", |builder| {
@@ -297,7 +294,7 @@ if isinstance(response, peppylib.FailureError):
                 ));
             });
 
-            builder.line("await endpoint.handle_requests(_on_request)");
+            builder.line("await service.handle_requests(_on_request)");
         },
     );
 

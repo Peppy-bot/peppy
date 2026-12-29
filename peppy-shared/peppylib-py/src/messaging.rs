@@ -7,6 +7,7 @@ mod target;
 mod topics;
 mod write_access;
 
+pub(crate) use actions::PyConcurrentAction;
 pub(crate) use bound_set::{PyBoundMember, PyCopyTag};
 pub(crate) use observation::{
     PyObservationSlot, PyObservationSlotSet, PyObservedSource, PyObservedSubscription,
@@ -14,7 +15,8 @@ pub(crate) use observation::{
 pub(crate) use pairing::{
     PyPeerInfo, PyPeerMember, PyPeerPublisher, PyPeerSlot, PyPeerSlotSet, PyPeerSubscription,
 };
-pub(crate) use target::{PyProducerRef, PySenderTarget};
+pub(crate) use services::PyServiceEndpoint;
+pub(crate) use target::{PyEndpointRef, PyProducerRef, PySenderTarget, PyServedTarget};
 
 use config::failure_kind::{FailureKindName, PeppyFailureKind};
 use config::namespace::Namespace;
@@ -32,7 +34,7 @@ pub(crate) use topics::{
     PyTopicPublisher,
 };
 pub(crate) use write_access::{
-    PyCommandSubscription, PyDeviceEndpoint, PyEndpointWriter, PyGrantedPublisher,
+    PyCommandSubscription, PyDeviceEndpoint, PyEndpointGroup, PyEndpointWriter, PyGrantedPublisher,
     PyLinkedPublisher, PyTurn, PyWriteAccess, PyWriterRef, PyWriterWatch, PyWrittenSubscription,
     acquire,
 };
@@ -44,8 +46,12 @@ pub(crate) fn repr_copy(copy: Option<&str>) -> String {
 
 /// A producer as every repr spells it, the `ProducerRef` constructor call.
 pub(crate) fn repr_producer(producer: &ProducerRef) -> String {
+    let endpoint = producer
+        .endpoint
+        .as_ref()
+        .map_or_default(|endpoint| format!(", {:?}", endpoint.to_string()));
     format!(
-        "ProducerRef({:?}, {:?})",
+        "ProducerRef({:?}, {:?}{endpoint})",
         producer.core_node, producer.instance_id
     )
 }
@@ -120,8 +126,8 @@ pub(crate) fn failure_of_py_err(err: PyErr) -> Failure {
 /// `TargetNotBound` are caller misuse (a `link_id` the manifest never declared as
 /// a pairing, observer or consumer slot, or a producer outside the slot's bound
 /// set), so they map to `ValueError`, the same type `peer()` and
-/// `observation_slot()` raise for the same kind of input, and so does
-/// `NoWriteSlot`, a slot that neither writes nor takes commands. A failure a
+/// `observation_slot()` raise for the same kind of input, and so do the errors
+/// about endpoints that the node does not declare or cannot open. A failure a
 /// provider gave (an error reply, or a failed goal) is a `FailureError` that
 /// carries its kind and message, and a feedback overflow is a
 /// `FeedbackOverflowError`.
@@ -150,12 +156,18 @@ pub(crate) fn to_py_err(err: PeppyError) -> PyErr {
         | PeppyError::EndpointsSealed { .. }
         | PeppyError::InvalidEndpointBinding { .. }
         | PeppyError::EndpointNotAnnounced { .. }
-        | PeppyError::NoWriteSlot { .. }
+        | PeppyError::WrongSlot { .. }
+        | PeppyError::UnknownEndpoint { .. }
+        | PeppyError::NoEndpointOffered { .. }
+        | PeppyError::EndpointsRefused { .. }
         | PeppyError::ZeroPeriod(_) => PyValueError::new_err(err.to_string()),
         PeppyError::WriteAccessRefused { .. } => {
             write_access::WriteAccessRefused::new_err(err.to_string())
         }
         PeppyError::NoWriteAccess { .. } => write_access::NoWriteAccess::new_err(err.to_string()),
+        PeppyError::EndpointWithdrawn { .. } => {
+            write_access::EndpointWithdrawn::new_err(err.to_string())
+        }
         PeppyError::ServiceUnreachable { .. }
         | PeppyError::WriterUnknown { .. }
         | PeppyError::ActionResultUnreachable { .. }
@@ -469,6 +481,8 @@ pub(crate) fn register(parent_module: &Bound<'_, PyModule>) -> PyResult<()> {
     messaging_module.add_class::<PyTopicMessenger>()?;
     messaging_module.add_class::<PyTopicPublisher>()?;
     messaging_module.add_class::<PySenderTarget>()?;
+    messaging_module.add_class::<PyServedTarget>()?;
+    messaging_module.add_class::<PyEndpointRef>()?;
     messaging_module.add_class::<PyProducerRef>()?;
     messaging_module.add_class::<PyPeerInfo>()?;
     messaging_module.add_class::<PyPeerMember>()?;

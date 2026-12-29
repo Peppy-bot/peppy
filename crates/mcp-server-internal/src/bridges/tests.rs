@@ -16,6 +16,7 @@ use config::failure_kind::{
     ContractFailureKinds, FailureKindName, MemberFailureKinds, PeppyFailureKind,
 };
 use config::node::MessageFormat;
+use config::runtime::EndpointRef;
 use peppy_codec::MessageCodec;
 use peppy_codec::consumer::{
     ActionClient, ConsumerError, ConsumerIdentity, MemberBinding, ServiceClient,
@@ -26,8 +27,8 @@ use peppylib::PeppyError;
 use peppylib::clock::PeppyClock;
 use peppylib::messaging::{
     ActionMessenger, CancelState, DEFAULT_FEEDBACK_BOUND, Failure, FeedbackBound, GoalContext,
-    GoalOutcome, MessengerHandle, NonEmptyPayload, ProducerRef, SenderTarget, ServiceEndpoint,
-    ServiceResponder, wrap_goal_accepted, wrap_result_outcome,
+    GoalOutcome, MessengerHandle, NonEmptyPayload, ProducerRef, SenderTarget, ServedTarget,
+    ServiceEndpoint, ServiceResponder, wrap_goal_accepted, wrap_result_outcome,
 };
 use peppylib::testing::{
     EphemeralRouter, MockActionServerCore, MockServiceCore, READINESS_TIMEOUT,
@@ -65,7 +66,17 @@ struct Mesh {
     producer: ProducerRef,
 }
 
+/// The endpoint at which the provider serves the contract.
+fn endpoint() -> EndpointRef {
+    "gripper".parse().expect("an endpoint")
+}
+
 impl Mesh {
+    /// What the provider serves: the contract, at its endpoint.
+    fn served(&self) -> ServedTarget {
+        self.contract.clone().at(endpoint())
+    }
+
     /// Returns once the bridge's session can reach the provider.
     async fn provider_reachable(&self) {
         wait_action_reachable(
@@ -95,7 +106,7 @@ async fn mesh(has_feedback: bool) -> (Mesh, MockActionServerCore) {
         &provider_messenger,
         CORE_NODE,
         PROVIDER_INSTANCE,
-        contract.clone(),
+        contract.clone().at(endpoint()),
         MEMBER,
         has_feedback,
     )
@@ -106,7 +117,7 @@ async fn mesh(has_feedback: bool) -> (Mesh, MockActionServerCore) {
         provider_messenger,
         router,
         contract,
-        producer: ProducerRef::new(CORE_NODE, PROVIDER_INSTANCE),
+        producer: ProducerRef::new(CORE_NODE, PROVIDER_INSTANCE).at(endpoint()),
     };
     mesh.provider_reachable().await;
     (mesh, provider)
@@ -578,12 +589,12 @@ async fn next_request(service: &mut ServiceEndpoint) -> ServiceResponder {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn one_result_request_settles_a_goal_however_long_it_runs() {
     let (mut mesh, _) = mesh(false).await;
-    mesh.producer = ProducerRef::new(CORE_NODE, "one_answer_inst");
+    mesh.producer = ProducerRef::new(CORE_NODE, "one_answer_inst").at(endpoint());
     let mut provider = ActionMessenger::expose(
         &mesh.provider_messenger,
         CORE_NODE,
         &mesh.producer.instance_id,
-        mesh.contract.clone(),
+        mesh.served(),
         MEMBER,
     )
     .await
@@ -1087,7 +1098,7 @@ async fn service_provider(mesh: &Mesh) -> MockServiceCore {
         &mesh.provider_messenger,
         CORE_NODE,
         PROVIDER_INSTANCE,
-        mesh.contract.clone(),
+        mesh.served(),
         SERVICE,
     )
     .await

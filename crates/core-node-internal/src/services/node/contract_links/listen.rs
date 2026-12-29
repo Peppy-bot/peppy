@@ -1,17 +1,18 @@
-//! The write access services of the daemon. Each request is answered on a task
+//! The contract link services of the daemon. Each request is answered on a task
 //! of its own: one that waits for a device or for another daemon holds up no
 //! other endpoint.
 
-use super::WriteAccessCoordinator;
+use super::{ContractLink, ContractLinkCoordinator};
 use crate::Result;
 use crate::services::raw_calls::{RawCallGate, verified};
 use crate::services::response::failure;
 use config::failure_kind::PeppyFailureKind;
-use config::write_access::{WriteEndpoint, WriterRef};
+use config::write_access::{ConsumerRef, ContractEndpoint, WriterRef};
 use core_node_api::encoding::{
-    FreedWriter, WriteAck, WriteAcquireRequest, WriteFreeRequest, WriteFreeResponse,
-    WriteLinkRequest, WriteReleaseRequest, WriteStateRequest, WriteStateResponse,
-    WriteUnlinkRequest, WriterLinkedRequest, WriterLinkedResponse,
+    ConsumerLinkedRequest, ConsumerLinkedResponse, ContractLinkRequest, ContractUnlinkRequest,
+    EndpointOfferRequest, EndpointStateRequest, EndpointStateResponse, EndpointWithdrawRequest,
+    FreedWriter, LinkAck, WriteAcquireRequest, WriteFreeRequest, WriteFreeResponse,
+    WriteReleaseRequest,
 };
 use core_node_api::{ServiceId, names};
 use peppylib::messaging::{
@@ -22,22 +23,22 @@ use peppylib::{MessengerHandle, ServiceMessenger};
 use std::sync::Arc;
 use tokio::task::JoinHandle;
 
-/// Binds one write access service of the daemon to its answer.
-pub(crate) struct WriteAccessListener<'a> {
+/// Binds one contract link service of the daemon to its answer.
+pub(crate) struct ContractLinkListener<'a> {
     pub(crate) messenger: &'a MessengerHandle,
     pub(crate) core_node: &'a str,
     pub(crate) instance_id: &'a str,
-    pub(crate) coordinator: &'a Arc<WriteAccessCoordinator>,
+    pub(crate) coordinator: &'a Arc<ContractLinkCoordinator>,
 }
 
-impl WriteAccessListener<'_> {
+impl ContractLinkListener<'_> {
     pub(crate) async fn listen<F, Fut>(
         self,
         service: ServiceId,
         answer: F,
     ) -> Result<JoinHandle<Result<()>>>
     where
-        F: Fn(ServiceRequestContext, Arc<WriteAccessCoordinator>) -> Fut
+        F: Fn(ServiceRequestContext, Arc<ContractLinkCoordinator>) -> Fut
             + Copy
             + Send
             + Sync
@@ -69,50 +70,81 @@ impl WriteAccessListener<'_> {
     }
 }
 
-/// The daemon of a writer links it to a device of this daemon.
+/// The daemon of a consumer links it to an endpoint of this daemon.
 pub(crate) async fn answer_link(
     context: ServiceRequestContext,
-    access: Arc<WriteAccessCoordinator>,
-) -> ServiceAnswer {
-    let request = WriteLinkRequest::decode(&context.message().payload_bytes()).map_err(refused)?;
-    from_daemon_of(&context, &request.writer)?;
-    access.owned(&request.endpoint)?;
-    access.watch_writers_of(&request.writer.instance.core_node);
-    access
-        .authority()
-        .link(&request.endpoint, &request.writer, request.access)
-        .await
-        .map_err(refused)?;
-    encoded(WriteAck.encode())
-}
-
-/// The daemon of a writer removes the link of it.
-pub(crate) async fn answer_unlink(
-    context: ServiceRequestContext,
-    access: Arc<WriteAccessCoordinator>,
+    links: Arc<ContractLinkCoordinator>,
 ) -> ServiceAnswer {
     let request =
-        WriteUnlinkRequest::decode(&context.message().payload_bytes()).map_err(refused)?;
-    from_daemon_of(&context, &request.writer)?;
-    access.owned(&request.endpoint)?;
-    access
+        ContractLinkRequest::decode(&context.message().payload_bytes()).map_err(refused)?;
+    from_daemon_of(&context, &request.consumer)?;
+    links.owned(&request.endpoint)?;
+    links.watch_consumers_of(&request.consumer.instance.core_node);
+    links
         .authority()
-        .unlink(&request.endpoint, &request.writer)
+        .link(&request.endpoint, &request.consumer, request.access)
+        .await
+        .map_err(refused)?;
+    encoded(LinkAck.encode())
+}
+
+/// The daemon of a consumer removes the link of it.
+pub(crate) async fn answer_unlink(
+    context: ServiceRequestContext,
+    links: Arc<ContractLinkCoordinator>,
+) -> ServiceAnswer {
+    let request =
+        ContractUnlinkRequest::decode(&context.message().payload_bytes()).map_err(refused)?;
+    from_daemon_of(&context, &request.consumer)?;
+    links.owned(&request.endpoint)?;
+    links
+        .authority()
+        .unlink(&request.endpoint, &request.consumer)
         .await
         .map_err(attempt_failed)?;
-    encoded(WriteAck.encode())
+    encoded(LinkAck.encode())
+}
+
+/// An instance of this daemon offers a group of endpoints.
+pub(crate) async fn answer_offer(
+    context: ServiceRequestContext,
+    links: Arc<ContractLinkCoordinator>,
+) -> ServiceAnswer {
+    let request =
+        EndpointOfferRequest::decode(&context.message().payload_bytes()).map_err(refused)?;
+    let instance_id = links.device_of(&context)?;
+    links
+        .offer(&instance_id, request.into())
+        .await
+        .map_err(refused)?;
+    encoded(LinkAck.encode())
+}
+
+/// An instance of this daemon withdraws a group of endpoints.
+pub(crate) async fn answer_withdraw(
+    context: ServiceRequestContext,
+    links: Arc<ContractLinkCoordinator>,
+) -> ServiceAnswer {
+    let request =
+        EndpointWithdrawRequest::decode(&context.message().payload_bytes()).map_err(refused)?;
+    let instance_id = links.device_of(&context)?;
+    links
+        .authority()
+        .withdraw(&instance_id, request.copy.as_ref(), request.group)
+        .await;
+    encoded(LinkAck.encode())
 }
 
 pub(crate) async fn answer_acquire(
     context: ServiceRequestContext,
-    access: Arc<WriteAccessCoordinator>,
+    links: Arc<ContractLinkCoordinator>,
 ) -> ServiceAnswer {
     let request =
         WriteAcquireRequest::decode(&context.message().payload_bytes()).map_err(refused)?;
     from_writer(&context, &request.writer)?;
-    access.owned(&request.endpoint)?;
-    access.watch_writers_of(&request.writer.instance.core_node);
-    let answer = access
+    links.owned(&request.endpoint)?;
+    links.watch_consumers_of(&request.writer.instance.core_node);
+    let answer = links
         .authority()
         .acquire(&request.endpoint, &request.writer, request.attempt)
         .await;
@@ -121,44 +153,45 @@ pub(crate) async fn answer_acquire(
 
 pub(crate) async fn answer_release(
     context: ServiceRequestContext,
-    access: Arc<WriteAccessCoordinator>,
+    links: Arc<ContractLinkCoordinator>,
 ) -> ServiceAnswer {
     let request =
         WriteReleaseRequest::decode(&context.message().payload_bytes()).map_err(refused)?;
     from_writer(&context, &request.writer)?;
-    access.owned(&request.endpoint)?;
-    access
+    links.owned(&request.endpoint)?;
+    links
         .authority()
         .release(&request.endpoint, &request.writer, request.attempt)
         .await
         .map_err(attempt_failed)?;
-    encoded(WriteAck.encode())
+    encoded(LinkAck.encode())
 }
 
 /// Any client may ask who writes to a device of this daemon.
 pub(crate) async fn answer_state(
     context: ServiceRequestContext,
-    access: Arc<WriteAccessCoordinator>,
+    links: Arc<ContractLinkCoordinator>,
 ) -> ServiceAnswer {
-    let request = WriteStateRequest::decode(&context.message().payload_bytes()).map_err(refused)?;
-    access.owned(&request.endpoint)?;
-    let state = access.authority().state(&request.endpoint).await;
-    encoded(WriteStateResponse(state).encode())
+    let request =
+        EndpointStateRequest::decode(&context.message().payload_bytes()).map_err(refused)?;
+    links.owned(&request.endpoint)?;
+    let state = links.authority().state(&request.endpoint).await;
+    encoded(EndpointStateResponse(state).encode())
 }
 
 pub(crate) async fn answer_free(
     context: ServiceRequestContext,
-    access: Arc<WriteAccessCoordinator>,
+    links: Arc<ContractLinkCoordinator>,
 ) -> ServiceAnswer {
     refuse_instances(&context, ServiceId::WriteFree)?;
     let request = WriteFreeRequest::decode(&context.message().payload_bytes()).map_err(refused)?;
-    let freed = access
-        .free(&request.instance_id, request.link_id.as_deref())
+    let freed = links
+        .free(&request.instance_id, request.endpoint.as_ref())
         .await
         .map_err(refused)?
         .into_iter()
         .map(|freed| FreedWriter {
-            contract: freed.endpoint.contract,
+            endpoint: freed.endpoint.name().clone(),
             writer: freed.writer,
             held: freed.held,
         })
@@ -166,27 +199,43 @@ pub(crate) async fn answer_free(
     encoded(WriteFreeResponse { freed }.encode())
 }
 
-/// The daemon of a device asks whether a writer of this daemon still runs and
+/// The daemon of a device asks whether a consumer of this daemon still runs and
 /// is linked to it.
-pub(crate) async fn answer_writer_linked(
+pub(crate) async fn answer_consumer_linked(
     context: ServiceRequestContext,
-    access: Arc<WriteAccessCoordinator>,
+    links: Arc<ContractLinkCoordinator>,
 ) -> ServiceAnswer {
-    refuse_instances(&context, ServiceId::WriterLinked)?;
-    let request =
-        WriterLinkedRequest::decode(&context.message().payload_bytes()).map_err(refused)?;
-    let linked = access.is_linked(&request.writer, &request.endpoint);
-    encoded(WriterLinkedResponse { linked }.encode())
+    refuse_instances(&context, ServiceId::ConsumerLinked)?;
+    let ConsumerLinkedRequest { endpoint, consumer } =
+        ConsumerLinkedRequest::decode(&context.message().payload_bytes()).map_err(refused)?;
+    let linked = links.is_linked(&ContractLink { endpoint, consumer });
+    encoded(ConsumerLinkedResponse { linked }.encode())
 }
 
-impl WriteAccessCoordinator {
-    fn owned(&self, endpoint: &WriteEndpoint) -> std::result::Result<(), Failure> {
-        if self.runs_here(&endpoint.device) {
+impl ContractLinkCoordinator {
+    fn owned(&self, endpoint: &ContractEndpoint) -> std::result::Result<(), Failure> {
+        if self.runs_here(endpoint.device()) {
             return Ok(());
         }
         Err(refused(format!(
             "{endpoint} runs on core node `{}`, and this is the daemon of `{}`",
-            endpoint.device.core_node, self.daemon.core_node
+            endpoint.device().core_node,
+            self.daemon.core_node
+        )))
+    }
+
+    /// The instance of this daemon that sent the request.
+    fn device_of(&self, context: &ServiceRequestContext) -> std::result::Result<String, Failure> {
+        let caller = verified(context.verified_caller())?;
+        let runs_here = caller.kind() == CallerKind::Instance
+            && caller.core_node() == self.daemon.core_node.as_str();
+        if runs_here {
+            return Ok(caller.instance_id().to_owned());
+        }
+        Err(refused(format!(
+            "{caller} is no instance of core node `{}`, which offers the endpoints of its own \
+             instances alone",
+            self.daemon.core_node
         )))
     }
 }
@@ -201,19 +250,19 @@ fn refuse_instances(
     }
 }
 
-/// Refuses each caller but the daemon that runs `writer`.
+/// Refuses each caller but the daemon that runs `consumer`.
 fn from_daemon_of(
     context: &ServiceRequestContext,
-    writer: &WriterRef,
+    consumer: &ConsumerRef,
 ) -> std::result::Result<(), Failure> {
     let caller = verified(context.verified_caller())?;
     let is_its_daemon = caller.kind() == CallerKind::Daemon
-        && caller.core_node() == writer.instance.core_node.as_str();
+        && caller.core_node() == consumer.instance.core_node.as_str();
     if is_its_daemon {
         return Ok(());
     }
     Err(refused(format!(
-        "only the daemon of {writer} links it, and {caller} is not that daemon"
+        "only the daemon of {consumer} links it, and {caller} is not that daemon"
     )))
 }
 

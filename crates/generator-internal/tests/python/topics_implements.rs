@@ -1,8 +1,8 @@
 //! Python mirror of `tests/rust/topics_implements.rs`: same `realsense_d435`
 //! scenario, but verifying the Python generator emits the corresponding
 //! `peppygen/emitted_topics/{link_id}/{topic}.py` files
-//! with the right `__init__.py` chains and the matching `contract_name` /
-//! `contract_tag` strings inside each `declare_publisher` call.
+//! with the right `__init__.py` chains and the matching address inside each
+//! `declare_publisher` call.
 
 use crate::helpers::{generate_test_peppygen_lib, prepare_directories};
 use crate::implements_fixtures::{contract_backed_topic, make_video_stream_topic};
@@ -44,9 +44,8 @@ const NODE_CONFIG: &str = r#"{
 ///      `emitted_topics/{link_id}/{topic}.py` while the
 ///      native artifact stays flat at `emitted_topics/{topic}.py`.
 ///   2. The `__init__.py` chain at each level imports its direct children.
-///   3. Each leaf's `declare_publisher` body passes the matching sender target to
-///      the messenger: `peppylib.SenderTarget.contract(...)` for contract-backed
-///      leaves and `peppylib.SenderTarget.node(...)` for the native leaf.
+///   3. Each contract-backed leaf publishes at the endpoint of its slot, and the
+///      native leaf as `peppylib.SenderTarget.node(...)`.
 ///   4. The per-interface marker fields land in their own files, proof the
 ///      four artifacts weren't cross-wired during generation.
 #[test]
@@ -126,9 +125,8 @@ fn nests_contract_backed_topics_under_link_id() {
         "depth_v2/__init__.py should import video_stream:\n{depth_v2_init}",
     );
 
-    // Each leaf's declare_publisher body passes a matching `peppylib.SenderTarget`
-    // expression to the messenger. Native gets `SenderTarget.node(...)`; contract-backed leaves
-    // pass `SenderTarget.contract("<name>", "<tag>")` with the producer's segments.
+    // The native leaf publishes as the node, `SenderTarget.node(...)`, and each
+    // contract-backed leaf at the endpoint of its slot, which holds the contract.
     let native_src = fs::read_to_string(&native_path).expect("read native");
     assert!(
         native_src.contains("peppylib.SenderTarget.node("),
@@ -137,20 +135,23 @@ fn nests_contract_backed_topics_under_link_id() {
 
     let depth_v1_src = fs::read_to_string(&depth_v1).expect("read depth v1");
     assert!(
-        depth_v1_src.contains("peppylib.SenderTarget.contract(\"depth_camera\", \"v1\")"),
-        "depth_v1 source missing SenderTarget.contract literal:\n{depth_v1_src}",
+        depth_v1_src.contains("declare_endpoint_publisher")
+            && depth_v1_src.contains("device_endpoint(\"depth_v1\")"),
+        "depth_v1 leaf should publish at the endpoint of its slot:\n{depth_v1_src}",
     );
 
     let depth_v2_src = fs::read_to_string(&depth_v2).expect("read depth v2");
     assert!(
-        depth_v2_src.contains("peppylib.SenderTarget.contract(\"depth_camera\", \"v2\")"),
-        "depth_v2 source missing SenderTarget.contract literal:\n{depth_v2_src}",
+        depth_v2_src.contains("declare_endpoint_publisher")
+            && depth_v2_src.contains("device_endpoint(\"depth_v2\")"),
+        "depth_v2 leaf should publish at the endpoint of its slot:\n{depth_v2_src}",
     );
 
     let uvc_v1_src = fs::read_to_string(&uvc_v1).expect("read uvc v1");
     assert!(
-        uvc_v1_src.contains("peppylib.SenderTarget.contract(\"uvc_camera\", \"v1\")"),
-        "uvc_v1 source missing SenderTarget.contract literal:\n{uvc_v1_src}",
+        uvc_v1_src.contains("declare_endpoint_publisher")
+            && uvc_v1_src.contains("device_endpoint(\"uvc_v1\")"),
+        "uvc_v1 leaf should publish at the endpoint of its slot:\n{uvc_v1_src}",
     );
 
     // Distinguishing message-format markers should still be present in their
@@ -167,7 +168,7 @@ fn nests_contract_backed_topics_under_link_id() {
     // artifacts at `peppygen/<category>/<link_id>/<leaf>.py`: `capnp.load()`
     // raises silently inside the asyncio loop and the consumer hangs. All four
     // files (native and three contract-backed) use the same loader form.
-    let expected_loader = "files(\"peppygen\") / \"capnp\" /";
+    let expected_loader = "files(\"peppygen\")";
     for (label, src) in [
         ("native", &native_src),
         ("depth_v1", &depth_v1_src),
@@ -188,9 +189,8 @@ fn nests_contract_backed_topics_under_link_id() {
 
 /// Exercises hyphen-to-underscore normalization of the slot `link_id` for the
 /// Python generator: a `link_id` `depth-beta` becomes the directory `depth_beta`
-/// (Python identifiers can't carry hyphens) while the literal `"v1-beta"` tag is
-/// still embedded in the `declare_publisher` body; the messaging layer normalizes hyphens
-/// at the wire boundary, so the generator keeps the raw value.
+/// (Python identifiers can't carry hyphens) while `declare_publisher` names the
+/// slot by its literal `link_id`.
 #[test]
 fn hyphenated_link_id_lands_in_underscore_directory() {
     let temp_dir = TempDir::new_in(config_test_support::test_tmp_root()).expect("temp dir");
@@ -218,7 +218,7 @@ fn hyphenated_link_id_lands_in_underscore_directory() {
     );
     let src = fs::read_to_string(&leaf).expect("read leaf");
     assert!(
-        src.contains("peppylib.SenderTarget.contract(\"depth_camera\", \"v1-beta\")"),
-        "generator should pass the raw tag (messaging normalizes hyphens):\n{src}",
+        src.contains("device_endpoint(\"depth-beta\")"),
+        "the generated code names the slot by its raw link_id:\n{src}",
     );
 }

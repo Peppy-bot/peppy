@@ -1,0 +1,29 @@
+{
+  peppy_schema: "node/v1",
+  manifest: {
+    name: "limb_watcher",
+    tag: "v1",
+    description: ["A test node: tells what it reads from the limb that it is linked to."],
+    depends_on: {
+      contracts: [{ name: "limb_motion", tag: "v1", link_id: "limb" }],
+    },
+  },
+  execution: {
+    language: "rust",
+    build_cmd: ["cargo", "build"],
+    run_cmd: ["./target/debug/limb_watcher"],
+  },
+  interfaces: {
+    topics: {
+      emits: [
+        {
+          name: "seen",
+          description: "One state that the node read.",
+          qos_profile: "reliable",
+          message_format: { limb: "string", life: "u32" },
+        },
+      ],
+      consumes: [{ link_id: "limb", name: "limb_state" }],
+    },
+  },
+}

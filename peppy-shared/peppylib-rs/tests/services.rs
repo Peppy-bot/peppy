@@ -284,7 +284,9 @@ async fn service_contract_scoped_native_and_implemented_do_not_collide() {
         &contract_handle,
         core_node,
         instance_id,
-        SenderTarget::contract(contract_name, contract_tag).expect("test target"),
+        SenderTarget::contract(contract_name, contract_tag)
+            .expect("test target")
+            .at("home".parse().expect("an endpoint")),
         service_name,
     )
     .await
@@ -321,7 +323,9 @@ async fn service_contract_scoped_native_and_implemented_do_not_collide() {
         instance_id,
         SenderTarget::contract(contract_name, contract_tag).expect("test target"),
         service_name,
-        ServiceTarget::Producer(&ProducerRef::new(core_node, instance_id)),
+        ServiceTarget::Producer(
+            &ProducerRef::new(core_node, instance_id).at("home".parse().expect("an endpoint")),
+        ),
         Payload::from_static(b"ping_contract"),
         Duration::from_secs(2),
     )
@@ -368,7 +372,9 @@ async fn service_contract_tag_hyphen_normalized() {
         &server_handle,
         core_node,
         instance_id,
-        SenderTarget::contract(contract_name, "v2-stable").expect("test target"),
+        SenderTarget::contract(contract_name, "v2-stable")
+            .expect("test target")
+            .at("home".parse().expect("an endpoint")),
         service_name,
     )
     .await
@@ -386,7 +392,9 @@ async fn service_contract_tag_hyphen_normalized() {
         instance_id,
         SenderTarget::contract(contract_name, "v2_stable").expect("test target"),
         service_name,
-        ServiceTarget::Producer(&ProducerRef::new(core_node, instance_id)),
+        ServiceTarget::Producer(
+            &ProducerRef::new(core_node, instance_id).at("home".parse().expect("an endpoint")),
+        ),
         Payload::from_static(b"ping"),
         Duration::from_secs(2),
     )

@@ -54,6 +54,15 @@ impl Message {
         self.0.turn()
     }
 
+    /// The address of the sender as a producer of `target`: with the endpoint
+    /// that it answers or publishes at when `target` is a contract.
+    pub(crate) fn producer_of(
+        &self,
+        target: &pmi::SenderTarget,
+    ) -> crate::error::Result<config::runtime::ProducerRef> {
+        Ok(self.0.producer_of(target)?)
+    }
+
     /// Producer's bound `link_id`, parsed from the inbound topic keyexpr.
     /// Returns an empty string for messages that arrived via a non-topic
     /// path (e.g. service responses), where no `link_id` is encoded in the

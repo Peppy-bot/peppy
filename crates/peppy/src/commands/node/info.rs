@@ -132,8 +132,9 @@ fn format_node_info(out: &mut String, response: &NodeInfo, max_width: Option<usi
         let _ = writeln!(out, "Instances: {} tracked", response.instances.len());
         for instance in &response.instances {
             // The health the daemon last recorded: `unhealthy` once the
-            // instance answers no health check, `degraded` while it publishes
-            // a topic below its declared rate. Shown alongside state so such
+            // instance answers no health check, `not_ready` while a device
+            // does not offer an endpoint it is linked to, `degraded` while it
+            // publishes a topic below its declared rate. Shown alongside state so such
             // an instance stands out without a separate `stack list`
             // round-trip. An instance without a process (restarting, finished
             // or failed) has no health, so it renders `-`.
@@ -146,6 +147,16 @@ fn format_node_info(out: &mut String, response: &NodeInfo, max_width: Option<usi
                 health,
                 restart_summary(instance, response.reported_at_ms)
             );
+            // The links that make the instance `not_ready`, one line each.
+            for link in
+                crate::commands::shown_unready_links(instance.health(), &instance.unready_links)
+            {
+                let _ = writeln!(
+                    out,
+                    "               not ready: {}",
+                    crate::commands::unready_link_line(link)
+                );
+            }
             // The topics that make the instance `degraded`, one line each.
             for flagged in
                 crate::commands::shown_flagged_topics(instance.health(), &instance.flagged_topics)
@@ -663,6 +674,7 @@ mod tests {
                         },
                     ],
                     flagged_topics: Vec::new(),
+                    unready_links: Vec::new(),
                     restart_status: RestartStatus::default(),
                 },
                 NodeInstanceInfo {
@@ -674,6 +686,7 @@ mod tests {
                     pairing_slots: std::collections::BTreeMap::new(),
                     endpoints: Vec::new(),
                     flagged_topics: Vec::new(),
+                    unready_links: Vec::new(),
                     restart_status: RestartStatus::default(),
                 },
             ],
@@ -698,6 +711,39 @@ mod tests {
             None,
         );
         out
+    }
+
+    /// An instance with a link that no device offers is `not_ready`, with what
+    /// each of these links waits for, and with no topic: its rate can depend on
+    /// the link.
+    #[test]
+    fn print_node_info_says_what_an_instance_that_is_not_ready_waits_for() {
+        let response = NodeInfo {
+            instances: vec![NodeInstanceInfo {
+                instance_id: "camera-1".to_string(),
+                state: InstanceState::Running,
+                healthy: true,
+                flagged_topics: vec![core_node_api::FlaggedTopic {
+                    topic: "frames".to_string(),
+                    declared_hz: config::rate::RateHz::new(30.0).expect("a rate"),
+                    measured_hz: config::rate::MeasuredHz::new(0.0).expect("a measured rate"),
+                }],
+                unready_links: vec![core_node_api::UnreadyLink {
+                    link_id: "source".to_string(),
+                    reason: "`alpha` is not attached to `simulation` yet".to_string(),
+                }],
+                ..sample_response().instances.remove(1)
+            }],
+            ..sample_response()
+        };
+        let mut out = String::new();
+        format_node_info(&mut out, &response, None);
+        assert!(out.contains("camera-1  [running]  not_ready"), "{out}");
+        assert!(
+            out.contains("not ready: source: `alpha` is not attached to `simulation` yet"),
+            "{out}"
+        );
+        assert!(!out.contains("below rate"), "{out}");
     }
 
     /// An instance that publishes a topic below its declared rate is

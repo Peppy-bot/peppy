@@ -59,7 +59,7 @@ fn contract_new_rejects_reserved_sentinel() {
 
 #[test]
 fn segment_try_from_rejects_at_sign() {
-    let err = Segment::try_from("foo@bar").unwrap_err();
+    let err = "foo@bar".parse::<Segment>().unwrap_err();
     assert_matches!(err, SegmentError::ReservedChar { segment, reserved: '@' } if segment == "foo@bar");
 }
 
@@ -95,7 +95,7 @@ fn segment_refuses_each_character_of_the_shared_wire_segment_rule() {
                 segment: segment.clone(),
                 reserved,
             };
-            assert_eq!(Segment::try_from(segment.as_str()), Err(expected.clone()));
+            assert_eq!(segment.as_str().parse::<Segment>(), Err(expected.clone()));
             assert_eq!(Segment::try_link_id(&segment), Err(expected));
         }
     }
@@ -274,8 +274,7 @@ fn caller_senders_pin_both_producer_slots_or_leave_both_open() {
         ServiceKind::Service,
     )
     .expect("valid service sender");
-    assert_eq!(pinned.target_core_node, Some(seg("target_core")));
-    assert_eq!(pinned.target_instance_id, Some(seg("target_inst")));
+    assert_eq!(pinned.producer, slots("target_core", "target_inst"));
 
     let open = ActionWireSender::new(
         "caller_core",
@@ -285,8 +284,65 @@ fn caller_senders_pin_both_producer_slots_or_leave_both_open() {
         "pick_place",
     )
     .expect("valid action sender");
-    assert_eq!(open.target_core_node, None);
-    assert_eq!(open.target_instance_id, None);
+    assert_eq!(open.producer, ProducerSlots::default());
+}
+
+/// An instance can offer several endpoints of one contract, so nothing
+/// addresses the contract of one instance without its endpoint, and nothing
+/// names the endpoint of a node.
+#[test]
+fn a_contract_of_one_instance_is_addressed_with_its_endpoint_only() {
+    let contract = SenderTarget::contract("manipulator", "v1").expect("contract target");
+    let endpoint: EndpointRef = "arms/left".parse().expect("an endpoint");
+    let instance = ProducerRef::new("core", "sim");
+    let device = instance.clone().at(endpoint.clone());
+    let call = |target: &ProducerRef, of: &SenderTarget| {
+        ServiceWireSender::new(
+            "core_a",
+            "a",
+            Some(target),
+            of.clone(),
+            "ping",
+            ServiceKind::Service,
+        )
+    };
+
+    assert_eq!(
+        call(&device, &contract).expect("sender").producer.link_id,
+        Some(seg("arms.left"))
+    );
+    assert_matches!(
+        call(&instance, &contract),
+        Err(crate::error::Error::ContractNamesNoEndpoint)
+    );
+    assert_matches!(
+        call(&device, &node("simulator", "v1")),
+        Err(crate::error::Error::EndpointOnNonContract)
+    );
+    assert_matches!(
+        ActionWireReceiver::new("core", "sim", contract.clone(), "move"),
+        Err(crate::error::Error::ContractNamesNoEndpoint)
+    );
+    assert_matches!(
+        ActionWireReceiver::new("core", "sim", node("simulator", "v1").at(endpoint), "move"),
+        Err(crate::error::Error::EndpointOnNonContract)
+    );
+    assert_matches!(
+        TopicWireSender::new("core", "sim", contract.clone(), None, "states"),
+        Err(crate::error::Error::ContractNamesNoEndpoint)
+    );
+    assert_matches!(
+        TopicWireSender::to_device("core_a", "a", contract, "commands", &instance),
+        Err(crate::error::Error::ContractNamesNoEndpoint)
+    );
+}
+
+fn slots(core_node: &str, instance_id: &str) -> ProducerSlots {
+    ProducerSlots {
+        core_node: Some(seg(core_node)),
+        instance_id: Some(seg(instance_id)),
+        link_id: None,
+    }
 }
 
 // ─── ActionWireSender derived services ────────────────────────────────────
@@ -295,8 +351,7 @@ fn sample_action_sender() -> ActionWireSender {
     ActionWireSender {
         as_core_node: seg("caller_core"),
         as_instance_id: seg("caller_inst"),
-        target_core_node: Some(seg("target_core")),
-        target_instance_id: Some(seg("target_inst")),
+        producer: slots("target_core", "target_inst"),
         to_target: node("robot_arm", "v1"),
         to_action_name: seg("pick_place"),
     }
@@ -310,8 +365,7 @@ fn action_sender_goal_service_threads_kind_and_name() {
     assert_eq!(goal.to_service_name, "pick_place");
     assert_eq!(goal.bound_core_node, "caller_core");
     assert_eq!(goal.as_instance_id, "caller_inst");
-    assert_eq!(goal.target_core_node.as_deref(), Some("target_core"));
-    assert_eq!(goal.target_instance_id.as_deref(), Some("target_inst"));
+    assert_eq!(goal.producer, slots("target_core", "target_inst"));
     assert_eq!(goal.to_target.name(), "robot_arm");
     assert_eq!(goal.to_target.tag(), "v1");
     assert!(goal.to_target.is_node());
@@ -336,15 +390,29 @@ fn action_sender_pinned_to_overwrites_identity_and_preserves_rest() {
     // Mimic the wildcard-goal case: start with no target identity, then
     // latch to a concrete responder after `goal_response` arrives.
     let mut wildcard = sample_action_sender();
-    wildcard.target_core_node = None;
-    wildcard.target_instance_id = None;
+    wildcard.producer = ProducerSlots::default();
 
+    let responder = sample_action_receiver().goal_service();
+    let response = TopicMessage::new(
+        &honez_format::HonezWireFormat::service_reply_keyexpr(
+            &responder,
+            "caller_core",
+            "caller_inst",
+        ),
+        bytes::Bytes::new(),
+    )
+    .expect("a goal response");
     let pinned = wildcard
-        .pinned_to("responder_core", "responder_inst")
+        .pinned_to(&response)
         .expect("pinned_to should validate the segments");
 
-    assert_eq!(pinned.target_core_node.as_deref(), Some("responder_core"));
-    assert_eq!(pinned.target_instance_id.as_deref(), Some("responder_inst"));
+    assert_eq!(
+        pinned.producer,
+        ProducerSlots {
+            link_id: Some(seg("arms.left")),
+            ..slots("server_core", "server_inst")
+        }
+    );
     // Everything else carries over unchanged.
     assert_eq!(pinned.as_core_node, wildcard.as_core_node);
     assert_eq!(pinned.as_instance_id, wildcard.as_instance_id);
@@ -354,20 +422,27 @@ fn action_sender_pinned_to_overwrites_identity_and_preserves_rest() {
 
 #[test]
 fn action_sender_pinned_to_rejects_invalid_identity_segment() {
-    let wildcard = sample_action_sender();
-    let err = wildcard.pinned_to("ok_core", "bad/inst").unwrap_err();
+    let response = TopicMessage::from_parts(
+        "ok_core".to_owned(),
+        "bad/inst".to_owned(),
+        bytes::Bytes::new(),
+    );
+    let err = sample_action_sender().pinned_to(&response).unwrap_err();
     assert!(format!("{err}").contains('/'));
 }
 
 // ─── ActionWireReceiver derived services ──────────────────────────────────
 
 fn sample_action_receiver() -> ActionWireReceiver {
-    ActionWireReceiver {
-        bound_core_node: seg("server_core"),
-        as_instance_id: seg("server_inst"),
-        as_identity: SenderTarget::contract("manipulator", "v1").expect("valid contract target"),
-        as_action_name: seg("pick_place"),
-    }
+    ActionWireReceiver::new(
+        "server_core",
+        "server_inst",
+        SenderTarget::contract("manipulator", "v1")
+            .expect("valid contract target")
+            .at("arms/left".parse().expect("an endpoint")),
+        "pick_place",
+    )
+    .expect("valid action receiver")
 }
 
 #[test]
@@ -392,6 +467,7 @@ fn action_receiver_all_three_variants_have_consistent_addressing() {
         assert_eq!(derived.bound_core_node, goal.bound_core_node);
         assert_eq!(derived.as_instance_id, goal.as_instance_id);
         assert_eq!(derived.as_identity, goal.as_identity);
+        assert_eq!(derived.link_id, "arms.left");
         assert_eq!(derived.as_service_name, goal.as_service_name);
     }
     assert_eq!(cancel.kind, ServiceKind::ActionCancel);
@@ -456,9 +532,21 @@ fn a_node_publish_key_reads_back_as_its_sender() {
 #[test]
 fn a_contract_publish_key_reads_back_with_its_tag_as_the_wire_writes_it() {
     let target = SenderTarget::contract("depth_camera", "v1-beta").expect("contract target");
-    let sender =
-        TopicWireSender::new("core_a", "camera_1", target.clone(), None, "depth").expect("sender");
+    let endpoint: EndpointRef = "cameras/alpha.wrist".parse().expect("an endpoint");
+    let sender = TopicWireSender::new(
+        "core_a",
+        "sim_1",
+        target.clone(),
+        Some(&endpoint.to_wire_segment()),
+        "depth",
+    )
+    .expect("sender");
     let key = TopicPublishKey::parse(&sender.publish_keyexpr()).expect("a topic publish key");
+    assert_eq!(
+        key.producer,
+        ProducerRef::new("core_a", "sim_1").at(endpoint)
+    );
+    assert_eq!(key.link_id, "cameras.alpha.wrist");
     assert_eq!(key.target, target);
     assert_eq!(key.target.tag(), "v1_beta");
     assert_eq!(key.recipient, TopicRecipient::Subscribers);
@@ -526,13 +614,16 @@ fn a_key_of_another_shape_is_no_topic_publish_key() {
     }
 }
 
-/// A consumer of a contract emits to one device: the device and its readers
-/// match the key whoever the writer is, and no subscription to another device
-/// or to the emissions of the implementer does.
+/// A consumer of a contract emits to one endpoint of one device: the device and
+/// its readers match the key whoever the writer is, and no subscription to
+/// another device or to another endpoint does.
 #[test]
 fn a_consumer_emission_of_a_contract_reaches_its_one_device() {
     let contract = SenderTarget::contract("drive_link", "v1").expect("contract target");
-    let device = ProducerRef::new("core_b", "backbone_1");
+    let device_at = |instance_id: &str, endpoint: &str| {
+        ProducerRef::new("core_b", instance_id).at(endpoint.parse().expect("an endpoint"))
+    };
+    let device = device_at("backbone_1", "drives/left");
     let sender = TopicWireSender::to_device(
         "core_a",
         "commander_1",
@@ -544,7 +635,7 @@ fn a_consumer_emission_of_a_contract_reaches_its_one_device() {
     let keyexpr = sender.publish_keyexpr();
     assert_eq!(
         keyexpr,
-        "core_b/core_a/backbone_1/commander_1/topic/contract/drive_link/v1/_/drive_commands"
+        "core_b/core_a/backbone_1/commander_1/topic/contract/drive_link/v1/drives.left/drive_commands"
     );
     let key = TopicPublishKey::parse(&keyexpr).expect("a topic publish key");
     assert_eq!(key.producer, ProducerRef::new("core_a", "commander_1"));
@@ -567,12 +658,16 @@ fn a_consumer_emission_of_a_contract_reaches_its_one_device() {
     for subscriber in [&device, &reader] {
         assert_eq!(
             written_to(subscriber, &device),
-            "core_b/*/backbone_1/*/topic/contract/drive_link/v1/*/drive_commands"
+            "core_b/*/backbone_1/*/topic/contract/drive_link/v1/drives.left/drive_commands"
         );
     }
     assert_eq!(
-        written_to(&reader, &ProducerRef::new("core_b", "backbone_2")),
-        "core_b/*/backbone_2/*/topic/contract/drive_link/v1/*/drive_commands"
+        written_to(&reader, &device_at("backbone_2", "drives/left")),
+        "core_b/*/backbone_2/*/topic/contract/drive_link/v1/drives.left/drive_commands"
+    );
+    assert_eq!(
+        written_to(&reader, &device_at("backbone_1", "drives/right")),
+        "core_b/*/backbone_1/*/topic/contract/drive_link/v1/drives.right/drive_commands"
     );
 }
 

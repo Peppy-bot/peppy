@@ -10,6 +10,7 @@ use crate::services::fleet::{ClientRef, Following, Refusal};
 use crate::services::response::failure;
 use crate::services::stack::fleet_listing::pinned_document;
 use config::failure_kind::PeppyFailureKind;
+use config::runtime::EndpointRef;
 use daemon_config::daemon_interface::robot_leases::{
     ChangeKind, CheckMoveRequest, CheckMoveResponse, ContractRequest, ContractResponse,
     FleetListing, MoveTarget, OfferRequest, RobotLeasesMember, RobotRequest, TakeRequest,
@@ -220,8 +221,9 @@ fn offer(
         .with(|book| book.offer(sender, &request.robots, &receiver))
 }
 
-/// `check_move`: the robot of the instance that the sender calls, or the
-/// robot that it names.
+/// `check_move`: the robot of what the sender calls, or the robot that it
+/// names. An endpoint that a device offers for a copy belongs to that copy, and
+/// any other member to the copy of its instance.
 fn check_move(
     ctx: &InterfaceContext,
     sender: &ClientRef,
@@ -230,10 +232,20 @@ fn check_move(
     let active = ctx.slice_ownership.active.lock();
     let robot = match target {
         MoveTarget::Robot(robot) => Some(robot.clone()),
-        MoveTarget::Instance(instance) => active
-            .as_ref()
-            .and_then(|active| active.robot_of(instance))
-            .map(|copy| copy.as_str().to_owned()),
+        MoveTarget::Called(called) => {
+            let copy_of_endpoint = called
+                .endpoint
+                .as_ref()
+                .and_then(EndpointRef::copy_tag)
+                .map(|tag| tag.name.to_string());
+            let copy_of_instance = || {
+                active
+                    .as_ref()
+                    .and_then(|active| active.robot_of(called.instance_id.as_str()))
+                    .map(ToString::to_string)
+            };
+            copy_of_endpoint.or_else(copy_of_instance)
+        }
     };
     ctx.slice_ownership
         .fleet

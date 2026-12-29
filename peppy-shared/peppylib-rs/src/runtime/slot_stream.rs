@@ -175,10 +175,15 @@ pub(crate) struct SlotStream<S: FollowedSlot> {
     converge_task: TaskHandle<()>,
 }
 
-/// Whether `message` carries the wire pair of `producer`: the two segments
+/// Whether `message` carries the wire address of `producer`: the segments that
 /// every pinned subscription is keyed on.
 pub(crate) fn published_by_producer(producer: &ProducerRef, message: &Message) -> bool {
-    message.core_node() == producer.core_node && message.instance_id() == producer.instance_id
+    message.core_node() == producer.core_node
+        && message.instance_id() == producer.instance_id
+        && producer
+            .endpoint
+            .as_ref()
+            .is_none_or(|endpoint| endpoint.is_wire_segment(message.link_id()))
 }
 
 impl<S: FollowedSlot> fmt::Debug for SlotStream<S> {

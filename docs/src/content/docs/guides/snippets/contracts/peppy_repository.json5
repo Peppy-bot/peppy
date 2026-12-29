@@ -1,6 +1,11 @@
 {
   peppy_schema: "repository/v1",
   contracts: {
+    rig_camera: {
+      v1: {
+        path: "rig_camera/peppy.json5"
+      }
+    },
     velocity_drive: {
       v1: {
         path: "velocity_drive/peppy.json5"

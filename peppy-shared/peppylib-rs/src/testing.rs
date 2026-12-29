@@ -30,9 +30,9 @@ use std::time::Duration;
 use crate::clock::{ClockSource, ClockSourceError, PeppyClock, WallClockSource};
 use crate::error::{Error, Result};
 use crate::messaging::{
-    ConcurrentAction, GoalContext, MessengerHandle, PendingGoal, SenderTarget, ServiceEndpoint,
-    ServiceMessenger, ServiceRequestContext, ServiceResponder, TopicBuffer, TopicMessenger,
-    TopicPublisher,
+    ConcurrentAction, EndpointRef, GoalContext, MessengerHandle, PendingGoal, ProducerRef,
+    SenderTarget, ServedTarget, ServiceEndpoint, ServiceMessenger, ServiceRequestContext,
+    ServiceResponder, TopicBuffer, TopicMessenger, TopicPublisher,
 };
 use crate::runtime::{
     CancellationToken, NodeBuilder, NodeRunner, StandaloneConfig, TaskHandle, converge_on_shutdown,
@@ -51,7 +51,8 @@ use tracing::warn;
 pub use crate::runtime::STANDALONE_CORE_NODE;
 use config::runtime::{ClockDomainId, ClockIncarnation};
 pub use write_access::{
-    HarnessCommands, HarnessDevice, MockCommandPublisher, MockTurns, MockWriter,
+    HarnessCommands, HarnessDevice, HarnessNode, HarnessReader, MockCommandPublisher, MockTurns,
+    MockWriter,
 };
 
 /// How long readiness waits (subscriber matching, service/action reachability)
@@ -105,6 +106,29 @@ pub fn ensure_test_fd_limit() {
             let _ = libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit);
         }
     });
+}
+
+/// The instance id and the endpoint of the mock that a test names by `target`,
+/// written as a launcher writes the target of a link:
+/// `<instance_id>/<slot>/<endpoint>`, `<instance_id>/<slot>`, or `<instance_id>`
+/// for the slot `default_slot`.
+pub fn mock_address(target: &str, default_slot: &str) -> Result<(String, EndpointRef)> {
+    let (instance_id, endpoint) = target.split_once('/').unwrap_or((target, default_slot));
+    Ok((instance_id.to_owned(), parse_endpoint(endpoint)?))
+}
+
+/// The address of the endpoint `name` of the node under test, which runs as
+/// `instance_id`: `<slot>`, or `<slot>/<endpoint>` for a named endpoint.
+pub fn node_endpoint(instance_id: &str, name: &str) -> Result<ProducerRef> {
+    Ok(ProducerRef::new(STANDALONE_CORE_NODE, instance_id).at(parse_endpoint(name)?))
+}
+
+fn parse_endpoint(name: &str) -> Result<EndpointRef> {
+    name.parse().map_err(|error| {
+        Error::Io(std::io::Error::other(format!(
+            "`{name}` names no endpoint: {error}"
+        )))
+    })
 }
 
 /// Serializes the honez router/peer meshes within one test binary. Running
@@ -410,7 +434,7 @@ struct PublishedTopic<'a> {
     target: &'a SenderTarget,
     link_id: Option<&'a str>,
     peer: Option<&'a crate::messaging::PeerInfo>,
-    device: Option<&'a crate::messaging::ProducerRef>,
+    device: Option<&'a ProducerRef>,
     topic: &'a str,
 }
 
@@ -486,7 +510,7 @@ pub async fn subscribe_peer_pinned(
     as_instance_id: &str,
     as_link_id: &str,
     pairing_target: SenderTarget,
-    peer: &crate::messaging::ProducerRef,
+    peer: &ProducerRef,
     peer_link_id: &str,
     to_topic: &str,
     qos: QoSProfile,
@@ -523,7 +547,7 @@ pub async fn wait_service_reachable(
     as_instance_id: &str,
     to_target: SenderTarget,
     to_service_name: &str,
-    producer: &crate::messaging::ProducerRef,
+    producer: &ProducerRef,
     timeout: Duration,
 ) -> Result<()> {
     wait_reachable(
@@ -546,7 +570,7 @@ pub async fn wait_action_reachable(
     as_instance_id: &str,
     to_target: SenderTarget,
     to_action_name: &str,
-    producer: &crate::messaging::ProducerRef,
+    producer: &ProducerRef,
     timeout: Duration,
 ) -> Result<()> {
     wait_reachable(
@@ -575,7 +599,7 @@ async fn wait_reachable(
     as_instance_id: &str,
     to_target: SenderTarget,
     service_name: &str,
-    producer: &crate::messaging::ProducerRef,
+    producer: &ProducerRef,
     timeout: Duration,
 ) -> Result<()> {
     let deadline = tokio::time::Instant::now() + timeout;
@@ -623,8 +647,6 @@ async fn wait_reachable(
 pub struct CapturedServiceRequest {
     /// Caller identity and request payload.
     pub message: Message,
-    /// Producer-side `link_id` that received the request.
-    pub link_id: String,
 }
 
 /// Server side of one mocked service: a background pump owns the endpoint and
@@ -649,7 +671,7 @@ impl MockServiceCore {
         messenger: &MessengerHandle,
         as_core_node: &str,
         as_instance_id: &str,
-        as_identity: SenderTarget,
+        as_identity: impl Into<ServedTarget>,
         as_service_name: &str,
     ) -> Result<Self> {
         let mut endpoint: ServiceEndpoint = ServiceMessenger::listen(
@@ -692,7 +714,6 @@ impl MockServiceCore {
                     .unwrap_or_else(PoisonError::into_inner)
                     .push(CapturedServiceRequest {
                         message: context.message().clone(),
-                        link_id: context.link_id().to_string(),
                     });
                 // Scripted responses win over manual receives: a test that
                 // enqueued N responses gets them served in order as requests
@@ -815,7 +836,7 @@ impl MockActionServerCore {
         messenger: &MessengerHandle,
         bound_core_node: &str,
         as_instance_id: &str,
-        as_identity: SenderTarget,
+        as_identity: impl Into<ServedTarget>,
         as_action_name: &str,
         has_feedback: bool,
     ) -> Result<Self> {
@@ -1256,8 +1277,8 @@ impl MockClock {
     }
 
     /// The wire identity the clock serves under, as a probe-able producer.
-    pub fn producer_ref(&self) -> crate::messaging::ProducerRef {
-        crate::messaging::ProducerRef::new(&self.core_node, &self.instance_id)
+    pub fn producer_ref(&self) -> ProducerRef {
+        ProducerRef::new(&self.core_node, &self.instance_id)
     }
 
     /// This clock's entry for the harness's pre-setup reachability barrier,
@@ -1293,15 +1314,16 @@ impl Drop for MockClock {
 pub struct PublisherReadiness {
     /// The identity the node publishes under for this topic.
     pub target: SenderTarget,
-    /// The node's own producer-side `link_id` for slot-scoped publishers
-    /// (pairing slots); `None` for plain emitted topics.
+    /// The node's own producer-side `link_id` for slot-scoped publishers: a
+    /// pairing slot, or the wire segment of the endpoint of a contract topic;
+    /// `None` for a topic of the node itself.
     pub link_id: Option<String>,
     /// The mock peer a pairing publisher addresses; `None` for plain emitted
     /// topics.
     pub peer: Option<crate::messaging::PeerInfo>,
     /// The mocked device that the node writes to, for a topic that it emits as
     /// a consumer of a contract; `None` for every other topic.
-    pub device: Option<crate::messaging::ProducerRef>,
+    pub device: Option<ProducerRef>,
     pub topic: String,
 }
 
@@ -1327,7 +1349,7 @@ pub struct ServiceReadiness {
     /// Service or action name.
     pub name: String,
     /// The mock's wire identity, as seeded into the node's bound set.
-    pub producer: crate::messaging::ProducerRef,
+    pub producer: ProducerRef,
     pub kind: ServiceReadinessKind,
 }
 
@@ -1361,8 +1383,17 @@ pub struct HarnessCore {
     node_runner: Arc<NodeRunner>,
     cancellation_token: CancellationToken,
     setup_task: Option<TaskHandle<Result<()>>>,
-    /// Whether `setup` returned well, for the devices of the node.
-    set_up: tokio::sync::watch::Receiver<bool>,
+    device: HarnessNode,
+}
+
+/// Tells the harness node of a setup that the setup ended, also when its task
+/// is aborted.
+struct EndOfSetup(HarnessNode);
+
+impl Drop for EndOfSetup {
+    fn drop(&mut self) {
+        self.0.setup_ended();
+    }
 }
 
 impl HarnessCore {
@@ -1398,36 +1429,14 @@ impl HarnessCore {
         // Pre-setup readiness barrier: a publisher-side matching wait per
         // observed topic, on the node's session, with the identical keyexpr
         // the node's declare_publisher will use.
-        let processor = node_runner.processor();
         for probe in publisher_readiness {
-            let published = PublishedTopic {
-                target: &probe.target,
-                link_id: probe.link_id.as_deref(),
-                peer: probe.peer.as_ref(),
-                device: probe.device.as_ref(),
-                topic: &probe.topic,
-            };
-            let matched = wait_for_matching_subscriber(
-                node_runner.messenger(),
-                processor.bound_core_node(),
-                processor.bound_instance_id(),
-                published,
-                READINESS_TIMEOUT,
-            )
-            .await?;
-            if !matched {
-                return Err(Error::Io(std::io::Error::other(format!(
-                    "readiness barrier: the harness subscription for topic `{}` (link_id {:?}) \
-                     was not visible to the node's session within {READINESS_TIMEOUT:?}; \
-                     the mesh never routed it — this is a harness/mock wiring bug, not a node bug",
-                    probe.topic, probe.link_id,
-                ))));
-            }
+            wait_publisher_ready(&node_runner, probe).await?;
         }
 
         // Reachability barrier for mocked services/actions: the node is a
         // fresh caller, so gate its session's discovery of each mock
         // queryable before setup's first poll/send_goal can race it.
+        let processor = node_runner.processor();
         for probe in service_readiness {
             wait_reachable(
                 probe.kind,
@@ -1442,16 +1451,18 @@ impl HarnessCore {
             .await?;
         }
 
-        // Setup ends with the same check production runs: every endpoint the
+        // Setup ends with the same checks production runs: every endpoint the
         // manifest declares was announced, and nothing can be announced after.
-        let (setup_returned, set_up) = tokio::sync::watch::channel(false);
+        let device = HarnessNode::of(&node_runner).await?;
         let setup_future = setup(params, Arc::clone(&node_runner));
         let setup_task = spawn({
             let node_runner = Arc::clone(&node_runner);
+            let end = EndOfSetup(device.clone());
             async move {
                 setup_future.await?;
                 node_runner.seal_endpoints()?;
-                setup_returned.send_replace(true);
+                node_runner.check_offered_endpoints()?;
+                end.0.setup_returned().await;
                 Ok(())
             }
         });
@@ -1460,14 +1471,28 @@ impl HarnessCore {
             node_runner,
             cancellation_token,
             setup_task: Some(setup_task),
-            set_up,
+            device,
         })
     }
 
-    /// The contract that the node implements at `link_id`, as the device of the
-    /// writers that a test links to it. `session` is one of the harness.
-    pub async fn device(&self, session: &MessengerHandle, link_id: &str) -> Result<HarnessDevice> {
-        HarnessDevice::of_node(session, &self.node_runner, link_id, self.set_up.clone()).await
+    /// The endpoint `name` of the node, as the device of the writers that a test
+    /// links to it: `<slot>`, or `<slot>/<endpoint>` for one that the node has
+    /// open. `session` is one of the harness.
+    pub fn device(&self, session: &MessengerHandle, name: &str) -> Result<HarnessDevice> {
+        self.device.device(session, name)
+    }
+
+    /// Links a mocked reader to the endpoint `name` of the node, also before the
+    /// node offers it, for as long as the answer is kept.
+    pub async fn reader_as(&self, instance_id: &str, name: &str) -> Result<HarnessReader> {
+        self.device.reader_as(instance_id, name).await
+    }
+
+    /// Waits until a publish of the node on the topic of `probe` reaches the
+    /// subscription that a test just opened, as the barrier before the setup
+    /// does for the subscriptions of the harness.
+    pub async fn wait_publisher_ready(&self, probe: &PublisherReadiness) -> Result<()> {
+        wait_publisher_ready(&self.node_runner, probe).await
     }
 
     /// The running node, for registering observation subscriptions or calling
@@ -1505,6 +1530,33 @@ impl HarnessCore {
         };
         converge_on_shutdown(&self.node_runner, &self.cancellation_token, setup_result).await
     }
+}
+
+async fn wait_publisher_ready(node_runner: &NodeRunner, probe: &PublisherReadiness) -> Result<()> {
+    let published = PublishedTopic {
+        target: &probe.target,
+        link_id: probe.link_id.as_deref(),
+        peer: probe.peer.as_ref(),
+        device: probe.device.as_ref(),
+        topic: &probe.topic,
+    };
+    let matched = wait_for_matching_subscriber(
+        node_runner.messenger(),
+        node_runner.processor().bound_core_node(),
+        node_runner.processor().bound_instance_id(),
+        published,
+        READINESS_TIMEOUT,
+    )
+    .await?;
+    if matched {
+        return Ok(());
+    }
+    Err(Error::Io(std::io::Error::other(format!(
+        "readiness barrier: the harness subscription for topic `{}` (link_id {:?}) was not \
+         visible to the node's session within {READINESS_TIMEOUT:?}; the mesh never routed it, \
+         which is a wiring bug of the harness or the mock and not a bug of the node",
+        probe.topic, probe.link_id,
+    ))))
 }
 
 /// Joins the node's `setup` task, bounded by `grace`: the setup's own result

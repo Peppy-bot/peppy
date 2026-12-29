@@ -34,10 +34,10 @@ use std::path::Path;
 ///   `**` and `_`. An observer `link_id` is a local resolution name only (never
 ///   stamped on the wire), but it is held to the same rule so both pairing
 ///   forms share one parser.
-/// - Rejects duplicate `(name, tag)` pairs in `manifest.implements`
-///   (including tag-sanitization collisions like `v1` vs `v-1`): wire keys
-///   embed only `contract/{name}/{tag}` plus the `_` sentinel link slot, so
-///   two instances of one contract in one node would collide on the wire.
+/// - Rejects two contracts in `manifest.implements` whose tags differ and
+///   sanitize to one (`v1` and `v-1`): the wire and the generated code name a
+///   contract by its sanitized tag. One contract in several slots is fine, since
+///   the wire names the slot too.
 fn validate_manifest_links(manifest: &Manifest) -> Result<()> {
     let mut seen_link_ids: HashSet<&str> = HashSet::new();
     let implements = manifest.implements.iter().map(|e| e.link_id.as_str());
@@ -64,14 +64,9 @@ fn validate_manifest_links(manifest: &Manifest) -> Result<()> {
     let mut seen_contracts: HashMap<(&str, String), &str> = HashMap::new();
     for entry in &manifest.implements {
         let key = (entry.name.as_str(), normalize_tag(&entry.tag));
-        if let Some(prev_tag) = seen_contracts.insert(key, entry.tag.as_str()) {
-            if prev_tag == entry.tag {
-                return Err(ParsingError::DuplicateImplementsContract {
-                    name: entry.name.as_str().to_owned(),
-                    tag: entry.tag.clone(),
-                }
-                .into());
-            }
+        if let Some(prev_tag) = seen_contracts.insert(key, entry.tag.as_str())
+            && prev_tag != entry.tag
+        {
             return Err(ParsingError::ImplementsTagSanitizationCollision {
                 name: entry.name.as_str().to_owned(),
                 tag_a: prev_tag.to_owned(),
@@ -489,7 +484,8 @@ mod tests {
     use crate::{
         error::Error,
         node::{
-            ContainerConfig, EndpointKind, EndpointLabel, SetupTimeout, WriteAccess, WriterSlot,
+            Cardinality, ContainerConfig, EndpointKind, EndpointLabel, ImplementsEntry,
+            SetupTimeout, WriteAccess, WriterSlot,
         },
     };
     use std::assert_matches;
@@ -1958,20 +1954,61 @@ mod tests {
         );
     }
 
+    fn implements_of(entries: &str) -> Vec<ImplementsEntry> {
+        NodeConfigParser::from_content(&node_with(entries, r"{}"))
+            .expect("the slots parse")
+            .manifest
+            .implements
+    }
+
     #[test]
-    fn test_duplicate_implements_contract_rejected() {
-        let json5 = node_with(
+    fn one_contract_is_implemented_in_several_slots() {
+        let slots = implements_of(
             r#"{ name: "uvc_camera", tag: "v1", link_id: "cam_a" },
                { name: "uvc_camera", tag: "v1", link_id: "cam_b" }"#,
+        );
+        let link_ids: Vec<&str> = slots.iter().map(|slot| slot.link_id.as_str()).collect();
+        assert_eq!(link_ids, ["cam_a", "cam_b"]);
+    }
+
+    #[test]
+    fn an_implementation_slot_declares_how_many_endpoints_it_offers() {
+        let slots = implements_of(
+            r#"{ name: "arm", tag: "v1", link_id: "arm" },
+               { name: "uvc_camera", tag: "v1", link_id: "cameras", cardinality: "zero_or_more" },
+               { name: "lidar", tag: "v1", link_id: "lidars", cardinality: "one_or_more" }"#,
+        );
+        let declared: Vec<_> = slots
+            .iter()
+            .map(|slot| (slot.cardinality, slot.has_members()))
+            .collect();
+        assert_eq!(
+            declared,
+            [
+                (Cardinality::One, false),
+                (Cardinality::ZeroOrMore, true),
+                (Cardinality::OneOrMore, true),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_implementation_slot_is_never_vacant() {
+        let error = parse_error(&node_with(
+            r#"{ name: "arm", tag: "v1", link_id: "arm", cardinality: "zero_or_one" }"#,
             r"{}",
-        );
-        let error = parse_error(&json5);
-        assert_matches!(
-                &error,
-                ParsingError::DuplicateImplementsContract { name, tag }
-                    if name == "uvc_camera" && tag == "v1",
-            "expected DuplicateImplementsContract, got: {error:?}"
-        );
+        ));
+        assert!(error.to_string().contains("`zero_or_more`"), "{error}");
+    }
+
+    #[test]
+    fn the_link_id_of_an_implementation_slot_is_a_name() {
+        for link_id in ["left.arm", "left/arm", "left arm", "*", "_"] {
+            parse_error(&node_with(
+                &format!(r#"{{ name: "arm", tag: "v1", link_id: "{link_id}" }}"#),
+                r"{}",
+            ));
+        }
     }
 
     #[test]
@@ -2958,7 +2995,7 @@ mod tests {
         );
         assert_eq!(
             depends_on.producer_slots().collect::<Vec<_>>(),
-            [("fleet", crate::node::Cardinality::One)],
+            [("fleet", Cardinality::One)],
             "the daemon is the one producer of a daemon target"
         );
         assert!(
