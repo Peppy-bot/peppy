@@ -2539,3 +2539,73 @@ async fn a_start_whose_leader_exits_during_its_setup_leaves_no_process_of_its_gr
     );
     assert_forked_process_ends(&pid_file).await;
 }
+
+/// The state letter of the main thread of `pid`, as `/proc` shows it: `Z` once
+/// that thread ended, also while other threads of the process run.
+#[cfg(target_os = "linux")]
+fn main_thread_state(pid: u32) -> Option<char> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (_, after_name) = stat.rsplit_once(") ")?;
+    after_name.chars().next()
+}
+
+/// A start goes on while its leader process has a thread that runs, whatever
+/// the state of its main thread: that thread is a zombie for a moment when a
+/// program replaces itself from another thread, as `apptainer run` does.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_whose_main_thread_ended_before_its_ready_signal_goes_on() {
+    const NODE_NAME: &str = "main_thread_ends_node";
+    const NODE_TAG: &str = "v1";
+    const INSTANCE_ID: &str = "main_thread_ends_instance";
+    const LEADER: &str = "import ctypes, threading, time\n\
+                          threading.Thread(target=time.sleep, args=(1000,)).start()\n\
+                          ctypes.CDLL(None).pthread_exit(None)\n";
+
+    let started = start_core_node_with_mock_messenger().await;
+    let _source = common::add_and_build_process_node(
+        &started,
+        NODE_NAME,
+        NODE_TAG,
+        &["python3", "-c", LEADER],
+    )
+    .await;
+    let (mut goal, _accepted) = common::send_node_run_goal(
+        &started.caller_handle,
+        &started.core_node_name,
+        common::node_run_goal(
+            common::default_instance_plan(INSTANCE_ID),
+            NODE_NAME,
+            NODE_TAG,
+            &TIMEOUTS,
+        ),
+        TIMEOUTS.goal,
+    )
+    .await
+    .expect("the daemon accepts the start");
+    let pid = poll_until(WAIT, "the daemon should spawn the instance", || {
+        let handle = started.node_stack.find(NODE_NAME, NODE_TAG)?;
+        handle
+            .read()
+            .instances()
+            .first()
+            .and_then(node_stack::TrackedNodeInstance::pid)
+    })
+    .await;
+    poll_until(WAIT, "the main thread of the node should end", || {
+        (main_thread_state(pid) == Some('Z')).then_some(())
+    })
+    .await;
+
+    // The daemon looks at the leader again before each of its probes, and it
+    // sends the health probe only once the ready signal is answered.
+    let _health_task = answer_health_probes(&started, NODE_NAME, INSTANCE_ID).await;
+    let _ready_task = answer_ready_probe(&started, NODE_NAME, INSTANCE_ID).await;
+    let end = start_end(&started, &mut goal).await;
+
+    assert_eq!(end.completed().pid, Some(pid));
+    let _ = std::process::Command::new("kill")
+        .args(["-KILL", &pid.to_string()])
+        .status();
+    wait_until_process_exits(pid, WAIT, "the node should be gone once it is killed").await;
+}
