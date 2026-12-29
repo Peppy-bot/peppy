@@ -144,7 +144,7 @@
       M.send(tl, `${ID}-input`, [530, 530], [830, 530], M.within(at.one_test, 0.3), 0.8, 2);
       M.flow(tl, `${ID}-mocks-link-2`, M.within(at.one_test, 0.6), at.important.start);
       M.send(tl, `${ID}-output`, [1090, 530], [1385, 530], M.within(at.one_test, 0.75), 0.8, 2);
-      [0.58, 0.72].forEach((share, index) => M.enter(tl, `${ID}-hardware-${index + 1}`, M.within(at.not_available, share)));
+      [0.4, 0.58].forEach((share, index) => M.enter(tl, `${ID}-hardware-${index + 1}`, M.within(at.not_available, share)));
 
       M.scene(tl, `${ID}-importance`, M.before(at.important));
       M.enter(tl, `${ID}-important-text`, at.important.start, { from: { y: 60 } });

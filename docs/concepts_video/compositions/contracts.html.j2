@@ -3,6 +3,10 @@
 {% from "_parts.html.j2" import stage, start_timeline, headline, title, aside, file, floor, verdict, node, link, art with context %}
 {% set types = [screen.vla, screen.wam, screen.vlm] %}
 {% set used = [screen.used.sensors, screen.used.geometry, screen.used.arm] %}
+{% set two_way = screen.two_way %}
+{% set controller_icons = ["joystick", "headset"] %}
+{% set controller_rows = [645, 460] %}
+{% set recorder_row = 830 %}
 <template>
   <style>
     #root {
@@ -38,6 +42,19 @@
       width: 48px;
       height: 48px;
       color: var(--accent);
+    }
+    .{{ id }}-topic {
+      left: 40px;
+      right: 40px;
+      height: 193px;
+      color: var(--side);
+      font-size: 46px;
+      font-weight: 600;
+    }
+    .{{ id }}-topic .icon {
+      width: 56px;
+      height: 56px;
+      color: inherit;
     }
   </style>
   <div id="root" data-composition-id="{{ id }}" data-width="1920" data-height="1080">
@@ -129,6 +146,45 @@
       {% endfor %}
       {{ aside(id ~ "-replace-aside", labels.ros2, screen.ros2) }}
     </div>
+
+    <div id="{{ id }}-two-way" class="scene">
+      {{ headline(id ~ "-measurements-text", two_way.measurements_title, wide=true) }}
+      {{ headline(id ~ "-commands-text", two_way.commands_title, wide=true) }}
+      {{ headline(id ~ "-one-controller-text", two_way.one_controller, wide=true) }}
+      {{ headline(id ~ "-no-controller-text", two_way.no_controller, wide=true) }}
+      {{ floor(id ~ "-two-way-floor", 96, 360, 1728, 570) }}
+      {% call art() %}
+      {{ link("arm-measures", "orange", "M1492 792H1220") }}
+      {{ link("joystick-reads", "orange", "M700 778C610 778 610 672 520 672") }}
+      {{ link("recorder-reads", "orange", "M700 806C610 806 610 830 520 830") }}
+      {{ link("arm-obeys", "purple", "M1216 597H1474") }}
+      {{ link("drives-1", "purple", "M516 628C606 628 606 612 696 612") }}
+      {{ link("drives-2", "purple", "M516 460C606 460 606 582 696 582") }}
+      <path id="{{ id }}-refused" class="link is-grey" d="M516 460C606 460 606 582 696 582" />
+      {% endcall %}
+      {% call file(id ~ "-arm-contract", two_way.contract, "orange", 720, 400, 480, 490, line=100, size=44) %}
+      <div id="{{ id }}-topic-commands" class="row is-purple {{ id }}-topic" style="top: 0">{{ icon("topic") }}<span>{{ two_way.commands }}</span></div>
+      <div id="{{ id }}-topic-measurements" class="row is-orange {{ id }}-topic" style="top: 195px">{{ icon("topic") }}<span>{{ two_way.measurements }}</span></div>
+      {% endcall %}
+      {{ node(id ~ "-arm", "arm", "orange", 1580, 695, two_way.arm, disc=250) }}
+      {% for name in two_way.controllers %}
+      {% set y = controller_rows[loop.index0] %}
+      <div id="{{ id }}-controller-{{ loop.index }}" class="scene">
+        <div class="label mono" style="left: 136px; top: {{ y - 48 }}px; font-weight: 600">{{ name }}</div>
+        <div class="label is-quiet" style="left: 136px; top: {{ y + 2 }}px; font-size: 36px">{{ two_way.controller }}</div>
+        {{ node(id ~ "-controller-disc-" ~ loop.index, controller_icons[loop.index0], "purple", 430, y, "", disc=140, w=140) }}
+        {{ node(id ~ "-controller-off-" ~ loop.index, controller_icons[loop.index0], "grey", 430, y, "", disc=140, w=140) }}
+      </div>
+      {% endfor %}
+      <div id="{{ id }}-recorder" class="scene">
+        <div class="label mono" style="left: 136px; top: {{ recorder_row - 24 }}px; font-weight: 600">{{ two_way.recorder }}</div>
+        {{ node(id ~ "-recorder-disc", "recorder", "blue", 430, recorder_row, "", disc=140, w=140) }}
+      </div>
+      {{ verdict(id ~ "-driver-1", true, 576, 590, 60) }}
+      {{ verdict(id ~ "-refused-mark", false, 576, 491, 60) }}
+      {{ verdict(id ~ "-driver-2", true, 576, 491, 60) }}
+      {{ verdict(id ~ "-receives", true, 576, 788, 60) }}
+    </div>
     {% endcall %}
   </div>
   <script>
@@ -166,19 +222,19 @@
       M.enter(tl, `${ID}-same-contract`, at.same_contract.start);
       M.pop(tl, [1, 2, 3].map((type) => `${ID}-type-ok-${type}`), M.within(at.same_contract, 0.4), 0.2);
 
-      M.scene(tl, `${ID}-uses`, M.before(at.uses));
+      M.scene(tl, `${ID}-uses`, M.before(at.uses), M.before(at.measurements));
       M.enter(tl, `${ID}-uses-text`, at.uses.start);
       M.pop(tl, `${ID}-brain`, at.uses.start + 0.15);
       ROWS.forEach(function (nodes, index) {
         const row = index + 1;
         const time = M.within(at.uses, [0.24, 0.42, 0.62][index]);
-        M.flow(tl, `${ID}-uses-${row}`, time, DURATION);
+        M.flow(tl, `${ID}-uses-${row}`, time, at.measurements.start);
         M.enter(tl, `${ID}-used-${row}`, time + 0.1, { from: { x: 60 } });
         for (let option = 1; option <= nodes; option += 1) {
-          M.enter(tl, `${ID}-option-${row}-${option}`, M.within(at.nodes, 0.1) + index * 0.35 + option * 0.12, { from: { x: 60 } });
+          M.enter(tl, `${ID}-option-${row}-${option}`, at.binds.start + index * 0.2 + option * 0.08, { from: { x: 60 } });
         }
-        const bound = M.within(at.binds, 0.35) + index * 0.25;
-        M.flow(tl, `${ID}-binds-${row}`, bound, DURATION);
+        const bound = M.within(at.binds, 0.45) + index * 0.25;
+        M.flow(tl, `${ID}-binds-${row}`, bound, at.measurements.start);
         M.pop(tl, `${ID}-chosen-${row}-1`, bound + 0.1);
         if (nodes < 2) return;
         const replaced = M.within(at.replace, [0.35, 0, 0.55][index]);
@@ -186,7 +242,41 @@
         M.pop(tl, `${ID}-chosen-${row}-2`, replaced);
       });
       M.replace(tl, `${ID}-uses-text`, `${ID}-replace-text`, at.replace.start);
-      M.enter(tl, `${ID}-replace-aside`, M.within(at.replace, 0.58));
+      M.enter(tl, `${ID}-replace-aside`, M.within(at.replace, 0.4));
+
+      const LETS_GO = at.one_controller.end - 0.2;
+      const NOBODY_DRIVES = M.within(at.no_controller, 0.36);
+      M.scene(tl, `${ID}-two-way`, M.before(at.measurements));
+      M.enter(tl, `${ID}-measurements-text`, at.measurements.start);
+      M.replace(tl, `${ID}-measurements-text`, `${ID}-commands-text`, at.commands.start);
+      M.replace(tl, `${ID}-commands-text`, `${ID}-one-controller-text`, at.one_controller.start);
+      M.replace(tl, `${ID}-one-controller-text`, `${ID}-no-controller-text`, at.no_controller.start);
+
+      M.enter(tl, `${ID}-two-way-floor`, at.measurements.start, { from: { y: 60 } });
+      M.pop(tl, `${ID}-arm`, at.measurements.start + 0.15);
+      M.enter(tl, `${ID}-arm-contract`, at.measurements.start + 0.25, { from: { y: 90 } });
+      M.enter(tl, `${ID}-topic-measurements`, M.within(at.measurements, 0.25), { from: { x: 60 } });
+      M.flow(tl, `${ID}-arm-measures`, M.within(at.measurements, 0.2), DURATION);
+      M.enter(tl, [`${ID}-controller-1`, `${ID}-recorder`], M.within(at.measurements, 0.5), { from: { x: -60 }, stagger: 0.15 });
+      M.flow(tl, `${ID}-joystick-reads`, M.within(at.measurements, 0.6), DURATION);
+      M.flow(tl, `${ID}-recorder-reads`, M.within(at.measurements, 0.64), DURATION);
+
+      M.flow(tl, `${ID}-drives-1`, M.within(at.commands, 0.46), DURATION);
+      M.enter(tl, `${ID}-topic-commands`, M.within(at.commands, 0.52), { from: { x: -60 } });
+      M.flow(tl, `${ID}-arm-obeys`, M.within(at.commands, 0.6), DURATION);
+
+      M.pop(tl, `${ID}-driver-1`, M.within(at.one_controller, 0.12));
+      M.enter(tl, `${ID}-controller-2`, M.within(at.one_controller, 0.34), { from: { x: -60 } });
+      M.flow(tl, `${ID}-refused`, M.within(at.one_controller, 0.42), DURATION);
+      M.pop(tl, `${ID}-refused-mark`, M.within(at.one_controller, 0.5));
+      M.leave(tl, [`${ID}-drives-1`, `${ID}-driver-1`, `${ID}-refused`, `${ID}-refused-mark`], LETS_GO);
+      M.flow(tl, `${ID}-drives-2`, LETS_GO, DURATION);
+      M.pop(tl, `${ID}-driver-2`, LETS_GO);
+
+      M.leave(tl, [`${ID}-drives-2`, `${ID}-driver-2`, `${ID}-arm-obeys`, `${ID}-joystick-reads`], NOBODY_DRIVES);
+      gsap.set([`${ID}-controller-off-1`, `${ID}-controller-off-2`], { opacity: 0 });
+      M.swap(tl, [`${ID}-controller-off-1`, `${ID}-controller-off-2`], true, NOBODY_DRIVES);
+      M.pop(tl, `${ID}-receives`, M.within(at.no_controller, 0.7));
 
       window.__timelines["{{ id }}"] = tl;
     })();

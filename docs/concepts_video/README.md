@@ -134,7 +134,7 @@ The check is not a part of `pixi run test`, and a change of a docs page starts n
 The video has the look of [peppy.bot](https://peppy.bot): its light page, its three fonts, its thin rules and square corners, its prompt, its node graph, and its robot. Orange marks the one thing to look at.
 
 - The bar at the top shows the acts, and a line shows how far the video is in the act. The bar at the bottom has one square for each concept. A square fills when the voice introduces its concept.
-- A node is a disc with its name below. Its colour is the colour of its kind: blue for a camera, purple for a brain, orange for an arm. Grey is a node that is off. A mock has a dashed border.
+- A node is a disc with its name below. Its colour is the colour of its kind: blue for a camera or a recorder, purple for a brain or a controller, orange for an arm. Grey is a node that is off. A mock has a dashed border.
 - Dashes that move show what goes from one part to another, and an orange square on a link is one message.
 - A file is a panel with its name in a band. A command is in a prompt, which types it.
 - The robot is on an orange deck when it is real, and on a deck of dashed lines when it is simulated.

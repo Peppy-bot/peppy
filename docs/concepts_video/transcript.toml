@@ -57,7 +57,7 @@ concepts = ["node", "topic", "service", "action", "peppy.json5", "mock"]
 id = "stack"
 title = "The stack"
 question = "How do the programs run together?"
-concepts = ["daemon", "instance", "node stack", "contract", "launcher", "repository"]
+concepts = ["daemon", "instance", "node stack", "contract", "two-way contract", "launcher", "repository"]
 
 [[act]]
 id = "real_world"
@@ -507,7 +507,7 @@ text = "In a test, a mock gives your node the messages of the node that it repla
 
 [[segment.voice]]
 id = "not_available"
-text = "This also lets you test a function that needs a node that is not available: a physical camera, or a motor controller."
+text = "This lets you test your node with no physical camera and no motor controller."
 
 [[segment.voice]]
 id = "important"
@@ -676,6 +676,21 @@ section = "Interfaces"
 sha256 = "c68ee69e8b8d4bf7e07d2deb3eedd03cb97d210e7755d1412ec46f7a1bb87a86"
 
 [[segment.source]]
+page = "advanced_guides/two_way_contracts.mdx"
+section = "Two-way contracts"
+sha256 = "7e5aca07dcc3adf015852314c5cd71ac6edb3c1deec6f4d19a61831c7c8e3893"
+
+[[segment.source]]
+page = "advanced_guides/two_way_contracts.mdx"
+section = "The writer"
+sha256 = "e3f07ded6ef14ee7a06bb18c001c887c6fb1975a3c239306612a63934b797a10"
+
+[[segment.source]]
+page = "advanced_guides/two_way_contracts.mdx"
+section = "A node that only looks"
+sha256 = "ebc74466f44faa7c42cbe11dda5b2330dc5396a375374281eac75b5e714a13f0"
+
+[[segment.source]]
 page = "reference/coming_from_ros2.mdx"
 section = "Contracts"
 sha256 = "1e500238d7b6f19da9a411226ec8c8902be0977941e8fef29029c51140e35407"
@@ -726,10 +741,6 @@ id = "uses"
 text = "A brain uses the sensors, the 3D geometry, and the arm through their own contracts."
 
 [[segment.voice]]
-id = "nodes"
-text = "Different cameras, different robots, and a simulation implement these contracts."
-
-[[segment.voice]]
 id = "binds"
 text = "At launch time, Peppy connects each contract to a node that implements it."
 
@@ -737,6 +748,24 @@ text = "At launch time, Peppy connects each contract to a node that implements i
 id = "replace"
 text = "Thus you replace a brain, a camera, or a robot, and the other nodes do not change."
 pause_after_seconds = 2.4
+
+[[segment.voice]]
+id = "measurements"
+text = "An arm gives its measurements to each node that is linked to it."
+
+[[segment.voice]]
+id = "commands"
+text = "Over the same contract, a controller, such as a joystick, sends commands to the arm: this is a two-way contract."
+introduces = "two-way contract"
+
+[[segment.voice]]
+id = "one_controller"
+text = "One controller drives at a time: the next one is refused until the first one lets go."
+
+[[segment.voice]]
+id = "no_controller"
+text = "The arm runs with no controller, and the recorder still receives the measurements."
+pause_after_seconds = 1.5
 
 [segment.screen]
 problem = "A new part changes the others"
@@ -785,6 +814,20 @@ nodes = ["any camera"]
 name = "arm"
 nodes = ["OpenArm", "SO-101", "simulation"]
 
+# The contract of an arm, with its two topics. The two controllers take turns.
+[segment.screen.two_way]
+measurements_title = "The arm gives its measurements"
+commands_title = "A two-way contract"
+one_controller = "One controller at a time"
+no_controller = "The arm runs with no controller"
+contract = "arm contract"
+commands = "commands"
+measurements = "measurements"
+arm = "arm"
+controller = "controller"
+controllers = ["joystick", "headset"]
+recorder = "recorder"
+
 # ---------------------------------------------------------------------------
 
 [[segment]]
@@ -815,7 +858,7 @@ sha256 = "87b82925179df3e73dee40c4d8580cf10cca287b1cf2ad5182bd4e2031668e91"
 [[segment.source]]
 page = "quickstart.mdx"
 section = "Step 2: Launch the simulated robot"
-sha256 = "9152b77911997d0f69b2f9ec9d26a114c992c4d00b84f97126a32143fdc1f584"
+sha256 = "05eeddc4302fa664b9a11a475d1ac210b7581f6d32b6ce6017d149b1f2e65841"
 
 [[segment.source]]
 page = "guides/installation.mdx"
@@ -871,17 +914,12 @@ pause_after_seconds = 1.5
 
 [[segment.voice]]
 id = "two_steps"
-text = "The first run of a robot stack is two steps: install Peppy, then launch."
+text = "The first run of a robot stack is two steps with one tool: install Peppy, then launch."
 
 [[segment.voice]]
 id = "seven_steps"
 text = "In ROS 2, the same first run is seven steps with four tools."
 pause_after_seconds = 3.0
-
-[[segment.voice]]
-id = "one_tool"
-text = "In Peppy, one command line does all of this."
-pause_after_seconds = 1.5
 
 [segment.screen]
 problem = "Many nodes to add by hand"
@@ -932,7 +970,7 @@ sha256 = "43e2a00468d60271156323b6bf3a0abb6f4b1a20c2b128b86fd424ac48ebc05f"
 [[segment.source]]
 page = "quickstart.mdx"
 section = "Step 2: Launch the simulated robot"
-sha256 = "9152b77911997d0f69b2f9ec9d26a114c992c4d00b84f97126a32143fdc1f584"
+sha256 = "05eeddc4302fa664b9a11a475d1ac210b7581f6d32b6ce6017d149b1f2e65841"
 
 [[segment.voice]]
 id = "act"
@@ -1185,10 +1223,6 @@ id = "schemas"
 text = "Peppy derives each schema from the contracts, so you write none."
 
 [[segment.voice]]
-id = "only_named"
-text = "An MCP client reaches only what the exposure names."
-
-[[segment.voice]]
 id = "open_some"
 text = "Thus you open the functions that are not critical to an LLM, and the other functions stay closed."
 pause_after_seconds = 2.0
@@ -1240,7 +1274,7 @@ sha256 = "f7dc7c42f60dc7e0c05afae296a08e5151b91a808b4806713ff1082a61bbfdb7"
 [[segment.source]]
 page = "quickstart.mdx"
 section = "Step 2: Launch the simulated robot"
-sha256 = "9152b77911997d0f69b2f9ec9d26a114c992c4d00b84f97126a32143fdc1f584"
+sha256 = "05eeddc4302fa664b9a11a475d1ac210b7581f6d32b6ce6017d149b1f2e65841"
 
 [[segment.voice]]
 id = "concepts"
