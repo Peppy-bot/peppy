@@ -407,7 +407,6 @@ fn render_dep_link(
         let module_ident = claim_member_name(link_id, &member, &mut owners)?;
         members.push(render_dep_service(
             generator,
-            &spec.producer_name,
             service,
             &address,
             module_ident,
@@ -852,7 +851,6 @@ pub(super) fn render_command_publisher(
 
 fn render_dep_service(
     generator: &mut RustGenerator,
-    producer_name: &str,
     spec: &DepServiceSpec,
     address: &MockAddress,
     module_ident: Ident,
@@ -862,10 +860,14 @@ fn render_dep_service(
     } = address;
     let service_name = spec.name.as_str();
     let production = production_module("consumed_services", &[&spec.module_link, service_name]);
-    let request_key =
-        crate::generator::naming::consumed_service_request_schema_key(producer_name, service_name);
-    let response_key =
-        crate::generator::naming::consumed_service_response_schema_key(producer_name, service_name);
+    let request_key = crate::generator::naming::consumed_service_request_schema_key(
+        &spec.module_link,
+        service_name,
+    );
+    let response_key = crate::generator::naming::consumed_service_response_schema_key(
+        &spec.module_link,
+        service_name,
+    );
     let struct_prefix = identifiers::consumed_service_struct_prefix(service_name);
 
     let deserialize_ident = Ident::new("deserialize_request", Span::call_site());
@@ -1076,7 +1078,8 @@ fn render_dep_action(
     } = address;
     let action_name = spec.name.as_str();
     let production = production_module("consumed_actions", &[&spec.module_link, action_name]);
-    let keys = crate::generator::naming::consumed_action_schema_keys(producer_name, action_name);
+    let keys =
+        crate::generator::naming::consumed_action_schema_keys(&spec.module_link, action_name);
     let action_struct_name = format!(
         "{}Action",
         identifiers::consumed_action_type_prefix(producer_name, action_name)

@@ -369,17 +369,16 @@ impl LanguageGenerator for PythonGenerator {
             response_arguments,
             dependency,
         );
-        let producer_name = dependency.producer_name.as_str();
         let request_schema_info = self.register_optional_schema(
             crate::generator::naming::consumed_service_request_schema_key(
-                producer_name,
+                &service.link_id,
                 &service.name,
             ),
             Some(request_arguments),
         )?;
         let response_schema_info = self.register_optional_schema(
             crate::generator::naming::consumed_service_response_schema_key(
-                producer_name,
+                &service.link_id,
                 &service.name,
             ),
             Some(response_arguments),
@@ -460,10 +459,8 @@ impl LanguageGenerator for PythonGenerator {
     ) -> Result<()> {
         self.testgen
             .record_consumed_action(action, messages, dependency);
-        let action_schema_keys = crate::generator::naming::consumed_action_schema_keys(
-            dependency.producer_name.as_str(),
-            action.name.as_str(),
-        );
+        let action_schema_keys =
+            crate::generator::naming::consumed_action_schema_keys(&action.link_id, &action.name);
         let goal_request_schema_info = self.register_optional_schema(
             &action_schema_keys.goal_request,
             messages.goal_request.as_ref(),
