@@ -124,16 +124,17 @@ impl Known {
 }
 
 impl Shared {
+    /// The turn changes under the lock of `known`: whoever sees a new `known`
+    /// finds its turn, and of two updates at once the later one gives it.
     fn update(&self, change: impl FnOnce(&mut Known)) {
-        let mut turn = None;
         self.known.send_modify(|known| {
             change(known);
-            turn = known.state.as_ref().and_then(|state| state.turn.clone());
-        });
-        self.turn.send_if_modified(|held| {
-            let changed = *held != turn;
-            *held = turn;
-            changed
+            let turn = known.state.as_ref().and_then(|state| state.turn.clone());
+            self.turn.send_if_modified(|held| {
+                let changed = *held != turn;
+                *held = turn;
+                changed
+            });
         });
     }
 
