@@ -424,7 +424,6 @@ fn render_dep_link(
             generator,
             &mut builder,
             &mut loaders,
-            &spec.producer_name,
             service,
             &address,
             attr,
@@ -437,7 +436,6 @@ fn render_dep_link(
             generator,
             &mut builder,
             &mut loaders,
-            &spec.producer_name,
             action,
             &address,
             attr,
@@ -888,7 +886,6 @@ fn render_dep_service(
     generator: &mut PythonGenerator,
     builder: &mut PythonCodeBuilder,
     loaders: &mut HashSet<String>,
-    producer_name: &str,
     spec: &DepServiceSpec,
     address: &MockAddress,
     attr: String,
@@ -902,10 +899,14 @@ fn render_dep_service(
     let alias = format!("_{attr}");
     builder.add_import(&production_import_line(&production, &alias));
     let camel = to_camel_case(&attr);
-    let request_key =
-        crate::generator::naming::consumed_service_request_schema_key(producer_name, service_name);
-    let response_key =
-        crate::generator::naming::consumed_service_response_schema_key(producer_name, service_name);
+    let request_key = crate::generator::naming::consumed_service_request_schema_key(
+        &spec.module_link,
+        service_name,
+    );
+    let response_key = crate::generator::naming::consumed_service_response_schema_key(
+        &spec.module_link,
+        service_name,
+    );
     let deserialize_fn = format!("_deserialize_{attr}_request");
     let serialize_fn = format!("_serialize_{attr}_response");
     emit_failure_aliases(builder, &camel, &alias);
@@ -1111,7 +1112,6 @@ fn render_dep_action(
     generator: &mut PythonGenerator,
     builder: &mut PythonCodeBuilder,
     loaders: &mut HashSet<String>,
-    producer_name: &str,
     spec: &DepActionSpec,
     address: &MockAddress,
     attr: String,
@@ -1125,7 +1125,8 @@ fn render_dep_action(
     let alias = format!("_{attr}");
     builder.add_import(&production_import_line(&production, &alias));
     let camel = to_camel_case(&attr);
-    let keys = crate::generator::naming::consumed_action_schema_keys(producer_name, action_name);
+    let keys =
+        crate::generator::naming::consumed_action_schema_keys(&spec.module_link, action_name);
     let has_feedback = spec.messages.feedback.is_some();
 
     let deserialize_request_fn = format!("_deserialize_{attr}_goal_request");

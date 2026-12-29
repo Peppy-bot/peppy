@@ -3285,7 +3285,7 @@ pub async fn poll(
         let mut capnp_msg = peppylib::encoding::WireMessage::with_capacity(2);
         let mut root = capnp_msg
             .init_root::<
-                crate::capnp::poll_uvc_camera_enable_camera_message_capnp::enable_camera_message::Builder,
+                crate::capnp::poll_2_camera_one_enable_camera_request_message_capnp::enable_camera_message::Builder,
             >();
         root.set_enable(enable);
         peppylib::Payload::from(capnp_msg.into_bytes())
@@ -3324,7 +3324,7 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
         ))?;
     let root = message_reader
         .get_root::<
-            crate::capnp::poll_uvc_camera_enable_camera_response_message_capnp::enable_camera_response_message::Reader,
+            crate::capnp::poll_2_camera_one_enable_camera_response_message_capnp::enable_camera_response_message::Reader,
         >()
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -3691,7 +3691,7 @@ pub async fn poll(
         let mut capnp_msg = peppylib::encoding::WireMessage::with_capacity(2);
         let mut root = capnp_msg
             .init_root::<
-                crate::capnp::poll_uvc_camera_enable_camera_message_capnp::enable_camera_message::Builder,
+                crate::capnp::poll_4_camera_zero_or_one_enable_camera_request_message_capnp::enable_camera_message::Builder,
             >();
         root.set_enable(enable);
         peppylib::Payload::from(capnp_msg.into_bytes())
@@ -3730,7 +3730,7 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
         ))?;
     let root = message_reader
         .get_root::<
-            crate::capnp::poll_uvc_camera_enable_camera_response_message_capnp::enable_camera_response_message::Reader,
+            crate::capnp::poll_4_camera_zero_or_one_enable_camera_response_message_capnp::enable_camera_response_message::Reader,
         >()
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -4120,7 +4120,7 @@ pub async fn poll(
         let mut capnp_msg = peppylib::encoding::WireMessage::with_capacity(2);
         let mut root = capnp_msg
             .init_root::<
-                crate::capnp::poll_uvc_camera_enable_camera_message_capnp::enable_camera_message::Builder,
+                crate::capnp::poll_4_camera_one_or_more_enable_camera_request_message_capnp::enable_camera_message::Builder,
             >();
         root.set_enable(enable);
         peppylib::Payload::from(capnp_msg.into_bytes())
@@ -4159,7 +4159,7 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
         ))?;
     let root = message_reader
         .get_root::<
-            crate::capnp::poll_uvc_camera_enable_camera_response_message_capnp::enable_camera_response_message::Reader,
+            crate::capnp::poll_4_camera_one_or_more_enable_camera_response_message_capnp::enable_camera_response_message::Reader,
         >()
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -4408,7 +4408,7 @@ impl ActionHandle {
             );
             let mut root = capnp_msg
                 .init_root::<
-                    crate::capnp::uvc_camera_move_arm_fire_goal_message_capnp::uvc_camera_move_arm_action_goal_message_message::Builder,
+                    crate::capnp::action_4_camera_one_or_more_move_arm_fire_goal_message_capnp::uvc_camera_move_arm_action_goal_message_message::Builder,
                 >();
             root.set_arm_id(request.arm_id);
             let mut list_0 = root.reborrow().init_desired_position(3);
@@ -4535,7 +4535,7 @@ fn deserialize_goal_response(payload: &[u8]) -> crate::Result<GoalResponseData> 
         ))?;
     let root = message_reader
         .get_root::<
-            crate::capnp::uvc_camera_move_arm_fire_goal_response_message_capnp::goal_response_message_message::Reader,
+            crate::capnp::action_4_camera_one_or_more_move_arm_fire_goal_response_message_capnp::goal_response_message_message::Reader,
         >()
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -4566,7 +4566,7 @@ fn deserialize_feedback_payload(payload: &[u8]) -> crate::Result<FeedbackMessage
         ))?;
     let root = message_reader
         .get_root::<
-            crate::capnp::uvc_camera_move_arm_feedback_message_capnp::uvc_camera_move_arm_action_feedback_message::Reader,
+            crate::capnp::action_4_camera_one_or_more_move_arm_feedback_message_capnp::uvc_camera_move_arm_action_feedback_message::Reader,
         >()
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -4618,7 +4618,7 @@ fn deserialize_result_response(payload: &[u8]) -> crate::Result<ResultResponseDa
         ))?;
     let root = message_reader
         .get_root::<
-            crate::capnp::uvc_camera_move_arm_get_result_response_message_capnp::result_response_message_message::Reader,
+            crate::capnp::action_4_camera_one_or_more_move_arm_get_result_response_message_capnp::result_response_message_message::Reader,
         >()
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -5035,7 +5035,7 @@ pub async fn poll(
         let mut capnp_msg = peppylib::encoding::WireMessage::with_capacity(2);
         let mut root = capnp_msg
             .init_root::<
-                crate::capnp::poll_uvc_camera_enable_camera_message_capnp::enable_camera_message::Builder,
+                crate::capnp::poll_4_camera_zero_or_more_enable_camera_request_message_capnp::enable_camera_message::Builder,
             >();
         root.set_enable(enable);
         peppylib::Payload::from(capnp_msg.into_bytes())
@@ -5074,7 +5074,7 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
         ))?;
     let root = message_reader
         .get_root::<
-            crate::capnp::poll_uvc_camera_enable_camera_response_message_capnp::enable_camera_response_message::Reader,
+            crate::capnp::poll_4_camera_zero_or_more_enable_camera_response_message_capnp::enable_camera_response_message::Reader,
         >()
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -5471,7 +5471,7 @@ impl ActionHandle {
             );
             let mut root = capnp_msg
                 .init_root::<
-                    crate::capnp::arm_control_move_arm_fire_goal_message_capnp::arm_control_move_arm_action_goal_message_message::Builder,
+                    crate::capnp::action_2_left_arm_move_arm_fire_goal_message_capnp::arm_control_move_arm_action_goal_message_message::Builder,
                 >();
             root.set_arm_id(request.arm_id);
             let mut list_0 = root.reborrow().init_desired_position(3);
@@ -5598,7 +5598,7 @@ fn deserialize_goal_response(payload: &[u8]) -> crate::Result<GoalResponseData> 
         ))?;
     let root = message_reader
         .get_root::<
-            crate::capnp::arm_control_move_arm_fire_goal_response_message_capnp::goal_response_message_message::Reader,
+            crate::capnp::action_2_left_arm_move_arm_fire_goal_response_message_capnp::goal_response_message_message::Reader,
         >()
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -5629,7 +5629,7 @@ fn deserialize_feedback_payload(payload: &[u8]) -> crate::Result<FeedbackMessage
         ))?;
     let root = message_reader
         .get_root::<
-            crate::capnp::arm_control_move_arm_feedback_message_capnp::arm_control_move_arm_action_feedback_message::Reader,
+            crate::capnp::action_2_left_arm_move_arm_feedback_message_capnp::arm_control_move_arm_action_feedback_message::Reader,
         >()
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -5681,7 +5681,7 @@ fn deserialize_result_response(payload: &[u8]) -> crate::Result<ResultResponseDa
         ))?;
     let root = message_reader
         .get_root::<
-            crate::capnp::arm_control_move_arm_get_result_response_message_capnp::result_response_message_message::Reader,
+            crate::capnp::action_2_left_arm_move_arm_get_result_response_message_capnp::result_response_message_message::Reader,
         >()
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -6916,7 +6916,7 @@ pub mod enable_camera {
             ))?;
         let root = message_reader
             .get_root::<
-                crate::capnp::poll_uvc_camera_enable_camera_message_capnp::enable_camera_message::Reader,
+                crate::capnp::poll_2_camera_one_enable_camera_request_message_capnp::enable_camera_message::Reader,
             >()
             .map_err(|source| crate::Error::Deserialization(
                 format!("{}: {}", context, source),
@@ -6935,7 +6935,7 @@ pub mod enable_camera {
             );
             let mut root = capnp_msg
                 .init_root::<
-                    crate::capnp::poll_uvc_camera_enable_camera_response_message_capnp::enable_camera_response_message::Builder,
+                    crate::capnp::poll_2_camera_one_enable_camera_response_message_capnp::enable_camera_response_message::Builder,
                 >();
             root.set_enabled(value.enabled);
             if let Some(value_0) = (value.error_msg).as_ref() {
@@ -7150,7 +7150,7 @@ pub mod enable_camera {
             ))?;
         let root = message_reader
             .get_root::<
-                crate::capnp::poll_uvc_camera_enable_camera_message_capnp::enable_camera_message::Reader,
+                crate::capnp::poll_4_camera_zero_or_one_enable_camera_request_message_capnp::enable_camera_message::Reader,
             >()
             .map_err(|source| crate::Error::Deserialization(
                 format!("{}: {}", context, source),
@@ -7169,7 +7169,7 @@ pub mod enable_camera {
             );
             let mut root = capnp_msg
                 .init_root::<
-                    crate::capnp::poll_uvc_camera_enable_camera_response_message_capnp::enable_camera_response_message::Builder,
+                    crate::capnp::poll_4_camera_zero_or_one_enable_camera_response_message_capnp::enable_camera_response_message::Builder,
                 >();
             root.set_enabled(value.enabled);
             if let Some(value_0) = (value.error_msg).as_ref() {
@@ -7389,7 +7389,7 @@ pub mod enable_camera {
             ))?;
         let root = message_reader
             .get_root::<
-                crate::capnp::poll_uvc_camera_enable_camera_message_capnp::enable_camera_message::Reader,
+                crate::capnp::poll_4_camera_one_or_more_enable_camera_request_message_capnp::enable_camera_message::Reader,
             >()
             .map_err(|source| crate::Error::Deserialization(
                 format!("{}: {}", context, source),
@@ -7408,7 +7408,7 @@ pub mod enable_camera {
             );
             let mut root = capnp_msg
                 .init_root::<
-                    crate::capnp::poll_uvc_camera_enable_camera_response_message_capnp::enable_camera_response_message::Builder,
+                    crate::capnp::poll_4_camera_one_or_more_enable_camera_response_message_capnp::enable_camera_response_message::Builder,
                 >();
             root.set_enabled(value.enabled);
             if let Some(value_0) = (value.error_msg).as_ref() {
@@ -7568,7 +7568,7 @@ pub mod move_arm {
             ))?;
         let root = message_reader
             .get_root::<
-                crate::capnp::uvc_camera_move_arm_fire_goal_message_capnp::uvc_camera_move_arm_action_goal_message_message::Reader,
+                crate::capnp::action_4_camera_one_or_more_move_arm_fire_goal_message_capnp::uvc_camera_move_arm_action_goal_message_message::Reader,
             >()
             .map_err(|source| crate::Error::Deserialization(
                 format!("{}: {}", context, source),
@@ -7609,7 +7609,7 @@ pub mod move_arm {
             let mut capnp_msg = peppylib::encoding::WireMessage::with_capacity(2);
             let mut root = capnp_msg
                 .init_root::<
-                    crate::capnp::uvc_camera_move_arm_fire_goal_response_message_capnp::goal_response_message_message::Builder,
+                    crate::capnp::action_4_camera_one_or_more_move_arm_fire_goal_response_message_capnp::goal_response_message_message::Builder,
                 >();
             root.set_accepted(value.accepted);
             peppylib::Payload::from(capnp_msg.into_bytes())
@@ -7622,7 +7622,7 @@ pub mod move_arm {
             );
             let mut root = capnp_msg
                 .init_root::<
-                    crate::capnp::uvc_camera_move_arm_feedback_message_capnp::uvc_camera_move_arm_action_feedback_message::Builder,
+                    crate::capnp::action_4_camera_one_or_more_move_arm_feedback_message_capnp::uvc_camera_move_arm_action_feedback_message::Builder,
                 >();
             let mut list_0 = root.reborrow().init_new_position(3);
             for (idx_1, value_2) in (value.new_position).iter().enumerate() {
@@ -7642,7 +7642,7 @@ pub mod move_arm {
             );
             let mut root = capnp_msg
                 .init_root::<
-                    crate::capnp::uvc_camera_move_arm_get_result_response_message_capnp::result_response_message_message::Builder,
+                    crate::capnp::action_4_camera_one_or_more_move_arm_get_result_response_message_capnp::result_response_message_message::Builder,
                 >();
             root.set_success(value.success);
             if let Some(value_0) = (value.error_msg).as_ref() {
@@ -7857,7 +7857,7 @@ pub mod enable_camera {
             ))?;
         let root = message_reader
             .get_root::<
-                crate::capnp::poll_uvc_camera_enable_camera_message_capnp::enable_camera_message::Reader,
+                crate::capnp::poll_4_camera_zero_or_more_enable_camera_request_message_capnp::enable_camera_message::Reader,
             >()
             .map_err(|source| crate::Error::Deserialization(
                 format!("{}: {}", context, source),
@@ -7876,7 +7876,7 @@ pub mod enable_camera {
             );
             let mut root = capnp_msg
                 .init_root::<
-                    crate::capnp::poll_uvc_camera_enable_camera_response_message_capnp::enable_camera_response_message::Builder,
+                    crate::capnp::poll_4_camera_zero_or_more_enable_camera_response_message_capnp::enable_camera_response_message::Builder,
                 >();
             root.set_enabled(value.enabled);
             if let Some(value_0) = (value.error_msg).as_ref() {
@@ -8184,7 +8184,7 @@ pub mod move_arm {
             ))?;
         let root = message_reader
             .get_root::<
-                crate::capnp::arm_control_move_arm_fire_goal_message_capnp::arm_control_move_arm_action_goal_message_message::Reader,
+                crate::capnp::action_2_left_arm_move_arm_fire_goal_message_capnp::arm_control_move_arm_action_goal_message_message::Reader,
             >()
             .map_err(|source| crate::Error::Deserialization(
                 format!("{}: {}", context, source),
@@ -8225,7 +8225,7 @@ pub mod move_arm {
             let mut capnp_msg = peppylib::encoding::WireMessage::with_capacity(2);
             let mut root = capnp_msg
                 .init_root::<
-                    crate::capnp::arm_control_move_arm_fire_goal_response_message_capnp::goal_response_message_message::Builder,
+                    crate::capnp::action_2_left_arm_move_arm_fire_goal_response_message_capnp::goal_response_message_message::Builder,
                 >();
             root.set_accepted(value.accepted);
             peppylib::Payload::from(capnp_msg.into_bytes())
@@ -8238,7 +8238,7 @@ pub mod move_arm {
             );
             let mut root = capnp_msg
                 .init_root::<
-                    crate::capnp::arm_control_move_arm_feedback_message_capnp::arm_control_move_arm_action_feedback_message::Builder,
+                    crate::capnp::action_2_left_arm_move_arm_feedback_message_capnp::arm_control_move_arm_action_feedback_message::Builder,
                 >();
             let mut list_0 = root.reborrow().init_new_position(3);
             for (idx_1, value_2) in (value.new_position).iter().enumerate() {
@@ -8258,7 +8258,7 @@ pub mod move_arm {
             );
             let mut root = capnp_msg
                 .init_root::<
-                    crate::capnp::arm_control_move_arm_get_result_response_message_capnp::result_response_message_message::Builder,
+                    crate::capnp::action_2_left_arm_move_arm_get_result_response_message_capnp::result_response_message_message::Builder,
                 >();
             root.set_success(value.success);
             if let Some(value_0) = (value.error_msg).as_ref() {
@@ -12573,9 +12573,9 @@ impl Harness {
 
 
 ================================================================
-CapnpSchema :: arm_control_move_arm_feedback_message (key arm_control_move_arm_feedback, module arm_control_move_arm_action_feedback_message)
+CapnpSchema :: action_2_left_arm_move_arm_feedback_message (key action_2_left_arm_move_arm_feedback, module arm_control_move_arm_action_feedback_message)
 ================================================================
-@0xba3bf4adbdbb9715;
+@0xdc5a0f7783df2d79;
 
 struct ArmControlMoveArmActionFeedbackMessage {
   newPosition @0 :List(Int32);
@@ -12583,9 +12583,9 @@ struct ArmControlMoveArmActionFeedbackMessage {
 
 
 ================================================================
-CapnpSchema :: arm_control_move_arm_fire_goal_message (key arm_control_move_arm_fire_goal, module arm_control_move_arm_action_goal_message_message)
+CapnpSchema :: action_2_left_arm_move_arm_fire_goal_message (key action_2_left_arm_move_arm_fire_goal, module arm_control_move_arm_action_goal_message_message)
 ================================================================
-@0xe44e69f16764a77b;
+@0xe9b87b913db0d53f;
 
 struct ArmControlMoveArmActionGoalMessageMessage {
   armId @0 :UInt16;
@@ -12594,9 +12594,9 @@ struct ArmControlMoveArmActionGoalMessageMessage {
 
 
 ================================================================
-CapnpSchema :: arm_control_move_arm_fire_goal_response_message (key arm_control_move_arm_fire_goal_response, module goal_response_message_message)
+CapnpSchema :: action_2_left_arm_move_arm_fire_goal_response_message (key action_2_left_arm_move_arm_fire_goal_response, module goal_response_message_message)
 ================================================================
-@0x945bb75b7c9fd0c9;
+@0xb979e2f9f3d0092d;
 
 struct GoalResponseMessageMessage {
   accepted @0 :Bool;
@@ -12604,9 +12604,51 @@ struct GoalResponseMessageMessage {
 
 
 ================================================================
-CapnpSchema :: arm_control_move_arm_get_result_response_message (key arm_control_move_arm_get_result_response, module result_response_message_message)
+CapnpSchema :: action_2_left_arm_move_arm_get_result_response_message (key action_2_left_arm_move_arm_get_result_response, module result_response_message_message)
 ================================================================
-@0xd4e9e6801f2bbd41;
+@0xed8bec186be5296d;
+
+struct ResultResponseMessageMessage {
+  success @0 :Bool;
+  errorMsg @1 :Text;
+}
+
+
+================================================================
+CapnpSchema :: action_4_camera_one_or_more_move_arm_feedback_message (key action_4_camera_one_or_more_move_arm_feedback, module uvc_camera_move_arm_action_feedback_message)
+================================================================
+@0x91dac28de364dfff;
+
+struct UvcCameraMoveArmActionFeedbackMessage {
+  newPosition @0 :List(Int32);
+}
+
+
+================================================================
+CapnpSchema :: action_4_camera_one_or_more_move_arm_fire_goal_message (key action_4_camera_one_or_more_move_arm_fire_goal, module uvc_camera_move_arm_action_goal_message_message)
+================================================================
+@0xe8568f8add55b3b5;
+
+struct UvcCameraMoveArmActionGoalMessageMessage {
+  armId @0 :UInt16;
+  desiredPosition @1 :List(Int32);
+}
+
+
+================================================================
+CapnpSchema :: action_4_camera_one_or_more_move_arm_fire_goal_response_message (key action_4_camera_one_or_more_move_arm_fire_goal_response, module goal_response_message_message)
+================================================================
+@0xf5b80dd096716b8b;
+
+struct GoalResponseMessageMessage {
+  accepted @0 :Bool;
+}
+
+
+================================================================
+CapnpSchema :: action_4_camera_one_or_more_move_arm_get_result_response_message (key action_4_camera_one_or_more_move_arm_get_result_response, module result_response_message_message)
+================================================================
+@0xf53322b5d3985bdb;
 
 struct ResultResponseMessageMessage {
   success @0 :Bool;
@@ -13065,9 +13107,9 @@ struct Timestamp {
 
 
 ================================================================
-CapnpSchema :: poll_uvc_camera_enable_camera_message (key poll_uvc_camera_enable_camera, module enable_camera_message)
+CapnpSchema :: poll_2_camera_one_enable_camera_request_message (key poll_2_camera_one_enable_camera_request, module enable_camera_message)
 ================================================================
-@0xe77bfd35ea9b0f4d;
+@0x93d0cddf17bc4dbb;
 
 struct EnableCameraMessage {
   enable @0 :Bool;
@@ -13075,9 +13117,72 @@ struct EnableCameraMessage {
 
 
 ================================================================
-CapnpSchema :: poll_uvc_camera_enable_camera_response_message (key poll_uvc_camera_enable_camera_response, module enable_camera_response_message)
+CapnpSchema :: poll_2_camera_one_enable_camera_response_message (key poll_2_camera_one_enable_camera_response, module enable_camera_response_message)
 ================================================================
-@0x8300979f49e1a915;
+@0xc8e621533694cea3;
+
+struct EnableCameraResponseMessage {
+  enabled @0 :Bool;
+  errorMsg @1 :Text;
+}
+
+
+================================================================
+CapnpSchema :: poll_4_camera_one_or_more_enable_camera_request_message (key poll_4_camera_one_or_more_enable_camera_request, module enable_camera_message)
+================================================================
+@0xbc4441e31c2a7f41;
+
+struct EnableCameraMessage {
+  enable @0 :Bool;
+}
+
+
+================================================================
+CapnpSchema :: poll_4_camera_one_or_more_enable_camera_response_message (key poll_4_camera_one_or_more_enable_camera_response, module enable_camera_response_message)
+================================================================
+@0xfabf62623ffdc245;
+
+struct EnableCameraResponseMessage {
+  enabled @0 :Bool;
+  errorMsg @1 :Text;
+}
+
+
+================================================================
+CapnpSchema :: poll_4_camera_zero_or_more_enable_camera_request_message (key poll_4_camera_zero_or_more_enable_camera_request, module enable_camera_message)
+================================================================
+@0x844886b918e47827;
+
+struct EnableCameraMessage {
+  enable @0 :Bool;
+}
+
+
+================================================================
+CapnpSchema :: poll_4_camera_zero_or_more_enable_camera_response_message (key poll_4_camera_zero_or_more_enable_camera_response, module enable_camera_response_message)
+================================================================
+@0xe75ae3daa010166f;
+
+struct EnableCameraResponseMessage {
+  enabled @0 :Bool;
+  errorMsg @1 :Text;
+}
+
+
+================================================================
+CapnpSchema :: poll_4_camera_zero_or_one_enable_camera_request_message (key poll_4_camera_zero_or_one_enable_camera_request, module enable_camera_message)
+================================================================
+@0xa657a744caa7e5e5;
+
+struct EnableCameraMessage {
+  enable @0 :Bool;
+}
+
+
+================================================================
+CapnpSchema :: poll_4_camera_zero_or_one_enable_camera_response_message (key poll_4_camera_zero_or_one_enable_camera_response, module enable_camera_response_message)
+================================================================
+@0xc09d2f2d66c094fb;
 
 struct EnableCameraResponseMessage {
   enabled @0 :Bool;
@@ -13092,48 +13197,6 @@ CapnpSchema :: set_mode_message (key set_mode, module set_mode_message)
 
 struct SetModeMessage {
   mode @0 :UInt8;
-}
-
-
-================================================================
-CapnpSchema :: uvc_camera_move_arm_feedback_message (key uvc_camera_move_arm_feedback, module uvc_camera_move_arm_action_feedback_message)
-================================================================
-@0xbfa4e51a65359635;
-
-struct UvcCameraMoveArmActionFeedbackMessage {
-  newPosition @0 :List(Int32);
-}
-
-
-================================================================
-CapnpSchema :: uvc_camera_move_arm_fire_goal_message (key uvc_camera_move_arm_fire_goal, module uvc_camera_move_arm_action_goal_message_message)
-================================================================
-@0xc109d44f8296189b;
-
-struct UvcCameraMoveArmActionGoalMessageMessage {
-  armId @0 :UInt16;
-  desiredPosition @1 :List(Int32);
-}
-
-
-================================================================
-CapnpSchema :: uvc_camera_move_arm_fire_goal_response_message (key uvc_camera_move_arm_fire_goal_response, module goal_response_message_message)
-================================================================
-@0xede18497820af0a9;
-
-struct GoalResponseMessageMessage {
-  accepted @0 :Bool;
-}
-
-
-================================================================
-CapnpSchema :: uvc_camera_move_arm_get_result_response_message (key uvc_camera_move_arm_get_result_response, module result_response_message_message)
-================================================================
-@0xd46b6c6c29208361;
-
-struct ResultResponseMessageMessage {
-  success @0 :Bool;
-  errorMsg @1 :Text;
 }
 
 
@@ -15503,7 +15566,7 @@ pub async fn poll(
         );
         let mut root = capnp_msg
             .init_root::<
-                crate::capnp::poll_rich_producer_rich_service_message_capnp::rich_service_message::Builder,
+                crate::capnp::poll_2_rich_link_rich_service_request_message_capnp::rich_service_message::Builder,
             >();
         root.set_max_speed(max_speed);
         root.set_type(type_.as_str());
@@ -15615,7 +15678,7 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
         ))?;
     let root = message_reader
         .get_root::<
-            crate::capnp::poll_rich_producer_rich_service_response_message_capnp::rich_service_response_message::Reader,
+            crate::capnp::poll_2_rich_link_rich_service_response_message_capnp::rich_service_response_message::Reader,
         >()
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -16297,7 +16360,7 @@ fn deserialize_feedback_payload(payload: &[u8]) -> crate::Result<FeedbackMessage
         ))?;
     let root = message_reader
         .get_root::<
-            crate::capnp::rich_producer_rich_action_feedback_message_capnp::rich_producer_rich_action_action_feedback_message::Reader,
+            crate::capnp::action_2_rich_link_rich_action_feedback_message_capnp::rich_producer_rich_action_action_feedback_message::Reader,
         >()
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -17561,7 +17624,7 @@ pub mod rich_service {
             ))?;
         let root = message_reader
             .get_root::<
-                crate::capnp::poll_rich_producer_rich_service_message_capnp::rich_service_message::Reader,
+                crate::capnp::poll_2_rich_link_rich_service_request_message_capnp::rich_service_message::Reader,
             >()
             .map_err(|source| crate::Error::Deserialization(
                 format!("{}: {}", context, source),
@@ -17987,7 +18050,7 @@ pub mod rich_service {
             );
             let mut root = capnp_msg
                 .init_root::<
-                    crate::capnp::poll_rich_producer_rich_service_response_message_capnp::rich_service_response_message::Builder,
+                    crate::capnp::poll_2_rich_link_rich_service_response_message_capnp::rich_service_response_message::Builder,
                 >();
             root.set_max_speed(value.max_speed);
             root.set_type(value.type_.as_str());
@@ -18246,7 +18309,7 @@ pub mod rich_action {
             );
             let mut root = capnp_msg
                 .init_root::<
-                    crate::capnp::rich_producer_rich_action_feedback_message_capnp::rich_producer_rich_action_action_feedback_message::Builder,
+                    crate::capnp::action_2_rich_link_rich_action_feedback_message_capnp::rich_producer_rich_action_action_feedback_message::Builder,
                 >();
             root.set_max_speed(value.max_speed);
             root.set_type(value.type_.as_str());
@@ -20461,6 +20524,53 @@ impl Harness {
 
 
 ================================================================
+CapnpSchema :: action_2_rich_link_rich_action_feedback_message (key action_2_rich_link_rich_action_feedback, module rich_producer_rich_action_action_feedback_message)
+================================================================
+@0xcee43dfb81775993;
+
+struct RichProducerRichActionActionFeedbackMessage {
+  maxSpeed @0 :Float32;
+  type @1 :Text;
+  payload @2 :Data;
+  stamp @3 :Timestamp;
+  note @4 :Text;
+  pose @5 :PoseStruct;
+  calibration @6 :CalibrationStruct;
+  digest @7 :Data;
+  raw @8 :Data;
+  gains @9 :List(Float32);
+  readings @10 :List(Int16);
+  names @11 :List(Text);
+  chunks @12 :List(Data);
+  limits @13 :List(Float64);
+  points @14 :List(PointsStruct);
+
+  struct PoseStruct {
+    x @0 :Float64;
+    frame @1 :FrameStruct;
+
+    struct FrameStruct {
+      id @0 :UInt32;
+      name @1 :Text;
+    }
+  }
+  struct CalibrationStruct {
+    gain @0 :Float32;
+  }
+  struct PointsStruct {
+    x @0 :Float32;
+    tag @1 :Text;
+    note @2 :Text;
+  }
+}
+
+struct Timestamp {
+  sec @0 :Int64;
+  nsec @1 :UInt32;
+}
+
+
+================================================================
 CapnpSchema :: emit_rich_action_feedback_message (key emit_rich_action_feedback, module rich_action_feedback_message)
 ================================================================
 @0xbb569ae7ae1a8147;
@@ -20602,9 +20712,9 @@ struct Timestamp {
 
 
 ================================================================
-CapnpSchema :: poll_rich_producer_rich_service_message (key poll_rich_producer_rich_service, module rich_service_message)
+CapnpSchema :: poll_2_rich_link_rich_service_request_message (key poll_2_rich_link_rich_service_request, module rich_service_message)
 ================================================================
-@0x9be362a4ea2de1b5;
+@0xcc0d9722033eb5b7;
 
 struct RichServiceMessage {
   maxSpeed @0 :Float32;
@@ -20649,58 +20759,11 @@ struct Timestamp {
 
 
 ================================================================
-CapnpSchema :: poll_rich_producer_rich_service_response_message (key poll_rich_producer_rich_service_response, module rich_service_response_message)
+CapnpSchema :: poll_2_rich_link_rich_service_response_message (key poll_2_rich_link_rich_service_response, module rich_service_response_message)
 ================================================================
-@0xab2c661d2306f549;
+@0xa9f253f7e1acee7b;
 
 struct RichServiceResponseMessage {
-  maxSpeed @0 :Float32;
-  type @1 :Text;
-  payload @2 :Data;
-  stamp @3 :Timestamp;
-  note @4 :Text;
-  pose @5 :PoseStruct;
-  calibration @6 :CalibrationStruct;
-  digest @7 :Data;
-  raw @8 :Data;
-  gains @9 :List(Float32);
-  readings @10 :List(Int16);
-  names @11 :List(Text);
-  chunks @12 :List(Data);
-  limits @13 :List(Float64);
-  points @14 :List(PointsStruct);
-
-  struct PoseStruct {
-    x @0 :Float64;
-    frame @1 :FrameStruct;
-
-    struct FrameStruct {
-      id @0 :UInt32;
-      name @1 :Text;
-    }
-  }
-  struct CalibrationStruct {
-    gain @0 :Float32;
-  }
-  struct PointsStruct {
-    x @0 :Float32;
-    tag @1 :Text;
-    note @2 :Text;
-  }
-}
-
-struct Timestamp {
-  sec @0 :Int64;
-  nsec @1 :UInt32;
-}
-
-
-================================================================
-CapnpSchema :: rich_producer_rich_action_feedback_message (key rich_producer_rich_action_feedback, module rich_producer_rich_action_action_feedback_message)
-================================================================
-@0xb6b72ac3b73b1d8f;
-
-struct RichProducerRichActionActionFeedbackMessage {
   maxSpeed @0 :Float32;
   type @1 :Text;
   payload @2 :Data;
@@ -22491,7 +22554,7 @@ pub async fn poll(
         );
         let mut root = capnp_msg
             .init_root::<
-                crate::capnp::poll_optional_producer_optional_service_message_capnp::optional_service_message::Builder,
+                crate::capnp::poll_2_optional_link_optional_service_request_message_capnp::optional_service_message::Builder,
             >();
         if let Some(value_0) = (armed).as_ref() {
             root.reborrow().init_armed().set_value(*value_0);
@@ -22674,7 +22737,7 @@ pub mod optional_service {
             ))?;
         let root = message_reader
             .get_root::<
-                crate::capnp::poll_optional_producer_optional_service_message_capnp::optional_service_message::Reader,
+                crate::capnp::poll_2_optional_link_optional_service_request_message_capnp::optional_service_message::Reader,
             >()
             .map_err(|source| crate::Error::Deserialization(
                 format!("{}: {}", context, source),
@@ -23127,9 +23190,9 @@ struct OptionalUInt32 {
 
 
 ================================================================
-CapnpSchema :: poll_optional_producer_optional_service_message (key poll_optional_producer_optional_service, module optional_service_message)
+CapnpSchema :: poll_2_optional_link_optional_service_request_message (key poll_2_optional_link_optional_service_request, module optional_service_message)
 ================================================================
-@0xe8b828564af4b3a5;
+@0xfdca420b285f5345;
 
 struct OptionalServiceMessage {
   armed @0 :OptionalBool;

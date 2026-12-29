@@ -97,9 +97,11 @@ sanitize to the module name `{sanitized}`"
         sanitized: String,
     },
     /// Two schema registrations with different message formats resolved to
-    /// the same capnp file stem. Schema keys are built to make this
-    /// unrepresentable (consumed topics and pairings carry the slot's
-    /// `link_id`, services and actions the producer name), so this is a hard
+    /// the same capnp file stem. The key of a slot's member carries the
+    /// slot's `link_id`, so two slots of one contract keep their own files.
+    /// The keys of consumed services and actions also mark where the
+    /// `link_id` ends; the other keys join the names with one underscore, so
+    /// two different pairs of names can still read the same. This is a hard
     /// error naming both keys rather than a silent reuse or overwrite of the
     /// first file.
     #[error(

@@ -43,7 +43,7 @@ for coroutine in (
 ):
     assert inspect.iscoroutinefunction(coroutine), coroutine
 
-schema = fleet_list._poll_robot_leases_list_response_message_capnp().PollRobotLeasesListResponseMessage
+schema = fleet_list._poll_1_fleet_list_response_message_capnp().Poll1FleetListResponseMessage
 message = schema.new_message()
 message.version = "unknown"
 robots = message.init("robots", 1)

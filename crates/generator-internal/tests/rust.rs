@@ -1,5 +1,7 @@
 #[path = "support/command_fixtures.rs"]
 mod command_fixtures;
+#[path = "support/contract_slots_fixtures.rs"]
+mod contract_slots_fixtures;
 #[path = "support/daemon_target_fixtures.rs"]
 mod daemon_target_fixtures;
 #[path = "support/endpoint_fixtures.rs"]
@@ -23,6 +25,8 @@ mod consumed_services_dedup;
 mod consumed_topics_dedup;
 #[path = "rust/consumed_topics_distinct_formats.rs"]
 mod consumed_topics_distinct_formats;
+#[path = "rust/contract_slots_distinct_formats.rs"]
+mod contract_slots_distinct_formats;
 #[path = "rust/daemon_target_client.rs"]
 mod daemon_target_client;
 #[path = "rust/generate_lib.rs"]

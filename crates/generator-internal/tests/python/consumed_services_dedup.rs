@@ -1,10 +1,10 @@
 //! Python counterpart of the Rust regression guard in
 //! `tests/rust/consumed_services_dedup.rs`.
 //!
-//! Locks down the per-producer scoping of consumed-service cap'n proto
+//! Locks down the per-slot scoping of consumed-service cap'n proto
 //! schemas: two consumed services sharing a `name` but coming from
 //! different producer nodes must produce two distinct capnp files (one
-//! per producer), not a single deduplicated one, so the two producers'
+//! per slot), not a single deduplicated one, so the two producers'
 //! formats stay apart even when they differ completely.
 
 use crate::helpers::{generate_test_peppygen_lib, native_dep, run_python_check};
@@ -49,7 +49,7 @@ const REAR_RESPONSE_FORMAT: &str = r#"{ status_code: "i32" }"#;
 /// same name shared a single capnp module, the second consumer's
 /// `getattr` would either resolve to the wrong producer's struct
 /// (silent corruption) or raise `AttributeError`. By comparing the
-/// modules returned by the loaders we also pin the per-producer scoping
+/// modules returned by the loaders we also pin the per-slot scoping
 /// at the module level; they must NOT be the same object.
 const PYTHON_PROBE: &str = r#"
 import importlib
@@ -80,7 +80,7 @@ rear_loaders = capnp_loaders(rear)
 assert front_loaders, "no capnp loaders found in front_cam/enable"
 assert rear_loaders, "no capnp loaders found in rear_cam/enable"
 
-# Per-producer scoping check: the loader functions in the two modules must
+# Per-slot scoping check: the loader functions in the two modules must
 # resolve to DIFFERENT pycapnp modules. If they returned the same object,
 # the dedup would have collapsed the two producers' schemas into one.
 front_caps = [fn() for fn in front_loaders]
@@ -160,10 +160,10 @@ fn python_cross_producer_same_service_name_keeps_schemas_separate() {
 
     // File-level evidence that the schemas weren't collapsed.
     let capnp_dir = peppygen_dir.join("peppygen/capnp");
-    let front_request_capnp = capnp_dir.join("poll_uvc_camera_enable_message.capnp");
-    let front_response_capnp = capnp_dir.join("poll_uvc_camera_enable_response_message.capnp");
-    let rear_request_capnp = capnp_dir.join("poll_rtsp_camera_enable_message.capnp");
-    let rear_response_capnp = capnp_dir.join("poll_rtsp_camera_enable_response_message.capnp");
+    let front_request_capnp = capnp_dir.join("poll_2_front_cam_enable_request_message.capnp");
+    let front_response_capnp = capnp_dir.join("poll_2_front_cam_enable_response_message.capnp");
+    let rear_request_capnp = capnp_dir.join("poll_2_rear_cam_enable_request_message.capnp");
+    let rear_response_capnp = capnp_dir.join("poll_2_rear_cam_enable_response_message.capnp");
     for path in [
         &front_request_capnp,
         &front_response_capnp,
@@ -172,7 +172,7 @@ fn python_cross_producer_same_service_name_keeps_schemas_separate() {
     ] {
         assert!(
             path.exists(),
-            "expected producer-scoped capnp file at {}",
+            "expected slot-scoped capnp file at {}",
             path.display()
         );
     }
