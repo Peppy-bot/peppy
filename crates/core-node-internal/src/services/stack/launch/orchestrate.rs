@@ -32,7 +32,7 @@ pub(in crate::services::stack) async fn add_node_directly(
     };
 
     let activity_notify = Arc::new(Notify::new());
-    let (feedback_tx, forwarder_handle) = spawn_feedback_forwarder(
+    let (feedback_tx, forwarder) = spawn_feedback_forwarder(
         &ctx.feedback_publisher,
         LaunchFeedbackStep::AddingNode,
         &ctx.log,
@@ -75,8 +75,7 @@ pub(in crate::services::stack) async fn add_node_directly(
     )
     .await;
 
-    // Wait for feedback forwarder to drain.
-    let _ = forwarder_handle.await;
+    forwarder.senders_gone().await;
 
     (result, Some(log_for_timeout.path()))
 }
@@ -104,7 +103,7 @@ pub(in crate::services::stack) async fn build_node_directly(
     let log_path = log.path();
 
     let activity_notify = Arc::new(Notify::new());
-    let (feedback_tx, forwarder_handle) = spawn_feedback_forwarder(
+    let (feedback_tx, forwarder) = spawn_feedback_forwarder(
         &ctx.feedback_publisher,
         LaunchFeedbackStep::BuildingNode,
         &ctx.log,
@@ -164,7 +163,7 @@ pub(in crate::services::stack) async fn build_node_directly(
     )
     .await;
 
-    let _ = forwarder_handle.await;
+    forwarder.senders_gone().await;
 
     (result, Some(log_path))
 }
@@ -178,7 +177,7 @@ pub(in crate::services::stack) async fn start_node_directly(
 ) -> (ChangeResult<NodeRunResult>, Option<PathBuf>) {
     let log_path = log.path();
     let activity_notify = Arc::new(Notify::new());
-    let (feedback_tx, _forwarder_handle) = spawn_feedback_forwarder(
+    let (feedback_tx, forwarder) = spawn_feedback_forwarder(
         &ctx.feedback_publisher,
         LaunchFeedbackStep::RunningNode,
         &ctx.log,
@@ -246,8 +245,7 @@ pub(in crate::services::stack) async fn start_node_directly(
     )
     .await;
 
-    // Don't await _forwarder_handle: the node process is still running and
-    // output readers keep the internal channel alive.
+    forwarder.finish().await;
 
     (result, Some(log_path))
 }

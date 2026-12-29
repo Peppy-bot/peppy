@@ -2222,25 +2222,6 @@ async fn launch_scripted_node_above(
     .await
     .expect("launch should complete");
     let records = log_export::test_support::drain_records(&mut exported);
-    // The launch log gets the output of a node from a task of its own, which
-    // may still be writing when the result arrives.
-    let output: Vec<&str> = records
-        .iter()
-        .filter(|record| matches!(record.origin, log_export::LineOrigin::Captured(_)))
-        .map(|record| record.body.as_str())
-        .collect();
-    poll_until(
-        RESULT_TIMEOUT,
-        "the launch log should hold the output it relays",
-        || {
-            let launch_log = fs::read_to_string(&result.log_path).ok()?;
-            output
-                .iter()
-                .all(|line| launch_log.contains(line))
-                .then_some(())
-        },
-    )
-    .await;
     (result, records, started_core_node)
 }
 
@@ -2346,6 +2327,31 @@ async fn a_launch_relays_run_output_to_its_file() {
         .find(|record| record.body.contains(SCRIPT_OUTPUT))
         .expect("checked above");
     assert_eq!(run_record.identity.instance_id.as_deref(), Some("s1"));
+}
+
+/// The launch log holds a failed start in the order it happened: each line the
+/// node printed, then the failure. The process of the node prints a line and
+/// exits, and leaves a child that prints until the daemon kills the group, so
+/// lines are on their way to the launch log when the start ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_launch_logs_every_line_of_a_node_before_the_failure_of_its_start() {
+    const PRINTED: &str = "printed-by-the-node";
+    let print_and_fail = format!("echo {PRINTED}; yes {PRINTED} & exit 1");
+    let (result, _records, _core_node) = launch_scripted_node("true", &print_and_fail).await;
+    result.assert_failed(
+        PeppyFailureKind::AttemptFailed,
+        "failed to start node scripted_node:v1 instance s1",
+    );
+
+    let entries = log_entries(&result.log_path);
+    let failure = entries
+        .iter()
+        .position(|entry| entry.starts_with("Launch failed: "))
+        .expect("the launch log holds the failure");
+    let (before, after) = entries.split_at(failure);
+    let printed = |entries: &[String]| entries.iter().filter(|entry| *entry == PRINTED).count();
+    assert!(printed(before) > 0, "the launch log holds the output");
+    assert_eq!(printed(after), 0, "lines printed before the failure");
 }
 
 /// The entries of the log at `path`.

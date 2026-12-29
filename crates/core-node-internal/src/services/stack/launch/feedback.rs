@@ -7,6 +7,7 @@ use peppylib::messaging::ActionFeedbackPublisher;
 use std::sync::Arc;
 use tokio::sync::{Notify, mpsc};
 use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
 
 /// Writes `output` to the launch log and publishes it. A line with a
 /// `severity` is the launch log's own and is exported; a line with none is in
@@ -95,6 +96,44 @@ fn record_in_launch_log(log: &ActionLog, line: &FeedbackLine) {
     }
 }
 
+/// The task that forwards the feedback lines of one node action; see
+/// [`spawn_feedback_forwarder`].
+pub(in crate::services::stack) struct FeedbackForwarder {
+    task: JoinHandle<()>,
+    action_ended: CancellationToken,
+}
+
+impl FeedbackForwarder {
+    /// Waits until every sender is gone and each line they sent is forwarded.
+    pub(in crate::services::stack) async fn senders_gone(self) {
+        let _ = self.task.await;
+    }
+
+    /// Forwards each line sent before this call, and none that is sent after
+    /// it. For an action whose senders outlive it: the output readers of a
+    /// started node hold theirs for as long as the node runs.
+    pub(in crate::services::stack) async fn finish(self) {
+        self.action_ended.cancel();
+        let _ = self.task.await;
+    }
+}
+
+/// The next line to forward, or `None` once no line is left and either every
+/// sender is gone or the action has `ended`.
+async fn next_line(
+    feedback_rx: &mut mpsc::UnboundedReceiver<FeedbackLine>,
+    ended: &CancellationToken,
+) -> Option<FeedbackLine> {
+    tokio::select! {
+        biased;
+        () = ended.cancelled() => {
+            feedback_rx.close();
+            feedback_rx.recv().await
+        }
+        line = feedback_rx.recv() => line,
+    }
+}
+
 /// Spawns a feedback forwarding task that reads `FeedbackLine` values from the
 /// channel and publishes them as `LaunchFeedback` to the launch feedback topic.
 ///
@@ -115,21 +154,23 @@ fn record_in_launch_log(log: &ActionLog, line: &FeedbackLine) {
 /// `[<line_label>] <line>`, for an action whose output interleaves with
 /// another's.
 ///
-/// Returns the sender end (to pass into the process context) and a join handle
-/// for the consumer task. Drop the sender to signal completion, then await the
-/// handle to drain remaining messages.
+/// Returns the sender end (to pass into the process context) and the
+/// forwarder, which its caller ends before it reports the outcome of the
+/// action, so every line of the action comes before that report.
 pub(in crate::services::stack) fn spawn_feedback_forwarder(
     feedback_publisher: &ActionFeedbackPublisher,
     step: LaunchFeedbackStep,
     log: &ActionLog,
     activity_notify: Option<Arc<Notify>>,
     line_label: Option<String>,
-) -> (mpsc::UnboundedSender<FeedbackLine>, JoinHandle<()>) {
+) -> (mpsc::UnboundedSender<FeedbackLine>, FeedbackForwarder) {
     let (feedback_tx, mut feedback_rx) = mpsc::unbounded_channel::<FeedbackLine>();
     let publisher = feedback_publisher.clone();
     let log = log.clone();
-    let handle = tokio::spawn(async move {
-        while let Some(mut line) = feedback_rx.recv().await {
+    let action_ended = CancellationToken::new();
+    let ended = action_ended.clone();
+    let task = tokio::spawn(async move {
+        while let Some(mut line) = next_line(&mut feedback_rx, &ended).await {
             if let Some(notify) = &activity_notify {
                 notify.notify_one();
             }
@@ -154,7 +195,7 @@ pub(in crate::services::stack) fn spawn_feedback_forwarder(
             }
         }
     });
-    (feedback_tx, handle)
+    (feedback_tx, FeedbackForwarder { task, action_ended })
 }
 
 #[cfg(test)]
@@ -164,6 +205,29 @@ mod tests {
     use log_export::{LogExporter, LogKind, StackAction};
     use node_stack::Announcer;
     use node_stack::action_log::test_support::lines_without_time;
+
+    /// The sender stays alive, as that of a started node does.
+    #[tokio::test]
+    async fn an_action_that_ended_has_the_lines_sent_before_its_end_and_no_later_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let (exporter, _exported) = LogExporter::channel(None);
+        let log = ActionLog::create(dir.path(), "run.log", LogKind::Run, exporter).unwrap();
+        let (feedback_tx, mut feedback_rx) = mpsc::unbounded_channel();
+        let announcer = Announcer::new(log, feedback_tx);
+        let ended = CancellationToken::new();
+
+        announcer.line("first");
+        announcer.line("last");
+        ended.cancel();
+        let first = next_line(&mut feedback_rx, &ended).await;
+        announcer.line("after the end");
+        let last = next_line(&mut feedback_rx, &ended).await;
+        let after = next_line(&mut feedback_rx, &ended).await;
+
+        assert_eq!(first.expect("a line").line, "first");
+        assert_eq!(last.expect("a line").line, "last");
+        assert!(after.is_none(), "{after:?}");
+    }
 
     #[test]
     fn the_launch_log_holds_node_lines_without_exporting_them_and_no_progress_sample() {
