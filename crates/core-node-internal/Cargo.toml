@@ -120,7 +120,7 @@ auth = { workspace = true, features = ["test-support"] }
 container_e2e = []
 # The publish and the pull of container nodes against a real CNCF distribution
 # registry, whose `registry` binary PEPPY_TEST_REGISTRY_BIN names. Builds real
-# containers like `container_e2e`, and needs a peppy built with PEPPY_GIT_TAG.
+# containers like `container_e2e`.
 registry_e2e = []
 # Embed this crate's node-init templates, and the generator's, even in a debug
 # build. Needed by any test that runs a debug binary away from its build tree;

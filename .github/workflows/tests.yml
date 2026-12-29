@@ -292,9 +292,7 @@ jobs:
 
   # The publish of container nodes to an OCI registry and their pull, against
   # a CNCF distribution registry that each test starts. The core-node suite
-  # builds real containers as container-e2e does. Both suites need a peppy
-  # built with a release tag: a registry holds the artifacts of each peppy
-  # version under tags that name it.
+  # builds real containers as container-e2e does.
   registry-e2e:
     needs: changes
     if: needs.changes.outputs.registry_e2e == 'true'
@@ -303,7 +301,6 @@ jobs:
     permissions:
       contents: read
     env:
-      PEPPY_GIT_TAG: v0.0.0-registry-e2e
       DISTRIBUTION_VERSION: 3.1.2
       # sha256 of registry_3.1.2_linux_amd64.tar.gz, as the release of
       # github.com/distribution/distribution publishes it.

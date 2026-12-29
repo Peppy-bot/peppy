@@ -116,6 +116,7 @@ fn test_node_arguments() -> CoreNodeArguments {
         name_claim_settle: Duration::ZERO,
         time_source: TimeSource::System,
         reply_bounds: ReplyBounds::DEFAULT,
+        artifact_version: Err(NoArtifactVersion::Untagged),
     }
 }
 

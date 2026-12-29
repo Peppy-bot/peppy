@@ -31,9 +31,10 @@ use crate::services::repo::cache::{EntryOrigin, NodeCacheEntry, UNOWNED_REPO_ID}
 use crate::services::repo::exclude::ExclusionSet;
 use crate::services::repo::refresh::read_or_create_repos;
 use core_node_api::encoding::{
-    GitRepoRef, GitRepoRefError, OciRepository, OciRepositoryError, RepoSource,
+    ArtifactVersion, GitRepoRef, GitRepoRefError, OciRepository, OciRepositoryError, PeppyBuild,
+    RepoSource,
 };
-use daemon_config::consts::{PeppyDirs, peppy_build};
+use daemon_config::consts::{NoArtifactVersion, PeppyDirs, peppy_build};
 use serde_json::Value;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
@@ -45,6 +46,17 @@ pub(crate) const REPOS_FILE: &str = "repositories.json5";
 
 /// The file in `conf/` that lists the repositories and subtrees peppy skips.
 pub(crate) const EXCLUDED_REPOS_FILE: &str = "excluded_repositories.json5";
+
+/// Which content a peppy reads in a repository that holds the content of
+/// several peppy versions.
+#[derive(Debug, Clone)]
+pub(crate) struct ContentVersion {
+    /// What `@{peppy-release}` names in a git repository.
+    pub(crate) build: PeppyBuild,
+    /// The version of the artifacts it reads in an oci repository, or why it
+    /// reads none.
+    pub(crate) artifacts: Result<ArtifactVersion, NoArtifactVersion>,
+}
 
 /// `repository` for a count of one, `repositories` for any other count.
 pub(crate) fn repository_noun(count: usize) -> &'static str {

@@ -39,8 +39,9 @@ use config::{
     runtime::Name,
     schema::PeppySchema,
 };
+use core_node_api::encoding::ArtifactVersion;
 use core_node_api::{ActionId, ServiceId, TopicId};
-use daemon_config::consts::{PEPPY_GIT_TAG, PeppyDirs, peppy_build};
+use daemon_config::consts::{NoArtifactVersion, PEPPY_GIT_TAG, PeppyDirs, peppy_build};
 use futures::future::{BoxFuture, FutureExt, select_all, try_join_all};
 use names_generator2::get_random;
 use node_stack::NodeStack;
@@ -132,6 +133,11 @@ pub struct CoreNodeArguments {
     /// The bounds on the answers to the requests the daemon sends its nodes
     /// and the peer daemons: [`ReplyBounds::DEFAULT`] for a daemon.
     pub reply_bounds: ReplyBounds,
+    /// The version of the OCI registry artifacts that the daemon publishes
+    /// and pulls, or why it uses no registry:
+    /// [`artifact_version`](daemon_config::consts::artifact_version) for a
+    /// daemon.
+    pub artifact_version: std::result::Result<ArtifactVersion, NoArtifactVersion>,
 }
 
 impl CoreNodeArguments {
@@ -229,6 +235,8 @@ pub struct CoreNode {
     /// Settle window the boot presence claim holds its candidacy open before
     /// committing; see [`CoreNodeArguments::name_claim_settle`].
     name_claim_settle: Duration,
+    /// The content that the daemon reads in its repositories.
+    content_version: repo::ContentVersion,
     /// Daemon-global messaging mode + subscriber buffer sizes, read once at startup.
     /// Injected into every spawned node's runtime config (see `node::run`).
     peppy_config: daemon_config::peppy_config::PeppyConfig,
@@ -435,6 +443,10 @@ impl CoreNode {
         let name_claim_settle = arguments.name_claim_settle;
         let time_source = arguments.time_source.clone();
         let reply_bounds = arguments.reply_bounds;
+        let content_version = repo::ContentVersion {
+            build: peppy_build(),
+            artifacts: arguments.artifact_version.clone(),
+        };
 
         let node_config = NodeConfig {
             peppy_schema: PeppySchema::NodeV1,
@@ -477,6 +489,7 @@ impl CoreNode {
             .with_publish_settings(node_stack::PublishSettings {
                 repository: peppy_config.publish_repository.clone(),
                 config_source: daemon_config::peppy_config::config_source(&peppy_dirs),
+                version: content_version.artifacts.clone(),
             })
             .with_log_exporter(log_exporter)
             .with_time_source(time_source)
@@ -526,6 +539,7 @@ impl CoreNode {
             clock_publish_interval,
             heartbeat_interval,
             name_claim_settle,
+            content_version,
             peppy_config,
             namespace,
             host_addresses,
@@ -888,6 +902,7 @@ impl CoreNode {
                 self.instance_id(),
                 self.node_name(),
                 self.peppy_dirs.clone(),
+                self.content_version.artifacts.clone(),
                 ctx.raw_calls.clone(),
             )
             .boxed(),
@@ -897,6 +912,7 @@ impl CoreNode {
                 self.instance_id(),
                 self.node_name(),
                 self.peppy_dirs.clone(),
+                self.content_version.clone(),
                 ctx.raw_calls.clone(),
             )
             .boxed(),
@@ -914,6 +930,7 @@ impl CoreNode {
                 self.instance_id(),
                 self.node_name(),
                 self.peppy_dirs.clone(),
+                self.content_version.clone(),
                 ctx.raw_calls.clone(),
             )
             .boxed(),
@@ -1073,6 +1090,7 @@ impl CoreNode {
                 self.instance_id(),
                 self.node_name(),
                 self.peppy_dirs.clone(),
+                self.content_version.clone(),
                 ctx.raw_calls.clone(),
             )
             .boxed(),
@@ -1133,7 +1151,7 @@ impl CoreNode {
     async fn refresh_release_repositories_for_this_version(&self) {
         let outcome = repo::refresh_release_repositories_for_this_version(
             &self.peppy_dirs,
-            &peppy_build(),
+            &self.content_version,
             std::time::SystemTime::now(),
         )
         .await;

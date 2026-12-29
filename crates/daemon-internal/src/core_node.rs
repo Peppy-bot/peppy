@@ -201,6 +201,7 @@ impl CoreNodeRunner {
             name_claim_settle,
             time_source: core_node::TimeSource::System,
             reply_bounds: core_node::ReplyBounds::DEFAULT,
+            artifact_version: daemon_config::consts::artifact_version(),
         };
         // Fail fast with a clean operator-facing message (no backtrace) when a
         // runtime prerequisite is missing. The library reports this as an error

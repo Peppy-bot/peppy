@@ -803,10 +803,13 @@ async fn prepare_stack_publish(
     ctx: &StackChangeContext,
     request: &core_node_api::encoding::StackPublish,
 ) -> Result<PhasePublish, peppylib::messaging::Failure> {
-    let repository =
-        crate::services::node::publish::configured_repository(ctx.node_stack.publish_settings())
-            .map_err(precondition_failed)?;
-    daemon_config::consts::artifact_version().map_err(|e| precondition_failed(e.to_string()))?;
+    let settings = ctx.node_stack.publish_settings();
+    let repository = crate::services::node::publish::configured_repository(settings)
+        .map_err(precondition_failed)?;
+    settings
+        .version
+        .as_ref()
+        .map_err(|e| precondition_failed(e.to_string()))?;
     publish_stdout(
         ctx,
         format!(

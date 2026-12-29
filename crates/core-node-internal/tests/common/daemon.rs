@@ -10,7 +10,8 @@ use core_node::{
     CoreNode, CoreNodeArguments, CoreNodeConfig, HealthMonitorPolicy, ManualTime, ReplyBounds,
     RestartBackoff, SliceOwnership, TimeSource, TopicMonitorPolicy,
 };
-use daemon_config::consts::PeppyDirs;
+use core_node_api::encoding::{ArtifactVersion, OciRepository};
+use daemon_config::consts::{NoArtifactVersion, PeppyDirs};
 use daemon_config::launcher::LaunchValues;
 use node_stack::NodeStack;
 use peppylib::messaging::{MessengerHandle, ServiceAnswer, ServiceRequestContext};
@@ -185,11 +186,28 @@ fn default_node_arguments() -> CoreNodeArguments {
         name_claim_settle: Duration::ZERO,
         time_source: TimeSource::System,
         reply_bounds: ReplyBounds::DEFAULT,
+        artifact_version: Err(NoArtifactVersion::Untagged),
     }
 }
 
 pub(crate) async fn start_core_node_with_mock_messenger() -> StartedCoreNode {
     start_core_node_with_mock_messenger_on(new_test_data_dir()).await
+}
+
+/// Boots the core node on a mock messenger as a peppy whose release tag names
+/// the OCI registry artifacts of `version`.
+pub(crate) async fn start_core_node_with_mock_messenger_of_version(
+    version: ArtifactVersion,
+) -> StartedCoreNode {
+    let arguments = CoreNodeArguments {
+        artifact_version: Ok(version),
+        ..default_node_arguments()
+    };
+    start_mock_core_node(
+        arguments,
+        daemon_config::peppy_config::PeppyConfig::default(),
+    )
+    .await
 }
 
 /// Boots the core node on a data root the test prepared, for a test of what
@@ -303,16 +321,19 @@ pub(crate) async fn start_core_node_with_real_messenger_and_timeouts(
 }
 
 /// Variant of [`start_core_node_with_real_messenger_and_timeouts`] whose
-/// config names `publish_repository`, for the tests of the publish of
-/// container nodes to an OCI registry.
+/// config names `repository` as its publish repository, as a peppy whose
+/// release tag names the artifacts of `version`, for the tests of the publish
+/// of container nodes to an OCI registry.
 pub(crate) async fn start_core_node_publishing_to(
-    repository: core_node_api::encoding::OciRepository,
+    repository: OciRepository,
+    version: ArtifactVersion,
     node_startup_timeout: Duration,
     default_setup_timeout: SetupTimeout,
 ) -> StartedCoreNode {
     let mut args = default_node_arguments();
     args.node_startup_timeout = node_startup_timeout;
     args.default_setup_timeout = default_setup_timeout;
+    args.artifact_version = Ok(version);
     start_real_core_node_with(
         args,
         daemon_config::peppy_config::LocalNodesTopology::Peer,
@@ -335,7 +356,7 @@ async fn start_real_core_node(
 async fn start_real_core_node_with(
     node_arguments: CoreNodeArguments,
     topology: daemon_config::peppy_config::LocalNodesTopology,
-    publish_repository: Option<core_node_api::encoding::OciRepository>,
+    publish_repository: Option<OciRepository>,
 ) -> StartedCoreNode {
     let (data_dir, peppy_dirs) = init_test_data_dir();
     let mut instance = pmi::HonezAdapter::start_router_ephemeral_in_mode(

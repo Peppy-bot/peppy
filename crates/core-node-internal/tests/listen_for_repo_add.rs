@@ -6,7 +6,7 @@ use common::{
 };
 use config::failure_kind::PeppyFailureKind;
 use core_node::repositories_list_path;
-use core_node_api::encoding::{GitRepoRef, RepoAddRequest};
+use core_node_api::encoding::{ArtifactVersion, GitRepoRef, OciRepository, RepoAddRequest};
 
 /// Assert the most recently appended repo got the next-available id:
 /// exactly `max(other_ids) + 1`. Avoids hardcoding a specific value, which
@@ -514,36 +514,42 @@ async fn listen_for_repo_add_derived_id_out_of_range_fails() {
     }
 }
 
-/// An oci repository holds the artifacts of each peppy version under tags
-/// that name it, so only a build with a release tag adds one. A tagged build
-/// writes the entry with its URL and no `ref`.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn listen_for_repo_add_oci_needs_a_release_tag() {
-    let started = start_core_node_with_mock_messenger().await;
-    let repository =
-        core_node_api::encoding::OciRepository::parse("oci://ghcr.io/acme/peppy-nodes").unwrap();
-    let request = RepoAddRequest::new_oci(repository);
+/// The oci repository of the two tests below.
+const OCI_REPOSITORY: &str = "oci://ghcr.io/acme/peppy-nodes";
 
-    if daemon_config::consts::PEPPY_GIT_TAG.is_none() {
-        let failure = common::poll_core_node_failure(&started, &request).await;
-        common::assert_failure_kind(&failure, PeppyFailureKind::PreconditionFailed);
-        assert!(
-            failure.message().contains("without a release tag"),
-            "{}",
-            failure.message()
-        );
-        let repos = read_json5_array(&repositories_list_path(&started.peppy_dirs));
-        assert!(
-            repos.iter().all(|e| e["type"] != "oci"),
-            "a refused entry must not be persisted: {repos:?}"
-        );
-        return;
-    }
-    poll_core_node(&started, &request).await;
+fn add_oci_repository() -> RepoAddRequest {
+    RepoAddRequest::new_oci(OciRepository::parse(OCI_REPOSITORY).expect("an oci repository"))
+}
+
+/// An oci repository holds the artifacts of each peppy version under tags
+/// that name it, so a peppy without a release tag adds none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn listen_for_repo_add_refuses_an_oci_repository_without_a_release_tag() {
+    let started = start_core_node_with_mock_messenger().await;
+    let failure = common::poll_core_node_failure(&started, &add_oci_repository()).await;
+    common::assert_failure_kind(&failure, PeppyFailureKind::PreconditionFailed);
+    assert!(
+        failure.message().contains("without a release tag"),
+        "{}",
+        failure.message()
+    );
     let repos = read_json5_array(&repositories_list_path(&started.peppy_dirs));
-    let last = repos.last().unwrap();
+    assert!(
+        repos.iter().all(|e| e["type"] != "oci"),
+        "a refused entry must not be persisted: {repos:?}"
+    );
+}
+
+/// A peppy with a release tag writes the entry with its URL and no `ref`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn listen_for_repo_add_writes_an_oci_repository_with_a_release_tag() {
+    let version = ArtifactVersion::parse(common::TEST_ARTIFACT_VERSION).expect("version");
+    let started = common::start_core_node_with_mock_messenger_of_version(version).await;
+    poll_core_node(&started, &add_oci_repository()).await;
+    let repos = read_json5_array(&repositories_list_path(&started.peppy_dirs));
+    let last = repos.last().expect("the added entry");
     assert_eq!(last["type"], "oci");
-    assert_eq!(last["url"], "oci://ghcr.io/acme/peppy-nodes");
+    assert_eq!(last["url"], OCI_REPOSITORY);
     assert!(last.get("ref").is_none(), "{last}");
     assert_last_got_next_id(&repos);
 }

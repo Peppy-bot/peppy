@@ -2,8 +2,8 @@ use crate::Result;
 use crate::services::raw_calls::RawCallGate;
 use crate::services::repo::refresh::reindex_after_change;
 use crate::services::repo::{
-    EXCLUDED_REPOS_FILE, has_entry_with_identity, normalize_repo_entries, parse_repo_entry,
-    repo_entry_id, repo_source_to_json, source_identity, write_repo_entries,
+    ContentVersion, EXCLUDED_REPOS_FILE, has_entry_with_identity, normalize_repo_entries,
+    parse_repo_entry, repo_entry_id, repo_source_to_json, source_identity, write_repo_entries,
 };
 use crate::services::response::{failure, into_service_answer};
 use config::failure_kind::PeppyFailureKind;
@@ -26,6 +26,7 @@ pub(crate) async fn listen_for_repo_exclude(
     instance_id: &str,
     node_name: &str,
     peppy_dirs: PeppyDirs,
+    content_version: ContentVersion,
     raw_calls: RawCallGate,
 ) -> Result<JoinHandle<Result<()>>> {
     let mut endpoint = ServiceMessenger::listen(
@@ -41,7 +42,11 @@ pub(crate) async fn listen_for_repo_exclude(
         endpoint
             .handle_requests(
                 raw_calls.guard(ServiceId::RepoExclude.name(), move |context| {
-                    handle_repo_exclude_request(context, peppy_dirs.clone())
+                    handle_repo_exclude_request(
+                        context,
+                        peppy_dirs.clone(),
+                        content_version.clone(),
+                    )
                 }),
             )
             .await
@@ -54,12 +59,13 @@ pub(crate) async fn listen_for_repo_exclude(
 async fn handle_repo_exclude_request(
     context: ServiceRequestContext,
     peppy_dirs: PeppyDirs,
+    content_version: ContentVersion,
 ) -> ServiceAnswer {
     exclude_repository(&context, &peppy_dirs)?;
 
     // The exclusion itself already landed; the report says whether the
     // re-read that makes it take effect worked.
-    let response = match reindex_after_change(&peppy_dirs).await {
+    let response = match reindex_after_change(&peppy_dirs, content_version).await {
         Some(report) => {
             warn!("Re-indexing after the exclusion reported problems: {report}");
             RepoExcludeResponse::with_refresh_report(report)
