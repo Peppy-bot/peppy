@@ -442,7 +442,8 @@ impl<P: WritePorts> WriteAuthority<P> {
         join_all(endpoints.iter().map(async |endpoint| {
             let progress = self.progress_of(endpoint);
             let mut progress = progress.lock().await;
-            self.announce(&mut progress, endpoint).await;
+            let state = self.book().state(endpoint);
+            self.announce(&mut progress, endpoint, &state).await;
         }))
         .await;
     }
@@ -557,7 +558,8 @@ impl<P: WritePorts> WriteAuthority<P> {
             let mut progress = progress.lock().await;
             // A link that was being made when the call came is made by now.
             self.book().unlink_all(endpoint);
-            self.announce(&mut progress, endpoint).await;
+            let state = self.book().state(endpoint);
+            self.announce(&mut progress, endpoint, &state).await;
         }))
         .await;
     }
@@ -713,7 +715,9 @@ impl<P: WritePorts> WriteAuthority<P> {
 
     /// Brings the device and the followers to the state of the book. A turn is
     /// announced once the device took it, and its end before the device
-    /// confirms it.
+    /// confirms it. A change of the book that comes meanwhile is left to the
+    /// call that made it, so that nobody hears of an end before the device is
+    /// told of it.
     async fn settle(
         &self,
         progress: &mut Progress,
@@ -721,7 +725,7 @@ impl<P: WritePorts> WriteAuthority<P> {
     ) -> Result<(), String> {
         let state = self.book().state(endpoint);
         if state.turn.is_none() {
-            self.announce(progress, endpoint).await;
+            self.announce(progress, endpoint, &state).await;
         }
         if self.book().is_offered(endpoint) && progress.confirmed != Some(state.sequence) {
             self.ports
@@ -735,18 +739,22 @@ impl<P: WritePorts> WriteAuthority<P> {
                 })?;
             progress.confirmed = Some(state.sequence);
         }
-        self.announce(progress, endpoint).await;
+        self.announce(progress, endpoint, &state).await;
         Ok(())
     }
 
-    /// Tells the followers the state of the book when it changed.
-    async fn announce(&self, progress: &mut Progress, endpoint: &ContractEndpoint) {
-        let state = self.book().state(endpoint);
-        if progress.announced.as_ref() == Some(&state) {
+    /// Tells the followers `state` when it is not what they were told last.
+    async fn announce(
+        &self,
+        progress: &mut Progress,
+        endpoint: &ContractEndpoint,
+        state: &EndpointState,
+    ) {
+        if progress.announced.as_ref() == Some(state) {
             return;
         }
-        self.ports.announce(endpoint, &state).await;
-        progress.announced = Some(state);
+        self.ports.announce(endpoint, state).await;
+        progress.announced = Some(state.clone());
     }
 }
 

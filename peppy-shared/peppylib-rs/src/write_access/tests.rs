@@ -54,6 +54,8 @@ struct World {
     refusals: Mutex<HashMap<String, String>>,
     /// Every device answers about a writer once it can read this.
     admission: tokio::sync::RwLock<()>,
+    /// Every device takes a state once it can read this.
+    installation: tokio::sync::RwLock<()>,
     /// The devices that do not answer an install.
     deaf: Mutex<HashSet<String>>,
     told: Mutex<Vec<(ContractEndpoint, EndpointState)>>,
@@ -114,6 +116,7 @@ impl WritePorts for Ports {
         endpoint: &ContractEndpoint,
         state: &EndpointState,
     ) -> std::result::Result<(), String> {
+        let _takes = self.0.installation.read().await;
         if self
             .0
             .deaf
@@ -993,6 +996,36 @@ async fn an_end_that_the_device_does_not_confirm_blocks_the_next_turn() {
     authority.release(&base(), &headset, 1).await.unwrap();
     let turn = granted(&authority.acquire(&base(), &console, 2).await);
     assert!(world.gate(&base()).take(Some(turn)).is_some());
+}
+
+#[tokio::test]
+async fn an_end_during_an_install_is_told_to_the_device_before_a_query_hears_of_it() {
+    let base = base();
+    let (world, authority) = running_robot().await;
+    let navigator = writer("navigator");
+    authority
+        .link(&base, &navigator, WHILE_LINKED)
+        .await
+        .unwrap();
+
+    // The device hears that no consumer is reachable; the writer keeps its turn.
+    authority.consumers_lost("cn-navigator");
+    let held_back = world.installation.write().await;
+    let mut settling = authority.keep_settled().boxed();
+    assert!(settling.as_mut().now_or_never().is_none());
+    let mut asked = authority.state(&base).boxed();
+    assert!(asked.as_mut().now_or_never().is_none());
+    let mut unlink = authority.unlink(&base, &navigator).boxed();
+    assert!(unlink.as_mut().now_or_never().is_none());
+
+    drop(held_back);
+    assert!(settling.as_mut().now_or_never().is_none());
+    let told = asked.await.turn.map(|turn| turn.writer);
+    assert_eq!(told.as_ref(), Some(&navigator));
+    assert_eq!(world.gate(&base).writer(), told);
+    unlink.await.unwrap();
+    assert_eq!(holder(&authority).await, None);
+    assert_eq!(world.gate(&base).writer(), None);
 }
 
 #[tokio::test]
