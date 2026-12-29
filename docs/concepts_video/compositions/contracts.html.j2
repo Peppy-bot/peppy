@@ -155,7 +155,8 @@
       {{ floor(id ~ "-two-way-floor", 96, 360, 1728, 570) }}
       {% call art() %}
       {{ link("arm-measures", "orange", "M1492 792H1220") }}
-      {{ link("joystick-reads", "orange", "M700 778C610 778 610 672 520 672") }}
+      {{ link("headset-reads", "orange", "M700 764C610 764 610 510 520 510") }}
+      {{ link("joystick-reads", "orange", "M700 785C610 785 610 690 520 690") }}
       {{ link("recorder-reads", "orange", "M700 806C610 806 610 830 520 830") }}
       {{ link("arm-obeys", "purple", "M1216 597H1474") }}
       {{ link("drives-1", "purple", "M516 628C606 628 606 612 696 612") }}
@@ -180,9 +181,9 @@
         <div class="label mono" style="left: 136px; top: {{ recorder_row - 24 }}px; font-weight: 600">{{ two_way.recorder }}</div>
         {{ node(id ~ "-recorder-disc", "recorder", "blue", 430, recorder_row, "", disc=140, w=140) }}
       </div>
-      {{ verdict(id ~ "-driver-1", true, 576, 590, 60) }}
-      {{ verdict(id ~ "-refused-mark", false, 576, 491, 60) }}
-      {{ verdict(id ~ "-driver-2", true, 576, 491, 60) }}
+      {{ verdict(id ~ "-driver-1", true, 526, 598, 56) }}
+      {{ verdict(id ~ "-refused-mark", false, 526, 434, 56) }}
+      {{ verdict(id ~ "-driver-2", true, 526, 434, 56) }}
       {{ verdict(id ~ "-receives", true, 576, 788, 60) }}
     </div>
     {% endcall %}
@@ -266,14 +267,15 @@
       M.flow(tl, `${ID}-arm-obeys`, M.within(at.commands, 0.6), DURATION);
 
       M.pop(tl, `${ID}-driver-1`, M.within(at.one_controller, 0.12));
-      M.enter(tl, `${ID}-controller-2`, M.within(at.one_controller, 0.34), { from: { x: -60 } });
+      M.enter(tl, `${ID}-controller-2`, M.within(at.one_controller, 0.3), { from: { x: -60 } });
+      M.flow(tl, `${ID}-headset-reads`, M.within(at.one_controller, 0.36), DURATION);
       M.flow(tl, `${ID}-refused`, M.within(at.one_controller, 0.42), DURATION);
       M.pop(tl, `${ID}-refused-mark`, M.within(at.one_controller, 0.5));
       M.leave(tl, [`${ID}-drives-1`, `${ID}-driver-1`, `${ID}-refused`, `${ID}-refused-mark`], LETS_GO);
       M.flow(tl, `${ID}-drives-2`, LETS_GO, DURATION);
       M.pop(tl, `${ID}-driver-2`, LETS_GO);
 
-      M.leave(tl, [`${ID}-drives-2`, `${ID}-driver-2`, `${ID}-arm-obeys`, `${ID}-joystick-reads`], NOBODY_DRIVES);
+      M.leave(tl, [`${ID}-drives-2`, `${ID}-driver-2`, `${ID}-arm-obeys`, `${ID}-headset-reads`, `${ID}-joystick-reads`], NOBODY_DRIVES);
       gsap.set([`${ID}-controller-off-1`, `${ID}-controller-off-2`], { opacity: 0 });
       M.swap(tl, [`${ID}-controller-off-1`, `${ID}-controller-off-2`], true, NOBODY_DRIVES);
       M.pop(tl, `${ID}-receives`, M.within(at.no_controller, 0.7));

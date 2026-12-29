@@ -953,7 +953,7 @@ ros2_steps = [
   "`ros2 launch <package> <launch file>`",
 ]
 note = "A launcher of another repository adds two commands before the launch."
-one_tool = "One command line"
+one_tool = "Two steps with one tool"
 
 # ---------------------------------------------------------------------------
 
