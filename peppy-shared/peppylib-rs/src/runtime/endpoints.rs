@@ -184,6 +184,7 @@ impl AnnouncedEndpoints {
 mod tests {
     use super::*;
     use std::assert_matches;
+    use std::net::Ipv4Addr;
     use tokio::net::TcpSocket;
 
     fn declared(labels: &[&str]) -> AnnouncedEndpoints {
@@ -332,24 +333,29 @@ mod tests {
         (listener, address)
     }
 
-    /// A port that is free for the listener that asks for it, while the
-    /// returned socket lives. The socket sets `SO_REUSEADDR` and never
+    /// A loopback port that is free for the listener that asks for it, while
+    /// the returned socket lives. The socket sets `SO_REUSEADDR` and never
     /// listens: Linux gives its port to no socket that lets the system pick,
     /// and to one listener that names the port, since `TcpListener::bind`
-    /// sets the option too. A port that is taken and let go has no such
+    /// sets the option too. The socket holds the port on every address,
+    /// because macOS refuses the listener an address that is bound already,
+    /// whatever the option. A port that is taken and let go has no such
     /// guard, and another test can get it.
     fn reserved() -> (TcpSocket, SocketAddr) {
         let socket = TcpSocket::new_v4().expect("a TCP socket opens");
         socket.set_reuseaddr(true).expect("SO_REUSEADDR is set");
         socket
-            .bind(loopback(ANY_PORT))
+            .bind(SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), ANY_PORT))
             .expect("an operating-system port is always available");
-        let address = socket.local_addr().expect("a bound socket has an address");
-        (socket, address)
+        let port = socket
+            .local_addr()
+            .expect("a bound socket has an address")
+            .port();
+        (socket, loopback(port))
     }
 
     fn loopback(port: u16) -> SocketAddr {
-        SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), port)
+        SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port)
     }
 
     #[tokio::test]
