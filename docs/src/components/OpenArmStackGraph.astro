@@ -6,25 +6,25 @@
  * simulation, and the arrows are the links between them:
  *
  *   alpha_commander_inst (the browser panel) streams targets down to alpha_backbone_inst,
- *   alpha_backbone_inst holds four limb pairs with simulation_inst (the MuJoCo
- *   simulation, a stack instance), an arm and a gripper per side, on the
- *   simulation's arms and grippers slots, and alpha_init_inst joins the robot
+ *   alpha_backbone_inst holds four contract links to simulation_inst (the MuJoCo
+ *   simulation, a stack instance), an arm and a gripper per side, to the named
+ *   endpoints of the simulation's arms and grippers slots. Each link carries the
+ *   commands down and the measured state back. alpha_init_inst joins the robot
  *   into simulation_inst with its model and reports it ready up to the
  *   backbone once the simulation stands every limb.
  *
  * Node positions form a T-pose: panel on top, backbone as the torso, the
- * initializer on the spine, and the engine at the base. The four pairs are the
- * limbs: each side's arm pair runs out along the shoulder beam and down the
- * forearm into the engine, with its gripper pair inside it. A faint chassis
+ * initializer on the spine, and the engine at the base. The four links are the
+ * limbs: each side's arm link runs out along the shoulder beam and down the
+ * forearm into the engine, with its gripper link inside it. A faint chassis
  * (head housing, spine, torso plate, shoulder beam, forearms) sits behind the
  * nodes to sell the silhouette. The drawing has no crossings.
  *
- * Deliberately not drawn: the commander's four observed_* links (it watches
- * each limb pair's measured state on the backbone). They would run beside the
- * command path and bury it; the caption covers them instead. Keep the node and
- * link set in step with launchers-hub/openarm_simulation.json5, its
- * mujoco option and the openarm_sim fragment's web_commander option, if
- * those change.
+ * Deliberately not drawn: the commander's four observed_* links (it reads the
+ * measured state of each limb from the simulation). They would bury the command
+ * path; the caption covers them instead. Keep the node and link set in step with
+ * launchers-hub/openarm_simulation.json5, its mujoco option and the openarm_sim
+ * fragment's web_commander option, if those change.
  */
 const t = Astro.locals.t;
 const ariaLabel = t('peppy.stackGraph.ariaLabel');
@@ -72,9 +72,9 @@ const pauseAnimation = t('peppy.stackGraph.pauseAnimation');
 		</defs>
 
 		<!-- Faint chassis behind the nodes: head housing, spine, torso plate,
-		     shoulder beam, and a forearm on each side between its two pairs. The
+		     shoulder beam, and a forearm on each side between its two links. The
 		     limbs stand wide enough for alpha_init_inst's label to clear the inner
-		     pair on its side. -->
+		     link on its side. -->
 		<g class="stack-graph__chassis" fill="none">
 			<rect x="276" y="2" width="108" height="108" rx="26" stroke-width="2"></rect>
 			<line x1="330" y1="112" x2="330" y2="424" stroke-width="14" stroke-linecap="round"></line>
@@ -95,8 +95,8 @@ const pauseAnimation = t('peppy.stackGraph.pauseAnimation');
 		</g>
 
 		<!-- Engine links: the initializer's join straight down the spine, and the
-		     backbone's four limb pairs out along the shoulders and down into the
-		     engine, the arm pair outside its side's gripper pair. -->
+		     backbone's four limb links out along the shoulders and down into the
+		     engine, the arm link outside its side's gripper link. -->
 		<g class="stack-graph__links stack-graph__links--engine">
 			<line x1="330" y1="332" x2="330" y2="392"></line>
 			<path d="M306,175 C248,195 162,205 162,250 L162,352 C162,396 232,418 302,419"></path>

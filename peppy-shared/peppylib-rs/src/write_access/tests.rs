@@ -8,13 +8,13 @@ use crate::error::Error;
 use crate::runtime::CancellationToken;
 use LinkAccess::Read;
 use config::runtime::{EndpointRef, Name};
-use config::write_access::{EndpointState, ProcessId};
+use config::write_access::{EndpointState, ProcessId, WriteTurn};
 use core_node_api::encoding::WriteAcquireResponse;
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Barrier, Mutex};
 use tokio::sync::{mpsc, watch};
 
 const EPOCH: u64 = 1_000;
@@ -1521,6 +1521,49 @@ async fn a_late_notice_of_an_earlier_daemon_does_not_replace_the_state() {
         tokio::task::yield_now().await;
     }
     assert!(grant.is_active());
+}
+
+/// The answer to a call and a notice of the daemon come on two threads.
+#[tokio::test(start_paused = true)]
+async fn of_two_states_that_come_at_once_the_later_one_gives_the_turn() {
+    const ROUNDS: u64 = 30_000;
+    let (world, authority) = running_robot().await;
+    let line = Line::new(&world, &authority);
+    let (news, _tell) = line.news(&base());
+    let follow = WriteFollow::start(base(), Arc::new(Daemon(line)), news);
+    assert!(follow.wait_asked().await);
+    let state = |sequence, turn| EndpointState {
+        epoch: EPOCH + 1,
+        sequence,
+        group: 0,
+        standing: Standing::Offered,
+        linked: true,
+        turn,
+    };
+    let turn_of = |round| WriteTurn {
+        id: TurnId::new(round + 1).unwrap(),
+        writer: writer("headset"),
+        access: WriteAccess::OnDemand,
+    };
+    let together = Barrier::new(2);
+    std::thread::scope(|threads| {
+        threads.spawn(|| {
+            for round in 0..ROUNDS {
+                together.wait();
+                follow.learn(state(2 * round, None));
+                together.wait();
+            }
+        });
+        let turn = follow.turn();
+        let mut lost = 0;
+        for round in 0..ROUNDS {
+            together.wait();
+            follow.learn(state(2 * round + 1, Some(turn_of(round))));
+            together.wait();
+            lost += usize::from(*turn.borrow() != Some(turn_of(round)));
+        }
+        assert_eq!(lost, 0, "turns replaced by the state before them");
+    });
 }
 
 #[tokio::test(start_paused = true)]

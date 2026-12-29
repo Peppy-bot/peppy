@@ -45,10 +45,10 @@
   "peppy.switchToDark": "切換至深色主題",
   "peppy.switchToLight": "切換至淺色主題",
   "peppy.languageLabel": "語言",
-  "peppy.stackGraph.ariaLabel": "使用 mujoco 選項之 openarm_simulation 啟動器的節點圖，以雙臂機器人形式繪製。瀏覽器控制面板 alpha_commander_inst 位於頂部，向下串流指令至協調器 alpha_backbone_inst。backbone 與底部的 MuJoCo 模擬 simulation_inst 之間維持四組肢體配對：每側各有一組手臂配對與一組夾爪配對，沿著肩部向下連至模擬環境。脊柱上的 alpha_init_inst 將機器人加入模擬環境，並在所有肢體就緒後向 backbone 回報。每組配對會反向串流量測狀態，控制面板則在 backbone 上觀察這四組配對。",
+  "peppy.stackGraph.ariaLabel": "使用 mujoco 選項之 openarm_simulation 啟動器的節點圖，以雙臂機器人形式繪製。瀏覽器控制面板 alpha_commander_inst 位於頂部，向下串流指令至協調器 alpha_backbone_inst。backbone 與底部的 MuJoCo 模擬 simulation_inst 之間維持四條肢體連結：每側各有一條手臂連結與一條夾爪連結，沿著肩部向下連至模擬環境。脊柱上的 alpha_init_inst 將機器人加入模擬環境，並在所有肢體就緒後向 backbone 回報。每條肢體連結會反向串流量測狀態，控制面板則從模擬環境讀取相同的量測狀態。",
   "peppy.stackGraph.legendCommands": "指令",
   "peppy.stackGraph.legendReadiness": "就緒通知",
   "peppy.stackGraph.legendEngineLinks": "引擎連線",
-  "peppy.stackGraph.caption": "每組肢體配對會反向串流量測狀態；控制面板在 backbone 上觀察這四組配對。",
+  "peppy.stackGraph.caption": "每條肢體連結會反向串流量測狀態；控制面板從模擬環境讀取相同的量測狀態。",
   "peppy.stackGraph.pauseAnimation": "暫停動畫"
 }

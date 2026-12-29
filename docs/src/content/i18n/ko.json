@@ -45,10 +45,10 @@
   "peppy.switchToDark": "다크 테마로 전환",
   "peppy.switchToLight": "라이트 테마로 전환",
   "peppy.languageLabel": "언어",
-  "peppy.stackGraph.ariaLabel": "mujoco 옵션이 적용된 openarm_simulation 런처의 노드 그래프로, 양팔 로봇 형태로 그려져 있습니다. 상단의 브라우저 제어 패널인 alpha_commander_inst가 조정자인 alpha_backbone_inst로 명령을 스트리밍합니다. backbone은 하단의 MuJoCo 시뮬레이션인 simulation_inst와 네 개의 팔다리 쌍(양쪽 각 팔 쌍과 그리퍼 쌍)을 유지하며, 어깨를 따라 시뮬레이션으로 이어집니다. 척추 위치의 alpha_init_inst가 로봇을 시뮬레이션에 합류시키고 준비 완료를 backbone에 보고합니다. 각 쌍은 측정된 상태를 반대 방향으로 스트리밍하며, 패널은 backbone에서 네 쌍을 관찰합니다.",
+  "peppy.stackGraph.ariaLabel": "mujoco 옵션이 적용된 openarm_simulation 런처의 노드 그래프로, 양팔 로봇 형태로 그려져 있습니다. 상단의 브라우저 제어 패널인 alpha_commander_inst가 조정자인 alpha_backbone_inst로 명령을 스트리밍합니다. backbone은 하단의 MuJoCo 시뮬레이션인 simulation_inst에 네 개의 팔다리 링크(양쪽 각각 팔 링크와 그리퍼 링크)를 유지하며, 이 링크는 어깨를 따라 시뮬레이션으로 이어집니다. 척추 위치의 alpha_init_inst가 로봇을 시뮬레이션에 합류시키고 준비 완료를 backbone에 보고합니다. 각 팔다리 링크는 측정된 상태를 반대 방향으로 스트리밍하며, 패널은 같은 측정 상태를 시뮬레이션에서 읽습니다.",
   "peppy.stackGraph.legendCommands": "명령",
   "peppy.stackGraph.legendReadiness": "준비 완료",
   "peppy.stackGraph.legendEngineLinks": "엔진 연결",
-  "peppy.stackGraph.caption": "각 팔다리 쌍은 측정된 상태를 반대 방향으로 스트리밍하며, 패널은 backbone에서 네 쌍을 관찰합니다.",
+  "peppy.stackGraph.caption": "각 팔다리 링크는 측정된 상태를 반대 방향으로 스트리밍하며, 패널은 같은 측정 상태를 시뮬레이션에서 읽습니다.",
   "peppy.stackGraph.pauseAnimation": "애니메이션 일시 정지"
 }
