@@ -24,7 +24,8 @@ pub use services::repo::cache::{
 };
 pub use services::repo::descriptions::{CachedDescriptions, FieldDescription, MemberDescriptions};
 pub use services::repo::index::{
-    IndexDrift, IndexError, RepoConflict, check_repository_index, publish_repository_index,
+    BrokenPath, IndexDrift, IndexError, RepoConflict, check_repository_index,
+    publish_repository_index,
 };
 pub use services::repo::{
     Consumer, Implementer, IndexedNode, InitOutcome, MatchedItem, PinStatus, PublishedDoc,

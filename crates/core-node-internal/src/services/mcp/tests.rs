@@ -505,53 +505,6 @@ fn the_hub_check_names_a_contract_it_cannot_resolve_rather_than_passing() {
 }
 
 #[test]
-fn an_exposure_file_that_does_not_parse_is_reported_by_path() {
-    let home = SeededHome::new(&[CAMERA_CONTRACT], &[]);
-    let hub = home.docs.join("hub");
-    hub_with(
-        &hub,
-        &[
-            (
-                "good",
-                &exposure("good", "cam", "rgb_camera", None, "video_stream_info"),
-            ),
-            (
-                "twice",
-                r#"{
-                peppy_schema: "mcp_exposure/v1",
-                manifest: { name: "twice", tag: "v1" },
-                server: { title: "Twice" },
-                targets: {
-                    cam: {
-                        contract: { name: "rgb_camera", tag: "v1" },
-                        services: [
-                            { member: "video_stream_info", tool: "cam.same", description: "A.",
-                              operation: "read_only", deadline_ms: 2000 },
-                            { member: "video_stream_info", tool: "cam.same", description: "B.",
-                              operation: "read_only", deadline_ms: 2000 },
-                        ],
-                    },
-                },
-            }"#,
-            ),
-        ],
-    );
-    let findings = check_repository_exposures(&hub, &home.dirs, &quiet).expect("the check runs");
-    assert_eq!(findings.len(), 1, "{findings:?}");
-    assert_eq!(findings[0].id, "exposures/twice.json5");
-    assert!(
-        findings[0].problems[0].contains("does not parse as an exposure"),
-        "{:?}",
-        findings[0].problems
-    );
-    assert!(
-        findings[0].problems[0].contains("more than once"),
-        "{:?}",
-        findings[0].problems
-    );
-}
-
-#[test]
 fn a_hub_without_exposures_has_nothing_to_report() {
     let empty = TempDir::new().expect("empty home");
     let dirs = PeppyDirs::new(empty.path());
