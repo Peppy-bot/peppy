@@ -11,7 +11,7 @@
 #     replaced a stack. Daemons never negotiate among themselves.
 #
 #   * RELATIONSHIP NOTIFICATIONS, which flow at runtime between the daemon that
-#     owns an instance and daemons that hold a relationship with it. These are
+#     owns an instance and the daemons that watch it. These are
 #     best-effort and idempotent by construction: the owning daemon stays
 #     authoritative and the notification only reports what already happened, so
 #     a dropped one degrades to staleness rather than to disagreement.
@@ -32,7 +32,7 @@ struct ParticipantReserveRequest {
     coordinatorCoreNode @1 :Text;
     # JSON5-encoded `DeploymentPins`, one per deployment placed on this
     # participant: the root node's pin plus the pin of every transitive node
-    # dependency and every contract and pairing document in its closure. The
+    # dependency and every contract document in its closure. The
     # coordinator resolves the whole launch once and every participant runs
     # exactly those bytes, so a participant's own cache freshness, repository
     # priorities and exclusions never influence a federated launch. The
@@ -106,14 +106,6 @@ struct ParticipantSliceBeginRequest {
     # `true` adds to a slice of the same launch the participant already holds,
     # as a join does; `false` replaces whatever slice it holds.
     append @2 :Bool;
-    lifecycleWatchers @3 :List(InstanceWatchers);
-}
-
-# The machines watching one local source instance: the complete set, sent
-# once per slice change.
-struct InstanceWatchers {
-    instanceId @0 :Text;
-    coreNodes @1 :List(Text);
 }
 
 # The reply of a participant that began its slice: what it created on the
@@ -147,15 +139,8 @@ struct ParticipantSetsUpdateRequest {
 struct SlotSet {
     instanceId @0 :Text;
     linkId @1 :Text;
-    members :union {
-        # Discriminant zero: a message that never set `members` decodes as
-        # `unset`, which the decoder refuses.
-        unset @2 :Void;
-        # A producer-binding slot's members, in plan order.
-        producers @3 :List(BoundMember);
-        # An observer slot's observed pairings, in plan order.
-        observed @4 :List(ObservationMember);
-    }
+    # The slot's members, in plan order.
+    producers @2 :List(BoundMember);
 }
 
 # One member of a producer-binding slot: the producer instance and the copy
@@ -169,38 +154,15 @@ struct BoundMember {
     # refuses a set that names one without the other.
 }
 
-# One pairing an observer slot taps: the source instance and its pairing slot.
-# Identical to `node.capnp:ObservationMember`, restated because each schema file
-# is compiled on its own.
-struct ObservationMember {
-    source @0 :InstanceAddress;
-    sourceLinkId @1 :Text;
-    # The pair's other end when the member is pinned to one pair. Absent, the
-    # member observes every pair of the source's slot.
-    peer @2 :ObservedPeer;
-}
-
-# One pair's other end, as an observed member names it. Identical to
-# `node.capnp:ObservedPeer`, restated because each schema file is compiled on
-# its own.
-struct ObservedPeer {
-    instance @0 :InstanceAddress;
-    linkId @1 :Text;
-}
-
 # The reply of a federation exchange that the receiver did. Shared by
-# `pair_commit`, `participant_release`, `participant_instances_remove` and
+# `participant_release`, `participant_instances_remove` and
 # `participant_sets_update`: delivery of the reply is the acknowledgement,
 # and the verb is the service name.
 #
 # A receiver that does not do it gives an error reply, with a failure kind
-# and a message, and the refusal is load-bearing, not decoration. A
-# `pair_commit` refusal makes the sender revert its own half, so a pair is
-# never left established on one machine and absent on the other; its kind
-# `resource_unavailable` says the receiver's slot is starting a restart or
-# has no process to pair, or its own node did not take the delivery, so the
-# pair may be asked for again later. A `participant_release` refusal tells a
-# coordinator its reservation was taken over rather than merely absent.
+# and a message, and the refusal is load-bearing, not decoration: a
+# `participant_release` refusal tells a coordinator its reservation was taken
+# over rather than merely absent.
 struct FederationAck {
 }
 
@@ -217,77 +179,25 @@ struct InstanceAddress {
     endpoint @2 :Text;
 }
 
-# Asks a peer daemon to record its half of a cross-daemon pair and deliver the
-# pin to its own endpoint.
-#
-# Pairing is symmetric, but a registry is not shared: each daemon records the
-# pairs its own instances are in, and only a daemon can deliver a pin to a node
-# it hosts. A same-daemon pair is committed and delivered in one place; a
-# cross-daemon one needs the second half committed where the second node lives,
-# and this is that request.
-#
-# Sent by the daemon starting the LATER endpoint, which is the side that has
-# just validated the pair. The receiving side does not re-derive the pairing
-# rules: it cannot read the sender's manifests, and the launch coordinator
-# already checked both against each other before anything started.
-struct PairCommitRequest {
-    pairingName @0 :Text;
-    pairingTag @1 :Text;
-    # The endpoint that lives on the RECEIVING daemon. Its `coreNode` is the
-    # receiver's own name, and the receiver REFUSES the commit if it is not:
-    # the rule this whole schema is built on is that a daemon never infers
-    # placement from an absent field, and "local means whoever opened the
-    # envelope" is exactly that inference. Stating it also makes a request
-    # mis-routed to the wrong machine fail loudly instead of pairing a
-    # same-named instance that happens to live there.
-    local @2 :InstanceAddress;
-    localLinkId @3 :Text;
-    localRole @4 :Text;
-    # The endpoint on the SENDING daemon, which the receiver pins its node to.
-    peer @5 :InstanceAddress;
-    peerLinkId @6 :Text;
-    peerRole @7 :Text;
-    # The declared cardinality of the peer's slot, one of the four spellings
-    # a manifest writes: the receiver holds the far half of every pair that
-    # slot takes part in, and only a scalar slot is taken by one pair.
-    peerCardinality @8 :Text;
-    # The copy the peer's instance belongs to; empty for an instance run
-    # outside a copy.
-    peerCopy @9 :Text;
-    # The pair a restarted peer held before its restart and asks for again,
-    # which the receiver makes only while its own endpoint still keeps it;
-    # false for a pair a start's link names.
-    held @10 :Bool;
-}
-
 # Best-effort notification from the daemon that owns an instance to a daemon
-# holding a relationship with it. Idempotent: the receiver converges on the
-# reported state, so a duplicate changes nothing and a lost one leaves the
-# receiver stale rather than wrong.
+# that watches it: the coordinator of the launch, whose fleet reads the
+# software state of each robot from the processes of its instances.
+# Idempotent: the receiver converges on the reported state, so a duplicate
+# changes nothing and a lost one leaves the receiver stale rather than wrong.
 struct RelationshipNotification {
     # The instance whose lifecycle moved, and the daemon that owns it. Two
     # daemons can host same-named instances, so the pair is the identity.
     instance @0 :InstanceAddress;
     event :union {
-        # The instance reached Running under a fresh incarnation. Observing
-        # daemons advance their incarnation counter for this source and
-        # redeliver its pin, which is what makes an observer drop and redeclare
-        # its subscription across a source restart.
+        # A process of the instance reached Running.
         reachedRunning @1 :Void;
-        # The instance's process exited on its own; its restart policy may
-        # start it again. A daemon holding a pair with it dissolves that pair
-        # locally and keeps it held, so a restart of either endpoint asks for
-        # it again. Dissolution stays authoritative on the daemon that owns
-        # the dead instance; this only propagates it.
+        # The instance's process ended: it exited on its own, or it was
+        # stopped on purpose (`peppy node stop`, a removal or a teardown).
         #
         # An unreachable daemon cannot send this, which is exactly why a node
         # whose correctness depends on freshness owns a staleness watchdog
         # rather than trusting the framework to notice a partition.
-        exited @2 :Void;
-        # The instance was stopped on purpose (`peppy node stop`, a removal or
-        # a teardown) and does not run again. A daemon holding a pair with it
-        # dissolves that pair and forgets it.
-        stopped @3 :Void;
+        ended @2 :Void;
     }
 }
 

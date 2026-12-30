@@ -1,6 +1,6 @@
 //! The `instance_documents` service: the pinned documents of one instance,
-//! the manifest the stack holds and the contract and pairing documents its
-//! code was generated from, as the entity of its node keeps them, with the
+//! the manifest the stack holds and the contract documents its code was
+//! generated from, as the entity of its node keeps them, with the
 //! document of each daemon interface its daemon targets name, as compiled
 //! into peppy, and the named endpoints that the instance offers now.
 
@@ -98,9 +98,8 @@ fn answer(
 /// The documents of an instance of the node with `config`, whose entity
 /// keeps `documents`: the manifest as the stack holds it, then the contract
 /// documents in the order of `documents` followed by the document of each
-/// daemon target in the order of `depends_on.daemon`, and the pairing
-/// documents in the order of `documents`. The document of a daemon target
-/// ships with peppy, so the entity keeps no pin of it. `offered_endpoints` are
+/// daemon target in the order of `depends_on.daemon`. The document of a daemon
+/// target ships with peppy, so the entity keeps no pin of it. `offered_endpoints` are
 /// the named endpoints that the instance offers.
 fn instance_documents(
     core_node: &str,
@@ -116,7 +115,6 @@ fn instance_documents(
         )
     })?;
     let mut contracts = Vec::new();
-    let mut pairings = Vec::new();
     for document in documents {
         let sent = encoding::PinnedDocument::new(
             document.pin.name.as_str(),
@@ -125,7 +123,6 @@ fn instance_documents(
         );
         match document.pin.kind {
             PinKind::Contract => contracts.push(sent),
-            PinKind::Pairing => pairings.push(sent),
             PinKind::Node | PinKind::McpExposure => {
                 return Err(failure(
                     PeppyFailureKind::AttemptFailed,
@@ -164,7 +161,6 @@ fn instance_documents(
             manifest,
         ),
         contracts,
-        pairings,
         offered_endpoints,
     })
 }
@@ -208,14 +204,13 @@ mod tests {
         )
     }
 
-    /// An instance gives the documents its entity keeps, contracts and
-    /// pairings apart, each in the order of the entity, with no read of
-    /// their origins: the paths of these documents do not exist.
+    /// An instance gives the contract documents its entity keeps, in the order
+    /// of the entity, with no read of their origins: the paths of these
+    /// documents do not exist.
     #[test]
     fn the_documents_of_an_instance_are_those_its_entity_keeps() {
         let config = NodeConfigParser::from_content(ARM).expect("the manifest parses");
         let limb_motion = document(PinKind::Contract, "limb_motion");
-        let arm_link = document(PinKind::Pairing, "arm_link");
         let camera = document(PinKind::Contract, "camera");
         let offered: Vec<EndpointRef> = vec!["cams/alpha.mast".parse().expect("an endpoint")];
 
@@ -223,7 +218,7 @@ mod tests {
             "robot",
             "arm_inst",
             &config,
-            &[limb_motion.clone(), arm_link.clone(), camera.clone()],
+            &[limb_motion.clone(), camera.clone()],
             offered.clone(),
         )
         .expect("the documents are in hand");
@@ -237,7 +232,6 @@ mod tests {
             ("arm", "v1")
         );
         assert_eq!(documents.contracts, [sent(&limb_motion), sent(&camera)]);
-        assert_eq!(documents.pairings, [sent(&arm_link)]);
         assert_eq!(documents.offered_endpoints, offered);
     }
 
@@ -280,6 +274,5 @@ mod tests {
                 ),
             ]
         );
-        assert!(documents.pairings.is_empty());
     }
 }

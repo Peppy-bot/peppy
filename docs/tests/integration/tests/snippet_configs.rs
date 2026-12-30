@@ -14,7 +14,6 @@ use config::schema::PeppySchema;
 use daemon_config::daemon_interface::RobotMembershipScope;
 use daemon_config::launcher::{LauncherFragmentParser, PeppyLauncherParser};
 use daemon_config::mcp_exposure::PeppyMcpExposureParser;
-use daemon_config::pairing::PeppyPairingParser;
 use daemon_config::repository::PeppyRepositoryIndexParser;
 use docs_integration_tests::workspace_root;
 use peppy_codec::contract::PeppyContractParser;
@@ -74,10 +73,6 @@ fn assert_parses_with_matching_schema(path: &Path) {
         PeppySchema::ContractV1 => {
             let parsed = PeppyContractParser::from_path(path);
             assert_parsed("contract", path, parsed);
-        }
-        PeppySchema::PairingV1 => {
-            let parsed = PeppyPairingParser::from_path(path);
-            assert_parsed("pairing", path, parsed);
         }
         PeppySchema::LauncherV1 => {
             let parsed = PeppyLauncherParser::from_path(path);

@@ -26,7 +26,7 @@ description: Peppy 的各項核心概念說明
 | `description` | 以段落清單描述節點的功能與執行需求。第一段為摘要。必填；請參閱[說明欄位](#descriptions) |
 | `labels` | 選填的中繼資料標籤 |
 | `implements` | 選填的清單，列出此節點實作的合約，使其具備填補合約插槽的資格；請參閱[合約實作](/zh-hant/advanced_guides/contract_implementation/) |
-| `depends_on` | 選填的相依性宣告，分為五個清單：`nodes`、`contracts`、`daemon`、`pairings` 與 `pairing_observers`；請參閱[合約實作](/zh-hant/advanced_guides/contract_implementation/)、[常駐程式目標](/zh-hant/advanced_guides/core_node_functions/#daemon-targets)與[配對](/zh-hant/advanced_guides/pairing/) |
+| `depends_on` | 選填的相依性宣告，分為五個清單：`nodes`、`contracts`、`daemon`、`pairings` 與 `pairing_observers`；請參閱[合約實作](/zh-hant/advanced_guides/contract_implementation/)、[常駐程式目標](/zh-hant/advanced_guides/core_node_functions/#daemon-targets)與[配對](/zh-hant/advanced_guides/two_way_contracts/) |
 
 節點透過 `name:tag` 的組合進行唯一識別。
 
@@ -69,8 +69,8 @@ description: Peppy 的各項核心概念說明
 在這三種基本類型之上，延伸出三種高階模式：
 
 - [**合約實作**](/zh-hant/advanced_guides/contract_implementation/)：由獨立合約定義介面，任何實作該合約的節點皆可填入消費者的插槽。
-- [**配對（Pairing）**](/zh-hant/advanced_guides/pairing/)：兩個特定實例之間專屬的一對一雙向主題連線。
-- [**觀察者插槽**](/zh-hant/advanced_guides/pairing/#observers-watching-a-pairing-without-joining-it)：針對既有配對其中一側進行唯讀監聽。
+- [**配對（Pairing）**](/zh-hant/advanced_guides/two_way_contracts/)：兩個特定實例之間專屬的一對一雙向主題連線。
+- [**觀察者插槽**](/zh-hant/advanced_guides/two_way_contracts/)：針對既有配對其中一側進行唯讀監聽。
 
 各機制的並列比較請參閱[選擇通訊模式](/zh-hant/advanced_guides/communication_patterns/)。
 

@@ -30,14 +30,14 @@ use core_node_api::encoding::{
     ConsumerLinkedRequest, ConsumerLinkedResponse, ContractLinkRequest, ContractUnlinkRequest,
     EndpointStateRequest, EndpointUpdateRequest, FreedWriter, LinkAck, NodeRunResult,
     NodeStopRequest, ParticipantReleaseRequest, ParticipantReserveRequest,
-    ParticipantSetsUpdateRequest, ParticipantSliceBeginRequest, SlotMembers, SlotSet,
-    StackResetRequest, WriteAcquireRequest, WriteAcquireResponse, WriteAdmissionRequest,
-    WriteAdmissionResponse, WriteFreeRequest, WriteReleaseRequest,
+    ParticipantSetsUpdateRequest, ParticipantSliceBeginRequest, SlotSet, StackResetRequest,
+    WriteAcquireRequest, WriteAcquireResponse, WriteAdmissionRequest, WriteAdmissionResponse,
+    WriteFreeRequest, WriteReleaseRequest,
 };
 use core_node_api::{InstanceState, ServiceId, ServiceRequest};
 use peppylib::core_node::transport::{poll, poll_node_stop};
 use peppylib::messaging::{BoundSetState, CoreNodePresenceMessenger, Failure, MessengerHandle};
-use peppylib::services::slot_update::SlotChannel;
+use peppylib::services::binding_update::BindingSlotChannel;
 use std::assert_matches;
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
@@ -1180,7 +1180,7 @@ async fn a_live_change_links_the_gained_device_and_frees_the_lost_one() {
             common::test_node_target(DRIVER),
             Arc::new(BTreeMap::from([(
                 SLOT.to_owned(),
-                SlotChannel::new(Cardinality::ZeroOrMore, set_tx),
+                BindingSlotChannel::new(Cardinality::ZeroOrMore, set_tx),
             )])),
         )
         .await
@@ -1276,7 +1276,7 @@ fn driver_writes_to(devices: &[&ProducerRef]) -> ParticipantSetsUpdateRequest {
         sets: vec![SlotSet {
             instance_id: name("driver"),
             link_id: SLOT.to_owned(),
-            members: SlotMembers::Producers(set_of(devices)),
+            producers: set_of(devices),
         }],
     }
 }

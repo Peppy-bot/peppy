@@ -75,8 +75,6 @@ fn make_consumer_depend_on_provider(
         }],
         contracts: vec![],
         daemon: vec![],
-        pairings: vec![],
-        pairing_observers: vec![],
     });
 
     consumer_cfg.interfaces.topics = Some(TopicInterfaces {
@@ -436,9 +434,6 @@ async fn stack_list_renders_every_live_daemon_local_first_and_honors_override() 
         &[],
         Some(provider_instance.to_string()),
         BTreeMap::new(),
-        BTreeMap::new(),
-        BTreeMap::new(),
-        BTreeMap::new(),
         ClockBinding::Wall,
         config::node::RestartRequest::Unset,
         &timeouts,
@@ -467,9 +462,6 @@ async fn stack_list_renders_every_live_daemon_local_first_and_honors_override() 
         &[],
         Some(consumer_instance.to_string()),
         slot_bindings,
-        BTreeMap::new(),
-        BTreeMap::new(),
-        BTreeMap::new(),
         ClockBinding::Wall,
         config::node::RestartRequest::Unset,
         &timeouts,
@@ -714,9 +706,6 @@ async fn stack_list_renders_instance_endpoints_with_kind_and_label() {
         "v1",
         &[],
         Some(instance_id.to_string()),
-        BTreeMap::new(),
-        BTreeMap::new(),
-        BTreeMap::new(),
         BTreeMap::new(),
         ClockBinding::Wall,
         config::node::RestartRequest::Unset,

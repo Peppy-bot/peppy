@@ -1,14 +1,13 @@
 //! The descriptions of a document as the repository cache keeps them.
 //!
-//! `repo refresh` parses each contract, pairing, node and launcher that a
-//! repository publishes, and keeps its descriptions on its cache entry, so
-//! `repo search` and `repo show` read no document: the description of the
-//! document and, for a contract or a pairing, the description of each
-//! member or topic with the descriptions of its fields.
+//! `repo refresh` parses each contract, node and launcher that a repository
+//! publishes, and keeps its descriptions on its cache entry, so `repo search`
+//! and `repo show` read no document: the description of the document and, for a
+//! contract, the description of each member with the descriptions of its
+//! fields.
 
 use config::description::{Description, DocumentDescription};
 use config::node::{InterfaceKind, MessageFormat};
-use daemon_config::pairing::PeppyPairing;
 use peppy_codec::contract::{MessageSide, PeppyContract};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -16,14 +15,14 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CachedDescriptions {
     pub description: DocumentDescription,
-    /// The members of a contract and the topics of a pairing, in the order
-    /// of the document. Empty for a node and a launcher.
+    /// The members of a contract, in the order of the document. Empty for a
+    /// node and a launcher.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub members: Vec<MemberDescriptions>,
 }
 
-/// The description of one member of a contract or one topic of a pairing,
-/// with the descriptions of its fields.
+/// The description of one member of a contract, with the descriptions of its
+/// fields.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemberDescriptions {
     #[serde(with = "interface_kind_name")]
@@ -89,28 +88,6 @@ impl CachedDescriptions {
             .collect();
         Self {
             description: contract.description().clone(),
-            members,
-        }
-    }
-
-    pub fn of_pairing(pairing: &PeppyPairing) -> Self {
-        let members = pairing
-            .topics
-            .iter()
-            .map(|topic| MemberDescriptions {
-                kind: InterfaceKind::Topic,
-                name: topic.name.clone(),
-                description: topic.description.clone(),
-                fields: field_descriptions(
-                    topic
-                        .message_format
-                        .iter()
-                        .map(|format| (MessageSide::Message, format)),
-                ),
-            })
-            .collect();
-        Self {
-            description: pairing.manifest.description.clone(),
             members,
         }
     }
@@ -199,7 +176,6 @@ mod message_side_name {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use daemon_config::pairing::PeppyPairingParser;
     use peppy_codec::contract::PeppyContractParser;
 
     const ARM: &str = r#"{
@@ -278,25 +254,6 @@ mod tests {
                 "Meters left.",
             ]
         );
-    }
-
-    #[test]
-    fn a_pairing_keeps_each_topic() {
-        let pairing = PeppyPairingParser::from_content(
-            r#"{
-                peppy_schema: "pairing/v1",
-                manifest: { name: "grip", tag: "v1", description: ["A gripper link."] },
-                roles: ["leader", "follower"],
-                topics: [{ emitted_by: "leader", name: "setpoints", description: "The opening.",
-                    message_format: { opening: { $type: "f64", $description: "0 closed, 1 open." } } }],
-            }"#,
-        )
-        .unwrap();
-        let cached = CachedDescriptions::of_pairing(&pairing);
-        assert_eq!(cached.summary().as_str(), "A gripper link.");
-        assert_eq!(cached.members[0].name, "setpoints");
-        assert_eq!(cached.members[0].fields[0].side, MessageSide::Message);
-        assert_eq!(cached.texts().last(), Some("0 closed, 1 open."));
     }
 
     #[test]

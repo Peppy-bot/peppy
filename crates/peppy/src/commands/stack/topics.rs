@@ -430,9 +430,9 @@ fn instance_cell(instance: &ProducerRef, colorize: bool) -> String {
     )
 }
 
-/// The cell of a topic: its name, then the contract or the pairing it
-/// belongs to, then the endpoint of its publisher, then the peer or the device
-/// it is published to, each on a line of its own. A topic below its declared rate is painted as a degraded
+/// The cell of a topic: its name, then the contract it belongs to, then the
+/// endpoint of its publisher, then the device it is published to, each on a
+/// line of its own. A topic below its declared rate is painted as a degraded
 /// instance is.
 fn topic_cell(topic: &KeyedTopic<'_>, colorize: bool) -> String {
     let name_color = if topic.is_below_rate() {
@@ -443,7 +443,7 @@ fn topic_cell(topic: &KeyedTopic<'_>, colorize: bool) -> String {
     let mut lines = vec![paint(colorize, name_color, &topic.name.topic)];
     match topic.name.owner_kind {
         TopicOwnerKind::Node => {}
-        TopicOwnerKind::Contract | TopicOwnerKind::Pairing => lines.push(format!(
+        TopicOwnerKind::Contract => lines.push(format!(
             "({} {}:{})",
             topic.name.owner_kind.as_str(),
             topic.name.owner_name,
@@ -453,11 +453,11 @@ fn topic_cell(topic: &KeyedTopic<'_>, colorize: bool) -> String {
     if let Some(endpoint) = &topic.from.endpoint {
         lines.push(format!("on {endpoint}"));
     }
-    if let Some(peer) = topic
+    if let Some(device) = topic
         .publisher
-        .and_then(|publisher| publisher.to_peer.as_ref())
+        .and_then(|publisher| publisher.to_device.as_ref())
     {
-        lines.push(format!("to {}", instance_label(peer)));
+        lines.push(format!("to {}", instance_label(device)));
     }
     lines.join("\n")
 }
@@ -565,7 +565,7 @@ fn topic_json(topic: &KeyedTopic<'_>) -> serde_json::Value {
             "core_node": topic.from.core_node,
             "instance_id": publisher.instance_id,
             "node": format!("{}:{}", publisher.node_name, publisher.node_tag),
-            "to_peer": publisher.to_peer.as_ref().map(address_json),
+            "to_device": publisher.to_device.as_ref().map(address_json),
             "published": publisher.published,
             "rate_hz": publisher.rate_hz,
             "declared_hz": publisher.check.declared(),

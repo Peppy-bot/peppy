@@ -25,11 +25,11 @@ pub use datastore::{
     DatastoreStoreResponse,
 };
 pub use federation::{
-    FederationAck, InstanceEnd, PairCommitRequest, ParticipantInstancesRemoveRequest,
-    ParticipantReleaseRequest, ParticipantReserveRequest, ParticipantReserveResponse,
-    ParticipantSetsUpdateRequest, ParticipantSliceBeginRequest, ParticipantSliceBeginResponse,
-    RelationshipEvent, RelationshipNotification, RelationshipNotificationAck, RemovedInstances,
-    RemovedInstancesError, SlotMembers, SlotSet,
+    FederationAck, ParticipantInstancesRemoveRequest, ParticipantReleaseRequest,
+    ParticipantReserveRequest, ParticipantReserveResponse, ParticipantSetsUpdateRequest,
+    ParticipantSliceBeginRequest, ParticipantSliceBeginResponse, RelationshipEvent,
+    RelationshipNotification, RelationshipNotificationAck, RemovedInstances, RemovedInstancesError,
+    SlotSet,
 };
 pub use health::{HealthRequest, HealthResponse};
 pub use info::{ContainerInfo, InfoRequest, InfoResponse};
@@ -43,11 +43,9 @@ pub use node::{
     init::NodeInitResponse, publish::NodePublishLine, publish::NodePublishLineOutcome,
     publish::NodePublishRequest, publish::NotPublishedReason, publish::PlatformPublish,
     publish::PublishOutcome, publish::PublishRefusals, publish::StackPublish,
-    remove::NodeRemoveRequest, remove::NodeRemoveResponse, run::DuplicateObservationTarget,
-    run::NodeRunFeedback, run::NodeRunGoal, run::NodeRunGoalResponse, run::NodeRunResult,
-    run::ObservationTarget, run::ObservationTargets, run::PairTarget, run::RemotePeerPairing,
-    stop::NodeStopRequest, stop::NodeStopResponse, sync::NodeSyncRequest, sync::NodeSyncResponse,
-    sync::RepoResolvedEntry,
+    remove::NodeRemoveRequest, remove::NodeRemoveResponse, run::NodeRunFeedback, run::NodeRunGoal,
+    run::NodeRunGoalResponse, run::NodeRunResult, stop::NodeStopRequest, stop::NodeStopResponse,
+    sync::NodeSyncRequest, sync::NodeSyncResponse, sync::RepoResolvedEntry,
 };
 pub use repo::{
     ArtifactPlatform, ArtifactPlatformError, ArtifactTag, ArtifactTagError, ArtifactVersion,
@@ -71,7 +69,7 @@ pub use stack::launch::{
     LaunchGoalError, LaunchGoalResponse, LaunchOutput, LaunchResult, LauncherOrigin,
     NodeAddLogEntry, NodeBuildLogEntry, NodeLogs, NodeRunLogEntry, PlacementSpec, StackBuildGoal,
 };
-pub use stack::links::{PairingTopic, StackLink, StackLinksRequest, StackLinksResponse};
+pub use stack::links::{StackLink, StackLinksRequest, StackLinksResponse};
 pub use stack::list::{
     CopyAction, CopyChange, CopyInfo, LaunchIdentity, SetMember, StackListRequest,
     StackListResponse, slots_in_first_added_order,
@@ -187,18 +185,7 @@ pub(crate) fn read_core_node_name(
         .map_err(|e| crate::Error::Decoding(format!("`{field}`: {e}")))
 }
 
-/// A required text field that must spell a
-/// [`Cardinality`](config::node::Cardinality); the refusal names the field and
-/// lists the spellings it accepts.
-pub(crate) fn read_cardinality(value: &str, field: &str) -> Result<config::node::Cardinality> {
-    required_text(value, field)?.parse().map_err(|spelling| {
-        crate::Error::Decoding(format!(
-            "{field} `{spelling}` is none of one, zero_or_one, one_or_more, zero_or_more"
-        ))
-    })
-}
-
-/// The copy a pair endpoint belongs to: empty text is outside a copy, and any
+/// The copy an instance belongs to: empty text is outside a copy, and any
 /// other text must be a [`Name`](config::runtime::Name).
 pub(crate) fn read_optional_copy(
     value: &str,
@@ -437,25 +424,6 @@ mod tests {
         assert_eq!(
             required_text("value", "MyField").expect("non-empty"),
             "value"
-        );
-    }
-
-    #[test]
-    fn read_cardinality_reads_every_spelling_and_refuses_an_empty_one() {
-        for cardinality in [
-            config::node::Cardinality::One,
-            config::node::Cardinality::ZeroOrOne,
-            config::node::Cardinality::OneOrMore,
-            config::node::Cardinality::ZeroOrMore,
-        ] {
-            assert_eq!(
-                read_cardinality(cardinality.as_str(), "MyField").expect("a known spelling"),
-                cardinality
-            );
-        }
-        assert_eq!(
-            decoding_error(read_cardinality("", "MyField")),
-            "`MyField` is empty"
         );
     }
 

@@ -1,23 +1,19 @@
 //! What the stack keeps of an instance between its processes: its restart
 //! policy, the attempts in a row and the restarts so far, the goal it was
-//! first started from, the pairs it held and the registrations its last
-//! exit took; the backoff that paces its restarts and the attempts it yields;
-//! what an exit records and a respawn starts from; the two kinds of spawn
-//! and the run a start belongs to; what a slot keeps of an instance's
-//! relations and what a claim and removal did with it; and the health counts
-//! the messaging-outage guard reads.
+//! first started from and the lifecycle watchers its last exit took; the
+//! backoff that paces its restarts and the attempts it yields; what an exit
+//! records and a respawn starts from; the two kinds of spawn and the run a
+//! start belongs to; what a claim and removal did with a slot; and the health
+//! counts the messaging-outage guard reads.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use config::node::{ResolvedRestart, RestartDeclaration, RestartOrigin, RestartPolicy};
-use core_node_api::encoding::{NodeRunGoal, ObservationTargets};
+use core_node_api::encoding::NodeRunGoal;
 use core_node_api::{ExitCause, RestartStatus, unix_ms};
 use tokio_util::sync::CancellationToken;
-
-use super::pairing::PlannedPair;
 
 /// What the health monitor records on an instance whose process it is about
 /// to kill.
@@ -88,13 +84,9 @@ pub struct Supervision {
     /// Cancels a restart the instance waits for. Made with the slot, never
     /// replaced, cancelled by the slot's claim (`claim_once`).
     pub restart_token: CancellationToken,
-    /// The pairs delivered to this instance that no stop, refusal or newer
-    /// pair on a slot that takes one peer has ended; a respawn requests each
-    /// again.
-    pub held_pairs: Vec<PlannedPair>,
-    /// The registrations of the last process, taken at its exit and edited
-    /// by joins and removals while the instance is `restarting`.
-    pub(crate) registrations: Registrations,
+    /// The lifecycle watchers of the last process, taken at its exit for the
+    /// next process of a `restarting` instance.
+    pub(crate) watchers: Vec<String>,
 }
 
 impl Supervision {
@@ -154,14 +146,6 @@ impl Supervision {
             }
         }
     }
-}
-
-/// The observations and lifecycle watchers of an instance, taken at its
-/// exit and kept for its next process.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Registrations {
-    pub observations: BTreeMap<String, ObservationTargets>,
-    pub watchers: Vec<String>,
 }
 
 /// The waits between an instance's exits and its next starts.
@@ -258,12 +242,11 @@ pub enum StartRun {
 }
 
 /// What a respawn starts from, read off a `restarting` slot under the read
-/// lock: the goal of its next process, the pairs it requests again, the
-/// policy it keeps and what names its start.
+/// lock: the goal of its next process, the policy it keeps and what names its
+/// start.
 #[derive(Debug)]
 pub struct RespawnInputs {
     pub goal: NodeRunGoal,
-    pub held_pairs: Vec<PlannedPair>,
     /// The policy the instance was first started under, which its restarts
     /// keep.
     pub restart: ResolvedRestart,
@@ -282,42 +265,19 @@ pub struct ExitRecord {
     /// The exit as recorded: a health kill is its own cause whatever the
     /// status.
     pub exit: ExitCause,
-    /// The registrations the exit took; a `restarting` slot keeps a copy for
-    /// its next process.
-    pub registrations: Registrations,
+    /// The lifecycle watchers the exit took; a `restarting` slot keeps a copy
+    /// for its next process.
+    pub watchers: Vec<String>,
     /// The backoff's say when the policy restarts the instance.
     pub next: Option<Attempt>,
-}
-
-/// Who hears of an instance's deliberate end beyond what the registries
-/// hold, as its slot keeps them: the daemons of the remote peers its held
-/// pairs name, and the watchers kept for its restart. An exit empties the
-/// registries, so a stop reads these off the slot it removes.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct KeptRelations {
-    pub pair_daemons: BTreeSet<String>,
-    pub watchers: Vec<String>,
-}
-
-impl KeptRelations {
-    pub(super) fn of(supervision: &Supervision) -> Self {
-        Self {
-            pair_daemons: supervision
-                .held_pairs
-                .iter()
-                .filter(|held| held.peer.core_node != held.own.core_node)
-                .map(|held| held.peer.core_node.clone())
-                .collect(),
-            watchers: supervision.registrations.watchers.clone(),
-        }
-    }
 }
 
 /// What a claim and removal did with one instance.
 #[derive(Debug, PartialEq, Eq)]
 pub enum SlotRemoval {
-    /// The slot is gone, claimed with the relations it kept.
-    Removed(KeptRelations),
+    /// The slot is gone, and the lifecycle watchers it kept for its restart
+    /// hear of the instance's end.
+    Removed { watchers: Vec<String> },
     /// The slot stays, and why.
     Left(SlotLeft),
     /// No slot has the id.
@@ -338,9 +298,9 @@ pub enum ProcessClaim {
 /// What a stop's claim of a starting instance found.
 #[derive(Debug, PartialEq, Eq)]
 pub enum StartingClaim {
-    /// A restart's start, now claimed, which cancels it; the slot's
-    /// relations come back for the stop to tear down.
-    Claimed(KeptRelations),
+    /// A restart's start, now claimed, which cancels it; the lifecycle
+    /// watchers the slot kept for it hear of the instance's end.
+    Claimed { watchers: Vec<String> },
     /// A first start, which a stop does not end.
     FirstStart,
     /// A start another stop path already claimed.

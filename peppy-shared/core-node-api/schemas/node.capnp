@@ -38,22 +38,12 @@ struct StackLink {
     enum OwnerKind {
         node @0;
         contract @1;
-        pairing @2;
     }
     ownerName @4 :Text;
     ownerTag @5 :Text;
     name @6 :Text;
     # The consumer's slot.
     linkId @7 :Text;
-    # Present for pairing topics, including observed ones.
-    pairing @8 :PairingTopic;
-}
-
-struct PairingTopic {
-    sourceLinkId @0 :Text;
-    # The recipient of the publication. Absent for an observer of every
-    # pair of the publisher's slot.
-    peer @1 :ObservedPeer;
 }
 
 # ─── call_links: daemon to daemon ────────────────────────────────────────
@@ -231,8 +221,8 @@ struct NodeAddGoal {
     # coordinator that is halfway through replacing this machine's slice.
     launchId @8 :Text;
     # JSON5-encoded pins for the rest of a pinned batch: every transitive
-    # node dependency of the `pinned` root, and every contract and pairing
-    # document any manifest in the batch names. Populated exactly when the
+    # node dependency of the `pinned` root, and every contract document any
+    # manifest in the batch names. Populated exactly when the
     # source is `pinned` or `exposures` (for the latter: the contract pins
     # the exposures reference). The daemon refuses a batch whose closure
     # names an entry missing from this list rather than resolving it by name.
@@ -455,35 +445,6 @@ struct NodeRunGoal {
     envVars @3 :List(EnvVar);
     # Timeout in seconds for the run operation (used to report remaining time when busy)
     timeoutSecs @4 :UInt64;
-    # Pairing requests from `--link <link_id>@<peer_instance>[/<peer_link_id>]`
-    # or a launch plan: commands to the daemon, not resolved config. The
-    # daemon validates and reserves each pair BEFORE spawning and delivers it
-    # live after the instance commits to Running. One entry per pair, so a
-    # multi-cardinality slot contributes several entries sharing one linkId,
-    # in the order the plan lists them.
-    requestedPairs @5 :List(PairRequest);
-    # Pairing slots deliberately left unpaired via `--vacant-link
-    # <link_id>=<why>` / the launcher's `links: { <link_id>: { vacant:
-    # "<why>" } }`, each carrying the reason the deployment wrote down. Legal
-    # only on a slot the manifest declares `cardinality: "zero_or_one"`; the
-    # daemon re-checks that against its own copy of the manifest. Together with
-    # requestedPairs and coveredPairs these must cover every pairing slot of
-    # the manifest or the daemon rejects the run.
-    vacantPairs @6 :List(VacantPair);
-    # Pairing slots of this instance that a LATER-starting instance of the
-    # same `stack launch` will claim through its own requestedPairs entry;
-    # each entry names that future peer. A launch-mechanism marker, not user
-    # intent: the slot boots unpaired and needs no action, unlike a
-    # vacantPairs entry which records a deliberate opt-out. Never set by
-    # the CLI. One entry per pair, like requestedPairs.
-    coveredPairs @7 :List(PairRequest);
-    # Observer requests from `--link <observer_link>@<source_instance>[/<source_link>]`
-    # or a launch plan: the observer slots of this instance and the source each
-    # taps. Like requestedPairs these are commands to the daemon, not resolved
-    # config: the daemon registers each observation BEFORE the instance commits
-    # to Running so it delivers the source pin the moment both are up (and
-    # again whenever the source restarts).
-    plannedObservations @8 :List(ObservationRequest);
     # SHA256 of the node manifest the planner validated this instance
     # against, which is the manifest the coordinator resolved for the whole
     # launch. The spawning daemon compares it against the entity now in its
@@ -492,29 +453,21 @@ struct NodeRunGoal {
     # starting a node the plan was never checked against. Empty only on the
     # in-process launch path, where planner and spawner are the same daemon
     # reading the same entity under the same lock.
-    manifestSha256 @9 :Text;
+    manifestSha256 @5 :Text;
     # See `NodeAddGoal.launchId`.
-    launchId @10 :Text;
-    # Core nodes that must hear about this instance's lifecycle but that the
-    # spawning daemon cannot work out for itself.
-    #
-    # Concretely: the daemons whose OBSERVERS tap this instance. An observer
-    # claims no slot and holds no peer, and the source is deliberately unaware
-    # of it, so the source's daemon has no record it could consult. Pairing is
-    # different: a pair names both endpoints and their core nodes, so the
-    # daemon derives those recipients from its own registry.
-    #
-    # Only the planner sees the whole graph, so only the planner can fill this
-    # in. Empty for a single-machine launch and for anything a user typed.
-    lifecycleWatchers @11 :List(Text);
+    launchId @6 :Text;
+    # The core nodes to tell when a process of this instance starts and ends:
+    # the coordinator of the launch when the instance runs on another machine.
+    # Empty for a single-machine launch and for anything a user typed.
+    lifecycleWatchers @7 :List(Text);
     # The restart policy the launcher or the flag wrote for this instance.
-    restart @12 :RestartRequest;
+    restart @8 :RestartRequest;
     # The names of the launch variables the instance takes, required and
     # optional, in name order; names only, never a value. The spawning daemon
     # gives the instance the value of each one that `envVars` leaves out and
     # that the daemon holds under its `launch_variables_from_environment`
     # setting. Empty for an instance that takes none and for `peppy node run`.
-    launchVariables @13 :List(Text);
+    launchVariables @9 :List(Text);
 }
 
 # One instance, addressed the way the whole mesh addresses instances: by the
@@ -534,16 +487,6 @@ struct InstanceAddress {
     endpoint @2 :Text;
 }
 
-struct VacantPair {
-    # The starting node's own pairing-slot link_id.
-    linkId @0 :Text;
-    # Why the deployment leaves this slot unpaired, in its own words. Always
-    # non-empty: a vacancy without a reason is rejected where it is written,
-    # so the operator reading a running stack sees the same sentence the
-    # launch file carries.
-    reason @1 :Text;
-}
-
 # The launcher's or the flag's say on an instance's restart policy, which the
 # daemon resolves against the node's own manifest.
 struct RestartRequest {
@@ -553,83 +496,6 @@ struct RestartRequest {
     origin @1 :Text;
     # Attempts in a row before the instance stays failed; 0 for no cap.
     maxRestarts @2 :UInt32;
-}
-
-struct PairRequest {
-    # The starting node's own pairing-slot link_id. Repeated across entries
-    # when that slot holds several pairs.
-    linkId @0 :Text;
-    # The peer instance this slot pairs with.
-    peer @1 :InstanceAddress;
-    # The complementary slot on the peer, when the request pins one. Empty
-    # means unpinned: exactly one available complementary slot must exist on
-    # the peer and the daemon resolves it.
-    peerLinkId @2 :Text;
-    # The planner's verdict about a peer the receiving daemon cannot inspect.
-    #
-    # Set only when `peer.coreNode` is a DIFFERENT machine from the one being
-    # asked to start. A daemon validates a pair against the two manifests it
-    # holds; for a peer on another machine it holds neither, so re-deriving the
-    # rules is not an option and guessing is worse. A federated launch's
-    # coordinator does hold every participant's manifests and checks the whole
-    # plan (same pairing, complementary roles, matching sha pins) before
-    # anything starts; this carries that verdict to the daemon that commits
-    # the local half.
-    #
-    # Absent for a same-daemon peer, where the local manifests are the
-    # authority and a coordinator's opinion would be a second one.
-    remotePeer @3 :RemotePeerPairing;
-}
-
-# What a daemon needs about a pair endpoint it cannot read a manifest for.
-# Mirrors the fields the pair registry records, so a cross-machine pair is
-# stored exactly like a local one once committed.
-struct RemotePeerPairing {
-    # Empty `pairingName` means "not set": a same-daemon peer carries no
-    # remote verdict, and Cap'n Proto defaults an absent struct's text to "".
-    pairingName @0 :Text;
-    pairingTag @1 :Text;
-    # The role the peer's manifest declares for its side of the pair.
-    peerRole @2 :Text;
-    # The cardinality the peer's manifest declares for its slot, one of the
-    # four spellings a manifest writes.
-    peerCardinality @3 :Text;
-    # The copy the peer's instance belongs to; empty outside a copy.
-    peerCopy @4 :Text;
-}
-
-struct ObservationRequest {
-    # The starting node's own observer-slot link_id.
-    observerLinkId @0 :Text;
-    # The pairings this slot observes, in the order the plan lists them
-    # (launcher array order, or `--link` occurrence order). Sized against the
-    # slot's declared cardinality by the planner. Never empty: a
-    # `zero_or_more` slot that observes nothing carries no ObservationRequest
-    # at all.
-    targets @1 :List(ObservationMember);
-}
-
-# One pairing an observer slot taps.
-struct ObservationMember {
-    # The source instance whose role topics this member observes. A remote
-    # source subscribes identically to a local one; what differs is that its
-    # lifecycle transitions reach the observing daemon as notifications from
-    # the source's own daemon rather than from local lifecycle events.
-    source @0 :InstanceAddress;
-    # The source-side participant slot link_id: the segment the source
-    # publishes its observed role topics under, and the third element of the
-    # observer's fully-pinned subscription. Always resolved by the planner (the
-    # CLI preflight or the launcher), never empty.
-    sourceLinkId @1 :Text;
-    # The pair's other end when the plan named the pair by it: the peer the
-    # source publishes to and the link_id of the peer's slot. Absent, the
-    # member observes every pair of the source's slot.
-    peer @2 :ObservedPeer;
-}
-
-struct ObservedPeer {
-    instance @0 :InstanceAddress;
-    linkId @1 :Text;
 }
 
 # The goal response of an accepted node run. The daemon refuses a goal in
@@ -744,48 +610,43 @@ struct NodeInstanceInfo {
     # otherwise. Defaults to `true` so a message from a producer that predates
     # this field is not read as spuriously unhealthy on version skew.
     healthy @3 :Bool = true;
-    # JSON-encoded `BTreeMap<String, SerializedPairingSlot>` mirroring
-    # `SerializedInstance.pairing_slots` (the live pairing-slot state per
-    # `depends_on.pairings` entry). Empty string when the node declares no
-    # pairings.
-    pairingSlotsJson @4 :Text;
     # JSON-encoded `config::runtime::ClockBinding`: the one clock this instance
     # reads, and its role in that clock's domain. Empty string for wall time,
     # which is also what an absent field reads as.
-    clockJson @5 :Text;
+    clockJson @4 :Text;
     # The endpoints the instance serves, in label order; empty for a node
     # that declares none.
-    endpoints @6 :List(InstanceEndpoint);
+    endpoints @5 :List(InstanceEndpoint);
     # The resolved restart policy: "never", "on_failure" or "always".
-    restart @7 :Text;
+    restart @6 :Text;
     # Restart attempts in a row the policy allows before the next exit or
     # failed start leaves the instance failed; 0 for no cap.
-    maxRestarts @8 :UInt32;
+    maxRestarts @7 :UInt32;
     # Where the policy was written: "instance", "flag", "node",
     # "launcher_root" or "default". Empty, like `restart`, from a daemon
     # older than the policy.
-    restartOrigin @9 :Text;
+    restartOrigin @8 :Text;
     # Times a restarted process of this instance reached running.
-    restartCount @10 :UInt32;
+    restartCount @9 :UInt32;
     # Restart attempts in a row, which `maxRestarts` caps, as
     # `RestartStatus.attempt` in core-node-api documents them.
-    attempt @11 :UInt32;
+    attempt @10 :UInt32;
     # Why the last start ended: its process's exit, or a start failure.
-    lastExit @12 :ExitCause;
+    lastExit @11 :ExitCause;
     # When the instance last reached running, in milliseconds since the Unix
     # epoch; 0 when it never did.
-    runningSinceMs @13 :UInt64;
+    runningSinceMs @12 :UInt64;
     # When the next start is due, in milliseconds since the Unix epoch; 0 when
     # none is scheduled.
-    nextStartMs @14 :UInt64;
+    nextStartMs @13 :UInt64;
     # JSON-encoded `Vec<FlaggedTopic>` mirroring
     # `SerializedInstance.flagged_topics`: the topics the instance publishes
     # below their declared rate. Empty string when it has none.
-    flaggedTopicsJson @15 :Text;
+    flaggedTopicsJson @14 :Text;
     # JSON-encoded `Vec<UnreadyLink>` mirroring
     # `SerializedInstance.unready_links`: the contract links of the instance
     # that no device offers. Empty string when it has none.
-    unreadyLinksJson @16 :Text;
+    unreadyLinksJson @15 :Text;
 }
 
 # Why the last start of an instance ended: its process's exit, or a start
@@ -879,10 +740,7 @@ struct InstanceDocumentsResponse {
     # order, then `depends_on.contracts` order, then the document of each
     # daemon interface in `depends_on.daemon` order.
     contracts @3 :List(PinnedDocument);
-    # Each pairing document the manifest names, in `depends_on.pairings`
-    # order, then `depends_on.pairing_observers` order.
-    pairings @4 :List(PinnedDocument);
     # The named endpoints that the instance offers at the time of the answer,
     # each as `slot/endpoint`, sorted.
-    offeredEndpoints @5 :List(Text);
+    offeredEndpoints @4 :List(Text);
 }

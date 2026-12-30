@@ -32,7 +32,7 @@ use crate::error::{Error, Result};
 use crate::messaging::{
     ConcurrentAction, EndpointRef, GoalContext, MessengerHandle, PendingGoal, ProducerRef,
     SenderTarget, ServedTarget, ServiceEndpoint, ServiceMessenger, ServiceRequestContext,
-    ServiceResponder, TopicBuffer, TopicMessenger, TopicPublisher,
+    ServiceResponder, TopicMessenger, TopicPublisher,
 };
 use crate::runtime::{
     CancellationToken, NodeBuilder, NodeRunner, StandaloneConfig, TaskHandle, converge_on_shutdown,
@@ -285,8 +285,6 @@ pub struct TestTopicPublisher {
     as_instance_id: String,
     as_target: SenderTarget,
     link_id: Option<String>,
-    /// The peer a pairing publisher addresses; `None` on every other target.
-    peer: Option<crate::messaging::PeerInfo>,
     topic: String,
     matched: AtomicBool,
     readiness_timeout: Duration,
@@ -327,49 +325,6 @@ impl TestTopicPublisher {
             as_instance_id: as_instance_id.to_string(),
             as_target,
             link_id: link_id.map(str::to_string),
-            peer: None,
-            topic: topic.to_string(),
-            matched: AtomicBool::new(false),
-            readiness_timeout: READINESS_TIMEOUT,
-        })
-    }
-
-    /// Declares a pairing publisher from the mock's slot `link_id` to `peer`
-    /// (the node under test, on its slot), for a mock playing the other end
-    /// of a pair.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the arguments are the segments of the wire address and the options of the mock"
-    )]
-    pub async fn declare_to_peer(
-        messenger: &MessengerHandle,
-        as_core_node: &str,
-        as_instance_id: &str,
-        as_target: SenderTarget,
-        link_id: &str,
-        topic: &str,
-        qos: QoSProfile,
-        peer: crate::messaging::PeerInfo,
-    ) -> Result<Self> {
-        let publisher = TopicMessenger::declare_pairing_publisher(
-            messenger,
-            as_core_node,
-            as_instance_id,
-            as_target.clone(),
-            link_id,
-            topic,
-            qos,
-            &peer,
-        )
-        .await?;
-        Ok(Self {
-            publisher,
-            messenger: messenger.clone(),
-            as_core_node: as_core_node.to_string(),
-            as_instance_id: as_instance_id.to_string(),
-            as_target,
-            link_id: Some(link_id.to_string()),
-            peer: Some(peer),
             topic: topic.to_string(),
             matched: AtomicBool::new(false),
             readiness_timeout: READINESS_TIMEOUT,
@@ -391,7 +346,6 @@ impl TestTopicPublisher {
         let published = PublishedTopic {
             target: &self.as_target,
             link_id: self.link_id.as_deref(),
-            peer: self.peer.as_ref(),
             device: None,
             topic: &self.topic,
         };
@@ -426,14 +380,12 @@ impl TestTopicPublisher {
     }
 }
 
-/// The wire identity a publisher declares under: a pairing publisher when
-/// both `peer` and `link_id` are set, the one of a consumer of a contract to
-/// `device` when that is set, a plain one (slot-scoped by `link_id` when it is
-/// set) otherwise.
+/// The wire identity a publisher declares under: the one of a consumer of a
+/// contract to `device` when that is set, a plain one (slot-scoped by `link_id`
+/// when it is set) otherwise.
 struct PublishedTopic<'a> {
     target: &'a SenderTarget,
     link_id: Option<&'a str>,
-    peer: Option<&'a crate::messaging::PeerInfo>,
     device: Option<&'a ProducerRef>,
     topic: &'a str,
 }
@@ -462,73 +414,14 @@ async fn wait_for_matching_subscriber(
         )
         .await;
     }
-    match (published.peer, published.link_id) {
-        (Some(peer), Some(link_id)) => {
-            TopicMessenger::wait_for_pairing_subscriber(
-                messenger,
-                as_core_node,
-                as_instance_id,
-                published.target.clone(),
-                link_id,
-                published.topic,
-                peer,
-                timeout,
-            )
-            .await
-        }
-        _ => {
-            TopicMessenger::wait_for_subscriber_with_link_id(
-                messenger,
-                as_core_node,
-                as_instance_id,
-                published.target.clone(),
-                published.link_id,
-                published.topic,
-                timeout,
-            )
-            .await
-        }
-    }
-}
-
-/// A statically pinned peer-topic subscription: the exact wire shape a
-/// paired peer's subscription has, the producer's triple and the mock's own
-/// slot `as_link_id` both pinned, without the pin-following machinery, which
-/// a mock does not need (its pin never changes). This is how a generated
-/// pairing mock receives the topics the node under test emits on its slot.
-///
-/// The subscription keeps the newest messages ([`TopicBuffer::KeepLatest`]):
-/// a test can leave it unread, and its unread messages never hold up the
-/// other messages to the mock's session.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the arguments are the segments of the wire address and the options of the mock"
-)]
-pub async fn subscribe_peer_pinned(
-    messenger: &MessengerHandle,
-    as_core_node: &str,
-    as_instance_id: &str,
-    as_link_id: &str,
-    pairing_target: SenderTarget,
-    peer: &ProducerRef,
-    peer_link_id: &str,
-    to_topic: &str,
-    qos: QoSProfile,
-) -> Result<crate::messaging::Subscription> {
-    TopicMessenger::subscribe_peer_pinned(
+    TopicMessenger::wait_for_subscriber_with_link_id(
         messenger,
         as_core_node,
         as_instance_id,
-        pairing_target,
-        peer,
-        peer_link_id,
-        pmi::PairingRecipient::Slot(
-            pmi::Segment::try_link_id(as_link_id)
-                .map_err(|e| Error::PeppyMessagingInterface(e.into()))?,
-        ),
-        to_topic,
-        qos,
-        TopicBuffer::KeepLatest,
+        published.target.clone(),
+        published.link_id,
+        published.topic,
+        timeout,
     )
     .await
 }
@@ -1314,13 +1207,9 @@ impl Drop for MockClock {
 pub struct PublisherReadiness {
     /// The identity the node publishes under for this topic.
     pub target: SenderTarget,
-    /// The node's own producer-side `link_id` for slot-scoped publishers: a
-    /// pairing slot, or the wire segment of the endpoint of a contract topic;
-    /// `None` for a topic of the node itself.
+    /// The wire segment of the endpoint of a contract topic; `None` for a topic
+    /// of the node itself.
     pub link_id: Option<String>,
-    /// The mock peer a pairing publisher addresses; `None` for plain emitted
-    /// topics.
-    pub peer: Option<crate::messaging::PeerInfo>,
     /// The mocked device that the node writes to, for a topic that it emits as
     /// a consumer of a contract; `None` for every other topic.
     pub device: Option<ProducerRef>,
@@ -1400,7 +1289,7 @@ impl HarnessCore {
     /// Builds and starts the node under test. `standalone_config` must already
     /// carry the messaging endpoint, instance id, parameters, and one seeding
     /// call per mock; `publisher_readiness` lists every topic the harness (or
-    /// a pairing mock) subscribed to that the node will publish on.
+    /// a mock) subscribed to that the node will publish on.
     ///
     /// `setup` is the node's real entry point (the exact closure shape
     /// `NodeBuilder::run` takes), spawned only after the readiness barrier
@@ -1536,7 +1425,6 @@ async fn wait_publisher_ready(node_runner: &NodeRunner, probe: &PublisherReadine
     let published = PublishedTopic {
         target: &probe.target,
         link_id: probe.link_id.as_deref(),
-        peer: probe.peer.as_ref(),
         device: probe.device.as_ref(),
         topic: &probe.topic,
     };

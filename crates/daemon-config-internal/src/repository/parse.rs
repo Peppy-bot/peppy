@@ -30,6 +30,7 @@ mod tests {
         error::{Error, ParsingError},
         repository::RepoItemKind,
     };
+    use config::consts::PAIRING_REPLACEMENT;
     use std::assert_matches;
     use tempfile::NamedTempFile;
 
@@ -43,7 +44,6 @@ mod tests {
         },
         launchers: { "openarm_v1_teleop": { path: "openarm/openarm_v1_teleop.json5" } },
         contracts: { "rgb_camera": { "v1": { path: "cameras/rgb_camera.json5" } } },
-        pairings: { "joint_link": { "v1": { path: "robot/joint_link.json5" } } },
         mcp_exposures: { "camera_surface": { "v1": { path: "exposures/camera_surface.json5" } } },
     }"#;
 
@@ -61,7 +61,6 @@ mod tests {
                 "node `uvc_camera:v2` -> uvc_camera/python/peppy.json5",
                 "launcher `openarm_v1_teleop` -> openarm/openarm_v1_teleop.json5",
                 "contract `rgb_camera:v1` -> cameras/rgb_camera.json5",
-                "pairing `joint_link:v1` -> robot/joint_link.json5",
                 "mcp_exposure `camera_surface:v1` -> exposures/camera_surface.json5",
             ]
         );
@@ -101,7 +100,30 @@ mod tests {
         let tmp = NamedTempFile::new().expect("temp file");
         std::fs::write(tmp.path(), EVERY_KIND).expect("write");
         let index = PeppyRepositoryIndexParser::from_path(tmp.path()).expect("parses");
-        assert_eq!(index.declared_count(), 6);
+        assert_eq!(index.declared_count(), 5);
+    }
+
+    /// An index that states a `pairings` section, whatever it holds, is sent
+    /// to the two-way contracts.
+    #[test]
+    fn a_pairings_section_is_refused_by_name() {
+        for section in [
+            "{}",
+            "null",
+            r#"{ "joint_link": { "v1": { path: "robot/joint_link.json5" } } }"#,
+        ] {
+            let error = PeppyRepositoryIndexParser::from_content(&format!(
+                r#"{{ peppy_schema: "repository/v1", pairings: {section} }}"#
+            ))
+            .expect_err("a pairings section is refused")
+            .to_string();
+            assert!(
+                error.contains(&format!(
+                    "A repository index has no `pairings` section: {PAIRING_REPLACEMENT}"
+                )),
+                "{error}"
+            );
+        }
     }
 
     /// An index peppy does not understand is refused rather than read on a

@@ -6,11 +6,15 @@
 //! cargo run -p generator --example gen_sample
 //! ```
 
+use config::failure_kind::ContractKinds;
 use config::node::{
     Cardinality, ConsumedAction, ConsumedService, ConsumedTopic, MessageFormat, NativeEmittedTopic,
-    NativeExposedAction, NativeExposedService, TopicRetention,
+    NativeExposedAction, NativeExposedService, QoSProfile, TopicRetention, WriteAccess,
 };
-use generator::{ConsumedActionMessage, DependencyContext, LanguageGenerator, PeerContext};
+use generator::{
+    CommandSlot, CommandTopic, ConsumedActionMessage, DependencyContext, LanguageGenerator,
+    WrittenCommands,
+};
 use std::fs;
 use std::path::Path;
 
@@ -59,26 +63,24 @@ const CA_GOAL_RESP: &str = r#"{ accepted: "bool" }"#;
 const CA_FEEDBACK: &str = r#"{ progress: "f64" }"#;
 const CA_RESULT: &str = r#"{ success: "bool" }"#;
 
-const PEER_COMMANDS: &str = r#"{
-  name: "joint_commands",
-  qos_profile: "reliable",
-  message_format: { max_velocity: "f64" }
-}"#;
+/// A command of the `arm_link:v1` contract.
+fn joint_commands() -> Vec<CommandTopic> {
+    vec![CommandTopic {
+        name: "joint_commands".to_string(),
+        qos_profile: QoSProfile::Reliable,
+        message_format: json5::from_str(r#"{ max_velocity: "f64" }"#).unwrap(),
+    }]
+}
 
-const PEER_STATES: &str = r#"{
-  name: "joint_states",
-  qos_profile: "sensor_data",
-  message_format: { positions: { $type: "array", $items: "f64", $length: 3 } }
-}"#;
-
-/// A slot of the `arm_link:v1` pairing, as a participant or an observer.
-fn arm_link_slot(link_id: &str, cardinality: Cardinality) -> PeerContext {
-    PeerContext {
-        link_id: link_id.to_string(),
-        pairing_name: "arm_link".to_string(),
-        pairing_tag: "v1".to_string(),
+/// A slot of the `arm_link:v1` contract.
+fn arm_link_slot(link_id: &str, cardinality: Cardinality) -> CommandSlot {
+    CommandSlot::new(DependencyContext::contract(
+        "arm_link",
+        "v1",
+        link_id,
         cardinality,
-    }
+        ContractKinds::default(),
+    ))
 }
 
 fn populate<G: LanguageGenerator>(generator: &mut G) {
@@ -121,19 +123,20 @@ fn populate<G: LanguageGenerator>(generator: &mut G) {
         )
         .unwrap();
 
-    let commands: NativeEmittedTopic = json5::from_str(PEER_COMMANDS).unwrap();
-    let states: NativeEmittedTopic = json5::from_str(PEER_STATES).unwrap();
-    let peer = arm_link_slot("arm", Cardinality::One);
-    generator.add_peer_emitted_topic(&commands, &peer).unwrap();
-    generator.add_peer_consumed_topic(&states, &peer).unwrap();
-
-    let observer = arm_link_slot("observed_arm", Cardinality::One);
     generator
-        .add_observed_topic(&states, &observer, Cardinality::One)
+        .add_command_slot(&CommandSlot {
+            written: Some(WrittenCommands {
+                access: WriteAccess::WhileLinked,
+                topics: joint_commands(),
+            }),
+            ..arm_link_slot("arm", Cardinality::One)
+        })
         .unwrap();
-    let multi_observer = arm_link_slot("fleet_arms", Cardinality::ZeroOrMore);
     generator
-        .add_observed_topic(&states, &multi_observer, Cardinality::ZeroOrMore)
+        .add_command_slot(&CommandSlot {
+            read: joint_commands(),
+            ..arm_link_slot("fleet_arms", Cardinality::ZeroOrMore)
+        })
         .unwrap();
 }
 

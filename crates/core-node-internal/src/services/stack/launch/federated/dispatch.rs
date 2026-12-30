@@ -39,7 +39,6 @@ use peppylib::messaging::{ActionGoalHandle, Failure, GoalAnswer};
 use peppylib::{ActionMessenger, PeppyError};
 
 use super::super::feedback::{publish_relayed, publish_stdout, publish_warning};
-use super::super::watchers::{LifecycleWatchers, set_local_watchers};
 use crate::services::action_loop::WorkStop;
 use crate::services::response::{failure, rephrased};
 use crate::services::stack::action::StackChangeContext;
@@ -484,11 +483,8 @@ pub(in crate::services::stack) async fn begin_participant_slices(
     launch_id: &str,
     participants: &[String],
     mount_sources_by_machine: &HashMap<String, Vec<String>>,
-    watchers: &LifecycleWatchers,
-    placements: &daemon_config::launcher::Placements,
     slice: SliceBegin,
 ) -> Result<(), SliceBeginRefusal> {
-    set_local_watchers(ctx, watchers, placements);
     ask_participant_slices(ctx, participants, |core_node| {
         let mut request = ParticipantSliceBeginRequest::new(
             launch_id,
@@ -498,7 +494,6 @@ pub(in crate::services::stack) async fn begin_participant_slices(
                 .unwrap_or_default(),
         );
         request.append = matches!(slice, SliceBegin::Append);
-        request.lifecycle_watchers = watchers_hosted_by(watchers, placements, core_node);
         request
     })
     .await
@@ -519,53 +514,6 @@ pub(in crate::services::stack) async fn begin_participant_slices(
             refusers: refusals.refusers,
         }
     })
-}
-
-/// Points each source at the watchers `watchers` lists for it, on this
-/// machine and on each participant hosting one: the previous plan's lists
-/// when a change is undone, the remaining plan's when a copy leaves.
-pub(in crate::services::stack) async fn set_participant_watchers(
-    ctx: &StackChangeContext,
-    launch_id: &str,
-    participants: &[String],
-    watchers: &LifecycleWatchers,
-    placements: &daemon_config::launcher::Placements,
-) {
-    set_local_watchers(ctx, watchers, placements);
-    let Err(refusals) = ask_participant_slices(ctx, participants, |core_node| {
-        let mut request = ParticipantSliceBeginRequest::new(launch_id, Vec::new());
-        request.append = true;
-        request.lifecycle_watchers = watchers_hosted_by(watchers, placements, core_node);
-        request
-    })
-    .await
-    else {
-        return;
-    };
-    publish_warning(
-        ctx,
-        format!(
-            "could not point the sources on every machine at their watchers; the sources \
-             there keep their previous watchers until the next change replaces them:\n  {}",
-            refusals.lines.join("\n  ")
-        ),
-        LaunchFeedbackStep::LauncherStep,
-    )
-    .await;
-}
-
-/// The watcher lists of the sources `core_node` hosts, as that participant is
-/// handed them.
-fn watchers_hosted_by(
-    watchers: &LifecycleWatchers,
-    placements: &daemon_config::launcher::Placements,
-    core_node: &str,
-) -> LifecycleWatchers {
-    watchers
-        .iter()
-        .filter(|(instance, _)| placements.of(instance.as_str()) == core_node)
-        .map(|(instance, hosts)| (instance.clone(), hosts.clone()))
-        .collect()
 }
 
 /// The machines that refused a slice-begin, and every refusal and missing

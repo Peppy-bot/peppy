@@ -475,7 +475,7 @@ def test_a_private_hub_the_daemon_cannot_read_fails_with_its_output_withheld(
 def test_a_failure_of_the_second_daemon_names_the_public_hubs_that_failed_too(
     install: InstallCheck, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("FAKE_FAILING_INDEXES", "pairings-hub")
+    monkeypatch.setenv("FAKE_FAILING_INDEXES", "contracts-hub")
     monkeypatch.setenv("FAKE_FAILING_REFRESHES", PRIVATE_HUBS_HOME)
 
     with pytest.raises(ReleaseError) as excinfo:
@@ -484,7 +484,7 @@ def test_a_failure_of_the_second_daemon_names_the_public_hubs_that_failed_too(
     failure = str(excinfo.value)
     assert failure.startswith("`peppy repo refresh --strict` failed (exit 1); ")
     assert failure.endswith(
-        "; before it, the repository index check of pairings-hub failed at the "
+        "; before it, the repository index check of contracts-hub failed at the "
         "commit of the hub set; the log above says why for a public hub"
     )
 

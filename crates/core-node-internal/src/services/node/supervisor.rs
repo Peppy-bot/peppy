@@ -30,9 +30,8 @@ pub(crate) enum RunOutcome {
     Refused(Failure),
     /// The start failed: the spawn, a probe, an exit or a commit error, a
     /// panic of the run before its commit, an Apptainer that did not
-    /// initialize for a container start, a respawning reader's clock
-    /// publisher awaiting its own restart, or a new instance's pairing
-    /// delivery after its commit, which leaves the process running.
+    /// initialize for a container start, or a respawning reader's clock
+    /// publisher awaiting its own restart.
     StartFailed(String),
     /// A cancel of the start gave it up before its commit: nothing to
     /// record; the text is the run's failure for a caller that waits on it.
@@ -218,7 +217,6 @@ async fn start_next_process(
 ) -> RunOutcome {
     let RespawnInputs {
         goal,
-        held_pairs,
         restart,
         first_start_goal,
         restart_count,
@@ -256,7 +254,6 @@ async fn start_next_process(
             log,
             run_token,
             Respawn {
-                held_pairs,
                 attempt,
                 restart,
                 first_start_goal,

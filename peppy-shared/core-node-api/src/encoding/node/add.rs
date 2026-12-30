@@ -165,7 +165,7 @@ pub struct NodeAddGoal {
     pub launch_id: Option<String>,
     /// JSON5-encoded pins for the rest of a pinned batch: every transitive
     /// node dependency of the [`NodeSource::Pinned`] root, and every
-    /// contract and pairing document any manifest in the batch names.
+    /// contract document any manifest in the batch names.
     /// Populated exactly when the source is `Pinned` or `Exposures` (for the
     /// latter: the contract pins the exposures reference). The daemon refuses a
     /// batch whose closure names an entry missing from this list rather

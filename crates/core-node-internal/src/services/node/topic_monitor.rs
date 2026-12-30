@@ -27,13 +27,12 @@ use super::stack_log::{StackLog, StackLogEvent};
 use super::topic_watch::{
     ClockExchange, InstanceWatch, RateEdge, SlotLinks, TopicRateChange, TopicWatches,
 };
-use config::node::PairingParticipantDependency;
 use config::runtime::Name;
 use core_node_api::ServiceId;
 use core_node_api::encoding::{
     AnswerWallTimes, ClockOffset, ClockResponse, NodeTopicStatsRequest, NodeTopicStatsResponse,
 };
-use node_stack::{NodeStack, TimeSource, TrackedNodeInstance, pairing_slot_view};
+use node_stack::{NodeStack, TimeSource, TrackedNodeInstance};
 use peppylib::clock::{ClockSource, ClockSync};
 use peppylib::messaging::{ProducerRef, SenderTarget, ServiceTarget};
 use peppylib::{MessengerHandle, PeppyResult, ServiceMessenger};
@@ -197,9 +196,6 @@ pub(crate) struct TopicMonitorParams {
     /// the watch of this instance for as long as the monitor runs.
     pub(crate) monitoring: TopicMonitoring,
     pub(crate) watch: InstanceWatch,
-    /// The pairing slots of the node, whose peers decide the keys the
-    /// instance publishes its pairing topics on.
-    pub(crate) pairing_slots: Vec<PairingParticipantDependency>,
     /// The links to the endpoints of the instance, which decide the ones it
     /// publishes at.
     pub(crate) contract_links: Arc<ContractLinkCoordinator>,
@@ -238,7 +234,6 @@ pub(crate) fn spawn_topic_monitor(p: TopicMonitorParams) {
                 wall,
             },
         watch,
-        pairing_slots,
         contract_links,
         shutdown_token,
         instance_done,
@@ -287,12 +282,6 @@ pub(crate) fn spawn_topic_monitor(p: TopicMonitorParams) {
                 }
             };
             let links = SlotLinks {
-                pairing_slots: pairing_slot_view(
-                    &node.core_node_name,
-                    node.instance_id.as_str(),
-                    &pairing_slots,
-                    &node_stack.live_pairs(),
-                ),
                 slot_bindings: node_stack
                     .find_by_instance_id(&node.instance_id)
                     .map_or_default(|current| current.slot_bindings().clone()),
@@ -331,7 +320,7 @@ fn record_rate_change(node: &MeasuredNode, stack_log: &StackLog, change: TopicRa
             declared: flagged.declared_hz,
             measured: flagged.measured_hz,
         },
-        RateEdge::PeerLeft => StackLogEvent::TopicPeerLeft {
+        RateEdge::RecipientLeft => StackLogEvent::TopicRecipientLeft {
             topic: flagged.topic,
             declared: flagged.declared_hz,
         },
@@ -345,7 +334,7 @@ fn record_rate_change(node: &MeasuredNode, stack_log: &StackLog, change: TopicRa
     );
     match change.edge {
         RateEdge::FellBelow => tracing::warn!("{line}"),
-        RateEdge::Recovered | RateEdge::PeerLeft => tracing::info!("{line}"),
+        RateEdge::Recovered | RateEdge::RecipientLeft => tracing::info!("{line}"),
     }
     stack_log.record(&event);
 }
@@ -461,7 +450,6 @@ mod tests {
                 InstanceTopics::default(),
                 ClockHost::Machine,
             ),
-            pairing_slots: Vec::new(),
             shutdown_token: CancellationToken::new(),
             instance_done: instance_done.clone(),
         }

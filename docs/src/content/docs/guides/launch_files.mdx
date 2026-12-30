@@ -204,7 +204,7 @@ $ peppy stack list
 └───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-The output confirms that all nodes have been added to the stack along with their dependency relationships. When an instance serves an endpoint, an `Instance endpoints` table follows the bindings, one row per URL with the endpoint's `KIND` and `LABEL`. The `Instance bindings` table breaks that down per instance: the consumers (`fake_robot_brain`, `fake_video_reconstruction`) list the `depends_on` slots they resolved, while the producers (`fake_openarm01_controller`, `fake_uvc_camera`) and the core node declare no slots and show `(none)`. A resolved binding shows the chosen producer(s) as `instance_id@core_node`, ordered by link ID; a multi-cardinality slot lists every bound member in plan order, and an empty slot, whether a `zero_or_more` slot bound to nothing or a `zero_or_one` slot declared vacant, shows `(empty set)`. Every declared producer slot (`depends_on.nodes` / `depends_on.contracts`) is either bound or, where its manifest declares `cardinality: "zero_or_one"`, declared [`vacant`](#links-optional); only a `zero_or_more` slot may be left out entirely, and a launcher that leaves any other one out is rejected at validation (see [dependency cardinality](/advanced_guides/topics/#dependency-cardinality)). Pairing and observer slots follow the same shape: a participant slot is paired and an observer slot is linked, or, where its manifest declares it `cardinality: "zero_or_one"`, declared vacant, unless its cardinality is `zero_or_more`, where omitting it IS its empty set. The launch also prints a `Slice of launch ...` line above the tables naming the launch that produced this stack and its coordinator.
+The output confirms that all nodes have been added to the stack along with their dependency relationships. When an instance serves an endpoint, an `Instance endpoints` table follows the bindings, one row per URL with the endpoint's `KIND` and `LABEL`. The `Instance bindings` table breaks that down per instance: the consumers (`fake_robot_brain`, `fake_video_reconstruction`) list the `depends_on` slots they resolved, while the producers (`fake_openarm01_controller`, `fake_uvc_camera`) and the core node declare no slots and show `(none)`. A resolved binding shows the chosen producer(s) as `instance_id@core_node`, ordered by link ID; a multi-cardinality slot lists every bound member in plan order, and an empty slot, whether a `zero_or_more` slot bound to nothing or a `zero_or_one` slot declared vacant, shows `(empty set)`. Every declared producer slot (`depends_on.nodes` / `depends_on.contracts`) is either bound or, where its manifest declares `cardinality: "zero_or_one"`, declared [`vacant`](#links-optional); only a `zero_or_more` slot may be left out entirely, and a launcher that leaves any other one out is rejected at validation (see [dependency cardinality](/advanced_guides/topics/#dependency-cardinality)). The launch also prints a `Slice of launch ...` line above the tables naming the launch that produced this stack and its coordinator.
 
 ## Instance attributes
 
@@ -445,7 +445,7 @@ Framework-level settings applied uniformly to every node:
 
 - `clock`: Timeline this instance reads (`wall` or a domain declared under [`framework.clocks`](#clock-domains)). Defaults to `wall`. Omit on an instance already declared as a domain's publisher. See [System clock](/advanced_guides/system_clock/#clock-domains).
 - `restart`: What the daemon does when the instance exits or stops answering health checks (`"never"`, `"on_failure"`, `"always"`, or `{ policy, max_restarts }`). Overrides the node's `framework.restart` and the launcher root's. See [Restart policy](#restart-policy).
-- `topic_rates`: The rate this instance must publish topics at, one `{ name, rate_hz }` entry for each topic, with the `link_id` of its `topics.emits` entry for a topic of a contract or of a pairing. Each rate takes the place of the one the node, the contract or the pairing declares, and the daemon flags a topic that the instance publishes below its rate. The launch refuses a rate for a topic the node does not emit. See [Declaring the rate of a topic](/advanced_guides/stack_topics/#declaring-the-rate-of-a-topic).
+- `topic_rates`: The rate this instance must publish topics at, one `{ name, rate_hz }` entry for each topic, with the `link_id` of its `topics.emits` entry for a topic of a contract. Each rate takes the place of the one the node or the contract declares, and the daemon flags a topic that the instance publishes below its rate. The launch refuses a rate for a topic the node does not emit. See [Declaring the rate of a topic](/advanced_guides/stack_topics/#declaring-the-rate-of-a-topic).
 
 Unknown keys inside `framework` fail validation immediately.
 
@@ -457,9 +457,9 @@ Places the instance on one of the logical machine links declared under `core_nod
 
 Wires every `depends_on` slot declared by the node, keyed by `link_id`:
 
-- **Producer slots** (`depends_on.nodes` / `depends_on.contracts`): target producer instance ID (scalar for `one` / `zero_or_one`, array for `one_or_more` / `zero_or_more`). A contract slot also takes `"<instance>/<slot>"` for an instance that implements the contract at several slots, and `"<instance>/<slot>/<endpoint>"` for [one of several named endpoints](/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint) of a slot. A slot that [commands its producers](/advanced_guides/two_way_contracts/) is linked the same way; the launch refuses two writers of one producer that exclude each other.
-- **Pairing participant slots** (`depends_on.pairings`): peer instance ID as `"<peer>"` or `"<peer>/<peer_link_id>"` when the peer has multiple matching slots (scalar or array matching cardinality).
-- **Observer slots** (`depends_on.pairing_observers`): source instance ID as `"<source>"` or `"<source>/<source_link_id>"` (scalar or array matching cardinality, preserving order).
+- **Target**: the ID of the producer instance (scalar for `one` / `zero_or_one`, array for `one_or_more` / `zero_or_more`). A contract slot also takes `"<instance>/<slot>"` for an instance that implements the contract at several slots, and `"<instance>/<slot>/<endpoint>"` for [one of several named endpoints](/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint) of a slot.
+- **Order**: a multi-cardinality slot keeps the order of its array.
+- **Writers**: a slot that [commands its producers](/advanced_guides/two_way_contracts/) is linked the same way. The launch refuses two writers of one producer that exclude each other.
 
 **Intentional vacancy:** To leave a slot empty on purpose, write `{ vacant: "<reason>" }`. Vacancy requires both sides to agree:
 
@@ -475,13 +475,11 @@ Leaving a `zero_or_one` slot out of `links` is still an error, so an accidental 
     {
       instance_id: "rec_1",
       links: {
-        // Producer slots: `storage` is `one`, `cameras` is multi-cardinality.
+        // `storage` is `one`, `cameras` is multi-cardinality.
         storage: "disk_1",
         cameras: ["cam_left", "cam_right"],
-        // Participant slot: `/<peer_link_id>` disambiguates when the peer has several slots.
-        arm: "arm_1/limb",
-        // Observer slot: scalar or array matching cardinality.
-        watch: "ctrl_1",
+        // `/<slot>`: the backbone implements the contract once for each arm.
+        arm: "backbone_1/left_arm",
         // Deliberately empty `zero_or_one` slot with reason.
         gripper: { vacant: "bench rig: no gripper on this frame" },
       },
@@ -496,11 +494,11 @@ Every target `instance_id` must be declared in the same launcher. Different inst
 instances: [
   {
     instance_id: "backbone_governed",
-    links: { leader_left_arm: "commander_inst/left_arm" },
+    links: { collision_ctrl: "commander_inst" },
   },
   {
     instance_id: "backbone_monitor",
-    links: { leader_left_arm: { vacant: "monitor rig: nothing commands this backbone" } },
+    links: { collision_ctrl: { vacant: "monitor rig: nothing sets the governor of this backbone" } },
   },
 ]
 ```
@@ -587,7 +585,7 @@ A declaration is `{ publisher: "<instance_id>" }` for a timeline one instance su
 
 The launcher's declarations and those of every [fragment](#fragments-splitting-a-launcher-across-files) the selection pulls in are merged: identical declarations agree, two different declarations of one name are refused naming both documents, and an unselected fragment contributes nothing. A [copy](#copies) binds the domains the stack declares, naming them as the stack does.
 
-Every producer binding, pairing and observation joins two instances that read one clock, so a launcher wiring an instance on one domain to an instance on another is refused before anything starts. See [System clock](/advanced_guides/system_clock/#clock-domains).
+Every link joins two instances that read one clock, so a launcher wiring an instance on one domain to an instance on another is refused before anything starts. See [System clock](/advanced_guides/system_clock/#clock-domains).
 
 The launcher's `framework` also takes `restart`, the policy of every instance whose entry and node declare none; a fragment writes a policy on its instance entries or through an adjustment's `set_framework`, never at its root.
 
@@ -627,7 +625,7 @@ peppy node run wrist_camera:v1 -i wrist_cam_inst --restart on_failure --max-rest
 **How restarts behave:**
 
 - **Only after first `running`**: A failed initial start still fails `peppy stack launch` or `peppy node run`.
-- **Same identity & wiring**: Each restart launches a new process under the same `instance_id` with the same arguments, environment, clock, core node, slots, pairings, and observations. Consumers receive from it again automatically. Because shutdown hooks do not run on a crash, write `setup` to reset hardware to a safe state before enabling it.
+- **Same identity & wiring**: Each restart launches a new process under the same `instance_id` with the same arguments, environment, clock, core node, and links. Consumers receive from it again automatically. Because shutdown hooks do not run on a crash, write `setup` to reset hardware to a safe state before enabling it.
 - **Exponential backoff**: Wait starts at **1 second**, doubling on each consecutive exit or failed start up to **60 seconds**. Running cleanly for **2 minutes or more** resets the backoff to 1 second and attempt count to 1. (For health kills, uptime counts only up to the last answered health check, so repeatedly hanging nodes still hit `max_restarts`.)
 - **Logs and inspection**: Each process gets its own run log (`<instance_id>_<timestamp>.log`); restarted logs note the attempt number and previous log path. `peppy stack list` shows `restarting` and `RESTARTS` count; `peppy node info` shows attempt count, last exit, and next start time; `peppy stack resolve` prints each instance's effective policy and origin.
 - **Interaction with other commands**: Explicit stop/replace commands (`peppy node stop`, `node remove`, `node add`, `stack reset`, `stack remove`, `stack launch`, daemon shutdown) cancel any pending restart. While a restart is actively starting up (up to 10 min ready timeout), stack commands on that daemon return `busy` naming the restarting instance and how to stop it. `peppy node remove` pauses pending restarts while stopping instances; if an instance is mid-start, re-run `peppy node remove <name>:<tag> --stop-instances` once it finishes. `peppy stack join` refuses to modify a running instance's restart policy or add members to a `restarting` instance's slot.
@@ -645,10 +643,10 @@ Example crash and restart in `~/.peppy/stack_log.log`:
 An instance in a terminal `failed` or `finished` state stays listed until you clear or relaunch it. How you restart it depends on how it was originally started:
 
 1. **Started via `peppy node run` or `peppy node add --run`**:
-   Clear the old instance with `peppy node stop <instance-id>`, then run `peppy node run <name>:<tag>` with the original flags and links. (If another running peer had paired into this instance via its own `--link`, find the pair in `~/.peppy/logs/run/*.log` using `grep -l '⇌ [^ ]*/<instance-id>:' ~/.peppy/logs/run/*.log` and re-establish it with `--link LINK_ID@PEER_INSTANCE[/PEER_LINK]`.)
+   Clear the old instance with `peppy node stop <instance-id>`, then run `peppy node run <name>:<tag>` with the original flags and links.
    ```sh
-   peppy node stop arm_1
-   peppy node run --instance-id arm_1 robot_arm:v1 --link controller@ctrl_1
+   peppy node stop ctrl_1
+   peppy node run --instance-id ctrl_1 arm_controller:v1 --link arm@arm_1
    ```
 2. **Started as part of a joined copy** (listed under a `Copy` line in `peppy stack list` that is *not* repeated verbatim under `Launch copies`):
    Note its `Copy` line first, then remove and re-join the copy on the coordinator (or with `--core-node <coordinator>`):
@@ -752,9 +750,8 @@ See [Exit statuses of the other commands](/advanced_guides/calling_instances/#ex
 A launcher can span machines. It declares named placeholders under `core_nodes`,
 each instance says which one it runs on via `core_node`, and
 `peppy stack launch --place <core-node-link>@<core-node>` binds those
-placeholders to real hardware at launch time. Producer links, pairings, and
-observations all work across the boundary, and consumers still start after their
-producers. See [Federation](/advanced_guides/federation/).
+placeholders to real hardware at launch time. Links work
+across the boundary, and consumers still start after their producers. See [Federation](/advanced_guides/federation/).
 
 A plain name in `core_nodes` requires a placement. To run an instance on the
 coordinator unless you place it elsewhere, declare its link as
@@ -816,7 +813,7 @@ Passing `--with` to a launcher that declares no `components` is refused.
 
 ## Adjustments
 
-A family of stacks often needs more than swapped deployments: selecting the recorder binds it into whichever commander runs, and selecting the KER leader releases the backbone's joint sockets. An **adjustment** names one instance and one change to it, and every change names its operation. A fragment writes only the instances it deploys, so the connections between fragments are the launcher's, written under the option that names the fragment:
+A family of stacks often needs more than swapped deployments: selecting the recorder binds it into whichever commander runs, and selecting the KER leader leaves the backbone with no governor panel. An **adjustment** names one instance and one change to it, and every change names its operation. A fragment writes only the instances it deploys, so the connections between fragments are the launcher's, written under the option that names the fragment:
 
 ```json5
 components: [
@@ -845,7 +842,6 @@ components: [
             target: "backbone_inst",              // an instance the launcher's deployments define
             set_arguments: { upstream_mode: "joints" },
             set_links: { collision_ctrl: { vacant: "the KER never produces governor_control" } },
-            unset_links: ["leader_left_arm"],
           },
         ],
       },
@@ -1067,7 +1063,7 @@ Launcher files never hardcode machines for copies (`core_node` and `core_nodes` 
 
 ### Wiring copies into running stack instances
 
-A stack-level instance (such as a fleet monitor or per-robot MCP server) can dynamically accept new copies by declaring a `one_or_more` or `zero_or_more` producer or observer slot, and having the copy option append its instances via `add_links`:
+A stack-level instance (such as a fleet monitor or per-robot MCP server) can dynamically accept new copies by declaring a `one_or_more` or `zero_or_more` slot, and having the copy option append its instances via `add_links`:
 
 ```json5
 // In the monitor's peppy.json5
@@ -1095,14 +1091,13 @@ peppy stack remove alpha              # [bravo_backbone_inst]
 
 Rules for how copies interact with stack instances, the ones the file lists and the ones a join adds:
 
-- **What a join may change on a running stack instance**: Only (1) appending its own instances to a `one_or_more` / `zero_or_more` producer or observer slot, or (2) pairing into a `zero_or_one` pairing slot declared vacant (releasing the vacancy with `unset_links`; `stack remove` restores the vacancy). Any other modification to a running stack instance (such as changing an argument or restart policy) is refused.
-- **Releasing a vacancy**: A copy releases a vacant stack slot with `unset_links` only when one of its own instances pairs into it (`<instance>/<slot>`, or `<instance>` alone), and so does each further copy that releases the slot. A release that pairs nothing is refused before the copy starts.
+- **What a join may change on a running stack instance**: Only appending its own instances to a `one_or_more` / `zero_or_more` slot. Any other modification to a running stack instance (such as changing an argument or restart policy) is refused.
 - **Daemon scopes in copies**: Copy entries and copy adjustments cannot declare or modify `daemon_scopes`. An instance of a copy declares its own in the fragment that deploys it, and a node of a copy reads the fleet with no scope ([`daemon_scopes`](#daemon_scopes-optional)).
 - **Snapshot and pins**: A launch snapshots its launcher/fragment files and resolved node pins. Later joins compose against that snapshot, reusing existing nodes on machines where they already run. (Relaunch to pick up edits to launcher files; a restarted coordinator requires a fresh launch before accepting joins.)
 
 ### How `stack remove` and `stack list` work with copies
 
-- **`peppy stack remove NAME`** stops the copy's instances one by one in reverse start order across all its machines (printing each stop line), removes its members from dynamic sets, and restores any vacated pairing slots it took.
+- **`peppy stack remove NAME`** stops the copy's instances one by one in reverse start order across all its machines (printing each stop line) and removes its members from dynamic sets.
   - **Refused** if removing the copy would empty a `one_or_more` slot, remove the last copy of a `one_or_more` axis, or break another copy's link to it.
   - **Offline or reset machines**: If a machine was already reset, nothing stops there; if a machine is offline, removal skips it and warns which instances remain until `peppy stack reset` clears that machine upon return. If a stop fails, the copy stays listed so you can retry `peppy stack remove`.
   - **Failed join**: Stops everything it started, removes added nodes, and leaves the rest of the stack running.
@@ -1116,21 +1111,23 @@ Rules for how copies interact with stack instances, the ones the file lists and 
 peppy stack resolve physical --join so101:alpha --with xr_commander,alpha.robot_commander=none,alpha.lerobot_recorder
 ```
 
+The report has these lines, among others:
+
 ```
-components: robot_control=(off)  stack_commander=xr_commander
-copy alpha: robot=so101  robot_commander=none  recorder=lerobot_recorder  camera_rig=(off)
+components: robot_control=(off)  stack_commander=xr_commander  workflow_control=workflow_control (from file)
+copy alpha: robot=so101  robot_commander=none  recorder=lerobot_recorder  camera_rig=(off)  motion_planner=(off)
 adjustments applied:
   alpha_backbone_inst.arguments.upstream_mode: "joints" -> "pose"  (so101/fragments/so101.json5)
-  alpha_backbone_inst.links.leader_pose: {"vacant":"upstream_mode joints: arm commands arrive on the joint slot"} -> "headset_inst/right_arm"  (so101/fragments/so101.json5)
+  headset_inst.links.right_arm: + alpha_backbone_inst/leader_pose  (physical.json5, option `robot.so101`, copy `alpha`)
   headset_inst.links.recorder: + alpha_recorder_inst  (physical.json5, option `robot.so101`, copy `alpha`)
   alpha_recorder_inst.arguments.robot_type: (absent) -> "so101"  (physical.json5, option `robot.so101`)
 adjustments skipped:
-  alpha_backbone_inst: guard robot_commander=so101_leader is not met  (so101/fragments/so101.json5)
+  robot_control_inst: target is not in this selection  (physical.json5, option `robot.so101`, copy `alpha`)
   headset_inst: guard camera_rig=cameras robot_commander=none stack_commander=xr_commander is not met  (physical.json5, option `robot.so101`, copy `alpha`)
 headset_inst: clock `wall`, restart on_failure (default)
 alpha_backbone_inst: clock `wall`, restart on_failure (default)
 alpha_recorder_inst: clock `wall`, restart on_failure (default)
-link rules hold: slot keys, vacancies, pairing coverage, observation sources and clock agreement checked over 5 node manifest(s)
+link rules hold: slot keys, vacancies, bindings, writers and clock agreement checked over 8 node manifest(s)
 ```
 
 What the report checks (offline, using `~/.peppy/cache/`):
@@ -1139,7 +1136,7 @@ What the report checks (offline, using `~/.peppy/cache/`):
 2. **Clocks and restart policies**: Effective clock domain and restart policy (with origin) per instance.
 3. **Daemon scopes**: Validates exposure and cached node [`daemon_scopes`](#daemon_scopes-optional) (noting any uncached node manifests skipped).
 4. **Launch variables**: Lists every `required` [`env_from_launch`](#env_from_launch-optional) variable (``launch variables: the launch needs `A` from the shell that launches: ...``) and every `optional` one (``launch variables: the launch takes `B` from the shell that launches when that shell holds it: ...``), each with the instances that receive it, those that a `robot_membership` scope can join included, and flags any instance with launch variables placed off the coordinator: one that the launch refuses because it requires a variable, and one that starts there with only those of its optional variables that the daemon of its machine holds under [`launch_variables_from_environment`](/advanced_guides/daemon_config/#launch_variables_from_environment-launch-variables-this-daemon-holds). The command reads no environment and no daemon, so it never fails on a missing value and names no variable that a daemon holds.
-5. **Link rules**: Reads cached node manifests to validate slot keys, vacancies, pairing coverage, observation sources, and clock agreement (skipping with a notice if a manifest is missing from the cache; run `peppy repo refresh` to populate it). Contract-implementation matching stays launch-only.
+5. **Link rules**: Reads cached node manifests to validate slot keys, vacancies, bindings, writers, and clock agreement (skipping with a notice if a manifest is missing from the cache; run `peppy repo refresh` to populate it). Contract-implementation matching stays launch-only.
 
 Because stdout is a valid flat `launcher/v1` file, you can redirect it, edit it by hand, and launch it directly (except launchers containing a `robot_membership` scope, which require dynamic copy axes and cannot run flat unless you remove that instance). Copy parts placed with `@machine` flatten onto their copy's `core_nodes` link in the flat file.
 

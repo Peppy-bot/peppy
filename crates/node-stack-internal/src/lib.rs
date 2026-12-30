@@ -42,10 +42,6 @@
 //! ports in `node_stack::container_build_cache`) and the map of uv cache gates
 //! in `node_stack::container_build_cache`, created on first use. Each is
 //! per-process by intent, not per-`NodeStack` state.
-#![expect(
-    clippy::result_large_err,
-    reason = "`NodeStackError` holds the context of a failure by value, and a failure is the rare path"
-)]
 #![forbid(unsafe_code)]
 
 pub mod action_log;
@@ -76,12 +72,11 @@ pub use node_stack::container_scratch;
 pub use node_stack::prune_uv_cache_without_time_limit;
 pub use node_stack::{
     Artifact, Attempt, BuildContext, BuiltInLaunch, CACHED_BUILD_REUSE_PREFIX, CommittedProcess,
-    EntityHandle, FirstStart, HealthKill, InstanceClock, KeptRelations, NodeEntity, NodeStack,
-    NodeStage, OUTPUT_READER_JOIN_BUDGET, OutputSinks, PairEndpoint, Pairing, PairingNodeSnapshot,
-    PlannedPair, ProcessClaim, PublishSettings, PulledArtifact, Registrations, RemoteSlotMeta,
-    RespawnInputs, RestartBackoff, RunningHealth, SlotAddr, SlotLeft, SlotRemoval, SpawnTarget,
-    StartContext, StartRun, StartedInstanceCtx, StartingClaim, TrackedNodeInstance,
-    WorkingDirGuard, pairing_slot_view, prune_siblings, pulled_artifact_path, source_digest,
+    EntityHandle, FirstStart, HealthKill, InstanceClock, NodeEntity, NodeStack, NodeStage,
+    OUTPUT_READER_JOIN_BUDGET, OutputSinks, ProcessClaim, PublishSettings, PulledArtifact,
+    RespawnInputs, RestartBackoff, RunningHealth, SlotLeft, SlotRemoval, SpawnTarget, StartContext,
+    StartRun, StartedInstanceCtx, StartingClaim, TrackedNodeInstance, WorkingDirGuard,
+    prune_siblings, pulled_artifact_path, source_digest,
 };
 #[cfg(all(unix, any(test, feature = "test-support")))]
 pub use process_group::{FORKS_A_TERM_IGNORER, process_group_exists, process_group_size};

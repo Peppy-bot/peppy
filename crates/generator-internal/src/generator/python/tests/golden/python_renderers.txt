@@ -3165,512 +3165,6 @@ class ActionHandle:
         return ResultResponse(core_node=reply.core_node, instance_id=reply.instance_id, status=status, data=data, failure=failure, cancel_reason=reply.cancel_reason)
 
 ================================================================
-PeerEmittedTopic :: controller/joint_states
-================================================================
-from functools import lru_cache
-from importlib.resources import files
-from typing import Optional
-import capnp
-import peppylib
-import types
-
-@lru_cache(maxsize=1)
-def _peer_controller_joint_states_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "peer_controller_joint_states_message.capnp"))
-
-TOPIC_NAME = "joint_states"
-LINK_ID = "controller"
-PAIRING_NAME = "arm_link"
-PAIRING_TAG = "v1"
-QOS = peppylib.QoSProfile.SensorData
-
-def paired(node_runner: peppylib.NodeRunner) -> Optional[peppylib.PeerInfo]:
-    """The peer currently paired on this slot, or None while unpaired."""
-    return node_runner.peer(LINK_ID).paired()
-
-async def wait_paired(node_runner: peppylib.NodeRunner) -> peppylib.PeerInfo:
-    """Wait until a peer is paired on this slot and return its identity."""
-    return await node_runner.peer(LINK_ID).wait_paired()
-
-def build_message(positions: list[float], timestamp: float) -> bytes:
-    capnp_msg = _peer_controller_joint_states_message_capnp().PeerControllerJointStatesMessage.new_message()
-    if len(positions) != 3:
-        raise ValueError("invalid fixed list length for field 'positions': expected 3, got " + str(len(positions)))
-    capnp_msg.positions = positions
-    timestamp_0 = peppylib.encoding.convert_time(timestamp)
-    builder_1 = capnp_msg.init("timestamp")
-    builder_1.sec = timestamp_0.sec
-    builder_1.nsec = timestamp_0.nsec
-    return capnp_msg.to_bytes()
-
-async def declare_publisher(node_runner: peppylib.NodeRunner) -> peppylib.TopicPublisher:
-    """Declare the publisher for this pairing topic. `publish` reaches the paired peer; while unpaired it is a legal no-op, since a pairing is a live stream and nothing is waiting."""
-    return await node_runner.declare_sole_peer_publisher(
-        LINK_ID,
-        PAIRING_NAME,
-        PAIRING_TAG,
-        TOPIC_NAME,
-        QOS,
-    )
-
-================================================================
-PeerConsumedTopic :: sensor_bus/joint_states
-================================================================
-from dataclasses import dataclass
-from functools import lru_cache
-from importlib.resources import files
-from typing import Optional
-from typing import Optional, Tuple
-import capnp
-import peppylib
-import types
-
-@lru_cache(maxsize=1)
-def _peer_sensor_bus_joint_states_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "peer_sensor_bus_joint_states_message.capnp"))
-
-@dataclass
-class Message:
-    positions: list[float]
-    timestamp: float
-
-
-def _deserialize_payload(payload: bytes) -> Message:
-    with _peer_sensor_bus_joint_states_message_capnp().PeerSensorBusJointStatesMessage.from_bytes(payload) as capnp_msg:
-        positions_0 = list(capnp_msg.positions)
-        if len(positions_0) != 3:
-            raise ValueError("invalid fixed list length for field 'positions': expected 3, got " + str(len(positions_0)))
-        timestamp_1 = capnp_msg.timestamp
-        timestamp_2 = peppylib.encoding.convert_time_from_capnp(timestamp_1.sec, timestamp_1.nsec)
-        return Message(positions=positions_0, timestamp=timestamp_2)
-TOPIC_NAME = "joint_states"
-LINK_ID = "sensor_bus"
-PAIRING_NAME = "arm_link"
-PAIRING_TAG = "v1"
-QOS = peppylib.QoSProfile.SensorData
-
-def paired(node_runner: peppylib.NodeRunner) -> Optional[peppylib.PeerInfo]:
-    """The peer currently paired on this slot, or None while unpaired."""
-    return node_runner.peer(LINK_ID).paired()
-
-async def wait_paired(node_runner: peppylib.NodeRunner) -> peppylib.PeerInfo:
-    """Wait until a peer is paired on this slot and return its identity."""
-    return await node_runner.peer(LINK_ID).wait_paired()
-
-class Subscription:
-    """A held subscription that follows the slot's live pin: silent while unpaired, only the paired peer while paired. Each message is tagged with the PeerInfo of the paired peer, the same identity paired() returns."""
-
-    def __init__(self, inner) -> None:
-        self._inner = inner
-
-    async def next(self) -> Optional[Tuple[peppylib.PeerInfo, Message]]:
-        item = await self._inner.on_next_message()
-        if item is None:
-            return None
-        peer, raw_message = item
-        message = _deserialize_payload(raw_message.payload)
-        return peer, message
-
-    def __aiter__(self) -> "Subscription":
-        return self
-
-    async def __anext__(self) -> Tuple[peppylib.PeerInfo, Message]:
-        result = await self.next()
-        if result is None:
-            raise StopAsyncIteration
-        return result
-
-async def subscribe(node_runner: peppylib.NodeRunner) -> Subscription:
-    """Subscribe to this pairing topic. Legal while unpaired: the subscription stays silent until a peer pairs."""
-    inner = await node_runner.subscribe_peer(
-        LINK_ID,
-        PAIRING_NAME,
-        PAIRING_TAG,
-        TOPIC_NAME,
-        QOS,
-    )
-    return Subscription(inner)
-
-================================================================
-PeerEmittedTopic :: spare_controller/joint_states
-================================================================
-from functools import lru_cache
-from importlib.resources import files
-from typing import Optional
-import capnp
-import peppylib
-import types
-
-@lru_cache(maxsize=1)
-def _peer_spare_controller_joint_states_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "peer_spare_controller_joint_states_message.capnp"))
-
-TOPIC_NAME = "joint_states"
-LINK_ID = "spare_controller"
-PAIRING_NAME = "arm_link"
-PAIRING_TAG = "v1"
-QOS = peppylib.QoSProfile.SensorData
-
-def paired(node_runner: peppylib.NodeRunner) -> Optional[peppylib.PeerInfo]:
-    """The peer currently paired on this slot, or None while unpaired."""
-    return node_runner.peer(LINK_ID).paired()
-
-async def wait_paired(node_runner: peppylib.NodeRunner) -> peppylib.PeerInfo:
-    """Wait until a peer is paired on this slot and return its identity."""
-    return await node_runner.peer(LINK_ID).wait_paired()
-
-def build_message(positions: list[float], timestamp: float) -> bytes:
-    capnp_msg = _peer_spare_controller_joint_states_message_capnp().PeerSpareControllerJointStatesMessage.new_message()
-    if len(positions) != 3:
-        raise ValueError("invalid fixed list length for field 'positions': expected 3, got " + str(len(positions)))
-    capnp_msg.positions = positions
-    timestamp_0 = peppylib.encoding.convert_time(timestamp)
-    builder_1 = capnp_msg.init("timestamp")
-    builder_1.sec = timestamp_0.sec
-    builder_1.nsec = timestamp_0.nsec
-    return capnp_msg.to_bytes()
-
-async def declare_publisher(node_runner: peppylib.NodeRunner) -> peppylib.TopicPublisher:
-    """Declare the publisher for this pairing topic. `publish` reaches the paired peer; while unpaired it is a legal no-op, since a pairing is a live stream and nothing is waiting."""
-    return await node_runner.declare_sole_peer_publisher(
-        LINK_ID,
-        PAIRING_NAME,
-        PAIRING_TAG,
-        TOPIC_NAME,
-        QOS,
-    )
-
-================================================================
-ObservedTopic :: watchers/joint_states
-================================================================
-from dataclasses import dataclass
-from functools import lru_cache
-from importlib.resources import files
-from typing import Optional, Tuple
-import capnp
-import peppylib
-import types
-
-@lru_cache(maxsize=1)
-def _peer_watchers_joint_states_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "peer_watchers_joint_states_message.capnp"))
-
-@dataclass
-class Message:
-    positions: list[float]
-    timestamp: float
-
-
-def _deserialize_payload(payload: bytes) -> Message:
-    with _peer_watchers_joint_states_message_capnp().PeerWatchersJointStatesMessage.from_bytes(payload) as capnp_msg:
-        positions_0 = list(capnp_msg.positions)
-        if len(positions_0) != 3:
-            raise ValueError("invalid fixed list length for field 'positions': expected 3, got " + str(len(positions_0)))
-        timestamp_1 = capnp_msg.timestamp
-        timestamp_2 = peppylib.encoding.convert_time_from_capnp(timestamp_1.sec, timestamp_1.nsec)
-        return Message(positions=positions_0, timestamp=timestamp_2)
-TOPIC_NAME = "joint_states"
-LINK_ID = "watchers"
-PAIRING_NAME = "arm_link"
-PAIRING_TAG = "v1"
-QOS = peppylib.QoSProfile.SensorData
-
-def source(node_runner: peppylib.NodeRunner) -> peppylib.ObservedSource:
-    """The pairing this module's observer slot observes.
-
-    The daemon keeps the member's incarnation and liveness current, and a
-    source that is down stays observed. This slot declares cardinality `one`:
-    the plan binds exactly one pairing to it, so the accessor is singular and
-    has no absent case to answer.
-    Purely local configuration state; there is no health-derived helper,
-    because a third node's health is not knowable here.
-    """
-    return node_runner.observation_slot(LINK_ID).sole_source()
-
-class Subscription:
-    """A held subscription fanned in across the observer slot's whole member set: silent until a member is live and emitting; a live stream, not a mailbox. Each message is tagged with the ObservedSource that published it, the same identity the slot's accessors enumerate, so members stay distinct even when they share one instance."""
-
-    def __init__(self, inner) -> None:
-        self._inner = inner
-
-    async def next(self) -> Optional[Tuple[peppylib.ObservedSource, Message]]:
-        item = await self._inner.on_next_message()
-        if item is None:
-            return None
-        source, raw_message = item
-        message = _deserialize_payload(raw_message.payload)
-        return source, message
-
-    def __aiter__(self) -> "Subscription":
-        return self
-
-    async def __anext__(self) -> Tuple[peppylib.ObservedSource, Message]:
-        result = await self.next()
-        if result is None:
-            raise StopAsyncIteration
-        return result
-
-async def subscribe(node_runner: peppylib.NodeRunner) -> Subscription:
-    """Subscribe to this observed pairing topic. Legal before any source is resolved or live: the subscription stays silent until a member emits."""
-    inner = await node_runner.subscribe_observed(
-        LINK_ID,
-        PAIRING_NAME,
-        PAIRING_TAG,
-        TOPIC_NAME,
-        QOS,
-    )
-    return Subscription(inner)
-
-================================================================
-ObservedTopic :: spare_watcher/joint_states
-================================================================
-from dataclasses import dataclass
-from functools import lru_cache
-from importlib.resources import files
-from typing import Optional
-from typing import Optional, Tuple
-import capnp
-import peppylib
-import types
-
-@lru_cache(maxsize=1)
-def _peer_spare_watcher_joint_states_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "peer_spare_watcher_joint_states_message.capnp"))
-
-@dataclass
-class Message:
-    positions: list[float]
-    timestamp: float
-
-
-def _deserialize_payload(payload: bytes) -> Message:
-    with _peer_spare_watcher_joint_states_message_capnp().PeerSpareWatcherJointStatesMessage.from_bytes(payload) as capnp_msg:
-        positions_0 = list(capnp_msg.positions)
-        if len(positions_0) != 3:
-            raise ValueError("invalid fixed list length for field 'positions': expected 3, got " + str(len(positions_0)))
-        timestamp_1 = capnp_msg.timestamp
-        timestamp_2 = peppylib.encoding.convert_time_from_capnp(timestamp_1.sec, timestamp_1.nsec)
-        return Message(positions=positions_0, timestamp=timestamp_2)
-TOPIC_NAME = "joint_states"
-LINK_ID = "spare_watcher"
-PAIRING_NAME = "arm_link"
-PAIRING_TAG = "v1"
-QOS = peppylib.QoSProfile.SensorData
-
-def source(node_runner: peppylib.NodeRunner) -> Optional[peppylib.ObservedSource]:
-    """The pairing this module's observer slot observes, if any.
-
-    The daemon keeps the member's incarnation and liveness current, and a
-    source that is down stays observed. This slot declares
-    cardinality `zero_or_one`: the deployment binds at most one pairing to
-    it, and `None` is the steady state wherever it wrote the slot vacant.
-    Purely local configuration state; there is no health-derived helper,
-    because a third node's health is not knowable here.
-    """
-    return node_runner.observation_slot(LINK_ID).source()
-
-class Subscription:
-    """A held subscription fanned in across the observer slot's whole member set: silent until a member is live and emitting; a live stream, not a mailbox. Each message is tagged with the ObservedSource that published it, the same identity the slot's accessors enumerate, so members stay distinct even when they share one instance."""
-
-    def __init__(self, inner) -> None:
-        self._inner = inner
-
-    async def next(self) -> Optional[Tuple[peppylib.ObservedSource, Message]]:
-        item = await self._inner.on_next_message()
-        if item is None:
-            return None
-        source, raw_message = item
-        message = _deserialize_payload(raw_message.payload)
-        return source, message
-
-    def __aiter__(self) -> "Subscription":
-        return self
-
-    async def __anext__(self) -> Tuple[peppylib.ObservedSource, Message]:
-        result = await self.next()
-        if result is None:
-            raise StopAsyncIteration
-        return result
-
-async def subscribe(node_runner: peppylib.NodeRunner) -> Subscription:
-    """Subscribe to this observed pairing topic. Legal before any source is resolved or live: the subscription stays silent until a member emits."""
-    inner = await node_runner.subscribe_observed(
-        LINK_ID,
-        PAIRING_NAME,
-        PAIRING_TAG,
-        TOPIC_NAME,
-        QOS,
-    )
-    return Subscription(inner)
-
-================================================================
-ObservedTopic :: watcher_bank/joint_states
-================================================================
-from dataclasses import dataclass
-from functools import lru_cache
-from importlib.resources import files
-from typing import List
-from typing import Optional, Tuple
-import capnp
-import peppylib
-import types
-
-@lru_cache(maxsize=1)
-def _peer_watcher_bank_joint_states_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "peer_watcher_bank_joint_states_message.capnp"))
-
-@dataclass
-class Message:
-    positions: list[float]
-    timestamp: float
-
-
-def _deserialize_payload(payload: bytes) -> Message:
-    with _peer_watcher_bank_joint_states_message_capnp().PeerWatcherBankJointStatesMessage.from_bytes(payload) as capnp_msg:
-        positions_0 = list(capnp_msg.positions)
-        if len(positions_0) != 3:
-            raise ValueError("invalid fixed list length for field 'positions': expected 3, got " + str(len(positions_0)))
-        timestamp_1 = capnp_msg.timestamp
-        timestamp_2 = peppylib.encoding.convert_time_from_capnp(timestamp_1.sec, timestamp_1.nsec)
-        return Message(positions=positions_0, timestamp=timestamp_2)
-TOPIC_NAME = "joint_states"
-LINK_ID = "watcher_bank"
-PAIRING_NAME = "arm_link"
-PAIRING_TAG = "v1"
-QOS = peppylib.QoSProfile.SensorData
-
-def sources(node_runner: peppylib.NodeRunner) -> List[peppylib.ObservedSource]:
-    """Every pairing this module's observer slot observes, in plan order.
-
-    The daemon keeps each member's incarnation and liveness current, a copy
-    joining or leaving adds or removes members, and a member whose source is
-    down stays in the set, at its position. This slot declares
-    cardinality `one_or_more`: every plan binds at least one pairing to it,
-    so the set is never empty and
-    `[0]` is always valid.
-    Purely local configuration state; there is no health-derived helper,
-    because a third node's health is not knowable here.
-    """
-    return node_runner.observation_slot_set(LINK_ID).sources()
-
-class Subscription:
-    """A held subscription fanned in across the observer slot's whole member set: silent until a member is live and emitting; a live stream, not a mailbox. Each message is tagged with the ObservedSource that published it, the same identity the slot's accessors enumerate, so members stay distinct even when they share one instance. The subscription follows the set as a join grows it or a removal shrinks it."""
-
-    def __init__(self, inner) -> None:
-        self._inner = inner
-
-    async def next(self) -> Optional[Tuple[peppylib.ObservedSource, Message]]:
-        item = await self._inner.on_next_message()
-        if item is None:
-            return None
-        source, raw_message = item
-        message = _deserialize_payload(raw_message.payload)
-        return source, message
-
-    def __aiter__(self) -> "Subscription":
-        return self
-
-    async def __anext__(self) -> Tuple[peppylib.ObservedSource, Message]:
-        result = await self.next()
-        if result is None:
-            raise StopAsyncIteration
-        return result
-
-async def subscribe(node_runner: peppylib.NodeRunner) -> Subscription:
-    """Subscribe to this observed pairing topic. Legal before any source is resolved or live: the subscription stays silent until a member emits."""
-    inner = await node_runner.subscribe_observed(
-        LINK_ID,
-        PAIRING_NAME,
-        PAIRING_TAG,
-        TOPIC_NAME,
-        QOS,
-    )
-    return Subscription(inner)
-
-================================================================
-ObservedTopic :: watcher_pool/joint_states
-================================================================
-from dataclasses import dataclass
-from functools import lru_cache
-from importlib.resources import files
-from typing import List
-from typing import Optional, Tuple
-import capnp
-import peppylib
-import types
-
-@lru_cache(maxsize=1)
-def _peer_watcher_pool_joint_states_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "peer_watcher_pool_joint_states_message.capnp"))
-
-@dataclass
-class Message:
-    positions: list[float]
-    timestamp: float
-
-
-def _deserialize_payload(payload: bytes) -> Message:
-    with _peer_watcher_pool_joint_states_message_capnp().PeerWatcherPoolJointStatesMessage.from_bytes(payload) as capnp_msg:
-        positions_0 = list(capnp_msg.positions)
-        if len(positions_0) != 3:
-            raise ValueError("invalid fixed list length for field 'positions': expected 3, got " + str(len(positions_0)))
-        timestamp_1 = capnp_msg.timestamp
-        timestamp_2 = peppylib.encoding.convert_time_from_capnp(timestamp_1.sec, timestamp_1.nsec)
-        return Message(positions=positions_0, timestamp=timestamp_2)
-TOPIC_NAME = "joint_states"
-LINK_ID = "watcher_pool"
-PAIRING_NAME = "arm_link"
-PAIRING_TAG = "v1"
-QOS = peppylib.QoSProfile.SensorData
-
-def sources(node_runner: peppylib.NodeRunner) -> List[peppylib.ObservedSource]:
-    """Every pairing this module's observer slot observes, in plan order.
-
-    The daemon keeps each member's incarnation and liveness current, a copy
-    joining or leaving adds or removes members, and a member whose source is
-    down stays in the set, at its position. This slot declares
-    cardinality `zero_or_more`: the plan may bind no pairing at all, so the
-    empty set is an expected steady state.
-    Purely local configuration state; there is no health-derived helper,
-    because a third node's health is not knowable here.
-    """
-    return node_runner.observation_slot_set(LINK_ID).sources()
-
-class Subscription:
-    """A held subscription fanned in across the observer slot's whole member set: silent until a member is live and emitting; a live stream, not a mailbox. Each message is tagged with the ObservedSource that published it, the same identity the slot's accessors enumerate, so members stay distinct even when they share one instance. The subscription follows the set as a join grows it or a removal shrinks it."""
-
-    def __init__(self, inner) -> None:
-        self._inner = inner
-
-    async def next(self) -> Optional[Tuple[peppylib.ObservedSource, Message]]:
-        item = await self._inner.on_next_message()
-        if item is None:
-            return None
-        source, raw_message = item
-        message = _deserialize_payload(raw_message.payload)
-        return source, message
-
-    def __aiter__(self) -> "Subscription":
-        return self
-
-    async def __anext__(self) -> Tuple[peppylib.ObservedSource, Message]:
-        result = await self.next()
-        if result is None:
-            raise StopAsyncIteration
-        return result
-
-async def subscribe(node_runner: peppylib.NodeRunner) -> Subscription:
-    """Subscribe to this observed pairing topic. Legal before any source is resolved or live: the subscription stays silent until a member emits."""
-    inner = await node_runner.subscribe_observed(
-        LINK_ID,
-        PAIRING_NAME,
-        PAIRING_TAG,
-        TOPIC_NAME,
-        QOS,
-    )
-    return Subscription(inner)
-
-================================================================
 Mock :: deps/uvc_camera
 ================================================================
 """Mock producer for the `uvc_camera` dependency slot (generated; see `Mock`)."""
@@ -4621,812 +4115,6 @@ class Mock:
         self._stopped = True
         self.move_arm._stop()
         self.move_arm = None
-        self._session = None
-
-
-================================================================
-Mock :: pairings/controller
-================================================================
-"""Mock peer for the `controller` pairing slot (generated; see `Mock`)."""
-
-from dataclasses import dataclass
-from functools import lru_cache
-from importlib.resources import files
-from typing import Optional
-import capnp
-import peppylib
-import peppylib.testing
-import types
-
-LINK_ID = "controller"
-PAIRING_NAME = "arm_link"
-PAIRING_TAG = "v1"
-PEER_LINK_ID = "mock_peer"
-MOCK_CORE_NODE = "mock-core"
-MOCK_INSTANCE_ID = "mock-controller"
-
-def producer_ref() -> peppylib.ProducerRef:
-    """The default mock peer's wire identity."""
-    return peppylib.ProducerRef(MOCK_CORE_NODE, MOCK_INSTANCE_ID)
-
-def peer_info() -> peppylib.PeerInfo:
-    """The full pin identity the harness seeds for this slot: what the node's `paired()` / `wait_paired()` resolve to."""
-    return peer_info_for(MOCK_INSTANCE_ID)
-
-def peer_info_for(instance_id: str) -> peppylib.PeerInfo:
-    """`peer_info` under an explicit instance id (multi slots): the `info` of the member the node's `peers()` lists for it."""
-    return peppylib.PeerInfo(peppylib.ProducerRef(MOCK_CORE_NODE, instance_id), PEER_LINK_ID)
-
-@lru_cache(maxsize=1)
-def _peer_controller_joint_states_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "peer_controller_joint_states_message.capnp"))
-
-@dataclass
-class JointStatesMessage:
-    positions: list[float]
-    timestamp: float
-
-
-def _deserialize_joint_states_message(payload: bytes) -> JointStatesMessage:
-    with _peer_controller_joint_states_message_capnp().PeerControllerJointStatesMessage.from_bytes(payload) as capnp_msg:
-        positions_0 = list(capnp_msg.positions)
-        if len(positions_0) != 3:
-            raise ValueError("invalid fixed list length for field 'positions': expected 3, got " + str(len(positions_0)))
-        timestamp_1 = capnp_msg.timestamp
-        timestamp_2 = peppylib.encoding.convert_time_from_capnp(timestamp_1.sec, timestamp_1.nsec)
-        return JointStatesMessage(positions=positions_0, timestamp=timestamp_2)
-
-class JointStatesSubscription:
-    """Typed subscription to `joint_states` (the node emits this direction): pinned to the node's identity and slot id exactly as a real paired peer would be.
-
-    It keeps the newest messages the test has not read, up to the queue size of
-    the topic's QoS tier: when the queue is full, a new message drops the oldest
-    unread one. A test can leave it unread, and its unread messages never hold up
-    the other messages to the mock's session.
-    """
-
-    def __init__(self, inner) -> None:
-        self._inner = inner
-
-    @classmethod
-    async def _open(cls, session, instance_id, node):
-        # The exact wire shape of a paired peer's subscription: node
-        # identity, pairing target, the node's own slot link_id and the
-        # mock's own slot all pinned. No pin-following: the mock's peer
-        # (the node under test) is known from construction.
-        inner = await peppylib.TopicMessenger.subscribe_peer_pinned(
-            session,
-            MOCK_CORE_NODE,
-            instance_id,
-            PEER_LINK_ID,
-            peppylib.SenderTarget.pairing("arm_link", "v1"),
-            node.producer,
-            LINK_ID,
-            "joint_states",
-            peppylib.QoSProfile.SensorData,
-        )
-        return cls(inner)
-
-    async def next(self) -> Optional[JointStatesMessage]:
-        """Awaits the node's next message on this topic; `None` once the mock's session closes."""
-        message = await self._inner.on_next_message()
-        if message is None:
-            return None
-        return _deserialize_joint_states_message(message.payload)
-
-class Mock:
-    """Mock peer for the `controller` pairing slot: publishes the topics the node consumes to the node's slot and holds pinned subscriptions to the topics the node emits, under the pin identity the harness seeds (`peer_info()`); a multi slot starts several instances with distinct instance ids."""
-
-    def __init__(self, session, joint_states) -> None:
-        self._session = session
-        self._stopped = False
-        self.joint_states = joint_states
-
-    @classmethod
-    async def start(cls, router: peppylib.testing.EphemeralRouter, node_instance_id: str, instance_id: Optional[str] = None) -> "Mock":
-        """Connects a dedicated session, declares the peer publishers and opens the pinned subscriptions to the node's emissions, under `MOCK_INSTANCE_ID` unless an explicit instance id is given (multi slots). `node_instance_id` is the node-under-test's instance id (the harness passes its own)."""
-        if instance_id is None:
-            instance_id = MOCK_INSTANCE_ID
-        # The node under test on its slot: the peer every publisher of this
-        # mock addresses and every subscription pins.
-        node = peppylib.PeerInfo(
-            peppylib.ProducerRef(peppylib.testing.STANDALONE_CORE_NODE, node_instance_id),
-            LINK_ID,
-        )
-        session = await router.connect()
-        joint_states = await JointStatesSubscription._open(session, instance_id, node)
-        return cls(session, joint_states)
-
-    async def stop(self) -> None:
-        """Simulates the peer disappearing: every declaration and the session are released."""
-        if self._stopped:
-            return
-        self._stopped = True
-        self.joint_states = None
-        self._session = None
-
-
-================================================================
-Mock :: pairings/sensor_bus
-================================================================
-"""Mock peer for the `sensor_bus` pairing slot (generated; see `Mock`)."""
-
-from functools import lru_cache
-from importlib.resources import files
-from peppygen.paired_topics.sensor_bus import joint_states as _joint_states
-from typing import Optional
-import capnp
-import peppylib
-import peppylib.testing
-import types
-
-LINK_ID = "sensor_bus"
-PAIRING_NAME = "arm_link"
-PAIRING_TAG = "v1"
-PEER_LINK_ID = "mock_peer"
-MOCK_CORE_NODE = "mock-core"
-MOCK_INSTANCE_ID = "mock-sensor_bus"
-
-def producer_ref() -> peppylib.ProducerRef:
-    """The default mock peer's wire identity."""
-    return peppylib.ProducerRef(MOCK_CORE_NODE, MOCK_INSTANCE_ID)
-
-def peer_info() -> peppylib.PeerInfo:
-    """The full pin identity the harness seeds for this slot: what the node's `paired()` / `wait_paired()` resolve to."""
-    return peer_info_for(MOCK_INSTANCE_ID)
-
-def peer_info_for(instance_id: str) -> peppylib.PeerInfo:
-    """`peer_info` under an explicit instance id (multi slots): the `info` of the member the node's `peers()` lists for it."""
-    return peppylib.PeerInfo(peppylib.ProducerRef(MOCK_CORE_NODE, instance_id), PEER_LINK_ID)
-
-@lru_cache(maxsize=1)
-def _peer_sensor_bus_joint_states_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "peer_sensor_bus_joint_states_message.capnp"))
-
-def _serialize_joint_states_message(value: _joint_states.Message) -> bytes:
-    capnp_msg = _peer_sensor_bus_joint_states_message_capnp().PeerSensorBusJointStatesMessage.new_message()
-    if len(value.positions) != 3:
-        raise ValueError("invalid fixed list length for field 'positions': expected 3, got " + str(len(value.positions)))
-    capnp_msg.positions = value.positions
-    timestamp_0 = peppylib.encoding.convert_time(value.timestamp)
-    builder_1 = capnp_msg.init("timestamp")
-    builder_1.sec = timestamp_0.sec
-    builder_1.nsec = timestamp_0.nsec
-    return capnp_msg.to_bytes()
-
-JointStatesMessage = _joint_states.Message
-
-class JointStatesPublisher:
-    """Typed peer publisher for `joint_states` (the node consumes this direction): publishes from the mock peer's slot to the node's slot, so the node's pinned subscription receives it."""
-
-    def __init__(self, core) -> None:
-        self._core = core
-
-    @classmethod
-    async def _declare(cls, session, instance_id, node):
-        core = await peppylib.testing.TestTopicPublisher.declare_to_peer(
-            session,
-            MOCK_CORE_NODE,
-            instance_id,
-            peppylib.SenderTarget.pairing("arm_link", "v1"),
-            PEER_LINK_ID,
-            "joint_states",
-            peppylib.QoSProfile.SensorData,
-            node,
-        )
-        return cls(core)
-
-    async def publish(self, message: _joint_states.Message) -> None:
-        """Publishes one typed message; lazily waits for the node's pinned subscription before the first delivery."""
-        await self._core.publish(_serialize_joint_states_message(message))
-
-    async def wait_for_subscriber(self, timeout: float) -> bool:
-        """Waits until the node's pinned subscription is visible; returns whether it matched within `timeout`."""
-        return await self._core.wait_for_subscriber(timeout)
-
-class Mock:
-    """Mock peer for the `sensor_bus` pairing slot: publishes the topics the node consumes to the node's slot and holds pinned subscriptions to the topics the node emits, under the pin identity the harness seeds (`peer_info()`); a multi slot starts several instances with distinct instance ids."""
-
-    def __init__(self, session, joint_states) -> None:
-        self._session = session
-        self._stopped = False
-        self.joint_states = joint_states
-
-    @classmethod
-    async def start(cls, router: peppylib.testing.EphemeralRouter, node_instance_id: str, instance_id: Optional[str] = None) -> "Mock":
-        """Connects a dedicated session, declares the peer publishers and opens the pinned subscriptions to the node's emissions, under `MOCK_INSTANCE_ID` unless an explicit instance id is given (multi slots). `node_instance_id` is the node-under-test's instance id (the harness passes its own)."""
-        if instance_id is None:
-            instance_id = MOCK_INSTANCE_ID
-        # The node under test on its slot: the peer every publisher of this
-        # mock addresses and every subscription pins.
-        node = peppylib.PeerInfo(
-            peppylib.ProducerRef(peppylib.testing.STANDALONE_CORE_NODE, node_instance_id),
-            LINK_ID,
-        )
-        session = await router.connect()
-        joint_states = await JointStatesPublisher._declare(session, instance_id, node)
-        return cls(session, joint_states)
-
-    async def stop(self) -> None:
-        """Simulates the peer disappearing: every declaration and the session are released."""
-        if self._stopped:
-            return
-        self._stopped = True
-        self.joint_states = None
-        self._session = None
-
-
-================================================================
-Mock :: pairings/spare_controller
-================================================================
-"""Mock peer for the `spare_controller` pairing slot (generated; see `Mock`)."""
-
-from dataclasses import dataclass
-from functools import lru_cache
-from importlib.resources import files
-from typing import Optional
-import capnp
-import peppylib
-import peppylib.testing
-import types
-
-LINK_ID = "spare_controller"
-PAIRING_NAME = "arm_link"
-PAIRING_TAG = "v1"
-PEER_LINK_ID = "mock_peer"
-MOCK_CORE_NODE = "mock-core"
-MOCK_INSTANCE_ID = "mock-spare_controller"
-
-def producer_ref() -> peppylib.ProducerRef:
-    """The default mock peer's wire identity."""
-    return peppylib.ProducerRef(MOCK_CORE_NODE, MOCK_INSTANCE_ID)
-
-def peer_info() -> peppylib.PeerInfo:
-    """The full pin identity the harness seeds for this slot: what the node's `paired()` / `wait_paired()` resolve to."""
-    return peer_info_for(MOCK_INSTANCE_ID)
-
-def peer_info_for(instance_id: str) -> peppylib.PeerInfo:
-    """`peer_info` under an explicit instance id (multi slots): the `info` of the member the node's `peers()` lists for it."""
-    return peppylib.PeerInfo(peppylib.ProducerRef(MOCK_CORE_NODE, instance_id), PEER_LINK_ID)
-
-@lru_cache(maxsize=1)
-def _peer_spare_controller_joint_states_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "peer_spare_controller_joint_states_message.capnp"))
-
-@dataclass
-class JointStatesMessage:
-    positions: list[float]
-    timestamp: float
-
-
-def _deserialize_joint_states_message(payload: bytes) -> JointStatesMessage:
-    with _peer_spare_controller_joint_states_message_capnp().PeerSpareControllerJointStatesMessage.from_bytes(payload) as capnp_msg:
-        positions_0 = list(capnp_msg.positions)
-        if len(positions_0) != 3:
-            raise ValueError("invalid fixed list length for field 'positions': expected 3, got " + str(len(positions_0)))
-        timestamp_1 = capnp_msg.timestamp
-        timestamp_2 = peppylib.encoding.convert_time_from_capnp(timestamp_1.sec, timestamp_1.nsec)
-        return JointStatesMessage(positions=positions_0, timestamp=timestamp_2)
-
-class JointStatesSubscription:
-    """Typed subscription to `joint_states` (the node emits this direction): pinned to the node's identity and slot id exactly as a real paired peer would be.
-
-    It keeps the newest messages the test has not read, up to the queue size of
-    the topic's QoS tier: when the queue is full, a new message drops the oldest
-    unread one. A test can leave it unread, and its unread messages never hold up
-    the other messages to the mock's session.
-    """
-
-    def __init__(self, inner) -> None:
-        self._inner = inner
-
-    @classmethod
-    async def _open(cls, session, instance_id, node):
-        # The exact wire shape of a paired peer's subscription: node
-        # identity, pairing target, the node's own slot link_id and the
-        # mock's own slot all pinned. No pin-following: the mock's peer
-        # (the node under test) is known from construction.
-        inner = await peppylib.TopicMessenger.subscribe_peer_pinned(
-            session,
-            MOCK_CORE_NODE,
-            instance_id,
-            PEER_LINK_ID,
-            peppylib.SenderTarget.pairing("arm_link", "v1"),
-            node.producer,
-            LINK_ID,
-            "joint_states",
-            peppylib.QoSProfile.SensorData,
-        )
-        return cls(inner)
-
-    async def next(self) -> Optional[JointStatesMessage]:
-        """Awaits the node's next message on this topic; `None` once the mock's session closes."""
-        message = await self._inner.on_next_message()
-        if message is None:
-            return None
-        return _deserialize_joint_states_message(message.payload)
-
-class Mock:
-    """Mock peer for the `spare_controller` pairing slot: publishes the topics the node consumes to the node's slot and holds pinned subscriptions to the topics the node emits, under the pin identity the harness seeds (`peer_info()`); a multi slot starts several instances with distinct instance ids."""
-
-    def __init__(self, session, joint_states) -> None:
-        self._session = session
-        self._stopped = False
-        self.joint_states = joint_states
-
-    @classmethod
-    async def start(cls, router: peppylib.testing.EphemeralRouter, node_instance_id: str, instance_id: Optional[str] = None) -> "Mock":
-        """Connects a dedicated session, declares the peer publishers and opens the pinned subscriptions to the node's emissions, under `MOCK_INSTANCE_ID` unless an explicit instance id is given (multi slots). `node_instance_id` is the node-under-test's instance id (the harness passes its own)."""
-        if instance_id is None:
-            instance_id = MOCK_INSTANCE_ID
-        # The node under test on its slot: the peer every publisher of this
-        # mock addresses and every subscription pins.
-        node = peppylib.PeerInfo(
-            peppylib.ProducerRef(peppylib.testing.STANDALONE_CORE_NODE, node_instance_id),
-            LINK_ID,
-        )
-        session = await router.connect()
-        joint_states = await JointStatesSubscription._open(session, instance_id, node)
-        return cls(session, joint_states)
-
-    async def stop(self) -> None:
-        """Simulates the peer disappearing: every declaration and the session are released."""
-        if self._stopped:
-            return
-        self._stopped = True
-        self.joint_states = None
-        self._session = None
-
-
-================================================================
-Mock :: observed/watchers
-================================================================
-"""Mock observed source for the `watchers` observer slot (generated; see `Mock`)."""
-
-from functools import lru_cache
-from importlib.resources import files
-from peppygen.paired_topics.watchers import joint_states as _joint_states
-from typing import Optional
-import capnp
-import peppylib
-import peppylib.testing
-import types
-
-LINK_ID = "watchers"
-PAIRING_NAME = "arm_link"
-PAIRING_TAG = "v1"
-SOURCE_LINK_ID = "mock_source"
-PEER_LINK_ID = "mock_peer"
-MOCK_CORE_NODE = "mock-core"
-MOCK_INSTANCE_ID = "mock-watchers"
-
-def source() -> peppylib.ObservedSource:
-    """The default mock source, as the harness seeds it."""
-    return source_for(MOCK_INSTANCE_ID)
-
-def peer_of(instance_id: str) -> peppylib.PeerInfo:
-    """The peer a mock source under `instance_id` publishes to: a pairing
-    emission names its peer, and the node observes every pair of the source's
-    slot."""
-    return peppylib.PeerInfo(
-        peppylib.ProducerRef(MOCK_CORE_NODE, f"{instance_id}-peer"),
-        PEER_LINK_ID,
-    )
-
-def source_for(instance_id: str) -> peppylib.ObservedSource:
-    """`source` under an explicit instance id (multi-member slots)."""
-    return peppylib.ObservedSource(
-        peppylib.ProducerRef(MOCK_CORE_NODE, instance_id),
-        SOURCE_LINK_ID,
-    )
-
-@lru_cache(maxsize=1)
-def _peer_watchers_joint_states_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "peer_watchers_joint_states_message.capnp"))
-
-def _serialize_joint_states_message(value: _joint_states.Message) -> bytes:
-    capnp_msg = _peer_watchers_joint_states_message_capnp().PeerWatchersJointStatesMessage.new_message()
-    if len(value.positions) != 3:
-        raise ValueError("invalid fixed list length for field 'positions': expected 3, got " + str(len(value.positions)))
-    capnp_msg.positions = value.positions
-    timestamp_0 = peppylib.encoding.convert_time(value.timestamp)
-    builder_1 = capnp_msg.init("timestamp")
-    builder_1.sec = timestamp_0.sec
-    builder_1.nsec = timestamp_0.nsec
-    return capnp_msg.to_bytes()
-
-JointStatesMessage = _joint_states.Message
-
-class JointStatesPublisher:
-    """Typed source publisher for the observed topic `joint_states`: publishes from the mock source's slot to its own peer, so the node's generation-checked observation subscription receives it."""
-
-    def __init__(self, core) -> None:
-        self._core = core
-
-    @classmethod
-    async def _declare(cls, session, instance_id):
-        core = await peppylib.testing.TestTopicPublisher.declare_to_peer(
-            session,
-            MOCK_CORE_NODE,
-            instance_id,
-            peppylib.SenderTarget.pairing("arm_link", "v1"),
-            SOURCE_LINK_ID,
-            "joint_states",
-            peppylib.QoSProfile.SensorData,
-            peer_of(instance_id),
-        )
-        return cls(core)
-
-    async def publish(self, message: _joint_states.Message) -> None:
-        """Publishes one typed message; lazily waits for the node's observation subscription before the first delivery."""
-        await self._core.publish(_serialize_joint_states_message(message))
-
-    async def wait_for_subscriber(self, timeout: float) -> bool:
-        """Waits until the node's observation subscription is visible; returns whether it matched within `timeout`."""
-        return await self._core.wait_for_subscriber(timeout)
-
-class Mock:
-    """Mock observed source for the `watchers` observer slot: a publish-only pairing member under the source identity the harness seeds (`source()`); multi-member slots start several instances with distinct instance ids."""
-
-    def __init__(self, session, joint_states) -> None:
-        self._session = session
-        self._stopped = False
-        self.joint_states = joint_states
-
-    @classmethod
-    async def start(cls, router: peppylib.testing.EphemeralRouter, instance_id: Optional[str] = None) -> "Mock":
-        """Connects a dedicated session and declares this source's publishers, under `MOCK_INSTANCE_ID` unless an explicit instance id is given (multi-member slots)."""
-        if instance_id is None:
-            instance_id = MOCK_INSTANCE_ID
-        session = await router.connect()
-        joint_states = await JointStatesPublisher._declare(session, instance_id)
-        return cls(session, joint_states)
-
-    async def stop(self) -> None:
-        """Simulates this source disappearing: every declaration and the session are released. (Standalone observation liveness never changes, so the node keeps observing; messages simply stop.)"""
-        if self._stopped:
-            return
-        self._stopped = True
-        self.joint_states = None
-        self._session = None
-
-
-================================================================
-Mock :: observed/spare_watcher
-================================================================
-"""Mock observed source for the `spare_watcher` observer slot (generated; see `Mock`)."""
-
-from functools import lru_cache
-from importlib.resources import files
-from peppygen.paired_topics.spare_watcher import joint_states as _joint_states
-from typing import Optional
-import capnp
-import peppylib
-import peppylib.testing
-import types
-
-LINK_ID = "spare_watcher"
-PAIRING_NAME = "arm_link"
-PAIRING_TAG = "v1"
-SOURCE_LINK_ID = "mock_source"
-PEER_LINK_ID = "mock_peer"
-MOCK_CORE_NODE = "mock-core"
-MOCK_INSTANCE_ID = "mock-spare_watcher"
-
-def source() -> peppylib.ObservedSource:
-    """The default mock source, as the harness seeds it."""
-    return source_for(MOCK_INSTANCE_ID)
-
-def peer_of(instance_id: str) -> peppylib.PeerInfo:
-    """The peer a mock source under `instance_id` publishes to: a pairing
-    emission names its peer, and the node observes every pair of the source's
-    slot."""
-    return peppylib.PeerInfo(
-        peppylib.ProducerRef(MOCK_CORE_NODE, f"{instance_id}-peer"),
-        PEER_LINK_ID,
-    )
-
-def source_for(instance_id: str) -> peppylib.ObservedSource:
-    """`source` under an explicit instance id (multi-member slots)."""
-    return peppylib.ObservedSource(
-        peppylib.ProducerRef(MOCK_CORE_NODE, instance_id),
-        SOURCE_LINK_ID,
-    )
-
-@lru_cache(maxsize=1)
-def _peer_spare_watcher_joint_states_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "peer_spare_watcher_joint_states_message.capnp"))
-
-def _serialize_joint_states_message(value: _joint_states.Message) -> bytes:
-    capnp_msg = _peer_spare_watcher_joint_states_message_capnp().PeerSpareWatcherJointStatesMessage.new_message()
-    if len(value.positions) != 3:
-        raise ValueError("invalid fixed list length for field 'positions': expected 3, got " + str(len(value.positions)))
-    capnp_msg.positions = value.positions
-    timestamp_0 = peppylib.encoding.convert_time(value.timestamp)
-    builder_1 = capnp_msg.init("timestamp")
-    builder_1.sec = timestamp_0.sec
-    builder_1.nsec = timestamp_0.nsec
-    return capnp_msg.to_bytes()
-
-JointStatesMessage = _joint_states.Message
-
-class JointStatesPublisher:
-    """Typed source publisher for the observed topic `joint_states`: publishes from the mock source's slot to its own peer, so the node's generation-checked observation subscription receives it."""
-
-    def __init__(self, core) -> None:
-        self._core = core
-
-    @classmethod
-    async def _declare(cls, session, instance_id):
-        core = await peppylib.testing.TestTopicPublisher.declare_to_peer(
-            session,
-            MOCK_CORE_NODE,
-            instance_id,
-            peppylib.SenderTarget.pairing("arm_link", "v1"),
-            SOURCE_LINK_ID,
-            "joint_states",
-            peppylib.QoSProfile.SensorData,
-            peer_of(instance_id),
-        )
-        return cls(core)
-
-    async def publish(self, message: _joint_states.Message) -> None:
-        """Publishes one typed message; lazily waits for the node's observation subscription before the first delivery."""
-        await self._core.publish(_serialize_joint_states_message(message))
-
-    async def wait_for_subscriber(self, timeout: float) -> bool:
-        """Waits until the node's observation subscription is visible; returns whether it matched within `timeout`."""
-        return await self._core.wait_for_subscriber(timeout)
-
-class Mock:
-    """Mock observed source for the `spare_watcher` observer slot: a publish-only pairing member under the source identity the harness seeds (`source()`); multi-member slots start several instances with distinct instance ids."""
-
-    def __init__(self, session, joint_states) -> None:
-        self._session = session
-        self._stopped = False
-        self.joint_states = joint_states
-
-    @classmethod
-    async def start(cls, router: peppylib.testing.EphemeralRouter, instance_id: Optional[str] = None) -> "Mock":
-        """Connects a dedicated session and declares this source's publishers, under `MOCK_INSTANCE_ID` unless an explicit instance id is given (multi-member slots)."""
-        if instance_id is None:
-            instance_id = MOCK_INSTANCE_ID
-        session = await router.connect()
-        joint_states = await JointStatesPublisher._declare(session, instance_id)
-        return cls(session, joint_states)
-
-    async def stop(self) -> None:
-        """Simulates this source disappearing: every declaration and the session are released. (Standalone observation liveness never changes, so the node keeps observing; messages simply stop.)"""
-        if self._stopped:
-            return
-        self._stopped = True
-        self.joint_states = None
-        self._session = None
-
-
-================================================================
-Mock :: observed/watcher_bank
-================================================================
-"""Mock observed source for the `watcher_bank` observer slot (generated; see `Mock`)."""
-
-from functools import lru_cache
-from importlib.resources import files
-from peppygen.paired_topics.watcher_bank import joint_states as _joint_states
-from typing import Optional
-import capnp
-import peppylib
-import peppylib.testing
-import types
-
-LINK_ID = "watcher_bank"
-PAIRING_NAME = "arm_link"
-PAIRING_TAG = "v1"
-SOURCE_LINK_ID = "mock_source"
-PEER_LINK_ID = "mock_peer"
-MOCK_CORE_NODE = "mock-core"
-MOCK_INSTANCE_ID = "mock-watcher_bank"
-
-def source() -> peppylib.ObservedSource:
-    """The default mock source, as the harness seeds it."""
-    return source_for(MOCK_INSTANCE_ID)
-
-def peer_of(instance_id: str) -> peppylib.PeerInfo:
-    """The peer a mock source under `instance_id` publishes to: a pairing
-    emission names its peer, and the node observes every pair of the source's
-    slot."""
-    return peppylib.PeerInfo(
-        peppylib.ProducerRef(MOCK_CORE_NODE, f"{instance_id}-peer"),
-        PEER_LINK_ID,
-    )
-
-def source_for(instance_id: str) -> peppylib.ObservedSource:
-    """`source` under an explicit instance id (multi-member slots)."""
-    return peppylib.ObservedSource(
-        peppylib.ProducerRef(MOCK_CORE_NODE, instance_id),
-        SOURCE_LINK_ID,
-    )
-
-@lru_cache(maxsize=1)
-def _peer_watcher_bank_joint_states_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "peer_watcher_bank_joint_states_message.capnp"))
-
-def _serialize_joint_states_message(value: _joint_states.Message) -> bytes:
-    capnp_msg = _peer_watcher_bank_joint_states_message_capnp().PeerWatcherBankJointStatesMessage.new_message()
-    if len(value.positions) != 3:
-        raise ValueError("invalid fixed list length for field 'positions': expected 3, got " + str(len(value.positions)))
-    capnp_msg.positions = value.positions
-    timestamp_0 = peppylib.encoding.convert_time(value.timestamp)
-    builder_1 = capnp_msg.init("timestamp")
-    builder_1.sec = timestamp_0.sec
-    builder_1.nsec = timestamp_0.nsec
-    return capnp_msg.to_bytes()
-
-JointStatesMessage = _joint_states.Message
-
-class JointStatesPublisher:
-    """Typed source publisher for the observed topic `joint_states`: publishes from the mock source's slot to its own peer, so the node's generation-checked observation subscription receives it."""
-
-    def __init__(self, core) -> None:
-        self._core = core
-
-    @classmethod
-    async def _declare(cls, session, instance_id):
-        core = await peppylib.testing.TestTopicPublisher.declare_to_peer(
-            session,
-            MOCK_CORE_NODE,
-            instance_id,
-            peppylib.SenderTarget.pairing("arm_link", "v1"),
-            SOURCE_LINK_ID,
-            "joint_states",
-            peppylib.QoSProfile.SensorData,
-            peer_of(instance_id),
-        )
-        return cls(core)
-
-    async def publish(self, message: _joint_states.Message) -> None:
-        """Publishes one typed message; lazily waits for the node's observation subscription before the first delivery."""
-        await self._core.publish(_serialize_joint_states_message(message))
-
-    async def wait_for_subscriber(self, timeout: float) -> bool:
-        """Waits until the node's observation subscription is visible; returns whether it matched within `timeout`."""
-        return await self._core.wait_for_subscriber(timeout)
-
-class Mock:
-    """Mock observed source for the `watcher_bank` observer slot: a publish-only pairing member under the source identity the harness seeds (`source()`); multi-member slots start several instances with distinct instance ids."""
-
-    def __init__(self, session, joint_states) -> None:
-        self._session = session
-        self._stopped = False
-        self.joint_states = joint_states
-
-    @classmethod
-    async def start(cls, router: peppylib.testing.EphemeralRouter, instance_id: Optional[str] = None) -> "Mock":
-        """Connects a dedicated session and declares this source's publishers, under `MOCK_INSTANCE_ID` unless an explicit instance id is given (multi-member slots)."""
-        if instance_id is None:
-            instance_id = MOCK_INSTANCE_ID
-        session = await router.connect()
-        joint_states = await JointStatesPublisher._declare(session, instance_id)
-        return cls(session, joint_states)
-
-    async def stop(self) -> None:
-        """Simulates this source disappearing: every declaration and the session are released. (Standalone observation liveness never changes, so the node keeps observing; messages simply stop.)"""
-        if self._stopped:
-            return
-        self._stopped = True
-        self.joint_states = None
-        self._session = None
-
-
-================================================================
-Mock :: observed/watcher_pool
-================================================================
-"""Mock observed source for the `watcher_pool` observer slot (generated; see `Mock`)."""
-
-from functools import lru_cache
-from importlib.resources import files
-from peppygen.paired_topics.watcher_pool import joint_states as _joint_states
-from typing import Optional
-import capnp
-import peppylib
-import peppylib.testing
-import types
-
-LINK_ID = "watcher_pool"
-PAIRING_NAME = "arm_link"
-PAIRING_TAG = "v1"
-SOURCE_LINK_ID = "mock_source"
-PEER_LINK_ID = "mock_peer"
-MOCK_CORE_NODE = "mock-core"
-MOCK_INSTANCE_ID = "mock-watcher_pool"
-
-def source() -> peppylib.ObservedSource:
-    """The default mock source, as the harness seeds it."""
-    return source_for(MOCK_INSTANCE_ID)
-
-def peer_of(instance_id: str) -> peppylib.PeerInfo:
-    """The peer a mock source under `instance_id` publishes to: a pairing
-    emission names its peer, and the node observes every pair of the source's
-    slot."""
-    return peppylib.PeerInfo(
-        peppylib.ProducerRef(MOCK_CORE_NODE, f"{instance_id}-peer"),
-        PEER_LINK_ID,
-    )
-
-def source_for(instance_id: str) -> peppylib.ObservedSource:
-    """`source` under an explicit instance id (multi-member slots)."""
-    return peppylib.ObservedSource(
-        peppylib.ProducerRef(MOCK_CORE_NODE, instance_id),
-        SOURCE_LINK_ID,
-    )
-
-@lru_cache(maxsize=1)
-def _peer_watcher_pool_joint_states_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "peer_watcher_pool_joint_states_message.capnp"))
-
-def _serialize_joint_states_message(value: _joint_states.Message) -> bytes:
-    capnp_msg = _peer_watcher_pool_joint_states_message_capnp().PeerWatcherPoolJointStatesMessage.new_message()
-    if len(value.positions) != 3:
-        raise ValueError("invalid fixed list length for field 'positions': expected 3, got " + str(len(value.positions)))
-    capnp_msg.positions = value.positions
-    timestamp_0 = peppylib.encoding.convert_time(value.timestamp)
-    builder_1 = capnp_msg.init("timestamp")
-    builder_1.sec = timestamp_0.sec
-    builder_1.nsec = timestamp_0.nsec
-    return capnp_msg.to_bytes()
-
-JointStatesMessage = _joint_states.Message
-
-class JointStatesPublisher:
-    """Typed source publisher for the observed topic `joint_states`: publishes from the mock source's slot to its own peer, so the node's generation-checked observation subscription receives it."""
-
-    def __init__(self, core) -> None:
-        self._core = core
-
-    @classmethod
-    async def _declare(cls, session, instance_id):
-        core = await peppylib.testing.TestTopicPublisher.declare_to_peer(
-            session,
-            MOCK_CORE_NODE,
-            instance_id,
-            peppylib.SenderTarget.pairing("arm_link", "v1"),
-            SOURCE_LINK_ID,
-            "joint_states",
-            peppylib.QoSProfile.SensorData,
-            peer_of(instance_id),
-        )
-        return cls(core)
-
-    async def publish(self, message: _joint_states.Message) -> None:
-        """Publishes one typed message; lazily waits for the node's observation subscription before the first delivery."""
-        await self._core.publish(_serialize_joint_states_message(message))
-
-    async def wait_for_subscriber(self, timeout: float) -> bool:
-        """Waits until the node's observation subscription is visible; returns whether it matched within `timeout`."""
-        return await self._core.wait_for_subscriber(timeout)
-
-class Mock:
-    """Mock observed source for the `watcher_pool` observer slot: a publish-only pairing member under the source identity the harness seeds (`source()`); multi-member slots start several instances with distinct instance ids."""
-
-    def __init__(self, session, joint_states) -> None:
-        self._session = session
-        self._stopped = False
-        self.joint_states = joint_states
-
-    @classmethod
-    async def start(cls, router: peppylib.testing.EphemeralRouter, instance_id: Optional[str] = None) -> "Mock":
-        """Connects a dedicated session and declares this source's publishers, under `MOCK_INSTANCE_ID` unless an explicit instance id is given (multi-member slots)."""
-        if instance_id is None:
-            instance_id = MOCK_INSTANCE_ID
-        session = await router.connect()
-        joint_states = await JointStatesPublisher._declare(session, instance_id)
-        return cls(session, joint_states)
-
-    async def stop(self) -> None:
-        """Simulates this source disappearing: every declaration and the session are released. (Standalone observation liveness never changes, so the node keeps observing; messages simply stop.)"""
-        if self._stopped:
-            return
-        self._stopped = True
-        self.joint_states = None
         self._session = None
 
 
@@ -6733,13 +5421,6 @@ from peppygen.mock.deps import camera_pool as _dep_camera_pool
 from peppygen.mock.deps import left_arm as _dep_left_arm
 from peppygen.mock.deps import spare_camera as _dep_spare_camera
 from peppygen.mock.deps import uvc_camera as _dep_uvc_camera
-from peppygen.mock.observed import spare_watcher as _obs_spare_watcher
-from peppygen.mock.observed import watcher_bank as _obs_watcher_bank
-from peppygen.mock.observed import watcher_pool as _obs_watcher_pool
-from peppygen.mock.observed import watchers as _obs_watchers
-from peppygen.mock.pairings import controller as _pair_controller
-from peppygen.mock.pairings import sensor_bus as _pair_sensor_bus
-from peppygen.mock.pairings import spare_controller as _pair_spare_controller
 import os
 import peppylib
 import peppylib.testing
@@ -6772,26 +5453,9 @@ class DepMocks:
         self.camera_pool = camera_pool
         self.left_arm = left_arm
 
-class PairingMocks:
-    """One attribute per mocked pairing slot."""
-
-    def __init__(self, controller, sensor_bus, spare_controller) -> None:
-        self.controller = controller
-        self.sensor_bus = sensor_bus
-        self.spare_controller = spare_controller
-
-class ObservedMocks:
-    """One attribute per mocked observer slot."""
-
-    def __init__(self, watchers, spare_watcher, watcher_bank, watcher_pool) -> None:
-        self.watchers = watchers
-        self.spare_watcher = spare_watcher
-        self.watcher_bank = watcher_bank
-        self.watcher_pool = watcher_pool
-
-# Aggregates the three namespace classes above and tears the whole set down.
-# Node-invariant, so it lives in peppylib.testing; bound here under its
-# historical name so `harness.mocks`'s type stays importable from this module.
+# Holds the mocks above and tears the whole set down. Node-invariant, so it
+# lives in peppylib.testing; bound here so the type of `harness.mocks` is
+# importable from this module.
 Mocks = peppylib.testing.Mocks
 
 class Emitted:
@@ -6809,7 +5473,7 @@ class Harness:
         self, core, mocks, emitted, clock, session, router, instance_id, devices=None
     ) -> None:
         self._core = core
-        #: Every started mock, one attribute-group per namespace.
+        #: Every started mock: `mocks.deps.<link_id>`.
         self.mocks = mocks
         #: Observation subscriptions to the node's own emissions.
         self.emitted = emitted
@@ -6899,7 +5563,7 @@ class _HarnessStart:
         if harness is not None:
             await harness.shutdown()
 
-def start(setup, *, parameters=None, instance_id=None, node_dir=None, clock="wall", spare_camera_vacant=False, camera_bank_instances=1, camera_bank_instance_ids=None, camera_pool_instances=0, camera_pool_instance_ids=None, left_arm_target=None, spare_controller_vacant=False, spare_watcher_vacant=False, watcher_bank_instances=1, watcher_bank_instance_ids=None, watcher_pool_instances=0, watcher_pool_instance_ids=None):
+def start(setup, *, parameters=None, instance_id=None, node_dir=None, clock="wall", spare_camera_vacant=False, camera_bank_instances=1, camera_bank_instance_ids=None, camera_pool_instances=0, camera_pool_instance_ids=None, left_arm_target=None):
     """Boots the full fixture: ephemeral router + started mocks + seeded
     StandaloneConfig + the node running in-process behind the readiness
     barriers. `setup` is the node's real entry point (the exact
@@ -6934,16 +5598,10 @@ def start(setup, *, parameters=None, instance_id=None, node_dir=None, clock="wal
     camera_pool_instances: how many mock producer instances to start and bind for the `camera_pool` dependency slot.
     camera_pool_instance_ids: explicit instance ids for the `camera_pool` mock producers, overriding `camera_pool_instances` when given. For nodes that classify producers by instance name.
     left_arm_target: the mock producer of the `left_arm` dependency slot, written as a launcher writes the target of a link: `<instance_id>/<slot>/<endpoint>`, or an instance id alone. For nodes that read the name of an endpoint.
-    spare_controller_vacant: boot with the `zero_or_one` pairing slot `spare_controller` unpaired (the peer pin is not seeded; the still-started mock's subscriptions stay silent).
-    spare_watcher_vacant: leave the `spare_watcher` observer slot empty (its cardinality admits an empty set).
-    watcher_bank_instances: how many mock sources to start for the `watcher_bank` observer slot.
-    watcher_bank_instance_ids: explicit instance ids for the `watcher_bank` mock sources, overriding `watcher_bank_instances` when given. For nodes that classify sources by instance name.
-    watcher_pool_instances: how many mock sources to start for the `watcher_pool` observer slot.
-    watcher_pool_instance_ids: explicit instance ids for the `watcher_pool` mock sources, overriding `watcher_pool_instances` when given. For nodes that classify sources by instance name.
     """
-    return _HarnessStart(_start(setup, parameters, instance_id, node_dir, clock, spare_camera_vacant, camera_bank_instances, camera_bank_instance_ids, camera_pool_instances, camera_pool_instance_ids, left_arm_target, spare_controller_vacant, spare_watcher_vacant, watcher_bank_instances, watcher_bank_instance_ids, watcher_pool_instances, watcher_pool_instance_ids))
+    return _HarnessStart(_start(setup, parameters, instance_id, node_dir, clock, spare_camera_vacant, camera_bank_instances, camera_bank_instance_ids, camera_pool_instances, camera_pool_instance_ids, left_arm_target))
 
-async def _start(setup, parameters, instance_id, node_dir, harness_clock, spare_camera_vacant, camera_bank_instances, camera_bank_instance_ids, camera_pool_instances, camera_pool_instance_ids, left_arm_target, spare_controller_vacant, spare_watcher_vacant, watcher_bank_instances, watcher_bank_instance_ids, watcher_pool_instances, watcher_pool_instance_ids) -> Harness:
+async def _start(setup, parameters, instance_id, node_dir, harness_clock, spare_camera_vacant, camera_bank_instances, camera_bank_instance_ids, camera_pool_instances, camera_pool_instance_ids, left_arm_target) -> Harness:
     node_dir = peppylib.testing.resolve_node_dir(node_dir, _SYNC_TIME_NODE_DIR, _NODE_CONFIG_FILE)
     if instance_id is None:
         instance_id = peppylib.testing.unique_test_instance_id()
@@ -6963,21 +5621,6 @@ async def _start(setup, parameters, instance_id, node_dir, harness_clock, spare_
             dep_camera_pool.append(await _dep_camera_pool.Mock.start(router, member))
         dep_left_arm_target = left_arm_target if left_arm_target is not None else _dep_left_arm.MOCK_INSTANCE_ID
         dep_left_arm = await _dep_left_arm.Mock.start(router, dep_left_arm_target)
-        pair_controller = await _pair_controller.Mock.start(router, instance_id)
-        pair_sensor_bus = await _pair_sensor_bus.Mock.start(router, instance_id)
-        pair_spare_controller = await _pair_spare_controller.Mock.start(router, instance_id)
-        obs_watchers = await _obs_watchers.Mock.start(router)
-        obs_spare_watcher = None
-        if not spare_watcher_vacant:
-            obs_spare_watcher = await _obs_spare_watcher.Mock.start(router)
-        obs_watcher_bank_member_names = list(watcher_bank_instance_ids) if watcher_bank_instance_ids is not None else [f"{_obs_watcher_bank.MOCK_INSTANCE_ID}-{index}" for index in range(watcher_bank_instances)]
-        obs_watcher_bank = []
-        for member in obs_watcher_bank_member_names:
-            obs_watcher_bank.append(await _obs_watcher_bank.Mock.start(router, member))
-        obs_watcher_pool_member_names = list(watcher_pool_instance_ids) if watcher_pool_instance_ids is not None else [f"{_obs_watcher_pool.MOCK_INSTANCE_ID}-{index}" for index in range(watcher_pool_instances)]
-        obs_watcher_pool = []
-        for member in obs_watcher_pool_member_names:
-            obs_watcher_pool.append(await _obs_watcher_pool.Mock.start(router, member))
         session = await router.connect()
         emitted_video_stream = await _emit_video_stream.subscribe(session, instance_id)
         emitted_feed_video_stream = await _emit_feed_video_stream.subscribe(session, instance_id)
@@ -7009,30 +5652,7 @@ async def _start(setup, parameters, instance_id, node_dir, harness_clock, spare_
         for member in dep_camera_pool_member_names:
             standalone = standalone.with_bound_producer("camera_pool", _dep_camera_pool.MOCK_CORE_NODE, member)
         standalone = standalone.with_bound_producer("left_arm", _dep_left_arm.MOCK_CORE_NODE, _dep_left_arm.producer_ref_for(dep_left_arm_target).link_target())
-        standalone = standalone.with_peer_pin("controller", _pair_controller.MOCK_CORE_NODE, _pair_controller.MOCK_INSTANCE_ID, _pair_controller.PEER_LINK_ID)
-        standalone = standalone.with_peer_pin("sensor_bus", _pair_sensor_bus.MOCK_CORE_NODE, _pair_sensor_bus.MOCK_INSTANCE_ID, _pair_sensor_bus.PEER_LINK_ID)
-        if not spare_controller_vacant:
-            standalone = standalone.with_peer_pin("spare_controller", _pair_spare_controller.MOCK_CORE_NODE, _pair_spare_controller.MOCK_INSTANCE_ID, _pair_spare_controller.PEER_LINK_ID)
-        standalone = standalone.with_observed_source("watchers", _obs_watchers.MOCK_CORE_NODE, _obs_watchers.MOCK_INSTANCE_ID, _obs_watchers.SOURCE_LINK_ID)
-        if not spare_watcher_vacant:
-            standalone = standalone.with_observed_source("spare_watcher", _obs_spare_watcher.MOCK_CORE_NODE, _obs_spare_watcher.MOCK_INSTANCE_ID, _obs_spare_watcher.SOURCE_LINK_ID)
-        for member in obs_watcher_bank_member_names:
-            standalone = standalone.with_observed_source("watcher_bank", _obs_watcher_bank.MOCK_CORE_NODE, member, _obs_watcher_bank.SOURCE_LINK_ID)
-        for member in obs_watcher_pool_member_names:
-            standalone = standalone.with_observed_source("watcher_pool", _obs_watcher_pool.MOCK_CORE_NODE, member, _obs_watcher_pool.SOURCE_LINK_ID)
         publisher_readiness = []
-        publisher_readiness.append(peppylib.testing.PublisherReadiness(
-            target=peppylib.SenderTarget.pairing("arm_link", "v1"),
-            topic="joint_states",
-            link_id="controller",
-            peer=_pair_controller.peer_info(),
-        ))
-        publisher_readiness.append(peppylib.testing.PublisherReadiness(
-            target=peppylib.SenderTarget.pairing("arm_link", "v1"),
-            topic="joint_states",
-            link_id="spare_controller",
-            peer=_pair_spare_controller.peer_info(),
-        ))
         publisher_readiness.append(peppylib.testing.PublisherReadiness(
             target=peppylib.SenderTarget.node("relay_node", "v1"),
             topic="video_stream",
@@ -7066,11 +5686,7 @@ async def _start(setup, parameters, instance_id, node_dir, harness_clock, spare_
         await clock.attach(core.node_runner)
         return Harness(
             core=core,
-            mocks=Mocks(
-                deps=DepMocks(uvc_camera=dep_uvc_camera, spare_camera=dep_spare_camera, camera_bank=dep_camera_bank, camera_pool=dep_camera_pool, left_arm=dep_left_arm),
-                pairings=PairingMocks(controller=pair_controller, sensor_bus=pair_sensor_bus, spare_controller=pair_spare_controller),
-                observed=ObservedMocks(watchers=obs_watchers, spare_watcher=obs_spare_watcher, watcher_bank=obs_watcher_bank, watcher_pool=obs_watcher_pool),
-            ),
+            mocks=Mocks(deps=DepMocks(uvc_camera=dep_uvc_camera, spare_camera=dep_spare_camera, camera_bank=dep_camera_bank, camera_pool=dep_camera_pool, left_arm=dep_left_arm)),
             emitted=Emitted(video_stream=emitted_video_stream, feed_video_stream=emitted_feed_video_stream, heartbeat=emitted_heartbeat),
             clock=clock,
             session=session,
@@ -7580,15 +6196,9 @@ class DepMocks:
     def __init__(self, bare_link) -> None:
         self.bare_link = bare_link
 
-class PairingMocks:
-    """One attribute per mocked pairing slot."""
-
-class ObservedMocks:
-    """One attribute per mocked observer slot."""
-
-# Aggregates the three namespace classes above and tears the whole set down.
-# Node-invariant, so it lives in peppylib.testing; bound here under its
-# historical name so `harness.mocks`'s type stays importable from this module.
+# Holds the mocks above and tears the whole set down. Node-invariant, so it
+# lives in peppylib.testing; bound here so the type of `harness.mocks` is
+# importable from this module.
 Mocks = peppylib.testing.Mocks
 
 class Emitted:
@@ -7601,7 +6211,7 @@ class Harness:
         self, core, mocks, emitted, clock, session, router, instance_id, devices=None
     ) -> None:
         self._core = core
-        #: Every started mock, one attribute-group per namespace.
+        #: Every started mock: `mocks.deps.<link_id>`.
         self.mocks = mocks
         #: Observation subscriptions to the node's own emissions.
         self.emitted = emitted
@@ -7750,11 +6360,7 @@ async def _start(setup, parameters, instance_id, node_dir, harness_clock) -> Har
         await clock.attach(core.node_runner)
         return Harness(
             core=core,
-            mocks=Mocks(
-                deps=DepMocks(bare_link=dep_bare_link),
-                pairings=PairingMocks(),
-                observed=ObservedMocks(),
-            ),
+            mocks=Mocks(deps=DepMocks(bare_link=dep_bare_link)),
             emitted=Emitted(),
             clock=clock,
             session=session,
@@ -7799,15 +6405,9 @@ def _hydrate_parameters(parameters):
 class DepMocks:
     """One attribute per mocked dependency slot."""
 
-class PairingMocks:
-    """One attribute per mocked pairing slot."""
-
-class ObservedMocks:
-    """One attribute per mocked observer slot."""
-
-# Aggregates the three namespace classes above and tears the whole set down.
-# Node-invariant, so it lives in peppylib.testing; bound here under its
-# historical name so `harness.mocks`'s type stays importable from this module.
+# Holds the mocks above and tears the whole set down. Node-invariant, so it
+# lives in peppylib.testing; bound here so the type of `harness.mocks` is
+# importable from this module.
 Mocks = peppylib.testing.Mocks
 
 class Emitted:
@@ -7820,7 +6420,7 @@ class Harness:
         self, core, mocks, emitted, clock, session, router, instance_id, devices=None
     ) -> None:
         self._core = core
-        #: Every started mock, one attribute-group per namespace.
+        #: Every started mock: `mocks.deps.<link_id>`.
         self.mocks = mocks
         #: Observation subscriptions to the node's own emissions.
         self.emitted = emitted
@@ -7965,11 +6565,7 @@ async def _start(setup, parameters, instance_id, node_dir, harness_clock) -> Har
         await clock.attach(core.node_runner)
         return Harness(
             core=core,
-            mocks=Mocks(
-                deps=DepMocks(),
-                pairings=PairingMocks(),
-                observed=ObservedMocks(),
-            ),
+            mocks=Mocks(deps=DepMocks()),
             emitted=Emitted(),
             clock=clock,
             session=session,
@@ -8011,15 +6607,9 @@ def _hydrate_parameters(parameters):
 class DepMocks:
     """One attribute per mocked dependency slot."""
 
-class PairingMocks:
-    """One attribute per mocked pairing slot."""
-
-class ObservedMocks:
-    """One attribute per mocked observer slot."""
-
-# Aggregates the three namespace classes above and tears the whole set down.
-# Node-invariant, so it lives in peppylib.testing; bound here under its
-# historical name so `harness.mocks`'s type stays importable from this module.
+# Holds the mocks above and tears the whole set down. Node-invariant, so it
+# lives in peppylib.testing; bound here so the type of `harness.mocks` is
+# importable from this module.
 Mocks = peppylib.testing.Mocks
 
 class Emitted:
@@ -8032,7 +6622,7 @@ class Harness:
         self, core, mocks, emitted, clock, session, router, instance_id, devices=None
     ) -> None:
         self._core = core
-        #: Every started mock, one attribute-group per namespace.
+        #: Every started mock: `mocks.deps.<link_id>`.
         self.mocks = mocks
         #: Observation subscriptions to the node's own emissions.
         self.emitted = emitted
@@ -8177,11 +6767,7 @@ async def _start(setup, parameters, instance_id, node_dir, harness_clock) -> Har
         await clock.attach(core.node_runner)
         return Harness(
             core=core,
-            mocks=Mocks(
-                deps=DepMocks(),
-                pairings=PairingMocks(),
-                observed=ObservedMocks(),
-            ),
+            mocks=Mocks(deps=DepMocks()),
             emitted=Emitted(),
             clock=clock,
             session=session,
@@ -8747,15 +7333,9 @@ class DepMocks:
     def __init__(self, optional_link) -> None:
         self.optional_link = optional_link
 
-class PairingMocks:
-    """One attribute per mocked pairing slot."""
-
-class ObservedMocks:
-    """One attribute per mocked observer slot."""
-
-# Aggregates the three namespace classes above and tears the whole set down.
-# Node-invariant, so it lives in peppylib.testing; bound here under its
-# historical name so `harness.mocks`'s type stays importable from this module.
+# Holds the mocks above and tears the whole set down. Node-invariant, so it
+# lives in peppylib.testing; bound here so the type of `harness.mocks` is
+# importable from this module.
 Mocks = peppylib.testing.Mocks
 
 class Emitted:
@@ -8768,7 +7348,7 @@ class Harness:
         self, core, mocks, emitted, clock, session, router, instance_id, devices=None
     ) -> None:
         self._core = core
-        #: Every started mock, one attribute-group per namespace.
+        #: Every started mock: `mocks.deps.<link_id>`.
         self.mocks = mocks
         #: Observation subscriptions to the node's own emissions.
         self.emitted = emitted
@@ -8916,11 +7496,7 @@ async def _start(setup, parameters, instance_id, node_dir, harness_clock) -> Har
         await clock.attach(core.node_runner)
         return Harness(
             core=core,
-            mocks=Mocks(
-                deps=DepMocks(optional_link=dep_optional_link),
-                pairings=PairingMocks(),
-                observed=ObservedMocks(),
-            ),
+            mocks=Mocks(deps=DepMocks(optional_link=dep_optional_link)),
             emitted=Emitted(),
             clock=clock,
             session=session,
@@ -10149,15 +8725,9 @@ class DepMocks:
         self.watched_base = watched_base
         self.shared_bases = shared_bases
 
-class PairingMocks:
-    """One attribute per mocked pairing slot."""
-
-class ObservedMocks:
-    """One attribute per mocked observer slot."""
-
-# Aggregates the three namespace classes above and tears the whole set down.
-# Node-invariant, so it lives in peppylib.testing; bound here under its
-# historical name so `harness.mocks`'s type stays importable from this module.
+# Holds the mocks above and tears the whole set down. Node-invariant, so it
+# lives in peppylib.testing; bound here so the type of `harness.mocks` is
+# importable from this module.
 Mocks = peppylib.testing.Mocks
 
 class Emitted:
@@ -10176,7 +8746,7 @@ class Harness:
         self, core, mocks, emitted, clock, session, router, instance_id, devices=None
     ) -> None:
         self._core = core
-        #: Every started mock, one attribute-group per namespace.
+        #: Every started mock: `mocks.deps.<link_id>`.
         self.mocks = mocks
         #: Observation subscriptions to the node's own emissions.
         self.emitted = emitted
@@ -10385,11 +8955,7 @@ async def _start(setup, parameters, instance_id, node_dir, harness_clock, driven
         await clock.attach(core.node_runner)
         return Harness(
             core=core,
-            mocks=Mocks(
-                deps=DepMocks(driven_bases=dep_driven_bases, driven_base=dep_driven_base, watched_base=dep_watched_base, shared_bases=dep_shared_bases),
-                pairings=PairingMocks(),
-                observed=ObservedMocks(),
-            ),
+            mocks=Mocks(deps=DepMocks(driven_bases=dep_driven_bases, driven_base=dep_driven_base, watched_base=dep_watched_base, shared_bases=dep_shared_bases)),
             emitted=Emitted(),
             clock=clock,
             session=session,
@@ -11514,15 +10080,9 @@ def _hydrate_parameters(parameters):
 class DepMocks:
     """One attribute per mocked dependency slot."""
 
-class PairingMocks:
-    """One attribute per mocked pairing slot."""
-
-class ObservedMocks:
-    """One attribute per mocked observer slot."""
-
-# Aggregates the three namespace classes above and tears the whole set down.
-# Node-invariant, so it lives in peppylib.testing; bound here under its
-# historical name so `harness.mocks`'s type stays importable from this module.
+# Holds the mocks above and tears the whole set down. Node-invariant, so it
+# lives in peppylib.testing; bound here so the type of `harness.mocks` is
+# importable from this module.
 Mocks = peppylib.testing.Mocks
 
 class Emitted:
@@ -11535,7 +10095,7 @@ class Harness:
         self, core, mocks, emitted, clock, session, router, instance_id, devices=None
     ) -> None:
         self._core = core
-        #: Every started mock, one attribute-group per namespace.
+        #: Every started mock: `mocks.deps.<link_id>`.
         self.mocks = mocks
         #: Observation subscriptions to the node's own emissions.
         self.emitted = emitted
@@ -11701,11 +10261,7 @@ async def _start(setup, parameters, instance_id, node_dir, harness_clock) -> Har
         await clock.attach(core.node_runner)
         return Harness(
             core=core,
-            mocks=Mocks(
-                deps=DepMocks(),
-                pairings=PairingMocks(),
-                observed=ObservedMocks(),
-            ),
+            mocks=Mocks(deps=DepMocks()),
             emitted=Emitted(),
             clock=clock,
             session=session,

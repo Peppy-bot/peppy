@@ -16,9 +16,9 @@ It covers **both** ways a node can depend on another:
   matched by a producer's `manifest.implements`), drawn with a heavy arrow `➔`.
   See [Contract implementation](/advanced_guides/contract_implementation/).
 
-Topics backed by [pairing or observer slots](/advanced_guides/pairing/)
-(`depends_on.pairings` / `depends_on.pairing_observers`) are not benchmarked:
-those edges produce no rows.
+Each row is an interface that a node consumes through one of its `depends_on`
+slots. The commands that a node emits through a slot of a
+[two-way contract](/advanced_guides/two_way_contracts/) produce no rows.
 
 The report covers one daemon's slice of the stack: the benchmark goal goes to a
 single daemon and enumerates only its own node stack. In a federated launch,

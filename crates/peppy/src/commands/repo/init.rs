@@ -5,7 +5,8 @@ use tracing::info;
 use crate::error::{Error, Result};
 
 /// `peppy repo init`: sync the user's `repositories.json5` with the bundled
-/// default template by appending any missing default entries. Operates
+/// default template by appending any missing default entries and removing the
+/// ones peppy retired. Operates
 /// directly on the local config file (no daemon connection required) so it
 /// can be run after upgrading peppy without restarting the daemon.
 pub(super) fn repo_init() -> Result<()> {
@@ -23,16 +24,30 @@ pub fn repo_init_with_dirs(peppy_dirs: &PeppyDirs) -> Result<()> {
                 repositories_list_path(peppy_dirs).display()
             );
         }
-        InitOutcome::Updated { added: 0 } => {
+        InitOutcome::Updated {
+            added: 0,
+            removed: 0,
+        } => {
             info!("repositories.json5 is already in sync with the default template.");
         }
-        InitOutcome::Updated { added } => {
-            info!(
-                "Added {} missing default repositor{} to repositories.json5.",
-                added,
-                if added == 1 { "y" } else { "ies" }
-            );
+        InitOutcome::Updated { added, removed } => {
+            if added > 0 {
+                info!(
+                    "Added {added} missing default repositor{} to repositories.json5.",
+                    plural_ending(added)
+                );
+            }
+            if removed > 0 {
+                info!(
+                    "Removed {removed} retired default repositor{} from repositories.json5.",
+                    plural_ending(removed)
+                );
+            }
         }
     }
     Ok(())
+}
+
+fn plural_ending(count: usize) -> &'static str {
+    if count == 1 { "y" } else { "ies" }
 }

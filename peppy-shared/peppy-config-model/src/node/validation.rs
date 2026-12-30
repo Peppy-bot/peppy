@@ -123,15 +123,14 @@ pub enum MissingDependencyPolicy {
 ///    node, except where `missing_dependency_policy` admits its absence.
 /// 2. **Interface exposure**: Each consumed/expected interface must reference a valid `link_id`
 ///    declared in `depends_on.nodes`, `depends_on.contracts`, `depends_on.daemon`, or (for
-///    `topics.consumes` only) `depends_on.pairings` /
-///    `depends_on.pairing_observers`. For node-backed `link_ids`
+///    `topics.consumes` only) `implements`. For node-backed `link_ids`
 ///    the producer must expose the required interface. An unresolved
 ///    dependency's consumed interfaces are skipped, whether its absence was
 ///    reported or admitted; exposure is checked wherever the dependency
 ///    does resolve (node add/sync).
 ///
-/// Contract-, daemon- and pairing-backed `link_ids` only get the declaration
-/// check here. None of their documents is reachable from this crate, so
+/// Contract- and daemon-backed `link_ids` only get the declaration check
+/// here. None of their documents is reachable from this crate, so
 /// whether the entry names a real member is checked at node add/sync, where
 /// they resolve.
 pub fn validate_dependency_specs(
@@ -182,10 +181,6 @@ pub fn validate_dependency_specs(
             .depends_on
             .as_ref()
             .map_or_default(|d| d.producer_slots().map(|(link_id, _)| link_id).collect()),
-        pairing_link_ids: manifest
-            .depends_on
-            .as_ref()
-            .map_or_default(|d| d.pairing_link_ids().collect()),
         implements_link_ids: manifest
             .implements
             .iter()
@@ -237,17 +232,6 @@ struct DeclaredLinks<'a> {
     /// contract or daemon target whose members resolve at node add/sync)
     /// from "never declared" (typo).
     dependency_link_ids: HashSet<&'a str>,
-    /// The pairing slots (participant or observer), a legal target for
-    /// `topics.consumes`: a participant names the counterpart role's topics
-    /// it wants a module for, an observer names the observed role's own
-    /// topics. Neither is ever legal for `services.consumes` or
-    /// `actions.consumes`, because a pairing document declares topics only.
-    /// Kept apart from `dependency_link_ids` so a service or action naming
-    /// one gets a dedicated error rather than `UndeclaredLinkId`, and so a
-    /// topic naming one skips the node-dependency exposure check that cannot
-    /// apply to it. The topic direction (counterpart vs observed role) is
-    /// resolved against the pairing document at node add/sync, not here.
-    pairing_link_ids: HashSet<&'a str>,
     /// The implements slots. A consumed topic may name one: its consumers
     /// emit the topic, and node add/sync resolves it against the contract.
     /// Services and actions of an implements slot are produced, not consumed,
@@ -274,19 +258,6 @@ fn validate_consumed_items<'a>(
     errors: &mut Vec<ParsingError>,
 ) {
     for (link_id, name) in items {
-        if links.pairing_link_ids.contains(link_id) {
-            if kind != InterfaceKind::Topic {
-                errors.push(ParsingError::ConsumedItemReferencesPairingLinkId {
-                    dependant: dependant.name.to_owned(),
-                    dependant_tag: dependant.tag.to_owned(),
-                    link_id: link_id.to_owned(),
-                    section: kind.consumed_section().to_owned(),
-                });
-            }
-            // A pairing-backed topic resolves against the pairing document at
-            // node add/sync, not against a node dependency.
-            continue;
-        }
         if links.implements_link_ids.contains(link_id) {
             if kind != InterfaceKind::Topic {
                 errors.push(ParsingError::ConsumedItemReferencesImplementsLinkId {
@@ -463,123 +434,6 @@ mod tests {
                 execution: { language: "rust", run_cmd: ["other"] }
             }"#,
         )
-    }
-
-    /// Wraps an interfaces block in a node holding one `arm_link/v1` pairing
-    /// slot under `link_id` `controller`, playing the `arm` role.
-    fn node_with_pairing(interfaces: &str) -> NodeConfig {
-        parse(&format!(
-            r#"{{
-                peppy_schema: "node/v1",
-                manifest: {{
-                    name: "robot_arm", tag: "v1", description: ["A test node."],
-                    depends_on: {{
-                        pairings: [ {{ name: "arm_link", tag: "v1", role: "arm", link_id: "controller" }} ]
-                    }}
-                }},
-                execution: {{ language: "rust", run_cmd: ["robot_arm"] }},
-                interfaces: {interfaces}
-            }}"#
-        ))
-    }
-
-    /// A consumed topic naming a pairing slot is legal: it selects one of the
-    /// counterpart role's topics. Membership resolves against the pairing
-    /// document at node add/sync, which this layer cannot reach, so it must
-    /// report nothing at all here.
-    #[test]
-    fn consumed_topic_referencing_pairing_link_id_is_accepted() {
-        let node = node_with_pairing(
-            r#"{ topics: { consumes: [ { link_id: "controller", name: "joint_commands" } ] } }"#,
-        );
-        let errors =
-            dependency_errors(&node, MissingDependencyPolicy::RequireResolvable, |_, _| {
-                None
-            });
-        assert!(
-            errors.is_empty(),
-            "a pairing-backed consumed topic must not be reported here: {errors:?}"
-        );
-    }
-
-    /// Services and actions keep the dedicated rejection: a pairing document
-    /// declares topics only, so there is nothing for such an entry to name.
-    #[test]
-    fn consumed_service_or_action_referencing_pairing_link_id_gets_dedicated_error() {
-        for (section, interfaces) in [
-            (
-                "services.consumes",
-                r#"{ services: { consumes: [ { link_id: "controller", name: "calibrate" } ] } }"#,
-            ),
-            (
-                "actions.consumes",
-                r#"{ actions: { consumes: [ { link_id: "controller", name: "home" } ] } }"#,
-            ),
-        ] {
-            let node = node_with_pairing(interfaces);
-            let errors =
-                dependency_errors(&node, MissingDependencyPolicy::RequireResolvable, |_, _| {
-                    None
-                });
-            assert_eq!(errors.len(), 1, "errors: {errors:?}");
-            assert_matches!(
-                    &errors[0],
-                    ParsingError::ConsumedItemReferencesPairingLinkId { link_id, section: s, .. }
-                        if link_id == "controller" && s == section,
-                "expected ConsumedItemReferencesPairingLinkId({section}), got: {:?}",
-                errors[0]
-            );
-        }
-    }
-
-    /// The section-scoping rule is identical for an observer slot: it may be
-    /// named in `topics.consumes` (it taps the observed role's topics) but
-    /// never in `services.consumes` or `actions.consumes`, since a pairing
-    /// document declares topics only.
-    #[test]
-    fn consumed_service_or_action_referencing_observer_link_id_gets_dedicated_error() {
-        for (section, extra) in [
-            (
-                "services.consumes",
-                r#"services: { consumes: [ { link_id: "observed_arm", name: "calibrate" } ] },"#,
-            ),
-            (
-                "actions.consumes",
-                r#"actions: { consumes: [ { link_id: "observed_arm", name: "home" } ] },"#,
-            ),
-        ] {
-            // The observer slot is consumed in topics.consumes (satisfying the
-            // "observer must be consumed" rule) AND named in a service/action
-            // section, which is the rejected combination under test.
-            let node = parse(&format!(
-                r#"{{
-                    peppy_schema: "node/v1",
-                    manifest: {{
-                        name: "lerobot_recorder", tag: "v1", description: ["A test node."],
-                        depends_on: {{
-                            pairing_observers: [ {{ name: "arm_link", tag: "v1", role: "arm", link_id: "observed_arm" }} ]
-                        }}
-                    }},
-                    execution: {{ language: "rust", run_cmd: ["recorder"] }},
-                    interfaces: {{
-                        topics: {{ consumes: [ {{ link_id: "observed_arm", name: "joint_states" }} ] }},
-                        {extra}
-                    }}
-                }}"#
-            ));
-            let errors =
-                dependency_errors(&node, MissingDependencyPolicy::RequireResolvable, |_, _| {
-                    None
-                });
-            assert!(
-                errors.iter().any(|e| matches!(
-                    e,
-                    ParsingError::ConsumedItemReferencesPairingLinkId { link_id, section: s, .. }
-                        if link_id == "observed_arm" && s == section
-                )),
-                "expected ConsumedItemReferencesPairingLinkId({section}) for observer slot, got: {errors:?}"
-            );
-        }
     }
 
     #[test]

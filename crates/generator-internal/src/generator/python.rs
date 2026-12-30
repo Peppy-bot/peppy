@@ -19,16 +19,15 @@ mod topics;
 mod type_mapping;
 mod write_access;
 
-use super::naming::{peer_schema_key, resolve_schema_file_stem, to_camel_case};
+use super::naming::{resolve_schema_file_stem, to_camel_case};
 use super::types::{
     CapnpSchema, CommandSlot, ConsumedActionMessage, ContractOrigin, DependencyContext, DeviceSlot,
-    InterfaceArtifact, InterfaceKind, LanguageGenerator, PairTopicConsumerKind, PeerContext,
-    ensure_no_peer_collision, non_empty_message_format, scoped_schema_key,
-    validate_generatable_message_format,
+    InterfaceArtifact, InterfaceKind, LanguageGenerator, non_empty_message_format,
+    scoped_schema_key, validate_generatable_message_format,
 };
 use crate::error::Result;
 use config::node::{
-    Cardinality, ConsumedAction, ConsumedService, ConsumedTopic, MessageFormat, NativeEmittedTopic,
+    ConsumedAction, ConsumedService, ConsumedTopic, MessageFormat, NativeEmittedTopic,
     NativeExposedAction, NativeExposedService, TopicRetention,
 };
 use encoding::MessageFormatMapper;
@@ -173,51 +172,6 @@ impl PythonGenerator {
         non_empty_message_format(format)
             .map(|format| self.register_schema(schema_key.as_ref(), format))
             .transpose()
-    }
-}
-
-impl PythonGenerator {
-    /// Shared schema registration and artifact plumbing for both kinds of
-    /// consume-side pairing topic.
-    fn add_pair_topic_consumer(
-        &mut self,
-        topic: &NativeEmittedTopic,
-        peer: &PeerContext,
-        kind: PairTopicConsumerKind,
-    ) -> Result<()> {
-        let schema_key = peer_schema_key(&peer.link_id, &topic.name);
-        let arguments = topic.message_format.clone().ok_or_else(|| {
-            crate::error::Error::PeerTopicMissingMessageFormat {
-                link_id: peer.link_id.clone(),
-                topic: topic.name.clone(),
-            }
-        })?;
-        let schema_info = self.register_schema(&schema_key, &arguments)?;
-        let artifact_kind = match kind {
-            PairTopicConsumerKind::Peer => InterfaceKind::PeerConsumedTopic,
-            PairTopicConsumerKind::Observed(_) => InterfaceKind::ObservedTopic,
-        };
-        let code = topics::build_pair_topic_consumer(topic, &arguments, &schema_info, peer, kind)?;
-        self.push_pair_topic_section(topic, peer, artifact_kind, code)
-    }
-
-    /// Pushes the module of a pairing topic at `[link_id, topic]`, after
-    /// checking that no other pairing artifact of the node already sits there.
-    fn push_pair_topic_section(
-        &mut self,
-        topic: &NativeEmittedTopic,
-        peer: &PeerContext,
-        kind: InterfaceKind,
-        code: String,
-    ) -> Result<()> {
-        let module_path = peer.module_path_for(&topic.name);
-        ensure_no_peer_collision(&self.sections, &module_path, peer, topic)?;
-        self.push_section(InterfaceArtifact {
-            module_path,
-            kind,
-            code_output: code,
-        });
-        Ok(())
     }
 }
 
@@ -398,47 +352,6 @@ impl LanguageGenerator for PythonGenerator {
             code_output: code,
         });
         Ok(())
-    }
-
-    fn add_peer_emitted_topic(
-        &mut self,
-        topic: &NativeEmittedTopic,
-        peer: &PeerContext,
-    ) -> Result<()> {
-        self.testgen.record_peer_emitted_topic(topic, peer);
-        let schema_key = peer_schema_key(&peer.link_id, &topic.name);
-        let schema_info = topic
-            .message_format
-            .as_ref()
-            .map(|fmt| self.register_schema(&schema_key, fmt))
-            .transpose()?;
-
-        let code = topics::build_peer_emitted_topic(topic, schema_info.as_ref(), peer)?;
-        self.push_pair_topic_section(topic, peer, InterfaceKind::PeerEmittedTopic, code)
-    }
-
-    fn add_peer_consumed_topic(
-        &mut self,
-        topic: &NativeEmittedTopic,
-        peer: &PeerContext,
-    ) -> Result<()> {
-        self.testgen.record_peer_consumed_topic(topic, peer);
-        self.add_pair_topic_consumer(topic, peer, PairTopicConsumerKind::Peer)
-    }
-
-    fn add_observed_topic(
-        &mut self,
-        topic: &NativeEmittedTopic,
-        observer: &PeerContext,
-        cardinality: Cardinality,
-    ) -> Result<()> {
-        self.testgen
-            .record_observed_topic(topic, observer, cardinality);
-        self.add_pair_topic_consumer(
-            topic,
-            observer,
-            PairTopicConsumerKind::Observed(cardinality),
-        )
     }
 
     fn add_device_slot(&mut self, slot: &DeviceSlot) -> Result<()> {

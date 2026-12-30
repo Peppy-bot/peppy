@@ -13,7 +13,7 @@ pub(super) mod sync;
 use crate::Result;
 use crate::encoding::{read_optional_endpoint, required_text};
 use crate::node_capnp;
-use config::runtime::{EndpointRef, ObservedPeer, ProducerRef};
+use config::runtime::{EndpointRef, ProducerRef};
 
 /// Writes `(key, value)` pairs into a `List(EnvVar)` builder that the caller
 /// sized, because only the caller can name its goal's field in the error.
@@ -76,25 +76,4 @@ pub(super) fn read_instance_address(
         &format!("{context} endpoint"),
     )?;
     Ok(instance.with_endpoint(endpoint))
-}
-
-pub(super) fn write_observed_peer(
-    mut builder: node_capnp::observed_peer::Builder<'_>,
-    peer: &ObservedPeer,
-) {
-    builder.set_link_id(&peer.peer_link_id);
-    write_instance_address(builder.init_instance(), &peer.peer);
-}
-
-pub(super) fn read_observed_peer(
-    reader: node_capnp::observed_peer::Reader<'_>,
-    context: &str,
-) -> Result<ObservedPeer> {
-    Ok(ObservedPeer {
-        peer: read_instance_address(reader.get_instance()?, &format!("{context} peer"))?,
-        peer_link_id: required_text(
-            reader.get_link_id()?.to_str()?,
-            &format!("{context} peer link_id"),
-        )?,
-    })
 }

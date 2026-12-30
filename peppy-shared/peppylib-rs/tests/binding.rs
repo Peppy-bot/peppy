@@ -391,13 +391,11 @@ async fn a_retained_value_read_while_its_producer_is_out_of_the_set_is_delivered
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn binding_update_service_applies_daemon_deliveries_end_to_end() {
     use config::node::Cardinality;
-    use peppylib::encoding::binding_update::BindingUpdateRequest;
-    use peppylib::encoding::slot_update::SlotUpdateResponse;
+    use peppylib::encoding::binding_update::{BindingUpdateRequest, BindingUpdateResponse};
     use peppylib::messaging::{
         BINDING_UPDATE_SERVICE, SenderTarget, ServiceMessenger, ServiceTarget,
     };
-    use peppylib::services::binding_update::listen_for_binding_update;
-    use peppylib::services::slot_update::SlotChannel;
+    use peppylib::services::binding_update::{BindingSlotChannel, listen_for_binding_update};
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
@@ -409,7 +407,7 @@ async fn binding_update_service_applies_daemon_deliveries_end_to_end() {
     let (slot_tx, slot_rx) = watch::channel(BoundSetState::seeded(BoundProducers::default()));
     let slots = Arc::new(BTreeMap::from([(
         "robots".to_string(),
-        SlotChannel::new(Cardinality::ZeroOrMore, slot_tx),
+        BindingSlotChannel::new(Cardinality::ZeroOrMore, slot_tx),
     )]));
     let node_identity = SenderTarget::node("fleet_monitor", "v1").expect("node target");
     let _listener = listen_for_binding_update(
@@ -438,7 +436,7 @@ async fn binding_update_service_applies_daemon_deliveries_end_to_end() {
         // A refused delivery is an error reply that carries its failure.
         match reply {
             Ok(reply) => {
-                Ok(SlotUpdateResponse::decode(&reply.payload_bytes()).expect("decode response"))
+                Ok(BindingUpdateResponse::decode(&reply.payload_bytes()).expect("decode response"))
             }
             Err(error) => Err(error
                 .failure()
@@ -461,15 +459,15 @@ async fn binding_update_service_applies_daemon_deliveries_end_to_end() {
     };
 
     let response = deliver_from(CORE, request("robots", 7, &["arm_1", "arm_2"])).await;
-    assert_eq!(response, Ok(SlotUpdateResponse::taken()));
+    assert_eq!(response, Ok(BindingUpdateResponse::taken()));
     assert_eq!(held(), ["arm_1", "arm_2"]);
 
     let response = deliver_from(CORE, request("robots", 8, &["arm_2"])).await;
-    assert_eq!(response, Ok(SlotUpdateResponse::taken()));
+    assert_eq!(response, Ok(BindingUpdateResponse::taken()));
     assert_eq!(held(), ["arm_2"], "a delivery replaces the set whole");
 
     let response = deliver_from(CORE, request("robots", 7, &[])).await;
-    assert_eq!(response, Ok(SlotUpdateResponse::stale()));
+    assert_eq!(response, Ok(BindingUpdateResponse::stale()));
     assert_eq!(
         held(),
         ["arm_2"],

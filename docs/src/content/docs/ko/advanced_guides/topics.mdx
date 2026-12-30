@@ -19,7 +19,7 @@ import optionalReceiverPython from '../../guides/snippets/python/optional_receiv
 센서 측정값, 카메라 프레임, 상태 업데이트 등 시간의 흐름에 따라 계속 흘러가는 단방향 데이터 스트림에 토픽을 사용하세요.
 여러 컨슈머가 동일한 토픽을 동시에 구독할 수 있습니다.
 
-토픽은 두 가지 상위 개념의 기반이기도 합니다. 프로듀서가 독립적인 컨트랙트 문서에 정의된 토픽 계약을 구현하는 [컨트랙트 구현](/ko/advanced_guides/contract_implementation/)과, 두 노드 인스턴스가 2-역할 계약을 통해 양방향 1:1로 토픽을 주고받는 [페어링](/ko/advanced_guides/pairing/)이 그것입니다. 모든 통신 메커니즘을 나란히 비교한 선택 가이드는 [통신 패턴 선택하기](/ko/advanced_guides/communication_patterns/)를 참고하세요.
+토픽은 두 가지 상위 개념의 기반이기도 합니다. 프로듀서가 독립적인 컨트랙트 문서에 정의된 토픽 계약을 구현하는 [컨트랙트 구현](/ko/advanced_guides/contract_implementation/)과, 두 노드 인스턴스가 2-역할 계약을 통해 양방향 1:1로 토픽을 주고받는 [페어링](/ko/advanced_guides/two_way_contracts/)이 그것입니다. 모든 통신 메커니즘을 나란히 비교한 선택 가이드는 [통신 패턴 선택하기](/ko/advanced_guides/communication_patterns/)를 참고하세요.
 
 ## 토픽 송출 [#emitting-a-topic]
 
@@ -182,7 +182,7 @@ interfaces: {
 - **프로듀서별 메모리 내 저장**: 각 프로듀서 인스턴스는 자신의 프로세스가 살아 있는 동안(퍼블리셔 핸들을 드롭한 뒤에도) 자신의 최신 메시지를 메모리에 유지합니다. 첫 발행 전이나 재시작 이후에는 아무것도 보존되지 않으므로, 프로듀서 수명을 넘어 유지해야 하는 값은 [데이터스토어](/ko/advanced_guides/datastore/)를 사용하세요.
 - **순서 보장 및 재연결**: 늦게 합류한 구독자는 보존된 메시지를 발행 순서대로 받은 뒤 실시간 업데이트를 이어서 받습니다(전송 중이던 실시간 메시지가 먼저 도착하면 그보다 오래된 보존 메시지는 건너뛰며, 머신 간 순서 비교는 클록 오차가 500 ms 이내임에 의존합니다). 짧은 연결 끊김 후 재연결 시 보존 버퍼에 남아 있는 놓친 메시지만 이미 읽은 메시지 중복 없이 재생됩니다. 동적 슬롯에 다시 들어온 프로듀서는 보존된 메시지를 다시 재생합니다.
 - **QoS 및 메모리**: 보존 메시지는 토픽의 `qos_profile`을 따릅니다(`reliable`/`critical`은 혼잡 시 대기, `standard`/`sensor_data`는 드롭 가능). 프로듀서와 구독자 모두 최소 보존 개수만큼 메모리에 버퍼링하고 새 구독은 시작 시점과 프로듀서 탐색 시점에 보존 이력을 두 번 가져오므로, 페이로드가 큰 토픽에서는 보존 개수를 작게 유지하세요. 메시지의 신선도가 중요하다면 페이로드 안에 타임스탬프를 포함하세요.
-- **보존이 적용되지 않는 대상**: [페어링](/ko/advanced_guides/pairing/) 토픽, 페어링 옵저버, [액션](/ko/advanced_guides/actions/) 피드백, [MCP 리소스](/ko/advanced_guides/mcp/)는 항상 실시간 전용입니다.
+- **보존이 적용되지 않는 대상**: [페어링](/ko/advanced_guides/two_way_contracts/) 토픽, 페어링 옵저버, [액션](/ko/advanced_guides/actions/) 피드백, [MCP 리소스](/ko/advanced_guides/mcp/)는 항상 실시간 전용입니다.
 
 :::caution
 보존 기능은 **이벤트나 명령**이 아니라 **상태**에만 사용하세요. 보존된 명령은 늦게 합류하는 모든 구독자와 다시 연결되는 컨슈머에게 재전달되어 명령이 중복 실행됩니다.
@@ -527,7 +527,7 @@ Python도 이름과 타입 어노테이션으로 이 구분을 그대로 따릅�
 
 `one_or_more` 또는 `zero_or_more` 슬롯의 멤버는 `BoundMember`입니다. `producer`는 슬롯 구독이 메시지에 태그로 붙이는 `ProducerRef`이며, `copy`는 프로듀서 인스턴스가 속한 [복사본](/ko/guides/launch_files/#copies)(복사본 밖에서 런처 파일이 직접 배포한 인스턴스이면 `None`)입니다. `copy`에는 복사본의 `name`과 복사본 프래그먼트에 적힌 `instance_id`(복사본 내부에서의 인스턴스 이름)가 들어 있습니다. 여러 복사본의 멤버를 다루는 노드는 `copy.name`으로 묶고 복사본 내부에서는 `copy.instance_id`로 구분하며, 특정 멤버를 호출할 때는 해당 `producer`를 슬롯의 서비스·액션 호출에 전달합니다. `peppy stack list`는 각 멤버 옆에 복사본을 함께 출력합니다(`alpha_arm_inst@cn-robot [copy alpha]`).
 
-[옵저버 슬롯](/ko/advanced_guides/pairing/#observing-several-pairings-through-one-slot) 역시 자신의 `source()` / `sources()` 접근자에 대해 자체 카디널리티에 따라 동일한 네 가지 타입 구분을 적용합니다.
+[옵저버 슬롯](/ko/advanced_guides/two_way_contracts/) 역시 자신의 `source()` / `sources()` 접근자에 대해 자체 카디널리티에 따라 동일한 네 가지 타입 구분을 적용합니다.
 
 같은 `link_id`를 공유하는 모든 모듈은 같은 집합을 같은 순서로 반환합니다. 이 집합은 배포가 바인딩한 집합이므로, 프로듀서 연결이 끊겨도 집합이 줄어들거나 탐색이 일어나거나 자동 재바인딩이 발생하지 않습니다. `one_or_more` 또는 `zero_or_more` 슬롯에서는 노드 실행 중 [복사본이 합류하거나 제거될 때](/ko/guides/launch_files/#copies) 배포가 집합을 변경하므로, 접근자는 호출 시점의 현재 집합을 반환하고 `subscribe`도 그 변화를 따라갑니다. 따라서 카디널리티를 변경하면 컨슈머 노드에서 컴파일 타임에 변화가 드러납니다. 접근자의 타입이 바뀌어 기존 보장에 의존하던 모든 호출 지점을 다시 검토하게 되는데, 카디널리티 변경은 노드의 의미론적 변화이므로 이는 의도된 설계입니다.
 
@@ -696,7 +696,7 @@ fn main() -> Result<()> {
 
 ## 바인딩과 라우팅 [#bindings-and-routing]
 
-라우팅은 **전적으로 컨슈머 측**에서 이루어집니다. 프로듀서는 무조건 발행하며 바인딩을 알지 못합니다. 어떤 프로듀서 인스턴스가 어느 슬롯에 도달할지는 오직 컨슈머의 `depends_on` 슬롯과 이를 채우는 애플리케이션 바인딩이 결정합니다([페어링](/ko/advanced_guides/pairing/) 토픽은 유일한 예외로, 바인딩이 아니라 인스턴스 시작 시 `--link`로 맺어진 페어 자체가 페어링 슬롯을 라우팅합니다).
+라우팅은 **전적으로 컨슈머 측**에서 이루어집니다. 프로듀서는 무조건 발행하며 바인딩을 알지 못합니다. 어떤 프로듀서 인스턴스가 어느 슬롯에 도달할지는 오직 컨슈머의 `depends_on` 슬롯과 이를 채우는 애플리케이션 바인딩이 결정합니다([페어링](/ko/advanced_guides/two_way_contracts/) 토픽은 유일한 예외로, 바인딩이 아니라 인스턴스 시작 시 `--link`로 맺어진 페어 자체가 페어링 슬롯을 라우팅합니다).
 
 바인딩은 `KEY: VALUE` 형식이며, 여기서 `KEY`는 컨슈머의 `depends_on`에 선언된 `link_id`이고 `VALUE`는 슬롯의 대상 프로듀서 인스턴스(들)를 선택합니다. 바인딩된 각 대상은 해당 프로듀서 인스턴스에서 컨슈머 슬롯으로 향하는 전용 단방향 채널을 만듭니다. 즉 다중 카디널리티 슬롯은 동일한 `link_id`를 공유하는 N개의 독립적인 애플리케이션 선택 바인딩 간선으로 확장됩니다. 슬롯이 받는 대상 개수는 선언된 [카디널리티](#dependency-cardinality)로 정해지며, 와일드카드 폴백이나 자동 탐색 없이 명시적으로 바인딩된 프로듀서만 연결됩니다.
 
@@ -724,7 +724,7 @@ peppy node run --link uvc_camera@my-camera-instance web_video_stream:v1
 
 ### 의존성 카디널리티 [#dependency-cardinality]
 
-모든 `depends_on.contracts`, `depends_on.nodes`, `depends_on.pairing_observers`, `depends_on.pairings` 항목은 `cardinality`를 선언하여 애플리케이션이 슬롯에 바인딩할 수 있는 소스 개수를 제한할 수 있습니다. 앞의 두 항목은 프로듀서, 세 번째는 [관찰 대상 페어링](/ko/advanced_guides/pairing/#observing-several-pairings-through-one-slot), 네 번째는 [페어](/ko/advanced_guides/pairing/#pairing-with-several-peers-through-one-slot) 개수를 뜻합니다.
+모든 `depends_on.contracts`, `depends_on.nodes`, `depends_on.pairing_observers`, `depends_on.pairings` 항목은 `cardinality`를 선언하여 애플리케이션이 슬롯에 바인딩할 수 있는 소스 개수를 제한할 수 있습니다. 앞의 두 항목은 프로듀서, 세 번째는 [관찰 대상 페어링](/ko/advanced_guides/two_way_contracts/), 네 번째는 [페어](/ko/advanced_guides/two_way_contracts/) 개수를 뜻합니다.
 
 ```json5
 depends_on: {

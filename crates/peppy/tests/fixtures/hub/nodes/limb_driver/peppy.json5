@@ -1,0 +1,35 @@
+{
+  peppy_schema: "node/v1",
+  manifest: {
+    name: "limb_driver",
+    tag: "v1",
+    description: ["A test node."],
+    depends_on: {
+      // The writer of every limb a copy adds, through a single slot that holds
+      // any number of them.
+      contracts: [
+        { name: "joint_link", tag: "v1", link_id: "limbs", cardinality: "zero_or_more", write_access: "while_linked" }
+      ]
+    },
+    labels: ["driver"]
+  },
+  execution: {
+    language: "python",
+    build_cmd: ["uv", "sync", "--no-editable"],
+    run_cmd: ["./.venv/bin/python", "-m", "limb_driver"],
+    parameters: {
+      // How often the driver reads which limbs its slot holds.
+      report_rate_hz: { $type: "u16", $default: 4 }
+    }
+  },
+  interfaces: {
+    topics: {
+      emits: [
+        { link_id: "limbs", name: "joint_setpoints" }
+      ],
+      consumes: [
+        { link_id: "limbs", name: "joint_states" }
+      ]
+    }
+  }
+}

@@ -10,7 +10,7 @@ sidebar:
 - **노드(Nodes)**: 내용으로 식별됩니다. 파일 이름과 무관하게 본문에 `peppy_schema: "node/v1"`이 선언된 모든 `.json5` 파일이 노드 설정으로 취급되며, 매니페스트에 선언된 `name:tag`로 키가 지정됩니다.
 - **런처(Launchers)**: 내용으로 식별됩니다. 파일 이름과 무관하게 본문에 `peppy_schema: "launcher/v1"`이 선언된 모든 `.json5` 파일이 런처로 취급됩니다. 런처의 키는 확장자를 제외한 파일 이름입니다(예: `openarm01_sim_teleop.json5`는 `openarm01_sim_teleop` 런처가 됩니다).
 - **컨트랙트(Contracts)**: 내용으로 식별됩니다. 파일 이름과 무관하게 본문에 `peppy_schema: "contract/v1"`이 선언된 모든 `.json5` 파일이 컨트랙트로 취급됩니다. 컨트랙트는 매니페스트의 `name:tag`로 식별되는 재사용 가능한 토픽, 서비스, 액션 선언이며, 노드는 `manifest.implements`에서 `name:tag`로 컨트랙트 구현을 선언합니다.
-- **페어링(Pairings)**: 내용으로 식별됩니다. 파일 이름과 무관하게 본문에 `peppy_schema: "pairing/v1"`이 선언된 모든 `.json5` 파일이 페어링으로 취급됩니다. 페어링은 두 노드 인스턴스가 1:1로 연결되는 2-역할(two-role), 토픽 전용 컨트랙트이며 매니페스트의 `name:tag`로 키가 지정됩니다([페어링](/ko/advanced_guides/pairing/) 참조).
+- **페어링(Pairings)**: 내용으로 식별됩니다. 파일 이름과 무관하게 본문에 `peppy_schema: "pairing/v1"`이 선언된 모든 `.json5` 파일이 페어링으로 취급됩니다. 페어링은 두 노드 인스턴스가 1:1로 연결되는 2-역할(two-role), 토픽 전용 컨트랙트이며 매니페스트의 `name:tag`로 키가 지정됩니다([페어링](/ko/advanced_guides/two_way_contracts/) 참조).
 - **MCP 노출(MCP exposures)**: 내용으로 식별됩니다. 파일 이름과 무관하게 본문에 `peppy_schema: "mcp_exposure/v1"`이 선언된 모든 `.json5` 파일이 MCP 노출로 취급되며 매니페스트의 `name:tag`로 키가 지정됩니다. 노출 문서는 컨트랙트의 멤버를 선택해 안정적인 공개 이름, MCP용 설명 문구, 운영 정책을 부여합니다. 런처가 `name:tag`로 노출 문서를 나열하면 `peppy` 내장 서버가 이를 제공하며, [`peppy repo index --check --validate-mcp-exposures`](#check-the-exposures-a-repository-publishes)는 참조하는 컨트랙트 및 데몬 인터페이스에 대해 각 노출 문서를 검증합니다([MCP 노출](/ko/advanced_guides/mcp/) 참조).
 
 기본적으로 다섯 개의 리포지토리가 설정되어 있습니다.
@@ -19,7 +19,7 @@ sidebar:
 - **`launchers-hub`** (`https://github.com/Peppy-bot/launchers-hub.git`, `ref: "@{peppy-release}"`, id `1001`): 허브의 노드들을 조합하는 커뮤니티 런치 파일.
 - **`contracts-hub`** (`https://github.com/Peppy-bot/contracts-hub.git`, `ref: "@{peppy-release}"`, id `1002`): 노드가 `manifest.implements`에서 `name:tag`로 선언하는 공유 컨트랙트 정의.
 - **`mcp-hub`** (`https://github.com/Peppy-bot/mcp-hub.git`, `ref: "@{peppy-release}"`, id `1003`): 런처가 `name:tag`로 나열하고 `peppy` 내장 서버가 제공하는 [MCP 노출](/ko/advanced_guides/mcp/) 문서.
-- **`pairings-hub`** (`https://github.com/Peppy-bot/pairings-hub.git`, `ref: "@{peppy-release}"`, id `1004`): 노드가 `depends_on.pairings`에서 `name:tag`로 역할을 맡는 공유 페어링 정의([페어링](/ko/advanced_guides/pairing/) 참조).
+- **`pairings-hub`** (`https://github.com/Peppy-bot/pairings-hub.git`, `ref: "@{peppy-release}"`, id `1004`): 노드가 `depends_on.pairings`에서 `name:tag`로 역할을 맡는 공유 페어링 정의([페어링](/ko/advanced_guides/two_way_contracts/) 참조).
 
 Peppy의 릴리스 빌드는 각 기본 허브에서 `peppy-release/<its version>` 태그를 읽습니다. 예를 들어 Peppy `v0.32.0`은 `peppy-release/v0.32.0`을 읽습니다. Peppy 릴리스는 태그를 생성하기 전에 이 허브 커밋들을 해당 버전과 함께 테스트하며, 누구도 이 태그를 이동하거나 삭제할 수 없습니다. 따라서 기본 허브의 내용은 다른 Peppy 버전을 설치할 때만 바뀝니다. 릴리스 버전이 없는 Peppy 빌드는 허브의 `main` 브랜치를 읽습니다.
 

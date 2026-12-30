@@ -19,10 +19,9 @@ use peppy_codec::contract::{PeppyContract, RefinedMember};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// The full peppygen interface set for one node, in one call: consumed
-/// interfaces from `depends_on`, both directions of every contract that the
-/// node implements or depends on (the implementer's entries coverage-checked,
-/// sha-pinned, drift-checked), and both directions of every declared pairing slot
-/// (role-validated, sha-pinned, drift-checked). Used by `node add`,
+/// interfaces from `depends_on`, and both directions of every contract that
+/// the node implements or depends on (the implementer's entries
+/// coverage-checked, sha-pinned, drift-checked). Used by `node add`,
 /// `node sync`, and the launch-time auto-sync so the "what feeds peppygen"
 /// sequence lives in one place. Error strings name the failing step; callers
 /// only add their transport wrapper.
@@ -47,31 +46,7 @@ pub(crate) fn collect_all_deployment_interfaces(
         resolve_implements(manifest, interfaces_cfg, peppy_dirs, documents, on_feedback)
             .map_err(|reason| format!("failed to resolve `manifest.implements`: {reason}"))?,
     );
-    interfaces.extend(
-        super::pairings::collect_pairing_interfaces(
-            manifest,
-            interfaces_cfg,
-            peppy_dirs,
-            documents,
-            on_feedback,
-        )
-        .map_err(|reason| format!("failed to resolve pairing slots: {reason}"))?,
-    );
     Ok(interfaces)
-}
-
-/// The pairing slot `link_ids` of a manifest, participants and observers alike.
-/// Entries naming one are resolved by `collect_pairing_interfaces` against the
-/// pairing document and generated under `paired_topics/<link_id>/<topic>`, so
-/// both the consumed collector and the implements resolver must step over
-/// them: neither knows the pairing kind, and collecting an entry twice would
-/// either drop it silently or land it in the wrong module category.
-fn pairing_slot_link_ids(manifest: &config::node::Manifest) -> HashSet<&str> {
-    manifest
-        .depends_on
-        .iter()
-        .flat_map(config::node::DependsOn::pairing_link_ids)
-        .collect()
 }
 
 /// What a topic entry on a dependency slot names.
@@ -200,15 +175,9 @@ fn collect_consumed_interfaces(
         }
     }
 
-    let pairing_slots = pairing_slot_link_ids(manifest);
     let mut command_slots = deps.written_commands(manifest, interfaces_cfg)?;
 
     for consumed_topic in interfaces_cfg.consumed_topics() {
-        // Topics are the one consumed section a pairing slot may appear in;
-        // services and actions are rejected at parse time.
-        if pairing_slots.contains(consumed_topic.link_id.as_str()) {
-            continue;
-        }
         let Some((named, dependency)) = deps.resolve_consumed_offering(
             InterfaceKind::Topic.consumed_section(),
             &consumed_topic.link_id,
@@ -462,13 +431,8 @@ impl ResolvedDependencies {
                 )
             })?
             .map_err(|problems| {
-                RefinementMismatch::for_contract(
-                    (&entry.name, &entry.tag),
-                    link_id,
-                    lookup_name,
-                    problems,
-                )
-                .to_string()
+                RefinementMismatch::new((&entry.name, &entry.tag), link_id, lookup_name, problems)
+                    .to_string()
             })?;
         Ok((
             extracted,
@@ -563,8 +527,7 @@ pub(crate) fn resolve_contract_doc(
     // own priority rules never pick the document. Without them, the local
     // rules apply, with the manifest's own optional sha pin.
     if let Some(documents) = documents {
-        let reference = config::node::DocumentReference {
-            kind: config::node::DocumentKind::Contract,
+        let reference = config::node::ContractReference {
             name,
             tag,
             sha256: sha256_pin,
@@ -709,14 +672,12 @@ fn resolve_implements(
     let mut out: Vec<DeploymentInterface> = Vec::new();
     let mut coverage: HashMap<&str, SlotCoverage> = HashMap::new();
     let mut inadmissible: Vec<RefinementMismatch> = Vec::new();
-    let mut out_of_scope = pairing_slot_link_ids(manifest);
-    out_of_scope.extend(
-        manifest
-            .depends_on
-            .iter()
-            .flat_map(|depends_on| &depends_on.contracts)
-            .map(|contract| contract.link_id.as_str()),
-    );
+    let contract_dependencies: HashSet<&str> = manifest
+        .depends_on
+        .iter()
+        .flat_map(|depends_on| &depends_on.contracts)
+        .map(|contract| contract.link_id.as_str())
+        .collect();
     let origin_of = |slot: &config::node::ImplementsEntry, doc: &PeppyContract| ContractOrigin {
         link_id: slot.link_id.to_string(),
         contract_name: slot.name.as_str().to_string(),
@@ -726,11 +687,10 @@ fn resolve_implements(
     };
 
     for member in interfaces_cfg.linked_entries() {
-        // A pairing-backed emit is resolved against the pairing document by
-        // `collect_pairing_interfaces`, and an emit on a contract dependency
-        // by `collect_consumed_interfaces`. Neither counts toward any
-        // implements slot's coverage, nor trips the unknown-link_id arm below.
-        if out_of_scope.contains(member.link_id()) {
+        // An emit on a contract dependency is resolved by
+        // `collect_consumed_interfaces`. It counts toward no implements slot's
+        // coverage, and does not trip the unknown-link_id arm below.
+        if contract_dependencies.contains(member.link_id()) {
             continue;
         }
         let kind = member.kind();
@@ -779,7 +739,7 @@ fn resolve_implements(
                 slot_coverage.visit(kind, name);
                 match refined {
                     Ok(interface) => out.push(interface),
-                    Err(problems) => inadmissible.push(RefinementMismatch::for_contract(
+                    Err(problems) => inadmissible.push(RefinementMismatch::new(
                         (slot.name.as_str(), &slot.tag),
                         slot.link_id.as_str(),
                         name,
@@ -818,7 +778,7 @@ fn resolve_implements(
                 })
                 .commands
                 .push(command_topic(contract, topic)?),
-            Err(problems) => inadmissible.push(RefinementMismatch::for_contract(
+            Err(problems) => inadmissible.push(RefinementMismatch::new(
                 contract,
                 slot.link_id.as_str(),
                 name,
@@ -1464,7 +1424,7 @@ mod implements_tests {
         let mismatch = &mismatches[0];
         assert_eq!(mismatch.name, "move_arm_joints");
         assert_eq!(mismatch.link_id, "moves");
-        assert_eq!(mismatch.document, "contract `limb_motion:v1`");
+        assert_eq!(mismatch.contract, "limb_motion:v1");
         let reported: Vec<(&str, &RefinementProblemKind)> = mismatch
             .problems
             .iter()
@@ -1741,110 +1701,44 @@ mod implements_tests {
         }
     }
 
-    /// The category partition, end to end: a node holding a pairing slot AND
-    /// a contract dependency must route each entry to exactly one collector.
-    ///
-    /// This is the regression this whole design is most exposed to. Admitting
-    /// pairing `link_ids` into the consumed collector would either drop them
-    /// (the consumed dependency lookup knows only node and contract kinds) or
-    /// land them in the flat `consumed_topics` namespace, splitting a slot's
-    /// two directions across unrelated module trees.
+    /// The category partition, end to end: a node that implements a contract
+    /// and depends on the same one routes each entry to exactly one collector.
     #[test]
-    fn pairing_and_contract_entries_route_to_separate_collectors() {
-        const ARM_LINK_BODY: &str = r#"{
-            peppy_schema: "pairing/v1",
-            manifest: { name: "arm_link", tag: "v1", description: ["A test pairing."] },
-            roles: ["controller", "arm"],
-            topics: [
-                { emitted_by: "controller", name: "joint_commands", description: "A test topic." },
-                { emitted_by: "arm", name: "joint_states", description: "A test topic." }
-            ]
-        }"#;
-
-        // One PeppyDirs holding both caches, so `collect_all_deployment_interfaces`
-        // can resolve the contract and the pairing document in one pass.
+    fn implements_and_dependency_entries_route_to_separate_collectors() {
         let tmp = TempDir::new().unwrap();
         let contract = seed_contract(tmp.path(), "depth_camera", "v1", DEPTH_V1_BODY);
         let (_tmp_dirs, dirs) = peppy_dirs_with_cache(&[contract]);
-        let pairing_path = tmp.path().join("arm_link_v1.json5");
-        fs::write(&pairing_path, ARM_LINK_BODY).expect("write pairing doc");
-        let pairing_entry = repo_cache::PairingCacheEntry {
-            pairing_name: daemon_config::repository::ItemName::parse("arm_link").unwrap(),
-            tag: daemon_config::repository::ItemTag::parse("v1").unwrap(),
-            sha256: daemon_config::repository::ManifestFingerprint::of_bytes(
-                ARM_LINK_BODY.as_bytes(),
-            ),
-            origin: repo_cache::EntryOrigin::Fs { path: pairing_path },
-            repo_id: 0,
-            descriptions: crate::services::repo::cache::test_support::descriptions("test pairing"),
-        };
-        repo_cache::write_repo_cache(&dirs, &[pairing_entry]).expect("write pairing cache");
-
-        // The relay shape plus a pairing: one implements slot, one contract
-        // dependency on the same contract, and one pairing slot. All three
-        // collectors run, and each must claim exactly its own entries.
         let manifest: Manifest = json5::from_str(
             r#"{
-                name: "robot_arm", tag: "v1", description: ["A test node."],
+                name: "camera_relay", tag: "v1", description: ["A test node."],
                 implements: [{ name: "depth_camera", tag: "v1", link_id: "cam_out" }],
-                depends_on: {
-                    contracts: [{ name: "depth_camera", tag: "v1", link_id: "cam_in" }],
-                    pairings: [{ name: "arm_link", tag: "v1", role: "arm", link_id: "controller" }]
-                }
+                depends_on: { contracts: [{ name: "depth_camera", tag: "v1", link_id: "cam_in" }] }
             }"#,
         )
         .expect("manifest parses");
         let cfg = interfaces_from(
             r#"{ topics: {
-                emits: [
-                    { link_id: "cam_out", name: "video_stream" },
-                    { link_id: "controller", name: "joint_states" },
-                ],
-                consumes: [
-                    { link_id: "controller", name: "joint_commands" },
-                    { link_id: "cam_in", name: "video_stream" },
-                ],
+                emits: [{ link_id: "cam_out", name: "video_stream" }],
+                consumes: [{ link_id: "cam_in", name: "video_stream" }],
             } }"#,
         );
 
         let out =
             collect_all_deployment_interfaces(&manifest, &cfg, |_, _| None, &dirs, None, &|_| {})
-                .expect("all three kinds resolve together");
+                .expect("both kinds resolve together");
 
-        let mut emitted_topics = Vec::new();
-        let mut peer_emitted = Vec::new();
-        let mut peer_consumed = Vec::new();
-        let mut consumed_topics = Vec::new();
-        for interface in &out {
-            match interface.interface() {
-                InterfaceVariant::EmittedTopic { topic, .. } => {
-                    emitted_topics.push(topic.name.as_str());
-                }
-                InterfaceVariant::PeerEmittedTopic { topic, .. } => {
-                    peer_emitted.push(topic.name.as_str());
-                }
-                InterfaceVariant::PeerConsumedTopic { topic, .. } => {
-                    peer_consumed.push(topic.name.as_str());
-                }
-                InterfaceVariant::ConsumedTopic { topic, .. } => {
-                    consumed_topics.push(topic.name.as_str());
-                }
+        let collected: Vec<(&str, &str)> = out
+            .iter()
+            .map(|interface| match interface.interface() {
+                InterfaceVariant::EmittedTopic { topic, .. } => ("emitted", topic.name.as_str()),
+                InterfaceVariant::ConsumedTopic { topic, .. } => ("consumed", topic.name.as_str()),
                 other => panic!("unexpected variant {other:?}"),
-            }
-        }
-        assert_eq!(peer_emitted, vec!["joint_states"]);
-        assert_eq!(peer_consumed, vec!["joint_commands"]);
+            })
+            .collect();
         assert_eq!(
-            emitted_topics,
-            vec!["video_stream"],
-            "the pairing emit must not be counted against the implements slot"
+            collected,
+            [("consumed", "video_stream"), ("emitted", "video_stream")]
         );
-        assert_eq!(
-            consumed_topics,
-            vec!["video_stream"],
-            "the contract topic is the ONLY entry that may reach the consumed collector"
-        );
-        assert_eq!(out.len(), 4, "no entry may be collected twice: {out:?}");
     }
 
     /// A consumed entry naming no member of its contract is refused, not

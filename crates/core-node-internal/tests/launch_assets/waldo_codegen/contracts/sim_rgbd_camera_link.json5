@@ -1,0 +1,120 @@
+{
+  peppy_schema: "contract/v1",
+  manifest: {
+    name: "sim_rgbd_camera_link",
+    tag: "v1",
+    description: [
+      "A color + depth camera that a simulation engine renders, as a viewer such as the sim_rgbd_camera relay reads it: its synchronized color and depth frames, plus low-rate descriptions of both streams and of their geometry. An engine offers each color + depth camera of each robot as a named endpoint of one slot, <robot>.<camera> or, for a robot outside any copy, <camera>, and a viewer links to the one endpoint it reads. The engine renders a camera while something is linked to its endpoint.",
+      "Color and depth share a capture_index, a capture-pair counter, so consumers pair a color picture with its depth picture without timestamp matching. Each picture names in its header's frame the camera's frame: the frame that sensor_mounts' describe_sensors gives for the camera's name on the robot, as rgbd_camera's streams name it. Picture messages match the rgbd_camera contract's topics field for field, so the viewer publishes a picture under that contract unchanged. stream_info merges both contract stream-info responses into one message; the single frames_per_second covers both streams, since color and depth are captured as pairs.",
+      "geometry says where the camera's pixels point, what a depth sample measures and how the depth stream sits against the colour one, which only the simulation knows, in the fields of the camera_geometry contract.",
+      "A color-only camera implements sim_rgb_camera_link.",
+    ],
+  },
+  interfaces: {
+    topics: [
+      {
+        name: "video_stream",
+        description: "Each color picture that the camera renders. It shares its capture_index with the depth picture of the same capture.",
+        // High-frequency stream where only the latest frame matters;
+        // occasional drops are acceptable.
+        qos_profile: "sensor_data",
+        message_format: {
+          header: {
+            $type: "object",
+            $description: "The camera's frame, the capture time and the capture counter of the picture.",
+            frame: { $type: "string", $description: "The frame of the record's values, as transforms names frames; a sensor's values are in frame through the sensor's own geometry." },
+            timestamp: { $type: "time", $description: "The time on the clock of transforms at which the values hold." },
+            capture_index: { $type: "u32", $description: "The capture-pair counter, shared by the color picture and the depth picture of one capture." },
+            align_mode: { $type: "string", $description: "The alignment of the picture, e.g. \"none\", \"depth_to_color\" or \"color_to_depth\"." },
+          },
+          encoding: { $type: "string", $description: "The pixel encoding of data, e.g. \"rgb8\", \"bgr8\", \"yuyv\" or \"mjpeg\"." },
+          width: "u32",
+          height: "u32",
+          data: {
+            $type: "array",
+            $items: "u8",
+          },
+        },
+      },
+      {
+        name: "depth_stream",
+        description: "Each depth picture that the camera renders. It shares its capture_index with the color picture of the same capture.",
+        // High-frequency stream where only the latest frame matters;
+        // occasional drops are acceptable.
+        qos_profile: "sensor_data",
+        message_format: {
+          header: {
+            $type: "object",
+            $description: "The camera's frame, the capture time and the capture counter of the picture.",
+            frame: { $type: "string", $description: "The frame of the record's values, as transforms names frames; a sensor's values are in frame through the sensor's own geometry." },
+            timestamp: { $type: "time", $description: "The time on the clock of transforms at which the values hold." },
+            capture_index: { $type: "u32", $description: "The capture-pair counter, shared by the color picture and the depth picture of one capture." },
+            align_mode: { $type: "string", $description: "The alignment of the picture, e.g. \"none\", \"depth_to_color\" or \"color_to_depth\"." },
+          },
+          encoding: { $type: "string", $description: "The sample encoding of data, e.g. \"z16\" (u16 little-endian)." },
+          width: "u32",
+          height: "u32",
+          data: {
+            $type: "array",
+            $items: "u8",
+          },
+        },
+      },
+      {
+        name: "stream_info",
+        description: "Low-rate stream description: the size and encoding of the color stream and of the depth stream, the frame rate of both, and the depth unit. The latest value describes both current streams.",
+        qos_profile: "standard",
+        message_format: {
+          width: "u32",
+          height: "u32",
+          frames_per_second: "u8",
+          encoding: "string",
+          depth_width: "u32",
+          depth_height: "u32",
+          depth_encoding: "string",
+          depth_unit: { $type: "f32", $description: "Meters per LSB of a depth sample, e.g. 0.001 = 1mm." },
+        },
+      },
+      {
+        name: "geometry",
+        description: "Low-rate description of where the camera's pixels point, what its depth samples measure and how depth sits against colour; the latest value describes both current streams. It merges the camera_geometry contract's get_color_intrinsics, get_depth_intrinsics and get_depth_to_color_extrinsics responses field for field, the depth intrinsics prefixed, under that contract's conventions: width, height, fx, fy, cx and cy are the pinhole model of the colour stream at its published size, focal lengths and principal point in pixels, and the depth_ fields of the same names are the same for the depth stream at its own size.",
+        qos_profile: "standard",
+        message_format: {
+          width: "u32",
+          height: "u32",
+          fx: "f64",
+          fy: "f64",
+          cx: "f64",
+          cy: "f64",
+          distortion_model: { $type: "string", $description: "The distortion model of the colour stream: \"none\" for a rendered image." },
+          distortion: { $type: "array", $items: "f64", $description: "The coefficients of the colour distortion model; empty for \"none\"." },
+          depth_width: "u32",
+          depth_height: "u32",
+          depth_fx: "f64",
+          depth_fy: "f64",
+          depth_cx: "f64",
+          depth_cy: "f64",
+          depth_distortion_model: { $type: "string", $description: "The distortion model of the depth stream: \"none\" for a rendered image." },
+          depth_distortion: { $type: "array", $items: "f64", $description: "The coefficients of the depth distortion model; empty for \"none\"." },
+          depth_model: {
+            $type: "string",
+            $description: "What a depth sample measures: \"z\", the distance to the plane through the point, square to the optical axis, which is what a renderer's depth buffer gives.",
+          },
+          min_depth_m: { $type: "f64", $description: "The smallest depth the stream reports, metres; a sample nearer than it is 0." },
+          max_depth_m: { $type: "f64", $description: "The largest depth the stream reports, metres; a sample farther than it is 0." },
+          align_mode: {
+            $type: "string",
+            $description: "The alignment the frames carry. A rendered depth comes from the colour camera's own viewpoint, so this is \"depth_to_color\" and the pose in depth_to_color is the identity.",
+          },
+          depth_to_color: {
+            $type: "object",
+            $description: "The pose of the depth optical frame in frame, the camera's frame, the colour optical frame; it holds at every time, so the record holds no timestamp.",
+            frame: { $type: "string", $description: "The frame of the record's values, as transforms names frames; a sensor's values are in frame through the sensor's own geometry." },
+            position: { $type: "array", $items: "f64", $length: 3, $description: "x, y, z (m)." },
+            orientation: { $type: "array", $items: "f64", $length: 4, $description: "A unit quaternion [x, y, z, w]." },
+          },
+        },
+      },
+    ],
+  },
+}

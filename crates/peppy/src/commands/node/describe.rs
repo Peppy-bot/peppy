@@ -1,10 +1,9 @@
 //! `peppy node describe <instance>`: prints the interfaces of a running
-//! instance, read from its pinned documents: the members of its contracts,
-//! the members of its node's own and the topics of its pairing slots, each
-//! with its description, the message formats of its pinned manifest (the
-//! descriptions of their fields included) and the name that `peppy node
-//! call` and `echo` take, under the description of its document. `--json`
-//! prints the same as one JSON document.
+//! instance, read from its pinned documents: the members of its contracts and
+//! the members of its node's own, each with its description, the message
+//! formats of its pinned manifest (the descriptions of their fields included)
+//! and the name that `peppy node call` and `echo` take, under the description
+//! of its document. `--json` prints the same as one JSON document.
 
 use super::interfaces::{InstanceInterfaces, Member, full_name};
 use super::json_lines::is_closed_by_reader;
@@ -87,21 +86,7 @@ pub(crate) fn render(interfaces: &InstanceInterfaces, max_width: Option<usize>) 
         let _ = writeln!(out, "\nOwn members of {}:{}", node.name, node.tag);
         write_members(&mut out, None, &interfaces.own_members, max_width);
     }
-    for pairing in &interfaces.pairings {
-        let identity = &pairing.pairing;
-        let _ = writeln!(
-            out,
-            "\nPairing {}:{} through slot `{}`, role `{}` (sha256: {})",
-            identity.name, identity.tag, pairing.link_id, pairing.role, identity.sha256
-        );
-        write_description(&mut out, &identity.description, max_width);
-        out.push('\n');
-        write_members(&mut out, Some(&pairing.link_id), &pairing.topics, max_width);
-    }
-    if interfaces.contracts.is_empty()
-        && interfaces.own_members.is_empty()
-        && interfaces.pairings.is_empty()
-    {
+    if interfaces.contracts.is_empty() && interfaces.own_members.is_empty() {
         let _ = writeln!(out, "\nThe instance serves no topic, service or action.");
     }
     out
@@ -313,6 +298,18 @@ Contract limb_motion:v1 through slot `motion` (sha256: {contract})
     }}
     failure kind unreachable: No plan to the target
 
+Contract arm_link:v1 through slot `controller` (sha256: {two_way})
+  The control of an arm.
+
+  topic controller.joint_states (qos: SensorData)
+    The joints of the arm.
+    message: {{
+      positions: {{
+        $type: "array",
+        $items: "f64"
+      }}
+    }}
+
 Own members of arm:v1
   topic heartbeat (qos: Reliable)
     A count, once a second.
@@ -327,22 +324,10 @@ Own members of arm:v1
     response: {{
       current_value: "i32"
     }}
-
-Pairing arm_link:v1 through slot `controller`, role `arm` (sha256: {pairing})
-  The link between an arm and its controller.
-
-  topic controller.joint_states (qos: SensorData)
-    The joints of the arm.
-    message: {{
-      positions: {{
-        $type: "array",
-        $items: "f64"
-      }}
-    }}
 "#,
             manifest = documents.manifest.sha256(),
             contract = documents.contracts[0].sha256(),
-            pairing = documents.pairings[0].sha256(),
+            two_way = documents.contracts[1].sha256(),
         );
         assert_eq!(text, expected);
     }
@@ -377,7 +362,6 @@ Pairing arm_link:v1 through slot `controller`, role `arm` (sha256: {pairing})
             InstanceInterfaces::from_documents(&documents()).expect("the interfaces");
         interfaces.contracts.clear();
         interfaces.own_members.clear();
-        interfaces.pairings.clear();
         assert!(
             render(&interfaces, None)
                 .ends_with("\nThe instance serves no topic, service or action.\n")

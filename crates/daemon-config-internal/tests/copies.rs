@@ -736,14 +736,13 @@ fn a_removal_cannot_empty_a_one_or_more_axis() {
         .remove(
             &launch.launcher,
             record_of("beta"),
-            &launch.selection,
             &[record_of("alpha").clone()],
         )
         .unwrap();
     assert_eq!(ids(&without_beta), ["alpha_arm_inst"]);
 
     let error = prepared
-        .remove(&launch.launcher, record_of("alpha"), &launch.selection, &[])
+        .remove(&launch.launcher, record_of("alpha"), &[])
         .unwrap_err();
     assert_matches!(&error, CompositionError::CopyAxisEmptied { copy, axis, option }
             if copy == "alpha" && axis == "robot" && option == "sim",
@@ -1897,12 +1896,11 @@ fn the_repository_check_composes_every_launch_and_every_join() {
     );
 }
 
-/// A simulation whose `arm` slot holds `slot` (a vacancy for the launch
-/// without a robot, or a bound target), and a `sim` robot option whose
-/// adjustment unsets that slot; the robot's `arm_inst` takes `arm_links`,
-/// which pair it into the slot or leave it unpaired.
-fn simulation_with_arm_slot_document(slot: &str, arm_links: &str) -> String {
-    format!(
+/// A simulation whose `arm` slot holds `slot`, and a `sim` robot option whose
+/// adjustment unsets that slot, with the option entries `entries` after the
+/// simulation's.
+fn simulation_with_arm_slot(slot: &str, entries: &str) -> PreparedLauncher {
+    load(&format!(
         r#"{{
         peppy_schema: "launcher/v1",
         description: ["A test launcher."],
@@ -1918,177 +1916,32 @@ fn simulation_with_arm_slot_document(slot: &str, arm_links: &str) -> String {
                 sim: {{
                     deployments: [
                         {{ source: {{ name: "sim_arm", tag: "v1" }}, instances: [
-                            {{ instance_id: "arm_inst"{arm_links} }}
+                            {{ instance_id: "arm_inst" }}
                         ] }}
                     ],
                     adjustments: [{{ target: "simulation_inst", unset_links: ["arm"] }}],
                 }}
             }} }}
         ],
-        deployments: [{{ simulation: "mujoco" }}]
+        deployments: [{{ simulation: "mujoco" }}{entries}]
     }}"#
-    )
+    ))
 }
 
-const PAIRS_INTO_ARM: &str = r#", links: { engine: "simulation_inst/arm" }"#;
-
-/// The simulation's `arm` slot left vacant for the launch without a robot.
-const VACANT_ARM_SLOT: &str = r#"{ vacant: "a simulated robot pairs here" }"#;
-
-fn simulation_with_arm_slot(slot: &str) -> PreparedLauncher {
-    load(&simulation_with_arm_slot_document(slot, PAIRS_INTO_ARM))
-}
-
-/// A copy releases a vacancy from the instance that pairs into it: one that
-/// pairs nothing into the slot is refused at join, and the repository check
-/// reports the option.
+/// A copy the file lists drops the link of the stack that its option unsets,
+/// and the next copy, which finds the link gone, reports no write to it.
 #[test]
-fn a_join_cannot_release_a_vacancy_it_pairs_nothing_into() {
-    let document = simulation_with_arm_slot_document(VACANT_ARM_SLOT, "");
-    let prepared = load(&document);
-    let launch = prepared.launch(&[], &[]).unwrap();
-    let err = join(
-        &prepared,
-        "sim",
-        "alpha",
-        &launch.selection,
-        &launch.launcher,
-    )
-    .expect_err("nothing pairs into the slot");
-    assert_matches!(&err, CompositionError::CopyReleasesUnpairedVacancy { instance, slot, .. }
-            if instance == "simulation_inst" && slot == "arm",
-        "got: {err}"
+fn a_listed_copy_drops_a_link_of_the_stack_and_the_next_copy_writes_nothing() {
+    let prepared = simulation_with_arm_slot(
+        r#"["simulation_inst"]"#,
+        r#", { robot: "sim", instances: [{ instance_id: "alpha" }] }"#,
     );
-    let problems = composition_problems(&document);
-    assert!(
-        problems
-            .iter()
-            .any(|problem| problem.contains("copy of sim")
-                && problem.contains("pairs nothing into it")),
-        "{problems:?}"
-    );
-}
-
-/// A copy the file lists releases a vacancy as a joined copy does: one
-/// that pairs nothing into the slot is refused at launch.
-#[test]
-fn a_listed_copy_cannot_release_a_vacancy_it_pairs_nothing_into() {
-    let document = simulation_with_arm_slot_document(VACANT_ARM_SLOT, "").replace(
-        r#"deployments: [{ simulation: "mujoco" }]"#,
-        r#"deployments: [
-            { simulation: "mujoco" },
-            { robot: "sim", instances: [{ instance_id: "alpha" }] },
-        ]"#,
-    );
-    let err = load(&document)
-        .launch(&[], &[])
-        .expect_err("nothing pairs into the slot");
-    assert_matches!(&err, CompositionError::CopyReleasesUnpairedVacancy { name, instance, slot }
-            if name == "alpha" && instance == "simulation_inst" && slot == "arm",
-        "got: {err}"
-    );
-}
-
-/// The simulation's vacant `arm` slot beside two robot options that
-/// release it, `sim`, whose arm pairs into the slot, and `unwired_sim`,
-/// whose arm pairs into nothing, with the option entries `entries` after
-/// the simulation's.
-fn simulation_with_wired_and_unwired_robots(entries: &str) -> String {
-    simulation_with_arm_slot_document(VACANT_ARM_SLOT, PAIRS_INTO_ARM)
-        .replace(
-            "sim: {",
-            r#"unwired_sim: {
-                deployments: [{ source: { name: "sim_arm", tag: "v1" },
-                                instances: [{ instance_id: "arm_inst" }] }],
-                adjustments: [{ target: "simulation_inst", unset_links: ["arm"] }],
-            },
-            sim: {"#,
-        )
-        .replace(
-            r#"deployments: [{ simulation: "mujoco" }]"#,
-            &format!(r#"deployments: [{{ simulation: "mujoco" }}{entries}]"#),
-        )
-}
-
-/// A wired copy `alpha` and an unwired copy `bravo`, in both orders.
-const BOTH_ORDERS: [[(&str, &str); 2]; 2] = [
-    [("sim", "alpha"), ("unwired_sim", "bravo")],
-    [("unwired_sim", "bravo"), ("sim", "alpha")],
-];
-
-/// Each copy the file lists that releases a vacancy pairs into it, whatever
-/// the copies before it released: the unwired copy is refused after the
-/// wired one as it is before it.
-#[test]
-fn each_listed_copy_that_releases_a_vacancy_pairs_into_it() {
-    for order in BOTH_ORDERS {
-        let entries: String = order
-            .iter()
-            .map(|(option, copy)| {
-                format!(r#", {{ robot: "{option}", instances: [{{ instance_id: "{copy}" }}] }}"#)
-            })
-            .collect();
-        let err = load(&simulation_with_wired_and_unwired_robots(&entries))
-            .launch(&[], &[])
-            .expect_err("the unwired copy pairs nothing into the slot");
-        assert_matches!(&err, CompositionError::CopyReleasesUnpairedVacancy { name, .. }
-                if name == "bravo",
-            "{order:?}: {err}"
-        );
-    }
-}
-
-/// Each joined copy that releases a vacancy pairs into it, whatever the
-/// joins before it released: the unwired copy is refused after the wired
-/// one as it is before it.
-#[test]
-fn each_joined_copy_that_releases_a_vacancy_pairs_into_it() {
-    for order in BOTH_ORDERS {
-        let prepared = load(&simulation_with_wired_and_unwired_robots(""));
-        let launch = prepared.launch(&[], &[]).unwrap();
-        let err = order
-            .iter()
-            .try_fold(launch.launcher, |running, (option, copy)| {
-                join(&prepared, option, copy, &launch.selection, &running)
-            })
-            .expect_err("the unwired copy pairs nothing into the slot");
-        assert_matches!(&err, CompositionError::CopyReleasesUnpairedVacancy { name, .. }
-                if name == "bravo",
-            "{order:?}: {err}"
-        );
-    }
-}
-
-#[test]
-fn a_join_may_pair_into_a_slot_the_stack_declares_vacant() {
-    let prepared = simulation_with_arm_slot(VACANT_ARM_SLOT);
     let launch = prepared.launch(&[], &[]).unwrap();
     assert!(
-        instance(&launch.launcher, "simulation_inst")
+        !instance(&launch.launcher, "simulation_inst")
             .links
             .contains_key("arm")
     );
-
-    let joined = join(
-        &prepared,
-        "sim",
-        "alpha",
-        &launch.selection,
-        &launch.launcher,
-    )
-    .unwrap();
-    assert!(
-        !instance(&joined, "simulation_inst")
-            .links
-            .contains_key("arm"),
-        "the vacancy is released once a copy pairs into the slot"
-    );
-    assert_eq!(
-        instance(&joined, "alpha_arm_inst").links["engine"],
-        LinkValue::Bound(Selection::Scalar(target("simulation_inst/arm")))
-    );
-    // With the vacancy gone, the next copy over the same stack writes
-    // nothing to the simulation, and its report says nothing of it.
     let next = join_with(
         &prepared,
         "sim",
@@ -2096,7 +1949,7 @@ fn a_join_may_pair_into_a_slot_the_stack_declares_vacant() {
         &[],
         &[],
         &launch.selection,
-        &joined,
+        &launch.launcher,
     )
     .unwrap();
     assert!(
@@ -2109,132 +1962,32 @@ fn a_join_may_pair_into_a_slot_the_stack_declares_vacant() {
     );
 }
 
-/// The copy that released a vacancy hands it back when it goes: the stack
-/// the removal leaves is the stack the launch brought up, so the slot
-/// carries the reason it stands empty and pairing validation covers it.
+/// A slot of the stack, bound or vacant, is what runs: a joined copy that
+/// unsets it is refused with the value it would drop.
 #[test]
-fn removing_a_copy_puts_back_the_vacancy_it_released() {
-    let prepared = simulation_with_arm_slot(VACANT_ARM_SLOT);
-    let launch = prepared.launch(&[], &[]).unwrap();
-    let bare = instance(&launch.launcher, "simulation_inst").links["arm"].clone();
-    let joined = join_with(
-        &prepared,
-        "sim",
-        "alpha",
-        &[],
-        &[],
-        &launch.selection,
-        &launch.launcher,
-    )
-    .unwrap();
-    assert!(
-        !instance(&joined.launcher, "simulation_inst")
-            .links
-            .contains_key("arm")
-    );
-
-    let remaining = prepared
-        .remove(&joined.launcher, &joined.copy, &launch.selection, &[])
-        .unwrap();
-    assert_eq!(instance(&remaining, "simulation_inst").links["arm"], bare);
-    assert_eq!(ids(&remaining), ids(&launch.launcher));
-}
-
-/// A stack instance that watches the simulation by name, the way a scene
-/// commander does, is not a robot pairing into its limbs: removing the copy
-/// that released the vacancy still hands it back.
-#[test]
-fn a_watcher_naming_the_instance_does_not_hold_the_vacancy_open() {
-    let document = simulation_with_arm_slot_document(VACANT_ARM_SLOT, PAIRS_INTO_ARM).replace(
-        r#"deployments: [{ simulation: "mujoco" }]"#,
-        r#"deployments: [
-            { simulation: "mujoco" },
-            { source: { name: "scene", tag: "v1" }, instances: [
-                { instance_id: "scene_inst", links: { simulation: "simulation_inst" } }
-            ] }
-        ]"#,
-    );
-    let prepared = load(&document);
-    let launch = prepared.launch(&[], &[]).unwrap();
-    let bare = instance(&launch.launcher, "simulation_inst").links["arm"].clone();
-    let joined = join_with(
-        &prepared,
-        "sim",
-        "alpha",
-        &[],
-        &[],
-        &launch.selection,
-        &launch.launcher,
-    )
-    .unwrap();
-    let remaining = prepared
-        .remove(&joined.launcher, &joined.copy, &launch.selection, &[])
-        .unwrap();
-    assert_eq!(
-        instance(&remaining, "simulation_inst").links["arm"],
-        bare,
-        "the scene commander names the instance, not the slot a robot pairs into"
-    );
-}
-
-/// A slot another copy still pairs into keeps its pair: the vacancy goes
-/// back only where nothing is left to cover the slot.
-#[test]
-fn removing_a_copy_leaves_a_slot_another_copy_pairs_into() {
-    let prepared = simulation_with_arm_slot(VACANT_ARM_SLOT);
-    let launch = prepared.launch(&[], &[]).unwrap();
-    let alpha = join_with(
-        &prepared,
-        "sim",
-        "alpha",
-        &[],
-        &[],
-        &launch.selection,
-        &launch.launcher,
-    )
-    .unwrap();
-    let bravo = join_with(
-        &prepared,
-        "sim",
-        "bravo",
-        &[],
-        &[],
-        &launch.selection,
-        &alpha.launcher,
-    )
-    .unwrap();
-    let remaining = prepared
-        .remove(
-            &bravo.launcher,
-            &bravo.copy,
+fn a_join_cannot_drop_a_slot_the_stack_holds() {
+    for (slot, dropped) in [
+        (r#""simulation_inst""#, "simulation_inst"),
+        (r#"{ vacant: "no arm on this rig" }"#, "no arm on this rig"),
+    ] {
+        let prepared = simulation_with_arm_slot(slot, "");
+        let launch = prepared.launch(&[], &[]).unwrap();
+        let err = join(
+            &prepared,
+            "sim",
+            "alpha",
             &launch.selection,
-            std::slice::from_ref(&alpha.copy),
+            &launch.launcher,
         )
-        .unwrap();
-    assert!(
-        !instance(&remaining, "simulation_inst")
-            .links
-            .contains_key("arm"),
-        "`alpha` still pairs into the slot"
-    );
-}
-
-#[test]
-fn a_join_cannot_drop_a_slot_the_stack_binds() {
-    let prepared = simulation_with_arm_slot(r#""simulation_inst""#);
-    let launch = prepared.launch(&[], &[]).unwrap();
-    let err = join(
-        &prepared,
-        "sim",
-        "alpha",
-        &launch.selection,
-        &launch.launcher,
-    )
-    .expect_err("a bound slot is what runs");
-    assert_matches!(&err, CompositionError::JoinChangesExisting { instance, changes, .. }
-            if instance == "simulation_inst" && changes.contains("links.arm"),
-        "got: {err}"
-    );
+        .expect_err("the slot is what runs");
+        assert_matches!(&err, CompositionError::JoinChangesExisting { instance, changes, .. }
+                if instance == "simulation_inst"
+                    && changes.starts_with("links.arm: ")
+                    && changes.contains(dropped)
+                    && changes.ends_with(" -> (absent)"),
+            "got: {err}"
+        );
+    }
 }
 
 /// Two copies write different fields of one stack instance: each field
@@ -2590,7 +2343,7 @@ fn removing_a_copy_takes_out_its_members_and_a_stack_link_keeps_it() {
             .unwrap()
     };
     let without_eye = prepared
-        .remove(&launch.launcher, record_of("eye"), &launch.selection, &[])
+        .remove(&launch.launcher, record_of("eye"), &[])
         .unwrap();
     assert_eq!(
         ids(&without_eye),
@@ -2598,7 +2351,7 @@ fn removing_a_copy_takes_out_its_members_and_a_stack_link_keeps_it() {
     );
     assert!(targets_of(&instance(&without_eye, "observer_inst").links["robots"]).is_empty());
     let error = prepared
-        .remove(&launch.launcher, record_of("alpha"), &launch.selection, &[])
+        .remove(&launch.launcher, record_of("alpha"), &[])
         .unwrap_err();
     assert_matches!(&error, CompositionError::CopyStillLinked { copy, links }
             if copy == "alpha" && links == "recorder_inst.arm -> alpha_arm_inst",
@@ -2860,10 +2613,10 @@ fn the_report_files_copy_writes_and_copy_only_adjustments_under_the_copy() {
     );
 }
 
-/// A copy pairs into a vacant stack slot from its own instance; a copy
-/// fragment binding the slot from the stack side is told the spelling.
+/// A slot the stack declares vacant is what runs: a joined copy that fills it
+/// is refused with the reason the slot stands empty and the link it writes.
 #[test]
-fn binding_a_vacant_slot_from_the_stack_side_is_refused_with_the_spelling() {
+fn a_join_cannot_fill_a_slot_the_stack_declares_vacant() {
     let prepared = load(
         r#"{
         peppy_schema: "launcher/v1",
@@ -2871,7 +2624,7 @@ fn binding_a_vacant_slot_from_the_stack_side_is_refused_with_the_spelling() {
         components: [
             { name: "simulation", cardinality: "one", options: { engine: { deployments: [
                 { source: { name: "engine", tag: "v1" }, instances: [
-                    { instance_id: "engine_inst", links: { arm: { vacant: "a simulated arm pairs here" } } }
+                    { instance_id: "engine_inst", links: { arm: { vacant: "no arm on this rig" } } }
                 ] }
             ] } } },
             { name: "robot", cardinality: "zero_or_more", options: { sim: {
@@ -2892,7 +2645,9 @@ fn binding_a_vacant_slot_from_the_stack_side_is_refused_with_the_spelling() {
     )
     .unwrap_err();
     assert_matches!(&error, CompositionError::JoinChangesExisting { changes, .. }
-            if changes.contains("links.arm is vacant; pair into it from the copy's own instance"),
+            if changes.starts_with("links.arm: ")
+                && changes.contains("no arm on this rig")
+                && changes.contains("alpha_arm_inst"),
         "{error}"
     );
 }
@@ -3211,9 +2966,7 @@ fn removing_a_file_copy_and_joining_it_again_reproduces_it() {
     let prepared = load(&rigged_fleet_document(MCP_ROBOTS));
     let launch = prepared.launch(&[], &[]).unwrap();
     let alpha = &launch.copies()[0];
-    let without = prepared
-        .remove(&launch.launcher, alpha, &launch.selection, &[])
-        .unwrap();
+    let without = prepared.remove(&launch.launcher, alpha, &[]).unwrap();
     assert!(ids(&without).is_empty(), "{:?}", ids(&without));
     let rejoined = join_with(
         &prepared,
@@ -3732,7 +3485,6 @@ fn a_running_set_follows_joins_and_removals_and_a_rejoin_appears_once() {
         .remove(
             &bravo.launcher,
             &alpha.copy,
-            &launch.selection,
             std::slice::from_ref(&bravo.copy),
         )
         .unwrap();
@@ -3838,7 +3590,6 @@ fn a_copy_links_to_the_endpoints_that_a_stack_instance_offers_for_it() {
         .remove(
             &bravo.launcher,
             &launch.copies()[0],
-            &launch.selection,
             std::slice::from_ref(&bravo.copy),
         )
         .unwrap();

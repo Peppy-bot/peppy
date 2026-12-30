@@ -59,8 +59,8 @@ pub use common::{
 // -- error --
 pub use error::{
     ConsumedInterfaceOnlyContractBacked, ContractCoverageMismatch, Error as ConfigError,
-    MissingInterface, PairingCoverageMismatch, ParsingError, RefinementMismatch,
-    deserialize_json5_with_structured_errors, structured_json5_error, write_joined,
+    MissingInterface, ParsingError, RefinementMismatch, deserialize_json5_with_structured_errors,
+    structured_json5_error, write_joined,
 };
 
 // -- atomic_write --
@@ -73,9 +73,10 @@ pub mod atomic_write {
 pub mod consts {
     pub use crate::internal::consts::{
         ALLOWED_CONFIG_CHARS, DEFAULT_LINK_ID_SENTINEL, DEFAULT_MESSAGING_HOST,
-        DEFAULT_MESSAGING_PORT, NODE_CONFIG_FILE, PEPPY_CONFIG_ENV, PEPPY_HOME_ENV,
-        PEPPYGEN_OUTPUT_PATH, PYTHON_MAX_VERSION, PYTHON_MIN_VERSION, RUNTIME_CONFIG_VAR_NAME,
-        WIRE_SEGMENT_RESERVED_CHARS, normalize_tag, wire_segment_reserved_char,
+        DEFAULT_MESSAGING_PORT, NODE_CONFIG_FILE, PAIRING_REPLACEMENT, PEPPY_CONFIG_ENV,
+        PEPPY_HOME_ENV, PEPPYGEN_OUTPUT_PATH, PYTHON_MAX_VERSION, PYTHON_MIN_VERSION,
+        RUNTIME_CONFIG_VAR_NAME, WIRE_SEGMENT_RESERVED_CHARS, normalize_tag,
+        wire_segment_reserved_char,
     };
 }
 
@@ -133,23 +134,22 @@ pub mod node {
     pub use crate::internal::node::{
         ActionInterfaces, ActionRefinement, ActionTopicEndpoint, ApptainerRunArgs, ArrayKind,
         ArraySchema, Cardinality, ConsumedAction, ConsumedService, ConsumedTopic, ContainerConfig,
-        ContractDependency, ContractImplementationEdge, DaemonTargetDependency, DependencySpec,
-        DependsOn, DocumentKind, DocumentReference, EmittedTopic, EndpointDeclaration,
-        EndpointDeclarations, EndpointKind, EndpointLabel, Execution, ExposedAction,
-        ExposedService, FieldRefinement, FormatRefinement, FormatRuleViolation,
-        GoalServiceEndpoint, ImplementsEntry, InterfaceKind, Interfaces, InvalidRateParameter,
-        LinkedAction, LinkedEntry, LinkedMember, LinkedService, LinkedTopic, MAX_RETENTION_DEPTH,
-        Manifest, MaxRestartsWithNever, MessageFormat, MessageSizeEstimate,
-        MissingDependencyPolicy, NativeEmittedTopic, NativeExposedAction, NativeExposedService,
-        NodeConfig, NodeConfigParser, NodeDependency, NodeFramework, ObjectKind, ObjectSchema,
-        PairingObserverDependency, PairingParticipantDependency, PeppygenLanguage, PrimitiveSchema,
-        QoSProfile, RefinementProblem, RefinementProblemKind, Refines, ResolvedRestart,
-        RestartDeclaration, RestartOrigin, RestartPolicy, RestartRequest, ResultServiceEndpoint,
-        ResultServiceRefinement, RetentionDepth, RetentionDepthOutOfRange, SchemaType,
-        ServiceInterfaces, ServiceRefinement, SetupTimeout, SetupTimeoutOutOfRange, Toolchain,
-        TopicInterfaces, TopicRate, TopicRefinement, TopicRetention, TypeToken, WriteAccess,
-        WriterSlot, collect_contract_implementation_edges, collect_dependency_specs,
-        deserialize_present, device_slots, estimate_serialized_size, is_blocked_mount_source,
+        ContractDependency, ContractImplementationEdge, ContractReference, DaemonTargetDependency,
+        DependencySpec, DependsOn, EmittedTopic, EndpointDeclaration, EndpointDeclarations,
+        EndpointKind, EndpointLabel, Execution, ExposedAction, ExposedService, FieldRefinement,
+        FormatRefinement, FormatRuleViolation, GoalServiceEndpoint, ImplementsEntry, InterfaceKind,
+        Interfaces, InvalidRateParameter, LinkedAction, LinkedEntry, LinkedMember, LinkedService,
+        LinkedTopic, MAX_RETENTION_DEPTH, Manifest, MaxRestartsWithNever, MessageFormat,
+        MessageSizeEstimate, MissingDependencyPolicy, NativeEmittedTopic, NativeExposedAction,
+        NativeExposedService, NodeConfig, NodeConfigParser, NodeDependency, NodeFramework,
+        ObjectKind, ObjectSchema, PeppygenLanguage, PrimitiveSchema, QoSProfile, RefinementProblem,
+        RefinementProblemKind, Refines, ResolvedRestart, RestartDeclaration, RestartOrigin,
+        RestartPolicy, RestartRequest, ResultServiceEndpoint, ResultServiceRefinement,
+        RetentionDepth, RetentionDepthOutOfRange, SchemaType, ServiceInterfaces, ServiceRefinement,
+        SetupTimeout, SetupTimeoutOutOfRange, Toolchain, TopicInterfaces, TopicRate,
+        TopicRefinement, TopicRetention, TypeToken, WriteAccess, WriterSlot,
+        collect_contract_implementation_edges, collect_dependency_specs, deserialize_present,
+        device_slots, estimate_serialized_size, is_blocked_mount_source,
         load_standalone_node_config, node_implements, parse_max_restarts, refined, refined_ref,
         validate_dependency_specs, writer_slots,
     };
@@ -170,9 +170,8 @@ pub mod runtime {
         CopyName, CopyNameError, CopyTag, CoreNodeName, CoreNodeNameError, CoreNodeTarget,
         DaemonScopes, DiscoveryConfig, EndpointMember, EndpointRef, InvalidIncarnation,
         LifecycleRuntimeConfig, LinkTarget, MAX_CORE_NODE_NAME_LEN, Name, NodeInstanceConfig,
-        NodeInstancePlan, ObservationSeedMember, ObservationSeeds, ObservedPeer, PairedPeer,
-        PairingSlots, ProducerRef, ResolvedFramework, RuntimeConfig, SELF_CORE_NODE, SlotBindings,
-        first_duplicate, instance_id_in_copy,
+        NodeInstancePlan, ProducerRef, ResolvedFramework, RuntimeConfig, SELF_CORE_NODE,
+        SlotBindings, first_duplicate, instance_id_in_copy,
     };
 }
 
@@ -192,7 +191,7 @@ pub mod peppy_config {
 
 // -- schema --
 pub mod schema {
-    pub use crate::internal::schema::PeppySchema;
+    pub use crate::internal::schema::{PAIRING_TAG, PeppySchema};
 }
 
 // -- write access --

@@ -35,8 +35,6 @@ mod generate_lib;
 mod multi_binding_communication;
 #[path = "rust/named_endpoints.rs"]
 mod named_endpoints;
-#[path = "rust/pairing_lib.rs"]
-mod pairing_lib;
 #[path = "rust/read_limit.rs"]
 mod read_limit;
 #[path = "rust/services_communication.rs"]

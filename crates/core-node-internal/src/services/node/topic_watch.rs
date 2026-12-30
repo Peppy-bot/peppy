@@ -18,17 +18,17 @@ use config::AnyType;
 use config::node::{EmittedTopic, Manifest, NodeConfig, WriteAccess};
 use config::rate::{MeasuredHz, RateHz, TopicRateOverrides};
 use config::runtime::{BoundProducers, EndpointRef, Name, ProducerRef, SlotBindings};
+use core_node_api::FlaggedTopic;
 use core_node_api::encoding::{
     ClockOffset, DeliveryLatency, InstanceClockResponse, LatencyStats, NodeSubscriptionStats,
     NodeTopicStatsResponse, PublishedTopic, RateCheck, TopicName, TopicOwnerKind, TopicSource,
     TopicSubscription,
 };
-use core_node_api::{FlaggedTopic, SerializedPairingSlot};
 use daemon_config::repository::{PinKind, PinnedDocument};
 use latency_report::stats::summarize;
 use parking_lot::Mutex;
 use peppy_codec::contract::{Interfaces, PeppyContractParser};
-use pmi::{SenderTarget, TopicPublishKey, TopicWireSender, WirePeer};
+use pmi::{SenderTarget, TopicPublishKey, TopicWireSender};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -74,9 +74,9 @@ struct StackTopic {
 }
 
 impl StackTopic {
-    /// The topic `topic` of the node, the contract or the pairing
-    /// `owner_name:owner_tag`. `None` for a name the wire does not take,
-    /// which no document that parsed holds.
+    /// The topic `topic` of the node or the contract `owner_name:owner_tag`.
+    /// `None` for a name the wire does not take, which no document that parsed
+    /// holds.
     fn new(
         owner_kind: TopicOwnerKind,
         owner_name: &str,
@@ -86,7 +86,6 @@ impl StackTopic {
         let target = match owner_kind {
             TopicOwnerKind::Node => SenderTarget::node(owner_name, owner_tag),
             TopicOwnerKind::Contract => SenderTarget::contract(owner_name, owner_tag),
-            TopicOwnerKind::Pairing => SenderTarget::pairing(owner_name, owner_tag),
         }
         .ok()?;
         Some(Self {
@@ -126,8 +125,6 @@ enum Recipients {
     /// something is linked to of this implementation slot, which offers
     /// several. An endpoint that nothing is linked to need not publish.
     ReadersAtEach(Name),
-    /// Each peer that the pairing slot of this `link_id` holds.
-    PeersOf(String),
     /// Each device that the writer slot of this `link_id` is bound to.
     DevicesOf(String),
 }
@@ -136,7 +133,6 @@ enum Recipients {
 /// publishes on.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct SlotLinks {
-    pub(crate) pairing_slots: BTreeMap<String, SerializedPairingSlot>,
     pub(crate) slot_bindings: SlotBindings,
     /// The named endpoints of the instance that something is linked to.
     pub(crate) linked_members: Vec<EndpointRef>,
@@ -149,13 +145,13 @@ struct PublishKey {
     /// The endpoint that publishes, when the key is one of a contract that the
     /// instance implements.
     endpoint: Option<EndpointRef>,
-    /// The one instance the key is for, when there is one.
-    to_peer: Option<ProducerRef>,
+    /// The device the key is for, when it is one of a writer.
+    to_device: Option<ProducerRef>,
 }
 
 impl EmittedStackTopic {
     /// The keys `producer` publishes this topic on: one for every subscriber at
-    /// each endpoint that offers the topic, or one for each instance its slot
+    /// each endpoint that offers the topic, or one for each device its slot
     /// holds. A slot that holds none publishes nothing, so it has no key.
     fn publish_keys(&self, producer: &ProducerRef, links: &SlotLinks) -> Vec<PublishKey> {
         match &self.recipients {
@@ -173,10 +169,6 @@ impl EmittedStackTopic {
                 .filter(|endpoint| endpoint.slot() == slot)
                 .filter_map(|endpoint| self.key_for_subscribers(producer, Some(endpoint)))
                 .collect(),
-            Recipients::PeersOf(link_id) => links
-                .pairing_slots
-                .get(link_id)
-                .map_or_default(|slot| self.keys_for_peers(producer, link_id, slot)),
             Recipients::DevicesOf(link_id) => links
                 .slot_bindings
                 .get(link_id)
@@ -204,7 +196,7 @@ impl EmittedStackTopic {
         Some(PublishKey {
             keyexpr: sender.publish_keyexpr(),
             endpoint: endpoint.cloned(),
-            to_peer: None,
+            to_device: None,
         })
     }
 
@@ -220,46 +212,12 @@ impl EmittedStackTopic {
         Some(PublishKey {
             keyexpr: sender.publish_keyexpr(),
             endpoint: None,
-            to_peer: Some(device.clone()),
+            to_device: Some(device.clone()),
         })
-    }
-
-    fn keys_for_peers(
-        &self,
-        producer: &ProducerRef,
-        link_id: &str,
-        slot: &SerializedPairingSlot,
-    ) -> Vec<PublishKey> {
-        slot.peers
-            .iter()
-            .filter_map(|peer| {
-                let to_peer = WirePeer::new(
-                    &peer.peer.core_node,
-                    &peer.peer.instance_id,
-                    &peer.peer_link_id,
-                )
-                .ok()?;
-                let sender = TopicWireSender::to_peer(
-                    &producer.core_node,
-                    &producer.instance_id,
-                    self.topic.target.clone(),
-                    link_id,
-                    &self.topic.name.topic,
-                    to_peer,
-                )
-                .ok()?;
-                Some(PublishKey {
-                    keyexpr: sender.publish_keyexpr(),
-                    endpoint: None,
-                    to_peer: Some(peer.peer.clone()),
-                })
-            })
-            .collect()
     }
 }
 
-/// The rate each contract and each pairing document of a node declares for
-/// its topics.
+/// The rate each contract document of a node declares for its topics.
 #[derive(Debug, Default)]
 pub(crate) struct DocumentRates(HashMap<TopicName, RateHz>);
 
@@ -281,17 +239,15 @@ impl DocumentRates {
     }
 
     /// Adds the rates of the document `name:tag` of `kind`, whose text is
-    /// `content`. Only a contract and a pairing document declare topics.
+    /// `content`. Only a contract document declares topics.
     fn add(&mut self, kind: PinKind, name: &str, tag: &str, content: &str) {
-        let (owner_kind, topics) = match kind {
-            PinKind::Contract => (TopicOwnerKind::Contract, contract_rates(content)),
-            PinKind::Pairing => (TopicOwnerKind::Pairing, pairing_rates(content)),
-            PinKind::Node | PinKind::McpExposure => return,
-        };
-        for (topic, rate) in topics {
+        if kind != PinKind::Contract {
+            return;
+        }
+        for (topic, rate) in contract_rates(content) {
             self.0.insert(
                 TopicName {
-                    owner_kind,
+                    owner_kind: TopicOwnerKind::Contract,
                     owner_name: name.to_owned(),
                     owner_tag: tag.to_owned(),
                     topic,
@@ -323,18 +279,6 @@ fn contract_rates(content: &str) -> Vec<(String, RateHz)> {
         .collect()
 }
 
-/// Each topic of the pairing document `content` that declares a rate.
-fn pairing_rates(content: &str) -> Vec<(String, RateHz)> {
-    let Ok(pairing) = daemon_config::pairing::PeppyPairingParser::from_content(content) else {
-        return Vec::new();
-    };
-    pairing
-        .topics
-        .into_iter()
-        .filter_map(|topic| Some((topic.name, topic.rate_hz?)))
-        .collect()
-}
-
 /// The topics of the stack one instance publishes and reads.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct InstanceTopics {
@@ -347,9 +291,9 @@ impl InstanceTopics {
     /// `arguments`. The rate of an emitted topic is the first one stated
     /// among: `launcher_rates`, the rates the launcher states for the
     /// instance; the `topics.emits` entry of the node; `document_rates`, the
-    /// contract or the pairing document that declares the topic. A topic of an
-    /// `on_demand` writer slot has none: the writer is silent between its turns
-    /// and may be silent in one, so its rate is measured and never judged.
+    /// contract document that declares the topic. A topic of an `on_demand`
+    /// writer slot has none: the writer is silent between its turns and may be
+    /// silent in one, so its rate is measured and never judged.
     pub(crate) fn resolve(
         config: &NodeConfig,
         document_rates: &DocumentRates,
@@ -403,8 +347,7 @@ fn writes_on_demand(manifest: &Manifest, recipients: &Recipients) -> bool {
 
 /// The topic a `topics.emits` entry of `manifest` publishes, and whom it is
 /// for. A native entry is a topic of the node; a linked one names a contract
-/// the node implements, a contract whose devices the node writes to, or a
-/// pairing slot.
+/// the node implements, or a contract whose devices the node writes to.
 fn emitted_stack_topic(
     manifest: &Manifest,
     entry: &EmittedTopic,
@@ -437,31 +380,19 @@ fn emitted_stack_topic(
         };
         return Some((topic, recipients));
     }
-    let depends_on = manifest.depends_on.as_ref()?;
-    if let Some(contract) = depends_on
+    let contract = manifest
+        .depends_on
+        .as_ref()?
         .contracts
-        .iter()
-        .find(|slot| slot.link_id == link_id)
-    {
-        let topic = StackTopic::new(
-            TopicOwnerKind::Contract,
-            contract.name.as_str(),
-            &contract.tag,
-            entry.name(),
-        )?;
-        return Some((topic, Recipients::DevicesOf(link_id.to_owned())));
-    }
-    let pairing = depends_on
-        .pairings
         .iter()
         .find(|slot| slot.link_id == link_id)?;
     let topic = StackTopic::new(
-        TopicOwnerKind::Pairing,
-        pairing.name.as_str(),
-        &pairing.tag,
+        TopicOwnerKind::Contract,
+        contract.name.as_str(),
+        &contract.tag,
         entry.name(),
     )?;
-    Some((topic, Recipients::PeersOf(link_id.to_owned())))
+    Some((topic, Recipients::DevicesOf(link_id.to_owned())))
 }
 
 /// The document that declares what the slot `link_id` of `manifest` consumes.
@@ -493,21 +424,8 @@ pub(crate) fn consumed_owner<'a>(
             &contract.tag,
         ));
     }
-    if let Some(daemon) = depends_on.daemon.iter().find(|d| d.link_id == link_id) {
-        return Some((TopicOwnerKind::Contract, daemon.name.as_str(), &daemon.tag));
-    }
-    if let Some(pairing) = depends_on.pairings.iter().find(|d| d.link_id == link_id) {
-        return Some((TopicOwnerKind::Pairing, pairing.name.as_str(), &pairing.tag));
-    }
-    let observed = depends_on
-        .pairing_observers
-        .iter()
-        .find(|d| d.link_id == link_id)?;
-    Some((
-        TopicOwnerKind::Pairing,
-        observed.name.as_str(),
-        &observed.tag,
-    ))
+    let daemon = depends_on.daemon.iter().find(|d| d.link_id == link_id)?;
+    Some((TopicOwnerKind::Contract, daemon.name.as_str(), &daemon.tag))
 }
 
 /// One count of messages read at one moment.
@@ -615,10 +533,10 @@ pub(crate) enum RateEdge {
     /// The measured rate of a flagged topic is back at [`CLEAR_AT`] of the
     /// declared rate.
     Recovered,
-    /// The peer or the device a flagged topic is published to left its slot, or
-    /// the last reader left the endpoint that publishes it: the instance
-    /// publishes the topic to it no more, so the topic is judged no more.
-    PeerLeft,
+    /// The device a flagged topic is published to left its slot, or the last
+    /// reader left the endpoint that publishes it: the instance publishes the
+    /// topic to it no more, so the topic is judged no more.
+    RecipientLeft,
 }
 
 /// Follows the rate of one publish key, and judges it against the rate
@@ -681,7 +599,7 @@ struct PublishedWatch {
     /// The index of the topic in [`InstanceTopics::emitted`].
     emitted: usize,
     endpoint: Option<EndpointRef>,
-    to_peer: Option<ProducerRef>,
+    to_device: Option<ProducerRef>,
     judge: RateJudge,
     /// The count of the last answer.
     published: u64,
@@ -1039,7 +957,7 @@ impl InstanceWatch {
                     .unwrap_or_else(|| PublishedWatch {
                         emitted: index,
                         endpoint: key.endpoint,
-                        to_peer: key.to_peer,
+                        to_device: key.to_device,
                         judge: RateJudge::new(emitted.declared),
                         published: 0,
                     });
@@ -1051,7 +969,7 @@ impl InstanceWatch {
             .into_values()
             .filter_map(|watch| {
                 Some(TopicRateChange {
-                    edge: RateEdge::PeerLeft,
+                    edge: RateEdge::RecipientLeft,
                     flagged: FlaggedTopic {
                         topic: topic_label(&self.topics.emitted[watch.emitted], &watch),
                         declared_hz: watch.judge.declared?,
@@ -1172,7 +1090,7 @@ impl InstanceWatch {
                 node_name: self.node_name.clone(),
                 node_tag: self.node_tag.clone(),
                 endpoint: watch.endpoint.clone(),
-                to_peer: watch.to_peer.clone(),
+                to_device: watch.to_device.clone(),
                 published: watch.published,
                 rate_hz: watch.judge.measured,
                 check: watch.judge.check(),
@@ -1307,13 +1225,13 @@ fn keyed_subscriptions(
 }
 
 /// The topic that `watch` follows on one key of `emitted`, as a person reads
-/// it: its name, with the endpoint that publishes it or the one instance the key
-/// is for.
+/// it: its name, with the endpoint that publishes it or the device the key is
+/// for.
 fn topic_label(emitted: &EmittedStackTopic, watch: &PublishedWatch) -> String {
     let name = &emitted.topic.name;
-    match (&watch.endpoint, &watch.to_peer) {
+    match (&watch.endpoint, &watch.to_device) {
         (Some(endpoint), _) => format!("{name} on {endpoint}"),
-        (None, Some(peer)) => format!("{name} to {peer}"),
+        (None, Some(device)) => format!("{name} to {device}"),
         (None, None) => name.to_string(),
     }
 }

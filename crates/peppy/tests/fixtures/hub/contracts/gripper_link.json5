@@ -1,0 +1,38 @@
+{
+  peppy_schema: "contract/v1",
+  manifest: {
+    name: "gripper_link",
+    tag: "v1",
+    description: ["A test contract."],
+  },
+  // The gripper twin of `joint_link`: a separate contract rather than more
+  // topics on that one, because a limb can be teleoperated with no gripper at
+  // all and the two are linked independently.
+  interfaces: {
+    topics: [
+      {
+        name: "gripper_states",
+        description: "A test topic.",
+        qos_profile: "sensor_data",
+        message_format: {
+          stamp: "time",
+          opening: "f64",
+          // Whether the jaws are loaded, which a panel shows rather than the
+          // commanded opening alone.
+          grasping: "bool"
+        }
+      },
+      {
+        name: "gripper_setpoints",
+        description: "A test topic.",
+        emitted_by: "consumer",
+        qos_profile: "sensor_data",
+        message_format: {
+          stamp: "time",
+          // 0.0 closed, 1.0 fully open.
+          opening: "f64"
+        }
+      }
+    ]
+  }
+}

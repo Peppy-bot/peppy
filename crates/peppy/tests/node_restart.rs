@@ -1,7 +1,6 @@
 //! The restart policy as the CLI and a launch resolve, show and apply it:
 //! the three levels, the flags, the listing, the info line, the resolve
-//! report, the stack changes made while an instance waits, and the pairs
-//! and observations an instance comes back with.
+//! report, and the stack changes made while an instance waits.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -23,27 +22,20 @@ use peppy::commands::Command;
 use peppy::commands::node::{NodeCommand, NodeCommands};
 use peppy::commands::stack::{LaunchWords, StackCommand, StackCommands};
 use peppy::context::AppContext;
-use peppy::test_support::{InstanceLifetime, ServeCommandEmulation, default_arguments};
+use peppy::test_support::{ServeCommandEmulation, default_arguments};
 use peppylib::MessengerHandle;
-use peppylib::messaging::{BoundSetState, ObservationState};
-use peppylib::services::binding_update::listen_for_binding_update;
-use peppylib::services::observation_update::listen_for_observation_update;
-use peppylib::services::slot_update::SlotChannel;
+use peppylib::messaging::BoundSetState;
+use peppylib::services::binding_update::{BindingSlotChannel, listen_for_binding_update};
 use tokio::sync::watch;
 
 use super::common::{
-    add_built_node, assert_daemon_failure, emulate_cooperative_shutdown, emulate_pairing_instance,
-    emulate_startup_services, install_node_manifest, launcher_args, link_target, node_add_command,
-    node_run_command, pairing_node_config, pairing_node_config_writing_pid_to,
-    read_daemon_git_hash, register_repo_caches, seed_pairing_repo, stack_graph, test_node_target,
-    timeouts, write_node_config_for_helper,
+    add_built_node, assert_daemon_failure, emulate_cooperative_shutdown, emulate_startup_services,
+    install_node_manifest, launcher_args, node_add_command, node_run_command, read_daemon_git_hash,
+    register_repo_caches, stack_graph, test_node_target, timeouts, write_node_config_for_helper,
 };
 
 const TAG: &str = "v1";
 const WAIT: Duration = Duration::from_secs(15);
-/// How long a test watches for something that must not happen: past the
-/// requests a restarted process makes once it is `running`.
-const QUIET: Duration = Duration::from_millis(1500);
 /// The bound on a whole stack command here, as the launch tests set it.
 const MAX_STACK_COMMAND_SECS: Option<u64> = Some(120);
 /// How a stack command says that the daemon refused it with the kind
@@ -210,19 +202,6 @@ fn run_log(h: &Harness, instance_id: &str) -> String {
     nth_newest_run_log(&peppy_dirs(h).logs_dir_run(), instance_id, 0)
         .and_then(|path| std::fs::read_to_string(path).ok())
         .unwrap_or_default()
-}
-
-/// The run log of `instance_id`'s restarted process, which opens with the
-/// line naming its attempt.
-fn restarted_run_log(h: &Harness, instance_id: &str) -> String {
-    let log = run_log(h, instance_id);
-    assert!(
-        log.lines()
-            .next()
-            .is_some_and(|line| line.contains("restart attempt")),
-        "`{instance_id}`'s newest run log is a restart's:\n{log}"
-    );
-    log
 }
 
 async fn wait_until(h: &Harness, what: &str, holds: impl AsyncFnMut() -> bool) {
@@ -976,7 +955,7 @@ async fn a_copy_removed_during_the_wait_is_absent_after_the_restart() {
         test_node_target("hub"),
         Arc::new(BTreeMap::from([(
             "arms".to_owned(),
-            SlotChannel::new(Cardinality::ZeroOrMore, arms_tx),
+            BindingSlotChannel::new(Cardinality::ZeroOrMore, arms_tx),
         )])),
     )
     .await
@@ -1151,327 +1130,9 @@ async fn arms_of(h: &Harness) -> Vec<String> {
         })
 }
 
-/// An arm `arm_1` running vacant and a controller `ctrl_1` paired to it,
-/// both under `on_failure`, with the watches reading their pairing slots.
-/// Every instance records its pid under its id in `pid_dir`.
-struct PairedRig {
-    pid_dir: tempfile::TempDir,
-    arm_rx: watch::Receiver<peppylib::messaging::PeerSetState>,
-    ctrl_rx: watch::Receiver<peppylib::messaging::PeerSetState>,
-    _dirs: Vec<tempfile::TempDir>,
-}
-
-/// The pid the instance `instance_id` of a rig recorded under `pid_dir`.
+/// The pid the instance `instance_id` recorded under `pid_dir`.
 fn pid_in(pid_dir: &Path, instance_id: &str) -> u32 {
     read_pid(&pid_dir.join(format!("{instance_id}.pid")))
-}
-
-async fn paired_rig(h: &Harness, instances: &InstanceLifetime) -> PairedRig {
-    let pid_dir = tempfile::tempdir().expect("pid dir");
-    let pidfile_word = per_instance_pidfile_word(pid_dir.path());
-    let repo_dir = tempfile::tempdir().expect("repo dir");
-    seed_pairing_repo(&h.serve, &h.ctx, repo_dir.path());
-    let arm_dir = tempfile::tempdir().expect("arm dir");
-    add_built_node(
-        &h.ctx,
-        arm_dir.path(),
-        &pairing_node_config_writing_pid_to(
-            "robot_arm",
-            "arm",
-            "controller",
-            Cardinality::ZeroOrOne,
-            instances,
-            &pidfile_word,
-        ),
-    );
-    let ctrl_dir = tempfile::tempdir().expect("controller dir");
-    add_built_node(
-        &h.ctx,
-        ctrl_dir.path(),
-        &pairing_node_config_writing_pid_to(
-            "arm_controller",
-            "controller",
-            "arm",
-            Cardinality::ZeroOrOne,
-            instances,
-            &pidfile_word,
-        ),
-    );
-
-    let mut arm_rx = emulate_arm(h, pid_dir.path()).await;
-    run_with_vacant_link(h, "arm_1", "robot_arm", "controller");
-    let mut ctrl_rx = run_controller(h, "ctrl_1", pid_dir.path()).await;
-    assert_eq!(peer_of(&mut arm_rx), Some("ctrl_1".to_string()));
-    assert_eq!(peer_of(&mut ctrl_rx), Some("arm_1".to_string()));
-    PairedRig {
-        pid_dir,
-        arm_rx,
-        ctrl_rx,
-        _dirs: vec![repo_dir, arm_dir, ctrl_dir],
-    }
-}
-
-/// Runs `instance_id` of `node` under `on_failure` with its `link_id`
-/// pairing slot vacant.
-fn run_with_vacant_link(h: &Harness, instance_id: &str, node: &str, link_id: &str) {
-    run_with_vacant_link_under(h, instance_id, node, link_id, RestartPolicy::OnFailure);
-}
-
-/// [`run_with_vacant_link`] under `policy`.
-fn run_with_vacant_link_under(
-    h: &Harness,
-    instance_id: &str,
-    node: &str,
-    link_id: &str,
-    policy: RestartPolicy,
-) {
-    let mut run = run_with_restart(instance_id, node, Some(policy), None);
-    if let NodeCommands::Run { vacant_links, .. } = &mut run.command {
-        vacant_links.push((
-            link_id.to_string(),
-            daemon_config::launcher::VacantReason::new("test rig: paired later").unwrap(),
-        ));
-    }
-    run.execute(&h.ctx)
-        .unwrap_or_else(|e| panic!("`{instance_id}` runs vacant: {e}"));
-}
-
-/// Runs the controller `instance_id` under `on_failure`, paired to `arm_1`,
-/// with its services emulated; returns the watch reading its slot.
-async fn run_controller(
-    h: &Harness,
-    instance_id: &str,
-    pid_dir: &Path,
-) -> watch::Receiver<peppylib::messaging::PeerSetState> {
-    let ctrl_rx = emulate_controller(h, instance_id, pid_dir).await;
-    controller_link_run(instance_id)
-        .execute(&h.ctx)
-        .unwrap_or_else(|e| panic!("`{instance_id}` runs paired: {e}"));
-    ctrl_rx
-}
-
-/// The services of the controller `instance_id`, emulated; returns the
-/// watch reading its slot.
-async fn emulate_controller(
-    h: &Harness,
-    instance_id: &str,
-    pid_dir: &Path,
-) -> watch::Receiver<peppylib::messaging::PeerSetState> {
-    emulate_pairing_instance(
-        &h.messenger,
-        &h.core_node_name,
-        "arm_controller",
-        instance_id,
-        "arm",
-        Cardinality::ZeroOrOne,
-        &pid_dir.join(format!("{instance_id}.pid")),
-    )
-    .await
-}
-
-/// The run that pairs the controller `instance_id` to `arm_1` under
-/// `on_failure`.
-fn controller_link_run(instance_id: &str) -> NodeCommand {
-    let mut run = run_with_restart(
-        instance_id,
-        "arm_controller",
-        Some(RestartPolicy::OnFailure),
-        None,
-    );
-    if let NodeCommands::Run { links, .. } = &mut run.command {
-        links.push(("arm".to_string(), link_target("arm_1")));
-    }
-    run
-}
-
-/// Two paired instances exchange their pins again after either is killed
-/// and restarted: the restarted one requests the pair it held, and the
-/// survivor is pinned to it again.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn re_pair_after_either_endpoint_restarts() {
-    let h = harness().await;
-    let instances = InstanceLifetime::new();
-    let mut rig = paired_rig(&h, &instances).await;
-    let pid_dir = rig.pid_dir.path().to_path_buf();
-    let PairedRig {
-        arm_rx, ctrl_rx, ..
-    } = &mut rig;
-
-    // The controller, the requester of the pair, dies: its exit dissolves
-    // the pair, and the restarted controller requests it again, so both
-    // watches hold the pins and the stack lists the pair.
-    let first_arm = pid_in(&pid_dir, "arm_1");
-    kill(pid_in(&pid_dir, "ctrl_1"));
-    wait_for_restarts(&h, "ctrl_1", 1).await;
-    wait_until(
-        &h,
-        "the pair is made again after the controller's restart",
-        async || paired_again(&h, arm_rx, ctrl_rx).await,
-    )
-    .await;
-
-    // The arm, the covered endpoint, dies: the restarted arm requests the
-    // pair it held, so the controller is pinned to it again.
-    kill(first_arm);
-    wait_for_restarts(&h, "arm_1", 1).await;
-    wait_until(
-        &h,
-        "the pair is made again after the arm's restart",
-        async || paired_again(&h, arm_rx, ctrl_rx).await,
-    )
-    .await;
-    wait_until(
-        &h,
-        "the restarted arm logs the pair it made again",
-        async || run_log(&h, "arm_1").contains("paired:"),
-    )
-    .await;
-
-    // A deliberate stop of the controller forgets the pair on the arm: with
-    // a controller started again vacant under the same id, the arm restarted
-    // after that requests nothing and the two stay unpaired.
-    stop(&h, "ctrl_1");
-    wait_until(&h, "the survivor is unpaired", async || {
-        peer_of(arm_rx).is_none()
-    })
-    .await;
-    run_with_vacant_link(&h, "ctrl_1", "arm_controller", "arm");
-    let arm_pidfile = pid_dir.join("arm_1.pid");
-    kill(wait_for_new_pid(&h, &arm_pidfile, first_arm).await);
-    wait_for_restarts(&h, "arm_1", 2).await;
-    // Past the pair requests the restarted arm would make once running.
-    tokio::time::sleep(QUIET).await;
-    let after_second_restart = restarted_run_log(&h, "arm_1");
-    assert!(
-        !after_second_restart.contains("paired:") && !lists_pair_with(&h, "ctrl_1").await,
-        "a pair with a stopped peer is not made again:\n{after_second_restart}"
-    );
-}
-
-/// Whether `arm_1` and `ctrl_1` are paired again: each watch holds the
-/// other, and the stack lists the pair.
-async fn paired_again(
-    h: &Harness,
-    arm_rx: &mut watch::Receiver<peppylib::messaging::PeerSetState>,
-    ctrl_rx: &mut watch::Receiver<peppylib::messaging::PeerSetState>,
-) -> bool {
-    peer_of(arm_rx) == Some("ctrl_1".to_string())
-        && peer_of(ctrl_rx) == Some("arm_1".to_string())
-        && lists_pair_with(h, "ctrl_1").await
-}
-
-/// Whether `stack list` shows the arm paired with the controller `ctrl`.
-async fn lists_pair_with(h: &Harness, ctrl: &str) -> bool {
-    peppy::commands::stack::list_nodes_collecting(&h.ctx, false, None)
-        .await
-        .expect("stack list")
-        .output
-        .contains(&format!(
-            "controller ⇌ {ctrl}:arm@{} (arm_link:v1)",
-            h.core_node_name
-        ))
-}
-
-/// A held pair whose peer slot another instance took during the wait is
-/// forgotten on both ends when the slot is taken: the restart requests
-/// nothing of it, and the arm keeps the controller it took last.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_held_pair_whose_peer_slot_was_taken_is_forgotten() {
-    let h = harness().await;
-    let instances = InstanceLifetime::new();
-    let mut rig = paired_rig(&h, &instances).await;
-    let pid_dir = rig.pid_dir.path().to_path_buf();
-    let PairedRig { arm_rx, .. } = &mut rig;
-
-    // The controller dies; its exit frees the arm's scalar slot, which a
-    // second controller takes during the wait, held open by the test.
-    let hold = h.serve.hold_restarts();
-    kill(pid_in(&pid_dir, "ctrl_1"));
-    wait_for_state(&h, "ctrl_1", InstanceState::Restarting).await;
-    wait_until(&h, "the arm is unpaired", async || {
-        peer_of(arm_rx).is_none()
-    })
-    .await;
-    let mut ctrl_2_rx = run_controller(&h, "ctrl_2", &pid_dir).await;
-    assert_eq!(peer_of(arm_rx), Some("ctrl_2".to_string()));
-    assert_eq!(peer_of(&mut ctrl_2_rx), Some("arm_1".to_string()));
-
-    drop(hold);
-    wait_for_restarts(&h, "ctrl_1", 1).await;
-    // Past the pair requests the restarted controller would make.
-    tokio::time::sleep(QUIET).await;
-    let after_restart = restarted_run_log(&h, "ctrl_1");
-    assert!(
-        !after_restart.contains("arm_1"),
-        "the restart asks nothing of the taken slot:\n{after_restart}"
-    );
-    assert!(
-        lists_pair_with(&h, "ctrl_2").await && !lists_pair_with(&h, "ctrl_1").await,
-        "the second controller keeps the arm"
-    );
-    assert_eq!(peer_of(arm_rx), Some("ctrl_2".to_string()));
-
-    // The arm's restart pairs the second controller and asks nothing of the
-    // first.
-    kill(pid_in(&pid_dir, "arm_1"));
-    wait_for_restarts(&h, "arm_1", 1).await;
-    wait_until(
-        &h,
-        "the restarted arm pairs the second controller",
-        async || peer_of(arm_rx) == Some("ctrl_2".to_string()),
-    )
-    .await;
-    let after_restart = restarted_run_log(&h, "arm_1");
-    assert!(
-        !after_restart.contains("ctrl_1"),
-        "the restarted arm requests no pair with the first controller:\n{after_restart}"
-    );
-    assert!(lists_pair_with(&h, "ctrl_2").await && !lists_pair_with(&h, "ctrl_1").await);
-}
-
-/// Two paired instances killed before either runs again both come back and
-/// are paired once: the restart that finds its peer running requests the
-/// pair it held, and the stack holds one pair.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn re_pair_after_both_restart() {
-    let h = harness().await;
-    let instances = InstanceLifetime::new();
-    let mut rig = paired_rig(&h, &instances).await;
-    let pid_dir = rig.pid_dir.path().to_path_buf();
-    let PairedRig {
-        arm_rx, ctrl_rx, ..
-    } = &mut rig;
-
-    // Both exits land before either restart, held off by the test.
-    let hold = h.serve.hold_restarts();
-    kill(pid_in(&pid_dir, "arm_1"));
-    kill(pid_in(&pid_dir, "ctrl_1"));
-    wait_for_state(&h, "arm_1", InstanceState::Restarting).await;
-    wait_for_state(&h, "ctrl_1", InstanceState::Restarting).await;
-    assert!(!lists_pair_with(&h, "ctrl_1").await, "the pair dissolved");
-    drop(hold);
-    wait_for_restarts(&h, "arm_1", 1).await;
-    wait_for_restarts(&h, "ctrl_1", 1).await;
-    wait_until(&h, "the pair is made again once both run", async || {
-        paired_again(&h, arm_rx, ctrl_rx).await
-    })
-    .await;
-    let listing = peppy::commands::stack::list_nodes_collecting(&h.ctx, false, None)
-        .await
-        .expect("stack list")
-        .output;
-    assert_eq!(
-        listing.matches("controller ⇌ ctrl_1:arm@").count(),
-        1,
-        "one pair, listed once:\n{listing}"
-    );
-    for id in ["arm_1", "ctrl_1"] {
-        assert!(
-            !restarted_run_log(&h, id).contains("not made again"),
-            "a restart whose peer is not running yet leaves the pair to the peer's own:\n{}",
-            run_log(&h, id)
-        );
-    }
 }
 
 /// The object of `instance_id` in a `peppy stack list --json` document.
@@ -1495,17 +1156,53 @@ fn listed_instance(document: &serde_json::Value, instance_id: &str) -> Option<se
     }
 }
 
-/// A pairing slot of a restarting instance is not live: a run that links
-/// into it is refused naming the instance, and succeeds once the instance
-/// runs again under the id.
+/// A restarting instance is not live: a run that links to it is refused naming
+/// the instance, and succeeds once the instance runs again under the id.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn node_run_link_into_a_restarting_slot_is_refused() {
+async fn node_run_link_to_a_restarting_instance_is_refused() {
     let h = harness_with(parked_restart_backoff()).await;
-    let instances = InstanceLifetime::new();
-    let rig = paired_rig(&h, &instances).await;
-    let pid_dir = rig.pid_dir.path().to_path_buf();
-    stop(&h, "ctrl_1");
-    kill(pid_in(&pid_dir, "arm_1"));
+    let nodes_dir = tempfile::tempdir().expect("nodes dir");
+    let git_hash = read_daemon_git_hash(h.serve.daemon_state_path());
+    let pid_dir = tempfile::tempdir().expect("pid dir");
+    let arm_pidfile = pid_dir.path().join("arm_1.pid");
+    let arm_dir = tempfile::tempdir().expect("arm dir");
+    add_built_node(
+        &h.ctx,
+        arm_dir.path(),
+        &pidfile_node("robot_arm", &arm_pidfile, None),
+    );
+    let viewer_path = write_node_config_for_helper(
+        nodes_dir.path(),
+        "viewer",
+        TAG,
+        &git_hash,
+        &["sleep", "300"],
+        Some(r#"{ nodes: [{ name: "robot_arm", tag: "v1", link_id: "arm" }] }"#),
+        None,
+        None,
+    );
+    node_add_command(&viewer_path)
+        .execute(&h.ctx)
+        .expect("node add viewer");
+    h.emulate_startup("robot_arm", "arm_1").await;
+    h.emulate_startup("viewer", "viewer_1").await;
+    let run_arm = |policy| {
+        run_with_restart("arm_1", "robot_arm", Some(policy), None)
+            .execute(&h.ctx)
+            .expect("node run arm_1");
+    };
+    let link_viewer = || {
+        node_run_command(
+            "viewer_1",
+            "viewer",
+            vec![("arm".to_owned(), "arm_1".to_owned())],
+            Vec::new(),
+        )
+        .execute(&h.ctx)
+    };
+
+    run_arm(RestartPolicy::OnFailure);
+    kill(read_pid(&arm_pidfile));
     wait_for_state(&h, "arm_1", InstanceState::Restarting).await;
     // `node info` counts the hour's wait down on the daemon's clock.
     let info = node_info(&h, "robot_arm").await;
@@ -1550,10 +1247,7 @@ async fn node_run_link_into_a_restarting_slot_is_refused() {
     assert_eq!(arm["last_exit"]["signal"]["number"], 9, "{arm}");
     assert!(arm["running_since_ms"].is_u64(), "{arm}");
     assert!(arm["next_start_ms"].is_u64(), "{arm}");
-    let _ctrl_2_rx = emulate_controller(&h, "ctrl_2", &pid_dir).await;
-    let err = controller_link_run("ctrl_2")
-        .execute(&h.ctx)
-        .expect_err("a restarting slot takes no pair");
+    let err = link_viewer().expect_err("a restarting instance takes no link");
     assert!(
         err.to_string().contains(
             "link `arm` names instance `arm_1`, which is restarting; link to it once it is \
@@ -1561,18 +1255,15 @@ async fn node_run_link_into_a_restarting_slot_is_refused() {
         ),
         "{err}"
     );
-    assert!(!lists_pair_with(&h, "ctrl_2").await);
+    assert!(!lists(&h, "viewer_1").await);
 
-    // A failed arm is refused too, naming the stop that clears it.
-    let stopped_arm = pid_in(&pid_dir, "arm_1");
+    // A failed instance is refused too, naming the stop that clears it.
+    let stopped_arm = read_pid(&arm_pidfile);
     stop(&h, "arm_1");
-    let _arm_rx = emulate_arm(&h, &pid_dir).await;
-    run_with_vacant_link_under(&h, "arm_1", "robot_arm", "controller", RestartPolicy::Never);
-    kill(wait_for_new_pid(&h, &pid_dir.join("arm_1.pid"), stopped_arm).await);
+    run_arm(RestartPolicy::Never);
+    kill(wait_for_new_pid(&h, &arm_pidfile, stopped_arm).await);
     wait_for_state(&h, "arm_1", InstanceState::Failed).await;
-    let err = controller_link_run("ctrl_2")
-        .execute(&h.ctx)
-        .expect_err("a failed slot takes no pair");
+    let err = link_viewer().expect_err("a failed instance takes no link");
     assert!(
         err.to_string().contains(&format!(
             "link `arm` names instance `arm_1`, which is failed; `peppy node stop arm_1 \
@@ -1583,142 +1274,9 @@ async fn node_run_link_into_a_restarting_slot_is_refused() {
     );
 
     stop(&h, "arm_1");
-    let _arm_rx = emulate_arm(&h, &pid_dir).await;
-    run_with_vacant_link(&h, "arm_1", "robot_arm", "controller");
-    controller_link_run("ctrl_2")
-        .execute(&h.ctx)
-        .expect("the arm runs again under its id, so the link is made");
-    assert!(lists_pair_with(&h, "ctrl_2").await);
-}
-
-/// The services of the arm `arm_1` of a rig, emulated; returns the watch
-/// reading its slot.
-async fn emulate_arm(
-    h: &Harness,
-    pid_dir: &Path,
-) -> watch::Receiver<peppylib::messaging::PeerSetState> {
-    emulate_pairing_instance(
-        &h.messenger,
-        &h.core_node_name,
-        "robot_arm",
-        "arm_1",
-        "controller",
-        Cardinality::ZeroOrOne,
-        &pid_dir.join("arm_1.pid"),
-    )
-    .await
-}
-
-/// The peer a slot's watch currently holds.
-fn peer_of(rx: &mut watch::Receiver<peppylib::messaging::PeerSetState>) -> Option<String> {
-    rx.borrow_and_update()
-        .peers()
-        .next()
-        .map(|peer| peer.producer.instance_id.clone())
-}
-
-/// An observer of a restarted source receives the source's new generation,
-/// and a restarted observer receives its sources again.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_observer_sees_the_new_generation_after_a_restart() {
-    let h = harness().await;
-    let instances = InstanceLifetime::new();
-    let pid_dir = tempfile::tempdir().expect("pid dir");
-    let source_pidfile = pid_dir.path().join("source.pid");
-    let repo_dir = tempfile::tempdir().expect("repo dir");
-    seed_pairing_repo(&h.serve, &h.ctx, repo_dir.path());
-    let source_dir = tempfile::tempdir().expect("source dir");
-    add_built_node(
-        &h.ctx,
-        source_dir.path(),
-        &pairing_node_config(
-            "robot_arm",
-            "arm",
-            "controller",
-            Cardinality::ZeroOrOne,
-            &instances,
-            &source_pidfile,
-        ),
-    );
-    let observer_pidfile = pid_dir.path().join("observer.pid");
-    let observer_dir = tempfile::tempdir().expect("observer dir");
-    add_built_node(
-        &h.ctx,
-        observer_dir.path(),
-        &format!(
-            r#"{{
-                peppy_schema: "node/v1",
-                manifest: {{
-                    name: "recorder",
-                    tag: "v1",
-                    description: ["A test node."],
-                    depends_on: {{
-                        pairing_observers: [
-                            {{ name: "arm_link", tag: "v1", role: "arm", link_id: "watch", cardinality: "zero_or_one" }}
-                        ]
-                    }}
-                }},
-                interfaces: {{ topics: {{ consumes: [{{ link_id: "watch", name: "joint_states" }}] }} }},
-                execution: {{ language: "rust", run_cmd: ["sh", "-c", "echo $$ > '{}'; exec sleep 300"] }}
-            }}"#,
-            observer_pidfile.display()
-        ),
-    );
-
-    h.emulate_startup("robot_arm", "arm_1").await;
-    run_with_vacant_link(&h, "arm_1", "robot_arm", "controller");
-
-    h.emulate_startup("recorder", "rec_1").await;
-    let (slots, mut receivers) = super::common::observer_slot_channels(&["watch"]);
-    let obs_rx = receivers.remove("watch").expect("the slot's watch");
-    let _observation_mock = listen_for_observation_update(
-        &h.messenger,
-        &h.core_node_name,
-        "rec_1",
-        test_node_target("recorder"),
-        slots,
-    )
-    .await
-    .expect("observation_update mock");
-    let mut run = run_with_restart("rec_1", "recorder", Some(RestartPolicy::OnFailure), None);
-    if let NodeCommands::Run { links, .. } = &mut run.command {
-        links.push(("watch".to_string(), link_target("arm_1")));
-    }
-    run.execute(&h.ctx).expect("the observer runs");
-    let first = member(&obs_rx);
-    assert!(first.source_live);
-
-    // The source restarts under a new generation.
-    kill(read_pid(&source_pidfile));
-    wait_for_restarts(&h, "arm_1", 1).await;
-    wait_until(&h, "the observer sees the new generation", async || {
-        let now = member(&obs_rx);
-        now.source_live && now.source_generation > first.source_generation
-    })
-    .await;
-
-    // The observer restarts and receives its source again: a delivery
-    // after its restart, with the generation the source runs under.
-    let generation = member(&obs_rx).source_generation;
-    let delivered_before = obs_rx.borrow().sequence;
-    kill(read_pid(&observer_pidfile));
-    wait_for_restarts(&h, "rec_1", 1).await;
-    wait_until(
-        &h,
-        "the restarted observer receives its source",
-        async || {
-            let now = member(&obs_rx);
-            obs_rx.borrow().sequence > delivered_before
-                && now.source_live
-                && now.source_generation == generation
-        },
-    )
-    .await;
-    assert_eq!(
-        member(&obs_rx).source.producer.instance_id,
-        "arm_1",
-        "the restarted observer observes the source it had"
-    );
+    run_arm(RestartPolicy::OnFailure);
+    link_viewer().expect("the arm runs again under its id, so the link is made");
+    assert!(lists(&h, "viewer_1").await);
 }
 
 /// A restarted instance reads the clock domain it read before: the runtime
@@ -1792,132 +1350,6 @@ async fn a_restarted_clock_consumer_reads_its_domain_again() {
     );
 }
 
-/// A restarted observer receives the sources it observed: one a join added
-/// before its exit stays, one a removal took away while it waited is gone.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_observer_set_shrunk_during_the_wait_is_in_the_respawn() {
-    let h = harness().await;
-    let nodes_dir = tempfile::tempdir().expect("nodes dir");
-    let git_hash = read_daemon_git_hash(h.serve.daemon_state_path());
-    let pid_dir = tempfile::tempdir().expect("pid dir");
-    let repo_dir = tempfile::tempdir().expect("repo dir");
-    seed_pairing_repo(&h.serve, &h.ctx, repo_dir.path());
-    let rec_pidfile = pid_dir.path().join("recorder.pid");
-    let dumps = tempfile::tempdir().expect("dumps dir");
-    let arm_path = install_node_manifest(
-        nodes_dir.path(),
-        "robot_arm",
-        &git_hash,
-        &observed_arm_manifest(pid_dir.path()),
-    );
-    // Each process of the recorder copies its runtime config under its pid.
-    let rec_run_cmd = dumping_run_cmd(&rec_pidfile, dumps.path());
-    let rec_path = write_node_config_for_helper(
-        nodes_dir.path(),
-        "recorder",
-        TAG,
-        &git_hash,
-        &rec_run_cmd,
-        Some(
-            r#"{ pairing_observers: [
-                { name: "arm_link", tag: "v1", role: "arm", link_id: "watch", cardinality: "zero_or_more" }
-            ] }"#,
-        ),
-        None,
-        Some(r#"{ topics: { consumes: [{ link_id: "watch", name: "joint_states" }] } }"#),
-    );
-    register_repo_caches(
-        h.serve.temp_dir(),
-        &[("robot_arm", TAG, &arm_path), ("recorder", TAG, &rec_path)],
-    );
-    let launcher = nodes_dir.path().join("peppy_launcher.json5");
-    std::fs::write(
-        &launcher,
-        r#"{
-            peppy_schema: "launcher/v1",
-            description: ["A test launcher."],
-            components: [{ name: "robot", cardinality: "zero_or_more", options: { real: {
-                deployments: [{ source: { name: "robot_arm", tag: "v1" },
-                                instances: [{ instance_id: "arm_inst",
-                                              links: { controller: { vacant: "test rig: no controller" } } }] }],
-                adjustments: [{ target: "rec_inst", add_links: { watch: ["arm_inst"] } }],
-            } } }],
-            deployments: [
-                { source: { name: "recorder", tag: "v1" },
-                  instances: [{ instance_id: "rec_inst", framework: { restart: "on_failure" } }] },
-                { robot: "real", instances: [{ instance_id: "alpha" }] },
-            ],
-        }"#,
-    )
-    .expect("launcher");
-    for arm in ["alpha_arm_inst", "bravo_arm_inst"] {
-        h.emulate_startup("robot_arm", arm).await;
-        emulate_cooperative_shutdown(
-            &h.messenger,
-            &h.core_node_name,
-            "robot_arm",
-            arm,
-            pid_dir.path().join(format!("{arm}.pid")),
-        )
-        .await;
-    }
-    h.emulate_startup("recorder", "rec_inst").await;
-    let (slots, mut receivers) = super::common::observer_slot_channels(&["watch"]);
-    let obs_rx = receivers.remove("watch").expect("the slot's watch");
-    let _observation_mock = listen_for_observation_update(
-        &h.messenger,
-        &h.core_node_name,
-        "rec_inst",
-        test_node_target("recorder"),
-        slots,
-    )
-    .await
-    .expect("observation_update mock");
-    launch(&h, &launcher).expect("stack launch");
-    wait_until(&h, "the recorder observes alpha", async || {
-        members(&obs_rx) == ["alpha_arm_inst"]
-    })
-    .await;
-    join(&h, "real", "bravo").expect("stack join real:bravo");
-    wait_until(&h, "the recorder observes alpha and bravo", async || {
-        members(&obs_rx) == ["alpha_arm_inst", "bravo_arm_inst"]
-    })
-    .await;
-    let delivered_before = obs_rx.borrow().sequence;
-
-    let first_rec = read_pid(&rec_pidfile);
-    let hold = h.serve.hold_restarts();
-    kill(first_rec);
-    wait_for_state(&h, "rec_inst", InstanceState::Restarting).await;
-    remove_copy(&h, "alpha").await;
-    assert_eq!(
-        instance(&h, "rec_inst").await.state,
-        InstanceState::Restarting,
-        "the removal happened during the wait"
-    );
-
-    drop(hold);
-    wait_for_restarts(&h, "rec_inst", 1).await;
-    wait_until(
-        &h,
-        "the restarted recorder observes bravo alone",
-        async || {
-            obs_rx.borrow().sequence > delivered_before && members(&obs_rx) == ["bravo_arm_inst"]
-        },
-    )
-    .await;
-    // The new process starts from the records its exit took, as the
-    // removal shrank them: its setup-time seed names bravo alone.
-    let second_rec = wait_for_new_pid(&h, &rec_pidfile, first_rec).await;
-    let seed =
-        dumped_config(dumps.path(), second_rec)["node_instance"]["observation_seeds"]["watch"]
-            .to_string();
-    assert!(
-        seed.contains("bravo_arm_inst") && !seed.contains("alpha_arm_inst"),
-        "the restarted recorder's seed: {seed}"
-    );
-}
-
 /// A process that exits during its first start fails the launch under
 /// every policy, and no restart is scheduled.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1964,50 +1396,5 @@ async fn a_first_start_failure_fails_the_launch_under_every_policy() {
             !lists(&h, "exits_inst").await,
             "{policy}: the failed start leaves no instance"
         );
-    }
-}
-
-/// An arm with a vacatable controller slot whose process records its pid
-/// under its instance id, the name of its working directory, so each copy's
-/// instance is ended by its own shutdown mock.
-fn observed_arm_manifest(pid_dir: &Path) -> String {
-    format!(
-        r#"{{
-            peppy_schema: "node/v1",
-            manifest: {{
-                name: "robot_arm",
-                tag: "{TAG}",
-                description: ["A test node."],
-                depends_on: {{ pairings: [
-                    {{ name: "arm_link", tag: "v1", role: "arm", link_id: "controller", cardinality: "zero_or_one" }}
-                ] }}
-            }},
-            interfaces: {{ topics: {{
-                emits: [{{ link_id: "controller", name: "joint_states" }}],
-                consumes: [{{ link_id: "controller", name: "joint_commands" }}]
-            }} }},
-            execution: {{
-                language: "rust",
-                run_cmd: ["sh", "-c", "echo $$ > {pidfile_word}; exec sleep 300"]
-            }}
-        }}"#,
-        pidfile_word = per_instance_pidfile_word(pid_dir)
-    )
-}
-
-/// The sources an observer slot's watch holds, live or not, by instance id.
-fn members(rx: &watch::Receiver<ObservationState>) -> Vec<String> {
-    rx.borrow()
-        .members
-        .iter()
-        .map(|member| member.source.producer.instance_id.clone())
-        .collect()
-}
-
-fn member(rx: &watch::Receiver<ObservationState>) -> peppylib::messaging::ObservedMemberState {
-    let state = rx.borrow().clone();
-    match state.members.as_slice() {
-        [sole] => sole.clone(),
-        members => panic!("expected one member, got {}", members.len()),
     }
 }

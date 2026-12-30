@@ -2,8 +2,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use core_node::{
-    CachedDescriptions, IndexedNode, MatchedItem, Participant, PinStatus, SearchQuery,
-    SearchReport, ShowOutcome, SlotPeers,
+    CachedDescriptions, IndexedNode, MatchedItem, PinStatus, SearchQuery, SearchReport, ShowOutcome,
 };
 use core_node_api::encoding::RepoItemKind;
 use daemon_config::consts::PeppyDirs;
@@ -64,8 +63,8 @@ pub fn show_rendered(
 
 /// The outcome as a person reads it: one report per matched identity in
 /// match order, a blank line between reports. Each report names the
-/// identity's published documents and, for a contract or pairing, one
-/// section per way of using it, each grouped by repository the way
+/// identity's published documents and, for a contract, one section per way
+/// of using it, each grouped by repository the way
 /// `repo list` groups nodes. Tinted with `stack list`'s palette: item
 /// identities cyan, link ids yellow, counts green.
 fn render_human(
@@ -95,17 +94,14 @@ fn render_human(
     out
 }
 
-/// The columns of a section listing claims on a contract, and of one
-/// listing roles played in a pairing.
-const CONTRACT_HEADERS: [&str; 5] = ["NODE", "TAG", "SLOT", "PIN", "PATH"];
-const PAIRING_HEADERS: [&str; 6] = ["NODE", "TAG", "ROLE", "SLOT", "PIN", "PATH"];
+/// The columns of a section of claims on a contract.
+const HEADERS: [&str; 5] = ["NODE", "TAG", "SLOT", "PIN", "PATH"];
 
 /// One identity's report: one published line per document of the
 /// identity, each with the description of the document under it, then the
-/// four usage sections, then, for a node, one section per pairing slot it
-/// declares. A contract or pairing nobody uses says so; a launcher or an
-/// MCP exposure has neither kind of section to be empty, so its published
-/// line and its description are the whole answer.
+/// usage sections. A contract nobody uses says so; a node, a launcher or an
+/// MCP exposure has no usage section, so its published line and its
+/// description are the whole answer.
 fn report_block(
     report: &SearchReport,
     items: &[&MatchedItem],
@@ -117,14 +113,13 @@ fn report_block(
     for item in items {
         out.push_str(&published_line(item));
         if let Some(descriptions) = &item.descriptions {
-            out.push_str(&description_block(item.kind, descriptions, max_width));
+            out.push_str(&description_block(descriptions, max_width));
         }
     }
 
     let mut sections = String::new();
     sections.push_str(&section(
         "Implemented by",
-        &CONTRACT_HEADERS,
         &report.implementers,
         |hit| &hit.node,
         |hit| {
@@ -142,7 +137,6 @@ fn report_block(
     ));
     sections.push_str(&section(
         "Consumed by",
-        &CONTRACT_HEADERS,
         &report.consumers,
         |hit| &hit.node,
         |hit| {
@@ -154,94 +148,18 @@ fn report_block(
         colorize,
         max_width,
     ));
-    sections.push_str(&section(
-        "Pairing roles played by",
-        &PAIRING_HEADERS,
-        &report.participants,
-        |hit| &hit.node,
-        |hit| participant_cells(hit, colorize),
-        colorize,
-        max_width,
-    ));
-    sections.push_str(&section(
-        "Observed by",
-        &PAIRING_HEADERS,
-        &report.observers,
-        |hit| &hit.node,
-        |hit| {
-            vec![
-                hit.role.clone(),
-                slot_cell(&hit.link_id, Some(hit.cardinality.as_str()), colorize),
-                pin_cell(hit.sha256.as_deref(), &hit.pin, colorize),
-            ]
-        },
-        colorize,
-        max_width,
-    ));
     // Judged on the usage sections alone: an identity published as both a
     // node and a contract still says the contract half is unused.
-    let usable_by_nodes = items
-        .iter()
-        .any(|item| matches!(item.kind, RepoItemKind::Contract | RepoItemKind::Pairing));
+    let usable_by_nodes = items.iter().any(|item| item.kind == RepoItemKind::Contract);
     if sections.is_empty() && usable_by_nodes {
         let _ = writeln!(
             out,
-            "\nNo indexed node implements, consumes, participates in, or observes `{}:{}`{}",
+            "\nNo indexed node implements or consumes `{}:{}`{}",
             report.name, report.tag, excluded_hint
         );
     }
     out.push_str(&sections);
-    for slot in &report.pairing_slots {
-        out.push_str(&peer_section(slot, colorize, max_width));
-    }
     out
-}
-
-/// One declared pairing slot and what can fill it: the nodes playing the
-/// pairing's other role, under a title naming the slot, the pairing it
-/// resolves through and the role this node plays. The rows are the peers'
-/// own slots, so they read exactly as the pairing's own report does.
-///
-/// A slot no indexed node can pair with says so on one line, because that
-/// is the answer, and on a slot whose cardinality has a floor of one it is
-/// the answer that no indexed node completes a launch of this one. Being
-/// listed here is a match of pairing and role, which is what pairing
-/// requires and all the caches record; whether a stack of the two is one
-/// worth running is a launcher's business.
-fn peer_section(slot: &SlotPeers, colorize: bool, max_width: Option<usize>) -> String {
-    let label = format!(
-        "Slot {} ({} as {}, {})",
-        paint(colorize, BINDING_COLOR, &slot.link_id),
-        paint(
-            colorize,
-            NODE_COLOR,
-            &format!("{}:{}", slot.pairing_name, slot.pairing_tag)
-        ),
-        slot.role,
-        slot.cardinality.as_str(),
-    );
-    if slot.peers.is_empty() {
-        return format!("\n{label}: no indexed node plays the other role\n");
-    }
-    section(
-        &format!("{label} can pair with"),
-        &PAIRING_HEADERS,
-        &slot.peers,
-        |hit| &hit.node,
-        |hit| participant_cells(hit, colorize),
-        colorize,
-        max_width,
-    )
-}
-
-/// The ROLE, SLOT and PIN cells of one participant slot, shared by the
-/// pairing's own report and a node's slot peers so the two read alike.
-fn participant_cells(hit: &Participant, colorize: bool) -> Vec<String> {
-    vec![
-        hit.role.clone(),
-        slot_cell(&hit.link_id, Some(hit.cardinality.as_str()), colorize),
-        pin_cell(hit.sha256.as_deref(), &hit.pin, colorize),
-    ]
 }
 
 /// Where one matching document is stored: the copy a plain reference
@@ -258,13 +176,8 @@ fn published_line(item: &MatchedItem) -> String {
 }
 
 /// The description of one published document, under its published line:
-/// its paragraphs and, for a contract or a pairing, each member or topic
-/// with its description.
-fn description_block(
-    kind: RepoItemKind,
-    descriptions: &CachedDescriptions,
-    max_width: Option<usize>,
-) -> String {
+/// its paragraphs and, for a contract, each member with its description.
+fn description_block(descriptions: &CachedDescriptions, max_width: Option<usize>) -> String {
     let mut out = format!(
         "\n{}",
         prose::paragraphs(&descriptions.description, "    ", max_width)
@@ -272,11 +185,7 @@ fn description_block(
     if descriptions.members.is_empty() {
         return out;
     }
-    let title = match kind {
-        RepoItemKind::Pairing => "Topics",
-        _ => "Members",
-    };
-    let _ = writeln!(out, "\n    {title}:");
+    out.push_str("\n    Members:\n");
     for member in &descriptions.members {
         let line = format!("{} {}: {}", member.kind, member.name, member.description);
         out.push_str(&prose::wrapped(&line, "      ", max_width));
@@ -313,12 +222,11 @@ const INDENT: &str = "    ";
 
 /// One section: a title counting the distinct nodes, then the hits grouped
 /// by repository in the order the report lists them (repository priority),
-/// each group a table under `headers`, one row per hit
+/// each group a table under [`HEADERS`], one row per hit
 /// (`name tag <cells> path`). A shadowed node's note rides its PATH cell as
 /// an extra line, so it stays inside the outline and wraps with the table.
 fn section<T>(
     title: &str,
-    headers: &[&str],
     hits: &[T],
     node_of: impl Fn(&T) -> &IndexedNode,
     cells_of: impl Fn(&T) -> Vec<String>,
@@ -370,7 +278,7 @@ fn section<T>(
         let mut table = String::new();
         render_table(
             &mut table,
-            headers,
+            &HEADERS,
             &[rows],
             max_width.map(|width| width.saturating_sub(INDENT.len())),
         );
@@ -415,8 +323,7 @@ fn described_matches_json(matches: &[MatchedItem]) -> serde_json::Value {
 }
 
 /// One usage report: every section with each hit's node, slot facts, raw
-/// pin and pin state, and, under `pairing_slots`, the node's own pairing
-/// slots with the peers each can take.
+/// pin and pin state.
 fn report_json(report: &SearchReport) -> serde_json::Value {
     let implementers: Vec<serde_json::Value> = report
         .implementers
@@ -444,56 +351,11 @@ fn report_json(report: &SearchReport) -> serde_json::Value {
             })
         })
         .collect();
-    let participants: Vec<serde_json::Value> =
-        report.participants.iter().map(participant_json).collect();
-    let observers: Vec<serde_json::Value> = report
-        .observers
-        .iter()
-        .map(|hit| {
-            serde_json::json!({
-                "node": node_json(&hit.node),
-                "role": hit.role,
-                "link_id": hit.link_id,
-                "cardinality": hit.cardinality,
-                "sha256": hit.sha256,
-                "pin": pin_json(&hit.pin),
-            })
-        })
-        .collect();
-    let pairing_slots: Vec<serde_json::Value> = report
-        .pairing_slots
-        .iter()
-        .map(|slot| {
-            serde_json::json!({
-                "link_id": slot.link_id,
-                "pairing": { "name": slot.pairing_name, "tag": slot.pairing_tag },
-                "role": slot.role,
-                "cardinality": slot.cardinality,
-                "peers": slot.peers.iter().map(participant_json).collect::<Vec<_>>(),
-            })
-        })
-        .collect();
     serde_json::json!({
         "name": report.name,
         "tag": report.tag,
         "implementers": implementers,
         "consumers": consumers,
-        "participants": participants,
-        "observers": observers,
-        "pairing_slots": pairing_slots,
-    })
-}
-
-/// One pairing role a node plays: the section's rows and a slot's peers
-/// are the same claim, so they carry the same fields.
-fn participant_json(hit: &Participant) -> serde_json::Value {
-    serde_json::json!({
-        "node": node_json(&hit.node),
-        "role": hit.role,
-        "link_id": hit.link_id,
-        "cardinality": hit.cardinality,
-        "sha256": hit.sha256,
-        "pin": pin_json(&hit.pin),
     })
 }
 
@@ -535,7 +397,7 @@ mod tests {
     use super::super::search::fixtures::*;
     use super::*;
     use config::node::Cardinality;
-    use core_node::{Consumer, Implementer, Observer};
+    use core_node::{Consumer, Implementer};
 
     fn shown(reports: Vec<SearchReport>, matches: Vec<MatchedItem>) -> ShowOutcome {
         ShowOutcome {
@@ -563,39 +425,32 @@ mod tests {
                     pin: PinStatus::Unpinned,
                 },
             ],
-            consumers: vec![Consumer {
-                node: node(
-                    "episode_recorder",
-                    "example_robot/episode_recorder/peppy.json5",
-                ),
-                link_id: "camera".to_owned(),
-                cardinality: Cardinality::OneOrMore,
-                sha256: None,
-                pin: PinStatus::Unpinned,
-            }],
-            participants: vec![Participant {
-                node: node("viewer", "viewer/peppy.json5"),
-                role: "viewer".to_owned(),
-                link_id: "camera".to_owned(),
-                cardinality: Cardinality::ZeroOrOne,
-                sha256: None,
-                pin: PinStatus::Unpinned,
-            }],
-            observers: vec![Observer {
-                node: IndexedNode {
-                    shadowed_by: Some("/home/user/workspace".to_owned()),
-                    ..node("dashboard", "dashboard/peppy.json5")
+            consumers: vec![
+                Consumer {
+                    node: node(
+                        "episode_recorder",
+                        "example_robot/episode_recorder/peppy.json5",
+                    ),
+                    link_id: "camera".to_owned(),
+                    cardinality: Cardinality::OneOrMore,
+                    sha256: None,
+                    pin: PinStatus::Unpinned,
                 },
-                role: "camera".to_owned(),
-                link_id: "watch".to_owned(),
-                cardinality: Cardinality::ZeroOrOne,
-                sha256: Some(sha('c')),
-                pin: PinStatus::Resolvable {
-                    repo_id: 7,
-                    repo_label: "/home/user/mirror".to_owned(),
-                    path: "/home/user/mirror/rgb.json5".to_owned(),
+                Consumer {
+                    node: IndexedNode {
+                        shadowed_by: Some("/home/user/workspace".to_owned()),
+                        ..node("dashboard", "dashboard/peppy.json5")
+                    },
+                    link_id: "watch".to_owned(),
+                    cardinality: Cardinality::ZeroOrOne,
+                    sha256: Some(sha('c')),
+                    pin: PinStatus::Resolvable {
+                        repo_id: 7,
+                        repo_label: "/home/user/mirror".to_owned(),
+                        path: "/home/user/mirror/rgb.json5".to_owned(),
+                    },
                 },
-            }],
+            ],
             ..empty_report()
         };
         shown(
@@ -607,120 +462,6 @@ mod tests {
                 contract(),
             )],
         )
-    }
-
-    /// A node whose report carries its own pairing slots: one filled by
-    /// two engines, one nothing complements.
-    fn node_with_slots() -> ShowOutcome {
-        let report = SearchReport {
-            name: "sim_rgb_camera".to_owned(),
-            tag: "v1".to_owned(),
-            pairing_slots: vec![
-                SlotPeers {
-                    link_id: "engine".to_owned(),
-                    pairing_name: "sim_rgb_camera_link".to_owned(),
-                    pairing_tag: "v1".to_owned(),
-                    role: "viewer".to_owned(),
-                    cardinality: Cardinality::One,
-                    peers: vec![
-                        Participant {
-                            node: node("sim_isaac", "sim_isaac/peppy.json5"),
-                            role: "camera".to_owned(),
-                            link_id: "rgb_cameras".to_owned(),
-                            cardinality: Cardinality::ZeroOrMore,
-                            sha256: None,
-                            pin: PinStatus::Unpinned,
-                        },
-                        Participant {
-                            node: node("sim_mujoco", "sim_mujoco/peppy.json5"),
-                            role: "camera".to_owned(),
-                            link_id: "rgb_cameras".to_owned(),
-                            cardinality: Cardinality::ZeroOrMore,
-                            sha256: Some(sha('a')),
-                            pin: PinStatus::Current,
-                        },
-                    ],
-                },
-                SlotPeers {
-                    link_id: "clock".to_owned(),
-                    pairing_name: "sim_clock_link".to_owned(),
-                    pairing_tag: "v1".to_owned(),
-                    role: "follower".to_owned(),
-                    cardinality: Cardinality::ZeroOrOne,
-                    peers: Vec::new(),
-                },
-            ],
-            ..empty_report()
-        };
-        shown(
-            vec![report],
-            vec![matched(
-                RepoItemKind::Node,
-                "sim_rgb_camera",
-                "v1",
-                published(1000, HUB, "sim_rgb_camera/peppy.json5", 'b'),
-            )],
-        )
-    }
-
-    /// A node's report ends with one section per pairing slot it
-    /// declares, titled with the slot, the pairing it resolves through
-    /// and the role the node plays, listing the peers' own slots. A slot
-    /// nothing can fill says so on one line and carries the cardinality
-    /// that decides whether that is fatal.
-    #[test]
-    fn human_output_lists_a_nodes_pairing_slot_peers() {
-        let text = render_human(&query("sim_rgb_camera:v1"), &node_with_slots(), false, None);
-
-        let expected = [
-            "sim_rgb_camera:v1",
-            "  node sim_rgb_camera:v1 published by https://github.com/Peppy-bot/nodes-hub.git (ref: main) at sim_rgb_camera/peppy.json5 (sha256 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb)",
-            "",
-            "    What sim_rgb_camera is.",
-            "",
-            "Slot engine (sim_rgb_camera_link:v1 as viewer, one) can pair with 2 indexed nodes",
-            "  https://github.com/Peppy-bot/nodes-hub.git (ref: main):",
-            "    ┌────────────┬─────┬────────┬────────────────────────────┬────────────────────────┬────────────────────────┐",
-            "    │ NODE       │ TAG │ ROLE   │ SLOT                       │ PIN                    │ PATH                   │",
-            "    ├────────────┼─────┼────────┼────────────────────────────┼────────────────────────┼────────────────────────┤",
-            "    │ sim_isaac  │ v1  │ camera │ rgb_cameras (zero_or_more) │ unpinned               │ sim_isaac/peppy.json5  │",
-            "    │ sim_mujoco │ v1  │ camera │ rgb_cameras (zero_or_more) │ pin aaaaaaaa (current) │ sim_mujoco/peppy.json5 │",
-            "    └────────────┴─────┴────────┴────────────────────────────┴────────────────────────┴────────────────────────┘",
-            "",
-            "Slot clock (sim_clock_link:v1 as follower, zero_or_one): no indexed node plays the other role",
-            "",
-        ]
-        .join("\n");
-        assert_eq!(text, expected, "\n{text}");
-        assert!(
-            !text.contains("No indexed node implements"),
-            "a node is not a thing other nodes implement or consume: {text}"
-        );
-    }
-
-    /// The slot and the pairing it resolves through are tinted like every
-    /// other link id and identity, and the count like every other count.
-    #[test]
-    fn human_output_tints_a_slots_peers_like_every_other_section() {
-        use crate::commands::colors::RESET;
-
-        let text = render_human(&query("sim_rgb_camera:v1"), &node_with_slots(), true, None);
-
-        assert!(
-            text.contains(&format!(
-                "Slot {BINDING_COLOR}engine{RESET} \
-                 ({NODE_COLOR}sim_rgb_camera_link:v1{RESET} as viewer, one) \
-                 can pair with {COUNT_COLOR}2{RESET} indexed nodes"
-            )),
-            "{text}"
-        );
-        assert!(
-            text.contains(&format!(
-                "Slot {BINDING_COLOR}clock{RESET} ({NODE_COLOR}sim_clock_link:v1{RESET} \
-                 as follower, zero_or_one): no indexed node plays the other role"
-            )),
-            "{text}"
-        );
     }
 
     /// Every section, with the published document first, rows aligned
@@ -745,30 +486,15 @@ mod tests {
             "    │ realsense_d4xx   │ v1  │ camera │ unpinned               │ realsense_d4xx/peppy.json5   │",
             "    └──────────────────┴─────┴────────┴────────────────────────┴──────────────────────────────┘",
             "",
-            "Consumed by 1 indexed node",
+            "Consumed by 2 indexed nodes",
             "  https://github.com/Peppy-bot/nodes-hub.git (ref: main):",
-            "    ┌──────────────────┬─────┬──────────────────────┬──────────┬────────────────────────────────────────────┐",
-            "    │ NODE             │ TAG │ SLOT                 │ PIN      │ PATH                                       │",
-            "    ├──────────────────┼─────┼──────────────────────┼──────────┼────────────────────────────────────────────┤",
-            "    │ episode_recorder │ v1  │ camera (one_or_more) │ unpinned │ example_robot/episode_recorder/peppy.json5 │",
-            "    └──────────────────┴─────┴──────────────────────┴──────────┴────────────────────────────────────────────┘",
-            "",
-            "Pairing roles played by 1 indexed node",
-            "  https://github.com/Peppy-bot/nodes-hub.git (ref: main):",
-            "    ┌────────┬─────┬────────┬──────────────────────┬──────────┬────────────────────┐",
-            "    │ NODE   │ TAG │ ROLE   │ SLOT                 │ PIN      │ PATH               │",
-            "    ├────────┼─────┼────────┼──────────────────────┼──────────┼────────────────────┤",
-            "    │ viewer │ v1  │ viewer │ camera (zero_or_one) │ unpinned │ viewer/peppy.json5 │",
-            "    └────────┴─────┴────────┴──────────────────────┴──────────┴────────────────────┘",
-            "",
-            "Observed by 1 indexed node",
-            "  https://github.com/Peppy-bot/nodes-hub.git (ref: main):",
-            "    ┌───────────┬─────┬────────┬─────────────────────┬─────────────────────────────────────────────────┬────────────────────────────────────┐",
-            "    │ NODE      │ TAG │ ROLE   │ SLOT                │ PIN                                             │ PATH                               │",
-            "    ├───────────┼─────┼────────┼─────────────────────┼─────────────────────────────────────────────────┼────────────────────────────────────┤",
-            "    │ dashboard │ v1  │ camera │ watch (zero_or_one) │ pin cccccccc (cached copy in /home/user/mirror) │ dashboard/peppy.json5              │",
-            "    │           │     │        │                     │                                                 │ (shadowed by /home/user/workspace) │",
-            "    └───────────┴─────┴────────┴─────────────────────┴─────────────────────────────────────────────────┴────────────────────────────────────┘",
+            "    ┌──────────────────┬─────┬──────────────────────┬─────────────────────────────────────────────────┬────────────────────────────────────────────┐",
+            "    │ NODE             │ TAG │ SLOT                 │ PIN                                             │ PATH                                       │",
+            "    ├──────────────────┼─────┼──────────────────────┼─────────────────────────────────────────────────┼────────────────────────────────────────────┤",
+            "    │ episode_recorder │ v1  │ camera (one_or_more) │ unpinned                                        │ example_robot/episode_recorder/peppy.json5 │",
+            "    │ dashboard        │ v1  │ watch (zero_or_one)  │ pin cccccccc (cached copy in /home/user/mirror) │ dashboard/peppy.json5                      │",
+            "    │                  │     │                      │                                                 │ (shadowed by /home/user/workspace)         │",
+            "    └──────────────────┴─────┴──────────────────────┴─────────────────────────────────────────────────┴────────────────────────────────────────────┘",
             "",
         ]
         .join("\n");
@@ -867,36 +593,20 @@ mod tests {
             "    │                  │     │        │                    │ ppy.json5         │",
             "    └──────────────────┴─────┴────────┴────────────────────┴───────────────────┘",
             "",
-            "Consumed by 1 indexed node",
+            "Consumed by 2 indexed nodes",
             "  https://github.com/Peppy-bot/nodes-hub.git (ref: main):",
-            "    ┌──────────────────┬─────┬───────────────────┬──────────┬──────────────────┐",
-            "    │ NODE             │ TAG │ SLOT              │ PIN      │ PATH             │",
-            "    ├──────────────────┼─────┼───────────────────┼──────────┼──────────────────┤",
-            "    │ episode_recorder │ v1  │ camera            │ unpinned │ example_robot/ep │",
-            "    │                  │     │ (one_or_more)     │          │ isode_recorder/p │",
-            "    │                  │     │                   │          │ eppy.json5       │",
-            "    └──────────────────┴─────┴───────────────────┴──────────┴──────────────────┘",
-            "",
-            "Pairing roles played by 1 indexed node",
-            "  https://github.com/Peppy-bot/nodes-hub.git (ref: main):",
-            "    ┌────────┬─────┬────────┬───────────────────┬──────────┬───────────────────┐",
-            "    │ NODE   │ TAG │ ROLE   │ SLOT              │ PIN      │ PATH              │",
-            "    ├────────┼─────┼────────┼───────────────────┼──────────┼───────────────────┤",
-            "    │ viewer │ v1  │ viewer │ camera            │ unpinned │ viewer/peppy.json │",
-            "    │        │     │        │ (zero_or_one)     │          │ 5                 │",
-            "    └────────┴─────┴────────┴───────────────────┴──────────┴───────────────────┘",
-            "",
-            "Observed by 1 indexed node",
-            "  https://github.com/Peppy-bot/nodes-hub.git (ref: main):",
-            "    ┌───────────┬─────┬────────┬───────────────┬───────────────┬───────────────┐",
-            "    │ NODE      │ TAG │ ROLE   │ SLOT          │ PIN           │ PATH          │",
-            "    ├───────────┼─────┼────────┼───────────────┼───────────────┼───────────────┤",
-            "    │ dashboard │ v1  │ camera │ watch         │ pin cccccccc  │ dashboard/pep │",
-            "    │           │     │        │ (zero_or_one) │ (cached copy  │ py.json5      │",
-            "    │           │     │        │               │ in            │ (shadowed by  │",
-            "    │           │     │        │               │ /home/user/mi │ /home/user/wo │",
-            "    │           │     │        │               │ rror)         │ rkspace)      │",
-            "    └───────────┴─────┴────────┴───────────────┴───────────────┴───────────────┘",
+            "    ┌─────────────────┬─────┬────────────────┬────────────────┬────────────────┐",
+            "    │ NODE            │ TAG │ SLOT           │ PIN            │ PATH           │",
+            "    ├─────────────────┼─────┼────────────────┼────────────────┼────────────────┤",
+            "    │ episode_recorde │ v1  │ camera         │ unpinned       │ example_robot/ │",
+            "    │ r               │     │ (one_or_more)  │                │ episode_record │",
+            "    │                 │     │                │                │ er/peppy.json5 │",
+            "    │ dashboard       │ v1  │ watch          │ pin cccccccc   │ dashboard/pepp │",
+            "    │                 │     │ (zero_or_one)  │ (cached copy   │ y.json5        │",
+            "    │                 │     │                │ in             │ (shadowed by   │",
+            "    │                 │     │                │ /home/user/mir │ /home/user/wor │",
+            "    │                 │     │                │ ror)           │ kspace)        │",
+            "    └─────────────────┴─────┴────────────────┴────────────────┴────────────────┘",
             "",
         ]
         .join("\n");
@@ -1055,16 +765,16 @@ mod tests {
         );
     }
 
-    /// Both namespaces are reported when the identity is published as a
-    /// contract and as a pairing, and a pair nobody uses says so once.
+    /// Both documents are reported when a contract and a node share the
+    /// identity, and the contract nobody uses says so once.
     #[test]
     fn human_output_names_both_published_documents() {
-        let pairing = published(1002, CONTRACTS, "pairings/rgb_camera.json5", 'd');
+        let camera = published(1000, HUB, "rgb_camera/peppy.json5", 'd');
         let outcome = shown(
             vec![empty_report()],
             vec![
+                matched(RepoItemKind::Node, "rgb_camera", "v1", camera),
                 matched(RepoItemKind::Contract, "rgb_camera", "v1", contract()),
-                matched(RepoItemKind::Pairing, "rgb_camera", "v1", pairing),
             ],
         );
 
@@ -1075,13 +785,13 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.contains("  pairing rgb_camera:v1 published by https://github.com/Peppy-bot/contracts-hub.git (ref: main) at pairings/rgb_camera.json5 (sha256 dddd"),
+            text.contains("  node rgb_camera:v1 published by https://github.com/Peppy-bot/nodes-hub.git (ref: main) at rgb_camera/peppy.json5 (sha256 dddd"),
             "{text}"
         );
-        assert!(
-            text.contains(
-                "No indexed node implements, consumes, participates in, or observes `rgb_camera:v1`"
-            ),
+        assert_eq!(
+            text.matches("No indexed node implements or consumes `rgb_camera:v1`")
+                .count(),
+            1,
             "{text}"
         );
         assert!(!text.contains("nothing in any configured"), "{text}");
@@ -1164,18 +874,18 @@ mod tests {
     fn human_output_prints_a_block_per_matched_identity() {
         let mut second = empty_report();
         second.name = "sim_rgb_camera_link".to_owned();
-        let mut pairing = matched(
-            RepoItemKind::Pairing,
+        let mut link = matched(
+            RepoItemKind::Contract,
             "sim_rgb_camera_link",
             "v1",
             published(1002, CONTRACTS, "cameras/sim_rgb_camera_link.json5", 'd'),
         );
-        pairing.exact = false;
+        link.exact = false;
         let outcome = shown(
             vec![empty_report(), second],
             vec![
                 matched(RepoItemKind::Contract, "rgb_camera", "v1", contract()),
-                pairing,
+                link,
             ],
         );
 
@@ -1189,15 +899,13 @@ mod tests {
                  cameras/rgb_camera.json5 (sha256 {a})\n\
                  \n\
                  \x20   What rgb_camera is.\n\
-                 \nNo indexed node implements, consumes, participates in, or observes \
-                 `rgb_camera:v1`\n\
+                 \nNo indexed node implements or consumes `rgb_camera:v1`\n\
                  \n\
-                 \x20 pairing sim_rgb_camera_link:v1 published by {CONTRACTS} at \
+                 \x20 contract sim_rgb_camera_link:v1 published by {CONTRACTS} at \
                  cameras/sim_rgb_camera_link.json5 (sha256 {d})\n\
                  \n\
                  \x20   What sim_rgb_camera_link is.\n\
-                 \nNo indexed node implements, consumes, participates in, or observes \
-                 `sim_rgb_camera_link:v1`\n",
+                 \nNo indexed node implements or consumes `sim_rgb_camera_link:v1`\n",
                 a = sha('a'),
                 d = sha('d'),
             ),
@@ -1259,14 +967,11 @@ mod tests {
         assert_eq!(implementers[1]["pin"]["status"], "unpinned");
 
         assert_eq!(report["consumers"][0]["cardinality"], "one_or_more");
-        assert_eq!(report["participants"][0]["role"], "viewer");
-        assert_eq!(report["participants"][0]["cardinality"], "zero_or_one");
-
-        let observer = &report["observers"][0];
-        assert_eq!(observer["cardinality"], "zero_or_one");
-        assert_eq!(observer["node"]["shadowed_by"], "/home/user/workspace");
+        let dashboard = &report["consumers"][1];
+        assert_eq!(dashboard["cardinality"], "zero_or_one");
+        assert_eq!(dashboard["node"]["shadowed_by"], "/home/user/workspace");
         assert_eq!(
-            observer["pin"],
+            dashboard["pin"],
             serde_json::json!({
                 "status": "resolvable",
                 "repo_id": 7,
@@ -1275,49 +980,10 @@ mod tests {
             })
         );
 
-        assert_eq!(
-            report["pairing_slots"],
-            serde_json::json!([]),
-            "a contract declares no slots of its own"
-        );
-
         let digest = sha('a');
         let text = render_json(&query(&format!("rgb_camera:v1@{digest}")), &full());
         let doc: serde_json::Value = serde_json::from_str(&text).expect("valid JSON");
         assert_eq!(doc["query"]["sha256"], digest);
-    }
-
-    /// A node's JSON carries its pairing slots in manifest order, each
-    /// with the pairing it resolves through and its peers as full
-    /// participant records; a slot with no peer keeps its entry.
-    #[test]
-    fn json_output_carries_a_nodes_pairing_slots() {
-        let text = render_json(&query("sim_rgb_camera:v1"), &node_with_slots());
-
-        let doc: serde_json::Value = serde_json::from_str(&text).expect("valid JSON");
-        let slots = doc["reports"][0]["pairing_slots"]
-            .as_array()
-            .expect("array");
-        assert_eq!(slots.len(), 2);
-        assert_eq!(slots[0]["link_id"], "engine");
-        assert_eq!(
-            slots[0]["pairing"],
-            serde_json::json!({ "name": "sim_rgb_camera_link", "tag": "v1" })
-        );
-        assert_eq!(slots[0]["role"], "viewer");
-        assert_eq!(slots[0]["cardinality"], "one");
-        let peers = slots[0]["peers"].as_array().expect("array");
-        assert_eq!(peers.len(), 2);
-        assert_eq!(peers[0]["node"]["node_name"], "sim_isaac");
-        assert_eq!(peers[0]["role"], "camera");
-        assert_eq!(peers[0]["link_id"], "rgb_cameras");
-        assert_eq!(peers[0]["cardinality"], "zero_or_more");
-        assert!(peers[0]["sha256"].is_null());
-        assert_eq!(peers[0]["pin"]["status"], "unpinned");
-        assert_eq!(peers[1]["pin"], serde_json::json!({ "status": "current" }));
-        assert_eq!(slots[1]["link_id"], "clock");
-        assert_eq!(slots[1]["cardinality"], "zero_or_one");
-        assert_eq!(slots[1]["peers"], serde_json::json!([]));
     }
 
     /// An unusable pin's JSON carries the reason a sync would print.

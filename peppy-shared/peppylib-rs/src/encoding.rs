@@ -1,10 +1,7 @@
 pub mod binding_update;
 pub mod endpoints;
 pub mod health;
-pub mod observation_update;
-pub mod peer_update;
 pub mod ready;
-pub mod slot_update;
 mod wire_message;
 
 use crate::error::Result;
@@ -172,20 +169,8 @@ pub(crate) fn read_producer(
     ))
 }
 
-/// A slot's `link_id` from its text field, held to the wire's `link_id` rule.
-pub(crate) fn read_link_id(
-    field: ::capnp::Result<::capnp::text::Reader<'_>>,
-    codec: &str,
-    name: &str,
-) -> Result<String> {
-    let text = read_text(field, codec, name)?;
-    pmi::Segment::try_link_id(&text).map_err(|e| field_error(codec, name, e))?;
-    Ok(text)
-}
-
 /// Reads a capnp text field into an owned `String`, labeling errors with the
-/// owning codec and schema field name. Crate-internal: shared by the framework
-/// service codecs (`peer_update`, `observation_update`, `binding_update`).
+/// owning codec and schema field name.
 pub(crate) fn read_text(
     field: ::capnp::Result<::capnp::text::Reader<'_>>,
     codec: &str,

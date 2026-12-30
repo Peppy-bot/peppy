@@ -1748,9 +1748,9 @@ def test_publish_keeps_a_hub_tag_already_at_the_recorded_commit(
     # An earlier attempt, or an earlier run of v0.3.0, tagged two hubs.
     github.add_hub_tag("mcp-hub", HUB_TAG, HUB_COMMITS["mcp-hub"], annotated=True)
     github.add_hub_tag(
-        "pairings-hub", HUB_TAG, HUB_COMMITS["pairings-hub"], annotated=False
+        "contracts-hub", HUB_TAG, HUB_COMMITS["contracts-hub"], annotated=False
     )
-    kept = {hub: dict(github.hub_tags[hub]) for hub in ("mcp-hub", "pairings-hub")}
+    kept = {hub: dict(github.hub_tags[hub]) for hub in ("mcp-hub", "contracts-hub")}
 
     publish()
 

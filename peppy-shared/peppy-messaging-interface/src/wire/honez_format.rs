@@ -10,9 +10,9 @@
 use crate::call_proof::{CallProof, CallProofDecodeError, SignedCall};
 use crate::types::{ClientPresence, CoreNodePresence, Payload, PresenceScope};
 use crate::wire::{
-    ActionWireReceiver, ActionWireSender, PairingRecipient, Segment, SenderTarget, ServiceKind,
-    ServiceWireReceiver, ServiceWireSender, SubscriptionRecipient, TopicPublishKey, TopicRecipient,
-    TopicWireReceiver, TopicWireSender, WireDevice, WirePeer,
+    ActionWireReceiver, ActionWireSender, Segment, SenderTarget, ServiceKind, ServiceWireReceiver,
+    ServiceWireSender, SubscriptionRecipient, TopicPublishKey, TopicRecipient, TopicWireReceiver,
+    TopicWireSender, WireDevice,
 };
 use config::runtime::{EndpointRef, ProducerRef};
 use config::write_access::TurnId;
@@ -24,10 +24,6 @@ pub(super) const SINGLE_CHUNK_WILDCARD: &str = "*";
 /// The segment that marks a topic key expression, after the four addressing
 /// slots.
 const TOPIC_ROOT: &str = "topic";
-
-/// How many segments a topic publish key expression has before the
-/// `link_id` of the recipient that a pairing emission adds.
-const TOPIC_PUBLISH_SEGMENTS: usize = 10;
 
 /// The value of an addressing slot the caller pinned, or the single-chunk
 /// wildcard when it left the slot open.
@@ -63,8 +59,7 @@ impl HonezWireFormat {
     /// `*/{caller_core}/*/{caller_inst}/topic/{discriminator}/{name}/{tag}/{link_id}/{topic}`:
     /// `caller_core` is segment index 1, `caller_inst` is segment index 3,
     /// `link_id` is segment index 8. The `link_id` segment is surfaced so a
-    /// consumer can tell which slot of a producer published the message
-    /// (peppylib's pairing slot streams match on it).
+    /// consumer can tell which endpoint of a producer published the message.
     pub(crate) fn parse_topic_keyexpr(
         keyexpr: &str,
     ) -> Result<ParsedTopicKey, HonezWireParseError> {
@@ -88,46 +83,31 @@ impl HonezWireFormat {
         })
     }
 
-    /// `{to_core|*}/{as_core}/{to_inst|*}/{as_inst}/topic/{discriminator}/{name}/{tag}/{link_id}/{as_topic}`,
-    /// with `/{to_link_id}` appended on a pairing emission, which names its
-    /// peer. The recipient slots are the ones a subscriber pins as its own,
-    /// so a pairing emission reaches its one peer and the observers of the
-    /// slot, the emission of a consumer of a contract reaches its one device
-    /// and the readers of that device, and every other emission reaches
-    /// whoever subscribes.
+    /// `{to_core|*}/{as_core}/{to_inst|*}/{as_inst}/topic/{discriminator}/{name}/{tag}/{link_id}/{as_topic}`.
+    /// The recipient slots are the ones a subscriber pins as its own, so the
+    /// emission of a consumer of a contract reaches its one device and the
+    /// readers of that device, and every other emission reaches whoever
+    /// subscribes.
     pub(crate) fn topic_publish(s: &TopicWireSender) -> String {
         let (discriminator, name, tag) = target_segments(Some(&s.as_target));
         let (to_core, to_inst) = match &s.recipient {
-            TopicRecipient::Peer(peer) => (peer.core_node.as_str(), peer.instance_id.as_str()),
             TopicRecipient::Device(device) => {
                 (device.core_node.as_str(), device.instance_id.as_str())
             }
             TopicRecipient::Subscribers => (SINGLE_CHUNK_WILDCARD, SINGLE_CHUNK_WILDCARD),
         };
-        let key = format!(
+        format!(
             "{to_core}/{}/{to_inst}/{}/topic/{discriminator}/{name}/{tag}/{}/{}",
             s.as_core_node, s.as_instance_id, s.link_id, s.as_topic_name,
-        );
-        match &s.recipient {
-            TopicRecipient::Peer(peer) => format!("{key}/{}", peer.link_id),
-            TopicRecipient::Device(_) | TopicRecipient::Subscribers => key,
-        }
+        )
     }
 
     /// Reads every part of a topic publish key expression. Inverse of
     /// [`Self::topic_publish`], and `None` for any other shape: a key with
     /// another count of segments, a wildcard where a publisher writes a
-    /// value, a peer on a target that is not a pairing, none on one that is,
-    /// or a device on a target that is not a contract.
+    /// value, or a device on a target that is not a contract.
     pub(crate) fn parse_topic_publish(keyexpr: &str) -> Option<TopicPublishKey> {
         let segments: Vec<&str> = keyexpr.split('/').collect();
-        let (shape, to_link_id) = match segments.as_slice() {
-            [shape @ .., to_link_id] if shape.len() == TOPIC_PUBLISH_SEGMENTS => {
-                (shape, Some(*to_link_id))
-            }
-            shape if shape.len() == TOPIC_PUBLISH_SEGMENTS => (shape, None),
-            _ => return None,
-        };
         let [
             to_core,
             as_core,
@@ -139,32 +119,29 @@ impl HonezWireFormat {
             tag,
             link_id,
             topic,
-        ] = shape
+        ] = segments.as_slice()
         else {
             return None;
         };
         let target = SenderTarget::from_discriminator(discriminator, name, tag)?;
         let endpoint = match target {
             SenderTarget::Contract(_) => Some(EndpointRef::from_wire_segment(link_id).ok()?),
-            SenderTarget::Node(_) | SenderTarget::Pairing(_) => None,
+            SenderTarget::Node(_) => None,
         };
         let mut producer = ProducerRef::new(*as_core, *as_inst);
-        let recipient = match (&target, to_link_id) {
-            (SenderTarget::Pairing(_), Some(to_link_id)) => {
-                TopicRecipient::Peer(WirePeer::new(to_core, to_inst, to_link_id).ok()?)
-            }
-            (SenderTarget::Contract(_) | SenderTarget::Node(_), None)
-                if *to_core == SINGLE_CHUNK_WILDCARD && *to_inst == SINGLE_CHUNK_WILDCARD =>
-            {
+        let is_for_subscribers =
+            *to_core == SINGLE_CHUNK_WILDCARD && *to_inst == SINGLE_CHUNK_WILDCARD;
+        let recipient = match &target {
+            _ if is_for_subscribers => {
                 producer.endpoint = endpoint;
                 TopicRecipient::Subscribers
             }
-            (SenderTarget::Contract(_), None) => {
+            SenderTarget::Contract(_) => {
                 let mut device = ProducerRef::new(*to_core, *to_inst);
                 device.endpoint = endpoint;
                 TopicRecipient::Device(WireDevice::new(&device).ok()?)
             }
-            _ => return None,
+            SenderTarget::Node(_) => return None,
         };
         let is_written = |segment: &str| Segment::is_valid(segment);
         if !is_written(as_core) || !is_written(as_inst) || !is_written(topic) {
@@ -179,48 +156,26 @@ impl HonezWireFormat {
         })
     }
 
-    /// `{as_core}/{from_core|*}/{as_inst}/{from_inst|*}/topic/{discriminator|*}/{name|*}/{tag|*}/{link_id|*}/{to_topic}`,
-    /// with `/{own_link_id}` appended by a paired subscription, the recipient
-    /// slots and that trailing segment filled with the peer's by an
-    /// observation pinned to a pair, and wildcarded by an observing one. The
-    /// recipient slots hold the device in a subscription to what the consumers
-    /// of a contract emit to it.
+    /// `{as_core}/{from_core|*}/{as_inst}/{from_inst|*}/topic/{discriminator|*}/{name|*}/{tag|*}/{link_id|*}/{to_topic}`.
+    /// The recipient slots hold the device in a subscription to what the
+    /// consumers of a contract emit to it.
     pub(crate) fn topic_subscribe(r: &TopicWireReceiver) -> String {
         let from_core = pinned_or_wildcard(r.from_core_node.as_ref());
         let from_inst = pinned_or_wildcard(r.from_instance_id.as_ref());
         let (discriminator, name, tag) = target_segments(r.from_target.as_ref());
         let link_id = pinned_or_wildcard(r.from_link_id.as_ref());
         let (as_core, as_inst) = match &r.recipient {
-            SubscriptionRecipient::Pairing(PairingRecipient::Any) => {
-                (SINGLE_CHUNK_WILDCARD, SINGLE_CHUNK_WILDCARD)
-            }
-            SubscriptionRecipient::Pairing(PairingRecipient::Peer(peer)) => {
-                (peer.core_node.as_str(), peer.instance_id.as_str())
-            }
             SubscriptionRecipient::Device(device) => {
                 (device.core_node.as_str(), device.instance_id.as_str())
             }
-            SubscriptionRecipient::Pairing(PairingRecipient::Slot(_))
-            | SubscriptionRecipient::Subscribers => {
+            SubscriptionRecipient::Subscribers => {
                 (r.as_core_node.as_str(), r.as_instance_id.as_str())
             }
         };
-        let key = format!(
+        format!(
             "{as_core}/{from_core}/{as_inst}/{from_inst}/topic/{discriminator}/{name}/{tag}/{link_id}/{}",
             r.to_topic,
-        );
-        match &r.recipient {
-            SubscriptionRecipient::Pairing(PairingRecipient::Slot(own_link_id)) => {
-                format!("{key}/{own_link_id}")
-            }
-            SubscriptionRecipient::Pairing(PairingRecipient::Peer(peer)) => {
-                format!("{key}/{}", peer.link_id)
-            }
-            SubscriptionRecipient::Pairing(PairingRecipient::Any) => {
-                format!("{key}/{SINGLE_CHUNK_WILDCARD}")
-            }
-            SubscriptionRecipient::Device(_) | SubscriptionRecipient::Subscribers => key,
-        }
+        )
     }
 
     // ─── Services ─────────────────────────────────────────────────────────

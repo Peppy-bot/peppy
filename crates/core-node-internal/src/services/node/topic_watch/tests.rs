@@ -1,6 +1,5 @@
 use super::*;
 use config::node::NodeConfigParser;
-use config::runtime::PairedPeer;
 use core_node_api::encoding::{NodePublisherStats, NodeSourceStats};
 
 const SECOND_NS: u64 = 1_000_000_000;
@@ -263,9 +262,9 @@ fn a_flagged_topic_whose_stream_starts_again_stays_flagged_until_it_is_at_its_ra
 // ─── The topics of an instance ───────────────────────────────────────────
 
 /// An arm driver that declares one topic itself, implements the contract
-/// `arm:v1`, plays `follower` in the pairing `arm_link:v1`, and reads a
-/// topic of a node, of a contract, of its pairing and of a pairing it
-/// observes.
+/// `arm:v1`, writes to the devices of the contract `gripper:v1`, and reads a
+/// topic of a node, of the grippers, of the writers of its arm and of a
+/// contract it only reads.
 const ARM_DRIVER: &str = r#"{
     peppy_schema: "node/v1",
     manifest: {
@@ -275,9 +274,10 @@ const ARM_DRIVER: &str = r#"{
         implements: [{ name: "arm", tag: "v1", link_id: "arm" }],
         depends_on: {
             nodes: [{ name: "uvc_camera", tag: "v2", link_id: "camera" }],
-            contracts: [{ name: "gripper", tag: "v1", link_id: "gripper" }],
-            pairings: [{ name: "arm_link", tag: "v1", role: "follower", link_id: "link" }],
-            pairing_observers: [{ name: "teleop", tag: "v1", role: "leader", link_id: "watch" }],
+            contracts: [
+                { name: "gripper", tag: "v1", link_id: "gripper", cardinality: "zero_or_more" },
+                { name: "teleop", tag: "v1", link_id: "watch" },
+            ],
         },
     },
     interfaces: {
@@ -288,13 +288,13 @@ const ARM_DRIVER: &str = r#"{
                 { name: "events", description: "A test member." },
                 { link_id: "arm", name: "joint_state" },
                 { link_id: "arm", name: "wrench", rate_hz: "${parameters:wrench_rate_hz}" },
-                { link_id: "link", name: "state" },
+                { link_id: "gripper", name: "command" },
             ],
             consumes: [
                 { link_id: "camera", name: "frames" },
                 { link_id: "gripper", name: "width" },
-                { link_id: "link", name: "command" },
-                { link_id: "watch", name: "command" },
+                { link_id: "arm", name: "effort" },
+                { link_id: "watch", name: "pose" },
             ],
         },
     },
@@ -315,14 +315,13 @@ const ARM_CONTRACT: &str = r#"{
     ] },
 }"#;
 
-const ARM_LINK_PAIRING: &str = r#"{
-    peppy_schema: "pairing/v1",
-    manifest: { name: "arm_link", tag: "v1", description: ["A test pairing."] },
-    roles: ["leader", "follower"],
-    topics: [
-        { emitted_by: "follower", name: "state", description: "A test topic.", rate_hz: 250 },
-        { emitted_by: "leader", name: "command", description: "A test topic." },
-    ],
+const GRIPPER_CONTRACT: &str = r#"{
+    peppy_schema: "contract/v1",
+    manifest: { name: "gripper", tag: "v1", description: ["A test contract."] },
+    interfaces: { topics: [
+        { name: "width", description: "A test topic." },
+        { name: "command", description: "A test topic.", emitted_by: "consumer", rate_hz: 250 },
+    ] },
 }"#;
 
 fn arm_driver() -> NodeConfig {
@@ -332,7 +331,7 @@ fn arm_driver() -> NodeConfig {
 fn document_rates() -> DocumentRates {
     let mut rates = DocumentRates::default();
     rates.add(PinKind::Contract, "arm", "v1", ARM_CONTRACT);
-    rates.add(PinKind::Pairing, "arm_link", "v1", ARM_LINK_PAIRING);
+    rates.add(PinKind::Contract, "gripper", "v1", GRIPPER_CONTRACT);
     rates
 }
 
@@ -370,7 +369,7 @@ fn declared(topics: &InstanceTopics) -> Vec<(String, Option<f64>)> {
 }
 
 #[test]
-fn each_emitted_topic_belongs_to_the_node_a_contract_or_a_pairing() {
+fn each_emitted_topic_belongs_to_the_node_or_to_a_contract() {
     let topics = arm_topics("{fps: 30, wrench_rate_hz: 1000}", "[]");
     assert_eq!(
         declared(&topics),
@@ -380,7 +379,7 @@ fn each_emitted_topic_belongs_to_the_node_a_contract_or_a_pairing() {
             ("events".to_owned(), None),
             ("joint_state (contract arm:v1)".to_owned(), Some(100.0)),
             ("wrench (contract arm:v1)".to_owned(), Some(1000.0)),
-            ("state (pairing arm_link:v1)".to_owned(), Some(250.0)),
+            ("command (contract gripper:v1)".to_owned(), Some(250.0)),
         ]
     );
     let at_the_arm = Recipients::ReadersAt("arm".parse().expect("an endpoint"));
@@ -397,7 +396,7 @@ fn each_emitted_topic_belongs_to_the_node_a_contract_or_a_pairing() {
             &Recipients::Subscribers,
             &at_the_arm,
             &at_the_arm,
-            &Recipients::PeersOf("link".to_owned()),
+            &Recipients::DevicesOf("gripper".to_owned()),
         ]
     );
 }
@@ -412,7 +411,7 @@ fn the_launcher_then_the_node_then_the_document_gives_the_rate() {
             { name: "frames", rate_hz: 15 },
             { name: "events", rate_hz: 1 },
             { link_id: "arm", name: "wrench", rate_hz: 200 },
-            { link_id: "link", name: "state", rate_hz: 50 },
+            { link_id: "gripper", name: "command", rate_hz: 50 },
         ]"#,
     );
     assert_eq!(
@@ -423,7 +422,7 @@ fn the_launcher_then_the_node_then_the_document_gives_the_rate() {
             ("events".to_owned(), Some(1.0)),
             ("joint_state (contract arm:v1)".to_owned(), Some(100.0)),
             ("wrench (contract arm:v1)".to_owned(), Some(200.0)),
-            ("state (pairing arm_link:v1)".to_owned(), Some(50.0)),
+            ("command (contract gripper:v1)".to_owned(), Some(50.0)),
         ]
     );
 }
@@ -461,7 +460,7 @@ fn a_document_that_states_no_rate_leaves_its_topics_unchecked() {
             "events",
             "joint_state (contract arm:v1)",
             "wrench (contract arm:v1)",
-            "state (pairing arm_link:v1)"
+            "command (contract gripper:v1)"
         ]
     );
 }
@@ -477,7 +476,7 @@ fn each_consumed_topic_is_a_topic_of_what_its_link_names() {
                 "{} (node {}:{})",
                 topic.name.topic, topic.name.owner_name, topic.name.owner_tag
             ),
-            TopicOwnerKind::Contract | TopicOwnerKind::Pairing => topic.name.to_string(),
+            TopicOwnerKind::Contract => topic.name.to_string(),
         })
         .collect();
     assert_eq!(
@@ -485,19 +484,18 @@ fn each_consumed_topic_is_a_topic_of_what_its_link_names() {
         vec![
             "frames (node uvc_camera:v2)",
             "width (contract gripper:v1)",
-            "command (pairing arm_link:v1)",
-            "command (pairing teleop:v1)",
+            "effort (contract arm:v1)",
+            "pose (contract teleop:v1)",
         ]
     );
 }
 
 #[test]
-fn only_a_contract_and_a_pairing_document_declare_rates() {
+fn only_a_contract_document_declares_rates() {
     let mut rates = DocumentRates::default();
     rates.add(PinKind::Node, "arm", "v1", ARM_CONTRACT);
     rates.add(PinKind::McpExposure, "arm", "v1", ARM_CONTRACT);
     rates.add(PinKind::Contract, "arm", "v1", "not a document");
-    rates.add(PinKind::Pairing, "arm_link", "v1", "not a document");
     assert!(rates.0.is_empty());
 }
 
@@ -505,8 +503,8 @@ fn only_a_contract_and_a_pairing_document_declare_rates() {
 
 const JOINT_STATE_KEY: &str = "*/core_a/*/arm_1/topic/contract/arm/v1/arm/joint_state";
 const DIAGNOSTICS_KEY: &str = "*/core_a/*/arm_1/topic/node/arm_driver/v1/_/diagnostics";
-const STATE_TO_LEADER_KEY: &str =
-    "core_b/core_a/leader_1/arm_1/topic/pairing/arm_link/v1/link/state/out";
+const COMMAND_TO_GRIPPER_KEY: &str =
+    "core_b/core_a/gripper_1/arm_1/topic/contract/gripper/v1/gripper/command";
 const FRAMES_OF_THE_ARM_KEY: &str = "*/core_a/*/arm_1/topic/node/arm_driver/v1/_/frames";
 const WRENCH_KEY: &str = "*/core_a/*/arm_1/topic/contract/arm/v1/arm/wrench";
 
@@ -520,34 +518,26 @@ fn arm_watch() -> InstanceWatch {
     )
 }
 
-/// The pairing slot `link` of the arm, which holds `peers`: each one an
-/// instance on a core node, with the `link_id` of its own slot.
-fn link_slot(peers: &[(&str, &str, &str)]) -> SlotLinks {
-    let pairing_slots = BTreeMap::from([(
-        "link".to_owned(),
-        SerializedPairingSlot {
-            pairing_name: "arm_link".to_owned(),
-            pairing_tag: "v1".to_owned(),
-            role: "follower".to_owned(),
-            peers: peers
-                .iter()
-                .map(|(core_node, instance_id, link_id)| PairedPeer {
-                    peer: ProducerRef::new(*core_node, *instance_id),
-                    peer_link_id: (*link_id).to_owned(),
-                    copy: None,
-                })
-                .collect(),
-            cardinality: config::node::Cardinality::default(),
-        },
-    )]);
+/// The writer slot `gripper` of the arm, which holds `grippers`: each one an
+/// instance on a core node.
+fn gripper_slot(grippers: &[(&str, &str)]) -> SlotLinks {
+    let devices: Vec<ProducerRef> = grippers
+        .iter()
+        .map(|(core_node, instance_id)| {
+            ProducerRef::new(*core_node, *instance_id).at("gripper".parse().unwrap())
+        })
+        .collect();
     SlotLinks {
-        pairing_slots,
+        slot_bindings: SlotBindings::from([(
+            "gripper".to_owned(),
+            devices.try_into().expect("one endpoint each"),
+        )]),
         ..SlotLinks::default()
     }
 }
 
-fn no_peer() -> SlotLinks {
-    link_slot(&[])
+fn no_device() -> SlotLinks {
+    SlotLinks::default()
 }
 
 fn publisher(keyexpr: &str, published: u64) -> NodePublisherStats {
@@ -587,7 +577,7 @@ fn publish_for(
                     publisher(DIAGNOSTICS_KEY, second * 2),
                 ],
             );
-            watch.observe(&answer, &no_peer())
+            watch.observe(&answer, &no_device())
         })
         .collect()
 }
@@ -714,7 +704,7 @@ fn the_published_topics_carry_the_count_the_rate_and_the_check_of_each_key() {
         ("arm_1", "arm_driver", "v1")
     );
     assert_eq!(joint_state.endpoint, Some("arm".parse().unwrap()));
-    assert_eq!(joint_state.to_peer, None);
+    assert_eq!(joint_state.to_device, None);
     assert_eq!(joint_state.published, 800);
     assert_eq!(joint_state.rate_hz, Some(measured(100.0)));
     assert_eq!(joint_state.check, RateCheck::OnRate(hertz(100.0)));
@@ -786,11 +776,11 @@ fn a_command_has_one_key_for_each_device_of_its_slot() {
         }
         let published = watch.published_topics();
         assert_eq!(published.len(), 1, "{published:?}");
-        assert_eq!(published[0].to_peer.as_ref(), Some(&device));
+        assert_eq!(published[0].to_device.as_ref(), Some(&device));
         assert!(published[0].keyexpr.starts_with("core_b/core_a/arm_1/"));
         assert_eq!(published[0].check, check, "{write_access}");
 
-        watch.observe(&answer_at(8, Vec::new()), &no_peer());
+        watch.observe(&answer_at(8, Vec::new()), &no_device());
         assert!(watch.published_topics().is_empty(), "the device left");
     }
 }
@@ -886,52 +876,52 @@ fn a_topic_of_named_endpoints_is_judged_at_each_linked_one() {
     assert_eq!(left, ["own"], "nothing is linked to the named ones");
 }
 
-/// A slot with no peer publishes nothing, so its pairing topic has no key and
-/// is not flagged. Once the slot holds a peer, the topic is published to that
-/// peer, and a silent one is flagged after one window.
+/// A writer slot with no device publishes nothing, so its topic has no key and
+/// is not flagged. Once the slot holds a device, the topic is published to that
+/// device, and a silent one is flagged after one window.
 #[test]
-fn a_pairing_topic_is_judged_only_while_its_slot_holds_a_peer() {
+fn a_command_is_judged_only_while_its_slot_holds_a_device() {
     let mut watch = arm_watch();
     for second in 0..8 {
-        watch.observe(&answer_at(second, Vec::new()), &no_peer());
+        watch.observe(&answer_at(second, Vec::new()), &no_device());
     }
     assert!(
         !watch
             .published_topics()
             .iter()
-            .any(|topic| topic.name.owner_kind == TopicOwnerKind::Pairing),
-        "no peer: no key"
+            .any(|topic| topic.name.topic == "command"),
+        "no device: no key"
     );
 
-    let paired = link_slot(&[("core_b", "leader_1", "out")]);
+    let linked = gripper_slot(&[("core_b", "gripper_1")]);
     let mut changes = Vec::new();
     for second in 8..14 {
-        changes.extend(watch.observe(&answer_at(second, Vec::new()), &paired));
+        changes.extend(watch.observe(&answer_at(second, Vec::new()), &linked));
     }
-    let to_leader = published_on(&watch, STATE_TO_LEADER_KEY);
+    let to_gripper = published_on(&watch, COMMAND_TO_GRIPPER_KEY);
     assert_eq!(
-        to_leader.to_peer,
-        Some(ProducerRef::new("core_b", "leader_1"))
+        to_gripper.to_device,
+        Some(ProducerRef::new("core_b", "gripper_1").at("gripper".parse().unwrap()))
     );
-    assert_eq!(to_leader.check, RateCheck::BelowRate(hertz(250.0)));
+    assert_eq!(to_gripper.check, RateCheck::BelowRate(hertz(250.0)));
     let flagged: Vec<&str> = changes
         .iter()
         .map(|change| change.flagged.topic.as_str())
         .collect();
     assert_eq!(
         flagged,
-        vec!["state (pairing arm_link:v1) to leader_1@core_b"]
+        vec!["command (contract gripper:v1) to gripper_1/gripper@core_b"]
     );
 
-    // The peer leaves: the key is forgotten, and its flag with it. The
+    // The device leaves: the key is forgotten, and its flag with it. The
     // change says so, as the topic did not recover.
-    let unpaired = watch.observe(&answer_at(14, Vec::new()), &no_peer());
+    let unlinked = watch.observe(&answer_at(14, Vec::new()), &no_device());
     assert_eq!(
-        unpaired,
+        unlinked,
         vec![TopicRateChange {
-            edge: RateEdge::PeerLeft,
+            edge: RateEdge::RecipientLeft,
             flagged: FlaggedTopic {
-                topic: "state (pairing arm_link:v1) to leader_1@core_b".to_owned(),
+                topic: "command (contract gripper:v1) to gripper_1/gripper@core_b".to_owned(),
                 declared_hz: hertz(250.0),
                 measured_hz: MeasuredHz::ZERO,
             },
@@ -941,54 +931,54 @@ fn a_pairing_topic_is_judged_only_while_its_slot_holds_a_peer() {
         !watch
             .flagged()
             .iter()
-            .any(|flagged| flagged.topic.starts_with("state"))
+            .any(|flagged| flagged.topic.starts_with("command"))
     );
     assert_eq!(
-        watch.observe(&answer_at(15, Vec::new()), &no_peer()),
+        watch.observe(&answer_at(15, Vec::new()), &no_device()),
         Vec::new(),
-        "one change for the peer that left"
+        "one change for the device that left"
     );
 }
 
-/// A peer that leaves while its topic is at its rate changes nothing.
+/// A device that leaves while its topic is at its rate changes nothing.
 #[test]
-fn a_peer_that_leaves_a_topic_at_its_rate_gives_no_change() {
+fn a_device_that_leaves_a_topic_at_its_rate_gives_no_change() {
     let mut watch = arm_watch();
-    let paired = link_slot(&[("core_b", "leader_1", "out")]);
+    let linked = gripper_slot(&[("core_b", "gripper_1")]);
     let at_their_rates = |second: u64| {
         answer_at(
             second,
             vec![
                 publisher(JOINT_STATE_KEY, second * 100),
                 publisher(DIAGNOSTICS_KEY, second * 2),
-                publisher(STATE_TO_LEADER_KEY, second * 250),
+                publisher(COMMAND_TO_GRIPPER_KEY, second * 250),
                 publisher(FRAMES_OF_THE_ARM_KEY, second * 30),
                 publisher(WRENCH_KEY, second * 1000),
             ],
         )
     };
     for second in 0..8 {
-        assert_eq!(watch.observe(&at_their_rates(second), &paired), Vec::new());
+        assert_eq!(watch.observe(&at_their_rates(second), &linked), Vec::new());
     }
     assert_eq!(
-        published_on(&watch, STATE_TO_LEADER_KEY).check,
+        published_on(&watch, COMMAND_TO_GRIPPER_KEY).check,
         RateCheck::OnRate(hertz(250.0))
     );
-    assert_eq!(watch.observe(&at_their_rates(8), &no_peer()), Vec::new());
+    assert_eq!(watch.observe(&at_their_rates(8), &no_device()), Vec::new());
 }
 
 #[test]
-fn a_slot_with_two_peers_publishes_its_topic_on_one_key_for_each() {
+fn a_slot_with_two_devices_publishes_its_topic_on_one_key_for_each() {
     let mut watch = arm_watch();
-    let paired = link_slot(&[("core_b", "leader_1", "out"), ("core_a", "leader_2", "out")]);
-    watch.observe(&answer_at(0, Vec::new()), &paired);
-    let peers: Vec<String> = watch
+    let linked = gripper_slot(&[("core_b", "gripper_1"), ("core_a", "gripper_2")]);
+    watch.observe(&answer_at(0, Vec::new()), &linked);
+    let devices: Vec<String> = watch
         .published_topics()
         .into_iter()
-        .filter_map(|topic| topic.to_peer)
-        .map(|peer| format!("{}@{}", peer.instance_id, peer.core_node))
+        .filter_map(|topic| topic.to_device)
+        .map(|device| format!("{}@{}", device.instance_id, device.core_node))
         .collect();
-    assert_eq!(peers, vec!["leader_2@core_a", "leader_1@core_b"]);
+    assert_eq!(devices, vec!["gripper_2@core_a", "gripper_1@core_b"]);
 }
 
 // ─── What an instance receives ───────────────────────────────────────────
@@ -1051,7 +1041,7 @@ fn on_this_machine() -> impl Fn(&ProducerRef) -> Option<StampClock> {
 fn the_subscriptions_hold_the_topics_the_instance_reads_and_no_other() {
     let mut watch = arm_watch();
     for second in 0..=6 {
-        watch.observe(&received_at(second, second * 30, Vec::new()), &no_peer());
+        watch.observe(&received_at(second, second * 30, Vec::new()), &no_device());
     }
     let fresh = received_at(7, 205, vec![1_000, 3_000, 2_000]);
     let subscriptions = watch.subscriptions(&fresh, &StampClock::Machine, &on_this_machine());
@@ -1102,7 +1092,7 @@ fn the_subscriptions_hold_the_topics_the_instance_reads_and_no_other() {
 #[test]
 fn a_source_has_no_rate_before_the_monitor_followed_it_for_one_window() {
     let mut watch = arm_watch();
-    watch.observe(&received_at(0, 0, Vec::new()), &no_peer());
+    watch.observe(&received_at(0, 0, Vec::new()), &no_device());
     let subscriptions = watch.subscriptions(
         &received_at(1, 30, Vec::new()),
         &StampClock::Machine,
@@ -1137,7 +1127,7 @@ fn two_subscriptions_on_one_key_expression_each_have_their_rate() {
     };
     let mut watch = arm_watch();
     for second in 0..=6 {
-        watch.observe(&received(second), &no_peer());
+        watch.observe(&received(second), &no_device());
     }
     let rates: Vec<Option<MeasuredHz>> = watch
         .subscriptions(&received(7), &StampClock::Machine, &on_this_machine())
@@ -1607,7 +1597,7 @@ fn arm_id() -> Name {
 fn a_followed_instance_takes_the_answers_of_its_node() {
     let watches = TopicWatches::default();
     assert_eq!(
-        watches.observe(&arm_id(), &answer_at(0, Vec::new()), &no_peer(), None),
+        watches.observe(&arm_id(), &answer_at(0, Vec::new()), &no_device(), None),
         None,
         "an instance that is not followed takes no answer"
     );
@@ -1619,7 +1609,7 @@ fn a_followed_instance_takes_the_answers_of_its_node() {
         observed = watches.observe(
             &arm_id(),
             &answer_at(second, vec![publisher(JOINT_STATE_KEY, second * 30)]),
-            &no_peer(),
+            &no_device(),
             None,
         );
     }

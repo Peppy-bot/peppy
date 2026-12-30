@@ -1192,33 +1192,6 @@ impl PyNodeRunner {
             .map_err(crate::messaging::to_py_err)
     }
 
-    /// Handle onto the scalar pairing slot declared at `link_id` in
-    /// `depends_on.pairings` (a `one` or `zero_or_one` slot):
-    /// `peer(link_id).paired()` returns the current peer's identity (or
-    /// `None` while unpaired) and `wait_paired()` awaits one. Raises
-    /// `ValueError` if the manifest declares no such slot, and panics if it
-    /// declares one with a multi-peer cardinality, which is read through
-    /// `peer_set`.
-    fn peer(&self, link_id: &str) -> PyResult<crate::messaging::PyPeerSlot> {
-        self.inner
-            .peer(link_id)
-            .map(|slot| crate::messaging::PyPeerSlot { inner: slot })
-            .map_err(crate::messaging::to_py_err)
-    }
-
-    /// Handle onto the multi-peer pairing slot declared at `link_id` in
-    /// `depends_on.pairings` (a `one_or_more` or `zero_or_more` slot):
-    /// `peer_set(link_id).peers()` returns every peer it currently holds, in
-    /// establishment order. Raises `ValueError` if the manifest declares no
-    /// such slot, and panics if it declares one with a scalar cardinality,
-    /// which is read through `peer`.
-    fn peer_set(&self, link_id: &str) -> PyResult<crate::messaging::PyPeerSlotSet> {
-        self.inner
-            .peer_set(link_id)
-            .map(|set| crate::messaging::PyPeerSlotSet { inner: set })
-            .map_err(crate::messaging::to_py_err)
-    }
-
     /// The copy this instance belongs to, as the launch composed it; `None`
     /// for an instance run outside a copy.
     fn copy(&self) -> Option<&str> {
@@ -1320,97 +1293,6 @@ impl PyNodeRunner {
                 )
             })
             .collect()
-    }
-
-    /// Declares the publisher for one topic of the scalar pairing slot at
-    /// `link_id`: a `TopicPublisher` whose `publish` reaches the one paired
-    /// peer and is a no-op while unpaired. Spliced by the generated
-    /// `peppygen.paired_topics.<link_id>.<topic>.declare_publisher` call
-    /// sites of scalar slots; `pairing_name` / `pairing_tag` / `topic` come
-    /// from the pairing doc via codegen constants.
-    fn declare_sole_peer_publisher<'py>(
-        &self,
-        py: Python<'py>,
-        link_id: String,
-        pairing_name: String,
-        pairing_tag: String,
-        topic: String,
-        qos: crate::config::PyQoSProfile,
-    ) -> PyResult<Bound<'py, PyAny>> {
-        let node_runner = Arc::clone(&self.inner);
-        crate::py_future::future_into_py(py, async move {
-            let publisher = peppylib::runtime::declare_sole_peer_publisher(
-                &node_runner,
-                &link_id,
-                &pairing_name,
-                &pairing_tag,
-                &topic,
-                qos.into(),
-            )
-            .await
-            .map_err(crate::messaging::to_py_err)?;
-            Ok(crate::messaging::PyTopicPublisher { inner: publisher })
-        })
-    }
-
-    /// Declares the publisher for one topic of the multi pairing slot at
-    /// `link_id`. Spliced by the generated
-    /// `peppygen.paired_topics.<link_id>.<topic>.declare_publisher` call
-    /// sites of multi slots; `pairing_name` / `pairing_tag` / `topic` come
-    /// from the pairing doc via codegen constants.
-    fn declare_peer_publisher(
-        &self,
-        link_id: &str,
-        pairing_name: &str,
-        pairing_tag: &str,
-        topic: &str,
-        qos: crate::config::PyQoSProfile,
-    ) -> PyResult<crate::messaging::PyPeerPublisher> {
-        peppylib::runtime::declare_peer_publisher(
-            &self.inner,
-            link_id,
-            pairing_name,
-            pairing_tag,
-            topic,
-            qos.into(),
-        )
-        .map(|publisher| crate::messaging::PyPeerPublisher {
-            inner: Arc::new(publisher),
-        })
-        .map_err(crate::messaging::to_py_err)
-    }
-
-    /// Subscribe to one peer-emitted topic of the pairing slot at `link_id`.
-    /// Spliced by the generated `peppygen.paired_topics.<link_id>.<topic>.subscribe`
-    /// call sites; `pairing_name` / `pairing_tag` / `topic` come from the
-    /// pairing doc via codegen constants. The subscription yields
-    /// `(peer, message)` tuples, nothing while the slot is unpaired, and
-    /// follows the slot's live pin.
-    fn subscribe_peer<'py>(
-        &self,
-        py: Python<'py>,
-        link_id: String,
-        pairing_name: String,
-        pairing_tag: String,
-        topic: String,
-        qos: crate::config::PyQoSProfile,
-    ) -> PyResult<Bound<'py, PyAny>> {
-        let node_runner = Arc::clone(&self.inner);
-        crate::py_future::future_into_py(py, async move {
-            let subscription = peppylib::runtime::subscribe_peer(
-                &node_runner,
-                &link_id,
-                &pairing_name,
-                &pairing_tag,
-                &topic,
-                qos.into(),
-            )
-            .await
-            .map_err(crate::messaging::to_py_err)?;
-            Ok(crate::messaging::PyPeerSubscription {
-                inner: Arc::new(tokio::sync::Mutex::new(subscription)),
-            })
-        })
     }
 
     /// The endpoint of the implementation slot `link_id`, which offers one:
@@ -1622,38 +1504,6 @@ impl PyNodeRunner {
         })
     }
 
-    /// Handle onto the scalar observer slot declared at `link_id` in
-    /// `depends_on.pairing_observers` (a `one` or `zero_or_one` slot), read
-    /// through the accessor its cardinality declares:
-    /// `observation_slot(link_id).sole_source()` for a `one` slot, which always
-    /// observes a pairing, and `observation_slot(link_id).source()` for a
-    /// `zero_or_one` slot, which answers `None` where the deployment wrote it
-    /// vacant. Raises `ValueError` if the manifest declares no such observer
-    /// slot, and panics if it declares one with a multi-member cardinality,
-    /// which is read through `observation_slot_set`.
-    fn observation_slot(&self, link_id: &str) -> PyResult<crate::messaging::PyObservationSlot> {
-        self.inner
-            .observation_slot(link_id)
-            .map(|slot| crate::messaging::PyObservationSlot { inner: slot })
-            .map_err(crate::messaging::to_py_err)
-    }
-
-    /// Handle onto the multi-member observer slot declared at `link_id` in
-    /// `depends_on.pairing_observers` (a `one_or_more` or `zero_or_more` slot):
-    /// `observation_slot_set(link_id).sources()` returns every pairing it
-    /// currently observes, in plan order. Raises `ValueError` if the manifest
-    /// declares no such observer slot, and panics if it declares one with a
-    /// scalar cardinality, which is read through `observation_slot`.
-    fn observation_slot_set(
-        &self,
-        link_id: &str,
-    ) -> PyResult<crate::messaging::PyObservationSlotSet> {
-        self.inner
-            .observation_slot_set(link_id)
-            .map(|slot| crate::messaging::PyObservationSlotSet { inner: slot })
-            .map_err(crate::messaging::to_py_err)
-    }
-
     /// Subscribe to one topic across the consumer slot at `link_id`, for every
     /// cardinality. Spliced by the generated
     /// `peppygen.consumed_topics.<...>.subscribe` call sites; `from_target` is
@@ -1686,41 +1536,6 @@ impl PyNodeRunner {
             .await
             .map_err(crate::messaging::to_py_err)?;
             Ok(crate::messaging::PyBoundSetSubscription {
-                inner: Arc::new(tokio::sync::Mutex::new(subscription)),
-            })
-        })
-    }
-
-    /// Subscribe to one topic emitted by an observer slot's sources, for every
-    /// cardinality. Spliced by the generated
-    /// `peppygen.paired_topics.<link_id>.<topic>.subscribe` call sites of
-    /// observer modules; `pairing_name` / `pairing_tag` / `topic` come from the
-    /// pairing doc via codegen constants. Messages from every member of the slot
-    /// fan into one stream, each yielded as a `(source, message)` tuple whose
-    /// `ObservedSource` tag tells members apart even when they share one
-    /// instance, and delivery follows each source instance's lifecycle.
-    fn subscribe_observed<'py>(
-        &self,
-        py: Python<'py>,
-        link_id: String,
-        pairing_name: String,
-        pairing_tag: String,
-        topic: String,
-        qos: crate::config::PyQoSProfile,
-    ) -> PyResult<Bound<'py, PyAny>> {
-        let node_runner = Arc::clone(&self.inner);
-        crate::py_future::future_into_py(py, async move {
-            let subscription = peppylib::runtime::subscribe_observed(
-                &node_runner,
-                &link_id,
-                &pairing_name,
-                &pairing_tag,
-                &topic,
-                qos.into(),
-            )
-            .await
-            .map_err(crate::messaging::to_py_err)?;
-            Ok(crate::messaging::PyObservedSubscription {
                 inner: Arc::new(tokio::sync::Mutex::new(subscription)),
             })
         })
@@ -1794,52 +1609,6 @@ impl PyStandaloneConfig {
         }
     }
 
-    /// Pre-pair the pairing slot at `link_id` to the peer at
-    /// `(peer_core_node, peer_instance_id)` whose complementary slot is
-    /// `peer_link_id`. Repeat calls with the same `link_id` accumulate in
-    /// call order, mirroring how repeated `--link KEY@instance` flags fill a
-    /// multi slot; a scalar slot takes at most one, and a second one fails
-    /// startup. Standalone-mode stand-in for the daemon's pair delivery;
-    /// ignored (with a warning) if the manifest declares no such slot.
-    fn with_peer_pin(
-        &self,
-        link_id: String,
-        peer_core_node: String,
-        peer_instance_id: String,
-        peer_link_id: String,
-    ) -> Self {
-        Self {
-            inner: self.inner.clone().with_peer_pin(
-                link_id,
-                peer_core_node,
-                peer_instance_id,
-                peer_link_id,
-            ),
-        }
-    }
-
-    /// `with_peer_pin` for a peer that belongs to the copy named `copy`, as
-    /// a `stack join` stamps it: the member the node reads for this pair
-    /// carries that copy name.
-    fn with_peer_pin_in_copy(
-        &self,
-        link_id: String,
-        peer_core_node: String,
-        peer_instance_id: String,
-        peer_link_id: String,
-        copy: String,
-    ) -> Self {
-        Self {
-            inner: self.inner.clone().with_peer_pin_in_copy(
-                link_id,
-                peer_core_node,
-                peer_instance_id,
-                peer_link_id,
-                copy,
-            ),
-        }
-    }
-
     /// Append the producer at the link target `target` on `producer_core_node` to
     /// the bound set of the consumer slot at `link_id`: `<instance_id>` for a
     /// node dependency, `<instance_id>/<slot>` for a contract that the producer
@@ -1900,33 +1669,6 @@ impl PyStandaloneConfig {
     fn with_vacant_producer_slot(&self, link_id: String) -> Self {
         Self {
             inner: self.inner.clone().with_vacant_producer_slot(link_id),
-        }
-    }
-
-    /// Append the pairing at `(source_core_node, source_instance_id)`'s
-    /// `source_link_id` slot to the member set the observer slot at `link_id`
-    /// observes. Repeat calls with the same `link_id` accumulate in call order,
-    /// mirroring how a launcher's `links` array orders a slot's members: the
-    /// resulting set must satisfy the slot's declared cardinality at startup. A
-    /// `zero_or_one` or `zero_or_more` slot left unseeded observes nothing,
-    /// which those cardinalities admit; the two floored ones have no such state
-    /// and so must be seeded. Standalone-mode stand-in for the member set the
-    /// daemon stamps at spawn; ignored (with a warning) if the manifest
-    /// declares no such observer slot.
-    fn with_observed_source(
-        &self,
-        link_id: String,
-        source_core_node: String,
-        source_instance_id: String,
-        source_link_id: String,
-    ) -> Self {
-        Self {
-            inner: self.inner.clone().with_observed_source(
-                link_id,
-                source_core_node,
-                source_instance_id,
-                source_link_id,
-            ),
         }
     }
 }

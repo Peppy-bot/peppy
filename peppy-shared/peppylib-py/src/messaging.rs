@@ -1,7 +1,5 @@
 mod actions;
 mod bound_set;
-mod observation;
-mod pairing;
 mod services;
 mod target;
 mod topics;
@@ -9,19 +7,13 @@ mod write_access;
 
 pub(crate) use actions::PyConcurrentAction;
 pub(crate) use bound_set::{PyBoundMember, PyCopyTag};
-pub(crate) use observation::{
-    PyObservationSlot, PyObservationSlotSet, PyObservedSource, PyObservedSubscription,
-};
-pub(crate) use pairing::{
-    PyPeerInfo, PyPeerMember, PyPeerPublisher, PyPeerSlot, PyPeerSlotSet, PyPeerSubscription,
-};
 pub(crate) use services::PyServiceEndpoint;
 pub(crate) use target::{PyEndpointRef, PyProducerRef, PySenderTarget, PyServedTarget};
 
 use config::failure_kind::{FailureKindName, PeppyFailureKind};
 use config::namespace::Namespace;
 use peppylib::PeppyError;
-use peppylib::messaging::{Failure, MessengerHandle, PeerInfo, ProducerRef, SessionScope};
+use peppylib::messaging::{Failure, MessengerHandle, ProducerRef, SessionScope};
 use pmi::{DropWait, HonezAdapter, HonezdInstance, MessengerBackend};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -39,11 +31,6 @@ pub(crate) use write_access::{
     acquire,
 };
 
-/// A member's copy as the member reprs spell it: the quoted name, or `None`.
-pub(crate) fn repr_copy(copy: Option<&str>) -> String {
-    copy.map_or_else(|| "None".to_string(), |copy| format!("{copy:?}"))
-}
-
 /// A producer as every repr spells it, the `ProducerRef` constructor call.
 pub(crate) fn repr_producer(producer: &ProducerRef) -> String {
     let endpoint = producer
@@ -53,15 +40,6 @@ pub(crate) fn repr_producer(producer: &ProducerRef) -> String {
     format!(
         "ProducerRef({:?}, {:?}{endpoint})",
         producer.core_node, producer.instance_id
-    )
-}
-
-/// A peer as every repr spells it, the `PeerInfo` constructor call.
-pub(crate) fn repr_peer_info(peer: &PeerInfo) -> String {
-    format!(
-        "PeerInfo(producer={}, peer_link_id={:?})",
-        repr_producer(&peer.producer),
-        peer.peer_link_id
     )
 }
 
@@ -122,15 +100,12 @@ pub(crate) fn failure_of_py_err(err: PyErr) -> Failure {
 /// `ActionFeedbackProducerGone` joins the `ConnectionError` family (the peer
 /// vanished), which keeps it type-distinguishable from the clean
 /// end-of-stream close (`ActionFeedbackChannelClosed` → `RuntimeError`).
-/// `UnknownPairingSlot`, `UnknownObservationSlot`, `UnknownProducerSlot` and
-/// `TargetNotBound` are caller misuse (a `link_id` the manifest never declared as
-/// a pairing, observer or consumer slot, or a producer outside the slot's bound
-/// set), so they map to `ValueError`, the same type `peer()` and
-/// `observation_slot()` raise for the same kind of input, and so do the errors
-/// about endpoints that the node does not declare or cannot open. A failure a
-/// provider gave (an error reply, or a failed goal) is a `FailureError` that
-/// carries its kind and message, and a feedback overflow is a
-/// `FeedbackOverflowError`.
+/// `UnknownProducerSlot` and `TargetNotBound` are caller misuse (a `link_id` the
+/// manifest never declared as a consumer slot, or a producer outside the slot's
+/// bound set), so they map to `ValueError`, and so do the errors about endpoints
+/// that the node does not declare or cannot open. A failure a provider gave (an
+/// error reply, or a failed goal) is a `FailureError` that carries its kind and
+/// message, and a feedback overflow is a `FeedbackOverflowError`.
 #[expect(
     clippy::needless_pass_by_value,
     reason = "`map_err` hands the error over by value"
@@ -146,10 +121,7 @@ pub(crate) fn to_py_err(err: PeppyError) -> PyErr {
         PeppyError::ServiceTimeout { .. } | PeppyError::ActionResultTimeout { .. } => {
             PyErr::new::<pyo3::exceptions::PyTimeoutError, _>(err.to_string())
         }
-        PeppyError::UnknownPairingSlot { .. }
-        | PeppyError::UnknownObservationSlot { .. }
-        | PeppyError::PeerNotPaired { .. }
-        | PeppyError::UnknownProducerSlot { .. }
+        PeppyError::UnknownProducerSlot { .. }
         | PeppyError::TargetNotBound { .. }
         | PeppyError::UndeclaredEndpoint { .. }
         | PeppyError::EndpointAlreadyAnnounced { .. }
@@ -484,18 +456,8 @@ pub(crate) fn register(parent_module: &Bound<'_, PyModule>) -> PyResult<()> {
     messaging_module.add_class::<PyServedTarget>()?;
     messaging_module.add_class::<PyEndpointRef>()?;
     messaging_module.add_class::<PyProducerRef>()?;
-    messaging_module.add_class::<PyPeerInfo>()?;
-    messaging_module.add_class::<PyPeerMember>()?;
     messaging_module.add_class::<PyBoundMember>()?;
     messaging_module.add_class::<PyCopyTag>()?;
-    messaging_module.add_class::<PyPeerSlot>()?;
-    messaging_module.add_class::<PyPeerSlotSet>()?;
-    messaging_module.add_class::<PyPeerSubscription>()?;
-    messaging_module.add_class::<PyPeerPublisher>()?;
-    messaging_module.add_class::<PyObservedSource>()?;
-    messaging_module.add_class::<PyObservationSlot>()?;
-    messaging_module.add_class::<PyObservationSlotSet>()?;
-    messaging_module.add_class::<PyObservedSubscription>()?;
     write_access::register(&messaging_module)?;
     services::register(&messaging_module)?;
     actions::register(&messaging_module)?;

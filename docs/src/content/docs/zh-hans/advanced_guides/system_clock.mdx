@@ -297,7 +297,7 @@ options: {
 
 #### 控制循环示例 [#a-control-loop]
 
-[配对指南](/zh-hans/advanced_guides/pairing/#example-robot-arm-control-loop)中的 `arm_controller` 是每收到一条关节状态就发一次指令。下方示例使用同一配对，但改为以 100 Hz 步进循环驱动机械臂：它先等待时钟启动，用 `monotonic()` 记录每条关节状态的到达时刻，并在状态超过 100 ms 未更新时停止发送新指令，从而在状态中断时让机械臂保持静止。
+[配对指南](/zh-hans/advanced_guides/two_way_contracts/)中的 `arm_controller` 是每收到一条关节状态就发一次指令。下方示例使用同一配对，但改为以 100 Hz 步进循环驱动机械臂：它先等待时钟启动，用 `monotonic()` 记录每条关节状态的到达时刻，并在状态超过 100 ms 未更新时停止发送新指令，从而在状态中断时让机械臂保持静止。
 
 <Tabs>
   <TabItem label="Python">

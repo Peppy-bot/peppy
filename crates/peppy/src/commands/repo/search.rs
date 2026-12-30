@@ -300,9 +300,6 @@ pub(super) mod fixtures {
             tag: "v1".to_owned(),
             implementers: Vec::new(),
             consumers: Vec::new(),
-            participants: Vec::new(),
-            observers: Vec::new(),
-            pairing_slots: Vec::new(),
         }
     }
 }

@@ -8,14 +8,25 @@
 # is gone from the slot. `sequence` orders deliveries so a retried request can
 # never roll a slot back: the node rejects strictly-smaller sequences
 # (`staleSequence = true`) and treats an equal sequence as an idempotent retry.
+#
+# A node that refuses a delivery (an unknown slot, a member count the slot's
+# cardinality forbids, a sequence it already holds with other state, a caller
+# that is not its daemon) gives an error reply with the failure kind `rejected`
+# and the reason.
 
-# The node replies with the shared `SlotUpdateResponse` (see slot_update.capnp).
 struct BindingUpdateRequest {
     linkId @0 :Text;
     # The receiving node's own consumer-slot link_id being updated.
     sequence @1 :UInt64;
     producers @2 :List(BoundMember);
     # Every member bound to this slot right now, in plan order.
+}
+
+struct BindingUpdateResponse {
+    staleSequence @0 :Bool;
+    # True when the request's sequence was strictly older than the slot's
+    # current one (a delayed retry): the node kept the state it holds, and
+    # the daemon treats the delivery as already superseded.
 }
 
 struct BoundMember {

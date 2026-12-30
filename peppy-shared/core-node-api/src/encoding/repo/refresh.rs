@@ -56,7 +56,6 @@ pub enum RepoItemKind {
     Node,
     Launcher,
     Contract,
-    Pairing,
     McpExposure,
 }
 
@@ -66,7 +65,6 @@ impl RepoItemKind {
             Self::Node => "node",
             Self::Launcher => "launcher",
             Self::Contract => "contract",
-            Self::Pairing => "pairing",
             Self::McpExposure => "mcp_exposure",
         }
     }
@@ -76,7 +74,6 @@ impl RepoItemKind {
             "node" => Some(Self::Node),
             "launcher" => Some(Self::Launcher),
             "contract" => Some(Self::Contract),
-            "pairing" => Some(Self::Pairing),
             "mcp_exposure" => Some(Self::McpExposure),
             _ => None,
         }
@@ -92,7 +89,7 @@ impl std::fmt::Display for RepoItemKind {
 /// Feedback message for the `RepoRefresh` action.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RepoRefreshFeedback {
-    /// A node, launcher, contract, pairing, or MCP exposure manifest
+    /// A node, launcher, contract, or MCP exposure manifest
     /// discovered in a repository.
     Discovered {
         kind: RepoItemKind,
@@ -198,7 +195,6 @@ pub struct RepoRefreshResult {
     pub total_nodes_found: u32,
     pub total_launchers_found: u32,
     pub total_contracts_found: u32,
-    pub total_pairings_found: u32,
     pub total_mcp_exposures_found: u32,
     /// The repositories that could not be read this run, each still
     /// serving the entries it last published, and why. Empty when every
@@ -211,14 +207,12 @@ impl RepoRefreshResult {
         total_nodes_found: u32,
         total_launchers_found: u32,
         total_contracts_found: u32,
-        total_pairings_found: u32,
         total_mcp_exposures_found: u32,
     ) -> Self {
         Self {
             total_nodes_found,
             total_launchers_found,
             total_contracts_found,
-            total_pairings_found,
             total_mcp_exposures_found,
             read_failure_report: String::new(),
         }
@@ -240,7 +234,6 @@ impl RepoRefreshResult {
             result.set_total_nodes_found(self.total_nodes_found);
             result.set_total_launchers_found(self.total_launchers_found);
             result.set_total_contracts_found(self.total_contracts_found);
-            result.set_total_pairings_found(self.total_pairings_found);
             result.set_total_mcp_exposures_found(self.total_mcp_exposures_found);
             result.set_read_failure_report(&self.read_failure_report);
         }
@@ -254,7 +247,6 @@ impl RepoRefreshResult {
             total_nodes_found: result.get_total_nodes_found(),
             total_launchers_found: result.get_total_launchers_found(),
             total_contracts_found: result.get_total_contracts_found(),
-            total_pairings_found: result.get_total_pairings_found(),
             total_mcp_exposures_found: result.get_total_mcp_exposures_found(),
             read_failure_report: result.get_read_failure_report()?.to_str()?.to_owned(),
         })
@@ -314,7 +306,6 @@ mod tests {
             RepoItemKind::Node,
             RepoItemKind::Launcher,
             RepoItemKind::Contract,
-            RepoItemKind::Pairing,
             RepoItemKind::McpExposure,
         ] {
             assert_eq!(RepoItemKind::parse(kind.as_str()), Some(kind));
@@ -326,7 +317,6 @@ mod tests {
         assert_eq!(RepoItemKind::Node.as_str(), "node");
         assert_eq!(RepoItemKind::Launcher.as_str(), "launcher");
         assert_eq!(RepoItemKind::Contract.as_str(), "contract");
-        assert_eq!(RepoItemKind::Pairing.as_str(), "pairing");
         assert_eq!(RepoItemKind::McpExposure.as_str(), "mcp_exposure");
     }
 
@@ -437,11 +427,10 @@ mod tests {
 
     #[test]
     fn result_roundtrips() {
-        let result = RepoRefreshResult::new(3, 1, 2, 4, 5);
+        let result = RepoRefreshResult::new(3, 1, 2, 5);
         assert_eq!(result.total_nodes_found, 3);
         assert_eq!(result.total_launchers_found, 1);
         assert_eq!(result.total_contracts_found, 2);
-        assert_eq!(result.total_pairings_found, 4);
         assert_eq!(result.total_mcp_exposures_found, 5);
         assert!(result.read_failure_report.is_empty());
         let bytes = result.encode().expect("encode");
@@ -453,7 +442,7 @@ mod tests {
     /// the problem without treating the run as a failure.
     #[test]
     fn result_with_read_failure_report_roundtrips() {
-        let result = RepoRefreshResult::new(3, 1, 2, 4, 5)
+        let result = RepoRefreshResult::new(3, 1, 2, 5)
             .with_read_failure_report("1 of the configured repositories could not be updated.");
         assert_eq!(result.total_nodes_found, 3);
         assert_eq!(

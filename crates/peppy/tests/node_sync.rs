@@ -470,19 +470,40 @@ async fn node_sync_with_include_repositories_prints_provenance() {
     );
 }
 
-/// The arm side of `arm_link/v1`: one pairing slot, `link_id` `controller`, with
-/// the topics the role emits and consumes.
+/// A two-way contract: the arm that implements it emits `joint_states`, and
+/// the node that drives it emits `joint_commands`.
+const ARM_LINK_CONTRACT: &str = r#"{
+    peppy_schema: "contract/v1",
+    manifest: { name: "arm_link", tag: "v1", description: ["A test contract."] },
+    interfaces: {
+        topics: [
+            {
+                name: "joint_states",
+                description: "A test topic.",
+                qos_profile: "sensor_data",
+                message_format: { positions: { $type: "array", $items: "f64", $length: 3 } }
+            },
+            {
+                name: "joint_commands",
+                description: "A test topic.",
+                emitted_by: "consumer",
+                qos_profile: "reliable",
+                message_format: { target_positions: { $type: "array", $items: "f64", $length: 3 } }
+            }
+        ]
+    }
+}"#;
+
+/// The implementer of [`ARM_LINK_CONTRACT`], on slot `controller`.
 const ROBOT_ARM_ON_ARM_LINK: &str = r#"{
     peppy_schema: "node/v1",
     manifest: {
         name: "robot_arm",
         tag: "v1",
         description: ["A test node."],
-        depends_on: {
-            pairings: [
-                { name: "arm_link", tag: "v1", role: "arm", link_id: "controller" }
-            ]
-        }
+        implements: [
+            { name: "arm_link", tag: "v1", link_id: "controller" }
+        ]
     },
     interfaces: {
         topics: {
@@ -493,10 +514,21 @@ const ROBOT_ARM_ON_ARM_LINK: &str = r#"{
     execution: { language: "rust", run_cmd: ["sleep", "1"] }
 }"#;
 
-/// A node declaring `depends_on.pairings` syncs into `paired_topics/<link_id>/<topic>`
-/// modules once the pairing doc is in the daemon's pairing cache.
+fn sync_in(serve: &ServeCommandEmulation, node_dir: &Path) -> peppy::error::Result<()> {
+    NodeCommand {
+        command: NodeCommands::Sync {
+            path: None,
+            include_repositories: false,
+        },
+    }
+    .execute(&serve_app_context(serve, node_dir))
+}
+
+/// The implementer of a two-way contract syncs into an emitted topic for its
+/// own side and a consumed topic and the write access for the side of its
+/// writer, once the contract is in the daemon's cache.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn node_sync_generates_peer_modules_for_pairing_slots() {
+async fn node_sync_generates_both_directions_of_a_two_way_contract() {
     let serve = ServeCommandEmulation::with_mock()
         .await
         .expect("failed to create serve emulation");
@@ -504,41 +536,37 @@ async fn node_sync_generates_peer_modules_for_pairing_slots() {
     let work_dir = tempfile::tempdir().expect("temp work dir");
     let ctx = serve_app_context(&serve, work_dir.path());
     let repo_dir = tempfile::tempdir().expect("temp repo dir");
-    super::common::seed_pairing_repo(&serve, &ctx, repo_dir.path());
+    std::fs::write(repo_dir.path().join("arm_link.json5"), ARM_LINK_CONTRACT)
+        .expect("write the contract");
+    super::common::seed_docs_repo(&serve, &ctx, repo_dir.path());
 
     let node_dir = tempfile::tempdir().expect("node dir");
     std::fs::write(node_dir.path().join("peppy.json5"), ROBOT_ARM_ON_ARM_LINK)
         .expect("write node config");
 
-    let sync_ctx = serve_app_context(&serve, node_dir.path());
-    NodeCommand {
-        command: NodeCommands::Sync {
-            path: None,
-            include_repositories: false,
-        },
-    }
-    .execute(&sync_ctx)
-    .expect("node sync with a cached pairing doc should succeed");
+    sync_in(&serve, node_dir.path()).expect("node sync with a cached contract should succeed");
 
-    // Both directions of the slot: the arm emits joint_states and consumes
-    // joint_commands, all under paired_topics/<link_id>/.
-    let paired_topics_dir = node_dir
+    let generated = node_dir
         .path()
         .join(config::consts::PEPPYGEN_OUTPUT_PATH)
-        .join("src/paired_topics/controller");
-    for module in ["joint_states.rs", "joint_commands.rs"] {
+        .join("src");
+    for module in [
+        "emitted_topics/controller/joint_states.rs",
+        "consumed_topics/controller/joint_commands.rs",
+        "write_access/controller.rs",
+    ] {
         assert!(
-            paired_topics_dir.join(module).exists(),
+            generated.join(module).exists(),
             "expected generated module at {}",
-            paired_topics_dir.join(module).display()
+            generated.join(module).display()
         );
     }
 }
 
-/// Without `repo refresh`, syncing a node with a pairing slot fails loudly
-/// and points at the fix.
+/// Without `repo refresh`, syncing a node that implements a contract fails
+/// loudly and points at the fix.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn node_sync_pairing_cache_miss_suggests_repo_refresh() {
+async fn node_sync_contract_cache_miss_suggests_repo_refresh() {
     let serve = ServeCommandEmulation::with_mock()
         .await
         .expect("failed to create serve emulation");
@@ -547,19 +575,12 @@ async fn node_sync_pairing_cache_miss_suggests_repo_refresh() {
     std::fs::write(node_dir.path().join("peppy.json5"), ROBOT_ARM_ON_ARM_LINK)
         .expect("write node config");
 
-    let sync_ctx = serve_app_context(&serve, node_dir.path());
-    let err = NodeCommand {
-        command: NodeCommands::Sync {
-            path: None,
-            include_repositories: false,
-        },
-    }
-    .execute(&sync_ctx)
-    .expect_err("sync must fail when the pairing doc is not cached");
+    let err = sync_in(&serve, node_dir.path())
+        .expect_err("sync must fail when the contract is not cached");
     let msg = err.to_string();
     assert!(
         msg.contains("arm_link") && msg.contains("repo refresh"),
-        "cache-miss error should name the pairing and suggest `peppy repo refresh`: {msg}"
+        "cache-miss error should name the contract and suggest `peppy repo refresh`: {msg}"
     );
     assert_daemon_failure(&err, PeppyFailureKind::AttemptFailed, "arm_link");
 }

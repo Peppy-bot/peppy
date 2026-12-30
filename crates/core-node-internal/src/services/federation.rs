@@ -6,9 +6,9 @@
 //!
 //! A federated stack spans several machines, but there is deliberately no
 //! authority above the per-daemon ones that already exist. Each participant
-//! owns its slice, exactly as it already owns its `NodeStack`, its pairing
-//! registry, and its observation coordinator. What this module adds is the one
-//! missing fact: WHICH launch that slice belongs to.
+//! owns its slice, exactly as it already owns its `NodeStack` and the contract
+//! links of its instances. What this module adds is the one missing fact: WHICH
+//! launch that slice belongs to.
 //!
 //! Recording `(coordinator, launch id)` on the slice is what buys
 //! discovery-instead-of-persistence. `stack list` already enumerates every live
@@ -58,7 +58,7 @@
 mod service;
 
 pub(crate) use service::{
-    FederationServiceContext, listen_for_pair_commit, listen_for_participant_instances_remove,
+    FederationServiceContext, listen_for_participant_instances_remove,
     listen_for_participant_release, listen_for_participant_reserve,
     listen_for_participant_sets_update, listen_for_participant_slice_begin,
     listen_for_relationship_notify,
@@ -202,7 +202,7 @@ pub struct SliceOwnership {
     restart_holds: tokio::sync::watch::Sender<usize>,
     /// The instances whose restart holds an admission, each with its count
     /// of admissions (the next restart of an instance can be admitted before
-    /// the last one's pair requests end), which a busy refusal names.
+    /// the last admission ends), which a busy refusal names.
     admitted_restarts: Arc<Mutex<BTreeMap<Name, usize>>>,
     /// The instances whose restart waits for its admission behind a change
     /// of the stack, the reservation of a launch or a removal's hold, each

@@ -312,7 +312,7 @@ async fn listen_for_node_remove_clears_a_terminal_instance() {
         core_node_api::ExitCause::Code(0),
         &core_node::test_support::instant_restart_backoff(),
         node_stack.time().now(),
-        node_stack::Registrations::default,
+        Vec::new,
     );
     assert!(exited.is_some(), "a running instance exits");
     assert_eq!(

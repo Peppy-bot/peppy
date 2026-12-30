@@ -307,7 +307,6 @@ class Repositories(unittest.TestCase):
                 "launchers-hub",
                 "contracts-hub",
                 "mcp-hub",
-                "pairings-hub",
             ],
         )
 
@@ -340,9 +339,8 @@ class Repositories(unittest.TestCase):
         self.assertEqual(
             merge_set.repository_list(),
             "honez,peppy,public-peppy-libs,nodes-hub,launchers-hub,contracts-hub,"
-            "mcp-hub,pairings-hub,private-nodes-hub,private-launchers-hub,"
-            "private-contracts-hub,private-mcp-hub,private-pairings-hub,platform,"
-            "peppy-superproject",
+            "mcp-hub,private-nodes-hub,private-launchers-hub,private-contracts-hub,"
+            "private-mcp-hub,platform,peppy-superproject",
         )
 
     def test_a_repository_outside_every_set_is_refused(self):

@@ -94,6 +94,52 @@ impl BindingUpdateRequest {
     }
 }
 
+/// Node-side reply to a delivery that the node did not refuse.
+/// `stale_sequence = true` means the request's sequence was strictly older
+/// than the slot's current one (a delayed retry): the daemon treats that as
+/// already superseded, not as a failure to revert. A refused delivery is an
+/// error reply with the failure kind `rejected`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BindingUpdateResponse {
+    pub stale_sequence: bool,
+}
+
+impl BindingUpdateResponse {
+    /// The slot holds the delivered state from now on.
+    pub fn taken() -> Self {
+        Self {
+            stale_sequence: false,
+        }
+    }
+
+    /// The slot already holds a later delivery and kept it.
+    pub fn stale() -> Self {
+        Self {
+            stale_sequence: true,
+        }
+    }
+
+    pub fn encode(&self) -> Result<Payload> {
+        let mut builder = ::capnp::message::Builder::new_default();
+        {
+            let mut root =
+                builder.init_root::<binding_update_capnp::binding_update_response::Builder<'_>>();
+            root.set_stale_sequence(self.stale_sequence);
+        }
+        super::encode_message(&builder)
+    }
+
+    pub fn decode(data: &[u8]) -> Result<Self> {
+        let reader = super::decode_message(data)?;
+        let root = reader
+            .get_root::<binding_update_capnp::binding_update_response::Reader<'_>>()
+            .map_err(|e| Error::Deserialization(e.to_string()))?;
+        Ok(Self {
+            stale_sequence: root.get_stale_sequence(),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -117,6 +163,18 @@ mod tests {
         BoundMember {
             producer: member.producer.at(endpoint.parse().expect("an endpoint")),
             copy: member.copy,
+        }
+    }
+
+    #[test]
+    fn a_response_round_trips() {
+        for response in [
+            BindingUpdateResponse::taken(),
+            BindingUpdateResponse::stale(),
+        ] {
+            let decoded =
+                BindingUpdateResponse::decode(&response.encode().unwrap().into_inner()).unwrap();
+            assert_eq!(decoded, response);
         }
     }
 

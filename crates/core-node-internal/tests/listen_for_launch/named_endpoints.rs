@@ -11,7 +11,7 @@ use core_node_api::encoding::{
 use core_node_api::{InstanceState, SerializedInstance, SerializedNodeGraph};
 use peppylib::core_node::transport::poll;
 use peppylib::messaging::BoundSetState;
-use peppylib::services::slot_update::SlotChannel;
+use peppylib::services::binding_update::BindingSlotChannel;
 
 const CAMERA_LINK: &str = r#"{
     peppy_schema: "contract/v1",
@@ -163,7 +163,7 @@ impl Recorder {
         ));
         let slots = [(
             "cameras".to_owned(),
-            SlotChannel::new(Cardinality::ZeroOrMore, held),
+            BindingSlotChannel::new(Cardinality::ZeroOrMore, held),
         )];
         services.push(AbortOnDrop(
             peppylib::services::binding_update::listen_for_binding_update(

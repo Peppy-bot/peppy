@@ -12,25 +12,9 @@ pub struct ReplyBounds {
     /// receiver only records what already happened, and the notification
     /// runs on lifecycle paths that must not stall behind a slow peer.
     pub notify: Duration,
-    /// A peer daemon's answer to a pair commit. Strictly longer than
-    /// [`Self::peer_update`] because it contains one: the receiving daemon
-    /// commits to its registry, pins its own node over `peer_update`, and
-    /// answers. Reusing the inner bound for the outer call would let the
-    /// requester give up on a peer that is still inside a delivery it was
-    /// granted the full time for, and then revert a pair the peer goes on to
-    /// make.
-    pub pair_commit: Duration,
-    /// A node's answer to a `peer_update` delivery, after which the operation
-    /// is failed and reverted. The service is pre-setup (registered before
-    /// the node's ready signal), so a healthy endpoint answers promptly.
-    pub peer_update: Duration,
     /// A node's answer to a `binding_update` delivery, after which it is
     /// abandoned.
     pub binding_update: Duration,
-    /// A node's answer to an `observation_update` delivery, after which it is
-    /// failed. The service is pre-setup (registered before the node's ready
-    /// signal), so a healthy observer answers promptly.
-    pub observation_update: Duration,
 }
 
 impl ReplyBounds {
@@ -40,10 +24,7 @@ impl ReplyBounds {
     pub const DEFAULT: Self = Self {
         shutdown: Duration::from_secs(5),
         notify: Duration::from_secs(10),
-        pair_commit: Duration::from_secs(15),
-        peer_update: Duration::from_secs(5),
         binding_update: Duration::from_secs(5),
-        observation_update: Duration::from_secs(5),
     };
 }
 
@@ -52,8 +33,3 @@ impl Default for ReplyBounds {
         Self::DEFAULT
     }
 }
-
-const _: () = assert!(
-    ReplyBounds::DEFAULT.pair_commit.as_millis() > ReplyBounds::DEFAULT.peer_update.as_millis(),
-    "a pair commit contains the peer update of its receiver"
-);

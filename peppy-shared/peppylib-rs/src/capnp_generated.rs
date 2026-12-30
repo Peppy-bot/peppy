@@ -24,18 +24,6 @@ pub(crate) mod binding_update_capnp {
     include!(concat!(env!("OUT_DIR"), "/binding_update_capnp.rs"));
 }
 
-pub(crate) mod peer_update_capnp {
-    include!(concat!(env!("OUT_DIR"), "/peer_update_capnp.rs"));
-}
-
-pub(crate) mod observation_update_capnp {
-    include!(concat!(env!("OUT_DIR"), "/observation_update_capnp.rs"));
-}
-
-pub(crate) mod slot_update_capnp {
-    include!(concat!(env!("OUT_DIR"), "/slot_update_capnp.rs"));
-}
-
 pub(crate) mod endpoints_capnp {
     include!(concat!(env!("OUT_DIR"), "/endpoints_capnp.rs"));
 }

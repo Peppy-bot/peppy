@@ -657,7 +657,6 @@ mod tests {
                     state: InstanceState::Running,
                     healthy: true,
                     slot_bindings: std::collections::BTreeMap::new(),
-                    pairing_slots: std::collections::BTreeMap::new(),
                     endpoints: vec![
                         core_node_api::InstanceEndpoint {
                             label: "panel".to_string(),
@@ -683,7 +682,6 @@ mod tests {
                     state: InstanceState::Starting,
                     healthy: false,
                     slot_bindings: std::collections::BTreeMap::new(),
-                    pairing_slots: std::collections::BTreeMap::new(),
                     endpoints: Vec::new(),
                     flagged_topics: Vec::new(),
                     unready_links: Vec::new(),

@@ -4,6 +4,11 @@
     name: "reactive_policy",
     tag: "v1",
     description: ["A test node."],
+    // The planner is no dependency of this node: it runs with no planner, and
+    // takes the subgoals of the one that is linked to it.
+    implements: [
+      { name: "deliberation", tag: "v1", link_id: "deliberation" }
+    ],
     depends_on: {
       // The camera by CONTRACT, not by node: any `rgb_camera:v1` implementation
       // can drive this policy, and the launcher picks which one.
@@ -14,12 +19,6 @@
       // rather than an interchangeable role.
       nodes: [
         { name: "my_python_robot_arm", tag: "v1", link_id: "arm" }
-      ],
-      // The escalation path to the planner. Invisible to the dependency graph
-      // above by design: the planner also talks back, and a mutual edge there
-      // would be a cycle.
-      pairings: [
-        { name: "deliberation", tag: "v1", role: "executor", link_id: "deliberation" }
       ]
     },
     labels: ["policy"]
@@ -34,7 +33,7 @@
       control_rate_hz: { $type: "u16", $default: 200 },
       // How long an adopted subgoal stays authoritative. This one is load
       // bearing: it decides what `situation.active_subgoal_id` reports, which
-      // is what the planner and any observer read.
+      // is what the planner and any reader get.
       subgoal_ttl_ms: { $type: "u32", $default: 2000 }
     }
   },

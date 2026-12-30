@@ -13,15 +13,15 @@ use std::time::Duration;
 use config::node::{QoSProfile, TopicRetention};
 use peppylib::PeppyError;
 use peppylib::messaging::{
-    ActionMessenger, DEFAULT_FEEDBACK_BOUND, NonEmptyPayload, PeerInfo, ProducerRef, SenderTarget,
+    ActionMessenger, DEFAULT_FEEDBACK_BOUND, NonEmptyPayload, ProducerRef, SenderTarget,
     ServiceMessenger, ServiceTarget, TopicBuffer, TopicMessenger,
 };
 use peppylib::runtime::{NodeRunner, Processor, StandaloneConfig};
 use peppylib::testing::{
     EphemeralRouter, HarnessClock, HarnessCore, MOCK_CLOCK_INSTANCE_ID, MockActionServerCore,
     MockClock, MockServiceCore, PublisherReadiness, STANDALONE_CORE_NODE, ServiceReadiness,
-    ServiceReadinessKind, TestTopicPublisher, connect_messenger, subscribe_peer_pinned,
-    wait_action_reachable, wait_service_reachable,
+    ServiceReadinessKind, TestTopicPublisher, connect_messenger, wait_action_reachable,
+    wait_service_reachable,
 };
 use peppylib::types::Payload;
 use tempfile::TempDir;
@@ -421,7 +421,6 @@ async fn harness_core_boots_node_observes_first_publish_and_converges() {
     let readiness = [PublisherReadiness {
         target: node_target("test_node"),
         link_id: None,
-        peer: None,
         device: None,
         topic: "status".to_string(),
     }];
@@ -672,112 +671,48 @@ async fn harness_core_shutdown_reports_a_setup_panic() {
     router.shutdown().await.expect("router shutdown");
 }
 
-/// The statically pinned peer subscription matches a pairing publisher
-/// exactly (producer identity, pairing target, producer-side `link_id`, and
-/// the mock's own slot as the recipient), so a mock peer receives what the
-/// node emits to it on its pairing slot: the seam generated pairing mocks
-/// are built on.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn subscribe_peer_pinned_receives_slot_scoped_publishes() {
-    let router = EphemeralRouter::start().await.expect("start router");
-    let node_handle = router.connect().await.expect("node session");
-    let mock_handle = router.connect().await.expect("mock session");
-
-    let pairing = SenderTarget::pairing("arm_link", "v1").expect("pairing target");
-    let mut subscription = subscribe_peer_pinned(
-        &mock_handle,
-        "mock-core",
-        "mock-arm",
-        "controller",
-        pairing.clone(),
-        &ProducerRef::new("standalone-core", "node_1"),
-        "arm",
-        "joint_commands",
-        QoSProfile::Reliable,
-    )
-    .await
-    .expect("pinned subscription");
-
-    // The publisher side is exactly how the node's generated pairing
-    // publisher declares: pairing target, its own link_id, and the peer.
-    let publisher = TestTopicPublisher::declare_to_peer(
-        &node_handle,
-        "standalone-core",
-        "node_1",
-        pairing,
-        "arm",
-        "joint_commands",
-        QoSProfile::Reliable,
-        PeerInfo {
-            producer: ProducerRef::new("mock-core", "mock-arm"),
-            peer_link_id: "controller".to_string(),
-        },
-    )
-    .await
-    .expect("declare slot-scoped publisher");
-    publisher
-        .publish(Payload::from_static(b"cmd"))
-        .await
-        .expect("publish");
-
-    let message = tokio::time::timeout(Duration::from_secs(5), subscription.on_next_message())
-        .await
-        .expect("the slot-scoped publish must reach the pinned subscription")
-        .expect("subscription should be open");
-    assert_eq!(message.payload().as_ref(), b"cmd");
-
-    router.shutdown().await.expect("router shutdown");
-}
-
-/// A test can leave a pairing mock's subscription unread. The subscription
-/// keeps its newest messages and never holds up the mock's session: the node
-/// emits one message more than the unread queue holds, then one message on a
-/// second topic of the slot. The second message reaches the mock, and the
+/// A test can leave the subscription of its harness to a topic of the node
+/// unread. The subscription keeps its newest messages and never holds up the
+/// session: the node emits one message more than the unread queue holds, then
+/// one message on a second topic. The second message reaches the test, and the
 /// unread topic holds every message but the first.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn subscribe_peer_pinned_keeps_the_newest_messages_and_never_holds_up_its_session() {
+async fn an_unread_keep_latest_subscription_never_holds_up_its_session() {
     let router = EphemeralRouter::start().await.expect("start router");
     let node_handle = router.connect().await.expect("node session");
-    let mock_handle = router.connect().await.expect("mock session");
+    let test_handle = router.connect().await.expect("test session");
 
-    let pairing = SenderTarget::pairing("arm_link", "v1").expect("pairing target");
     let node = ProducerRef::new("standalone-core", "node_1");
-    let mock_peer = PeerInfo {
-        producer: ProducerRef::new("mock-core", "mock-arm"),
-        peer_link_id: "controller".to_string(),
-    };
     let subscribe = |topic| {
-        subscribe_peer_pinned(
-            &mock_handle,
-            "mock-core",
-            "mock-arm",
-            "controller",
-            pairing.clone(),
-            &node,
-            "arm",
+        TopicMessenger::subscribe(
+            &test_handle,
+            "standalone-core",
+            "test",
+            node_target("test_node"),
             topic,
+            &node,
             QoSProfile::Reliable,
+            TopicRetention::LiveOnly,
+            TopicBuffer::KeepLatest,
         )
     };
-    let mut commands = subscribe("joint_commands")
-        .await
-        .expect("pinned subscription");
-    let mut markers = subscribe("marker").await.expect("pinned subscription");
+    let mut readings = subscribe("readings").await.expect("subscription");
+    let mut markers = subscribe("marker").await.expect("subscription");
 
     // Both topics share one QoS, so the link delivers them in publish order.
     let declare = |topic| {
-        TestTopicPublisher::declare_to_peer(
+        TestTopicPublisher::declare(
             &node_handle,
             "standalone-core",
             "node_1",
-            pairing.clone(),
-            "arm",
+            node_target("test_node"),
+            None,
             topic,
             QoSProfile::Reliable,
-            mock_peer.clone(),
+            TopicRetention::LiveOnly,
         )
     };
-    let command_publisher = declare("joint_commands").await.expect("declare publisher");
+    let reading_publisher = declare("readings").await.expect("declare publisher");
     let marker_publisher = declare("marker").await.expect("declare publisher");
 
     // A reliable topic's subscription queue has the standard tier's size,
@@ -786,10 +721,10 @@ async fn subscribe_peer_pinned_keeps_the_newest_messages_and_never_holds_up_its_
     let capacity = pmi::SubscriberBufferSizes::default().standard;
     let published = 1..=capacity + 1;
     for index in published.clone() {
-        command_publisher
-            .publish(Payload::from(format!("cmd-{index}").into_bytes()))
+        reading_publisher
+            .publish(Payload::from(format!("reading-{index}").into_bytes()))
             .await
-            .expect("publish command");
+            .expect("publish reading");
     }
     marker_publisher
         .publish(Payload::from_static(b"marker"))
@@ -798,25 +733,25 @@ async fn subscribe_peer_pinned_keeps_the_newest_messages_and_never_holds_up_its_
 
     let marker = tokio::time::timeout(Duration::from_secs(5), markers.on_next_message())
         .await
-        .expect("the unread commands must not hold up the marker")
+        .expect("the unread readings must not hold up the marker")
         .expect("subscription should be open");
     assert_eq!(marker.payload().as_ref(), b"marker");
 
-    // Every command came before the marker, so the queue holds its newest
-    // commands now.
+    // Every reading came before the marker, so the queue holds its newest
+    // readings now.
     let mut kept = Vec::new();
     for _ in 0..capacity {
-        let command = tokio::time::timeout(Duration::from_secs(5), commands.on_next_message())
+        let reading = tokio::time::timeout(Duration::from_secs(5), readings.on_next_message())
             .await
-            .expect("the queue holds its newest commands")
+            .expect("the queue holds its newest readings")
             .expect("subscription should be open");
-        kept.push(String::from_utf8_lossy(command.payload().as_ref()).into_owned());
+        kept.push(String::from_utf8_lossy(reading.payload().as_ref()).into_owned());
     }
     let newest: Vec<String> = published
         .skip(1)
-        .map(|index| format!("cmd-{index}"))
+        .map(|index| format!("reading-{index}"))
         .collect();
-    assert_eq!(kept, newest, "the queue drops the oldest command only");
+    assert_eq!(kept, newest, "the queue drops the oldest reading only");
 
     router.shutdown().await.expect("router shutdown");
 }

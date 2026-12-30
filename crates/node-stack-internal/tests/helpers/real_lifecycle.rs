@@ -94,7 +94,6 @@ impl LifecycleHarness {
             slot_bindings: BTreeMap::new(),
             clock: Default::default(),
             launch: None,
-            copy: None,
             spawn: new_spawn(instance_id),
             env_vars: &[],
             mount_paths_resolved: &[],

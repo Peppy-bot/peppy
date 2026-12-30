@@ -1,0 +1,52 @@
+{
+  peppy_schema: "contract/v1",
+  manifest: {
+    name: "gripper_link",
+    tag: "v1",
+    description: [
+      "The control conversation between one gripper and the node that drives it: the writer streams the opening it wants, and the implementer, the gripper's node, streams back its measured opening and grip effort. One instance at a time is the writer, by the write access that Peppy gives for each gripper. The gripper runs with no writer, and every consumer reads its gripper_states, and the gripper_setpoints of its writer, with a writer or without one.",
+      "The turn of a writer is the time from the moment it gets the write access of the gripper until it gives it back, stops or loses it. When the turn ends, the writer's stream ends with it, and the gripper keeps driving to the last setpoint it took, with that setpoint's effort, so it does not drop what it holds. A setpoint of a turn that ended counts as no setpoint, one that the implementer received before and has not applied yet included. An implementer that drives the gripper through another node, as a backbone does, discards the targets it keeps from the turn that ended, and the gripper keeps holding. The write access covers gripper_setpoints alone, and it replaces no robot lease, no hold and no limit.",
+      "Opening is a fraction of full travel (0 = closed, 1 = fully open), mechanism-independent: prismatic parallel jaws and revolute pinch fingers report the same quantity.",
+      "A backbone that implements this contract holds its gripper in robot_stop's fleet hold, while the stack is halted and while it has no fleet listing: it drops each setpoint, and follows the writer again from its next setpoint once the hold ends.",
+    ],
+  },
+  interfaces: {
+    topics: [
+      {
+        name: "gripper_setpoints",
+        description: "The opening that the writer wants, and the most effort that the implementer can apply to get to it.",
+        emitted_by: "consumer",
+        // High-frequency stream where only the latest setpoint matters;
+        // occasional drops are acceptable.
+        qos_profile: "sensor_data",
+        message_format: {
+          timestamp: { $type: "time", $description: "Writer-side capture time of this setpoint." },
+          opening: { $type: "f64", $description: "Desired opening fraction, 0 = closed, 1 = fully open." },
+          max_effort: {
+            $type: "f64",
+            $description: "Maximum effort the implementer may exert toward the commanded opening (magnitude, in the implementer's effort unit: the unit of gripper_states effort). 0 = no preference; the implementer applies its configured ceiling.",
+          },
+        },
+      },
+      {
+        name: "gripper_states",
+        description: "The opening that the implementer measures, its grip effort, and the effort ceiling that it applies.",
+        // High-frequency stream where only the latest state matters;
+        // occasional drops are acceptable.
+        qos_profile: "sensor_data",
+        message_format: {
+          timestamp: { $type: "time", $description: "Implementer-side capture time of this measurement." },
+          opening: { $type: "f64", $description: "Measured opening fraction, 0 = closed, 1 = fully open." },
+          effort: {
+            $type: "f64",
+            $description: "Measured grip effort in this implementer's effort unit (e.g. N*m at the motor shaft, N at the jaws), in the opening frame: positive drives toward open, regardless of the mechanism's direction. 0.0 when the gripper does not sense effort.",
+          },
+          max_effort: {
+            $type: "f64",
+            $description: "Active effort ceiling (magnitude, same unit as effort): the largest effort that this implementer exerts. 0 = no effort control.",
+          },
+        },
+      },
+    ],
+  },
+}

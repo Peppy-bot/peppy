@@ -137,7 +137,7 @@ pub struct ProducerRef {
     pub instance_id: String,
     /// The endpoint of the instance that implements a contract. `None`
     /// addresses the instance itself: a node that a `depends_on.nodes` entry
-    /// names, a peer of a pair, a daemon.
+    /// names, a daemon.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endpoint: Option<EndpointRef>,
 }
@@ -246,7 +246,7 @@ impl CopyTag {
 /// copy it belongs to (`None` for a producer outside any copy). A node holding
 /// members from several copies groups them by `copy.name` and names each one by
 /// `copy.instance_id`. The boot-config, node-info and delivery twin of the
-/// wire's `BoundMember`; the producer-binding counterpart of [`PairedPeer`].
+/// wire's `BoundMember`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(deny_unknown_fields)]
 pub struct BoundMember {
@@ -392,82 +392,13 @@ impl<'de> Deserialize<'de> for BoundProducers {
 /// unbound state, and no discovery fallback.
 pub type SlotBindings = BTreeMap<String, BoundProducers>;
 
-/// One pair a participant pairing slot holds: the peer instance's wire
-/// address, the `link_id` of the peer's own complementary slot, and the copy
-/// the peer's instance belongs to (`None` for an instance run outside a
-/// copy). A node holding several pairs from several copies groups them by
-/// `copy`. The boot-config and node-info twin of the wire's `PeerMember`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct PairedPeer {
-    pub peer: ProducerRef,
-    pub peer_link_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub copy: Option<Name>,
-}
-
-/// The pairs of every participant pairing slot (a `depends_on.pairings`
-/// entry) of a node instance, keyed by slot `link_id`, each set in
-/// establishment order. A scalar slot holds zero or one; a multi slot holds
-/// what its cardinality admits. Kept apart from `slot_bindings`, which boots
-/// with the plan's producer sets and is replaced whole over `binding_update`:
-/// in boot configs every declared pairing slot is empty, and all pairs,
-/// including those requested at `node run`, arrive over the `peer_update`
-/// service after the instance commits to Running.
-pub type PairingSlots = BTreeMap<String, Vec<PairedPeer>>;
-
-/// The other end of the pair an observation is pinned to: the peer instance
-/// the observed source publishes to, and the `link_id` of the peer's slot in
-/// that pair. An observation the plan names by the peer's end carries one; an
-/// observation named by the source alone observes every pair of the source's
-/// slot and carries none.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
-#[serde(deny_unknown_fields)]
-pub struct ObservedPeer {
-    pub peer: ProducerRef,
-    pub peer_link_id: String,
-}
-
-/// One member of one observer slot as the daemon stamped it at spawn time:
-/// the observed pairing's identity plus that source's incarnation generation
-/// and liveness at assembly. The boot-config twin of the wire's
-/// `ObservedMemberState`: identical stamping, different transport, so the
-/// node's first live `observation_update` normally repeats this state
-/// byte-for-byte and replaces it without redeclaring any subscription.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct ObservationSeedMember {
-    pub source: ProducerRef,
-    pub source_link_id: String,
-    /// The pair this member is pinned to, by its other end; `None` observes
-    /// every pair of the source's slot.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub peer: Option<ObservedPeer>,
-    pub source_generation: u64,
-    pub source_live: bool,
-}
-
-/// Boot-time member sets of every observer slot (a `depends_on.pairing_observers`
-/// entry) of a node instance, keyed by slot `link_id`, each set in plan order.
-///
-/// Deliberately UNLIKE `pairing_slots` (which boots empty): observer
-/// membership is launch-time configuration the same way `slot_bindings` is,
-/// and the daemon delivers it to a running instance only after that instance
-/// reaches Running, which a node's setup runs strictly before. Without the
-/// seed, setup-time discovery reads every slot empty with nothing to
-/// distinguish "not delivered yet" from "bound to nothing". The seed is the
-/// slot's first delivery, at sequence zero; live `observation_update`
-/// deliveries carry strictly larger sequences and replace it wholesale.
-pub type ObservationSeeds = BTreeMap<String, Vec<ObservationSeedMember>>;
-
 /// Represents a node instance at runtime. Used by `RuntimeConfig` to identify the running node and its configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NodeInstanceConfig {
     pub instance_id: Name,
     /// The copy this instance belongs to, as the launch composed it; `None`
-    /// for an instance run outside a copy. Read by nodes that hold pairs
-    /// from several copies and tell the copies apart.
+    /// for an instance run outside a copy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy: Option<Name>,
     #[serde(default)]
@@ -484,20 +415,6 @@ pub struct NodeInstanceConfig {
     /// the runtime's per-slot bound-producer cache.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub slot_bindings: SlotBindings,
-    /// Boot-time pairs of every pairing slot declared in
-    /// `depends_on.pairings`, keyed by slot `link_id`. Every declared slot boots
-    /// empty: pairs requested via `--link` / launcher `links:` are delivered
-    /// live over the `peer_update` service after the instance commits to
-    /// Running, so there is exactly one delivery mechanism. Empty when the
-    /// manifest declares no pairings.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub pairing_slots: PairingSlots,
-    /// Boot-time member sets of the instance's observer slots, stamped by
-    /// the daemon at spawn (see [`ObservationSeeds`]). Empty when the
-    /// manifest declares no `pairing_observers`, and on a slot the plan
-    /// left with nothing to observe.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub observation_seeds: ObservationSeeds,
     /// See [`NodeInstancePlan::daemon_scopes`].
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub daemon_scopes: DaemonScopes,
@@ -525,8 +442,6 @@ impl NodeInstanceConfig {
             arguments: BTreeMap::new(),
             framework: ResolvedFramework::default(),
             slot_bindings: BTreeMap::new(),
-            pairing_slots: BTreeMap::new(),
-            observation_seeds: BTreeMap::new(),
             daemon_scopes: BTreeMap::new(),
             process: ProcessId::default(),
         }
@@ -577,8 +492,8 @@ pub struct NodeInstancePlan {
     pub daemon_scopes: DaemonScopes,
     /// The rates the launcher states for topics the instance emits. The
     /// spawning daemon checks each of these topics against its rate here,
-    /// which takes the place of the rate the node, the contract or the
-    /// pairing declares. The node does not read them.
+    /// which takes the place of the rate the node or the contract declares.
+    /// The node does not read them.
     #[serde(default, skip_serializing_if = "TopicRateOverrides::is_empty")]
     pub topic_rates: TopicRateOverrides,
 }
@@ -612,12 +527,9 @@ impl NodeInstancePlan {
             arguments: self.arguments,
             framework: ResolvedFramework { clock: self.clock },
             slot_bindings: self.slot_bindings,
-            pairing_slots: BTreeMap::new(),
-            // Stamped by the spawning daemon after resolution, as `process`
-            // is: the seed carries daemon-held state (source generations and
-            // liveness) that a plan, by design, does not know.
-            observation_seeds: BTreeMap::new(),
             daemon_scopes: self.daemon_scopes,
+            // Stamped by the spawning daemon after resolution: a plan does not
+            // know the state that the daemon holds.
             process: ProcessId::default(),
         }
     }
@@ -1491,7 +1403,7 @@ mod tests {
     /// Pin the wire contract of `BoundMember`: the member's full
     /// `(core_node, instance_id)` producer address under `producer`, and its
     /// copy only when it has one. This shape travels boot configs, node info
-    /// and `stack list` output, the same way `PairedPeer` does below.
+    /// and `stack list` output.
     #[test]
     fn bound_member_serde_contract() {
         use serde_json::json;
@@ -1519,111 +1431,6 @@ mod tests {
                 serde_json::from_value(expected).expect("deserialize BoundMember");
             assert_eq!(decoded, value, "BoundMember did not round-trip");
         }
-    }
-
-    /// Pin the wire contract of `PairedPeer` (contrast with the plain-array
-    /// `slot_bindings` shape pinned above): full `(core_node, instance_id)`
-    /// peer address, the peer's slot `link_id`, and the peer's copy only when
-    /// it has one. This shape travels boot configs and `stack list` output.
-    #[test]
-    fn paired_peer_serde_contract() {
-        use serde_json::json;
-
-        let cases = [
-            (
-                PairedPeer {
-                    peer: ProducerRef::new("core_a", "arm_1"),
-                    peer_link_id: "controller".to_string(),
-                    copy: None,
-                },
-                json!({
-                    "peer": { "core_node": "core_a", "instance_id": "arm_1" },
-                    "peer_link_id": "controller"
-                }),
-            ),
-            (
-                PairedPeer {
-                    peer: ProducerRef::new("core_a", "bravo_backbone_inst"),
-                    peer_link_id: "left_arm_link".to_string(),
-                    copy: Some(Name::new("bravo").unwrap()),
-                },
-                json!({
-                    "peer": { "core_node": "core_a", "instance_id": "bravo_backbone_inst" },
-                    "peer_link_id": "left_arm_link",
-                    "copy": "bravo"
-                }),
-            ),
-        ];
-        for (value, expected) in cases {
-            let encoded = serde_json::to_value(&value).expect("serialize PairedPeer");
-            assert_eq!(encoded, expected, "PairedPeer JSON shape changed");
-            let decoded: PairedPeer =
-                serde_json::from_value(expected).expect("deserialize PairedPeer");
-            assert_eq!(decoded, value, "PairedPeer did not round-trip");
-        }
-    }
-
-    /// A runtime config that names no `pairing_slots` parses with an empty
-    /// map, and an empty map is omitted on serialize so such configs stay
-    /// byte-identical. A slot's value is its pairs in order: none, one, or
-    /// several.
-    #[test]
-    fn pairing_slots_default_and_round_trip() {
-        let bare = runtime_config_from_json("camera_front").unwrap();
-        assert!(bare.node_instance.pairing_slots.is_empty());
-        let serialized = json5::to_string(&bare).unwrap();
-        assert!(
-            !serialized.contains("pairing_slots"),
-            "empty pairing_slots should not be serialized: {serialized}"
-        );
-
-        let with_slots: RuntimeConfig = json5::from_str(
-            r#"{
-                messaging_host: "127.0.0.1",
-                messaging_port: 7448,
-                node_instance: {
-                    instance_id: "engine_1",
-                    copy: "sim",
-                    pairing_slots: {
-                        arm: [],
-                        left_arm: [
-                            { peer: { core_node: "core_a", instance_id: "alpha_backbone_inst" }, peer_link_id: "left_arm_link", copy: "alpha" },
-                            { peer: { core_node: "core_b", instance_id: "bravo_backbone_inst" }, peer_link_id: "left_arm_link", copy: "bravo" }
-                        ]
-                    }
-                },
-                node_name: "sim_engine",
-                node_tag: "v1",
-                bound_core_node: "core_node",
-                bound_core_node_instance_id: "core_node_boot"
-            }"#,
-        )
-        .unwrap();
-        assert_eq!(
-            with_slots.node_instance.copy,
-            Some(Name::new("sim").unwrap())
-        );
-        assert_eq!(
-            with_slots.node_instance.pairing_slots.get("arm"),
-            Some(&Vec::new())
-        );
-        let left_arm = &with_slots.node_instance.pairing_slots["left_arm"];
-        assert_eq!(
-            left_arm
-                .iter()
-                .map(|pair| pair.peer.instance_id.as_str())
-                .collect::<Vec<_>>(),
-            ["alpha_backbone_inst", "bravo_backbone_inst"],
-            "pairs keep their order"
-        );
-        assert_eq!(left_arm[1].copy, Some(Name::new("bravo").unwrap()));
-        let reparsed: RuntimeConfig =
-            json5::from_str(&json5::to_string(&with_slots).unwrap()).unwrap();
-        assert_eq!(
-            reparsed.node_instance.pairing_slots,
-            with_slots.node_instance.pairing_slots
-        );
-        assert_eq!(reparsed.node_instance.copy, with_slots.node_instance.copy);
     }
 
     #[test]

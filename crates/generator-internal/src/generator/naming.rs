@@ -266,8 +266,7 @@ pub(crate) fn claim_sanitized_name(
 /// `video_stream`, and only the rgbd header carries `align_mode`. Sharing one
 /// file across slots by topic name would hand one of those consumers a schema
 /// its decode code does not match. Two slots consuming the same producer topic
-/// therefore write two identical schema files, the price pairing topics
-/// already pay (see [`peer_schema_key`]).
+/// therefore write two identical schema files.
 ///
 /// Shared by the Rust and Python generators and by both mock generators, so
 /// the consumer of a slot and the mock of that same slot resolve one file,
@@ -345,15 +344,6 @@ pub(crate) fn consumed_action_schema_keys(
         feedback: format!("{prefix}_feedback"),
         result_response: format!("{prefix}_get_result_response"),
     }
-}
-
-/// Schema key for a pairing topic: `peer_<link_id>_<topic>`, one file per
-/// slot, the same policy [`consumed_topic_schema_key`] applies to consumed
-/// topics. Two slots of the same pairing each get their own schema entry so
-/// the nested `paired_topics.<link_id>.<topic>` namespace stays unambiguous;
-/// the duplicated few hundred bytes of schema are accepted.
-pub(crate) fn peer_schema_key(link_id: &str, topic_name: &str) -> String {
-    format!("peer_{link_id}_{topic_name}")
 }
 
 #[cfg(test)]
@@ -502,17 +492,6 @@ mod tests {
     fn sanitize_node_display_name_passthrough() {
         assert_eq!(sanitize_node_display_name("normal_name"), "normal_name");
         assert_eq!(sanitize_node_display_name(""), "");
-    }
-
-    #[test]
-    fn peer_schema_key_is_stable_and_link_id_keyed() {
-        // Pairing capnp schema keys are keyed on link_id + topic and computed
-        // independently of the module path, so relocating the category
-        // (pairings -> paired_topics) must not change them.
-        assert_eq!(
-            peer_schema_key("arm", "joint_states"),
-            "peer_arm_joint_states"
-        );
     }
 
     #[test]

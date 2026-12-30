@@ -19,7 +19,7 @@ import optionalReceiverPython from '../../guides/snippets/python/optional_receiv
 主題適用於持續且單向的資料串流，例如感測器讀值、攝影機影格、狀態更新，或任何隨時間持續流動的資訊。
 多個消費者可以同時監聽同一個主題。
 
-主題同時也是兩種高階建構機制的基礎：[合約實作](/zh-hant/advanced_guides/contract_implementation/)（由獨立的合約文件定義主題合約，供生產者實作）以及[配對](/zh-hant/advanced_guides/pairing/)（兩個節點實例透過雙角色合約進行一對一雙向主題交換）。如需所有機制的並列決策比較，請參閱[選擇通訊模式](/zh-hant/advanced_guides/communication_patterns/)。
+主題同時也是兩種高階建構機制的基礎：[合約實作](/zh-hant/advanced_guides/contract_implementation/)（由獨立的合約文件定義主題合約，供生產者實作）以及[配對](/zh-hant/advanced_guides/two_way_contracts/)（兩個節點實例透過雙角色合約進行一對一雙向主題交換）。如需所有機制的並列決策比較，請參閱[選擇通訊模式](/zh-hant/advanced_guides/communication_patterns/)。
 
 ## 發佈主題 [#emitting-a-topic]
 
@@ -182,7 +182,7 @@ interfaces: {
 - **依生產者獨立且存於記憶體中**：每個生產者實例只要程序仍在運作（即使已釋放發佈者控點），就會保留自身的最新訊息。首次發佈前不會保留任何內容，跨重啟亦不會保留；需要比生產者更長壽的數值請改用[資料存放區](/zh-hant/advanced_guides/datastore/)。
 - **順序與重新連線**：較晚訂閱的消費者會依發佈順序先收到保留訊息，接著收到即時更新（若傳輸中的即時訊息搶先抵達，較舊的保留訊息會被略過；跨機器排序仰賴各機時鐘誤差在 500 ms 以內）。短暫斷線重連後，仍在保留緩衝區內的漏接訊息會自動重播，且不會重複已讀取的訊息。生產者重新進入動態插槽時會再次重播其保留訊息。
 - **QoS 與記憶體**：保留訊息沿用主題的 `qos_profile`（`reliable`／`critical` 於壅塞時阻塞；`standard`／`sensor_data` 可能丟棄）。若酬載體積龐大，請保持較小的保留筆數，因為生產者與消費者雙方都會在記憶體中緩衝至少該數量的訊息，且新訂閱會擷取兩次保留歷史（分別在啟動時與發現生產者時）。若重視訊息時效性，請在酬載內附帶時間戳記。
-- **不適用保留機制的範圍**：[配對](/zh-hant/advanced_guides/pairing/)主題、配對觀察者、[動作](/zh-hant/advanced_guides/actions/)回饋與 [MCP 資源](/zh-hant/advanced_guides/mcp/)一律為純即時。
+- **不適用保留機制的範圍**：[配對](/zh-hant/advanced_guides/two_way_contracts/)主題、配對觀察者、[動作](/zh-hant/advanced_guides/actions/)回饋與 [MCP 資源](/zh-hant/advanced_guides/mcp/)一律為純即時。
 
 :::caution
 請僅將保留機制用於**狀態**，切勿用於**事件或指令**。保留的指令會對每個較晚加入的訂閱者或重新連線的消費者重播，導致指令重複執行。
@@ -527,7 +527,7 @@ Python 以對應的函式名稱與型別標註呈現相同區分：`one` 插槽�
 
 `one_or_more` 或 `zero_or_more` 插槽中的每個成員皆為一個 `BoundMember`：其 `producer` 即插槽訂閱用來標記訊息的 `ProducerRef`，而 `copy` 則代表該生產者實例所屬的[副本（copy）](/zh-hant/guides/launch_files/#copies)；若實例是由啟動器部署於任何副本之外，則為 `None`。`copy` 帶有副本的 `name` 與副本片段中所寫的 `instance_id`（即該實例在副本內的名稱）。同時持有來自多個副本成員的節點，可依 `copy.name` 分組並以 `copy.instance_id` 識別副本內的個別實例；需要對特定成員發起呼叫時，則將其 `producer` 傳入插槽的服務或動作呼叫。`peppy stack list` 會在每個成員旁印出所屬副本（`alpha_arm_inst@cn-robot [copy alpha]`）。
 
-[觀察者插槽](/zh-hant/advanced_guides/pairing/#observing-several-pairings-through-one-slot)亦依照自身基數，以相同的四種型別規則為其 `source()`／`sources()` 存取函式定型。
+[觀察者插槽](/zh-hant/advanced_guides/two_way_contracts/)亦依照自身基數，以相同的四種型別規則為其 `source()`／`sources()` 存取函式定型。
 
 所有共用相同 `link_id` 的模組皆會以相同順序回傳相同集合。該集合完全由部署繫結決定：生產者斷線不會縮小集合、不會觸發探索，也不會自動重新繫結。在 `one_or_more` 或 `zero_or_more` 插槽上，當[副本加入或移除](/zh-hant/guides/launch_files/#copies)時，部署會在節點執行期間動態更新該集合，因此存取函式會回傳呼叫當下的最新集合，`subscribe` 也會同步跟進。由此，基數變更會在消費端節點的編譯時期直接顯現：存取函式的型別隨之改變，所有依賴舊保證的呼叫點都必須重新檢視。此設計乃刻意為之，因為改變基數本質上屬於對節點語意的修改。
 
@@ -696,7 +696,7 @@ fn main() -> Result<()> {
 
 ## 繫結與路由 [#bindings-and-routing]
 
-路由完全由**消費者端主導**。生產者無條件發佈訊息，且完全不感知繫結關係；唯有消費者的 `depends_on` 插槽與填入該插槽的應用程式繫結，能決定哪個生產者實例會送達哪個插槽。（[配對](/zh-hant/advanced_guides/pairing/)主題是唯一例外：配對插槽是依據實例啟動時透過 `--link` 建立的配對本身來路由，而非一般繫結。）
+路由完全由**消費者端主導**。生產者無條件發佈訊息，且完全不感知繫結關係；唯有消費者的 `depends_on` 插槽與填入該插槽的應用程式繫結，能決定哪個生產者實例會送達哪個插槽。（[配對](/zh-hant/advanced_guides/two_way_contracts/)主題是唯一例外：配對插槽是依據實例啟動時透過 `--link` 建立的配對本身來路由，而非一般繫結。）
 
 繫結的形式為 `KEY: VALUE`，其中 `KEY` 是消費者在 `depends_on` 中宣告的 `link_id`，`VALUE` 則指定此插槽的目標生產者實例。每個已繫結目標都會建立一條從該生產者實例通往消費者插槽的私有單向通道：多基數插槽會展開為 N 條共用同一個 `link_id`、由應用程式明確選定的獨立繫結邊。插槽接受的目標數量由其宣告的[基數](#dependency-cardinality)決定；系統沒有萬用字元備援，也不進行探索，只有明確繫結的生產者會生效。
 
@@ -724,7 +724,7 @@ peppy node run --link uvc_camera@my-camera-instance web_video_stream:v1
 
 ### 相依基數 [#dependency-cardinality]
 
-每個 `depends_on.contracts`、`depends_on.nodes`、`depends_on.pairing_observers` 與 `depends_on.pairings` 項目皆可宣告 `cardinality`，用以限制應用程式可繫結至該插槽的來源數量：前兩者對應生產者，第三者對應[受觀察的配對](/zh-hant/advanced_guides/pairing/#observing-several-pairings-through-one-slot)，第四者則對應[配對組](/zh-hant/advanced_guides/pairing/#pairing-with-several-peers-through-one-slot)。
+每個 `depends_on.contracts`、`depends_on.nodes`、`depends_on.pairing_observers` 與 `depends_on.pairings` 項目皆可宣告 `cardinality`，用以限制應用程式可繫結至該插槽的來源數量：前兩者對應生產者，第三者對應[受觀察的配對](/zh-hant/advanced_guides/two_way_contracts/)，第四者則對應[配對組](/zh-hant/advanced_guides/two_way_contracts/)。
 
 ```json5
 depends_on: {

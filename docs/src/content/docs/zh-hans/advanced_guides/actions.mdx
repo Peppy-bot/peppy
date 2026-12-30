@@ -10,7 +10,7 @@ import { Tabs, TabItem } from '@astrojs/starlight/components';
 动作（Action）适用于执行期间需要进度反馈且支持取消的**长时间运行任务**。
 客户端向动作节点发送目标（goal），节点在执行过程中持续发布阶段性反馈（feedback），并在任务结束时交付最终结果（result）。
 
-动作适合导航、机械臂运动，或任何耗时较长且需要汇报进展的操作。（如果需要没有明确终点的*持续*双向数据交换，例如底层控制闭环而非离散任务，请改用[配对（Pairing）](/zh-hans/advanced_guides/pairing/#pairing-vs-actions)。）完整的通信机制对比请见[选择通信模式](/zh-hans/advanced_guides/communication_patterns/)。
+动作适合导航、机械臂运动，或任何耗时较长且需要汇报进展的操作。（如果需要没有明确终点的*持续*双向数据交换，例如底层控制闭环而非离散任务，请改用[配对（Pairing）](/zh-hans/advanced_guides/two_way_contracts/)。）完整的通信机制对比请见[选择通信模式](/zh-hans/advanced_guides/communication_patterns/)。
 
 同一个节点可以针对同一动作**并发驱动多个目标**。每个被接受的目标都会获得独立的 `GoalContext`（独占该目标的反馈流、取消信号和结果通道），因此单个服务端可以根据请求中的区分字段（如 `arm_id`）进行路由，并行驱动多个相互独立的资源。框架会根据 `goal_id` 将每个客户端的取消和结果请求准确路由到对应的目标；是否接受第二个并发目标完全由你的目标准入处理函数决定。
 

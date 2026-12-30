@@ -1,78 +1,59 @@
-use peppygen::paired_topics::arm::{joint_commands, joint_states};
-use peppygen::{NodeBuilder, Parameters, Result};
+use peppygen::consumed_topics::arm::joint_states;
+use peppygen::emitted_topics::arm::joint_commands;
+use peppygen::{Error, NodeBuilder, NodeRunner, Parameters, Result, write_access};
 
-// `arm_controller` plays the `controller` role of the `arm_link` pairing.
-// Both directions of its `arm` slot live under `peppygen::paired_topics::arm`: it
-// emits `joint_commands` to and consumes `joint_states` from the single
-// arm instance currently paired on the slot. If that arm dies, the slot
-// unpairs and the loop simply stops receiving until a new arm is paired.
+const WAYPOINTS: [[f64; 3]; 3] = [[0.3, 0.0, 0.0], [0.3, 0.2, -0.1], [0.0, 0.0, 0.0]];
+const TOLERANCE: f64 = 0.01;
+const MAX_VELOCITY: f64 = 1.0;
+
+// `arm_controller` depends on `arm_link` with `write_access: "while_linked"`:
+// it has the write access from the moment the arm is linked, with nothing to
+// acquire.
+
+fn is_at(positions: &[f64; 3], waypoint: &[f64; 3]) -> bool {
+    positions
+        .iter()
+        .zip(waypoint)
+        .all(|(position, target)| (target - position).abs() < TOLERANCE)
+}
+
+async fn control_loop(node_runner: &NodeRunner) -> Result<()> {
+    let arm = write_access::arm::bound_producer(node_runner);
+    let mut states = joint_states::subscribe(node_runner).await?;
+    let commands = joint_commands::declare_publisher(node_runner).await?;
+
+    // The arm can start after this node. `false` when this node stops first.
+    if !write_access::arm::wait_linked(node_runner, arm).await? {
+        return Ok(());
+    }
+    println!("commanding {}", arm.instance_id);
+
+    let mut goal = 0;
+    while let Some((_arm, state)) = states.next().await? {
+        if is_at(&state.positions, &WAYPOINTS[goal]) {
+            println!("{} is at waypoint {goal}", arm.instance_id);
+            goal = (goal + 1) % WAYPOINTS.len();
+        }
+        let command = joint_commands::build_message(WAYPOINTS[goal], MAX_VELOCITY)?;
+        match commands.publish(arm, command).await {
+            Ok(()) => {}
+            // The arm stopped. The loop goes on once it runs again.
+            Err(Error::NoWriteAccess { .. }) => {
+                write_access::arm::wait_linked(node_runner, arm).await?;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     NodeBuilder::new().run(async |_args: Parameters, node_runner| {
         tokio::spawn(async move {
-            // Declare the publisher once; every publish below is then lock-free.
-            let publisher = match joint_commands::declare_publisher(&node_runner).await {
-                Ok(publisher) => publisher,
-                Err(e) => {
-                    eprintln!("Failed to declare joint_commands publisher: {e}");
-                    return;
-                }
-            };
-            // Subscribing while unpaired is legal: the subscription follows
-            // the slot's live pin, silent until an arm is paired.
-            let mut subscription = match joint_states::subscribe(&node_runner).await {
-                Ok(subscription) => subscription,
-                Err(e) => {
-                    eprintln!("Failed to subscribe to joint_states: {e}");
-                    return;
-                }
-            };
-
-            // Optional: block until an arm is paired and log who it is.
-            match joint_states::wait_paired(&node_runner).await {
-                Ok(peer) => println!(
-                    "paired with arm {}/{}",
-                    peer.producer.core_node, peer.producer.instance_id
-                ),
-                Err(e) => {
-                    eprintln!("Failed to wait for a paired arm: {e}");
-                    return;
-                }
-            }
-
-            loop {
-                let (peer, state) = match subscription.next().await {
-                    Ok(Some(received)) => received,
-                    Ok(None) => break,
-                    Err(e) => {
-                        eprintln!("Error receiving joint state: {e}");
-                        continue;
-                    }
-                };
-
-                // `peer` is always the paired arm's identity.
-                println!(
-                    "state from {}/{}: positions={:?}",
-                    peer.producer.core_node, peer.producer.instance_id, state.positions
-                );
-
-                // Compute the next target from the reported state, then command it.
-                let target = compute_next_target(&state.positions);
-                match joint_commands::build_message(target, 1.0) {
-                    Ok(payload) => {
-                        if let Err(e) = publisher.publish(payload).await {
-                            eprintln!("Failed to publish joint command: {e}");
-                        }
-                    }
-                    Err(e) => eprintln!("Failed to build joint_commands message: {e}"),
-                }
+            if let Err(e) = control_loop(&node_runner).await {
+                eprintln!("The control loop stopped: {e}");
             }
         });
-
         Ok(())
     })
-}
-
-fn compute_next_target(current: &[f64; 3]) -> [f64; 3] {
-    // Trajectory planning logic
-    [current[0] + 0.1, current[1], current[2]]
 }

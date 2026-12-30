@@ -22,7 +22,7 @@ use config::runtime::{CopyName, Name};
 use core_node_api::encoding::{
     ArgumentOverride, AxisSelection, CopyReference, LaunchWord, SelectionWord,
 };
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// A launcher's complete fragment contents, captured when it is launched.
@@ -494,7 +494,7 @@ impl PreparedLauncher {
             },
             &stack.launcher.core_nodes,
         )?;
-        let launcher = copy::attach(stack.launcher, &bare, &copy)?;
+        let launcher = copy::attach(stack.launcher, &copy)?;
         let record = copy.record();
         let mut report = CompositionReport {
             selection: stack.selection.clone(),
@@ -549,17 +549,12 @@ impl PreparedLauncher {
             .overlaid_by(with, arguments, [])
     }
 
-    /// The running stack without one of its copies: its instances gone, and
-    /// every slot it had released standing vacant again, as the stack this
-    /// launch composed declares it. `remaining` names the copies that stay,
-    /// whose own released slots are left as they need them. They compose
-    /// again from their records, with no part machine: their instances keep
-    /// the placements the launch or their join gave them.
+    /// The running stack without one of its copies. `remaining` names the
+    /// copies that stay, one of which an axis of `one_or_more` copies keeps.
     pub fn remove(
         &self,
         existing: &PeppyLauncher,
         copy: &CopyRecord,
-        selection: &UnitSelection,
         remaining: &[CopyRecord],
     ) -> Result<PeppyLauncher, CompositionError> {
         let Some(axis) = self
@@ -582,34 +577,7 @@ impl PreparedLauncher {
                 option: copy.option.clone(),
             });
         }
-        let (flat, bare) = self.flat_stack(selection)?;
-        // What the copies that stay have released, recomposed from the
-        // records that describe them, so a slot one of them pairs into is
-        // not handed back as vacant.
-        let mut released = HashSet::new();
-        let routed = self.routed();
-        for record in remaining {
-            let with = record.selection.own_choices(&record.axis);
-            let composed = compose_copy(
-                self,
-                selection,
-                &bare,
-                CopyRequest {
-                    axis: &record.axis,
-                    loaded: self.loaded.option(&record.axis, &record.option),
-                    name: &record.name,
-                    with: &with,
-                    parts: &PartMachines::new(),
-                    arguments: &ArgumentOverrides::default(),
-                    adjustments: &[],
-                    routed: &routed,
-                    origin: CopyOrigin::Join,
-                },
-                &[],
-            )?;
-            released.extend(copy::released_vacancies(&composed));
-        }
-        copy::detach(existing, copy, &flat, &released)
+        copy::detach(existing, copy)
     }
 
     /// The stack alone under `selection`: the launcher's own deployments,

@@ -20,16 +20,15 @@ Pass `--core-node <name>` to target a remote daemon instead of the local one.
 These commands read the **pinned documents** stored by the daemon when the node was added (never source files on disk):
 
 - The node's `peppy.json5` manifest (including any `refine` array-length overrides).
-- Every contract and pairing document referenced by that manifest, at the exact bytes used during codegen (with `name`, `tag`, and `sha256`). Re-add the node to pick up document edits.
+- Every contract referenced by that manifest, at the exact bytes used during codegen (with `name`, `tag`, and `sha256`). Re-add the node to pick up document edits.
 
-This gives access to all exposed interfaces on the instance: implemented contract members (`manifest.implements`), native node members (no `link_id`), and topics emitted over [pairing](/advanced_guides/pairing/) slots.
+This gives access to all exposed interfaces on the instance: implemented contract members (`manifest.implements`) and native node members (no `link_id`).
 
 ## Naming a member
 
 | Member source | Full name | Example |
 | --- | --- | --- |
 | Implemented contract | `<slot>.<member>` | `motion.move_arm` |
-| Emitted pairing topic | `<slot>.<topic>` | `controller.joint_states` |
 | Native node member | `<member>` | `set_depth_gain` |
 
 You can omit `<slot>.` whenever the target names the slot, or the short name is unambiguous among the matching kind (`call` searches services and actions; `echo` searches topics). If a service and an action share the same full name, disambiguate with `--kind service` or `--kind action`.
@@ -81,6 +80,18 @@ Contract limb_motion:v1 through slot `motion` (sha256: d2d4…e307)
     }
     failure kind unreachable: No plan to the target
 
+Contract arm_link:v1 through slot `joints` (sha256: dbfa…d07c)
+  An arm that follows commanded joint positions: one node at a time commands the joints, and the arm gives the state of its joints to every consumer.
+
+  topic joints.joint_states (qos: SensorData)
+    The measured position of each joint of the arm.
+    message: {
+      positions: {
+        $type: "array",
+        $items: "f64"
+      }
+    }
+
 Own members of arm:v1
   service set_gain
     Set the gain of the joint controllers, and give the gain that the arm applied.
@@ -90,21 +101,9 @@ Own members of arm:v1
     response: {
       current_value: "i32"
     }
-
-Pairing arm_link:v1 through slot `controller`, role `arm` (sha256: dbfa…d07c)
-  The link between one controller and one arm: the controller commands the joints of the arm, and the arm gives back the state of its joints.
-
-  topic controller.joint_states (qos: SensorData)
-    The measured position of each joint of the arm.
-    message: {
-      positions: {
-        $type: "array",
-        $items: "f64"
-      }
-    }
 ```
 
-The [description](/reference/concepts/#descriptions) of the node follows the first lines, and the description of each contract and pairing follows its heading, one paragraph at a time. A slot that offers [named endpoints](/advanced_guides/named_endpoints/) has an `Endpoints:` line with those that it offers at that moment, such as ``Endpoints: `left`, `right` ``. Each member shows the full name that `call` and `echo` take, its description, its message formats with the `$description` of their fields, and the [failure kinds](/advanced_guides/actions/#how-a-goal-ends) of its contract that it lists. Every member can also give the failure kinds of peppy, which the listing does not repeat. The descriptions wrap to the width of the terminal. `--json` prints the same as one JSON document, for a program: the node and each contract and pairing have `description`, the list of their paragraphs, and each member has `description`.
+The [description](/reference/concepts/#descriptions) of the node follows the first lines, and the description of each contract follows its heading, one paragraph at a time. A slot that offers [named endpoints](/advanced_guides/named_endpoints/) has an `Endpoints:` line with those that it offers at that moment, such as ``Endpoints: `left`, `right` ``. Each member shows the full name that `call` and `echo` take, its description, its message formats with the `$description` of their fields, and the [failure kinds](/advanced_guides/actions/#how-a-goal-ends) of its contract that it lists. Every member can also give the failure kinds of peppy, which the listing does not repeat. The descriptions wrap to the width of the terminal. `--json` prints the same as one JSON document, for a program: the node and each contract have `description`, the list of their paragraphs, and each member has `description`.
 
 ## `peppy node call`
 
@@ -174,10 +173,7 @@ peppy node echo arm_inst limb_states
 {"joints":[0.11,0.2,0.3]}
 ```
 
-Prints each published topic message as one JSON line until Ctrl+C (exits `0`). It subscribes directly by topic key without requiring a launcher slot:
-
-- **Contract or own topics:** Streams from that instance (replaying retained messages first if the topic uses `retention`).
-- **Pairing topics:** Observes all active pairs on that slot (prints nothing until the instance pairs).
+Prints each published topic message as one JSON line until Ctrl+C (exits `0`). It subscribes directly by topic key without requiring a launcher slot. A topic that uses `retention` gives its retained messages first.
 
 Messages that fail schema validation log a warning on stderr. Closing stdout (e.g., `| head -n 5`) exits cleanly with `0`. Slow terminals or downstream pipes never stall the publisher; unread oldest messages are dropped to keep up.
 

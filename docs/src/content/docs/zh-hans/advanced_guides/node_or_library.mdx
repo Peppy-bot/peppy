@@ -40,7 +40,7 @@ import { Tabs, TabItem } from '@astrojs/starlight/components';
 
 - **独立的机器人子系统**：相机驱动、机械臂控制器和运动规划器拥有清晰的输入输出，可以独立运行。在 `peppy.json5` 中声明它们后，无需额外代码即可直接查看（`peppy node describe`）和调用（`peppy node call`）。
 - **跨节点栈复用**：启动器可以通过[参数](/zh-hans/guides/parameters/)和绑定灵活配置实例，团队也能按 `name:tag` 从[仓库](/zh-hans/advanced_guides/repositories/)直接拉取（参见[共享节点](/zh-hans/guides/sharing_nodes/)）。
-- **需要录制、监控或基准测试**：录制器和仪表盘只能捕获经由 Peppy 接口传输的数据（[契约](/zh-hans/advanced_guides/contract_implementation/)、[观察者](/zh-hans/advanced_guides/pairing/#observers-watching-a-pairing-without-joining-it)、[`peppy stack topics`](/zh-hans/advanced_guides/stack_topics/)、[`peppy stack benchmark`](/zh-hans/advanced_guides/stack_benchmark/)）。进程内库函数的返回值对其他节点不可见。
+- **需要录制、监控或基准测试**：录制器和仪表盘只能捕获经由 Peppy 接口传输的数据（[契约](/zh-hans/advanced_guides/contract_implementation/)、[观察者](/zh-hans/advanced_guides/two_way_contracts/)、[`peppy stack topics`](/zh-hans/advanced_guides/stack_topics/)、[`peppy stack benchmark`](/zh-hans/advanced_guides/stack_benchmark/)）。进程内库函数的返回值对其他节点不可见。
 - **跨语言调用**：Rust 和 Python 节点通过生成的 `peppygen` 绑定无缝交换消息，无需手动编写 FFI 桥接层。
 - **多机器人复用或可替换实现**：同一个通用节点可以通过参数和[契约](/zh-hans/advanced_guides/contract_implementation/)服务于多台机器人。
 - **需要故障隔离或自动重启**：每个实例都有独立的[重启策略](/zh-hans/guides/launch_files/#restart-policy)（1 秒到 60 秒指数退避）和健康检查（连续错过 3 次检查记为 `unhealthy`，静默 60 秒后在 `on_failure`/`always` 策略下终止并重启；参见[实例健康与生命周期](/zh-hans/guides/node_stack/#instance-health-and-lifecycle)），消费者会自动重连。

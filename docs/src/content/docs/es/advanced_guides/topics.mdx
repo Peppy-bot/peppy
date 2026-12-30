@@ -19,7 +19,7 @@ Un nodo *emite* un topic para publicar mensajes, y otros nodos *consumen* ese to
 Usa topics para flujos de datos continuos y unidireccionales como lecturas de sensores, fotogramas de cámara, actualizaciones de estado o cualquier información que fluye a lo largo del tiempo.
 Varios consumidores pueden escuchar el mismo topic simultáneamente.
 
-Los topics también sirven de base a dos construcciones de mayor nivel: la [implementación de contratos](/es/advanced_guides/contract_implementation/), donde el contrato de un topic reside en un documento de contrato independiente que los productores implementan, y el [emparejamiento](/es/advanced_guides/pairing/), donde dos instancias de nodo intercambian topics 1:1 en ambas direcciones bajo un contrato de dos roles. Para una guía comparativa entre todos los mecanismos, consulta [Elegir un patrón de comunicación](/es/advanced_guides/communication_patterns/).
+Los topics también sirven de base a dos construcciones de mayor nivel: la [implementación de contratos](/es/advanced_guides/contract_implementation/), donde el contrato de un topic reside en un documento de contrato independiente que los productores implementan, y el [emparejamiento](/es/advanced_guides/two_way_contracts/), donde dos instancias de nodo intercambian topics 1:1 en ambas direcciones bajo un contrato de dos roles. Para una guía comparativa entre todos los mecanismos, consulta [Elegir un patrón de comunicación](/es/advanced_guides/communication_patterns/).
 
 ## Emitir un topic [#emitting-a-topic]
 
@@ -182,7 +182,7 @@ Garantías y límites de la retención:
 - **Por productor y en memoria**: cada instancia productora retiene sus propios mensajes más recientes mientras su proceso siga ejecutándose (incluso tras liberar el handle del publicador). No se retiene nada antes de la primera publicación ni tras un reinicio; usa el [almacén de datos](/es/advanced_guides/datastore/) para valores que deban sobrevivir al productor.
 - **Ordenación y reconexiones**: los suscriptores tardíos reciben los mensajes retenidos en orden de publicación seguidos de las actualizaciones en directo (si un mensaje en directo en tránsito llega primero, los mensajes retenidos anteriores se omiten; el orden entre máquinas depende de que los relojes coincidan dentro de un margen de 500 ms). Tras una breve desconexión y reconexión, los mensajes perdidos que sigan en el búfer de retención se reproducen sin duplicar los ya leídos. Un productor que vuelve a entrar en un slot dinámico reproduce de nuevo sus mensajes retenidos.
 - **QoS y memoria**: los mensajes retenidos usan el `qos_profile` del topic (`reliable`/`critical` se bloquean ante congestión; `standard`/`sensor_data` pueden descartarse). Mantén el recuento bajo para cargas útiles grandes, ya que tanto el productor como el consumidor almacenan en memoria al menos esa cantidad de mensajes y una nueva suscripción solicita el historial retenido dos veces (al iniciarse y al descubrir el productor). Incluye una marca de tiempo en la carga útil si importa la antigüedad del mensaje.
-- **Dónde no se aplica la retención**: los topics de [emparejamiento](/es/advanced_guides/pairing/), los observadores de emparejamiento, el feedback de [acciones](/es/advanced_guides/actions/) y los [recursos MCP](/es/advanced_guides/mcp/) son siempre solo en directo.
+- **Dónde no se aplica la retención**: los topics de [emparejamiento](/es/advanced_guides/two_way_contracts/), los observadores de emparejamiento, el feedback de [acciones](/es/advanced_guides/actions/) y los [recursos MCP](/es/advanced_guides/mcp/) son siempre solo en directo.
 
 :::caution
 Usa retención para **estado**, no para **eventos ni comandos**. Un comando retenido se vuelve a reproducir a cada suscriptor tardío y a cada consumidor que se reconecte, provocando que se ejecute otra vez.
@@ -527,7 +527,7 @@ Python refleja esta distinción por nombre y anotación de tipos: un slot `one` 
 
 Cada miembro de un slot `one_or_more` o `zero_or_more` es un `BoundMember`: su campo `producer` es el `ProducerRef` con el que la suscripción del slot etiqueta los mensajes, y su campo `copy` es la [copia](/es/guides/launch_files/#copies) a la que pertenece la instancia productora, o `None` para una instancia que el archivo lanzador despliega fuera de cualquier copia. Un objeto `copy` contiene el `name` de la copia y el `instance_id` escrito en el fragmento de la copia, que es el nombre de la instancia dentro de la copia. Un nodo que agrupa miembros de varias copias los organiza por `copy.name` e identifica a cada uno dentro de su copia por `copy.instance_id`; uno que llama a un miembro pasa su `producer` a las llamadas de servicios y acciones del slot. `peppy stack list` imprime la copia junto a cada miembro (`alpha_arm_inst@cn-robot [copy alpha]`).
 
-Un [slot observador](/es/advanced_guides/pairing/#observing-several-pairings-through-one-slot) tipa su propio descriptor de acceso `source()` / `sources()` de las mismas cuatro formas según su cardinalidad.
+Un [slot observador](/es/advanced_guides/two_way_contracts/) tipa su propio descriptor de acceso `source()` / `sources()` de las mismas cuatro formas según su cardinalidad.
 
 Todos los módulos que comparten el `link_id` del slot devuelven el mismo conjunto en el mismo orden. El conjunto es el que vincula el despliegue: la desconexión de un productor no lo reduce, no activa descubrimiento ni provoca revinculación automática. En un slot `one_or_more` o `zero_or_more`, el despliegue lo modifica mientras el nodo se ejecuta cuando una [copia se incorpora o se retira](/es/guides/launch_files/#copies), así que el descriptor de acceso devuelve el conjunto tal como está al invocarlo y `subscribe` sigue esos cambios. Por tanto, un cambio de cardinalidad es visible en tiempo de compilación en el nodo consumidor: el tipo del descriptor cambia y cada punto de llamada que dependía de la garantía anterior debe revisarse. Esto es intencionado: un cambio de cardinalidad es un cambio semántico en el nodo.
 
@@ -696,7 +696,7 @@ Para seguir una sola cámara en su lugar, filtra por el productor devuelto (`bou
 
 ## Vinculaciones y enrutamiento [#bindings-and-routing]
 
-El enrutamiento es **totalmente del lado del consumidor**. Los productores publican de forma incondicional y no saben nada de las vinculaciones; solo los slots `depends_on` del consumidor y las vinculaciones de la aplicación que los rellenan deciden qué instancia productora llega a cada slot. (Los topics de [emparejamiento](/es/advanced_guides/pairing/) son la única excepción: un slot de emparejamiento se enruta mediante el propio par, establecido con `--link` al iniciar la instancia, no mediante una vinculación.)
+El enrutamiento es **totalmente del lado del consumidor**. Los productores publican de forma incondicional y no saben nada de las vinculaciones; solo los slots `depends_on` del consumidor y las vinculaciones de la aplicación que los rellenan deciden qué instancia productora llega a cada slot. (Los topics de [emparejamiento](/es/advanced_guides/two_way_contracts/) son la única excepción: un slot de emparejamiento se enruta mediante el propio par, establecido con `--link` al iniciar la instancia, no mediante una vinculación.)
 
 Una vinculación tiene la forma `KEY: VALUE`, donde `KEY` es un `link_id` declarado en `depends_on` del consumidor y `VALUE` selecciona la instancia o instancias productoras destino del slot. Cada destino vinculado crea un canal privado unidireccional desde esa instancia productora hacia el slot del consumidor: un slot de cardinalidad múltiple se expande en N aristas vinculadas independientes seleccionadas por la aplicación que comparten el mismo `link_id`. Cuántos destinos acepta un slot viene dado por su [cardinalidad](#dependency-cardinality) declarada; no existe alternativa comodín ni descubrimiento, solo productores vinculados explícitamente.
 
@@ -724,7 +724,7 @@ peppy node run --link uvc_camera@my-camera-instance web_video_stream:v1
 
 ### Cardinalidad de dependencias [#dependency-cardinality]
 
-Cada entrada de `depends_on.contracts`, `depends_on.nodes`, `depends_on.pairing_observers` y `depends_on.pairings` puede declarar una `cardinality`, que restringe cuántos orígenes puede vincular la aplicación al slot: productores en los dos primeros casos, [emparejamientos observados](/es/advanced_guides/pairing/#observing-several-pairings-through-one-slot) en el tercero y [pares](/es/advanced_guides/pairing/#pairing-with-several-peers-through-one-slot) en el cuarto.
+Cada entrada de `depends_on.contracts`, `depends_on.nodes`, `depends_on.pairing_observers` y `depends_on.pairings` puede declarar una `cardinality`, que restringe cuántos orígenes puede vincular la aplicación al slot: productores en los dos primeros casos, [emparejamientos observados](/es/advanced_guides/two_way_contracts/) en el tercero y [pares](/es/advanced_guides/two_way_contracts/) en el cuarto.
 
 ```json5
 depends_on: {

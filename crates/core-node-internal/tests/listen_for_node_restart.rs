@@ -1,8 +1,7 @@
 //! The restarts of an instance whose policy starts it again: the respawn
 //! under the same id, the backoff and its cap, the stop paths during the
-//! wait, the admission behind a stack change, the health kill, the pairs,
-//! observations and watchers a restart takes again with the peer daemons it
-//! asks, and the stops and removals of instances beside a restart.
+//! wait, the admission behind a stack change, the health kill, the watchers a
+//! restart keeps, and the stops and removals of instances beside a restart.
 //!
 //! The supervision of each daemon here runs on a manual time, which only the
 //! test advances: a timer of the daemon (a probe of the health monitor, the
@@ -24,10 +23,10 @@ use common::{
     write_peppy_json5,
 };
 use config::failure_kind::PeppyFailureKind;
-use config::node::{Cardinality, RestartDeclaration, RestartOrigin, RestartPolicy, RestartRequest};
+use config::node::{RestartDeclaration, RestartOrigin, RestartPolicy, RestartRequest};
 use config::runtime::{
-    ClockBinding, ClockDomainId, ClockIncarnation, CoreNodeName, Name, NodeInstancePlan,
-    ProducerRef,
+    BoundProducers, ClockBinding, ClockDomainId, ClockIncarnation, CoreNodeName, Name,
+    NodeInstancePlan, ProducerRef,
 };
 use core_node::test_support::{
     EXIT_CLEANLY_ON_TERM, dump_runtime_config, framework_entry, instant_restart_backoff,
@@ -43,7 +42,7 @@ use node_stack::action_log::restart_separator;
 use node_stack::action_log::test_support::{lines_without_time, nth_newest_run_log};
 use peppylib::PeppyError;
 use peppylib::core_node::transport::{poll, poll_node_stop};
-use peppylib::messaging::{Failure, MessengerHandle, ServiceAnswer};
+use peppylib::messaging::{Failure, MessengerHandle};
 use peppylib::services::shutdown::listen_for_shutdown;
 use std::assert_matches;
 use std::num::NonZeroU32;
@@ -99,52 +98,16 @@ const PUBLISHER: &str = "sim_clock";
 const PUBLISHER_ID: &str = "sim_clock_inst";
 const READER: &str = "clocked";
 const READER_ID: &str = "clocked_inst";
-/// The launch this daemon takes part in for the watcher tests.
+/// The launch this daemon takes part in.
 const LAUNCH: &str = "watched-launch";
 /// The daemon that watches the instances of the watcher tests.
 const WATCHER: &str = "cloud";
-/// The slot the nodes of the pairing tests play `joint_link`'s follower on.
-const FOLLOWER_SLOT: &str = "controller";
-/// The slot [`LEADER`] pairs on, and a test leader node's.
-const LEADER_SLOT: &str = "arm";
-/// The instance on [`WATCHER`]'s daemon the pairing tests pair with.
-const LEADER: &str = "leader_inst";
-
-/// The budget of a reset, a participant request, a pair commit or a
-/// lifecycle notice: a reset's own bound at the default grace, which outlasts
-/// the others these tests send, plus [`REQUEST_MARGIN`].
+/// The budget of a reset, a participant request or a lifecycle notice: a
+/// reset's own bound at the default grace, which outlasts the others these
+/// tests send, plus [`REQUEST_MARGIN`].
 fn request_budget() -> Duration {
     core_node::stack_reset_timeout(config::peppy_config::DEFAULT_SHUTDOWN_GRACE_SECS)
         + REQUEST_MARGIN
-}
-
-/// How a federation request ends for its sender: acknowledged, or refused
-/// with the failure of its error reply.
-type Verdict = Result<FederationAck, Failure>;
-
-/// The verdict of a request its receiver refused: `precondition_failed`.
-fn refused(reason: impl Into<String>) -> Verdict {
-    Err(Failure::new(PeppyFailureKind::PreconditionFailed, reason))
-}
-
-/// The verdict of a pair its receiver could not pin: `resource_unavailable`.
-fn undelivered(reason: impl Into<String>) -> Verdict {
-    Err(Failure::new(PeppyFailureKind::ResourceUnavailable, reason))
-}
-
-/// The message of `verdict` when it is a failure of `kind`, else `None`.
-fn failure_message_of(verdict: &Verdict, kind: PeppyFailureKind) -> Option<&str> {
-    match verdict {
-        Err(failure) if failure.kind().as_str() == kind.name() => Some(failure.message()),
-        _ => None,
-    }
-}
-
-/// The answer of a peer daemon's mock that gives `verdict`.
-fn answer_with(verdict: &Verdict) -> ServiceAnswer {
-    verdict
-        .clone()
-        .map(|ack| ack.encode().expect("an acknowledgement encodes"))
 }
 
 /// The failure of the error reply that `error` carries. Panics on an error
@@ -1780,12 +1743,11 @@ impl Drop for UnblockFifoOnDrop {
 /// instance's watchers it stopped and clears the id, and nothing restarts it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn node_stop_ends_a_restarts_start_in_flight() {
-    use core_node_api::encoding::{InstanceEnd, RelationshipEvent};
+    use core_node_api::encoding::RelationshipEvent;
     const NODE: &str = "slow_start";
     const ID: &str = "slow_start_inst";
     const SIBLING: &str = "slow_start_sibling";
     let started = daemon(instant_restart_backoff()).await;
-    take_part_in_the_launch(&started).await;
     let holders = TempDir::new().expect("a holders dir");
     let dir = add_node(
         &started,
@@ -1797,18 +1759,14 @@ async fn node_stop_ends_a_restarts_start_in_flight() {
     let ready = common::answer_ready_probe(&started, NODE, ID).await;
     let _health = common::answer_health_probes(&started, NODE, ID).await;
     let (_watcher, mut heard) = watcher(&started, Releases::unlimited()).await;
-    let pid = run(&started, NODE, ID, on_failure()).await;
-    watch(&started, ID).await;
+    let pid = run_watched(&started, NODE, ID, on_failure(), &mut heard).await;
     let _sibling_mocks = mocks(&started, NODE, SIBLING).await;
     let sibling = run(&started, NODE, SIBLING, never()).await;
 
     // Without a ready answer the respawn sits in its ready wait.
     drop(ready);
     signal_process(pid, "-9");
-    assert_eq!(
-        next_event(&mut heard, ID).await,
-        RelationshipEvent::Ended(InstanceEnd::Exited)
-    );
+    assert_eq!(next_event(&mut heard, ID).await, RelationshipEvent::Ended);
     let starting_pid = wait_for_process(&started, ID, InstanceState::Starting).await;
     wait_for_the_output_holder(holders.path(), starting_pid).await;
     // A launch, join or removal answers busy.
@@ -1882,10 +1840,7 @@ async fn node_stop_ends_a_restarts_start_in_flight() {
         None,
         "the stop answers once the start it ended took its slot"
     );
-    assert_eq!(
-        next_event(&mut heard, ID).await,
-        RelationshipEvent::Ended(InstanceEnd::Stopped)
-    );
+    assert_eq!(next_event(&mut heard, ID).await, RelationshipEvent::Ended);
     wait_for_group_gone(starting_pid, "the started process").await;
     let _ready = common::answer_ready_probe(&started, NODE, ID).await;
     wait_for_supervision_end(&started, ID).await;
@@ -3051,34 +3006,6 @@ async fn release(started: &StartedCoreNode) {
     assert_eq!(released, Ok(FederationAck));
 }
 
-/// How a participant request changes this daemon's slice of [`LAUNCH`].
-enum SliceChange<'a> {
-    /// The slice begins anew and replaces the stack.
-    Replace,
-    /// The slice grows, as a join's does, naming each instance's watcher.
-    Append(&'a [(&'a str, &'a str)]),
-}
-
-/// Begins or grows this daemon's slice of [`LAUNCH`].
-async fn begin_slice(started: &StartedCoreNode, change: SliceChange<'_>) {
-    let mut request =
-        core_node_api::encoding::ParticipantSliceBeginRequest::new(LAUNCH, Vec::new());
-    if let SliceChange::Append(watched) = change {
-        request.append = true;
-        for (instance_id, watcher) in watched {
-            request.lifecycle_watchers.insert(
-                name(instance_id),
-                std::collections::BTreeSet::from(
-                    [CoreNodeName::new(*watcher).expect("valid name")],
-                ),
-            );
-        }
-    }
-    participant(started, &request)
-        .await
-        .unwrap_or_else(|failure| panic!("the slice does not begin: {failure}"));
-}
-
 /// A node answers its shutdown request before it exits; `peppy node remove`
 /// returns once the process it stopped has exited, its SIGTERM handler run,
 /// logs no exit of its own for it, and a child that ignores SIGTERM does not
@@ -3140,19 +3067,27 @@ async fn a_removed_instance_takes_its_forked_child_with_it() {
 /// acknowledgement and never tell the second.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_removal_tells_its_instances_ends_together() {
-    use core_node_api::encoding::{InstanceEnd, RelationshipEvent};
+    use core_node_api::encoding::RelationshipEvent;
     const NODE: &str = "watched_pair";
     const FIRST: &str = "watched_first_inst";
     const SECOND: &str = "watched_second_inst";
     const OTHER_WATCHER: &str = "cloud_two";
     let started = daemon(instant_restart_backoff()).await;
-    take_part_in_the_launch(&started).await;
+    let acks = Releases::held();
+    let (_first_watcher, mut first_heard) = watcher_on(&started, WATCHER, acks.clone()).await;
+    let (_second_watcher, mut second_heard) =
+        watcher_on(&started, OTHER_WATCHER, acks.clone()).await;
     let _dir = add_node(&started, NODE, &clean_on_term(), None).await;
     // Each node exits after its answer, once the removal claimed both.
     let exits = Releases::held();
     let mut answering = Vec::new();
     let mut exiting = Vec::new();
-    for id in [FIRST, SECOND] {
+    // Each watcher acknowledges the start of its instance.
+    acks.give(2);
+    for (id, watcher, heard) in [
+        (FIRST, WATCHER, &mut first_heard),
+        (SECOND, OTHER_WATCHER, &mut second_heard),
+    ] {
         answering.push(mocks(&started, NODE, id).await);
         exiting.push(
             exiting_on_shutdown(
@@ -3163,19 +3098,8 @@ async fn a_removal_tells_its_instances_ends_together() {
             )
             .await,
         );
-        run(&started, NODE, id, on_failure()).await;
+        run_watched_by(&started, NODE, id, on_failure(), watcher, heard).await;
     }
-    reserve(&started).await;
-    begin_slice(
-        &started,
-        SliceChange::Append(&[(FIRST, WATCHER), (SECOND, OTHER_WATCHER)]),
-    )
-    .await;
-    release(&started).await;
-    let acks = Releases::held();
-    let (_first_watcher, mut first_heard) = watcher_on(&started, WATCHER, acks.clone()).await;
-    let (_second_watcher, mut second_heard) =
-        watcher_on(&started, OTHER_WATCHER, acks.clone()).await;
 
     let hear_both_then_acknowledge = async {
         for id in [FIRST, SECOND] {
@@ -3183,10 +3107,7 @@ async fn a_removal_tells_its_instances_ends_together() {
         }
         exits.give(2);
         for (heard, id) in [(&mut first_heard, FIRST), (&mut second_heard, SECOND)] {
-            assert_eq!(
-                next_event(heard, id).await,
-                RelationshipEvent::Ended(InstanceEnd::Stopped)
-            );
+            assert_eq!(next_event(heard, id).await, RelationshipEvent::Ended);
         }
         acks.give(2);
     };
@@ -3344,7 +3265,6 @@ async fn a_stop_joins_the_removal_that_claimed_its_process() {
 /// answer is out of reach.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_joined_stop_leaves_a_new_run_under_the_id_alone() {
-    use core_node_api::encoding::RelationshipEvent;
     use std::sync::atomic::{AtomicBool, Ordering};
     const NODE: &str = "run_again_under_a_stop";
     const ID: &str = "run_again_under_a_stop_inst";
@@ -3380,29 +3300,14 @@ async fn a_joined_stop_leaves_a_new_run_under_the_id_alone() {
             tokio::join!(overwrite(&started, dir.path()), kill_once_the_stop_asks);
         overwritten.completed();
         common::build_staged_node(&started, NODE, TEST_NODE_TAG).await;
-        let watched = watcher(&started, Releases::unlimited()).await;
-        let result = common::send_node_run_goal_and_wait(
-            &started.caller_handle,
-            &started.core_node_name,
-            common::node_run_goal(
-                common::default_instance_plan(ID),
-                NODE,
-                TEST_NODE_TAG,
-                &TIMEOUTS,
-            )
-            .with_lifecycle_watchers(vec![WATCHER.to_owned()]),
-            &TIMEOUTS,
-        )
-        .await
-        .expect("node_run completes")
-        .end
-        .completed();
+        let mut watched = watcher(&started, Releases::unlimited()).await;
+        let second = run_watched(&started, NODE, ID, never(), &mut watched.1).await;
         assert!(
             !stop_returned.load(Ordering::SeqCst),
             "the joined stop still waits on its held shutdown request when the run commits"
         );
         shutdowns.release.notify_one();
-        (result.pid.expect("a started instance has a pid"), watched)
+        (second, watched)
     };
     let ((), (second, (_watcher, mut heard))) = tokio::join!(
         stop_after_the_overwrites_request,
@@ -3413,10 +3318,6 @@ async fn a_joined_stop_leaves_a_new_run_under_the_id_alone() {
     assert!(
         common::is_process_running(second),
         "the new run's process runs on"
-    );
-    assert_eq!(
-        next_event(&mut heard, ID).await,
-        RelationshipEvent::ReachedRunning
     );
     assert!(
         heard.try_recv().is_err(),
@@ -3488,26 +3389,24 @@ async fn wait_for_claim(started: &StartedCoreNode, instance_id: &str) {
 /// restarts it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_restarts_start_that_fails_during_a_removal_is_cleared() {
-    use core_node_api::encoding::{InstanceEnd, RelationshipEvent};
+    use core_node_api::encoding::RelationshipEvent;
     const NODE: &str = "failing_restart";
     const STUCK: &str = "failing_restart_stuck_inst";
     const RESTARTING: &str = "failing_restart_inst";
     let started = daemon_with(test_monitor(), instant_restart_backoff(), SHORT_GRACE_SECS).await;
-    take_part_in_the_launch(&started).await;
     let (_watcher, mut heard) = watcher(&started, Releases::unlimited()).await;
     let _dir = add_node(&started, NODE, IGNORES_TERM, None).await;
     let _stuck_mocks = mocks(&started, NODE, STUCK).await;
     let stuck = run(&started, NODE, STUCK, on_failure()).await;
     let _health = common::answer_health_probes(&started, NODE, RESTARTING).await;
     let ready = common::answer_ready_probe(&started, NODE, RESTARTING).await;
-    let first = run(&started, NODE, RESTARTING, on_failure()).await;
-    watch(&started, RESTARTING).await;
+    let first = run_watched(&started, NODE, RESTARTING, on_failure(), &mut heard).await;
     // Without a ready answer the restart's start sits in its ready wait.
     drop(ready);
     signal_process(first, "-9");
     assert_eq!(
         next_event(&mut heard, RESTARTING).await,
-        RelationshipEvent::Ended(InstanceEnd::Exited)
+        RelationshipEvent::Ended
     );
     let starting = wait_for_process(&started, RESTARTING, InstanceState::Starting).await;
 
@@ -3527,7 +3426,7 @@ async fn a_restarts_start_that_fails_during_a_removal_is_cleared() {
     assert!(started.node_stack.find(NODE, TEST_NODE_TAG).is_none());
     assert_eq!(
         next_event(&mut heard, RESTARTING).await,
-        RelationshipEvent::Ended(InstanceEnd::Stopped),
+        RelationshipEvent::Ended,
         "the cleared instance's watchers hear it end"
     );
     wait_for_supervision_end(&started, RESTARTING).await;
@@ -3599,7 +3498,7 @@ async fn a_first_start_that_commits_during_a_removal_keeps_the_node() {
 /// instance's state.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_set_for_an_exited_instance_names_its_state() {
-    use core_node_api::encoding::{ParticipantSetsUpdateRequest, SlotMembers, SlotSet};
+    use core_node_api::encoding::{ParticipantSetsUpdateRequest, SlotSet};
     const NODE: &str = "exited_consumer";
     const ID: &str = "exited_consumer_inst";
     let started = daemon(instant_restart_backoff()).await;
@@ -3617,8 +3516,9 @@ async fn a_set_for_an_exited_instance_names_its_state() {
             sets: vec![SlotSet {
                 instance_id: name(ID),
                 link_id: "producers".to_owned(),
-                members: SlotMembers::Producers(config::runtime::BoundProducers::from(
-                    ProducerRef::new(&started.core_node_name, "producer_inst"),
+                producers: BoundProducers::from(ProducerRef::new(
+                    &started.core_node_name,
+                    "producer_inst",
                 )),
             }],
         },
@@ -3635,103 +3535,57 @@ async fn a_set_for_an_exited_instance_names_its_state() {
 }
 
 /// A set delivered to an instance whose process exits as it takes the set
-/// is kept on its slot for its next process, a producer set and an observed
-/// one alike: the node answers the delivery with an error only once its
-/// process is gone and the slot awaits its restart, and the set's update
-/// succeeds.
+/// is kept on its slot for its next process: the node answers the delivery
+/// with an error only once its process is gone and the slot awaits its
+/// restart, and the set's update succeeds.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_set_whose_delivery_fails_as_its_instance_exits_is_kept_for_the_restart() {
-    use core_node_api::encoding::{
-        ObservationTarget, ObservationTargets, ParticipantSetsUpdateRequest, SlotMembers, SlotSet,
-    };
+    use core_node_api::encoding::{ParticipantSetsUpdateRequest, SlotSet};
     const NODE: &str = "exiting_consumer";
-    const CONSUMER: &str = "exiting_consumer_inst";
-    const OBSERVER: &str = "exiting_observer_inst";
+    const ID: &str = "exiting_consumer_inst";
     let started = daemon(parked_restart_backoff()).await;
     take_part_in_the_launch(&started).await;
     let _dir = add_node(&started, NODE, SLEEPER, None).await;
-    let producers = config::runtime::BoundProducers::from(ProducerRef::new(
-        &started.core_node_name,
-        "producer_inst",
-    ));
-    let observed = ObservationTargets::new(
-        "sources",
-        vec![ObservationTarget {
-            source: ProducerRef::new(&started.core_node_name, "source_inst"),
-            source_link_id: "out".to_owned(),
-            peer: None,
-        }],
-    )
-    .expect("one source");
-    for (id, service, set) in [
-        (
-            CONSUMER,
-            peppylib::messaging::BINDING_UPDATE_SERVICE,
-            SlotSet {
-                instance_id: name(CONSUMER),
+    let producers =
+        BoundProducers::from(ProducerRef::new(&started.core_node_name, "producer_inst"));
+    let _mocks = mocks(&started, NODE, ID).await;
+    let pid = run(&started, NODE, ID, on_failure()).await;
+    let _exiting = binding_update_exiting(&started, NODE, ID, pid).await;
+    reserve(&started).await;
+    let verdict = participant(
+        &started,
+        &ParticipantSetsUpdateRequest {
+            launch_id: LAUNCH.to_owned(),
+            sets: vec![SlotSet {
+                instance_id: name(ID),
                 link_id: "producers".to_owned(),
-                members: SlotMembers::Producers(producers.clone()),
-            },
-        ),
-        (
-            OBSERVER,
-            peppylib::messaging::OBSERVATION_UPDATE_SERVICE,
-            SlotSet {
-                instance_id: name(OBSERVER),
-                link_id: "sources".to_owned(),
-                members: SlotMembers::Observed(observed.clone()),
-            },
-        ),
-    ] {
-        let _mocks = mocks(&started, NODE, id).await;
-        let pid = run(&started, NODE, id, on_failure()).await;
-        let _exiting = node_service_exiting(&started, NODE, id, pid, service).await;
-        reserve(&started).await;
-        let verdict = participant(
-            &started,
-            &ParticipantSetsUpdateRequest {
-                launch_id: LAUNCH.to_owned(),
-                sets: vec![set],
-            },
-        )
-        .await;
-        release(&started).await;
-        assert_eq!(verdict, Ok(FederationAck), "`{id}`");
-        assert_eq!(state_of(&started, id), Some(InstanceState::Restarting));
-    }
+                producers: producers.clone(),
+            }],
+        },
+    )
+    .await;
+    release(&started).await;
+    assert_eq!(verdict, Ok(FederationAck));
+    assert_eq!(state_of(&started, ID), Some(InstanceState::Restarting));
     assert_eq!(
-        serialized(&started, CONSUMER)
-            .slot_bindings
-            .get("producers"),
+        serialized(&started, ID).slot_bindings.get("producers"),
         Some(&producers),
-        "the producer set waits on the slot for the next process"
-    );
-    let (_, entity) = started
-        .node_stack
-        .find_instance_and_entity_any_state(&name(OBSERVER))
-        .expect("the observer is tracked");
-    let respawn = node_stack::NodeEntity::respawn_inputs_of(&entity, &name(OBSERVER))
-        .expect("the observer awaits its restart");
-    assert_eq!(
-        respawn.goal.planned_observations.get("sources"),
-        Some(&observed),
-        "the observed set waits on the slot for the next process"
+        "the set waits on the slot for the next process"
     );
 }
 
-/// The `service` of `instance_id` (`binding_update` or
-/// `observation_update`), which on a set kills the process `pid`, waits
-/// until the slot awaits its restart, and then answers with an error, as a
-/// node that exits as it takes the set.
-async fn node_service_exiting(
+/// The `binding_update` of `instance_id`, which on a set kills the process
+/// `pid`, waits until the slot awaits its restart, and then answers with an
+/// error, as a node that exits as it takes the set.
+async fn binding_update_exiting(
     started: &StartedCoreNode,
     name: &str,
     instance_id: &str,
     pid: u32,
-    service: &str,
 ) -> Mock {
     let node_stack = started.node_stack.clone();
     let id = instance_id.to_owned();
+    let service = peppylib::messaging::BINDING_UPDATE_SERVICE;
     node_service_mock(started, name, instance_id, service, move |_context| {
         let node_stack = node_stack.clone();
         let instance_id = id.clone();
@@ -3752,19 +3606,62 @@ async fn node_service_exiting(
 }
 
 /// Makes this daemon a participant of [`LAUNCH`] that holds no instance of
-/// it, so a later append can name watchers. The slice it begins replaces
-/// the stack.
+/// it. The slice it begins replaces the stack, so a test calls this before it
+/// runs anything.
 async fn take_part_in_the_launch(started: &StartedCoreNode) {
     reserve(started).await;
-    begin_slice(started, SliceChange::Replace).await;
+    participant(
+        started,
+        &core_node_api::encoding::ParticipantSliceBeginRequest::new(LAUNCH, Vec::new()),
+    )
+    .await
+    .unwrap_or_else(|failure| panic!("the slice does not begin: {failure}"));
     release(started).await;
 }
 
-/// Names [`WATCHER`] the watcher of `instance_id`, as a join does.
-async fn watch(started: &StartedCoreNode, instance_id: &str) {
-    reserve(started).await;
-    begin_slice(started, SliceChange::Append(&[(instance_id, WATCHER)])).await;
-    release(started).await;
+/// Runs `instance_id` of `node`, watched by [`WATCHER`], and returns its pid
+/// once `heard`, the events of the watcher, told it reached running.
+async fn run_watched(
+    started: &StartedCoreNode,
+    node: &str,
+    instance_id: &str,
+    restart: RestartRequest,
+    heard: &mut Heard,
+) -> u32 {
+    run_watched_by(started, node, instance_id, restart, WATCHER, heard).await
+}
+
+/// [`run_watched`] with the daemon `watcher` as the watcher.
+async fn run_watched_by(
+    started: &StartedCoreNode,
+    node: &str,
+    instance_id: &str,
+    restart: RestartRequest,
+    watcher: &str,
+    heard: &mut Heard,
+) -> u32 {
+    let result = common::send_node_run_goal_and_wait(
+        &started.caller_handle,
+        &started.core_node_name,
+        common::node_run_goal(
+            common::default_instance_plan(instance_id),
+            node,
+            TEST_NODE_TAG,
+            &TIMEOUTS,
+        )
+        .with_lifecycle_watchers(vec![watcher.to_owned()])
+        .with_restart(restart),
+        &TIMEOUTS,
+    )
+    .await
+    .expect("node_run completes")
+    .end
+    .completed();
+    assert_eq!(
+        next_event(heard, instance_id).await,
+        core_node_api::encoding::RelationshipEvent::ReachedRunning
+    );
+    result.pid.expect("a started instance has a pid")
 }
 
 type Heard =
@@ -3816,29 +3713,22 @@ async fn next_event(
     notification.event
 }
 
-/// The daemons that watch an instance hear its exit as an exit, then its
-/// restart; its next process keeps them, and a stop is heard as a stop.
+/// The daemons that watch an instance hear it end, then run again, and its
+/// next process keeps them, until a stop ends it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_watchers_of_an_instance_hear_it_exit_and_run_again() {
-    use core_node_api::encoding::{InstanceEnd, RelationshipEvent};
+    use core_node_api::encoding::RelationshipEvent;
     const NODE: &str = "watched";
     const ID: &str = "watched_inst";
     let started = daemon(instant_restart_backoff()).await;
-    // A slice that is not an append replaces the stack, so the daemon
-    // takes part in the launch before it runs anything.
-    take_part_in_the_launch(&started).await;
     let _dir = add_node(&started, NODE, SLEEPER, None).await;
     let _mocks = mocks(&started, NODE, ID).await;
     let (_watcher, mut heard) = watcher(&started, Releases::unlimited()).await;
-    let pid = run(&started, NODE, ID, on_failure()).await;
-    watch(&started, ID).await;
+    let pid = run_watched(&started, NODE, ID, on_failure(), &mut heard).await;
 
     for restarts in 1..=2 {
         signal_process(serialized_pid(&started, ID), "-9");
-        assert_eq!(
-            next_event(&mut heard, ID).await,
-            RelationshipEvent::Ended(InstanceEnd::Exited)
-        );
+        assert_eq!(next_event(&mut heard, ID).await, RelationshipEvent::Ended);
         assert_eq!(
             next_event(&mut heard, ID).await,
             RelationshipEvent::ReachedRunning
@@ -3847,40 +3737,7 @@ async fn the_watchers_of_an_instance_hear_it_exit_and_run_again() {
     }
     assert_ne!(serialized_pid(&started, ID), pid);
     stop_ok_through(&started, ID, deadline_of(DEFAULT_GRACE_SECS)).await;
-    assert_eq!(
-        next_event(&mut heard, ID).await,
-        RelationshipEvent::Ended(InstanceEnd::Stopped)
-    );
-}
-
-/// Watchers a join names while the instance waits for its restart hear the
-/// restart: the reservation of the join holds the respawn until it is
-/// released, so the watchers land on the waiting slot.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn watchers_named_during_the_wait_hear_the_restart() {
-    use core_node_api::encoding::RelationshipEvent;
-    const NODE: &str = "watched_later";
-    const ID: &str = "watched_later_inst";
-    let started = daemon(instant_restart_backoff()).await;
-    // A slice that is not an append replaces the stack, so the daemon
-    // takes part in the launch before it runs anything.
-    take_part_in_the_launch(&started).await;
-    let _dir = add_node(&started, NODE, SLEEPER, None).await;
-    let _mocks = mocks(&started, NODE, ID).await;
-    let (_watcher, mut heard) = watcher(&started, Releases::unlimited()).await;
-    let pid = run(&started, NODE, ID, on_failure()).await;
-
-    reserve(&started).await;
-    signal_process(pid, "-9");
-    wait_for_state(&started, ID, InstanceState::Restarting).await;
-    begin_slice(&started, SliceChange::Append(&[(ID, WATCHER)])).await;
-    release(&started).await;
-    wait_for_restarts(&started, ID, 1).await;
-    assert_eq!(
-        next_event(&mut heard, ID).await,
-        RelationshipEvent::ReachedRunning
-    );
-    signal_process(serialized_pid(&started, ID), "-9");
+    assert_eq!(next_event(&mut heard, ID).await, RelationshipEvent::Ended);
 }
 
 /// The next process starts once the exit's announcement ends, and the wait
@@ -3898,22 +3755,18 @@ async fn announcing_the_exit_counts_toward_the_wait() {
         reset_after: Duration::MAX,
     })
     .await;
-    // A slice that is not an append replaces the stack, so the daemon
-    // takes part in the launch before it runs anything.
-    take_part_in_the_launch(&started).await;
     let _dir = add_node(&started, NODE, SLEEPER, None).await;
     let _mocks = mocks(&started, NODE, ID).await;
     let acks = Releases::held();
     let (_watcher, mut heard) = watcher(&started, acks.clone()).await;
-    let pid = run(&started, NODE, ID, on_failure()).await;
-    watch(&started, ID).await;
+    // The watcher acknowledges the start.
+    acks.give(1);
+    let pid = run_watched(&started, NODE, ID, on_failure(), &mut heard).await;
 
     signal_process(pid, "-9");
     assert_eq!(
         next_event(&mut heard, ID).await,
-        core_node_api::encoding::RelationshipEvent::Ended(
-            core_node_api::encoding::InstanceEnd::Exited
-        ),
+        core_node_api::encoding::RelationshipEvent::Ended,
         "the watcher hears the exit it answers slowly"
     );
     // The watcher answers once the wait has passed: the restart waits for
@@ -3937,496 +3790,41 @@ async fn announcing_the_exit_counts_toward_the_wait() {
     signal_process(serialized_pid(&started, ID), "-9");
 }
 
-/// Adds a node whose instances play the follower of `joint_link` on
-/// [`FOLLOWER_SLOT`], with the pairing in the daemon's package cache.
-async fn add_follower(started: &StartedCoreNode, name: &str) -> TempDir {
-    add_follower_taking(started, name, Cardinality::ZeroOrOne).await
-}
-
-/// [`add_follower`] whose slot takes `cardinality` peers.
-async fn add_follower_taking(
-    started: &StartedCoreNode,
-    name: &str,
-    cardinality: Cardinality,
-) -> TempDir {
-    add_joint_link_node(started, name, JointLinkSide::Follower, cardinality, SLEEPER).await
-}
-
-/// The side of `joint_link` a test node plays.
-#[derive(Clone, Copy)]
-enum JointLinkSide {
-    Leader,
-    Follower,
-}
-
-impl JointLinkSide {
-    fn role(self) -> &'static str {
-        match self {
-            Self::Leader => "leader",
-            Self::Follower => "follower",
-        }
-    }
-
-    /// The slot the side's node pairs on.
-    fn link_id(self) -> &'static str {
-        match self {
-            Self::Leader => LEADER_SLOT,
-            Self::Follower => FOLLOWER_SLOT,
-        }
-    }
-
-    /// The topics the side emits and consumes.
-    fn topics(self) -> (&'static str, &'static str) {
-        match self {
-            Self::Leader => ("joint_setpoints", "joint_states"),
-            Self::Follower => ("joint_states", "joint_setpoints"),
-        }
-    }
-}
-
-/// Adds a node playing `side` of `joint_link` on a slot that takes
-/// `cardinality` peers and running `run_cmd`, with the pairing in the
-/// daemon's package cache.
-async fn add_joint_link_node(
-    started: &StartedCoreNode,
-    name: &str,
-    side: JointLinkSide,
-    cardinality: Cardinality,
-    run_cmd: &str,
-) -> TempDir {
-    let pairing = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/launch_assets/waldo_codegen/pairings/joint_link.json5");
-    let body = std::fs::read_to_string(&pairing).expect("read the joint_link pairing fixture");
-    common::TestPackagesCache::new()
-        .pairing_fs_entry("joint_link", "v1", &pairing, &body)
-        .write(&started.peppy_dirs);
-    let (role, link_id) = (side.role(), side.link_id());
-    let (emits, consumes) = side.topics();
-    let cardinality = cardinality.as_str();
-    add_node_with_manifest(
-        started,
-        &format!(
-            r#"{{
-                peppy_schema: "node/v1",
-                manifest: {{
-                    name: "{name}",
-                    tag: "{TEST_NODE_TAG}",
-                    description: ["A test node."],
-                    depends_on: {{ pairings: [{{
-                        name: "joint_link", tag: "v1", role: "{role}",
-                        link_id: "{link_id}", cardinality: "{cardinality}"
-                    }}] }}
-                }},
-                interfaces: {{ topics: {{
-                    emits: [{{ link_id: "{link_id}", name: "{emits}" }}],
-                    consumes: [{{ link_id: "{link_id}", name: "{consumes}" }}]
-                }} }},
-                execution: {{ language: "rust", run_cmd: {run_cmd} }}
-            }}"#
-        ),
-    )
-    .await
-}
-
-/// A failed start kills its process group before it dissolves the pairs
-/// reserved for it: while the dissolve waits on the local peer's answer to
-/// its set without the pair, the child the failed process forked is
-/// already gone.
+/// A failed start kills its process group: the child that the failed process
+/// forked, which ignores SIGTERM, is gone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_failed_start_kills_its_group_before_it_dissolves_its_pairs() {
-    use std::sync::atomic::Ordering;
-    const LEADER_NODE: &str = "local_leader";
-    const LEADER_ID: &str = "local_leader_inst";
+async fn a_failed_start_kills_its_group() {
     const NODE: &str = "forks_then_fails";
     const ID: &str = "forks_then_fails_inst";
     let started = daemon(instant_restart_backoff()).await;
-    let _leader_dir = add_joint_link_node(
-        &started,
-        LEADER_NODE,
-        JointLinkSide::Leader,
-        Cardinality::ZeroOrMore,
-        SLEEPER,
-    )
-    .await;
-    let _leader_mocks = mocks(&started, LEADER_NODE, LEADER_ID).await;
-    run(&started, LEADER_NODE, LEADER_ID, never()).await;
-    let held_pins = held_requests(
-        &started,
-        LEADER_NODE,
-        LEADER_ID,
-        peppylib::messaging::PEER_UPDATE_SERVICE,
-        0,
-    )
-    .await;
-
-    // The follower forks a child that ignores SIGTERM and exits once the
-    // child wrote its pid, before it signals ready, so its start fails with
-    // its pair to the leader reserved.
+    // The node exits once its child wrote its pid, before it signals ready.
     let markers = TempDir::new().expect("marker dir");
     let child_pidfile = markers.path().join("child.pid");
     let run_cmd = format!(
         r#"["sh", "-c", "sh -c 'echo $$ > {pid}; trap \"\" TERM; while true; do sleep 0.1; done' & while [ ! -s {pid} ]; do sleep 0.01; done; exit 3"]"#,
         pid = child_pidfile.display()
     );
-    let _dir = add_joint_link_node(
-        &started,
-        NODE,
-        JointLinkSide::Follower,
-        Cardinality::ZeroOrOne,
-        &run_cmd,
-    )
-    .await;
-    let follower_start = common::send_node_run_goal_and_wait(
-        &started.caller_handle,
-        &started.core_node_name,
-        common::node_run_goal(
-            common::default_instance_plan(ID),
-            NODE,
-            TEST_NODE_TAG,
-            &TIMEOUTS,
-        )
-        .with_requested_pairs(std::collections::BTreeMap::from([(
-            FOLLOWER_SLOT.to_owned(),
-            vec![core_node_api::encoding::PairTarget {
-                peer: ProducerRef::new(&started.core_node_name, LEADER_ID),
-                peer_link_id: Some(LEADER_SLOT.to_owned()),
-                remote_peer: None,
-            }],
-        )])),
-        &TIMEOUTS,
-    );
-    // The leader's mock holds the set, and the daemon's bound on its answer
-    // is out of reach, so the dissolve waits until the test releases it.
-    let child_gone_while_the_dissolve_waits = async {
-        poll_until(WAIT, "the dissolve sends the leader its set", || {
-            (held_pins.asked.load(Ordering::SeqCst) >= 1).then_some(())
-        })
-        .await;
-        let child: u32 = std::fs::read_to_string(&child_pidfile)
-            .expect("the forked child wrote its pid")
-            .trim()
-            .parse()
-            .expect("a pid");
-        poll_until(
-            WAIT,
-            "the forked child is gone while the leader's set is held",
-            || (!common::is_process_running(child)).then_some(()),
-        )
-        .await;
-        held_pins.release.notify_waiters();
-    };
-    let (result, ()) = tokio::join!(follower_start, child_gone_while_the_dissolve_waits);
-    // The start fails.
-    result.expect("node_run completes").end.failed();
-}
-
-/// Runs follower `instance_id` of `name` with its slot vacant until a peer
-/// daemon pairs it, and returns its pid.
-async fn run_follower(
-    started: &StartedCoreNode,
-    name: &str,
-    instance_id: &str,
-    restart: RestartRequest,
-) -> u32 {
-    let goal = common::node_run_goal(
-        common::default_instance_plan(instance_id),
-        name,
-        TEST_NODE_TAG,
-        &TIMEOUTS,
-    )
-    .with_vacant_pairs(std::collections::BTreeMap::from([(
-        FOLLOWER_SLOT.to_owned(),
-        "paired by a peer daemon".to_owned(),
-    )]))
-    .with_restart(restart);
-    let result = common::send_node_run_goal_and_wait(
-        &started.caller_handle,
-        &started.core_node_name,
-        goal,
-        &TIMEOUTS,
-    )
-    .await
-    .expect("node_run completes")
-    .end;
-    result
-        .completed()
-        .pid
-        .expect("a started instance has a pid")
-}
-
-/// The `peer_update` mock of `instance_id`'s follower slot, which takes every
-/// pin the daemon delivers, and the watch that reads them.
-async fn mock_peer_update(
-    started: &StartedCoreNode,
-    name: &str,
-    instance_id: &str,
-) -> (
-    Mock,
-    tokio::sync::watch::Receiver<peppylib::messaging::PeerSetState>,
-) {
-    mock_peer_update_taking(started, name, instance_id, Cardinality::ZeroOrOne).await
-}
-
-/// [`mock_peer_update`] of a slot that takes `cardinality` peers.
-async fn mock_peer_update_taking(
-    started: &StartedCoreNode,
-    name: &str,
-    instance_id: &str,
-    cardinality: Cardinality,
-) -> (
-    Mock,
-    tokio::sync::watch::Receiver<peppylib::messaging::PeerSetState>,
-) {
-    let messenger = MessengerHandle::from_shared(Arc::clone(&started.shared_messenger));
-    let (pins, watch) = tokio::sync::watch::channel(peppylib::messaging::PeerSetState::empty());
-    let slots = Arc::new(std::collections::BTreeMap::from([(
-        FOLLOWER_SLOT.to_owned(),
-        peppylib::services::slot_update::SlotChannel::new(cardinality, pins),
-    )]));
-    let mock = AbortOnDrop(
-        peppylib::services::peer_update::listen_for_peer_update(
-            &messenger,
-            &started.core_node_name,
-            instance_id,
-            common::test_node_target(name),
-            slots,
-        )
+    let _dir = add_node(&started, NODE, &run_cmd, None).await;
+    let plan = common::default_instance_plan(ID);
+    run_plan(&started, NODE, plan, never())
         .await
-        .expect("peer_update mock starts"),
-    );
-    (mock, watch)
-}
-
-/// What [`WATCHER`]'s daemon asks when it pairs [`LEADER`] with
-/// `instance_id`'s follower slot: as a start's link, or `held` as
-/// [`LEADER`]'s restart asks for the pair again.
-fn pair_commit_from_watcher(
-    started: &StartedCoreNode,
-    instance_id: &str,
-    held: bool,
-) -> core_node_api::encoding::PairCommitRequest {
-    pair_commit_of(started, instance_id, LEADER, held)
-}
-
-/// What [`WATCHER`]'s daemon asks when it pairs its instance `leader` with
-/// `instance_id`'s follower slot.
-fn pair_commit_of(
-    started: &StartedCoreNode,
-    instance_id: &str,
-    leader: &str,
-    held: bool,
-) -> core_node_api::encoding::PairCommitRequest {
-    core_node_api::encoding::PairCommitRequest {
-        pairing_name: "joint_link".to_owned(),
-        pairing_tag: "v1".to_owned(),
-        local: ProducerRef::new(started.core_node_name.clone(), instance_id),
-        local_link_id: FOLLOWER_SLOT.to_owned(),
-        local_role: "follower".to_owned(),
-        peer: ProducerRef::new(WATCHER, leader),
-        peer_link_id: LEADER_SLOT.to_owned(),
-        peer_role: "leader".to_owned(),
-        peer_cardinality: Cardinality::ZeroOrMore,
-        peer_copy: None,
-        held,
-    }
-}
-
-/// [`WATCHER`]'s daemon asks this one to pair [`LEADER`] with
-/// `instance_id`, as [`LEADER`]'s link at its start does.
-async fn pair_from_watcher(started: &StartedCoreNode, instance_id: &str) -> Verdict {
-    ask_pair_from_watcher(started, instance_id, false).await
-}
-
-/// [`WATCHER`]'s daemon asks this one again for the pair of [`LEADER`] with
-/// `instance_id`, as [`LEADER`]'s restart does for a pair it held.
-async fn pair_again_from_watcher(started: &StartedCoreNode, instance_id: &str) -> Verdict {
-    ask_pair_from_watcher(started, instance_id, true).await
-}
-
-async fn ask_pair_from_watcher(
-    started: &StartedCoreNode,
-    instance_id: &str,
-    held: bool,
-) -> Verdict {
-    ask_pair(
-        started,
-        &pair_commit_from_watcher(started, instance_id, held),
-    )
-    .await
-}
-
-/// Sends `request` as [`WATCHER`]'s daemon does.
-async fn ask_pair(
-    started: &StartedCoreNode,
-    request: &core_node_api::encoding::PairCommitRequest,
-) -> Verdict {
-    poll(
-        request,
-        &started.remote_handle(WATCHER),
-        WATCHER,
-        CALLER_INSTANCE_ID,
-        &started.core_node_name,
-        request_budget(),
-    )
-    .await
-    .map_err(|error| error_reply(&error, "pair_commit"))
-}
-
-/// The pair commits [`WATCHER`]'s daemon was asked for, by whether each
-/// asked for a held pair again.
-#[derive(Clone, Default)]
-struct PairAsks(Arc<std::sync::Mutex<Vec<bool>>>);
-
-impl PairAsks {
-    fn count(&self) -> usize {
-        self.0.lock().unwrap().len()
-    }
-
-    fn held(&self) -> Vec<bool> {
-        self.0.lock().unwrap().clone()
-    }
-
-    /// Records a request's `held` flag and returns its number, from 0.
-    fn record(&self, held: bool) -> usize {
-        let mut asks = self.0.lock().unwrap();
-        asks.push(held);
-        asks.len() - 1
-    }
-}
-
-/// [`WATCHER`]'s `pair_commit` mock: the requests it got, and what releases
-/// the one it holds.
-struct PeerDaemon {
-    _mock: Mock,
-    asked: PairAsks,
-    release: Arc<tokio::sync::Notify>,
-}
-
-/// [`WATCHER`]'s `pair_commit`, which answers the request numbered `hold`
-/// (from 0) with `verdict` once `release` is notified and acknowledges
-/// every other one, or, holding none, answers every request with `verdict`
-/// at once. It serves one request at a time, so a later one waits behind a
-/// held one.
-async fn peer_daemon(
-    started: &StartedCoreNode,
-    verdict: Verdict,
-    hold: Option<usize>,
-) -> PeerDaemon {
-    let asked = PairAsks::default();
-    let release = Arc::new(tokio::sync::Notify::new());
-    let recorder = asked.clone();
-    let released = Arc::clone(&release);
-    let mock = peer_daemon_service(
-        started,
-        WATCHER,
-        core_node_api::ServiceId::PairCommit,
-        move |context| {
-            let request = core_node_api::encoding::PairCommitRequest::decode(
-                context.message().payload_bytes().as_ref(),
-            )
-            .expect("a pair commit decodes");
-            let is_held = hold == Some(recorder.record(request.held));
-            let answer = if hold.is_none() || is_held {
-                answer_with(&verdict)
-            } else {
-                answer_with(&Ok(FederationAck))
-            };
-            let released = Arc::clone(&released);
-            async move {
-                if is_held {
-                    released.notified().await;
-                }
-                answer
-            }
-        },
-    )
-    .await;
-    PeerDaemon {
-        _mock: mock,
-        asked,
-        release,
-    }
-}
-
-/// The pairs the slot of `instance_id` holds for its restarts.
-fn held_pairs(started: &StartedCoreNode, instance_id: &str) -> Vec<node_stack::PlannedPair> {
-    slot_of(started, instance_id).map_or_default(|slot| slot.supervision().held_pairs.clone())
-}
-
-/// Waits until the exit of a paired instance has dissolved its pairs, after
-/// which only its slot names its remote peers.
-async fn wait_for_pairs_dissolved(started: &StartedCoreNode) {
-    poll_until(WAIT, "the exit dissolves the pair", || {
-        started.node_stack.pairs().is_empty().then_some(())
+        .expect("node_run completes")
+        .failed();
+    let child: u32 = std::fs::read_to_string(&child_pidfile)
+        .expect("the forked child wrote its pid")
+        .trim()
+        .parse()
+        .expect("a pid");
+    poll_until(WAIT, "the forked child is gone", || {
+        (!common::is_process_running(child)).then_some(())
     })
     .await;
 }
 
-/// The watchers of an instance waiting for its restart hear a stop of it
-/// as a stop, though its exit took them out of the registry.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_stop_of_a_waiting_instance_reaches_its_watchers() {
-    use core_node_api::encoding::{InstanceEnd, RelationshipEvent};
-    const NODE: &str = "watched_parked";
-    const ID: &str = "watched_parked_inst";
-    let started = daemon(parked_restart_backoff()).await;
-    // A slice that is not an append replaces the stack, so the daemon
-    // takes part in the launch before it runs anything.
-    take_part_in_the_launch(&started).await;
-    let _dir = add_node(&started, NODE, SLEEPER, None).await;
-    let _mocks = mocks(&started, NODE, ID).await;
-    let (_watcher, mut heard) = watcher(&started, Releases::unlimited()).await;
-    let pid = run(&started, NODE, ID, on_failure()).await;
-    watch(&started, ID).await;
-
-    signal_process(pid, "-9");
-    assert_eq!(
-        next_event(&mut heard, ID).await,
-        RelationshipEvent::Ended(InstanceEnd::Exited)
-    );
-    wait_for_state(&started, ID, InstanceState::Restarting).await;
-    stop_ok(&started, ID).await;
-    assert_eq!(
-        next_event(&mut heard, ID).await,
-        RelationshipEvent::Ended(InstanceEnd::Stopped)
-    );
-}
-
-/// The daemon of a remote peer an instance held a pair with hears a stop of
-/// the instance during its wait as a stop, which tells it to forget the pair,
-/// though the exit dissolved it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_stop_of_a_waiting_instance_reaches_its_remote_pair_peer() {
-    use core_node_api::encoding::{InstanceEnd, RelationshipEvent};
-    const NODE: &str = "paired_parked";
-    const ID: &str = "paired_parked_inst";
-    let started = daemon(parked_restart_backoff()).await;
-    let _dir = add_follower(&started, NODE).await;
-    let _mocks = mocks(&started, NODE, ID).await;
-    let _peer_update = mock_peer_update(&started, NODE, ID).await;
-    let (_watcher, mut heard) = watcher(&started, Releases::unlimited()).await;
-    let pid = run_follower(&started, NODE, ID, on_failure()).await;
-    assert_eq!(pair_from_watcher(&started, ID).await, Ok(FederationAck));
-
-    signal_process(pid, "-9");
-    assert_eq!(
-        next_event(&mut heard, ID).await,
-        RelationshipEvent::Ended(InstanceEnd::Exited)
-    );
-    wait_for_state(&started, ID, InstanceState::Restarting).await;
-    wait_for_pairs_dissolved(&started).await;
-    assert_eq!(held_pairs(&started, ID).len(), 1, "the exit keeps the pair");
-    stop_ok(&started, ID).await;
-    assert_eq!(
-        next_event(&mut heard, ID).await,
-        RelationshipEvent::Ended(InstanceEnd::Stopped)
-    );
-}
-
-/// How a test removes an instance that exited.
+/// How a test removes an instance that waits for its restart.
 #[derive(Debug)]
 enum Removal {
-    /// `peppy node stop` of the failed instance.
+    /// `peppy node stop` of the instance.
     Stop,
     /// `peppy node remove` of its node.
     NodeRemove,
@@ -4437,38 +3835,28 @@ enum Removal {
     Coordinator,
 }
 
-/// Every removal of an instance that exited under `never` reaches the
-/// daemon of its remote pair peer as a stop, though the exit dissolved the
-/// pair.
+/// Every removal of an instance that waits for its restart reaches its
+/// watchers, though the exit took them out of the registry.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn every_removal_of_a_failed_instance_reaches_its_remote_pair_peer() {
-    use core_node_api::encoding::{
-        InstanceEnd, ParticipantInstancesRemoveRequest, RelationshipEvent,
-    };
-    const NODE: &str = "paired_failed";
-    const ID: &str = "paired_failed_inst";
+async fn every_removal_of_a_restarting_instance_reaches_its_watchers() {
+    use core_node_api::encoding::{ParticipantInstancesRemoveRequest, RelationshipEvent};
+    const NODE: &str = "watched_waiting";
+    const ID: &str = "watched_waiting_inst";
     for removal in [
         Removal::Stop,
         Removal::NodeRemove,
         Removal::Overwrite,
         Removal::Coordinator,
     ] {
-        let started = daemon(instant_restart_backoff()).await;
+        let started = daemon(parked_restart_backoff()).await;
         take_part_in_the_launch(&started).await;
-        let dir = add_follower(&started, NODE).await;
+        let dir = add_node(&started, NODE, SLEEPER, None).await;
         let _mocks = mocks(&started, NODE, ID).await;
-        let _peer_update = mock_peer_update(&started, NODE, ID).await;
         let (_watcher, mut heard) = watcher(&started, Releases::unlimited()).await;
-        let pid = run_follower(&started, NODE, ID, never()).await;
-        assert_eq!(pair_from_watcher(&started, ID).await, Ok(FederationAck));
+        let pid = run_watched(&started, NODE, ID, on_failure(), &mut heard).await;
         signal_process(pid, "-9");
-        assert_eq!(
-            next_event(&mut heard, ID).await,
-            RelationshipEvent::Ended(InstanceEnd::Exited)
-        );
-        wait_for_state(&started, ID, InstanceState::Failed).await;
-        wait_for_pairs_dissolved(&started).await;
-        assert_eq!(held_pairs(&started, ID).len(), 1, "the exit keeps the pair");
+        assert_eq!(next_event(&mut heard, ID).await, RelationshipEvent::Ended);
+        wait_for_state(&started, ID, InstanceState::Restarting).await;
 
         match removal {
             Removal::Stop => {
@@ -4497,318 +3885,10 @@ async fn every_removal_of_a_failed_instance_reaches_its_remote_pair_peer() {
         assert_eq!(state_of(&started, ID), None, "{removal:?} clears the id");
         assert_eq!(
             next_event(&mut heard, ID).await,
-            RelationshipEvent::Ended(InstanceEnd::Stopped),
+            RelationshipEvent::Ended,
             "{removal:?}"
         );
     }
-}
-
-/// A peer daemon's pair asked of an instance waiting for its restart is
-/// answered undelivered; one asked of an id the stack does not track is
-/// refused.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_pair_asked_of_an_instance_without_a_process_is_undelivered() {
-    const NODE: &str = "asked_parked";
-    const ID: &str = "asked_parked_inst";
-    let (started, _dir, _mocks) = parked_follower(NODE, ID).await;
-
-    let verdict = pair_from_watcher(&started, ID).await;
-    assert!(
-        failure_message_of(&verdict, PeppyFailureKind::ResourceUnavailable).is_some_and(|reason| {
-            reason.contains(&format!("`{ID}` is restarting, with no process to pair"))
-        }),
-        "{verdict:?}"
-    );
-    let verdict = pair_from_watcher(&started, "ghost_inst").await;
-    assert!(
-        failure_message_of(&verdict, PeppyFailureKind::PreconditionFailed).is_some(),
-        "{verdict:?}"
-    );
-
-    // A failed instance has no process either: the pair is answered
-    // undelivered.
-    const FAILED: &str = "asked_failed_inst";
-    let _failed_mocks = mocks(&started, NODE, FAILED).await;
-    let pid = run_follower(&started, NODE, FAILED, never()).await;
-    signal_process(pid, "-9");
-    wait_for_state(&started, FAILED, InstanceState::Failed).await;
-    let verdict = pair_from_watcher(&started, FAILED).await;
-    assert!(
-        failure_message_of(&verdict, PeppyFailureKind::ResourceUnavailable).is_some_and(|reason| {
-            reason.contains(&format!("`{FAILED}` is failed, with no process to pair"))
-        }),
-        "{verdict:?}"
-    );
-}
-
-/// A peer daemon's request to pair with an instance whose restart is
-/// starting its process is left undelivered, so the peer keeps the pair
-/// held, and the restart asks the peer daemon for the pair itself once its
-/// process runs.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_pair_asked_of_a_restarts_start_waits_for_it_to_run() {
-    const NODE: &str = "starting_follower";
-    const ID: &str = "starting_follower_inst";
-    let started = daemon(instant_restart_backoff()).await;
-    let _dir = add_follower(&started, NODE).await;
-    let ready = common::answer_ready_probe(&started, NODE, ID).await;
-    let _health = common::answer_health_probes(&started, NODE, ID).await;
-    let (_peer_update, _pins) = mock_peer_update(&started, NODE, ID).await;
-    let peer = peer_daemon(&started, Ok(FederationAck), None).await;
-    let pid = run_follower(&started, NODE, ID, on_failure()).await;
-    assert_eq!(pair_from_watcher(&started, ID).await, Ok(FederationAck));
-
-    // Without a ready answer the restart's start sits in its ready wait.
-    drop(ready);
-    signal_process(pid, "-9");
-    wait_for_process(&started, ID, InstanceState::Starting).await;
-    assert_eq!(
-        pair_again_from_watcher(&started, ID).await,
-        undelivered(format!(
-            "`{ID}` is starting again under its restart policy and asks for its pairs once it \
-             is running"
-        ))
-    );
-    assert_eq!(
-        pair_from_watcher(&started, ID).await,
-        undelivered(format!(
-            "`{ID}` is starting again under its restart policy; link to it once it is running"
-        ))
-    );
-    assert_eq!(
-        peer.asked.count(),
-        0,
-        "the restart asks nothing before it runs"
-    );
-
-    let _ready = common::answer_ready_probe(&started, NODE, ID).await;
-    wait_for_restarts(&started, ID, 1).await;
-    poll_until_explained(
-        WAIT,
-        || format!("the restarted `{ID}` asks the peer daemon for its pair"),
-        || (peer.asked.count() > 0).then_some(()),
-    )
-    .await;
-    assert!(
-        peer.asked.held().iter().all(|held| *held),
-        "the restart asks for the pair it held: {:?}",
-        peer.asked.held()
-    );
-    signal_process(serialized_pid(&started, ID), "-9");
-}
-
-/// A pair this daemon already holds answers a peer daemon's request for it
-/// again as made, and leaves the pin to the operation that holds it: the
-/// node is not pinned again and the pair stays.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_pair_already_held_is_made_for_the_peer_daemon() {
-    const NODE: &str = "held_follower";
-    const ID: &str = "held_follower_inst";
-    let started = daemon(instant_restart_backoff()).await;
-    let _dir = add_follower(&started, NODE).await;
-    let _mocks = mocks(&started, NODE, ID).await;
-    let (_peer_update, mut pins) = mock_peer_update(&started, NODE, ID).await;
-    let pid = run_follower(&started, NODE, ID, on_failure()).await;
-    assert_eq!(pair_from_watcher(&started, ID).await, Ok(FederationAck));
-    pins.borrow_and_update();
-
-    // A pin of the pair again would reach the node before the daemon
-    // answers.
-    assert_eq!(
-        pair_again_from_watcher(&started, ID).await,
-        Ok(FederationAck)
-    );
-    assert!(
-        !pins.has_changed().expect("the pin watch is open"),
-        "the held pair is not pinned again"
-    );
-    assert!(
-        started
-            .node_stack
-            .pairs()
-            .iter()
-            .any(|pairing| pairing.involves(&started.core_node_name, ID)),
-        "the pair stays held"
-    );
-    signal_process(pid, "-9");
-}
-
-/// A pair a peer daemon asks for again after its restart is made only while
-/// this daemon's endpoint still keeps it, so one it never held, or no longer
-/// keeps after a stop of the peer, is refused, and one asked of an instance
-/// the stack does not track is refused naming it; a start's link is made.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_held_pair_the_asked_end_no_longer_keeps_is_refused() {
-    use core_node_api::encoding::InstanceEnd;
-    const NODE: &str = "unheld_follower";
-    const ID: &str = "unheld_follower_inst";
-    let started = daemon(instant_restart_backoff()).await;
-    let _dir = add_follower(&started, NODE).await;
-    let _mocks = mocks(&started, NODE, ID).await;
-    let (_peer_update, _pins) = mock_peer_update(&started, NODE, ID).await;
-    let pid = run_follower(&started, NODE, ID, on_failure()).await;
-    let not_kept = refused(format!(
-        "`{ID}` keeps no pair with `{LEADER}` to make again"
-    ));
-    assert_eq!(pair_again_from_watcher(&started, ID).await, not_kept);
-    assert_eq!(pair_from_watcher(&started, ID).await, Ok(FederationAck));
-    assert_eq!(
-        pair_again_from_watcher(&started, ID).await,
-        Ok(FederationAck)
-    );
-
-    leader_ended(&started, InstanceEnd::Stopped).await;
-    assert_eq!(pair_again_from_watcher(&started, ID).await, not_kept);
-    assert_eq!(
-        pair_again_from_watcher(&started, "ghost_inst").await,
-        refused("pairing endpoint instance `ghost_inst` is not in this stack".to_owned())
-    );
-    signal_process(pid, "-9");
-}
-
-/// A restart asks for no pair its slot stopped holding while the restart
-/// started: here the peer daemon's leader was stopped on purpose meanwhile.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_restart_asks_for_no_pair_its_slot_forgot_during_its_start() {
-    use core_node_api::encoding::InstanceEnd;
-    const NODE: &str = "forgetting_follower";
-    const ID: &str = "forgetting_follower_inst";
-    let started = daemon(instant_restart_backoff()).await;
-    let _dir = add_follower(&started, NODE).await;
-    let ready = common::answer_ready_probe(&started, NODE, ID).await;
-    let _health = common::answer_health_probes(&started, NODE, ID).await;
-    let (_peer_update, _pins) = mock_peer_update(&started, NODE, ID).await;
-    let peer = peer_daemon(&started, Ok(FederationAck), None).await;
-    let pid = run_follower(&started, NODE, ID, on_failure()).await;
-    assert_eq!(pair_from_watcher(&started, ID).await, Ok(FederationAck));
-
-    // Without a ready answer the restart's start sits in its ready wait,
-    // where the stop of the leader reaches its slot.
-    drop(ready);
-    signal_process(pid, "-9");
-    wait_for_process(&started, ID, InstanceState::Starting).await;
-    leader_ended(&started, InstanceEnd::Stopped).await;
-    assert!(
-        held_pairs(&started, ID).is_empty(),
-        "the stop of the leader ends the held pair"
-    );
-
-    let _ready = common::answer_ready_probe(&started, NODE, ID).await;
-    wait_for_restarts(&started, ID, 1).await;
-    // A reservation is refused while the restart's admission lasts, which is
-    // through its pair requests, so the first one accepted follows them.
-    let admitted_until_requested = tokio::time::timeout(WAIT, async {
-        while try_reserve(&started).await.is_err() {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await;
-    assert!(
-        admitted_until_requested.is_ok(),
-        "the restart's pair requests end"
-    );
-    release(&started).await;
-    assert_eq!(
-        peer.asked.count(),
-        0,
-        "the restart asks the peer daemon for no pair"
-    );
-    signal_process(serialized_pid(&started, ID), "-9");
-}
-
-/// A peer daemon's pair asked of a first start in flight is made: a first
-/// start's slot takes its pairs while it starts.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_pair_asked_of_a_first_start_is_made() {
-    const NODE: &str = "first_start_follower";
-    const ID: &str = "first_start_follower_inst";
-    let started = daemon(instant_restart_backoff()).await;
-    let _dir = add_follower(&started, NODE).await;
-    let _health = common::answer_health_probes(&started, NODE, ID).await;
-    let (_peer_update, _pins) = mock_peer_update(&started, NODE, ID).await;
-    let ask_during_the_start = async {
-        wait_for_process(&started, ID, InstanceState::Starting).await;
-        let verdict = pair_from_watcher(&started, ID).await;
-        (
-            verdict,
-            common::answer_ready_probe(&started, NODE, ID).await,
-        )
-    };
-    let (pid, (verdict, _ready)) = tokio::join!(
-        run_follower(&started, NODE, ID, on_failure()),
-        ask_during_the_start
-    );
-    assert_eq!(verdict, Ok(FederationAck));
-    signal_process(pid, "-9");
-}
-
-/// A peer daemon's pair asked for a slot that takes one peer, which another
-/// peer holds, is refused.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_pair_asked_for_a_slot_another_peer_holds_is_refused() {
-    const NODE: &str = "taken_follower";
-    const ID: &str = "taken_follower_inst";
-    let started = daemon(instant_restart_backoff()).await;
-    let _dir = add_follower(&started, NODE).await;
-    let _mocks = mocks(&started, NODE, ID).await;
-    let (_peer_update, _pins) = mock_peer_update(&started, NODE, ID).await;
-    let pid = run_follower(&started, NODE, ID, on_failure()).await;
-    assert_eq!(pair_from_watcher(&started, ID).await, Ok(FederationAck));
-    let other = core_node_api::encoding::PairCommitRequest {
-        peer: ProducerRef::new(WATCHER, "other_leader_inst"),
-        ..pair_commit_from_watcher(&started, ID, false)
-    };
-    let verdict = ask_pair(&started, &other).await;
-    assert!(
-        failure_message_of(&verdict, PeppyFailureKind::PreconditionFailed)
-            .is_some_and(|reason| reason.contains("is already paired with")),
-        "{verdict:?}"
-    );
-    signal_process(pid, "-9");
-}
-
-/// A held pair whose slot a link from another peer took is not taken back
-/// by the first peer's restart: the asked end refuses it, though the slot is
-/// free again when the restart asks.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_held_pair_another_link_displaced_is_not_taken_back() {
-    use core_node_api::encoding::InstanceEnd;
-    const NODE: &str = "displaced_follower";
-    const ID: &str = "displaced_follower_inst";
-    const OTHER: &str = "other_leader_inst";
-    let started = daemon(instant_restart_backoff()).await;
-    let _dir = add_follower(&started, NODE).await;
-    let _mocks = mocks(&started, NODE, ID).await;
-    let (_peer_update, _pins) = mock_peer_update(&started, NODE, ID).await;
-    let pid = run_follower(&started, NODE, ID, on_failure()).await;
-    assert_eq!(pair_from_watcher(&started, ID).await, Ok(FederationAck));
-
-    // The leader exits and the other leader links to the free slot, which
-    // displaces the held pair; then the other leader exits too.
-    leader_ended(&started, InstanceEnd::Exited).await;
-    let other = core_node_api::encoding::PairCommitRequest {
-        peer: ProducerRef::new(WATCHER, OTHER),
-        ..pair_commit_from_watcher(&started, ID, false)
-    };
-    assert_eq!(ask_pair(&started, &other).await, Ok(FederationAck));
-    peer_ended(&started, OTHER, InstanceEnd::Exited).await;
-
-    assert_eq!(
-        pair_again_from_watcher(&started, ID).await,
-        refused(format!(
-            "`{ID}` keeps no pair with `{LEADER}` to make again"
-        ))
-    );
-    assert!(
-        started.node_stack.pairs().is_empty(),
-        "the refusal reserves nothing on the slot"
-    );
-    assert_eq!(
-        pair_from_watcher(&started, ID).await,
-        Ok(FederationAck),
-        "the slot was free, so the held check refused the restart's request"
-    );
-    signal_process(pid, "-9");
 }
 
 /// A removal without `--stop-instances` of a node whose running instance
@@ -4840,367 +3920,30 @@ async fn the_removal_gate_counts_an_unreachable_instance() {
     signal_process(pid, "-9");
 }
 
-/// A daemon with one follower instance killed into an hour's wait.
-async fn parked_follower(
-    node: &str,
-    instance_id: &str,
-) -> (StartedCoreNode, TempDir, (Mock, Mock)) {
-    let started = daemon(parked_restart_backoff()).await;
-    let dir = add_follower(&started, node).await;
-    let mocks = mocks(&started, node, instance_id).await;
-    let pid = run_follower(&started, node, instance_id, on_failure()).await;
-    signal_process(pid, "-9");
-    wait_for_state(&started, instance_id, InstanceState::Restarting).await;
-    (started, dir, mocks)
-}
-
-/// A pair whose pin the asked daemon's node does not take is answered
-/// undelivered, and the asked daemon keeps no half of it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_pair_its_node_does_not_take_is_undelivered() {
-    const NODE: &str = "unpinned";
-    const ID: &str = "unpinned_inst";
-    let started = daemon(instant_restart_backoff()).await;
-    let _dir = add_follower(&started, NODE).await;
-    let _mocks = mocks(&started, NODE, ID).await;
-    let pid = run_follower(&started, NODE, ID, on_failure()).await;
-
-    let verdict = pair_from_watcher(&started, ID).await;
-    assert!(
-        failure_message_of(&verdict, PeppyFailureKind::ResourceUnavailable)
-            .is_some_and(|reason| reason.contains(&format!("could not pin `{ID}`"))),
-        "{verdict:?}"
-    );
-    assert!(held_pairs(&started, ID).is_empty());
-    assert!(
-        started.node_stack.pairs().is_empty(),
-        "the asked daemon keeps no half of the pair"
-    );
-    signal_process(pid, "-9");
-}
-
-/// A respawn asks the peer daemon again for the pair it held; one the peer
-/// daemon did not take stays held for the next restart, and one it refuses
-/// is forgotten. Either failure reverts the reservation, and the restarted
-/// node is sent its set without the pair.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_held_pair_stays_held_unless_the_peer_daemon_refuses_it() {
-    for (verdict, line, kept) in [
-        (
-            undelivered("the leader is restarting".to_owned()),
-            "requested again when either end restarts",
-            1,
-        ),
-        (
-            refused("the arm slot is taken".to_owned()),
-            "the pair is forgotten, so launch the stack again on its coordinator with `peppy \
-             stack launch`, or, for a pair a copy's `peppy stack join` made, remove that copy \
-             with `peppy stack remove NAME` and join it again there",
-            0,
-        ),
-    ] {
-        const NODE: &str = "asking";
-        const ID: &str = "asking_inst";
-        let started = daemon(instant_restart_backoff()).await;
-        let _dir = add_follower(&started, NODE).await;
-        let _mocks = mocks(&started, NODE, ID).await;
-        let (_peer_update, pins) = mock_peer_update(&started, NODE, ID).await;
-        let (_watcher, _heard) = watcher(&started, Releases::unlimited()).await;
-        let pid = run_follower(&started, NODE, ID, on_failure()).await;
-        assert_eq!(pair_from_watcher(&started, ID).await, Ok(FederationAck));
-        let peer = peer_daemon(&started, verdict.clone(), None).await;
-
-        signal_process(pid, "-9");
-        wait_for_restarts(&started, ID, 1).await;
-        poll_until(WAIT, &format!("the run log says `{line}`"), || {
-            run_log(&started, ID).contains(line).then_some(())
-        })
-        .await;
-        assert_eq!(
-            peer.asked.count(),
-            1,
-            "the respawn asked the peer daemon once"
-        );
-        assert_eq!(held_pairs(&started, ID).len(), kept, "after {verdict:?}");
-        assert!(
-            started.node_stack.pairs().is_empty(),
-            "the failed answer reverts the reservation, after {verdict:?}"
-        );
-        assert!(
-            pins.borrow().members.is_empty(),
-            "the restarted node is sent its set without the pair, after {verdict:?}"
-        );
-        signal_process(serialized_pid(&started, ID), "-9");
-    }
-}
-
-/// A restart's request the peer daemon answers with a failure is reverted
-/// only while the restart's process still runs: once that process exited and
-/// the next restart reserved the pair, the late failure leaves the pair alone
-/// and writes no line under the next restart's attempt line.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_late_failure_leaves_the_next_restarts_pair_alone() {
-    const NODE: &str = "late_answer";
-    const ID: &str = "late_answer_inst";
-    let started = daemon(instant_restart_backoff()).await;
-    let _dir = add_follower(&started, NODE).await;
-    let _mocks = mocks(&started, NODE, ID).await;
-    let _peer_update = mock_peer_update(&started, NODE, ID).await;
-    let (_watcher, _heard) = watcher(&started, Releases::unlimited()).await;
-    let pid = run_follower(&started, NODE, ID, on_failure()).await;
-    assert_eq!(pair_from_watcher(&started, ID).await, Ok(FederationAck));
-    let peer = peer_daemon(
-        &started,
-        undelivered("the leader did not take its pin".to_owned()),
-        Some(0),
-    )
-    .await;
-
-    // The first restart's request waits, as the daemon's bound on its answer
-    // is out of reach; its process exits, and the next restart reserves the
-    // pair before that request's failure comes back.
-    signal_process(pid, "-9");
-    wait_for_restarts(&started, ID, 1).await;
-    poll_until(WAIT, "the first restart asks for the pair", || {
-        (peer.asked.count() >= 1).then_some(())
-    })
-    .await;
-    signal_process(serialized_pid(&started, ID), "-9");
-    wait_for_restarts(&started, ID, 2).await;
-    poll_until(WAIT, "the next restart reserves the pair", || {
-        (started.node_stack.pairs().len() == 1).then_some(())
-    })
-    .await;
-    peer.release.notify_one();
-    poll_until(WAIT, "the next restart makes the pair", || {
-        run_log(&started, ID).contains("paired: ").then_some(())
-    })
-    .await;
-    // Each restart holds the stack against changes until its pair requests
-    // end, so a change taken here follows the late failure's handling.
-    poll_until(WAIT, "both restarts' pair requests end", || {
-        started
-            .slice_ownership
-            .stack()
-            .try_begin_change()
-            .is_ok()
-            .then_some(())
-    })
-    .await;
-    assert_eq!(
-        started.node_stack.pairs().len(),
-        1,
-        "the late failure left the next restart's pair"
-    );
-    let last_attempt = run_log(&started, ID);
-    assert!(
-        !last_attempt.contains("not made again"),
-        "the late failure is not logged under the next restart: {last_attempt}"
-    );
-    assert_eq!(held_pairs(&started, ID).len(), 1);
-    signal_process(serialized_pid(&started, ID), "-9");
-}
-
-/// The answer to a restart's request that comes after its process exited is
-/// not applied: a refusal then leaves the pair held for the next process to
-/// ask for again, which a capped instance keeps while it is failed.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_refusal_after_the_process_exited_leaves_the_pair_held() {
-    const NODE: &str = "late_refusal";
-    const ID: &str = "late_refusal_inst";
-    let started = daemon(instant_restart_backoff()).await;
-    let _dir = add_follower(&started, NODE).await;
-    let _mocks = mocks(&started, NODE, ID).await;
-    let _peer_update = mock_peer_update(&started, NODE, ID).await;
-    let (_watcher, _heard) = watcher(&started, Releases::unlimited()).await;
-    let pid = run_follower(&started, NODE, ID, capped(1)).await;
-    assert_eq!(pair_from_watcher(&started, ID).await, Ok(FederationAck));
-    let peer = peer_daemon(
-        &started,
-        refused("the arm slot is taken".to_owned()),
-        Some(0),
-    )
-    .await;
-
-    // The restart's request waits; its process exits, and the cap leaves the
-    // instance failed before the refusal comes back.
-    signal_process(pid, "-9");
-    wait_for_restarts(&started, ID, 1).await;
-    poll_until(WAIT, "the restart asks for the pair", || {
-        (peer.asked.count() >= 1).then_some(())
-    })
-    .await;
-    signal_process(serialized_pid(&started, ID), "-9");
-    wait_for_state(&started, ID, InstanceState::Failed).await;
-    peer.release.notify_one();
-    // The restart holds the stack against changes until its requests end.
-    poll_until(WAIT, "the restart's requests end", || {
-        started
-            .slice_ownership
-            .stack()
-            .try_begin_change()
-            .is_ok()
-            .then_some(())
-    })
-    .await;
-    assert_eq!(
-        held_pairs(&started, ID).len(),
-        1,
-        "the refusal after the exit is not applied"
-    );
-}
-
-/// A restart writes each pair it asks for to the run log as that request
-/// ends: of two held pairs, the first is logged made while the peer daemon
-/// still holds the request for the second.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_restart_logs_each_pair_as_its_request_ends() {
-    const NODE: &str = "two_leaders";
-    const ID: &str = "two_leaders_inst";
-    const SECOND_LEADER: &str = "second_leader_inst";
-    let started = daemon(instant_restart_backoff()).await;
-    let _dir = add_follower_taking(&started, NODE, Cardinality::ZeroOrMore).await;
-    let _mocks = mocks(&started, NODE, ID).await;
-    let _peer_update = mock_peer_update_taking(&started, NODE, ID, Cardinality::ZeroOrMore).await;
-    let (_watcher, _heard) = watcher(&started, Releases::unlimited()).await;
-    let pid = run(&started, NODE, ID, on_failure()).await;
-    for leader in [LEADER, SECOND_LEADER] {
-        assert_eq!(
-            ask_pair(&started, &pair_commit_of(&started, ID, leader, false)).await,
-            Ok(FederationAck)
-        );
-    }
-    let peer = peer_daemon(&started, Ok(FederationAck), Some(1)).await;
-
-    signal_process(pid, "-9");
-    wait_for_restarts(&started, ID, 1).await;
-    poll_until(WAIT, "the restart asks for the second pair", || {
-        (peer.asked.count() >= 2).then_some(())
-    })
-    .await;
-    let while_held = run_log(&started, ID);
-    assert!(
-        while_held.contains(&format!("{WATCHER}/{LEADER}:{LEADER_SLOT}"))
-            && !while_held.contains(SECOND_LEADER),
-        "the first pair is logged while the second is asked for:\n{while_held}"
-    );
-    peer.release.notify_one();
-    poll_until(WAIT, "the second pair is logged", || {
-        run_log(&started, ID).contains(SECOND_LEADER).then_some(())
-    })
-    .await;
-    signal_process(serialized_pid(&started, ID), "-9");
-}
-
-/// When both daemons restart their end of one pair at once, each asks the
-/// other for it: while a respawn waits on the peer daemon's answer to its
-/// request, the peer daemon's own request for the pair is answered here
-/// with `Done`.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_respawn_answers_the_peer_daemons_request_while_it_asks_its_own() {
-    const NODE: &str = "both_restart";
-    const ID: &str = "both_restart_inst";
-    let started = daemon(instant_restart_backoff()).await;
-    let _dir = add_follower(&started, NODE).await;
-    let _mocks = mocks(&started, NODE, ID).await;
-    let _peer_update = mock_peer_update(&started, NODE, ID).await;
-    let (_watcher, _heard) = watcher(&started, Releases::unlimited()).await;
-    let pid = run_follower(&started, NODE, ID, on_failure()).await;
-    assert_eq!(pair_from_watcher(&started, ID).await, Ok(FederationAck));
-    let (_peer, answered) = peer_daemon_asking_back(&started, ID).await;
-
-    signal_process(pid, "-9");
-    wait_for_restarts(&started, ID, 1).await;
-    // The daemon's bound on the peer daemon's answer is out of reach, so a
-    // respawn that answered nothing while it waits would never be answered.
-    let verdict = poll_until(WAIT, "the peer daemon's own request is answered", || {
-        answered.lock().unwrap().clone()
-    })
-    .await;
-    assert_eq!(verdict, Ok(FederationAck));
-    poll_until(WAIT, "the respawn's run log names the pair made", || {
-        run_log(&started, ID).contains("paired: ").then_some(())
-    })
-    .await;
-    signal_process(serialized_pid(&started, ID), "-9");
-}
-
-/// [`WATCHER`]'s `pair_commit` as the daemon of a peer restarting at the
-/// same time answers it: on a held request it first asks this daemon for
-/// the same pair again, records that verdict, then answers the request made.
-async fn peer_daemon_asking_back(
-    started: &StartedCoreNode,
-    instance_id: &str,
-) -> (Mock, Arc<std::sync::Mutex<Option<Verdict>>>) {
-    let answered = Arc::new(std::sync::Mutex::new(None));
-    let ask_back = pair_commit_from_watcher(started, instance_id, true);
-    let messenger = started.remote_handle(WATCHER);
-    let core_node_name = started.core_node_name.clone();
-    let recorder = Arc::clone(&answered);
-    let mock = peer_daemon_service(
-        started,
-        WATCHER,
-        core_node_api::ServiceId::PairCommit,
-        move |context| {
-            let request = core_node_api::encoding::PairCommitRequest::decode(
-                context.message().payload_bytes().as_ref(),
-            )
-            .expect("a pair commit decodes");
-            let ask_back = ask_back.clone();
-            let messenger = messenger.clone();
-            let core_node_name = core_node_name.clone();
-            let recorder = Arc::clone(&recorder);
-            async move {
-                if request.held {
-                    let verdict: Verdict = poll(
-                        &ask_back,
-                        &messenger,
-                        WATCHER,
-                        CALLER_INSTANCE_ID,
-                        &core_node_name,
-                        request_budget(),
-                    )
-                    .await
-                    .map_err(|error| error_reply(&error, "pair_commit"));
-                    *recorder.lock().unwrap() = Some(verdict);
-                }
-                answer_with(&Ok(FederationAck))
-            }
-        },
-    )
-    .await;
-    (mock, answered)
-}
-
 /// The exit's lines come before its announcement, and a stop that claims
 /// the instance while the exit is announced ends it: the instance's lines
 /// end with the exit's `restarting` line, or its `max_restarts` line past the
 /// cap, and nothing restarts it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_during_the_exits_announcement_ends_the_instance() {
-    use core_node_api::encoding::{InstanceEnd, RelationshipEvent};
+    use core_node_api::encoding::RelationshipEvent;
     for (request, line) in [(on_failure(), "restarting in"), (capped(1), "reached")] {
         const NODE: &str = "stopped_mid_announcement";
         const ID: &str = "stopped_mid_announcement_inst";
         let started = daemon(instant_restart_backoff()).await;
-        // A slice that is not an append replaces the stack, so the daemon
-        // takes part in the launch before it runs anything.
-        take_part_in_the_launch(&started).await;
         let _dir = add_node(&started, NODE, SLEEPER, None).await;
         let _mocks = mocks(&started, NODE, ID).await;
         let acks = Releases::held();
         let (_watcher, mut heard) = watcher(&started, acks.clone()).await;
-        let pid = run(&started, NODE, ID, request).await;
-        watch(&started, ID).await;
+        // The watcher acknowledges the start.
+        acks.give(1);
+        let pid = run_watched(&started, NODE, ID, request, &mut heard).await;
         let capped = line == "reached";
         if capped {
             // The first exit is announced and its restart reaches running.
             acks.give(2);
             signal_process(pid, "-9");
-            assert_eq!(
-                next_event(&mut heard, ID).await,
-                RelationshipEvent::Ended(InstanceEnd::Exited)
-            );
+            assert_eq!(next_event(&mut heard, ID).await, RelationshipEvent::Ended);
             assert_eq!(
                 next_event(&mut heard, ID).await,
                 RelationshipEvent::ReachedRunning
@@ -5211,10 +3954,7 @@ async fn a_stop_during_the_exits_announcement_ends_the_instance() {
         // The watcher holds its answer to this exit while the stop claims
         // the instance.
         signal_process(serialized_pid(&started, ID), "-9");
-        assert_eq!(
-            next_event(&mut heard, ID).await,
-            RelationshipEvent::Ended(InstanceEnd::Exited)
-        );
+        assert_eq!(next_event(&mut heard, ID).await, RelationshipEvent::Ended);
         let lines = lines_for(&started, ID);
         assert!(
             lines.last().is_some_and(|logged| logged.contains(line)),
@@ -5231,106 +3971,9 @@ async fn a_stop_during_the_exits_announcement_ends_the_instance() {
             acks.give(2);
         };
         tokio::join!(stop_ok(&started, ID), answer_once_stopped);
-        assert_eq!(
-            next_event(&mut heard, ID).await,
-            RelationshipEvent::Ended(InstanceEnd::Stopped)
-        );
+        assert_eq!(next_event(&mut heard, ID).await, RelationshipEvent::Ended);
         wait_for_supervision_end(&started, ID).await;
         assert_eq!(state_of(&started, ID), None);
         assert_eq!(lines_for(&started, ID), lines, "nothing follows the stop");
     }
-}
-
-/// [`WATCHER`]'s daemon tells this one that [`LEADER`] ended.
-async fn leader_ended(started: &StartedCoreNode, end: core_node_api::encoding::InstanceEnd) {
-    peer_ended(started, LEADER, end).await;
-}
-
-/// [`WATCHER`]'s daemon tells this one that its instance `peer` ended.
-async fn peer_ended(
-    started: &StartedCoreNode,
-    peer: &str,
-    end: core_node_api::encoding::InstanceEnd,
-) {
-    use core_node_api::encoding::{RelationshipEvent, RelationshipNotification};
-    poll(
-        &RelationshipNotification::new(peer, WATCHER, RelationshipEvent::Ended(end)),
-        &started.remote_handle(WATCHER),
-        WATCHER,
-        CALLER_INSTANCE_ID,
-        &started.core_node_name,
-        request_budget(),
-    )
-    .await
-    .expect("relationship_notify completes");
-}
-
-/// A remote peer that exited stays held for the next restart; one its
-/// daemon stopped on purpose is forgotten.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_remote_peer_stopped_on_purpose_is_forgotten() {
-    use core_node_api::encoding::InstanceEnd;
-    const NODE: &str = "peer_of_a_leader";
-    const ID: &str = "peer_of_a_leader_inst";
-    let started = daemon(instant_restart_backoff()).await;
-    let _dir = add_follower(&started, NODE).await;
-    let _mocks = mocks(&started, NODE, ID).await;
-    let _peer_update = mock_peer_update(&started, NODE, ID).await;
-    let pid = run_follower(&started, NODE, ID, on_failure()).await;
-    assert_eq!(pair_from_watcher(&started, ID).await, Ok(FederationAck));
-
-    leader_ended(&started, InstanceEnd::Exited).await;
-    assert_eq!(held_pairs(&started, ID).len(), 1, "an exit keeps the pair");
-    leader_ended(&started, InstanceEnd::Stopped).await;
-    assert!(held_pairs(&started, ID).is_empty(), "a stop forgets it");
-    signal_process(pid, "-9");
-}
-
-/// A reset does not wait out a respawn's request of a held pair from a peer
-/// daemon that does not answer: the request ends with the start, and no
-/// outcome is logged for it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_reset_cancels_a_respawns_unanswered_pair_request() {
-    const NODE: &str = "unanswered";
-    const ID: &str = "unanswered_inst";
-    let started = daemon(instant_restart_backoff()).await;
-    let _dir = add_follower(&started, NODE).await;
-    let _mocks = mocks(&started, NODE, ID).await;
-    let _peer_update = mock_peer_update(&started, NODE, ID).await;
-    let (_watcher, _heard) = watcher(&started, Releases::unlimited()).await;
-    // The node answers the reset's shutdown at once, so the teardown is quick.
-    let _shutdown = exiting_on_shutdown(
-        &started,
-        NODE,
-        ID,
-        ExitOnShutdown::BeforeAnswer(Releases::unlimited()),
-    )
-    .await;
-    let pid = run_follower(&started, NODE, ID, on_failure()).await;
-    assert_eq!(pair_from_watcher(&started, ID).await, Ok(FederationAck));
-    // The peer daemon takes the request and never answers it, and the
-    // daemon's bound on its answer is out of reach.
-    let (asked, mut request_arrived) = tokio::sync::mpsc::unbounded_channel::<()>();
-    let _silent = peer_daemon_service(
-        &started,
-        WATCHER,
-        core_node_api::ServiceId::PairCommit,
-        move |_context| {
-            let _ = asked.send(());
-            std::future::pending::<ServiceAnswer>()
-        },
-    )
-    .await;
-
-    signal_process(pid, "-9");
-    tokio::time::timeout(WAIT, request_arrived.recv())
-        .await
-        .expect("the respawn asks the peer daemon for the pair")
-        .expect("the peer daemon listens");
-    reset(&started).await;
-    assert!(
-        !run_log(&started, ID).contains("not made again"),
-        "a cancelled request logs no outcome:\n{}",
-        run_log(&started, ID)
-    );
 }

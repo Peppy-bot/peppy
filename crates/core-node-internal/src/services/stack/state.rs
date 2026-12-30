@@ -1,6 +1,6 @@
 //! What this daemon remembers of the launch it coordinates: the launcher it
 //! composed, the plan it resolved, where each instance runs, the copies on
-//! the stack, the copies the launch started, the clock and watchers the plan
+//! the stack, the copies the launch started, the clock the plan
 //! established, and the values of the launch variables the launch kept.
 //! Every stack change reads it, changes it, and writes it back.
 
@@ -8,7 +8,6 @@ use super::ChangeResult;
 use super::action::StackChangeContext;
 use super::fleet_listing::launch_listing;
 use super::launch::joinable::JoinableBuild;
-use super::launch::watchers::LifecycleWatchers;
 use super::launch::{NodeKey, PlannedDeployment};
 use crate::services::federation::SliceOwnership;
 use crate::services::fleet::{Process, RobotProcesses};
@@ -58,9 +57,6 @@ pub(crate) struct ActiveLaunch {
     /// it: what each instance was started with, and what a join holds its new
     /// connections against.
     pub(super) resolved_clocks: ResolvedClocks,
-    /// The machines watching each source of this plan, as every machine of
-    /// the launch was told them. A failed join puts these back.
-    pub(super) watchers: LifecycleWatchers,
     /// The values of the launch variables of the launcher that the
     /// environment of the launch held. Every instance that the stack starts,
     /// in the launch and in each later join, takes the values of the launch
@@ -151,7 +147,6 @@ impl ActiveLaunch {
             launch_copies: BTreeMap::new(),
             clocks: ClockIncarnations::new(),
             resolved_clocks: ResolvedClocks::default(),
-            watchers: LifecycleWatchers::new(),
             launch_values: LaunchValues::default(),
         }
     }
@@ -177,11 +172,6 @@ impl ActiveLaunch {
     /// Records the values of the launch variables that the launch kept.
     pub(super) fn with_launch_values(mut self, values: LaunchValues) -> Self {
         self.launch_values = values;
-        self
-    }
-
-    pub(super) fn with_watchers(mut self, watchers: LifecycleWatchers) -> Self {
-        self.watchers = watchers;
         self
     }
 

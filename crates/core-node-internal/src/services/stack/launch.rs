@@ -9,7 +9,6 @@ pub(super) mod preflight;
 pub(super) mod resolve;
 pub(super) mod start;
 pub(super) mod variables;
-pub(super) mod watchers;
 
 use self::clock::{announce_clock_domains, plan_clocks};
 use self::feedback::{publish_error, publish_stdout, publish_warning};
@@ -21,7 +20,6 @@ use self::orchestrate::{
 use self::preflight::preflight_change;
 use self::resolve::{LaunchPlacements, ParsedLaunch, parse_launcher_config, resolve_deployments};
 use self::start::start_node_instances;
-use self::watchers::{LifecycleWatchers, lifecycle_watchers};
 use super::action::{StackAction, StackChangeContext};
 use super::container_mounts::{LocalMounts, hosts_container_nodes, prepare_local_container_mounts};
 use super::offered_parts::check_offered_parts;
@@ -71,13 +69,6 @@ impl<'a> PhaseChange<'a> {
             Self::Launch { joinable, .. } => joinable,
             Self::Join(_) => &[],
         }
-    }
-
-    /// Whether the phases add to a running stack: a join reuses the nodes
-    /// that already run where it places instances and extends the
-    /// observations already registered.
-    pub(super) fn appends(&self) -> bool {
-        matches!(self, Self::Join(_))
     }
 
     fn reuses(&self, node: &NodeKey, core_node: &str) -> bool {
@@ -149,14 +140,8 @@ pub(super) struct JoinScope {
     pub(super) existing_nodes: HashSet<HostedNode>,
     pub(super) planned_nodes: HashSet<HostedNode>,
     pub(super) fresh_hosts: Vec<String>,
-    /// The machines the join asked to hold this launch's slice.
-    pub(super) participants: Vec<String>,
-    /// Where the join's plan runs every instance, so each source's watchers
-    /// reach the machine hosting it.
+    /// Where the join's plan runs every instance.
     pub(super) placements: Placements,
-    /// The watchers of the plan before the join, for every source the join
-    /// re-pointed.
-    pub(super) restored_watchers: LifecycleWatchers,
 }
 
 impl JoinScope {
@@ -209,8 +194,8 @@ pub(super) struct PlannedDeployment {
     /// or the pinned exposures of the built-in MCP server.
     pub(super) root: daemon_config::repository::DeploymentRoot,
     /// The rest of the closure: for a node, dependency-node pins plus, once
-    /// `mint_doc_pins` has run, the contract and pairing document pins every
-    /// add of this deployment carries; for the built-in server, the contract
+    /// `mint_doc_pins` has run, the contract document pins every add of this
+    /// deployment carries; for the built-in server, the contract
     /// pins its exposures reference.
     pub(super) closure_pins: Vec<daemon_config::repository::PinnedItem>,
     /// Every manifest in the deployment's closure, root first. What the
@@ -223,16 +208,6 @@ pub(super) struct PlannedDeployment {
     /// scopes read: those of the exposures of a built-in MCP deployment, or
     /// the slots and daemon targets of a node's manifest.
     pub(super) targets: daemon_config::launcher::DeploymentTargets,
-}
-
-/// The id of each instance of `planned`.
-pub(super) fn planned_instance_ids(
-    planned: &[PlannedDeployment],
-) -> impl Iterator<Item = &config::runtime::Name> {
-    planned
-        .iter()
-        .flat_map(|planned| &planned.deployment.instances)
-        .map(|instance| &instance.instance_id)
 }
 
 /// The launch checks of daemon scopes over a planned stack: every scope
@@ -489,8 +464,6 @@ pub(super) async fn process_launch(mut goal: LaunchGoal, ctx: StackChangeContext
     let ValidatedPlan {
         ordered,
         slot_bindings: resolved_slot_bindings,
-        pairings: planned_pairings,
-        observations: planned_observations,
     } = match validate_and_order_dependencies(
         &ctx,
         &planned,
@@ -504,9 +477,9 @@ pub(super) async fn process_launch(mut goal: LaunchGoal, ctx: StackChangeContext
         Err(reason) => return ChangeEnd::stopped(rejected(reason)),
     };
 
-    // Step 3b: Pin the contract and pairing documents every manifest in the
-    // launch names. Still before any reservation, so a document this
-    // machine cannot pin refuses the launch while it has cost nothing.
+    // Step 3b: Pin the contract documents every manifest in the launch names.
+    // Still before any reservation, so a document this machine cannot pin
+    // refuses the launch while it has cost nothing.
     if let Err(reason) = resolve::mint_doc_pins(&ctx, &mut planned, &placements).await {
         return ChangeEnd::stopped(rejected(reason));
     }
@@ -557,18 +530,6 @@ pub(super) async fn process_launch(mut goal: LaunchGoal, ctx: StackChangeContext
     if !builds_only {
         announce_clock_domains(&ctx, &clocks).await;
     }
-    let watchers = match lifecycle_watchers(
-        &planned_observations,
-        &placements,
-        planned_instance_ids(&planned),
-    ) {
-        Ok(watchers) => watchers,
-        Err(reason) => {
-            publish_error(&ctx, reason.clone(), LaunchFeedbackStep::LauncherStep).await;
-            return ChangeEnd::stopped(release_and_fail(change.reserved, rejected(reason)).await);
-        }
-    };
-
     // Step 4b: A planned instance id must not collide with a participant's
     // own root entity, which occupies that machine's namespace before this
     // launch touches it.
@@ -595,15 +556,13 @@ pub(super) async fn process_launch(mut goal: LaunchGoal, ctx: StackChangeContext
     // Step 5: The commit point. Every participant is reserved and the whole
     // plan is validated, so now, and only now, do stacks get replaced. Peers
     // first: if one refuses, this daemon still has its own stack. Each one is
-    // handed the bind sources its slice needs, to prepare while it is empty,
-    // and the machines watching each instance it will host. A build starts no
-    // instance, so it registers no watcher and prepares no bind source.
+    // handed the bind sources its slice needs, to prepare while it is empty.
+    // A build starts no instance, so it prepares no bind source.
     let no_mounts = HashMap::new();
-    let no_watchers = LifecycleWatchers::new();
-    let (mounts, watchers_to_register) = if builds_only {
-        (&no_mounts, &no_watchers)
+    let mounts = if builds_only {
+        &no_mounts
     } else {
-        (&change.mounts, &watchers)
+        &change.mounts
     };
     let participants = change.reserved.core_nodes();
     if let Err(refusal) = federated::begin_participant_slices(
@@ -611,8 +570,6 @@ pub(super) async fn process_launch(mut goal: LaunchGoal, ctx: StackChangeContext
         &goal.launch_id,
         &participants,
         mounts,
-        watchers_to_register,
-        &placements,
         federated::SliceBegin::Replace,
     )
     .await
@@ -646,12 +603,10 @@ pub(super) async fn process_launch(mut goal: LaunchGoal, ctx: StackChangeContext
         planned.clone(),
     )
     .with_clocks(clocks.clone(), incarnations)
-    .with_watchers(watchers)
     .with_joinable_resolutions(&joinable_builds)
     .with_launch_values(launch_values.clone())
     .with_launcher(goal.launcher_origin.label());
     active.record_copies(copies, &ordered, &copy_core_nodes);
-    let watchers = active.watchers.clone();
     let restart = active.flat.framework.restart;
     // The launcher record is what `stack join` and `stack remove` act on, and
     // what the daemon interfaces read: the scope of each daemon target, the
@@ -744,9 +699,6 @@ pub(super) async fn process_launch(mut goal: LaunchGoal, ctx: StackChangeContext
             &mut run_log_paths,
             &mut instance_endpoints,
             &resolved_slot_bindings,
-            &planned_pairings,
-            &planned_observations,
-            &watchers,
             &placements,
             &clocks,
             restart,

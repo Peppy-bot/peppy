@@ -216,13 +216,13 @@ referencing link_id `cam`; missing: [video_stream_info (service), set_contrast (
 implements `link_id`는 `depends_on.{nodes,contracts,daemon,pairings,pairing_observers}`의 `link_id`와 하나의 평면 네임스페이스를 공유하므로 이름 충돌은 파싱 시점에 거부됩니다. 방향도 중요합니다:
 
 - `services.exposes`와 `actions.exposes`는 `manifest.implements` 슬롯만 참조할 수 있습니다.
-- `topics.emits`는 `manifest.implements` 슬롯, `depends_on.pairings` 슬롯([페어링](/ko/advanced_guides/pairing/) 역할은 문서의 토픽을 소비하는 동시에 생산하기도 하기 때문입니다), 또는 [컨트랙트의 컨슈머가 송출하는](/ko/advanced_guides/two_way_contracts/) 토픽을 가리키는 `depends_on.contracts` 슬롯을 참조할 수 있습니다.
+- `topics.emits`는 `manifest.implements` 슬롯, `depends_on.pairings` 슬롯([페어링](/ko/advanced_guides/two_way_contracts/) 역할은 문서의 토픽을 소비하는 동시에 생산하기도 하기 때문입니다), 또는 [컨트랙트의 컨슈머가 송출하는](/ko/advanced_guides/two_way_contracts/) 토픽을 가리키는 `depends_on.contracts` 슬롯을 참조할 수 있습니다.
 - `services.consumes`와 `actions.consumes`는 `depends_on.{nodes,contracts}` 슬롯만 참조할 수 있습니다. 페어링 문서는 토픽만 선언하므로 소비할 서비스나 액션이 없습니다.
 - `topics.consumes`는 추가로 상대 역할이 송출하는 토픽을 가리키는 `depends_on.pairings` 슬롯, 관측 대상 역할이 송출하는 토픽을 가리키는 `depends_on.pairing_observers` 슬롯, 또는 컨트랙트의 컨슈머가 송출하는 토픽을 가리키는 `manifest.implements` 슬롯을 참조할 수 있습니다.
 
 implements `link_id`는 컨트랙트 이름을 그대로 되풀이하기보다 컨슈머 쪽 스타일에 맞춰 의미 있는 짧은 이름(`cam`, `collision`, `hw_ready`, `moves`)을 선택하세요.
 
-하나의 노드는 서로 다른 `link_id`로 여러 컨트랙트(예: `depth_camera:v1`과 `uvc_camera:v1`)를 동시에 구현할 수 있으며, 그러면 둘 중 어느 것을 요구하는 컨슈머 슬롯이든 충족할 수 있습니다. 다만 각 컨트랙트 `(name, tag)`는 노드당 최대 한 번만 구현할 수 있습니다. 같은 기능의 인스턴스를 여러 개 두는 것은 중복 `implements` 항목이 아니라 노드 인스턴스와 [페어링](/ko/advanced_guides/pairing/)의 역할입니다. 또한 노드는 어떤 컨트랙트를 구현하는 *동시에* 다른 `link_id`로 같은 컨트랙트에 의존할 수도 있습니다(릴레이 패턴).
+하나의 노드는 서로 다른 `link_id`로 여러 컨트랙트(예: `depth_camera:v1`과 `uvc_camera:v1`)를 동시에 구현할 수 있으며, 그러면 둘 중 어느 것을 요구하는 컨슈머 슬롯이든 충족할 수 있습니다. 다만 각 컨트랙트 `(name, tag)`는 노드당 최대 한 번만 구현할 수 있습니다. 같은 기능의 인스턴스를 여러 개 두는 것은 중복 `implements` 항목이 아니라 노드 인스턴스와 [페어링](/ko/advanced_guides/two_way_contracts/)의 역할입니다. 또한 노드는 어떤 컨트랙트를 구현하는 *동시에* 다른 `link_id`로 같은 컨트랙트에 의존할 수도 있습니다(릴레이 패턴).
 
 같은 프로듀서에서 네이티브 항목과 컨트랙트 기반 항목이 같은 이름을 써도 됩니다. 생성된 모듈, 스키마 키, 와이어 키에서 둘은 서로 다른 네임스페이스로 분리됩니다.
 
@@ -274,7 +274,7 @@ the document already fixes the length at 3
 
 슬롯 커버리지 실패가 먼저 보고되고, 슬롯에 올바른 멤버가 나열된 뒤 구체화가 검사됩니다. 블록 자체의 구조(말단이 정확히 `$length`인지, 빈 블록이 아닌지, 내부에 `$type` 같은 형식 수정자가 없는지)는 파싱 시점에 검사되며, 네이티브 항목에 `refine`을 붙이는 것도 파싱 시점에 거부됩니다. 네이티브 항목은 형식을 직접 소유하므로 자신의 `message_format`에 `$length`를 바로 적으면 됩니다.
 
-구체화는 소비 측에서도 똑같이 동작합니다. 바인딩될 장치를 알고 있는 컨슈머라면 `topics.consumes`, `services.consumes`, `actions.consumes`의 `depends_on.contracts` 항목에 같은 `refine` 블록을 붙일 수 있습니다. 반면 `depends_on.nodes` 항목에는 붙일 수 없습니다. 노드 의존성은 프로듀서의 네이티브 형식으로 해석되어 그대로 사용되기 때문입니다. 페어링 기반 항목도 같은 방식으로 페어링 문서의 토픽을 구체화합니다([페어링](/ko/advanced_guides/pairing/#refining-the-pairings-generic-arrays) 참고).
+구체화는 소비 측에서도 똑같이 동작합니다. 바인딩될 장치를 알고 있는 컨슈머라면 `topics.consumes`, `services.consumes`, `actions.consumes`의 `depends_on.contracts` 항목에 같은 `refine` 블록을 붙일 수 있습니다. 반면 `depends_on.nodes` 항목에는 붙일 수 없습니다. 노드 의존성은 프로듀서의 네이티브 형식으로 해석되어 그대로 사용되기 때문입니다. 페어링 기반 항목도 같은 방식으로 페어링 문서의 토픽을 구체화합니다([페어링](/ko/advanced_guides/two_way_contracts/) 참고).
 
 ### 3. 컨트랙트에 의존하는 컨슈머 [#3-a-consumer-that-depends-on-the-contract]
 
@@ -399,7 +399,7 @@ peppy node run --instance-id=video_rec_1 --link rear_camera@depth_cam_inst1 vide
 
 ### 구현 프로듀서당 하나의 슬롯 [#one-slot-per-implementing-producer]
 
-슬롯이 몇 개의 구현 프로듀서를 바인딩하는지는 선언된 [카디널리티](/ko/advanced_guides/topics/#dependency-cardinality)가 결정합니다. 기본값은 정확히 하나이며, `zero_or_one`은 최대 하나, `one_or_more` / `zero_or_more`는 애플리케이션이 선택한 집합입니다. 여러 구현 프로듀서로부터 데이터를 읽는 컨슈머는 프로듀서당 하나의 컨트랙트 슬롯을 선언하거나(코드에서 각자 구분되는 역할 부여), 단일 API 뒤에서 전체 집합을 바인딩하는 다중 카디널리티 슬롯 하나를 선언할 수 있습니다. 두 방식 모두 텔레메트리, 모니터링, 런처가 고른 프로듀서 집합에서 데이터를 읽는 컨슈머처럼 멤버십을 애플리케이션이 통제하는 다대일 소비에 자연스럽게 어울립니다. 선언된 모든 `one` / `one_or_more` 슬롯은 반드시 바인딩해야 하고, `zero_or_one` 슬롯은 바인딩하거나 공석으로 선언해야 하며, 충족되지 않은 슬롯이 있으면 실행이 거부됩니다. (특정 두 인스턴스 간의 배타적인 1:1 양방향 관계에는 대신 [페어링](/ko/advanced_guides/pairing/)을 사용하세요.)
+슬롯이 몇 개의 구현 프로듀서를 바인딩하는지는 선언된 [카디널리티](/ko/advanced_guides/topics/#dependency-cardinality)가 결정합니다. 기본값은 정확히 하나이며, `zero_or_one`은 최대 하나, `one_or_more` / `zero_or_more`는 애플리케이션이 선택한 집합입니다. 여러 구현 프로듀서로부터 데이터를 읽는 컨슈머는 프로듀서당 하나의 컨트랙트 슬롯을 선언하거나(코드에서 각자 구분되는 역할 부여), 단일 API 뒤에서 전체 집합을 바인딩하는 다중 카디널리티 슬롯 하나를 선언할 수 있습니다. 두 방식 모두 텔레메트리, 모니터링, 런처가 고른 프로듀서 집합에서 데이터를 읽는 컨슈머처럼 멤버십을 애플리케이션이 통제하는 다대일 소비에 자연스럽게 어울립니다. 선언된 모든 `one` / `one_or_more` 슬롯은 반드시 바인딩해야 하고, `zero_or_one` 슬롯은 바인딩하거나 공석으로 선언해야 하며, 충족되지 않은 슬롯이 있으면 실행이 거부됩니다. (특정 두 인스턴스 간의 배타적인 1:1 양방향 관계에는 대신 [페어링](/ko/advanced_guides/two_way_contracts/)을 사용하세요.)
 
 ```json5
 manifest: {
@@ -671,7 +671,7 @@ video_reconstruction:v1 (consumer)
 
 ## 호출자 주도 순환은 거부됩니다 [#caller-driven-cycles-are-rejected]
 
-컨트랙트 의존성은 의도적으로 노드 의존성 그래프에 보이지 않으며, 덕분에 두 노드가 구조적 순환을 만들지 않고도 서로의 컨트랙트에 의존할 수 있습니다([페어링](/ko/advanced_guides/pairing/)도 같은 속성에 기반합니다). **토픽**에서는 이것이 항상 안전합니다. 토픽 의존성은 수동적("발행되는 것은 무엇이든 수신한다")이므로 두 노드가 런타임 순서 제약 없이 서로의 토픽을 수신할 수 있습니다.
+컨트랙트 의존성은 의도적으로 노드 의존성 그래프에 보이지 않으며, 덕분에 두 노드가 구조적 순환을 만들지 않고도 서로의 컨트랙트에 의존할 수 있습니다([페어링](/ko/advanced_guides/two_way_contracts/)도 같은 속성에 기반합니다). **토픽**에서는 이것이 항상 안전합니다. 토픽 의존성은 수동적("발행되는 것은 무엇이든 수신한다")이므로 두 노드가 런타임 순서 제약 없이 서로의 토픽을 수신할 수 있습니다.
 
 **서비스와 액션은 다릅니다.** 서비스나 액션 컨트랙트를 소비한다는 것은 "프로바이더를 능동적으로 호출하고 응답을 기다린다"는 뜻입니다. 두 노드가 서로 상대가 제공하는 서비스(또는 액션)를 호출하면 어느 쪽도 상대가 끝날 때까지 진행할 수 없는 요청/응답 교착 상태(deadlock)가 발생합니다. 호출을 컨트랙트를 통해 우회하더라도 정적 그래프에서만 순환이 가려질 뿐 교착 상태가 사라지지는 않습니다. 따라서 Peppy는 `manifest.implements`를 통해 각 컨트랙트 의존성을 구현 프로바이더로 해석해 *호출자 주도* 엣지를 별도로 재구성하고, 발견된 모든 서비스/액션 순환을 거부합니다.
 
@@ -874,16 +874,16 @@ service dependency cycle through contracts involving localizer:v1 -> mapper:v1 (
 ### 검사의 두 가지 성질 [#two-properties-of-the-check]
 
 - **보수적(타입 수준) 검사입니다.** 이 검사는 특정 `--link`가 어느 프로듀서로 해석되는지가 아니라 노드 정체성과 선언된 `implements`를 기준으로 추론합니다. 서비스나 액션 컨트랙트에 구현 프로바이더가 여러 개 있고 그중 하나만 순환을 닫더라도, *임의의* 구현 프로바이더가 순환 슬롯에 바인딩될 수 있으므로 구성 전체가 거부됩니다. 이런 상황에 부딪히면 순환이 없는 프로바이더에 바인딩을 고정하거나, 순환을 유발하는 기능이 공유 컨트랙트에 함께 선언되지 않도록 컨트랙트를 분리하세요.
-- **토픽은 절대 포함되지 않습니다.** 오직 *서비스*나 *액션*으로 소비되는 링크만 호출자 주도 엣지로 계산됩니다. 똑같은 두 노드가 서로의 `link_id`를 **토픽**으로 소비하도록 연결하면 수동 구독은 교착 상태에 빠질 수 없으므로 정상 허용되며, 이것이 바로 [페어링](/ko/advanced_guides/pairing/)이 활용하는 성질입니다.
+- **토픽은 절대 포함되지 않습니다.** 오직 *서비스*나 *액션*으로 소비되는 링크만 호출자 주도 엣지로 계산됩니다. 똑같은 두 노드가 서로의 `link_id`를 **토픽**으로 소비하도록 연결하면 수동 구독은 교착 상태에 빠질 수 없으므로 정상 허용되며, 이것이 바로 [페어링](/ko/advanced_guides/two_way_contracts/)이 활용하는 성질입니다.
 
 ### 해결 방법 [#how-to-fix-it]
 
 두 노드가 실제로 서로 데이터를 주고받아야 한다면 호출자 주도 순환이 없도록 모델링하세요:
 
-- 최소 한 방향을 서비스나 액션 대신 **토픽** 스트림으로 바꾸세요. 수동 구독은 교착 상태가 발생하지 않습니다. 두 노드가 배타적인 1:1 관계라면 양방향 모두를 [페어링](/ko/advanced_guides/pairing/)으로 모델링하세요.
+- 최소 한 방향을 서비스나 액션 대신 **토픽** 스트림으로 바꾸세요. 수동 구독은 교착 상태가 발생하지 않습니다. 두 노드가 배타적인 1:1 관계라면 양방향 모두를 [페어링](/ko/advanced_guides/two_way_contracts/)으로 모델링하세요.
 - 또는 요청/응답 교환을 구조상 단방향인 [액션](/ko/advanced_guides/actions/)(클라이언트가 서버에 의존)으로 모델링해 역방향 엣지가 생기지 않게 하세요.
 
-토픽/서비스/액션 구분의 전체 배경은 [왜 토픽만 허용하나요?](/ko/advanced_guides/pairing/#why-topics-only)를 참고하세요.
+토픽/서비스/액션 구분의 전체 배경은 [왜 토픽만 허용하나요?](/ko/advanced_guides/two_way_contracts/)를 참고하세요.
 
 ## 컨트랙트 구현이 아닌 것 [#what-contract-implementation-is-not]
 

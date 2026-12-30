@@ -7,7 +7,7 @@
 // Ground truth is a debugging surface and stays inside the peppy
 // framework (see object_state); no mcp_exposure/v1 document ever selects
 // a member of this contract. A real robot's sensors reach the stack on
-// their own contracts and pairings.
+// their own contracts.
 //
 // One record per declared sensor, in the model's order, every step; a
 // model with no sensor sends an empty list.

@@ -1,6 +1,11 @@
 {
   peppy_schema: "repository/v1",
   contracts: {
+    arm_link: {
+      v1: {
+        path: "arm_link/peppy.json5"
+      }
+    },
     rig_camera: {
       v1: {
         path: "rig_camera/peppy.json5"

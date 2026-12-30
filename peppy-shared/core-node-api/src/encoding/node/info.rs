@@ -1,6 +1,5 @@
 //! Cap'n Proto encoding utilities for node info messages.
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::str::FromStr;
 
@@ -10,7 +9,7 @@ use config::runtime::{ClockBinding, SlotBindings};
 
 use crate::graph::{
     ExitCause, FlaggedTopic, InstanceEndpoint, InstanceHealth, InstanceState, NodeStage,
-    RestartStatus, SerializedPairingSlot, UnreadyLink,
+    RestartStatus, UnreadyLink,
 };
 use crate::node_capnp;
 use crate::{Payload, Result};
@@ -76,11 +75,6 @@ pub struct NodeInstanceInfo {
     /// lets the launcher / CLI cross-check newly-staged binding plans
     /// against what running consumers have already claimed.
     pub slot_bindings: SlotBindings,
-    /// Live pairing-slot state per `depends_on.pairings` entry, mirroring
-    /// [`crate::graph::SerializedInstance::pairing_slots`]. Empty when the
-    /// node declares no pairings. Lets the CLI's `--link` preflight see
-    /// which slots of a running instance are already claimed.
-    pub pairing_slots: BTreeMap<String, SerializedPairingSlot>,
     /// The one clock this instance reads. Lets a `node run` preflight hold a
     /// new instance's connections to the same clock rule a launch applies,
     /// against the instances already running.
@@ -267,11 +261,6 @@ fn write_node_instance(
         "slot_bindings",
         instance_id,
     )?);
-    entry.set_pairing_slots_json(&serialize_instance_field(
-        &instance.pairing_slots,
-        "pairing_slots",
-        instance_id,
-    )?);
     entry.set_clock_json(&serialize_instance_field(
         &instance.clock,
         "clock",
@@ -313,8 +302,6 @@ fn read_node_instance(
         .map_err(|e| crate::Error::Decoding(e.to_string()))?;
     let slot_bindings =
         deserialize_instance_field(entry.get_slot_bindings_json()?.to_str()?, "slot_bindings")?;
-    let pairing_slots =
-        deserialize_instance_field(entry.get_pairing_slots_json()?.to_str()?, "pairing_slots")?;
     let clock = deserialize_instance_field(entry.get_clock_json()?.to_str()?, "clock")?;
     let flagged_topics =
         deserialize_instance_field(entry.get_flagged_topics_json()?.to_str()?, "flagged_topics")?;
@@ -328,7 +315,6 @@ fn read_node_instance(
         state,
         healthy: entry.get_healthy(),
         slot_bindings,
-        pairing_slots,
         clock,
         endpoints: read_node_endpoints(entry.get_endpoints()?)?,
         flagged_topics,
@@ -346,7 +332,7 @@ fn read_node_instance(
 }
 
 /// Serializes one JSON5 field of an instance. The default value (no slot
-/// bindings, no pairing slots, the wall clock) travels as empty text, which
+/// bindings, the wall clock) travels as empty text, which
 /// [`deserialize_instance_field`] reads back as that default.
 fn serialize_instance_field<T: serde::Serialize + Default + PartialEq>(
     value: &T,
@@ -451,6 +437,7 @@ mod tests {
     use crate::encoding::decoding_error;
     use config::node::{NodeConfigParser, RestartPolicy};
     use config::runtime::ProducerRef;
+    use std::collections::BTreeMap;
     use std::num::NonZeroU32;
 
     #[test]
@@ -529,34 +516,6 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        let pairing_slots_a: BTreeMap<String, SerializedPairingSlot> = [
-            (
-                "arm".to_string(),
-                SerializedPairingSlot {
-                    pairing_name: "arm_link".to_string(),
-                    pairing_tag: "v1".to_string(),
-                    role: "controller".to_string(),
-                    cardinality: config::node::Cardinality::One,
-                    peers: vec![config::runtime::PairedPeer {
-                        peer: ProducerRef::new("core_a", "arm_1"),
-                        peer_link_id: "controller".to_string(),
-                        copy: None,
-                    }],
-                },
-            ),
-            (
-                "gripper".to_string(),
-                SerializedPairingSlot {
-                    pairing_name: "gripper_link".to_string(),
-                    pairing_tag: "v1".to_string(),
-                    role: "controller".to_string(),
-                    cardinality: config::node::Cardinality::ZeroOrMore,
-                    peers: Vec::new(),
-                },
-            ),
-        ]
-        .into_iter()
-        .collect();
         let unready_links_a = vec![UnreadyLink {
             link_id: "source".to_string(),
             reason: "`alpha` is not attached to `simulation` yet".to_string(),
@@ -571,7 +530,6 @@ mod tests {
                     state: InstanceState::Running,
                     healthy: true,
                     slot_bindings: bindings_a.clone(),
-                    pairing_slots: pairing_slots_a.clone(),
                     clock: ClockBinding::consumer(
                         config::runtime::ClockDomainId::new(
                             config::runtime::Name::new("robot").expect("valid name"),
@@ -606,7 +564,6 @@ mod tests {
                     state: InstanceState::Starting,
                     healthy: false,
                     slot_bindings: BTreeMap::new(),
-                    pairing_slots: BTreeMap::new(),
                     clock: ClockBinding::Wall,
                     endpoints: Vec::new(),
                     flagged_topics: Vec::new(),
@@ -646,14 +603,6 @@ mod tests {
                 assert!(
                     info.instances[1].slot_bindings.is_empty(),
                     "empty slot_bindings should round-trip as empty"
-                );
-                assert_eq!(
-                    info.instances[0].pairing_slots, pairing_slots_a,
-                    "pairing_slots should round-trip for the first instance"
-                );
-                assert!(
-                    info.instances[1].pairing_slots.is_empty(),
-                    "empty pairing_slots should round-trip as empty"
                 );
                 assert_eq!(
                     info.instances[0].flagged_topics,
@@ -698,7 +647,6 @@ mod tests {
                 state,
                 healthy: true,
                 slot_bindings: BTreeMap::new(),
-                pairing_slots: BTreeMap::new(),
                 clock,
                 endpoints: Vec::new(),
                 flagged_topics: Vec::new(),
@@ -778,12 +726,9 @@ mod tests {
     #[test]
     fn node_info_response_decode_names_the_json5_field_it_cannot_read() {
         type Corrupt = fn(node_capnp::node_instance_info::Builder<'_>);
-        let fields: [(&str, Corrupt); 3] = [
+        let fields: [(&str, Corrupt); 2] = [
             ("slot_bindings", |mut entry| {
                 entry.set_slot_bindings_json("{");
-            }),
-            ("pairing_slots", |mut entry| {
-                entry.set_pairing_slots_json("{");
             }),
             ("clock", |mut entry| entry.set_clock_json("{")),
         ];
@@ -852,7 +797,6 @@ mod tests {
             state: InstanceState::Restarting,
             healthy: false,
             slot_bindings: BTreeMap::new(),
-            pairing_slots: BTreeMap::new(),
             clock: ClockBinding::Wall,
             endpoints: Vec::new(),
             flagged_topics: Vec::new(),
@@ -932,7 +876,6 @@ mod tests {
             state: InstanceState::Running,
             healthy: true,
             slot_bindings: BTreeMap::new(),
-            pairing_slots: BTreeMap::new(),
             clock: ClockBinding::Wall,
             endpoints: Vec::new(),
             flagged_topics: Vec::new(),

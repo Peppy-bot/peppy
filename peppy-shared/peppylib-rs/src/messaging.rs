@@ -9,8 +9,6 @@ mod call_check;
 mod discovery;
 mod lifetime;
 mod non_empty;
-mod observation;
-mod pairing;
 mod presence;
 mod services;
 mod topics;
@@ -33,10 +31,6 @@ pub use bound_set::{BoundSetState, NonEmptyMembers, NonEmptyProducers};
 pub use call_check::{CallCheck, CallerKind, ReceivedCall, VerifiedCaller};
 pub(crate) use lifetime::Lifetime;
 pub use non_empty::NonEmpty;
-pub use observation::{
-    NonEmptyObservedSources, ObservationState, ObservedMemberState, ObservedSource,
-};
-pub use pairing::{PeerInfo, PeerMember, PeerSetState};
 pub use presence::CoreNodePresenceMessenger;
 pub use services::{
     ServiceAnswer, ServiceEndpoint, ServiceMessenger, ServiceRequestContext, ServiceResponder,
@@ -69,7 +63,7 @@ pub use config::runtime::{BoundMember, CopyTag, EndpointRef, ProducerRef};
 pub use pmi::{
     ActionWireSender, ClientPresence, ContractIdentifier, CoreNodePresence, Failure, FeedbackBound,
     FeedbackBuffer, LivelinessEvent, LivelinessToken, LivelinessWatch, NodeIdentifier,
-    PairingIdentifier, SenderTarget, SenderTargetError, ServedTarget, TopicBuffer,
+    SenderTarget, SenderTargetError, ServedTarget, TopicBuffer,
 };
 // The name of a failure kind, which a [`Failure`] holds. Generated code
 // builds it from the kinds its member declares, and a generated crate
@@ -107,21 +101,9 @@ pub const NODE_READY_SERVICE: &str = "node_ready";
 pub const NODE_ENDPOINTS_SERVICE: &str = "node_endpoints";
 pub const SHUTDOWN_SERVICE: &str = "shutdown";
 /// Framework service every node exposes: the daemon delivers absolute
-/// pairing-slot state (pair, re-pin, clear) over it. Registered pre-setup:
-/// a node may block in its `setup_fn` forever, and pairing delivery must not
-/// depend on user code. Triggers no user code.
-pub const PEER_UPDATE_SERVICE: &str = "peer_update";
-
-/// Framework service every node exposes: the daemon delivers absolute
-/// observer-slot state (source pin, source generation, source liveness) over it.
-/// Registered pre-setup for the same reason as [`PEER_UPDATE_SERVICE`], and it
-/// triggers no user code.
-pub const OBSERVATION_UPDATE_SERVICE: &str = "observation_update";
-
-/// Framework service every node exposes: the daemon delivers absolute
 /// producer-binding state (a consumer slot's whole producer set) over it.
-/// Registered pre-setup for the same reason as [`PEER_UPDATE_SERVICE`], and it
-/// triggers no user code.
+/// Registered pre-setup: a node may block in its `setup_fn` forever, and
+/// binding delivery must not depend on user code. Triggers no user code.
 pub const BINDING_UPDATE_SERVICE: &str = "binding_update";
 
 /// Timeout for a single reachability probe sent by `is_reachable`.

@@ -7,11 +7,9 @@
 //! scenario is made once for both languages.
 
 use crate::snippet_runner::{
-    run_node_tests, run_snippet, run_snippet_with_contract_repo, run_snippet_with_deps,
-    run_snippet_with_deps_asserting_output,
+    run_node_tests, run_snippet, run_snippet_with_deps, run_snippet_with_deps_asserting_output,
 };
 
-const PAIRINGS_ROOT: &str = "docs/src/content/docs/guides/snippets/pairings";
 const CONTRACTS_ROOT: &str = "docs/src/content/docs/guides/snippets/contracts";
 
 pub fn hello_world(snippets_root: &str) {
@@ -52,33 +50,6 @@ pub fn hello_world_param_and_hello_receiver(snippets_root: &str) {
 /// mocks it.
 pub fn hello_receiver_node_tests(snippets_root: &str) {
     run_node_tests(snippets_root, "hello_receiver", &["hello_world_param"]);
-}
-
-// The paired duo from the "Pairing" guide. Each side declares one pairing slot
-// of `arm_link/v1`, declared `cardinality: "zero_or_one"` because each node
-// runs on its own. Running each node with the other absent entirely, under
-// `--vacant-link <slot>=<why>`, proves the documented solo boot: the slot
-// starts unpaired and silent, and the node still launches.
-
-pub fn pairing_robot_arm(snippets_root: &str) {
-    run_snippet_with_contract_repo(
-        snippets_root,
-        "robot_arm",
-        &[
-            "--vacant-link",
-            "controller=docs snippet: this node boots solo",
-        ],
-        PAIRINGS_ROOT,
-    );
-}
-
-pub fn pairing_arm_controller(snippets_root: &str) {
-    run_snippet_with_contract_repo(
-        snippets_root,
-        "arm_controller",
-        &["--vacant-link", "arm=docs snippet: this node boots solo"],
-        PAIRINGS_ROOT,
-    );
 }
 
 // The cardinality guide's `zero_or_one` producer slot, driven through both of
@@ -131,6 +102,21 @@ pub fn joystick_drives_a_mobile_base(snippets_root: &str) {
         &[("mobile_base", &[])],
         Some(CONTRACTS_ROOT),
         &["driving mobile_base_1", "let go of mobile_base_1"],
+    );
+}
+
+// The arm and its controller from the same guide. The controller names a
+// waypoint only once the states of the arm say that it is there, so the line
+// proves that the arm took the commands.
+
+pub fn arm_controller_commands_a_robot_arm(snippets_root: &str) {
+    run_snippet_with_deps_asserting_output(
+        snippets_root,
+        "arm_controller",
+        &["--link", "arm@robot_arm_1"],
+        &[("robot_arm", &[])],
+        Some(CONTRACTS_ROOT),
+        &["commanding robot_arm_1", "robot_arm_1 is at waypoint 0"],
     );
 }
 

@@ -7,8 +7,8 @@ use peppy_mcp_catalog::DeclaredMembers;
 // crate beside the validation that derives a catalog from it, so the daemon,
 // the built-in server and the hub check all read one definition. The types
 // the daemon's crates name are re-exported here with the daemon's own parser,
-// which maps a file to the daemon's error vocabulary the way the contract and
-// pairing parsers do.
+// which maps a file to the daemon's error vocabulary the way the contract
+// parser does.
 pub use parse::PeppyMcpExposureParser;
 pub use peppy_mcp_catalog::{
     DaemonInterfaceRef, GoalBound, McpExposure, PinnedContractRef, TargetSource,

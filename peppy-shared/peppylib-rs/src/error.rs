@@ -109,48 +109,8 @@ pub enum Error {
     #[error("action feedback channel closed unexpectedly")]
     ActionFeedbackChannelClosed,
 
-    // -- pairing
-    #[error(
-        "unknown pairing slot '{link_id}': the manifest declares no depends_on.pairings entry with that link_id"
-    )]
-    UnknownPairingSlot { link_id: String },
-
-    #[error("pairing slot channel closed (runtime torn down while waiting for a peer)")]
-    PairingSlotClosed,
-
-    #[error("pairing slot `{link_id}` holds no pair with {peer}, so nothing is published to it")]
-    PeerNotPaired { link_id: String, peer: String },
-
-    #[error(
-        "pairing slot `{link_id}` is seeded with {count} pairs, but its cardinality `{cardinality}` holds at most one: declare `one_or_more` or `zero_or_more` on the slot, or seed one pair"
-    )]
-    PairingSeedNotScalar {
-        link_id: String,
-        cardinality: String,
-        count: usize,
-    },
-
-    /// One pair appears twice in a pairing slot's seed. A slot holds each pair
-    /// once, in its seed as in every live delivery.
-    #[error(
-        "pairing slot `{link_id}` seeds the pair with peer `{core_node}/{instance_id}` (slot `{peer_link_id}`) twice; a slot holds each pair once"
-    )]
-    PairingSeedDuplicate {
-        link_id: String,
-        core_node: String,
-        instance_id: String,
-        peer_link_id: String,
-    },
-
-    /// The boot config seeds a pairing slot the manifest does not declare:
-    /// component version skew (stale codegen, or a daemon working from a
-    /// different manifest), never a user error.
-    #[error(
-        "boot config seeds pairing slot `{link_id}`, which this node's manifest does not declare"
-    )]
-    PairingSeedUndeclared { link_id: String },
-
-    #[error("copy name `{copy}` on the pin of pairing slot `{link_id}` is not a name: {reason}")]
+    // -- consumer slots
+    #[error("copy name `{copy}` on a producer of slot `{link_id}` is not a name: {reason}")]
     InvalidCopyName {
         link_id: String,
         copy: String,
@@ -200,12 +160,6 @@ pub enum Error {
         copy: Option<String>,
         reason: String,
     },
-
-    // -- observation (pairing observers)
-    #[error(
-        "unknown observer slot '{link_id}': the manifest declares no depends_on.pairing_observers entry with that link_id"
-    )]
-    UnknownObservationSlot { link_id: String },
 
     // -- endpoints (`execution.endpoints`)
     #[error(
@@ -469,49 +423,6 @@ pub enum Error {
         cardinality: config::node::Cardinality,
         bound: usize,
     },
-
-    /// Startup backstop for observer slots, the observation twin of
-    /// [`Self::SlotUnbound`] / [`Self::SlotCardinalityViolated`]: the boot
-    /// config's seed for a slot has a size its declared cardinality does not
-    /// allow. A missing seed counts as empty, so a `one` / `one_or_more`
-    /// slot under a daemon that predates observation seeding fails here,
-    /// loudly, instead of booting an empty slot the plan says cannot be.
-    #[error(
-        "observer slot `{link_id}` declares cardinality `{cardinality}` but the boot config \
-         seeds {seeded} member(s) — the launcher validator enforces this at plan time, so \
-         this boot config was produced by an incompatible component version (a daemon that \
-         predates observation seeding, or an edited config)"
-    )]
-    ObservationSeedViolated {
-        link_id: String,
-        cardinality: config::node::Cardinality,
-        seeded: usize,
-    },
-
-    /// One observed pairing appears twice in a slot's seed. The wire decoder
-    /// rejects the same set on a live delivery, so accepting it here would
-    /// let a hand-edited boot config open duplicate subscriptions.
-    #[error(
-        "observer slot `{link_id}` seeds the observed pairing \
-         `{instance_id}/{source_link_id}@{core_node}` more than once — an observed pairing \
-         may appear only once in a slot's member set"
-    )]
-    ObservationSeedDuplicate {
-        link_id: String,
-        core_node: String,
-        instance_id: String,
-        source_link_id: String,
-    },
-
-    /// The boot config seeds an observer slot the manifest does not
-    /// declare: component version skew (stale codegen or a daemon working
-    /// from a different manifest), never a user error.
-    #[error(
-        "the boot config seeds observer slot `{link_id}`, which this node's manifest does \
-         not declare — the daemon and this node disagree about the manifest (version skew \
-         or stale codegen); re-sync and rebuild the node"
-    )]
-    ObservationSeedUndeclared { link_id: String },
 
     /// A directed service / action call named a producer outside the
     /// slot's bound set. Every `poll` / `fire_goal` target must come from

@@ -13,9 +13,7 @@
 //! machines left in an unknown state by a launch that never had a chance of
 //! succeeding.
 //!
-//! Reserving first is the same reserve-then-commit discipline the pairing path
-//! uses, applied one level up where the blast radius is a whole machine rather
-//! than one slot. A reservation ends when its coordinator is gone, so a
+//! A reservation ends when its coordinator is gone, so a
 //! coordinator that dies mid-launch frees the machines it held rather than
 //! wedging them (see `services::federation`).
 //!
@@ -29,9 +27,9 @@
 //! # One launch, one set of bytes
 //!
 //! The reservation carries the launch's pins: the coordinator resolved every
-//! deployment, its transitive dependencies, and its contract and pairing
-//! documents before this preflight ran, and each participant receives that
-//! decision rather than a name to look up. A participant validates the pins
+//! deployment, its transitive dependencies, and its contract documents
+//! before this preflight ran, and each participant receives that decision
+//! rather than a name to look up. A participant validates the pins
 //! while the reservation is still non-destructive, and materializes them at
 //! add time, reusing its own content on a fingerprint match and fetching the
 //! pinned commit otherwise. Its own cache freshness, repository priorities
@@ -41,7 +39,7 @@ mod dispatch;
 
 pub(in crate::services::stack) use dispatch::{
     RemoteGoalFailure, SliceBegin, begin_participant_slices, clear_participant_slices,
-    run_remote_goal, set_participant_watchers,
+    run_remote_goal,
 };
 
 use crate::services::stack::action::StackChangeContext;
@@ -105,7 +103,7 @@ fn partition_reservations<'a>(
         }
         // Built and serialized ONCE per deployment, not once per host: every
         // host of a deployment receives the same closure, and a closure holds
-        // every dependency node plus every contract and pairing document.
+        // every dependency node plus every contract document.
         let pins = DeploymentPins::new(root.clone(), closure_pins.to_vec())?;
         let encoded = json5::to_string(&pins)
             .map_err(|e| format!("could not encode a deployment's pins: {e}"))?;

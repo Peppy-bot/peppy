@@ -201,18 +201,6 @@ methods! {
             response: FederationAck,
             schema: "federation.capnp",
         }
-        /// Records the second half of a CROSS-DAEMON pair on the daemon
-        /// hosting the other endpoint, and delivers that endpoint its pin.
-        /// A same-daemon pair never needs it: one registry holds both
-        /// halves and one daemon delivers both pins.
-        PairCommit {
-            name: "pair_commit",
-            host: CoreNodeDaemon,
-            summary: "Record this daemon's half of a cross-daemon pair and pin its endpoint.",
-            request: PairCommitRequest,
-            response: FederationAck,
-            schema: "federation.capnp",
-        }
         /// Releases a reservation, whether because a later participant
         /// refused or because the launch finished. Idempotent.
         ParticipantRelease {
@@ -224,15 +212,14 @@ methods! {
             schema: "federation.capnp",
         }
         /// Runtime notification from the daemon that owns an instance to a
-        /// daemon holding a relationship with it: a fresh incarnation for an
-        /// observer to follow, or a death for a peer to dissolve against.
-        /// Best-effort and idempotent by construction; the owning daemon
+        /// daemon that watches it: a process of the instance reached Running,
+        /// or ended. Best-effort and idempotent by construction; the owning daemon
         /// stays authoritative, so a lost notification leaves the receiver
         /// stale rather than in disagreement.
         RelationshipNotify {
             name: "relationship_notify",
             host: CoreNodeDaemon,
-            summary: "Notify a peer daemon that a related instance started a new incarnation or stopped.",
+            summary: "Tell a daemon that watches an instance that its process started or ended.",
             request: RelationshipNotification,
             response: RelationshipNotificationAck,
             schema: "federation.capnp",
@@ -273,7 +260,7 @@ methods! {
         InstanceDocuments {
             name: "instance_documents",
             host: CoreNodeDaemon,
-            summary: "Give the pinned manifest, contract and pairing documents of one instance.",
+            summary: "Give the pinned manifest and contract documents of one instance.",
             request: InstanceDocumentsRequest,
             response: InstanceDocuments,
             schema: "node.capnp",

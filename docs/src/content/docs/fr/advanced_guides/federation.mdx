@@ -189,7 +189,7 @@ links: { scene: "wrist_cam_inst" }
 
 Rien au point d'utilisation n'indique sur quelle machine réside le producteur. Le placement est déclaré une seule fois, sur l'instance. Voir [Stack de nœuds](/fr/guides/node_stack/).
 
-**Appairage.** `deliberation` relie la politique et le planificateur. Il s'agit d'un appairage plutôt que de deux liaisons de producteur parce que la relation est véritablement bidirectionnelle et exclusive : la politique remonte sa situation et escalade ce qu'elle ne peut résoudre, le planificateur renvoie des sous-objectifs, et chaque côté maintient une vue épinglée de l'autre. Déclarer la paire d'un côté couvre les emplacements des deux extrémités. Voir [Appairage](/fr/advanced_guides/pairing/).
+**Appairage.** `deliberation` relie la politique et le planificateur. Il s'agit d'un appairage plutôt que de deux liaisons de producteur parce que la relation est véritablement bidirectionnelle et exclusive : la politique remonte sa situation et escalade ce qu'elle ne peut résoudre, le planificateur renvoie des sous-objectifs, et chaque côté maintient une vue épinglée de l'autre. Déclarer la paire d'un côté couvre les emplacements des deux extrémités. Voir [Appairage](/fr/advanced_guides/two_way_contracts/).
 
 Une paire est enregistrée sur les deux machines, car seul le démon hébergeant un nœud peut lui transmettre son pair. Le côté démarrant en second établit la paire et demande à l'autre démon d'enregistrer sa moitié ; si cela est refusé, le premier côté annule la sienne, de sorte qu'une paire n'est jamais établie sur une machine et absente sur l'autre.
 

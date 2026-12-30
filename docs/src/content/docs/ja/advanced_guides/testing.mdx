@@ -470,7 +470,7 @@ let other = base.device.writer_as("other", WriteAccess::OnDemand).await?;
 
 ### ペアリングのピア [#pairing-peers]
 
-[ペアリング](/ja/advanced_guides/pairing/)スロットのモックは相手ピアとして振る舞います。実際のペア相手とまったく同様にノードの識別子へピン留めされた状態で、ノードが消費するトピックをパブリッシュし、ノードが発行するトピックをサブスクライブします。ハーネスがピアピンを事前に注入するため、ノードから見ると起動時点でペアリングが確立済みであり、`paired()` / `wait_paired()` はモックモジュールの `peer_info()` で公開されるモックの ID へ即座に解決します。
+[ペアリング](/ja/advanced_guides/two_way_contracts/)スロットのモックは相手ピアとして振る舞います。実際のペア相手とまったく同様にノードの識別子へピン留めされた状態で、ノードが消費するトピックをパブリッシュし、ノードが発行するトピックをサブスクライブします。ハーネスがピアピンを事前に注入するため、ノードから見ると起動時点でペアリングが確立済みであり、`paired()` / `wait_paired()` はモックモジュールの `peer_info()` で公開されるモックの ID へ即座に解決します。
 
 <Tabs>
   <TabItem label="Python">
@@ -522,7 +522,7 @@ assert!((command.max_velocity - 0.5).abs() < f64::EPSILON);
 
 両方向ともペアリングの決定的な配送保証を備えています。消費方向の初回パブリッシュはノードのピン留め済みサブスクリプションを待機し、発行方向のサブスクリプションはノード起動前に開かれています。モックのサブスクリプションは[発行トピックのサブスクリプション](#emitted-topics)と同様に未読の最新メッセージを保持するため、テストが未読のまま放置してもモックのセッションを停滞させません。
 
-[マルチスロット](/ja/advanced_guides/pairing/#pairing-with-several-peers-through-one-slot)では設定で指定した順序のリストとしてメンバーごとに 1 つのモックが起動され、それぞれ独自のインスタンス ID と設定されたコピー名を持ちます。`peer_info_for(instance_id)` がノードの `peers()` に載るそのメンバーの `info` に対応し、ノードの `publish_to` は指定したモック 1 つだけに届きます。
+[マルチスロット](/ja/advanced_guides/two_way_contracts/)では設定で指定した順序のリストとしてメンバーごとに 1 つのモックが起動され、それぞれ独自のインスタンス ID と設定されたコピー名を持ちます。`peer_info_for(instance_id)` がノードの `peers()` に載るそのメンバーの `info` に対応し、ノードの `publish_to` は指定したモック 1 つだけに届きます。
 
 <Tabs>
   <TabItem label="Python">
@@ -553,7 +553,7 @@ let command = mocks.pairings.limbs[0].joint_commands.next().await?;
 
 ### 監視対象ソース [#observed-sources]
 
-[オブザーバースロット](/ja/advanced_guides/pairing/#observing-several-pairings-through-one-slot)のモックはソースとして振る舞います。ハーネスがスロットに注入した ID のもとで監視対象トピックをパブリッシュするため、ノードの `source()` / `sources()` アクセサと監視サブスクリプションから稼働中メンバーとして認識されます。
+[オブザーバースロット](/ja/advanced_guides/two_way_contracts/)のモックはソースとして振る舞います。ハーネスがスロットに注入した ID のもとで監視対象トピックをパブリッシュするため、ノードの `source()` / `sources()` アクセサと監視サブスクリプションから稼働中メンバーとして認識されます。
 
 <Tabs>
   <TabItem label="Python">

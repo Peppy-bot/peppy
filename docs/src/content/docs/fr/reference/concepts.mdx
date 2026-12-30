@@ -26,7 +26,7 @@ Le manifeste définit l'identité d'un nœud :
 | `description` | Ce que fait le nœud et ce dont il a besoin pour fonctionner, sous forme de liste de paragraphes. Le premier paragraphe constitue le résumé. Requis ; voir [Descriptions](#descriptions) |
 | `labels` | Étiquettes de métadonnées optionnelles |
 | `implements` | Liste optionnelle de contrats implémentés par ce nœud, le rendant éligible pour remplir des slots de contrat ; voir [Implémentation de contrats](/fr/advanced_guides/contract_implementation/) |
-| `depends_on` | Déclarations de dépendances optionnelles, réparties en cinq listes : `nodes`, `contracts`, `daemon`, `pairings` et `pairing_observers` ; voir [Implémentation de contrats](/fr/advanced_guides/contract_implementation/), [Cibles du démon](/fr/advanced_guides/core_node_functions/#daemon-targets) et [Appairage](/fr/advanced_guides/pairing/) |
+| `depends_on` | Déclarations de dépendances optionnelles, réparties en cinq listes : `nodes`, `contracts`, `daemon`, `pairings` et `pairing_observers` ; voir [Implémentation de contrats](/fr/advanced_guides/contract_implementation/), [Cibles du démon](/fr/advanced_guides/core_node_functions/#daemon-targets) et [Appairage](/fr/advanced_guides/two_way_contracts/) |
 
 Un nœud est identifié de manière unique par sa combinaison `name:tag`.
 
@@ -69,8 +69,8 @@ Un nœud peut **exposer** des interfaces (les rendre disponibles aux autres) et 
 Trois modèles de plus haut niveau s'appuient sur ces interfaces :
 
 - [**Implémentation de contrats**](/fr/advanced_guides/contract_implementation/) : un contrat autonome définit les interfaces, et n'importe quel nœud implémentant ce contrat peut remplir le slot d'un consommateur.
-- [**Appairage (Pairing)**](/fr/advanced_guides/pairing/) : une connexion bidirectionnelle exclusive 1:1 par topics entre deux instances précises.
-- [**Slots observateurs**](/fr/advanced_guides/pairing/#observers-watching-a-pairing-without-joining-it) : des écoutes en lecture seule sur un côté d'un appairage existant.
+- [**Appairage (Pairing)**](/fr/advanced_guides/two_way_contracts/) : une connexion bidirectionnelle exclusive 1:1 par topics entre deux instances précises.
+- [**Slots observateurs**](/fr/advanced_guides/two_way_contracts/) : des écoutes en lecture seule sur un côté d'un appairage existant.
 
 Consultez [Choisir un modèle de communication](/fr/advanced_guides/communication_patterns/) pour une comparaison côte à côte.
 

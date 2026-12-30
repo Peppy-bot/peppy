@@ -1,7 +1,6 @@
 //! Python renderer for the generated `mock` category: one typed `Mock` per
-//! link under `mock/{deps,pairings,observed}/<link_id>.py`, playing the
-//! dependency (or pairing peer / observed source) over the real wire under
-//! the exact identity the harness seeds. Everything node-invariant lives in
+//! link under `mock/deps/<link_id>.py`, playing the dependency over the real
+//! wire under the exact identity the harness seeds. Everything node-invariant lives in
 //! `peppylib.testing`; this file emits only the typed veneer: identity
 //! constants, per-interface member classes reusing the production
 //! dataclasses, and the missing-direction codecs on the production schema
@@ -15,8 +14,7 @@
 use super::super::naming::{claim_sanitized_name, to_camel_case};
 use super::super::testgen::{
     CommandsSpec, DepActionSpec, DepLinkSpec, DepServiceSpec, DepTopicSpec, MOCK_CORE_NODE,
-    MOCK_PEER_LINK_ID, MOCK_SLOT, MOCK_SOURCE_LINK_ID, ObservedLinkSpec, PairTopicSpec,
-    PairingLinkSpec, TargetSpec, TestGenRegistry, dep_member_name, mock_instance_id,
+    MOCK_SLOT, TargetSpec, TestGenRegistry, dep_member_name, mock_instance_id,
     reserved_member_owners, unreserved_member_name,
 };
 use super::code_builder::{PythonCodeBuilder, emit_format_as_dataclass};
@@ -41,22 +39,6 @@ pub(super) fn render(generator: &mut PythonGenerator, registry: &TestGenRegistry
             code_output: code,
         });
     }
-    for (link_id, spec) in &registry.pairings {
-        let code = render_pairing_link(generator, link_id, spec)?;
-        generator.push_section(InterfaceArtifact {
-            module_path: vec!["pairings".to_string(), link_id.clone()],
-            kind: InterfaceKind::Mock,
-            code_output: code,
-        });
-    }
-    for (link_id, spec) in &registry.observed {
-        let code = render_observed_link(generator, link_id, spec)?;
-        generator.push_section(InterfaceArtifact {
-            module_path: vec!["observed".to_string(), link_id.clone()],
-            kind: InterfaceKind::Mock,
-            code_output: code,
-        });
-    }
     Ok(())
 }
 
@@ -68,9 +50,6 @@ pub(super) fn target_python_expr(target: &TargetSpec) -> String {
         }
         TargetSpec::Contract { name, tag } => {
             format!("peppylib.SenderTarget.contract({name:?}, {tag:?})")
-        }
-        TargetSpec::Pairing { name, tag } => {
-            format!("peppylib.SenderTarget.pairing({name:?}, {tag:?})")
         }
     }
 }
@@ -750,66 +729,10 @@ fn render_dep_topic(
     // `register_schema` mismatch guard sees identical text, not a collision).
     let schema_key =
         crate::generator::naming::consumed_topic_schema_key(&spec.module_link, topic_name);
-    emit_publisher_member(
-        generator,
-        builder,
-        loaders,
-        attr,
-        &PublisherVeneer {
-            production: production_module_path(
-                "consumed_topics",
-                &[spec.module_link.as_str(), topic_name],
-            ),
-            schema_key,
-            format: &spec.format,
-            class_doc: format!(
-                "Typed mock publisher for the consumed topic `{topic_name}`: publishes over \
-                 the real wire as this mock's identity; the first publish waits for the node's \
-                 subscription to match (no sleeps), and no subscriber within the readiness \
-                 timeout is a loud error."
-            ),
-            declare_params: address.member_params(),
-            declare_call: "core = await peppylib.testing.TestTopicPublisher.declare(",
-            declare_args,
-            publish_doc: "Publishes one typed message; lazily waits for the node's subscription \
-                          before the first delivery.",
-            wait_doc: "Waits until the node's subscription for this topic is visible; returns \
-                       whether it matched within `timeout`.",
-        },
-    )
-}
-
-/// What differs between the publisher members of the dependency, pairing
-/// peer and observed source mocks. Every text is emitted verbatim.
-struct PublisherVeneer<'a> {
-    /// Dotted path of the production module whose `Message` is published.
-    production: String,
-    /// The production schema key the serializer registers on.
-    schema_key: String,
-    format: &'a MessageFormat,
-    class_doc: String,
-    /// The parameters of `_declare` after `cls`, which `Mock.start` passes
-    /// in the same order.
-    declare_params: &'static str,
-    /// The opening line of the `peppylib.testing.TestTopicPublisher` call.
-    declare_call: &'static str,
-    declare_args: Vec<String>,
-    publish_doc: &'static str,
-    wait_doc: &'static str,
-}
-
-/// Emits a typed publisher member over `peppylib.testing.TestTopicPublisher`:
-/// the serializer on the production schema key, the re-exported production
-/// `Message`, and the `<Camel>Publisher` class `Mock.start` declares.
-fn emit_publisher_member(
-    generator: &mut PythonGenerator,
-    builder: &mut PythonCodeBuilder,
-    loaders: &mut HashSet<String>,
-    attr: String,
-    veneer: &PublisherVeneer<'_>,
-) -> Result<MockMember> {
+    let production =
+        production_module_path("consumed_topics", &[spec.module_link.as_str(), topic_name]);
     let alias = format!("_{attr}");
-    builder.add_import(&production_import_line(&veneer.production, &alias));
+    builder.add_import(&production_import_line(&production, &alias));
     let camel = to_camel_case(&attr);
     let serialize_fn = format!("_serialize_{attr}_message");
     emit_value_serializer(
@@ -817,8 +740,8 @@ fn emit_publisher_member(
         builder,
         loaders,
         &serialize_fn,
-        &veneer.schema_key,
-        veneer.format,
+        &schema_key,
+        &spec.format,
         &format!("{alias}.Message"),
     )?;
 
@@ -827,10 +750,15 @@ fn emit_publisher_member(
     builder.line(&format!("{camel}Message = {alias}.Message"));
     builder.blank_line();
 
-    let declare_params = veneer.declare_params;
-    let declare_args: Vec<&str> = veneer.declare_args.iter().map(String::as_str).collect();
+    let declare_params = address.member_params();
+    let declare_args: Vec<&str> = declare_args.iter().map(String::as_str).collect();
     builder.block(&format!("class {camel}Publisher:"), |builder| {
-        builder.docstring(&veneer.class_doc);
+        builder.docstring(&format!(
+            "Typed mock publisher for the consumed topic `{topic_name}`: publishes over \
+             the real wire as this mock's identity; the first publish waits for the node's \
+             subscription to match (no sleeps), and no subscriber within the readiness \
+             timeout is a loud error."
+        ));
         builder.blank_line();
         builder.py(r"
 def __init__(self, core) -> None:
@@ -841,7 +769,11 @@ def __init__(self, core) -> None:
         builder.block(
             &format!("async def _declare(cls, {declare_params}):"),
             |builder| {
-                builder.call(veneer.declare_call, &declare_args, ")");
+                builder.call(
+                    "core = await peppylib.testing.TestTopicPublisher.declare(",
+                    &declare_args,
+                    ")",
+                );
                 builder.line("return cls(core)");
             },
         );
@@ -849,7 +781,10 @@ def __init__(self, core) -> None:
         builder.block(
             &format!("async def publish(self, message: {alias}.Message) -> None:"),
             |builder| {
-                builder.docstring(veneer.publish_doc);
+                builder.docstring(
+                    "Publishes one typed message; lazily waits for the node's subscription \
+                     before the first delivery.",
+                );
                 builder.line(&format!(
                     "await self._core.publish({serialize_fn}(message))"
                 ));
@@ -859,7 +794,10 @@ def __init__(self, core) -> None:
         builder.block(
             "async def wait_for_subscriber(self, timeout: float) -> bool:",
             |builder| {
-                builder.docstring(veneer.wait_doc);
+                builder.docstring(
+                    "Waits until the node's subscription for this topic is visible; returns \
+                     whether it matched within `timeout`.",
+                );
                 builder.line("return await self._core.wait_for_subscriber(timeout)");
             },
         );
@@ -1406,424 +1344,4 @@ def __init__(self, core) -> None:
         service_close: None,
         attr,
     })
-}
-
-// ---------------------------------------------------------------------------
-// pairings
-// ---------------------------------------------------------------------------
-
-fn render_pairing_link(
-    generator: &mut PythonGenerator,
-    link_id: &str,
-    spec: &PairingLinkSpec,
-) -> Result<String> {
-    let mut builder = PythonCodeBuilder::new();
-    builder.add_import("import peppylib");
-    builder.add_import("import peppylib.testing");
-    let mut loaders = HashSet::new();
-    let mut owners = reserved_member_owners();
-    let pairing_target = target_python_expr(&TargetSpec::Pairing {
-        name: spec.pairing_name.clone(),
-        tag: spec.pairing_tag.clone(),
-    });
-    let default_instance = mock_instance_id(link_id);
-
-    builder.lines([
-        format!("LINK_ID = {link_id:?}"),
-        format!("PAIRING_NAME = {:?}", spec.pairing_name),
-        format!("PAIRING_TAG = {:?}", spec.pairing_tag),
-        format!("PEER_LINK_ID = {MOCK_PEER_LINK_ID:?}"),
-        format!("MOCK_CORE_NODE = {MOCK_CORE_NODE:?}"),
-        format!("MOCK_INSTANCE_ID = {default_instance:?}"),
-    ]);
-    builder.blank_line();
-
-    builder.py(r#"
-def producer_ref() -> peppylib.ProducerRef:
-    """The default mock peer's wire identity."""
-    return peppylib.ProducerRef(MOCK_CORE_NODE, MOCK_INSTANCE_ID)
-"#);
-    builder.blank_line();
-
-    builder.block("def peer_info() -> peppylib.PeerInfo:", |builder| {
-        builder.docstring(
-            "The full pin identity the harness seeds for this slot: what the node's \
-             `paired()` / `wait_paired()` resolve to.",
-        );
-        builder.line("return peer_info_for(MOCK_INSTANCE_ID)");
-    });
-    builder.blank_line();
-
-    builder.block(
-        "def peer_info_for(instance_id: str) -> peppylib.PeerInfo:",
-        |builder| {
-            builder.docstring(
-                "`peer_info` under an explicit instance id (multi slots): the `info` of \
-                 the member the node's `peers()` lists for it.",
-            );
-            builder.line(
-                "return peppylib.PeerInfo(peppylib.ProducerRef(MOCK_CORE_NODE, instance_id), \
-                 PEER_LINK_ID)",
-            );
-        },
-    );
-    builder.blank_line();
-
-    let mut members: Vec<MockMember> = Vec::new();
-    // Topics the node consumes: the mock publishes as the paired peer.
-    for topic in &spec.node_consumes {
-        let attr = claim_member_name(link_id, &topic.name, &mut owners)?;
-        members.push(render_pair_publisher(
-            generator,
-            &mut builder,
-            &mut loaders,
-            link_id,
-            topic,
-            &pairing_target,
-            attr,
-        )?);
-    }
-    // Topics the node emits: the mock subscribes, triple-pinned to the node.
-    for topic in &spec.node_emits {
-        let attr = claim_member_name(link_id, &topic.name, &mut owners)?;
-        members.push(render_pair_subscription(
-            generator,
-            &mut builder,
-            &mut loaders,
-            link_id,
-            topic,
-            &pairing_target,
-            attr,
-        )?);
-    }
-
-    builder.add_import("from typing import Optional");
-    let doc = format!(
-        "Mock peer for the `{link_id}` pairing slot: publishes the topics the node \
-         consumes to the node's slot and holds pinned subscriptions to the topics \
-         the node emits, under the pin identity the harness seeds (`peer_info()`); \
-         a multi slot starts several instances with distinct instance ids."
-    );
-    emit_mock_class(
-        &mut builder,
-        &doc,
-        "Connects a dedicated session, declares the peer publishers and opens the \
-         pinned subscriptions to the node's emissions, under `MOCK_INSTANCE_ID` \
-         unless an explicit instance id is given (multi slots). `node_instance_id` \
-         is the node-under-test's instance id (the harness passes its own).",
-        "Simulates the peer disappearing: every declaration and the session are \
-         released.",
-        "cls, router: peppylib.testing.EphemeralRouter, node_instance_id: str, \
-         instance_id: Optional[str] = None",
-        &[
-            "if instance_id is None:".to_string(),
-            "    instance_id = MOCK_INSTANCE_ID".to_string(),
-            "# The node under test on its slot: the peer every publisher of this".to_string(),
-            "# mock addresses and every subscription pins.".to_string(),
-            "node = peppylib.PeerInfo(".to_string(),
-            "    peppylib.ProducerRef(peppylib.testing.STANDALONE_CORE_NODE, node_instance_id),"
-                .to_string(),
-            "    LINK_ID,".to_string(),
-            ")".to_string(),
-        ],
-        &members,
-    );
-
-    let module_doc = format!("Mock peer for the `{link_id}` pairing slot (generated; see `Mock`).");
-    Ok(format!("\"\"\"{module_doc}\"\"\"\n\n{}", builder.build()))
-}
-
-fn render_pair_publisher(
-    generator: &mut PythonGenerator,
-    builder: &mut PythonCodeBuilder,
-    loaders: &mut HashSet<String>,
-    link_id: &str,
-    spec: &PairTopicSpec,
-    pairing_target: &str,
-    attr: String,
-) -> Result<MockMember> {
-    let topic_name = spec.name.as_str();
-    let qos = qos_profile_python(&spec.qos);
-    emit_publisher_member(
-        generator,
-        builder,
-        loaders,
-        attr,
-        &PublisherVeneer {
-            production: production_module_path("paired_topics", &[link_id, topic_name]),
-            schema_key: crate::generator::naming::peer_schema_key(link_id, topic_name),
-            format: &spec.format,
-            class_doc: format!(
-                "Typed peer publisher for `{topic_name}` (the node consumes this \
-                 direction): publishes from the mock peer's slot to the node's slot, so \
-                 the node's pinned subscription receives it."
-            ),
-            declare_params: "session, instance_id, node",
-            declare_call: "core = await peppylib.testing.TestTopicPublisher.declare_to_peer(",
-            declare_args: vec![
-                "session,".to_string(),
-                "MOCK_CORE_NODE,".to_string(),
-                "instance_id,".to_string(),
-                format!("{pairing_target},"),
-                "PEER_LINK_ID,".to_string(),
-                format!("{topic_name:?},"),
-                format!("{qos},"),
-                "node,".to_string(),
-            ],
-            publish_doc: "Publishes one typed message; lazily waits for the node's pinned \
-                          subscription before the first delivery.",
-            wait_doc: "Waits until the node's pinned subscription is visible; returns whether \
-                       it matched within `timeout`.",
-        },
-    )
-}
-
-fn render_pair_subscription(
-    generator: &mut PythonGenerator,
-    builder: &mut PythonCodeBuilder,
-    loaders: &mut HashSet<String>,
-    link_id: &str,
-    spec: &PairTopicSpec,
-    pairing_target: &str,
-    attr: String,
-) -> Result<MockMember> {
-    let topic_name = spec.name.as_str();
-    let camel = to_camel_case(&attr);
-    let schema_key = crate::generator::naming::peer_schema_key(link_id, topic_name);
-    let qos = qos_profile_python(&spec.qos);
-    let deserialize_fn = format!("_deserialize_{attr}_message");
-    let message_class = format!("{camel}Message");
-    // The node-emitted direction has no production consumer dataclass (the
-    // production module only serializes), so the veneer defines its own.
-    emit_local_message_with_deserializer(
-        generator,
-        builder,
-        loaders,
-        &schema_key,
-        &spec.format,
-        &message_class,
-        &deserialize_fn,
-    )?;
-    builder.add_import("from typing import Optional");
-
-    builder.block(&format!("class {camel}Subscription:"), |builder| {
-        builder.multiline_docstring(
-            &format!(
-                "Typed subscription to `{topic_name}` (the node emits this direction): \
-                 pinned to the node's identity and slot id exactly as a real paired peer \
-                 would be."
-            ),
-            [
-                "It keeps the newest messages the test has not read, up to the queue size of",
-                "the topic's QoS tier: when the queue is full, a new message drops the oldest",
-                "unread one. A test can leave it unread, and its unread messages never hold up",
-                "the other messages to the mock's session.",
-            ],
-        );
-        builder.blank_line();
-        builder.py(r"
-def __init__(self, inner) -> None:
-    self._inner = inner
-");
-        builder.blank_line();
-        builder.line("@classmethod");
-        builder.block(
-            "async def _open(cls, session, instance_id, node):",
-            |builder| {
-                builder.py(r"
-# The exact wire shape of a paired peer's subscription: node
-# identity, pairing target, the node's own slot link_id and the
-# mock's own slot all pinned. No pin-following: the mock's peer
-# (the node under test) is known from construction.
-");
-                builder.call(
-                    "inner = await peppylib.TopicMessenger.subscribe_peer_pinned(",
-                    &[
-                        "session,",
-                        "MOCK_CORE_NODE,",
-                        "instance_id,",
-                        "PEER_LINK_ID,",
-                        &format!("{pairing_target},"),
-                        "node.producer,",
-                        "LINK_ID,",
-                        &format!("{topic_name:?},"),
-                        &format!("{qos},"),
-                    ],
-                    ")",
-                );
-                builder.line("return cls(inner)");
-            },
-        );
-        builder.blank_line();
-        builder.block(
-            &format!("async def next(self) -> Optional[{message_class}]:"),
-            |builder| {
-                builder.docstring(
-                    "Awaits the node's next message on this topic; `None` once the mock's \
-                     session closes.",
-                );
-                builder.py(r"
-message = await self._inner.on_next_message()
-if message is None:
-    return None
-");
-                builder.line(&format!("return {deserialize_fn}(message.payload)"));
-            },
-        );
-    });
-    builder.blank_line();
-
-    Ok(MockMember {
-        construct: format!("{attr} = await {camel}Subscription._open(session, instance_id, node)"),
-        attr,
-        action_stop: None,
-        service_close: None,
-    })
-}
-
-// ---------------------------------------------------------------------------
-// observed
-// ---------------------------------------------------------------------------
-
-fn render_observed_link(
-    generator: &mut PythonGenerator,
-    link_id: &str,
-    spec: &ObservedLinkSpec,
-) -> Result<String> {
-    let mut builder = PythonCodeBuilder::new();
-    builder.add_import("import peppylib");
-    builder.add_import("import peppylib.testing");
-    builder.add_import("from typing import Optional");
-    let mut loaders = HashSet::new();
-    let mut owners = reserved_member_owners();
-    let pairing_target = target_python_expr(&TargetSpec::Pairing {
-        name: spec.pairing_name.clone(),
-        tag: spec.pairing_tag.clone(),
-    });
-    let default_instance = mock_instance_id(link_id);
-
-    builder.lines([
-        format!("LINK_ID = {link_id:?}"),
-        format!("PAIRING_NAME = {:?}", spec.pairing_name),
-        format!("PAIRING_TAG = {:?}", spec.pairing_tag),
-        format!("SOURCE_LINK_ID = {MOCK_SOURCE_LINK_ID:?}"),
-        format!("PEER_LINK_ID = {MOCK_PEER_LINK_ID:?}"),
-        format!("MOCK_CORE_NODE = {MOCK_CORE_NODE:?}"),
-        format!("MOCK_INSTANCE_ID = {default_instance:?}"),
-    ]);
-    builder.blank_line();
-
-    builder.py(r#"
-def source() -> peppylib.ObservedSource:
-    """The default mock source, as the harness seeds it."""
-    return source_for(MOCK_INSTANCE_ID)
-"#);
-    builder.blank_line();
-
-    builder.py(r#"
-def peer_of(instance_id: str) -> peppylib.PeerInfo:
-    """The peer a mock source under `instance_id` publishes to: a pairing
-    emission names its peer, and the node observes every pair of the source's
-    slot."""
-    return peppylib.PeerInfo(
-        peppylib.ProducerRef(MOCK_CORE_NODE, f"{instance_id}-peer"),
-        PEER_LINK_ID,
-    )
-"#);
-    builder.blank_line();
-
-    builder.py(r#"
-def source_for(instance_id: str) -> peppylib.ObservedSource:
-    """`source` under an explicit instance id (multi-member slots)."""
-    return peppylib.ObservedSource(
-        peppylib.ProducerRef(MOCK_CORE_NODE, instance_id),
-        SOURCE_LINK_ID,
-    )
-"#);
-    builder.blank_line();
-
-    let mut members: Vec<MockMember> = Vec::new();
-    for topic in &spec.topics {
-        let attr = claim_member_name(link_id, &topic.name, &mut owners)?;
-        members.push(render_observed_publisher(
-            generator,
-            &mut builder,
-            &mut loaders,
-            link_id,
-            topic,
-            &pairing_target,
-            attr,
-        )?);
-    }
-
-    let doc = format!(
-        "Mock observed source for the `{link_id}` observer slot: a publish-only \
-         pairing member under the source identity the harness seeds (`source()`); \
-         multi-member slots start several instances with distinct instance ids."
-    );
-    emit_mock_class(
-        &mut builder,
-        &doc,
-        "Connects a dedicated session and declares this source's publishers, under \
-         `MOCK_INSTANCE_ID` unless an explicit instance id is given (multi-member \
-         slots).",
-        "Simulates this source disappearing: every declaration and the session are \
-         released. (Standalone observation liveness never changes, so the node keeps \
-         observing; messages simply stop.)",
-        "cls, router: peppylib.testing.EphemeralRouter, instance_id: Optional[str] = None",
-        &[
-            "if instance_id is None:".to_string(),
-            "    instance_id = MOCK_INSTANCE_ID".to_string(),
-        ],
-        &members,
-    );
-
-    let module_doc =
-        format!("Mock observed source for the `{link_id}` observer slot (generated; see `Mock`).");
-    Ok(format!("\"\"\"{module_doc}\"\"\"\n\n{}", builder.build()))
-}
-
-fn render_observed_publisher(
-    generator: &mut PythonGenerator,
-    builder: &mut PythonCodeBuilder,
-    loaders: &mut HashSet<String>,
-    link_id: &str,
-    spec: &PairTopicSpec,
-    pairing_target: &str,
-    attr: String,
-) -> Result<MockMember> {
-    let topic_name = spec.name.as_str();
-    let qos = qos_profile_python(&spec.qos);
-    emit_publisher_member(
-        generator,
-        builder,
-        loaders,
-        attr,
-        &PublisherVeneer {
-            production: production_module_path("paired_topics", &[link_id, topic_name]),
-            schema_key: crate::generator::naming::peer_schema_key(link_id, topic_name),
-            format: &spec.format,
-            class_doc: format!(
-                "Typed source publisher for the observed topic `{topic_name}`: publishes \
-                 from the mock source's slot to its own peer, so the node's \
-                 generation-checked observation subscription receives it."
-            ),
-            declare_params: "session, instance_id",
-            declare_call: "core = await peppylib.testing.TestTopicPublisher.declare_to_peer(",
-            declare_args: vec![
-                "session,".to_string(),
-                "MOCK_CORE_NODE,".to_string(),
-                "instance_id,".to_string(),
-                format!("{pairing_target},"),
-                "SOURCE_LINK_ID,".to_string(),
-                format!("{topic_name:?},"),
-                format!("{qos},"),
-                "peer_of(instance_id),".to_string(),
-            ],
-            publish_doc: "Publishes one typed message; lazily waits for the node's observation \
-                          subscription before the first delivery.",
-            wait_doc: "Waits until the node's observation subscription is visible; returns \
-                       whether it matched within `timeout`.",
-        },
-    )
 }

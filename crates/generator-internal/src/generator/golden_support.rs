@@ -9,7 +9,7 @@
 
 use super::types::{
     CommandSlot, CommandTopic, ConsumedActionMessage, ContractOrigin, DependencyContext,
-    DeviceSlot, InterfaceArtifact, LanguageGenerator, PeerContext, WrittenCommands,
+    DeviceSlot, InterfaceArtifact, LanguageGenerator, WrittenCommands,
 };
 use config::failure_kind::{ContractFailureKinds, ContractKinds, FailureKindName, MemberSection};
 use config::node::{
@@ -220,18 +220,6 @@ const CONSUMED_ACTION_RESULT: &str = r#"
 }
 "#;
 
-pub(crate) const PEER_TOPIC: &str = r#"
-{
-  name: "joint_states",
-  description: "A test member.",
-  qos_profile: "sensor_data",
-  message_format: {
-    positions: { $type: "array", $items: "f64", $length: 3 },
-    timestamp: "time"
-  }
-}
-"#;
-
 pub(crate) fn parse<T: serde::de::DeserializeOwned>(example: &str) -> T {
     json5::from_str(example).unwrap()
 }
@@ -298,15 +286,6 @@ pub(crate) fn arm_control_dependency() -> DependencyContext {
             &[(MemberSection::Action, "move_arm")],
         ),
     )
-}
-
-pub(crate) fn peer(link_id: &str, cardinality: Cardinality) -> PeerContext {
-    PeerContext {
-        link_id: link_id.to_string(),
-        pairing_name: "arm_link".to_string(),
-        pairing_tag: "v1".to_string(),
-        cardinality,
-    }
 }
 
 /// The messages of a consumed action that declares a goal request, a goal

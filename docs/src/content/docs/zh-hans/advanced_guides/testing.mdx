@@ -470,7 +470,7 @@ let other = base.device.writer_as("other", WriteAccess::OnDemand).await?;
 
 ### 配对对端 [#pairing-peers]
 
-[配对](/zh-hans/advanced_guides/pairing/)槽位的模拟对象扮演对端角色：它发布节点在该槽位消费的主题，并订阅节点在该槽位发布的主题，像真实配对对端一样精确锁定到你的节点身份。测试框架会预先注入对端绑定，因此在节点看来配对在启动时即已建立：`paired()` 和 `wait_paired()` 立即解析为模拟对象的身份（通过模拟模块的 `peer_info()` 获取）。
+[配对](/zh-hans/advanced_guides/two_way_contracts/)槽位的模拟对象扮演对端角色：它发布节点在该槽位消费的主题，并订阅节点在该槽位发布的主题，像真实配对对端一样精确锁定到你的节点身份。测试框架会预先注入对端绑定，因此在节点看来配对在启动时即已建立：`paired()` 和 `wait_paired()` 立即解析为模拟对象的身份（通过模拟模块的 `peer_info()` 获取）。
 
 <Tabs>
   <TabItem label="Python">
@@ -522,7 +522,7 @@ assert!((command.max_velocity - 0.5).abs() < f64::EPSILON);
 
 双向通信均具备配对的确定性投递保证：消费方向的首次发布会等待节点的绑定订阅就绪，而发布方向的订阅在节点启动前就已打开。与[发布主题订阅](#emitted-topics)一样，模拟对象的订阅会保留最新的未读消息，因此即使测试不读取它们，也不会阻塞模拟对象的会话。
 
-[多对端槽位](/zh-hans/advanced_guides/pairing/#pairing-with-several-peers-through-one-slot)会为配置中指定的每个成员创建一个模拟对象，按配置顺序以列表返回，每个成员拥有各自的实例 ID 与所属副本；`peer_info_for(instance_id)` 返回节点 `peers()` 中对应成员的 `info`。节点调用 `publish_to` 时消息只会送达它指定的那个模拟对象：
+[多对端槽位](/zh-hans/advanced_guides/two_way_contracts/)会为配置中指定的每个成员创建一个模拟对象，按配置顺序以列表返回，每个成员拥有各自的实例 ID 与所属副本；`peer_info_for(instance_id)` 返回节点 `peers()` 中对应成员的 `info`。节点调用 `publish_to` 时消息只会送达它指定的那个模拟对象：
 
 <Tabs>
   <TabItem label="Python">
@@ -553,7 +553,7 @@ let command = mocks.pairings.limbs[0].joint_commands.next().await?;
 
 ### 观察源 [#observed-sources]
 
-[观察者槽位](/zh-hans/advanced_guides/pairing/#observing-several-pairings-through-one-slot)的模拟对象充当数据源：它以测试框架预置进槽位的身份发布被观察的主题，因此节点的 `source()` / `sources()` 访问器和观察订阅都会将其视为在线成员。
+[观察者槽位](/zh-hans/advanced_guides/two_way_contracts/)的模拟对象充当数据源：它以测试框架预置进槽位的身份发布被观察的主题，因此节点的 `source()` / `sources()` 访问器和观察订阅都会将其视为在线成员。
 
 <Tabs>
   <TabItem label="Python">

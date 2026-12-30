@@ -1,6 +1,5 @@
 //! Taking one copy off the running stack: stopping its instances on each
-//! machine that runs them, pointing the sources it observed at their
-//! remaining watchers, and dropping it from the launch's record, which
+//! machine that runs them, and dropping it from the launch's record, which
 //! leaves the launcher active and every other copy running.
 //!
 //! A copy runs on several machines when a part of it runs away from its
@@ -10,20 +9,18 @@
 //! where nothing stops and a warning says what stays there.
 
 use super::super::action::StackChangeContext;
+use super::super::launch::PlannedDeployment;
 use super::super::launch::feedback::{publish_stdout, publish_warning};
 use super::super::launch::orchestrate::{ValidatedPlan, validate_and_order_dependencies};
-use super::super::launch::planned_instance_ids;
 use super::super::launch::preflight::preflight_change;
-use super::super::launch::watchers::{LifecycleWatchers, lifecycle_watchers, watchers_replacing};
-use super::super::launch::{PlannedDeployment, federated};
 use super::super::state::{ActiveLaunch, StackCopy};
 use super::super::{
     ChangeEnd, ChangeResult, STACK_QUERY_TIMEOUT, attempt_failed, peer_failure,
     precondition_failed, rejected,
 };
 use super::changed_slots::{
-    Change, ChangedSlot, UNDELIVERED_REMEDY, changed_slots, check_not_emptied, deliver_sets,
-    holds_any, whole_sets,
+    ChangedSlot, UNDELIVERED_REMEDY, changed_slots, check_not_emptied, deliver_sets, holds_any,
+    whole_sets,
 };
 use super::live::{live_machines, report_offline_sets};
 use super::{
@@ -92,10 +89,9 @@ async fn remove_inner(
         .collect();
     let remaining = active
         .prepared
-        .remove(&active.flat, &copy.record, &active.selection, &staying)
+        .remove(&active.flat, &copy.record, &staying)
         .map_err(composition_failure)?;
-    let shrunk_slots =
-        changed_slots(&copy.record, &active.planned, Change::Removal).map_err(rejected)?;
+    let shrunk_slots = changed_slots(&copy.record, &active.planned).map_err(rejected)?;
     check_not_emptied(&copy.record, &shrunk_slots, &remaining).map_err(precondition_failed)?;
     let removed: HashSet<_> = copy.record.instance_ids().map(Name::as_str).collect();
     let remaining_planned = planned_from(&remaining, &active.resolved.iter());
@@ -125,7 +121,6 @@ async fn remove_inner(
     }
     let ValidatedPlan {
         slot_bindings: bindings,
-        observations,
         ..
     } = validate_and_order_dependencies(
         ctx,
@@ -136,23 +131,11 @@ async fn remove_inner(
     )
     .await
     .map_err(rejected)?;
-    let watchers = lifecycle_watchers(
-        &observations,
-        &active.placements,
-        planned_instance_ids(&remaining_planned),
-    )
-    .map_err(rejected)?;
-    let repointed = watchers_replacing(&active.watchers, &watchers);
     let live = live_machines(ctx, &active.placements).await?;
-    // The machines the removal acts on: the copy's own, those of the sources
-    // whose watchers change, and those of the sets it shrinks.
+    // The machines the removal acts on: the copy's own, and those of the sets
+    // it shrinks.
     let machines: BTreeSet<&str> = copy_machines(&copy, &active.placements)
         .into_iter()
-        .chain(
-            repointed
-                .keys()
-                .map(|instance| active.placements.of(instance.as_str())),
-        )
         .chain(
             shrunk_slots
                 .iter()
@@ -164,8 +147,8 @@ async fn remove_inner(
         .into_iter()
         .filter(|slot| !states.is_cleared(slot.host(&active.placements)))
         .partition(|slot| states.stops_on(slot.host(&active.placements)));
-    let shrunk_sets = whole_sets(&reachable_slots, &bindings, &observations);
-    let touched = removal_deployments(active, &copy, &states, &repointed, &reachable_slots);
+    let shrunk_sets = whole_sets(&reachable_slots, &bindings);
+    let touched = removal_deployments(active, &copy, &states, &reachable_slots);
     // A cancel before the reservations stops the removal while it has cost
     // nothing.
     ctx.stop_if_cancelled()?;
@@ -195,15 +178,6 @@ async fn remove_inner(
         active.copies.remove(name);
         active.flat = remaining;
         active.planned = remaining_planned;
-        active.watchers = watchers;
-        federated::set_participant_watchers(
-            ctx,
-            &active.launch_id,
-            &change.reserved.core_nodes(),
-            &repointed,
-            &active.placements,
-        )
-        .await;
         // The copy's instances are stopped by now, so a set that did not reach
         // its instance leaves the removal standing and says what heals it.
         if let Err(failure) =
@@ -413,23 +387,18 @@ impl MachineStates {
     }
 }
 
-/// Removal reserves the machines where the copy's instances stop: their
-/// instances, every source on them whose watchers change, and each of
-/// `shrunk_slots`, the sets it delivers there. A source on a machine that is
-/// not live keeps its stale watchers until that machine is reset, so it
-/// does not hold the removal.
+/// Removal reserves the machines where the copy's instances stop, and those
+/// of `shrunk_slots`, the sets it delivers.
 fn removal_deployments(
     active: &ActiveLaunch,
     copy: &StackCopy,
     states: &MachineStates,
-    repointed: &LifecycleWatchers,
     shrunk_slots: &[ChangedSlot],
 ) -> Vec<PlannedDeployment> {
     selected_instances(&active.planned, |instance| {
         let id = instance.instance_id.as_str();
         let stops_here = states.stops_on(active.placements.of(id));
-        (stops_here
-            && (copy.record.owns_instance(id) || repointed.contains_key(&instance.instance_id)))
+        (stops_here && copy.record.owns_instance(id))
             || holds_any(shrunk_slots, &instance.instance_id)
     })
 }
@@ -1046,28 +1015,22 @@ mod tests {
         StopWalk::default().finish().unwrap();
     }
 
-    /// The reservation holds the copy's instances and the sources whose
-    /// watchers change on the machines where the copy stops, and nothing on a
-    /// machine that is not live or holds no slice of the launch.
+    /// The reservation holds the copy's instances on the machines where the
+    /// copy stops, and nothing on a machine that is not live or holds no slice
+    /// of the launch.
     #[test]
     fn the_reservation_holds_nothing_on_a_machine_that_does_not_stop() {
         let (active, copy) = launch_with(
             &[
                 ("alpha_arm_inst", "cn-desk"),
                 ("alpha_pad_inst", "cn-gpu-box"),
+                ("alpha_eye_inst", "cn-reset"),
                 ("monitor_inst", "cn-desk"),
-                ("remote_monitor_inst", "cn-gpu-box"),
-                ("reset_monitor_inst", "cn-reset"),
             ],
-            &["alpha_arm_inst", "alpha_pad_inst"],
+            &["alpha_arm_inst", "alpha_pad_inst", "alpha_eye_inst"],
         );
-        let repointed: LifecycleWatchers =
-            ["monitor_inst", "remote_monitor_inst", "reset_monitor_inst"]
-                .into_iter()
-                .map(|id| (Name::new(id).unwrap(), BTreeSet::new()))
-                .collect();
         let reserved = |states: &MachineStates| -> Vec<String> {
-            removal_deployments(&active, &copy, states, &repointed, &[])
+            removal_deployments(&active, &copy, states, &[])
                 .iter()
                 .flat_map(|item| &item.deployment.instances)
                 .map(|instance| instance.instance_id.to_string())
@@ -1078,21 +1041,13 @@ mod tests {
             ("cn-gpu-box", MachineState::Offline),
             ("cn-reset", MachineState::Cleared),
         ]);
-        assert_eq!(reserved(&offline), ["alpha_arm_inst", "monitor_inst"]);
+        assert_eq!(reserved(&offline), ["alpha_arm_inst"]);
         let live = states(&[
             ("cn-desk", MachineState::Coordinator),
             ("cn-gpu-box", holding(&["alpha_pad_inst"])),
             ("cn-reset", MachineState::Cleared),
         ]);
-        assert_eq!(
-            reserved(&live),
-            [
-                "alpha_arm_inst",
-                "alpha_pad_inst",
-                "monitor_inst",
-                "remote_monitor_inst"
-            ]
-        );
+        assert_eq!(reserved(&live), ["alpha_arm_inst", "alpha_pad_inst"]);
     }
 
     /// The warning for a machine that is not live names the copy's

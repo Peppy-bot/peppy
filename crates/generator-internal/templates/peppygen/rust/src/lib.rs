@@ -8,7 +8,6 @@ pub mod exposed_actions;
 pub mod exposed_services;
 pub mod consumed_actions;
 pub mod consumed_services;
-pub mod paired_topics;
 pub mod write_access;
 
 // Test-only surfaces, compiled only under the `testing` feature (enabled
@@ -21,10 +20,10 @@ pub mod mock;
 pub use parameters::Parameters;
 pub use peppylib::messaging::{
     CancelCause, ClientPresence, DEFAULT_FEEDBACK_BOUND, EndpointRef, FeedbackBound,
-    ObservedSource, PeerInfo, PeerMember, ProducerRef,
+    ProducerRef,
 };
 pub use peppylib::runtime::{
-    EndpointBinding, GrantedPublisher, LinkedPublisher, NodeBuilder, NodeRunner, PeerPublisher,
+    EndpointBinding, GrantedPublisher, LinkedPublisher, NodeBuilder, NodeRunner,
     StandaloneConfig,
 };
 pub use peppylib::write_access::{

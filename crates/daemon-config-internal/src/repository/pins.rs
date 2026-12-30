@@ -21,7 +21,6 @@
 
 use super::origin::EntryOrigin;
 use super::types::{ItemName, ItemTag, ManifestFingerprint};
-use config::node::DocumentKind;
 use serde::{Deserialize, Serialize, de};
 use std::fmt;
 
@@ -34,7 +33,6 @@ use std::fmt;
 pub enum PinKind {
     Node,
     Contract,
-    Pairing,
     #[serde(rename = "mcp_exposure")]
     McpExposure,
 }
@@ -44,18 +42,8 @@ impl fmt::Display for PinKind {
         f.write_str(match self {
             Self::Node => "node",
             Self::Contract => "contract",
-            Self::Pairing => "pairing",
             Self::McpExposure => "mcp_exposure",
         })
-    }
-}
-
-impl From<DocumentKind> for PinKind {
-    fn from(kind: DocumentKind) -> Self {
-        match kind {
-            DocumentKind::Contract => Self::Contract,
-            DocumentKind::Pairing => Self::Pairing,
-        }
     }
 }
 
@@ -187,10 +175,9 @@ impl DeploymentRoot {
 pub struct DeploymentPins {
     pub root: DeploymentRoot,
     /// For a node root: every transitive node dependency of the root, and
-    /// every contract and pairing document any manifest in the deployment
-    /// names. For an exposures root: every contract the exposures reference.
-    /// A daemon adds from this list alone; an identity missing from it is a
-    /// refusal, not a lookup.
+    /// every contract any manifest in the deployment names. For an exposures
+    /// root: every contract the exposures reference. A daemon adds from this
+    /// list alone; an identity missing from it is a refusal, not a lookup.
     pub closure: Vec<PinnedItem>,
 }
 
@@ -275,7 +262,6 @@ mod tests {
             vec![
                 pin(PinKind::Node, "driver", "v2"),
                 pin(PinKind::Contract, "frames", "v1"),
-                pin(PinKind::Pairing, "joint_link", "v1"),
                 pin(PinKind::McpExposure, "camera_surface", "v1"),
             ],
         )
@@ -290,12 +276,7 @@ mod tests {
     /// error text cannot disagree.
     #[test]
     fn pin_kind_display_matches_the_wire_form_for_every_kind() {
-        for kind in [
-            PinKind::Node,
-            PinKind::Contract,
-            PinKind::Pairing,
-            PinKind::McpExposure,
-        ] {
+        for kind in [PinKind::Node, PinKind::Contract, PinKind::McpExposure] {
             let wire = json5::to_string(&kind).expect("serializes");
             assert_eq!(wire, format!("\"{kind}\""));
         }

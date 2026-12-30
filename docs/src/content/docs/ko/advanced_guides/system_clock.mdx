@@ -299,7 +299,7 @@ Rust에서 `now()`는 `std::time::SystemTime`을, `monotonic()`은 `std::time::I
 
 #### 제어 루프 예제 [#a-control-loop]
 
-[페어링 가이드](/ko/advanced_guides/pairing/#example-robot-arm-control-loop)의 `arm_controller`는 관절 상태를 받을 때마다 팔에 명령을 보냅니다. 아래의 같은 페어링 기반 예제는 100 Hz 스텝 루프로 팔에 명령을 보냅니다. 클럭이 시작되길 기다리고, 각 관절 상태가 도착한 시각을 `monotonic()`으로 기록하며, 100 ms보다 오래된 상태로는 명령을 보내지 않아 상태 수신이 멈추면 팔이 제자리를 유지하게 합니다.
+[페어링 가이드](/ko/advanced_guides/two_way_contracts/)의 `arm_controller`는 관절 상태를 받을 때마다 팔에 명령을 보냅니다. 아래의 같은 페어링 기반 예제는 100 Hz 스텝 루프로 팔에 명령을 보냅니다. 클럭이 시작되길 기다리고, 각 관절 상태가 도착한 시각을 `monotonic()`으로 기록하며, 100 ms보다 오래된 상태로는 명령을 보내지 않아 상태 수신이 멈추면 팔이 제자리를 유지하게 합니다.
 
 <Tabs>
   <TabItem label="Python">

@@ -21,12 +21,9 @@ pub(crate) enum InterfaceKind {
     ConsumedTopic,
     ConsumedService,
     ConsumedAction,
-    PeerEmittedTopic,
-    PeerConsumedTopic,
-    ObservedTopic,
     /// The write access of a contract slot with consumer-emitted topics.
     WriteAccess,
-    /// Test-only per-link mock surface (`mock::deps/pairings/observed`).
+    /// Test-only per-link mock surface (`mock::deps`).
     Mock,
     /// Test-only harness + own-surface observation clients (`fixtures`).
     Fixture,
@@ -132,42 +129,6 @@ pub(crate) fn scoped_schema_key(origin: Option<&ContractOrigin>, local: &str) ->
     }
 }
 
-/// Identifies the pairing slot a peer topic belongs to. "Pairing" names the
-/// mechanism/contract/slot; "peer" names the other end. Both directions of a
-/// pairing live under the slot's module (`paired_topics/<link_id>/<topic>`),
-/// keyed by `link_id` like every other slot-backed category.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PeerContext {
-    /// The node's own pairing-slot `link_id` (`depends_on.pairings[].link_id` or
-    /// `depends_on.pairing_observers[].link_id`).
-    pub link_id: String,
-    pub pairing_name: String,
-    pub pairing_tag: String,
-    /// The slot's declared `cardinality`: how many pairs a participant slot
-    /// holds, or how many pairings an observer slot watches. It picks the
-    /// generated accessors and the harness knobs of the slot.
-    pub cardinality: Cardinality,
-}
-
-impl PeerContext {
-    /// Module path for a topic of this slot: `[link_id, topic]`.
-    pub fn module_path_for(&self, topic_name: &str) -> Vec<String> {
-        vec![self.link_id.clone(), topic_name.to_string()]
-    }
-}
-
-/// Which slot kind consumes a pairing topic. Both language generators scaffold
-/// the two the same way and differ only in module header, subscription runtime,
-/// and artifact classification, so the discriminant lives here rather than once
-/// per generator.
-#[derive(Clone, Copy)]
-pub(crate) enum PairTopicConsumerKind {
-    Peer,
-    /// An observer slot, carrying the cardinality that types its generated
-    /// source accessor. A participant slot has none: a pairing is 1:1.
-    Observed(Cardinality),
-}
-
 /// The per-message identity tag a held `Subscription`'s `next()` yields
 /// alongside the decoded message: each module kind tags with its slot
 /// accessor's own identity type, received pre-tagged from the inner
@@ -178,10 +139,6 @@ pub(crate) enum PairTopicConsumerKind {
 pub(crate) enum SubscriptionTag {
     /// `(ProducerRef, message)`: bound-set consumer modules.
     Producer,
-    /// `(PeerInfo, message)`: peer pairing modules.
-    Peer,
-    /// `(ObservedSource, message)`: observer modules.
-    ObservedSource,
     /// `(Turn, message)`: the commands that a device takes.
     Turn,
     /// `(ProducerRef, message)`: the commands of a device, for a reader.
@@ -193,8 +150,6 @@ impl SubscriptionTag {
     pub(crate) fn binding(self) -> &'static str {
         match self {
             Self::Producer => "producer",
-            Self::Peer => "peer",
-            Self::ObservedSource => "source",
             Self::Turn => "turn",
             Self::Device => "device",
         }
@@ -253,33 +208,6 @@ impl CommandSlot {
 pub struct WrittenCommands {
     pub access: WriteAccess,
     pub topics: Vec<CommandTopic>,
-}
-
-/// Backstop for the pairing document's flat topic-name uniqueness rule:
-/// two peer artifacts must never land on the same `paired_topics/<link_id>/<topic>`
-/// module path. Shared by the Rust and Python generators so the invariant
-/// cannot drift between them.
-pub(crate) fn ensure_no_peer_collision(
-    sections: &[InterfaceArtifact],
-    module_path: &[String],
-    peer: &PeerContext,
-    topic: &NativeEmittedTopic,
-) -> Result<()> {
-    let collides = sections.iter().any(|s| {
-        matches!(
-            s.kind,
-            InterfaceKind::PeerEmittedTopic
-                | InterfaceKind::PeerConsumedTopic
-                | InterfaceKind::ObservedTopic
-        ) && s.module_path == module_path
-    });
-    if collides {
-        return Err(Error::PeerTopicNameCollision {
-            link_id: peer.link_id.clone(),
-            topic: topic.name.clone(),
-        });
-    }
-    Ok(())
 }
 
 /// Identifies a dependency a consumer pulls from. `producer_name` +
@@ -413,7 +341,7 @@ impl DependencyContext {
     /// [`Self::target_selection_doc`]) so the bound-set guarantees are
     /// stated once. The `one_or_more` prose stops mid-sentence ("so"): the
     /// clause that finishes it names one language's API, so it comes from
-    /// `language`, as in `observed_sources_doc`.
+    /// `language`.
     pub fn bound_producers_doc(&self, language: DocLanguage) -> AccessorDoc {
         match self.cardinality {
             Cardinality::One => AccessorDoc {
@@ -426,7 +354,6 @@ impl DependencyContext {
                     "so the accessor is singular and infallible.",
                 ],
                 api_note: None,
-                closing: &[],
             },
             Cardinality::ZeroOrOne => AccessorDoc {
                 summary: "The producer bound to this module's slot, if any.",
@@ -439,7 +366,6 @@ impl DependencyContext {
                     "deployment wrote the slot vacant.",
                 ],
                 api_note: None,
-                closing: &[],
             },
             Cardinality::OneOrMore => AccessorDoc {
                 summary: "The producer set currently bound to this module's slot, in plan order.",
@@ -450,7 +376,6 @@ impl DependencyContext {
                     "This slot declares cardinality `one_or_more`: the set is never empty, so",
                 ],
                 api_note: Some(language.never_empty_tail()),
-                closing: &[],
             },
             Cardinality::ZeroOrMore => AccessorDoc {
                 summary: "The producer set currently bound to this module's slot, in plan order.",
@@ -462,7 +387,6 @@ impl DependencyContext {
                     "callers handle the empty case.",
                 ],
                 api_note: None,
-                closing: &[],
             },
         }
     }
@@ -486,7 +410,6 @@ impl DependencyContext {
                     "This slot declares cardinality `one_or_more`: the set is never empty, so",
                 ],
                 api_note: Some(language.never_empty_tail()),
-                closing: &[],
             }),
             Cardinality::ZeroOrMore => Some(AccessorDoc {
                 summary: "The members of the set currently bound to this module's slot, in plan order.",
@@ -499,7 +422,6 @@ impl DependencyContext {
                     "callers handle the empty case.",
                 ],
                 api_note: None,
-                closing: &[],
             }),
         }
     }
@@ -529,118 +451,6 @@ pub(crate) fn retention_doc(retention: TopicRetention) -> Option<String> {
     })
 }
 
-/// Pre-wrapped doc lines for an observer module's source accessor, the
-/// observation counterpart of [`DependencyContext::bound_producers_doc`] and
-/// shared verbatim by both language generators. The first line stands alone as
-/// the summary sentence.
-///
-/// It carries the one difference that matters against a bound producer set: the
-/// daemon keeps each member's incarnation and liveness current under the
-/// reader. Both kinds of set gain and lose members as copies join and leave;
-/// the planner sizes every set the slot holds, at launch and at each join or
-/// removal, and node startup re-checks the seed against the same rule, so the
-/// slot's declared floor holds on every read, which is what lets the accessor
-/// be typed.
-///
-/// The `one_or_more` prose deliberately stops mid-sentence ("so"): the clause
-/// that finishes it names one language's API, so it comes from `language`
-/// rather than from the shared body. Taking the language here, at construction,
-/// is what keeps a floored accessor from being emitted with the sentence
-/// unfinished.
-pub(crate) fn observed_sources_doc(cardinality: Cardinality, language: DocLanguage) -> AccessorDoc {
-    match cardinality {
-        Cardinality::One => AccessorDoc {
-            summary: "The pairing this module's observer slot observes.",
-            body: &[
-                "The daemon keeps the member's incarnation and liveness current, and a",
-                "source that is down stays observed. This slot declares cardinality `one`:",
-                "the plan binds exactly one pairing to it, so the accessor is singular and",
-                "has no absent case to answer.",
-            ],
-            api_note: None,
-            closing: OBSERVER_CLOSING_NOTE,
-        },
-        Cardinality::ZeroOrOne => AccessorDoc {
-            summary: "The pairing this module's observer slot observes, if any.",
-            body: &[
-                "The daemon keeps the member's incarnation and liveness current, and a",
-                "source that is down stays observed. This slot declares",
-                "cardinality `zero_or_one`: the deployment binds at most one pairing to",
-                "it, and `None` is the steady state wherever it wrote the slot vacant.",
-            ],
-            api_note: None,
-            closing: OBSERVER_CLOSING_NOTE,
-        },
-        Cardinality::OneOrMore => AccessorDoc {
-            summary: "Every pairing this module's observer slot observes, in plan order.",
-            body: &[
-                "The daemon keeps each member's incarnation and liveness current, a copy",
-                "joining or leaving adds or removes members, and a member whose source is",
-                "down stays in the set, at its position. This slot declares",
-                "cardinality `one_or_more`: every plan binds at least one pairing to it,",
-                "so the set is never empty and",
-            ],
-            api_note: Some(language.never_empty_tail()),
-            closing: OBSERVER_CLOSING_NOTE,
-        },
-        Cardinality::ZeroOrMore => AccessorDoc {
-            summary: "Every pairing this module's observer slot observes, in plan order.",
-            body: &[
-                "The daemon keeps each member's incarnation and liveness current, a copy",
-                "joining or leaving adds or removes members, and a member whose source is",
-                "down stays in the set, at its position. This slot declares",
-                "cardinality `zero_or_more`: the plan may bind no pairing at all, so the",
-                "empty set is an expected steady state.",
-            ],
-            api_note: None,
-            closing: OBSERVER_CLOSING_NOTE,
-        },
-    }
-}
-
-/// The note every observer accessor's doc ends on.
-const OBSERVER_CLOSING_NOTE: &[&str] = &[
-    "Purely local configuration state; there is no health-derived helper,",
-    "because a third node's health is not knowable here.",
-];
-
-/// The note every multi pairing slot's `peers()` doc ends on.
-const PEER_SET_CLOSING_NOTE: &[&str] = &[
-    "Each member carries the copy its peer belongs to, so pairs from one",
-    "`stack join` group by `copy`; `publish_to` names a member's `info`.",
-];
-
-/// The doc of a multi pairing slot's `peers()` accessor, shared by both
-/// generators; `None` for a scalar slot, which exposes `paired()` and
-/// `wait_paired()`.
-pub(crate) fn peer_set_doc(cardinality: Cardinality) -> Option<AccessorDoc> {
-    match cardinality {
-        Cardinality::One | Cardinality::ZeroOrOne => None,
-        Cardinality::OneOrMore => Some(AccessorDoc {
-            summary: "Every pair this module's slot currently holds, in establishment order.",
-            body: &[
-                "The set is live: a pair joins it when its peer's instance starts and",
-                "leaves it when either side stops. This slot declares cardinality",
-                "`one_or_more`: the plan pairs at least one peer to it, and the set",
-                "still empties once every peer has stopped.",
-            ],
-            api_note: None,
-            closing: PEER_SET_CLOSING_NOTE,
-        }),
-        Cardinality::ZeroOrMore => Some(AccessorDoc {
-            summary: "Every pair this module's slot currently holds, in establishment order.",
-            body: &[
-                "The set is live: a pair joins it when its peer's instance starts and",
-                "leaves it when either side stops. This slot declares cardinality",
-                "`zero_or_more`: the plan may pair nothing to it, so the empty set is an",
-                "expected steady state.",
-            ],
-            api_note: None,
-            closing: PEER_SET_CLOSING_NOTE,
-        }),
-    }
-}
-
 /// The generated language a doc sentence is being written for. Every accessor
 /// doc is otherwise shared verbatim by both generators; this names the one
 /// place they cannot be, which is where the prose has to spell an API.
@@ -652,9 +462,7 @@ pub enum DocLanguage {
 
 impl DocLanguage {
     /// The clause finishing a floored set's never-empty sentence, in this
-    /// language's own terms. Shared by the observer accessor and the
-    /// bound-producer accessor, which make the same guarantee about the same
-    /// kind of set and so should word it identically.
+    /// language's own terms.
     pub fn never_empty_tail(self) -> &'static str {
         match self {
             Self::Rust => "`first()` is infallible.",
@@ -671,28 +479,19 @@ impl DocLanguage {
 #[derive(Debug)]
 pub struct AccessorDoc {
     pub summary: &'static str,
-    /// The rest of the prose, without [`Self::api_note`] or
-    /// [`Self::closing`].
+    /// The rest of the prose, without [`Self::api_note`].
     pub body: &'static [&'static str],
     /// The language-specific clause finishing [`Self::body`]'s last sentence,
     /// where the cardinality leaves one open. Resolved when the doc is built,
     /// so reading it cannot drop it.
     pub api_note: Option<&'static str>,
-    /// The note the accessor's doc ends on, shared by every cardinality of
-    /// one slot kind.
-    pub closing: &'static [&'static str],
 }
 
 impl AccessorDoc {
     /// Everything after the summary: the cardinality's prose, then its API tail
-    /// sentence where it has one, then the closing note. The tail sits ahead of
-    /// the closing note because it finishes the cardinality's sentence.
+    /// sentence where it has one.
     pub fn body_lines(&self) -> impl Iterator<Item = &'static str> {
-        self.body
-            .iter()
-            .copied()
-            .chain(self.api_note)
-            .chain(self.closing.iter().copied())
+        self.body.iter().copied().chain(self.api_note)
     }
 
     /// Every line in order, for a language with no summary-line convention.
@@ -739,34 +538,6 @@ pub enum InterfaceVariant {
         action: ConsumedAction,
         messages: ConsumedActionMessage,
         dependency: DependencyContext,
-    },
-    /// A pairing topic this node's role emits. The `NativeEmittedTopic`
-    /// shape carries the pairing doc's per-topic fields (name, qos,
-    /// `message_format`); `peer` carries the slot identity.
-    PeerEmittedTopic {
-        topic: NativeEmittedTopic,
-        peer: PeerContext,
-    },
-    /// A pairing topic the counterpart role emits (this node consumes it).
-    PeerConsumedTopic {
-        topic: NativeEmittedTopic,
-        peer: PeerContext,
-    },
-    /// A pairing topic emitted by an observed role that this node passively
-    /// taps as an observer (never a pairing participant). Lands in the same
-    /// `paired_topics/<link_id>/<topic>` namespace as peer topics, but the
-    /// generated module exposes `source()` instead of `paired()`/`wait_paired()`
-    /// and subscribes via `subscribe_observed` rather than `subscribe_peer`.
-    /// `observer` reuses `PeerContext`'s slot-identity fields (`link_id`, pairing
-    /// name, pairing tag), which are exactly what an observer module needs.
-    ObservedTopic {
-        topic: NativeEmittedTopic,
-        observer: PeerContext,
-        /// The observer slot's declared `cardinality`, which types the
-        /// generated accessor: `one` and `zero_or_one` emit `source()`, the
-        /// multi cardinalities emit `sources()`. The generators read the
-        /// accessor shape from this field, not from `observer.cardinality`.
-        cardinality: Cardinality,
     },
     /// The commands that this node takes on a contract that it implements.
     DeviceSlot(DeviceSlot),
@@ -842,30 +613,6 @@ impl DeploymentInterface {
             action,
             messages,
             dependency,
-        })
-    }
-
-    /// A pairing topic emitted by this node's role on the given slot.
-    pub fn peer_emitted_topic(topic: NativeEmittedTopic, peer: PeerContext) -> Self {
-        Self::new(InterfaceVariant::PeerEmittedTopic { topic, peer })
-    }
-
-    /// A pairing topic emitted by the counterpart role (consumed here).
-    pub fn peer_consumed_topic(topic: NativeEmittedTopic, peer: PeerContext) -> Self {
-        Self::new(InterfaceVariant::PeerConsumedTopic { topic, peer })
-    }
-
-    /// A pairing topic emitted by an observed role that this node taps as an
-    /// observer, at the observer slot's declared cardinality.
-    pub fn observed_topic(
-        topic: NativeEmittedTopic,
-        observer: PeerContext,
-        cardinality: Cardinality,
-    ) -> Self {
-        Self::new(InterfaceVariant::ObservedTopic {
-            topic,
-            observer,
-            cardinality,
         })
     }
 
@@ -980,31 +727,6 @@ pub trait LanguageGenerator {
         messages: &ConsumedActionMessage,
         dependency: &DependencyContext,
     ) -> Result<()>;
-    /// A pairing topic emitted by this node's role: slot-scoped publisher
-    /// (`link_id: Some(peer.link_id)`) under the `pairing` wire target.
-    fn add_peer_emitted_topic(
-        &mut self,
-        topic: &NativeEmittedTopic,
-        peer: &PeerContext,
-    ) -> Result<()>;
-    /// A pairing topic the counterpart role emits: a `subscribe_peer`-backed
-    /// subscription that follows the slot's live pin.
-    fn add_peer_consumed_topic(
-        &mut self,
-        topic: &NativeEmittedTopic,
-        peer: &PeerContext,
-    ) -> Result<()>;
-    /// A pairing topic an observed role emits, tapped passively: a
-    /// `subscribe_observed`-backed subscription that follows each observed
-    /// source instance's lifecycle. The module exposes the slot's sources and
-    /// never a publisher; `cardinality` decides whether that accessor is
-    /// singular (`source()`) or a set (`sources()`).
-    fn add_observed_topic(
-        &mut self,
-        topic: &NativeEmittedTopic,
-        observer: &PeerContext,
-        cardinality: Cardinality,
-    ) -> Result<()>;
     /// The commands of a contract that this node implements: a
     /// `subscribe_commands`-backed subscription for each of them, whose
     /// messages come with the turn of their writer, and the slot's
@@ -1052,17 +774,6 @@ impl DeploymentInterface {
                 messages,
                 dependency,
             } => backend.add_consumed_action(action, messages, dependency),
-            InterfaceVariant::PeerEmittedTopic { topic, peer } => {
-                backend.add_peer_emitted_topic(topic, peer)
-            }
-            InterfaceVariant::PeerConsumedTopic { topic, peer } => {
-                backend.add_peer_consumed_topic(topic, peer)
-            }
-            InterfaceVariant::ObservedTopic {
-                topic,
-                observer,
-                cardinality,
-            } => backend.add_observed_topic(topic, observer, *cardinality),
             InterfaceVariant::DeviceSlot(slot) => backend.add_device_slot(slot),
             InterfaceVariant::CommandSlot(slot) => backend.add_command_slot(slot),
         }
@@ -1310,12 +1021,10 @@ pub(crate) enum ModuleCategory {
     ConsumedServices,
     ExposedActions,
     ConsumedActions,
-    /// Both directions of every pairing slot: `paired_topics/<link_id>/<topic>`.
-    PairedTopics,
     /// Who writes on each contract slot with consumer-emitted topics:
     /// `write_access/<link_id>`.
     WriteAccess,
-    /// Test-only per-link mocks: `mock/{deps,pairings,observed}/<link_id>`.
+    /// Test-only per-link mocks: `mock/deps/<link_id>`.
     /// Compilation is gated behind the peppygen `testing` cargo feature.
     Mock,
     /// Test-only harness + own-surface observation clients:
@@ -1325,14 +1034,13 @@ pub(crate) enum ModuleCategory {
 }
 
 impl ModuleCategory {
-    pub(crate) const ALL: [Self; 10] = [
+    pub(crate) const ALL: [Self; 9] = [
         Self::EmittedTopics,
         Self::ConsumedTopics,
         Self::ExposedServices,
         Self::ConsumedServices,
         Self::ExposedActions,
         Self::ConsumedActions,
-        Self::PairedTopics,
         Self::WriteAccess,
         Self::Mock,
         Self::Fixtures,
@@ -1346,9 +1054,6 @@ impl ModuleCategory {
             InterfaceKind::ConsumedService => Self::ConsumedServices,
             InterfaceKind::ExposedAction => Self::ExposedActions,
             InterfaceKind::ConsumedAction => Self::ConsumedActions,
-            InterfaceKind::PeerEmittedTopic
-            | InterfaceKind::PeerConsumedTopic
-            | InterfaceKind::ObservedTopic => Self::PairedTopics,
             InterfaceKind::WriteAccess => Self::WriteAccess,
             InterfaceKind::Mock => Self::Mock,
             InterfaceKind::Fixture => Self::Fixtures,
@@ -1363,7 +1068,6 @@ impl ModuleCategory {
             Self::ConsumedServices => "consumed_services",
             Self::ExposedActions => "exposed_actions",
             Self::ConsumedActions => "consumed_actions",
-            Self::PairedTopics => "paired_topics",
             Self::WriteAccess => "write_access",
             Self::Mock => "mock",
             Self::Fixtures => "fixtures",

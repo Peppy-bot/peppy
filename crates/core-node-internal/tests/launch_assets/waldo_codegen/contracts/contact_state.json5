@@ -3,7 +3,7 @@
 // world, object on object. A consumer decides a grasp from it (both pads
 // on the same object, opposing normals, force above a floor), checks a
 // collision governor against what the physics actually did, or bounds
-// the force a behaviour applies, without holding a pairing.
+// the force a behaviour applies.
 //
 // Ground truth is a debugging surface and stays inside the peppy
 // framework: harness tests, recorders and the evaluation of a trained

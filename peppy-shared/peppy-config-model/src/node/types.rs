@@ -810,14 +810,11 @@ pub enum QoSProfile {
 /// [`FormatRefinement`]). The refinement type `R` is the kind-specific block
 /// of the section the entry lives in.
 ///
-/// The name is direction-neutral on purpose: which document backs the entry
-/// depends on the slot it names. `services.exposes` and `actions.exposes`
-/// admit `manifest.implements` slots only, so their entries are always
-/// contract-backed. `topics.emits` and `topics.consumes` additionally admit
-/// pairing slots (`depends_on.pairings` for emits and consumes,
-/// `depends_on.pairing_observers` for consumes), whose member shapes come from
-/// the pairing document instead. A `topics.emits` entry is a [`LinkedTopic`],
-/// which also takes the rate at which the node publishes the topic.
+/// `services.exposes` and `actions.exposes` admit `manifest.implements` slots
+/// only. `topics.emits` additionally admits `depends_on.contracts` slots,
+/// whose node emits the consumer-emitted topics of the contract. A
+/// `topics.emits` entry is a [`LinkedTopic`], which also takes the rate at
+/// which the node publishes the topic.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct LinkedEntry<R> {
@@ -913,9 +910,9 @@ pub struct NativeEmittedTopic {
 /// `link_id` (mirroring the consumes convention): with `link_id` the entry is
 /// document-backed, without it the entry is native and carries its own shape.
 ///
-/// A document-backed emit names either a `manifest.implements` slot (the
-/// contract declares the shape) or a `depends_on.pairings` slot (the pairing
-/// document declares it, for a topic this node's role emits).
+/// A document-backed emit names either a `manifest.implements` slot or a
+/// `depends_on.contracts` slot, for a topic that this node's side of the
+/// contract emits.
 #[derive(Debug, Clone, PartialEq)]
 pub enum EmittedTopic {
     Linked(LinkedTopic),
@@ -953,8 +950,7 @@ pub struct NativeExposedService {
 }
 
 /// One entry of `interfaces.services.exposes`. See [`EmittedTopic`] for the
-/// `link_id` discriminator rule. Pairing documents declare topics only, so a
-/// document-backed entry here is always contract-backed.
+/// `link_id` discriminator rule.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ExposedService {
     Linked(LinkedService),
@@ -977,10 +973,9 @@ pub struct NativeExposedAction {
 }
 
 /// One entry of `interfaces.actions.exposes`. See [`EmittedTopic`] for the
-/// `link_id` discriminator rule. Pairing documents declare topics only, so a
-/// document-backed entry here is always contract-backed. The native payload is
-/// boxed: its three optional endpoints dwarf `LinkedEntry`, and boxing keeps
-/// the enum small for the common document-backed case.
+/// `link_id` discriminator rule. The native payload is boxed: its three
+/// optional endpoints dwarf `LinkedEntry`, and boxing keeps the enum small for
+/// the common document-backed case.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ExposedAction {
     Linked(LinkedAction),
@@ -1035,7 +1030,7 @@ macro_rules! impl_produced_entry {
             }
 
             /// The slot this entry references (a `manifest.implements` or a
-            /// pairing slot), or `None` for a native entry.
+            /// `depends_on.contracts` slot), or `None` for a native entry.
             pub fn link_id(&self) -> Option<&str> {
                 match self {
                     Self::Linked(e) => Some(&e.link_id),
@@ -1244,9 +1239,9 @@ fn reject_inline_shape<E: de::Error>(
 
 /// A consumed topic: `link_id` names the `depends_on` slot it comes from and
 /// `name` the topic on that slot. `refine` pins the length of arrays a
-/// contract or pairing document leaves generic (see [`FormatRefinement`]);
-/// it is rejected when the slot names a `depends_on.nodes` producer, whose
-/// native shape is taken as is.
+/// contract leaves generic (see [`FormatRefinement`]); it is rejected when the
+/// slot names a `depends_on.nodes` producer, whose native shape is taken as
+/// is.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(try_from = "RawConsumedTopic")]
 pub struct ConsumedTopic {
@@ -1289,16 +1284,15 @@ impl TryFrom<RawConsumedTopic> for ConsumedTopic {
         if raw.retention.is_some() {
             return Err(format!(
                 "consumed topic `{}` (link_id `{}`) must not carry `retention`: the topic's \
-                 producer declares it, in its `topics.emits` entry or its contract, and a \
-                 pairing topic is live only",
+                 producer declares it, in its `topics.emits` entry or its contract",
                 raw.name, raw.link_id
             ));
         }
         if raw.rate_hz.is_some() {
             return Err(format!(
                 "consumed topic `{}` (link_id `{}`) must not carry `rate_hz`: the topic's \
-                 producer declares the rate at which it publishes, in its `topics.emits` entry, \
-                 its contract or its pairing",
+                 producer declares the rate at which it publishes, in its `topics.emits` entry \
+                 or its contract",
                 raw.name, raw.link_id
             ));
         }
@@ -1398,13 +1392,6 @@ where
     D: Deserializer<'de>,
 {
     deserialize_non_empty_identifier(deserializer, "ContractDependency.link_id")
-}
-
-fn deserialize_pairing_dependency_link_id<'de, D>(deserializer: D) -> Result<String, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    deserialize_non_empty_identifier(deserializer, "PairingSlot.link_id")
 }
 
 fn deserialize_daemon_target_link_id<'de, D>(deserializer: D) -> Result<String, D::Error>
@@ -1527,16 +1514,11 @@ impl TryFrom<RawActionTopicEndpoint> for ActionTopicEndpoint {
     }
 }
 
-/// How many sources a slot takes: bound producers for
-/// `depends_on.{nodes,contracts}`, observed pairings for
-/// `depends_on.pairing_observers`. On producer slots it constrains only the
-/// size of the application-selected bound set, which the planner validates at
-/// launch and at each join or removal that changes it; it never permits
-/// undeclared or unbound launched instances, and it is not live discovery. On
-/// observer slots the same spellings constrain the member count the planner
-/// accepts, at launch and at each join or removal. On participant pairing slots
-/// the same spellings size the set of pairs the slot holds, and pairs join and
-/// leave a multi slot while the node runs.
+/// How many producers a `depends_on.{nodes,contracts}` slot takes. It
+/// constrains only the size of the application-selected bound set, which the
+/// planner validates at launch and at each join or removal that changes it; it
+/// never permits undeclared or unbound launched instances, and it is not live
+/// discovery.
 ///
 /// All four spellings are valid on every slot kind that carries the key, and mean
 /// the same thing on each. The two scalar spellings ([`Cardinality::One`],
@@ -1569,10 +1551,10 @@ impl Cardinality {
 
     /// Whether the slot holds at most one source, so its generated accessor is
     /// singular rather than set-valued. The one shape rule, shared by the code
-    /// generator, the node runtime's producer-binding and observation-slot
-    /// handles, the daemon's join and removal planning, and the launcher's
-    /// error hints, so an accessor and the handle it calls can never disagree
-    /// about a slot's shape. It answers the singular/set-valued split only:
+    /// generator, the node runtime's producer-binding handles, the daemon's
+    /// join and removal planning, and the launcher's error hints, so an
+    /// accessor and the handle it calls can never disagree about a slot's
+    /// shape. It answers the singular/set-valued split only:
     /// what each singular accessor returns is the cardinality's own business,
     /// since `one` always resolves a source and `zero_or_one` may not.
     pub fn is_scalar(&self) -> bool {
@@ -1587,26 +1569,12 @@ impl Cardinality {
         matches!(self, Self::ZeroOrMore)
     }
 
-    /// Whether a pairing slot of this cardinality may hold `len` pairs, at
-    /// boot and on every delivery after. Only the ceiling applies: pairs
-    /// arrive after the instance commits to Running and end when a peer
-    /// stops, so zero is legitimate at every cardinality, `one_or_more`
-    /// included, and a scalar slot holds at most one. [`Self::admits`] is the
-    /// rule for the sets a plan fixes whole (an observer's, a producer
-    /// binding's).
-    pub fn admits_pairs(&self, len: usize) -> bool {
-        match self {
-            Self::One | Self::ZeroOrOne => len <= 1,
-            Self::OneOrMore | Self::ZeroOrMore => true,
-        }
-    }
-
     /// Whether a set of `len` sources satisfies the slot: exactly one for
     /// `one`, at most one for `zero_or_one`, at least one for `one_or_more`,
     /// any size for `zero_or_more`. The one size-admission rule, shared by
     /// plan-time binding validation and the node runtime's startup re-check of
-    /// both bound producers and observation seeds, so a slot cannot boot holding
-    /// a set its manifest does not admit.
+    /// bound producers, so a slot cannot boot holding a set its manifest does
+    /// not admit.
     pub fn admits(&self, len: usize) -> bool {
         match self {
             Self::One => len == 1,
@@ -1772,7 +1740,7 @@ pub fn device_slots<'a>(
 /// One bindable contract-implementation claim in `manifest.implements`: this
 /// node satisfies `{name}:{tag}` slots. Produced-interface entries reference
 /// the slot via `link_id`, which shares one flat namespace with
-/// `depends_on.{nodes,contracts,pairings}` `link_ids`. `sha256` optionally pins
+/// `depends_on.{nodes,contracts,daemon}` `link_ids`. `sha256` optionally pins
 /// the contract document, with the same semantics as
 /// `ContractDependency::sha256`.
 ///
@@ -1802,168 +1770,6 @@ impl ImplementsEntry {
     /// Whether the slot offers named endpoints.
     pub fn has_members(&self) -> bool {
         !self.cardinality.is_scalar()
-    }
-}
-
-/// A participant pairing slot, declared under `depends_on.pairings`: this node
-/// plays `role`, owns one endpoint of every pair the slot holds, and one entry
-/// covers both directions of the conversation (the topics the role emits AND
-/// the counterpart-role topics it consumes) through `link_id`. Like contract
-/// dependencies, a pairing slot contributes no DAG edge.
-///
-/// `cardinality` sizes the slot's set of pairs the way it sizes an observer
-/// slot's member set: `one` holds exactly one pair, `zero_or_one` at most one,
-/// `one_or_more` at least one, `zero_or_more` any number including none. Each
-/// pair is one peer to this slot: established when the peer's instance
-/// starts, exclusive between its two endpoints, dissolved when either instance
-/// stops. The planner validates the count when the instance starts; pairs join
-/// and leave a multi slot while the node runs.
-///
-/// `zero_or_one` is the node's own, deployment-independent statement that the
-/// slot may run with no peer. It gates the launcher: only such a slot may be
-/// written `{ vacant: "<why>" }` in a deployment's `links`, and a slot left
-/// out of `links` entirely is uncovered either way, so forgetting to link a
-/// slot stays an error. The manifest says "may be empty"; the deployment says
-/// "is empty here, because".
-#[derive(Debug, Clone, Serialize)]
-pub struct PairingParticipantDependency {
-    pub name: Name,
-    pub tag: String,
-    pub role: String,
-    pub link_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub sha256: Option<String>,
-    /// Size constraint on the slot's set of pairs. Same four spellings and the
-    /// same default as [`NodeDependency::cardinality`]. Serialized only when
-    /// set so a manifest that omits it round-trips byte-identical.
-    #[serde(skip_serializing_if = "Cardinality::is_one")]
-    pub cardinality: Cardinality,
-}
-
-/// An observer pairing slot, declared under `depends_on.pairing_observers`:
-/// this node plays no role and claims no endpoint. It passively consumes the
-/// topics emitted by `role`, listed in `interfaces.topics.consumes` keyed by
-/// `link_id`. The list it lives in states the referent, so `role` here names
-/// the role being observed rather than one this node plays.
-///
-/// The `link_id` is a local-only resolution name (never stamped on the wire),
-/// but it stays wire-safe like every other pairing `link_id` so both slot kinds
-/// share one parser.
-///
-/// `cardinality` sizes the slot's observed member set the same way it sizes a
-/// producer-binding slot's bound set: `one` observes exactly one pairing,
-/// `zero_or_one` at most one, `one_or_more` at least one, `zero_or_more` any
-/// number including none. The planner validates the count; the member set the
-/// daemon delivers changes while the node runs.
-///
-/// `zero_or_one` is the node's own statement that the slot may observe
-/// nothing, and it is the one observer cardinality a deployment may write
-/// `{ vacant: "<why>" }` on. Like `one`, it is scalar-shaped, so the slot
-/// still needs an explicit `links` entry: an omitted `zero_or_one` slot is
-/// uncovered, which keeps "forgot" distinguishable from "decided".
-#[derive(Debug, Clone, Serialize)]
-pub struct PairingObserverDependency {
-    pub name: Name,
-    pub tag: String,
-    pub role: String,
-    pub link_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub sha256: Option<String>,
-    /// Size constraint on the slot's observed member set. Same four spellings
-    /// and the same default as [`NodeDependency::cardinality`]; the per-kind
-    /// difference is that an observed set changes while the node runs, so only
-    /// the count the planner accepts is validated.
-    #[serde(skip_serializing_if = "Cardinality::is_one")]
-    pub cardinality: Cardinality,
-}
-
-/// The wire shape both pairing slot kinds deserialize through. `role` is
-/// `Option` only so a missing one produces the targeted
-/// `PairingSlotMissingRole` error instead of serde's generic message.
-///
-/// `optional` is read only to refuse it by name: both slot kinds say "may run
-/// empty" with `cardinality: "zero_or_one"`, and the targeted
-/// `OptionalOnPairingSlot` error names that spelling.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawPairingSlot {
-    name: Name,
-    tag: String,
-    role: Option<String>,
-    #[serde(deserialize_with = "deserialize_pairing_dependency_link_id")]
-    link_id: String,
-    sha256: Option<String>,
-    cardinality: Option<Cardinality>,
-    optional: Option<bool>,
-}
-
-impl RawPairingSlot {
-    /// The check shared by both slot kinds: a present, non-empty `role`.
-    /// Returns the validated role; the caller owns whatever its own kind
-    /// additionally requires.
-    fn validated_role<E: de::Error>(&self, context: &'static str) -> Result<String, E> {
-        let role = self.role.as_deref().ok_or_else(|| {
-            de::Error::custom(
-                crate::error::StructuredError::PairingSlotMissingRole {
-                    link_id: self.link_id.clone(),
-                }
-                .json5_message(),
-            )
-        })?;
-        validate_non_empty_identifier(role, context).map_err(de::Error::custom)
-    }
-
-    /// Both slot kinds spell "may run empty" as `cardinality: "zero_or_one"`;
-    /// an `optional` key is refused by name whatever its value.
-    fn reject_optional<E: de::Error>(&self, section: &'static str) -> Result<(), E> {
-        if self.optional.is_none() {
-            return Ok(());
-        }
-        Err(de::Error::custom(
-            crate::error::StructuredError::OptionalOnPairingSlot {
-                link_id: self.link_id.clone(),
-                section: section.to_string(),
-            }
-            .json5_message(),
-        ))
-    }
-}
-
-impl<'de> Deserialize<'de> for PairingParticipantDependency {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let raw = RawPairingSlot::deserialize(deserializer)?;
-        let role = raw.validated_role("PairingParticipantDependency.role")?;
-        raw.reject_optional("depends_on.pairings")?;
-        Ok(Self {
-            name: raw.name,
-            tag: raw.tag,
-            role,
-            link_id: raw.link_id,
-            sha256: raw.sha256,
-            cardinality: raw.cardinality.unwrap_or_default(),
-        })
-    }
-}
-
-impl<'de> Deserialize<'de> for PairingObserverDependency {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let raw = RawPairingSlot::deserialize(deserializer)?;
-        let role = raw.validated_role("PairingObserverDependency.role")?;
-        raw.reject_optional("depends_on.pairing_observers")?;
-        Ok(Self {
-            name: raw.name,
-            tag: raw.tag,
-            role,
-            link_id: raw.link_id,
-            sha256: raw.sha256,
-            cardinality: raw.cardinality.unwrap_or_default(),
-        })
     }
 }
 
@@ -2040,28 +1846,62 @@ impl<'de> Deserialize<'de> for DaemonTargetDependency {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "RawDependsOn")]
 pub struct DependsOn {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub nodes: Vec<NodeDependency>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub contracts: Vec<ContractDependency>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub daemon: Vec<DaemonTargetDependency>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub pairings: Vec<PairingParticipantDependency>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub pairing_observers: Vec<PairingObserverDependency>,
+}
+
+/// The `depends_on` section as written. `pairings` and `pairing_observers`
+/// are read only to refuse them by name.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawDependsOn {
+    #[serde(default)]
+    nodes: Vec<NodeDependency>,
+    #[serde(default)]
+    contracts: Vec<ContractDependency>,
+    #[serde(default)]
+    daemon: Vec<DaemonTargetDependency>,
+    #[serde(default, deserialize_with = "deserialize_present")]
+    pairings: Option<()>,
+    #[serde(default, deserialize_with = "deserialize_present")]
+    pairing_observers: Option<()>,
+}
+
+impl TryFrom<RawDependsOn> for DependsOn {
+    type Error = String;
+
+    fn try_from(raw: RawDependsOn) -> Result<Self, String> {
+        for (section, present) in [
+            ("pairings", raw.pairings),
+            ("pairing_observers", raw.pairing_observers),
+        ] {
+            if present.is_some() {
+                return Err(crate::error::StructuredError::PairingSection {
+                    section: section.to_owned(),
+                }
+                .json5_message());
+            }
+        }
+        Ok(Self {
+            nodes: raw.nodes,
+            contracts: raw.contracts,
+            daemon: raw.daemon,
+        })
+    }
 }
 
 impl DependsOn {
     /// Every slot `link_id` of every list, in list order: nodes, contracts,
-    /// daemon targets, pairings, pairing observers. The lists share one
-    /// `link_id` namespace with `manifest.implements`.
+    /// daemon targets. The lists share one `link_id` namespace with
+    /// `manifest.implements`.
     pub fn link_ids(&self) -> impl Iterator<Item = &str> {
-        self.producer_slots()
-            .map(|(link_id, _)| link_id)
-            .chain(self.pairing_link_ids())
+        self.producer_slots().map(|(link_id, _)| link_id)
     }
 
     /// The slots whose producers the daemon binds, each with the size of its
@@ -2089,16 +1929,6 @@ impl DependsOn {
     pub fn binds_endpoints(&self, link_id: &str) -> bool {
         self.contracts.iter().any(|dep| dep.link_id == link_id)
             || self.daemon.iter().any(|dep| dep.link_id == link_id)
-    }
-
-    /// Every pairing slot `link_id`, participants first then observers. The two
-    /// lists share one `link_id` namespace with the rest of `depends_on`, so
-    /// namespace-wide rules read them together.
-    pub fn pairing_link_ids(&self) -> impl Iterator<Item = &str> {
-        self.pairings
-            .iter()
-            .map(|p| p.link_id.as_str())
-            .chain(self.pairing_observers.iter().map(|o| o.link_id.as_str()))
     }
 }
 
@@ -2394,67 +2224,37 @@ pub struct Manifest {
 }
 
 impl Manifest {
-    /// Every reference of the manifest to a contract or a pairing document,
-    /// in manifest order: `implements`, `depends_on.contracts`,
-    /// `depends_on.pairings`, `depends_on.pairing_observers`. A document that
-    /// two slots name comes once for each slot. A `depends_on.daemon` entry
-    /// is not a reference: the document of a daemon interface is compiled
-    /// into peppy, and nothing pins or fetches it.
-    pub fn document_references(&self) -> impl Iterator<Item = DocumentReference<'_>> {
-        use DocumentKind::{Contract, Pairing};
-        let depends_on = self.depends_on.as_ref();
+    /// Every reference of the manifest to a contract, in manifest order:
+    /// `implements`, `depends_on.contracts`. A contract that two slots name
+    /// comes once for each slot. A `depends_on.daemon` entry is not a
+    /// reference: the document of a daemon interface is compiled into peppy,
+    /// and nothing pins or fetches it.
+    pub fn contract_references(&self) -> impl Iterator<Item = ContractReference<'_>> {
         let implements = self
             .implements
             .iter()
-            .map(|e| DocumentReference::new(Contract, &e.name, &e.tag, e.sha256.as_deref()));
-        let contracts = depends_on.into_iter().flat_map(|d| {
-            d.contracts
-                .iter()
-                .map(|c| DocumentReference::new(Contract, &c.name, &c.tag, c.sha256.as_deref()))
-        });
-        let pairings =
-            depends_on.into_iter().flat_map(|d| {
-                d.pairings
-                    .iter()
-                    .map(|p| DocumentReference::new(Pairing, &p.name, &p.tag, p.sha256.as_deref()))
-                    .chain(d.pairing_observers.iter().map(|o| {
-                        DocumentReference::new(Pairing, &o.name, &o.tag, o.sha256.as_deref())
-                    }))
-            });
-        implements.chain(contracts).chain(pairings)
+            .map(|e| ContractReference::new(&e.name, &e.tag, e.sha256.as_deref()));
+        let contracts = self
+            .depends_on
+            .iter()
+            .flat_map(|d| d.contracts.iter())
+            .map(|c| ContractReference::new(&c.name, &c.tag, c.sha256.as_deref()));
+        implements.chain(contracts)
     }
 }
 
-/// The kind of a document that a manifest names.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum DocumentKind {
-    Contract,
-    Pairing,
-}
-
-impl fmt::Display for DocumentKind {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Contract => "contract",
-            Self::Pairing => "pairing",
-        })
-    }
-}
-
-/// One reference of a manifest to a document: its kind, its name, its tag
-/// and the optional `sha256` pin that the author wrote for it.
+/// One reference of a manifest to a contract: its name, its tag and the
+/// optional `sha256` pin that the author wrote for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DocumentReference<'a> {
-    pub kind: DocumentKind,
+pub struct ContractReference<'a> {
     pub name: &'a str,
     pub tag: &'a str,
     pub sha256: Option<&'a str>,
 }
 
-impl<'a> DocumentReference<'a> {
-    fn new(kind: DocumentKind, name: &'a Name, tag: &'a str, sha256: Option<&'a str>) -> Self {
+impl<'a> ContractReference<'a> {
+    fn new(name: &'a Name, tag: &'a str, sha256: Option<&'a str>) -> Self {
         Self {
-            kind,
             name: name.as_str(),
             tag,
             sha256,
@@ -2646,7 +2446,7 @@ impl Interfaces {
 
     /// The natively-declared entries of `topics.emits`: the node owns these
     /// shapes. Document-backed entries are skipped: their shapes live in the
-    /// contract or pairing document the entry's slot resolves to.
+    /// contract the entry's slot resolves to.
     pub fn native_emits(&self) -> impl Iterator<Item = &NativeEmittedTopic> {
         self.emitted_topics().iter().filter_map(|e| e.as_native())
     }
@@ -2665,11 +2465,12 @@ impl Interfaces {
 
     /// Every document-backed produced entry across the three sections,
     /// tagged as the [`LinkedMember`] of the section it is declared under:
-    /// the single traversal for the `manifest.implements` resolution and
-    /// coverage checks, and for the pairing emit-coverage check.
+    /// the single traversal for the resolution and the coverage checks of the
+    /// contracts.
     ///
-    /// Both slot kinds are yielded: callers that care about only one
-    /// partition the stream by looking each `link_id` up in the manifest.
+    /// The entries of both slot kinds are yielded, `manifest.implements` and
+    /// `depends_on.contracts`: callers that care about only one partition the
+    /// stream by looking each `link_id` up in the manifest.
     pub fn linked_entries(&self) -> impl Iterator<Item = LinkedMember<'_>> {
         let topics = self
             .emitted_topics()
@@ -2839,8 +2640,7 @@ mod tests {
         assert!(
             error.to_string().contains(
                 "consumed topic `video_stream` (link_id `camera`) must not carry `retention`: \
-                 the topic's producer declares it, in its `topics.emits` entry or its contract, \
-                 and a pairing topic is live only"
+                 the topic's producer declares it, in its `topics.emits` entry or its contract"
             ),
             "{error}"
         );
@@ -2860,7 +2660,7 @@ mod tests {
             error.to_string().contains(
                 "consumed topic `video_stream` (link_id `camera`) must not carry `rate_hz`: \
                  the topic's producer declares the rate at which it publishes, in its \
-                 `topics.emits` entry, its contract or its pairing"
+                 `topics.emits` entry or its contract"
             ),
             "{error}"
         );
@@ -3632,8 +3432,8 @@ mod tests {
         assert_eq!(deps.contracts[0].link_id, "camera");
     }
 
-    /// `cardinality` parses on all four slot kinds that take it, with the
-    /// same values and the same default of `one` when omitted.
+    /// `cardinality` parses on both slot kinds that take it, with the same
+    /// values and the same default of `one` when omitted.
     #[test]
     fn depends_on_cardinality_parses_on_every_slot_kind() {
         let json5 = r#"{
@@ -3644,15 +3444,6 @@ mod tests {
             contracts: [
                 { name: "uvc_camera", tag: "v1", link_id: "camera", cardinality: "zero_or_more" },
                 { name: "depth_camera", tag: "v1", link_id: "depth", cardinality: "one" }
-            ],
-            pairings: [
-                { name: "arm_link", tag: "v1", role: "arm", link_id: "controllers", cardinality: "zero_or_more" },
-                { name: "arm_link", tag: "v1", role: "controller", link_id: "arm" }
-            ],
-            pairing_observers: [
-                { name: "arm_link", tag: "v1", role: "arm", link_id: "watched", cardinality: "one_or_more" },
-                { name: "arm_link", tag: "v1", role: "arm", link_id: "spare", cardinality: "zero_or_more" },
-                { name: "arm_link", tag: "v1", role: "arm", link_id: "sole" }
             ]
         }"#;
         let deps: DependsOn = json5::from_str(json5).expect("should parse");
@@ -3664,25 +3455,6 @@ mod tests {
         );
         assert_eq!(deps.contracts[0].cardinality, Cardinality::ZeroOrMore);
         assert_eq!(deps.contracts[1].cardinality, Cardinality::One);
-        assert_eq!(deps.pairings[0].cardinality, Cardinality::ZeroOrMore);
-        assert_eq!(
-            deps.pairings[1].cardinality,
-            Cardinality::One,
-            "a participant slot that omits cardinality holds exactly one pair"
-        );
-        assert_eq!(
-            deps.pairing_observers[0].cardinality,
-            Cardinality::OneOrMore
-        );
-        assert_eq!(
-            deps.pairing_observers[1].cardinality,
-            Cardinality::ZeroOrMore
-        );
-        assert_eq!(
-            deps.pairing_observers[2].cardinality,
-            Cardinality::One,
-            "an observer that omits cardinality observes exactly one pairing"
-        );
     }
 
     /// Only defined spellings parse, on every slot kind that takes the key.
@@ -3700,58 +3472,14 @@ mod tests {
                 json5::from_str::<DependsOn>(&contract_json5).is_err(),
                 "cardinality `{value}` should be rejected on a contract slot"
             );
-
-            let observer_json5 = format!(
-                r#"{{
-                    pairing_observers: [
-                        {{ name: "arm_link", tag: "v1", role: "arm", link_id: "watch", cardinality: "{value}" }}
-                    ]
-                }}"#
-            );
-            assert!(
-                json5::from_str::<DependsOn>(&observer_json5).is_err(),
-                "cardinality `{value}` should be rejected on an observer slot"
-            );
-
-            let participant_json5 = format!(
-                r#"{{
-                    pairings: [
-                        {{ name: "arm_link", tag: "v1", role: "controller", link_id: "arm", cardinality: "{value}" }}
-                    ]
-                }}"#
-            );
-            assert!(
-                json5::from_str::<DependsOn>(&participant_json5).is_err(),
-                "cardinality `{value}` should be rejected on a participant slot"
-            );
         }
     }
 
-    /// `zero_or_one` sizes any slot that takes at most one source or peer,
-    /// whichever list declares it: an observer slot, a participant slot, a
-    /// `depends_on.nodes` slot and a `depends_on.contracts` slot all parse it
-    /// into the same variant.
+    /// `zero_or_one` sizes any slot that takes at most one source, whichever
+    /// list declares it: a `depends_on.nodes` slot and a
+    /// `depends_on.contracts` slot parse it into the same variant.
     #[test]
     fn zero_or_one_parses_on_every_slot_kind_that_carries_a_cardinality() {
-        let participant_json5 = r#"{
-            pairings: [
-                { name: "arm_link", tag: "v1", role: "controller", link_id: "arm", cardinality: "zero_or_one" }
-            ]
-        }"#;
-        let deps: DependsOn = json5::from_str(participant_json5).expect("should parse");
-        assert_eq!(deps.pairings[0].cardinality, Cardinality::ZeroOrOne);
-
-        let observer_json5 = r#"{
-            pairing_observers: [
-                { name: "arm_link", tag: "v1", role: "arm", link_id: "watch", cardinality: "zero_or_one" }
-            ]
-        }"#;
-        let deps: DependsOn = json5::from_str(observer_json5).expect("should parse");
-        assert_eq!(
-            deps.pairing_observers[0].cardinality,
-            Cardinality::ZeroOrOne
-        );
-
         let node_json5 = r#"{ nodes: [ { name: "arm", tag: "v1", link_id: "arm", cardinality: "zero_or_one" } ] }"#;
         let deps: DependsOn = json5::from_str(node_json5).expect("should parse");
         assert_eq!(deps.nodes[0].cardinality, Cardinality::ZeroOrOne);
@@ -3761,19 +3489,9 @@ mod tests {
         assert_eq!(deps.contracts[0].cardinality, Cardinality::ZeroOrOne);
     }
 
-    /// `zero_or_one` is not the default, so it round-trips explicitly, and the
-    /// observer accessor shape follows `is_scalar` rather than `is_one`.
+    /// The accessor shape follows `is_scalar` rather than `is_one`.
     #[test]
-    fn zero_or_one_round_trips_and_is_scalar_shaped() {
-        let slot: PairingObserverDependency = json5::from_str(
-            r#"{ name: "arm_link", tag: "v1", role: "arm", link_id: "watch", cardinality: "zero_or_one" }"#,
-        )
-        .unwrap();
-        let serialized = json5::to_string(&slot).unwrap();
-        assert_eq!(json5_value(&serialized)["cardinality"], "zero_or_one");
-        let reparsed: PairingObserverDependency = json5::from_str(&serialized).unwrap();
-        assert_eq!(reparsed.cardinality, Cardinality::ZeroOrOne);
-
+    fn zero_or_one_is_scalar_shaped_and_admits_none() {
         assert!(Cardinality::ZeroOrOne.is_scalar());
         assert!(Cardinality::One.is_scalar());
         assert!(!Cardinality::OneOrMore.is_scalar());
@@ -3788,23 +3506,7 @@ mod tests {
         );
         assert!(Cardinality::ZeroOrOne.admits(0) && Cardinality::ZeroOrOne.admits(1));
         assert!(!Cardinality::ZeroOrOne.admits(2));
-
-        // A seed is sized by the ceiling alone, which is what separates a slot
-        // whose whole set is known up front from a pairing slot whose pairs
-        // arrive after it starts.
-        assert!(
-            !Cardinality::OneOrMore.admits(0),
-            "a whole set of none does not satisfy a floor of one"
-        );
-        assert!(
-            Cardinality::OneOrMore.admits_pairs(0),
-            "a floored pairing slot still seeds empty and is paired after Running"
-        );
-        assert!(Cardinality::One.admits_pairs(0) && Cardinality::One.admits_pairs(1));
-        assert!(
-            !Cardinality::One.admits_pairs(2),
-            "a scalar slot cannot seed two pairs whatever the floor"
-        );
+        assert!(!Cardinality::OneOrMore.admits(0));
     }
 
     /// An omitted cardinality is not serialized (existing manifests stay
@@ -3836,163 +3538,32 @@ mod tests {
         assert_eq!(json5_value(&serialized)["cardinality"], "zero_or_one");
         let reparsed: NodeDependency = json5::from_str(&serialized).unwrap();
         assert_eq!(reparsed.cardinality, Cardinality::ZeroOrOne);
-
-        let default_observer: PairingObserverDependency =
-            json5::from_str(r#"{ name: "arm_link", tag: "v1", role: "arm", link_id: "watch" }"#)
-                .unwrap();
-        let serialized = json5::to_string(&default_observer).unwrap();
-        assert!(
-            !serialized.contains("cardinality"),
-            "default cardinality must not be serialized on an observer: {serialized}"
-        );
-
-        let multi_observer: PairingObserverDependency = json5::from_str(
-            r#"{ name: "arm_link", tag: "v1", role: "arm", link_id: "watch", cardinality: "zero_or_more" }"#,
-        )
-        .unwrap();
-        let serialized = json5::to_string(&multi_observer).unwrap();
-        assert_eq!(json5_value(&serialized)["cardinality"], "zero_or_more");
-        let reparsed: PairingObserverDependency = json5::from_str(&serialized).unwrap();
-        assert_eq!(reparsed.cardinality, Cardinality::ZeroOrMore);
     }
 
-    /// An `optional` key on either pairing slot kind is a manifest error with
-    /// a targeted message naming the spelling that says "may run empty".
+    /// A manifest that writes a pairing section, whatever it holds, is sent to
+    /// the two-way contracts.
     #[test]
-    fn optional_is_rejected_on_both_pairing_slot_kinds() {
-        for value in ["true", "false"] {
-            for (list, section, link_id) in [
-                ("pairings", "depends_on.pairings", "arm"),
-                ("pairing_observers", "depends_on.pairing_observers", "watch"),
+    fn a_pairing_section_is_refused_by_name() {
+        for section in ["pairings", "pairing_observers"] {
+            for value in [
+                "[]",
+                "null",
+                r#"[{ name: "arm_link", tag: "v1", role: "arm", link_id: "controller" }]"#,
             ] {
-                let role = if list == "pairings" {
-                    "controller"
-                } else {
-                    "arm"
-                };
-                let json5 = format!(
-                    r#"{{
-                        {list}: [
-                            {{ name: "arm_link", tag: "v1", role: "{role}", link_id: "{link_id}", optional: {value} }}
-                        ]
-                    }}"#
+                let error = ParsingError::from(
+                    json5::from_str::<DependsOn>(&format!("{{ {section}: {value} }}"))
+                        .expect_err("a pairing section is refused"),
                 );
-                let parsing_err = ParsingError::from(
-                    json5::from_str::<DependsOn>(&json5)
-                        .expect_err("optional on a pairing slot must be rejected"),
-                );
-                let ParsingError::OptionalOnPairingSlot {
-                    link_id: got_link_id,
-                    section: got_section,
-                } = &parsing_err
-                else {
-                    panic!("expected OptionalOnPairingSlot, got {parsing_err:?}");
-                };
+                assert_matches!(&error, ParsingError::PairingSection { section: named } if named == section);
                 assert_eq!(
-                    (got_link_id.as_str(), got_section.as_str()),
-                    (link_id, section)
-                );
-                let msg = parsing_err.to_string();
-                assert!(
-                    msg.contains(r#"cardinality: "zero_or_one""#),
-                    "message should name the spelling to use: {msg}"
+                    error.to_string(),
+                    format!(
+                        "A node manifest has no `depends_on.{section}` section: {}",
+                        crate::consts::PAIRING_REPLACEMENT
+                    )
                 );
             }
         }
-
-        // Other unknown keys still get the plain unknown-field rejection.
-        let other_unknown = r#"{
-            pairings: [
-                { name: "arm_link", tag: "v1", role: "controller", link_id: "arm", extra: true }
-            ]
-        }"#;
-        json5::from_str::<DependsOn>(other_unknown).unwrap_err();
-
-        // A well-formed pairing entry still parses.
-        let valid = r#"{
-            pairings: [
-                { name: "arm_link", tag: "v1", role: "controller", link_id: "arm" }
-            ]
-        }"#;
-        let deps: DependsOn = json5::from_str(valid).expect("valid pairing should parse");
-        assert_eq!(deps.pairings[0].role, "controller");
-    }
-
-    /// Which list an entry lives in is the whole participant/observer
-    /// discriminator, and both lists carry the same `role` key naming the role
-    /// played or observed. Both round-trip through serialization back to the
-    /// same flat shape.
-    #[test]
-    fn slot_kind_is_selected_by_the_depends_on_list() {
-        let json5 = r#"{
-            pairings: [
-                { name: "arm_link", tag: "v1", role: "controller", link_id: "arm" }
-            ],
-            pairing_observers: [
-                { name: "arm_link", tag: "v1", role: "arm", link_id: "observed_arm" }
-            ]
-        }"#;
-        let deps: DependsOn = json5::from_str(json5).expect("both lists should parse");
-
-        assert_eq!(deps.pairings[0].role, "controller");
-        assert_eq!(deps.pairings[0].link_id, "arm");
-        assert_eq!(deps.pairing_observers[0].role, "arm");
-        assert_eq!(deps.pairing_observers[0].link_id, "observed_arm");
-        assert_eq!(
-            deps.pairing_link_ids().collect::<Vec<_>>(),
-            ["arm", "observed_arm"],
-            "pairing_link_ids must cover both lists, participants first"
-        );
-
-        // Serialization stays flat and keeps each entry in its own list, so
-        // manifests round-trip byte-identically.
-        let serialized = json5::to_string(&deps).expect("serialize");
-        let reparsed: DependsOn = json5::from_str(&serialized).expect("round-trip");
-        assert_eq!(reparsed.pairings[0].role, "controller");
-        assert_eq!(reparsed.pairing_observers[0].role, "arm");
-    }
-
-    /// `role` is required on both slot kinds, and gets a targeted error rather
-    /// than serde's generic missing-field message.
-    #[test]
-    fn pairing_entry_requires_a_role() {
-        for json5 in [
-            r#"{ pairings: [ { name: "arm_link", tag: "v1", link_id: "x" } ] }"#,
-            r#"{ pairing_observers: [ { name: "arm_link", tag: "v1", link_id: "x" } ] }"#,
-        ] {
-            let err = ParsingError::from(
-                json5::from_str::<DependsOn>(json5).expect_err("a missing role must be rejected"),
-            );
-            assert_matches!(&err, ParsingError::PairingSlotMissingRole { link_id } if link_id == "x",
-                "expected PairingSlotMissingRole, got {err:?}"
-            );
-        }
-    }
-
-    /// An omitted `cardinality` is the default and is not serialized, so a
-    /// manifest that never mentions the key round-trips byte-identical; an
-    /// explicit one survives the round trip.
-    #[test]
-    fn participant_cardinality_serialization_round_trip() {
-        let sole: PairingParticipantDependency = json5::from_str(
-            r#"{ name: "arm_link", tag: "v1", role: "controller", link_id: "arm" }"#,
-        )
-        .unwrap();
-        assert_eq!(sole.cardinality, Cardinality::One);
-        let serialized = json5::to_string(&sole).unwrap();
-        assert!(
-            !serialized.contains("cardinality"),
-            "the default cardinality must not be serialized: {serialized}"
-        );
-
-        let many: PairingParticipantDependency = json5::from_str(
-            r#"{ name: "arm_link", tag: "v1", role: "arm", link_id: "controllers", cardinality: "zero_or_more" }"#,
-        )
-        .unwrap();
-        let serialized = json5::to_string(&many).unwrap();
-        assert_eq!(json5_value(&serialized)["cardinality"], "zero_or_more");
-        let reparsed: PairingParticipantDependency = json5::from_str(&serialized).unwrap();
-        assert_eq!(reparsed.cardinality, Cardinality::ZeroOrMore);
     }
 
     #[test]
