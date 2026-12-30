@@ -63,9 +63,38 @@ pub fn resetting_restart_backoff() -> RestartBackoff {
 /// count, stay inside it.
 pub const RESET_WINDOW: Duration = Duration::from_secs(1);
 
-/// The shell body of a test process that runs until SIGTERM and then exits
-/// 0.
-pub const EXIT_CLEANLY_ON_TERM: &str = "trap 'exit 0' TERM; while true; do sleep 0.2; done";
+/// The file by which a test process reports that it is set up, in its working
+/// directory: the daemon gives each start of an instance a new one.
+const SET_UP: &str = "set_up";
+
+/// The shell command by which a test process reports to [`wait_for_set_up`]
+/// that it ran the commands before this one.
+pub fn report_set_up() -> String {
+    format!(": > {SET_UP}")
+}
+
+/// Waits until the process of `instance_id` ran [`report_set_up`]: an
+/// instance is `running` once its probes answer, which the mocks can do
+/// before its shell runs its first command.
+pub fn wait_for_set_up(peppy_dirs: &PeppyDirs, instance_id: &str) {
+    let report = peppy_dirs.instances_dir().join(instance_id).join(SET_UP);
+    poll_file(&report, |_| Some(()));
+}
+
+/// The shell body of a test process that handles SIGTERM with `action`, the
+/// argument of `trap`, and runs until a signal ends it. SIGTERM ends a shell
+/// that has not run its `trap`, so the process is set up once it did.
+pub fn handle_term(action: &str) -> String {
+    format!(
+        "trap '{action}' TERM; {}; while true; do sleep 0.2; done",
+        report_set_up()
+    )
+}
+
+/// [`handle_term`] for a process that exits 0 on SIGTERM.
+pub fn exit_cleanly_on_term() -> String {
+    handle_term("exit 0")
+}
 
 /// The `framework` entry of a test manifest, `framework: <block>,`, or
 /// nothing.
@@ -74,7 +103,8 @@ pub fn framework_entry(framework: Option<&str>) -> String {
 }
 
 /// The shell command that copies a process's runtime config to
-/// `<dumps>/<pid>.json5`.
+/// `<dumps>/<pid>.json5`. A test reads the copy before it kills the process:
+/// a shell killed before it ran the command leaves none.
 pub fn dump_runtime_config(dumps: &Path) -> String {
     format!(
         r#"cp "$PEPPY_RUNTIME_CONFIG" '{}/'$$.json5"#,

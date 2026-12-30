@@ -13,6 +13,7 @@ use common::{
 };
 use config::failure_kind::PeppyFailureKind;
 use config::runtime::Name as NodeName;
+use core_node::test_support::{exit_cleanly_on_term, wait_for_set_up};
 use core_node_api::InstanceState;
 use core_node_api::encoding::{NodeRunFeedback, NodeRunResult};
 use daemon_config::consts::DEFAULT_ALPINE_BASE_IMAGE;
@@ -1777,11 +1778,12 @@ async fn listen_for_node_run_marks_node_finished_when_its_process_exits_cleanly(
             },
             execution: {
                 language: "rust",
-                run_cmd: ["sh", "-c", "trap 'exit 0' TERM; while true; do sleep 0.2; done"]
+                run_cmd: ["sh", "-c", "{EXIT_CLEANLY_ON_TERM}"]
             }
         }"#
     .replace("{TARGET_NODE_NAME}", TARGET_NODE_NAME)
-    .replace("{TARGET_NODE_TAG}", TARGET_NODE_TAG);
+    .replace("{TARGET_NODE_TAG}", TARGET_NODE_TAG)
+    .replace("{EXIT_CLEANLY_ON_TERM}", &exit_cleanly_on_term());
 
     let temp_dir = create_node_config_dir(&peppy_json5);
 
@@ -1821,6 +1823,7 @@ async fn listen_for_node_run_marks_node_finished_when_its_process_exits_cleanly(
         "instance should be Running after a successful start"
     );
 
+    wait_for_set_up(&started.peppy_dirs, TARGET_INSTANCE_ID);
     // Trigger a clean self-exit: SIGTERM fires the trap, which exits 0. The
     // health mock stays alive, so the terminal transition can only be driven by
     // the exit watcher observing the cleanly-exited process, not by a probe.

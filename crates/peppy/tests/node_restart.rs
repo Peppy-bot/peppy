@@ -12,8 +12,8 @@ use config::node::{Cardinality, RestartOrigin, RestartPolicy};
 use config::runtime::{BoundProducers, CopyName, Name};
 use core_node::RestartBackoff;
 use core_node::test_support::{
-    EXIT_CLEANLY_ON_TERM, dump_runtime_config, framework_entry, instant_restart_backoff,
-    parked_restart_backoff, poll_file, signal_process,
+    dump_runtime_config, exit_cleanly_on_term, framework_entry, instant_restart_backoff,
+    parked_restart_backoff, poll_file, signal_process, wait_for_set_up,
 };
 use core_node_api::{ExitCause, InstanceState, SerializedInstance, SerializedNodeGraph};
 use daemon_config::consts::PeppyDirs;
@@ -92,7 +92,7 @@ fn pidfile_node(name: &str, pidfile: &Path, framework: Option<&str>) -> String {
 
 /// A node whose process records its pid to `pidfile` and exits 0 on SIGTERM.
 fn trap_exit_node(name: &str, pidfile: &Path, framework: Option<&str>) -> String {
-    pidfile_node_running(name, pidfile, framework, EXIT_CLEANLY_ON_TERM)
+    pidfile_node_running(name, pidfile, framework, &exit_cleanly_on_term())
 }
 
 /// A node whose process records its pid to `pidfile` and then runs `body`.
@@ -536,6 +536,7 @@ async fn node_run_max_restarts_flag() {
     publisher
         .execute(&h.ctx)
         .expect("a clock publisher takes a policy like any instance");
+    let publisher_pid = read_pid(&pidfile);
     let info = node_info(&h, "capped").await;
     assert!(
         info.contains(
@@ -559,7 +560,7 @@ async fn node_run_max_restarts_flag() {
         ),
         "{info}"
     );
-    let mut pid = read_pid(&pidfile);
+    let mut pid = wait_for_new_pid(&h, &pidfile, publisher_pid).await;
     for restarts in 1..=2 {
         kill(pid);
         wait_for_restarts(&h, "capped_inst", restarts).await;
@@ -793,6 +794,7 @@ async fn three_levels_resolve_as_documented() {
         kill(read_pid(&pid_dir.path().join(format!("{node}.pid"))));
         wait_for_restarts(&h, id, 1).await;
     }
+    wait_for_set_up(&peppy_dirs(&h), "manifest_inst");
     terminate(read_pid(&pid_dir.path().join("by_manifest.pid")));
     wait_for_state(&h, "manifest_inst", InstanceState::Finished).await;
     let finished = instance(&h, "manifest_inst").await;
@@ -962,11 +964,26 @@ async fn a_copy_removed_during_the_wait_is_absent_after_the_restart() {
     .expect("binding_update mock");
     launch(&h, &launcher).expect("stack launch");
     assert_eq!(arms_of(&h).await, ["alpha_arm_inst", "bravo_arm_inst"]);
+    let arms_in_config = |pid: u32| -> Vec<String> {
+        let arms =
+            dumped_config(dumps.path(), pid)["node_instance"]["slot_bindings"]["arms"].clone();
+        serde_json::from_value::<BoundProducers>(arms)
+            .expect("the hub's runtime config binds its arms")
+            .iter()
+            .map(|member| member.producer.instance_id.clone())
+            .collect()
+    };
+    let first_hub = read_pid(&hub_pidfile);
+    assert_eq!(
+        arms_in_config(first_hub),
+        ["alpha_arm_inst", "bravo_arm_inst"],
+        "the first hub started bound to both copies"
+    );
 
     // Restarts are held off while the test acts on the waiting instance, as
     // a removal holds them, so the wait lasts as long as the test needs.
     let hold = h.serve.hold_restarts();
-    kill(read_pid(&hub_pidfile));
+    kill(first_hub);
     wait_for_state(&h, "hub_inst", InstanceState::Restarting).await;
     let err = join(&h, "real", "charlie").expect_err("joining grows a restarting instance's set");
     assert!(
@@ -998,25 +1015,10 @@ async fn a_copy_removed_during_the_wait_is_absent_after_the_restart() {
         "the slot forgets the copy"
     );
 
-    let first_hub = read_pid(&hub_pidfile);
     drop(hold);
     wait_for_restarts(&h, "hub_inst", 1).await;
     assert_eq!(arms_of(&h).await, ["bravo_arm_inst"]);
     let second_hub = wait_for_new_pid(&h, &hub_pidfile, first_hub).await;
-    let arms_in_config = |pid: u32| -> Vec<String> {
-        let arms =
-            dumped_config(dumps.path(), pid)["node_instance"]["slot_bindings"]["arms"].clone();
-        serde_json::from_value::<BoundProducers>(arms)
-            .expect("the hub's runtime config binds its arms")
-            .iter()
-            .map(|member| member.producer.instance_id.clone())
-            .collect()
-    };
-    assert_eq!(
-        arms_in_config(first_hub),
-        ["alpha_arm_inst", "bravo_arm_inst"],
-        "the first hub started bound to both copies"
-    );
     assert_eq!(
         arms_in_config(second_hub),
         ["bravo_arm_inst"],

@@ -7,6 +7,7 @@ use super::{
 };
 use config::node::RestartRequest;
 use config::runtime::{Name, NodeInstancePlan};
+use core_node::test_support::wait_for_set_up;
 use core_node_api::InstanceState;
 use core_node_api::encoding::NodeRunResult;
 
@@ -71,6 +72,20 @@ pub(crate) async fn run(
         .completed()
         .pid
         .expect("a started instance has a pid")
+}
+
+/// [`run`] of a node whose process runs
+/// [`report_set_up`](core_node::test_support::report_set_up), which returns
+/// once it did.
+pub(crate) async fn run_until_set_up(
+    started: &StartedCoreNode,
+    name: &str,
+    instance_id: &str,
+    restart: RestartRequest,
+) -> u32 {
+    let pid = run(started, name, instance_id, restart).await;
+    wait_for_set_up(&started.peppy_dirs, instance_id);
+    pid
 }
 
 /// `instance_id` as a [`Name`].

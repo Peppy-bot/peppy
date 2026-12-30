@@ -18,9 +18,9 @@ use common::{
     AbortOnDrop, CALLER_INSTANCE_ID, GOAL_TIMEOUT, GoalEnd, Mock, RESULT_TIMEOUT, StartedCoreNode,
     TEST_NODE_TAG, TIMEOUTS, WAIT, always, assert_failure, mocks, name, never, node_service_mock,
     on_failure, peer_daemon_service, poll_until, poll_until_explained, run, run_plan,
-    run_plan_with_env, send_node_add_and_wait_with_force, send_node_add_then_build, stack_log,
-    start_core_node_on_manual_time, state_of, wait_for_state, wait_for_supervision_end,
-    write_peppy_json5,
+    run_plan_with_env, run_until_set_up, send_node_add_and_wait_with_force,
+    send_node_add_then_build, stack_log, start_core_node_on_manual_time, state_of, wait_for_state,
+    wait_for_supervision_end, write_peppy_json5,
 };
 use config::failure_kind::PeppyFailureKind;
 use config::node::{RestartDeclaration, RestartOrigin, RestartPolicy, RestartRequest};
@@ -29,8 +29,9 @@ use config::runtime::{
     NodeInstancePlan, ProducerRef,
 };
 use core_node::test_support::{
-    EXIT_CLEANLY_ON_TERM, dump_runtime_config, framework_entry, instant_restart_backoff,
-    parked_restart_backoff, poll_file, signal_process,
+    dump_runtime_config, exit_cleanly_on_term, framework_entry, handle_term,
+    instant_restart_backoff, parked_restart_backoff, poll_file, report_set_up, signal_process,
+    wait_for_set_up,
 };
 use core_node::{HealthMonitorPolicy, ManualTime, ReserveOutcome, RestartBackoff, TimeSource};
 use core_node_api::encoding::{
@@ -88,8 +89,9 @@ const PROBES_TO_THE_KILL: usize = KILL_AFTER_SECS as usize;
 const DEFAULT_GRACE_SECS: u64 = config::peppy_config::DEFAULT_SHUTDOWN_GRACE_SECS;
 /// A process that runs until it is killed.
 const SLEEPER: &str = r#"["sleep", "300"]"#;
-/// A node whose process ignores SIGTERM.
-const IGNORES_TERM: &str = r#"["sh", "-c", "trap '' TERM; while true; do sleep 0.2; done"]"#;
+/// The shell command of a child that ignores SIGTERM, for a node process to
+/// fork. No test sends the child a SIGTERM, so it reports no set-up.
+const TERM_IGNORING_CHILD: &str = "sh -c 'trap \"\" TERM; while true; do sleep 0.2; done'";
 /// The shortest grace the daemon takes (`lifecycle.shutdown_grace_secs` is
 /// at least 1), which the tests whose nodes outlast a force-kill deadline run
 /// under.
@@ -144,7 +146,12 @@ async fn wait_for_the_output_holder(holders: &std::path::Path, pid: u32) {
 
 /// A process that exits cleanly on SIGTERM.
 fn clean_on_term() -> String {
-    format!(r#"["sh", "-c", "{EXIT_CLEANLY_ON_TERM}"]"#)
+    shell(&exit_cleanly_on_term())
+}
+
+/// A process that ignores SIGTERM.
+fn ignores_term() -> String {
+    shell(&handle_term(""))
 }
 
 /// A daemon on manual time with the case's backoff, the test monitor and
@@ -693,6 +700,17 @@ async fn a_crash_under_on_failure_respawns_under_the_same_id() {
         .credential_path()
         .expect("a running instance has a key file")
         .to_path_buf();
+    let dump_path = |pid: u32, extension: &str| dumps.path().join(format!("{pid}.{extension}"));
+    let config_of = |pid: u32| -> serde_json::Value {
+        poll_file(&dump_path(pid, "json5"), |text| json5::from_str(text).ok())
+    };
+    // `echo` ends the probe with a newline.
+    let env_of = |pid: u32| -> String {
+        poll_file(&dump_path(pid, "env"), |text| {
+            text.ends_with('\n').then(|| text.trim().to_owned())
+        })
+    };
+    let (mut first_dump, first_env) = (config_of(first_pid), env_of(first_pid));
 
     // The first process dies unhealthy, so only the flip gives the next one
     // a healthy flag until its own monitor's first probe writes one.
@@ -798,25 +816,14 @@ async fn a_crash_under_on_failure_respawns_under_the_same_id() {
     // Both processes start from the same runtime config, arguments, slots
     // and clock alike, and the same environment; each start has a key file
     // of its own.
-    let dump_path = |pid: u32, extension: &str| dumps.path().join(format!("{pid}.{extension}"));
-    let config_of = |pid: u32| -> serde_json::Value {
-        poll_file(&dump_path(pid, "json5"), |text| json5::from_str(text).ok())
-    };
-    // `echo` ends the probe with a newline.
-    let env_of = |pid: u32| -> String {
-        poll_file(&dump_path(pid, "env"), |text| {
-            text.ends_with('\n').then(|| text.trim().to_owned())
-        })
-    };
-    let mut first_config = config_of(first_pid);
     assert_eq!(
-        first_config["node_instance"]["arguments"]["speed"],
+        first_dump["node_instance"]["arguments"]["speed"],
         serde_json::json!(3),
-        "{first_config}"
+        "{first_dump}"
     );
-    let mut second_config = config_of(second_pid);
-    let first_key = first_config["credential"].take();
-    let second_key = second_config["credential"].take();
+    let mut second_dump = config_of(second_pid);
+    let first_key = first_dump["credential"].take();
+    let second_key = second_dump["credential"].take();
     assert!(
         first_key.is_string() && second_key.is_string(),
         "{first_key} {second_key}"
@@ -825,9 +832,9 @@ async fn a_crash_under_on_failure_respawns_under_the_same_id() {
         first_key, second_key,
         "each start has a key file of its own"
     );
-    assert_eq!(second_config, first_config);
-    assert_eq!(env_of(first_pid), "steady");
-    assert_eq!(env_of(second_pid), env_of(first_pid));
+    assert_eq!(second_dump, first_dump);
+    assert_eq!(first_env, "steady");
+    assert_eq!(env_of(second_pid), first_env);
 
     // The new process is probed: dropping its health mock turns the slot's
     // fresh health flag, which only the new process's monitor holds.
@@ -849,7 +856,7 @@ async fn a_clean_exit_under_on_failure_stays_finished() {
     let started = daemon(instant_restart_backoff()).await;
     let _dir = add_node(&started, NODE, &clean_on_term(), None).await;
     let _mocks = mocks(&started, NODE, ID).await;
-    let pid = run(&started, NODE, ID, on_failure()).await;
+    let pid = run_until_set_up(&started, NODE, ID, on_failure()).await;
     signal_process(pid, "-TERM");
     wait_for_state(&started, ID, InstanceState::Finished).await;
     wait_for_supervision_end(&started, ID).await;
@@ -875,7 +882,7 @@ async fn always_respawns_a_clean_exit() {
     let started = daemon(instant_restart_backoff()).await;
     let _dir = add_node(&started, NODE, &clean_on_term(), None).await;
     let _mocks = mocks(&started, NODE, ID).await;
-    let pid = run(&started, NODE, ID, always()).await;
+    let pid = run_until_set_up(&started, NODE, ID, always()).await;
     signal_process(pid, "-TERM");
     wait_for_restarts(&started, ID, 1).await;
     let instance = serialized(&started, ID);
@@ -992,15 +999,16 @@ async fn a_respawn_that_dies_during_startup_schedules_the_next_attempt() {
     const ID: &str = "flaky_inst";
     let marker = TempDir::new().expect("marker dir");
     let marker_path = marker.path().join("fail");
-    let run_cmd = format!(
-        r#"["sh", "-c", "if [ -e {} ]; then echo boom >&2; exit 3; fi; exec sleep 300"]"#,
-        marker_path.display()
-    );
+    let run_cmd = shell(&format!(
+        "if [ -e {} ]; then echo boom >&2; exit 3; fi; {}; exec sleep 300",
+        marker_path.display(),
+        report_set_up()
+    ));
     let started = daemon(instant_restart_backoff()).await;
     let _dir = add_node(&started, NODE, &run_cmd, None).await;
     let ready = common::answer_ready_probe(&started, NODE, ID).await;
     let _health = common::answer_health_probes(&started, NODE, ID).await;
-    let pid = run(&started, NODE, ID, on_failure()).await;
+    let pid = run_until_set_up(&started, NODE, ID, on_failure()).await;
 
     // With no ready answer, the respawn sits in its ready wait and sees the
     // process exit there.
@@ -1298,8 +1306,8 @@ async fn a_forked_child_is_killed_on_self_exit_under_never() {
     const NODE: &str = "forker";
     const ID: &str = "forker_inst";
     let started = daemon(instant_restart_backoff()).await;
-    let run_cmd = r#"["sh", "-c", "sh -c 'trap \"\" TERM; while true; do sleep 0.2; done' & exec sleep 300"]"#;
-    let _dir = add_node(&started, NODE, run_cmd, None).await;
+    let run_cmd = shell(&format!("{TERM_IGNORING_CHILD} & exec sleep 300"));
+    let _dir = add_node(&started, NODE, &run_cmd, None).await;
     let _mocks = mocks(&started, NODE, ID).await;
     let pid = run(&started, NODE, ID, never()).await;
     wait_for_the_forked_child(pid).await;
@@ -1437,12 +1445,13 @@ async fn a_clock_publisher_restarts_on_its_domain_and_a_restarting_reader_waits_
     };
 
     let first_pid = serialized_pid(&started, PUBLISHER_ID);
+    let first_clock = clock_of(first_pid);
     signal_process(first_pid, "-9");
     pass_the_restart_wait(&started, PUBLISHER_ID, 1, 1).await;
     wait_for_restarts(&started, PUBLISHER_ID, 1).await;
     assert_eq!(
         clock_of(serialized_pid(&started, PUBLISHER_ID)),
-        clock_of(first_pid),
+        first_clock,
         "the restarted publisher publishes the lifetime it published"
     );
     let reader = serialized(&started, READER_ID);
@@ -2081,7 +2090,7 @@ async fn a_removal_whose_shutdown_fails_claims_nothing() {
     .expect("the shutdown service starts");
     let _lingering = AbortOnDrop(lingering_shutdown);
     let refusing = run(&started, NODE, REFUSING, always()).await;
-    run(&started, NODE, ANSWERING, always()).await;
+    run_until_set_up(&started, NODE, ANSWERING, always()).await;
     let lingering = run(&started, NODE, LINGERING, always()).await;
 
     let response = remove(&started, NODE, true).await;
@@ -2626,13 +2635,10 @@ async fn a_health_kill_is_a_failure_even_when_the_node_exits_cleanly() {
     // is seen to begin with SIGTERM.
     let marks = TempDir::new().expect("marks dir");
     let marker = marks.path().join("terminated");
-    let run_cmd = format!(
-        r#"["sh", "-c", "trap 'touch {}; exit 0' TERM; while true; do sleep 0.2; done"]"#,
-        marker.display()
-    );
+    let run_cmd = shell(&handle_term(&format!("touch {}; exit 0", marker.display())));
     let _dir = add_node(&started, NODE, &run_cmd, None).await;
     let (_ready, health) = mocks(&started, NODE, ID).await;
-    run(&started, NODE, ID, on_failure()).await;
+    run_until_set_up(&started, NODE, ID, on_failure()).await;
     drop(health);
     ticks(&started, PROBES_TO_THE_KILL - 1, 1).await;
     time(&started).advance(PROBE_INTERVAL);
@@ -2655,15 +2661,9 @@ async fn a_hung_instance_that_ignores_sigterm_is_killed_at_the_deadline() {
     const NODE: &str = "stubborn";
     const ID: &str = "stubborn_inst";
     let started = daemon_with(kill_monitor(), instant_restart_backoff(), SHORT_GRACE_SECS).await;
-    let _dir = add_node(
-        &started,
-        NODE,
-        r#"["sh", "-c", "trap '' TERM; exec sleep 300"]"#,
-        None,
-    )
-    .await;
+    let _dir = add_node(&started, NODE, &ignores_term(), None).await;
     let (_ready, health) = mocks(&started, NODE, ID).await;
-    let pid = run(&started, NODE, ID, on_failure()).await;
+    let pid = run_until_set_up(&started, NODE, ID, on_failure()).await;
     drop(health);
     ticks(&started, PROBES_TO_THE_KILL - 1, 1).await;
     time(&started).advance(PROBE_INTERVAL);
@@ -2909,8 +2909,8 @@ async fn a_removal_ends_what_it_stops_and_holds_restarts_off() {
         ExitOnShutdown::BeforeAnswer(slow_answers.clone()),
     )
     .await;
-    run(&started, NODE, QUICK, always()).await;
-    run(&started, NODE, SLOW, always()).await;
+    run_until_set_up(&started, NODE, QUICK, always()).await;
+    run_until_set_up(&started, NODE, SLOW, always()).await;
     let crashed_pid = run(&started, NODE, CRASHED, always()).await;
     signal_process(crashed_pid, "-9");
     let waiting = format!("restarting in {RESTART_WAIT_SECS} s (attempt 1)");
@@ -2941,6 +2941,8 @@ async fn a_removal_ends_what_it_stops_and_holds_restarts_off() {
         restart_due_during_the_removal
     );
     assert!(started.node_stack.find(NODE, TEST_NODE_TAG).is_none());
+    // The exit watcher writes the line of an exit after the state it gives.
+    wait_for_supervision_end(&started, QUICK).await;
     let quick = lines_for(&started, QUICK);
     assert!(
         quick
@@ -3017,10 +3019,10 @@ async fn a_removed_instance_takes_its_forked_child_with_it() {
     let started = daemon(instant_restart_backoff()).await;
     let handled = TempDir::new().expect("a marker dir");
     let marker = handled.path().join("handled");
-    let run_cmd = format!(
-        r#"["sh", "-c", "sh -c 'trap \"\" TERM; while true; do sleep 0.2; done' & trap 'touch {}; exit 0' TERM; while true; do sleep 0.2; done"]"#,
-        marker.display()
-    );
+    let run_cmd = shell(&format!(
+        "{TERM_IGNORING_CHILD} & {}",
+        handle_term(&format!("touch {}; exit 0", marker.display()))
+    ));
     let _dir = add_node(&started, NODE, &run_cmd, None).await;
     let _mocks = mocks(&started, NODE, ID).await;
     // The node exits after its answer, once the removal claimed it.
@@ -3032,7 +3034,7 @@ async fn a_removed_instance_takes_its_forked_child_with_it() {
         ExitOnShutdown::AfterAnswer(exits.clone()),
     )
     .await;
-    let pid = run(&started, NODE, ID, on_failure()).await;
+    let pid = run_until_set_up(&started, NODE, ID, on_failure()).await;
 
     let exit_once_claimed = async {
         wait_for_claim(&started, ID).await;
@@ -3099,6 +3101,7 @@ async fn a_removal_tells_its_instances_ends_together() {
             .await,
         );
         run_watched_by(&started, NODE, id, on_failure(), watcher, heard).await;
+        wait_for_set_up(&started.peppy_dirs, id);
     }
 
     let hear_both_then_acknowledge = async {
@@ -3125,8 +3128,8 @@ async fn a_removal_kills_what_does_not_exit_and_names_it() {
     const ANSWERING: &str = "stuck_answering_inst";
     const UNREACHABLE: &str = "stuck_unreachable_inst";
     let started = daemon_with(test_monitor(), instant_restart_backoff(), SHORT_GRACE_SECS).await;
-    let run_cmd = r#"["sh", "-c", "sh -c 'trap \"\" TERM; while true; do sleep 0.2; done' & trap '' TERM; while true; do sleep 0.2; done"]"#;
-    let _dir = add_node(&started, NODE, run_cmd, None).await;
+    let run_cmd = shell(&format!("{TERM_IGNORING_CHILD} & {}", handle_term("")));
+    let _dir = add_node(&started, NODE, &run_cmd, None).await;
     let _answering = mocks(&started, NODE, ANSWERING).await;
     let _unreachable = mocks(&started, NODE, UNREACHABLE).await;
     let _shutdown = exiting_on_shutdown(
@@ -3136,7 +3139,7 @@ async fn a_removal_kills_what_does_not_exit_and_names_it() {
         ExitOnShutdown::AfterAnswer(Releases::unlimited()),
     )
     .await;
-    let answering = run(&started, NODE, ANSWERING, on_failure()).await;
+    let answering = run_until_set_up(&started, NODE, ANSWERING, on_failure()).await;
     let unreachable = run(&started, NODE, UNREACHABLE, on_failure()).await;
 
     // A second before the deadline the removal has killed nothing; at the
@@ -3172,7 +3175,7 @@ async fn a_removal_waits_for_the_process_another_stop_ends() {
     const NODE: &str = "stopped_and_removed";
     const ID: &str = "stopped_and_removed_inst";
     let started = daemon_with(test_monitor(), instant_restart_backoff(), SHORT_GRACE_SECS).await;
-    let _dir = add_node(&started, NODE, IGNORES_TERM, None).await;
+    let _dir = add_node(&started, NODE, &ignores_term(), None).await;
     let _mocks = mocks(&started, NODE, ID).await;
     let pid = run(&started, NODE, ID, on_failure()).await;
 
@@ -3236,7 +3239,7 @@ async fn a_stop_joins_the_removal_that_claimed_its_process() {
     const NODE: &str = "removed_and_stopped";
     const ID: &str = "removed_and_stopped_inst";
     let started = daemon_with(test_monitor(), instant_restart_backoff(), SHORT_GRACE_SECS).await;
-    let _dir = add_node(&started, NODE, IGNORES_TERM, None).await;
+    let _dir = add_node(&started, NODE, &ignores_term(), None).await;
     let _mocks = mocks(&started, NODE, ID).await;
     let pid = run(&started, NODE, ID, on_failure()).await;
 
@@ -3395,7 +3398,7 @@ async fn a_restarts_start_that_fails_during_a_removal_is_cleared() {
     const RESTARTING: &str = "failing_restart_inst";
     let started = daemon_with(test_monitor(), instant_restart_backoff(), SHORT_GRACE_SECS).await;
     let (_watcher, mut heard) = watcher(&started, Releases::unlimited()).await;
-    let _dir = add_node(&started, NODE, IGNORES_TERM, None).await;
+    let _dir = add_node(&started, NODE, &ignores_term(), None).await;
     let _stuck_mocks = mocks(&started, NODE, STUCK).await;
     let stuck = run(&started, NODE, STUCK, on_failure()).await;
     let _health = common::answer_health_probes(&started, NODE, RESTARTING).await;
@@ -3443,7 +3446,7 @@ async fn a_first_start_that_commits_during_a_removal_keeps_the_node() {
     const STUCK: &str = "committing_start_stuck_inst";
     const LATE: &str = "committing_start_inst";
     let started = daemon_with(test_monitor(), instant_restart_backoff(), SHORT_GRACE_SECS).await;
-    let _dir = add_node(&started, NODE, IGNORES_TERM, None).await;
+    let _dir = add_node(&started, NODE, &ignores_term(), None).await;
     let _stuck_mocks = mocks(&started, NODE, STUCK).await;
     let stuck = run(&started, NODE, STUCK, on_failure()).await;
     let _health = common::answer_health_probes(&started, NODE, LATE).await;
