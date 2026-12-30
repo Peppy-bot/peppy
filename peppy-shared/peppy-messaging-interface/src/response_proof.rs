@@ -20,7 +20,6 @@ use crate::call_proof::{
     CallProof, CallSigner, ClientPublicKey, ProofDecodeError, Reader, SIGNATURE_LEN,
 };
 use crate::types::{Payload, TopicMessage};
-use crate::wire::honez_format::ServiceQueryAttachment;
 
 /// The first byte of an encoded proof.
 const PROOF_VERSION: u8 = 0x01;
@@ -144,14 +143,12 @@ pub(crate) struct SentCall {
 }
 
 impl SentCall {
-    /// The call that `attachment` proves, sent in `namespace`. `None` when the
-    /// call is not signed.
-    pub(crate) fn of(namespace: &str, attachment: &ServiceQueryAttachment) -> Option<Self> {
-        let proof = attachment.proof.as_ref()?;
-        Some(Self {
+    /// The call that `proof` signs, sent in `namespace`.
+    pub(crate) fn of(namespace: &str, proof: &CallProof) -> Self {
+        Self {
             namespace: namespace.to_owned(),
             signature: *proof.signature(),
-        })
+        }
     }
 
     /// The evidence of the reply `message` to this call, which carries
@@ -255,11 +252,7 @@ mod tests {
             },
             receiver,
         );
-        let attachment = ServiceQueryAttachment {
-            kind: ServiceQueryKind::UserRequest,
-            proof: Some(proof.clone()),
-        };
-        let sent = SentCall::of("ws-a", &attachment).expect("the call is signed");
+        let sent = SentCall::of("ws-a", &proof);
         (proof, sent)
     }
 
@@ -322,14 +315,5 @@ mod tests {
         let (remote, _) = call_for(CallReceiver::OtherMachine);
         assert!(ResponseSigning::answering(&signer(None), &remote).is_none());
         assert!(ResponseSigning::answering(&signer(Some(b"machine")), &remote).is_some());
-    }
-
-    #[test]
-    fn an_unsigned_call_gets_no_evidence() {
-        let attachment = ServiceQueryAttachment {
-            kind: ServiceQueryKind::UserRequest,
-            proof: None,
-        };
-        assert!(SentCall::of("ws-a", &attachment).is_none());
     }
 }

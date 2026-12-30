@@ -1,6 +1,5 @@
 use super::super::declared::DeclaredTopics;
 use super::super::error::{Error, Result};
-use super::super::response_proof::SentCall;
 use super::super::subscription_buffer::{
     Buffering, SubscriptionSink, queue_capacity, subscription_channel,
 };
@@ -379,15 +378,13 @@ impl MessengerBackend for MockAdapter {
         }
 
         let selector = HonezWireFormat::service_get_selector(sender);
-        let attachment = HonezWireFormat::service_get_selector_attachment(
+        let (attachment, sent) = HonezWireFormat::service_get_selector_attachment(
             sender,
             MOCK_NAMESPACE,
             &selector,
             kind,
             &payload,
         );
-        let sent = SentCall::of(MOCK_NAMESPACE, &attachment);
-        let attachment = attachment.encode();
         let timeout = service_query_lifetime(timeout);
 
         let (reply_tx, mut reply_rx): (MockReplySender, _) =
@@ -425,7 +422,7 @@ impl MessengerBackend for MockAdapter {
         let pump_task = tokio::spawn(async move {
             let _ = tokio::time::timeout(timeout, async move {
                 while let Some((message, attachment)) = reply_rx.recv().await {
-                    let reply = ServiceReply::received(message, attachment, sent.as_ref());
+                    let reply = ServiceReply::received(message, attachment, sent.as_deref());
                     if output_tx.send(reply).await.is_err() {
                         break;
                     }

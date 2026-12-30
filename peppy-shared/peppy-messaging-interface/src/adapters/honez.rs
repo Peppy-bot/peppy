@@ -31,7 +31,6 @@ use crate::honez_config::{
     DropWait, HonezConfigSpec, SessionMode, TlsConfig, connectable_host, peer_listen_endpoint,
     render_config,
 };
-use crate::response_proof::SentCall;
 #[cfg(feature = "router")]
 use crate::router_id::RouterId;
 use crate::subscription_buffer::{Buffering, queue_capacity, subscription_channel};
@@ -987,14 +986,13 @@ impl MessengerBackend for HonezAdapter {
         // vs Probe), and the proof of a signed call. The producer refuses
         // queries with no attachment, so a caller without one sees
         // ServiceUnreachable instead of a request misclassified as a default.
-        let attachment = HonezWireFormat::service_get_selector_attachment(
+        let (attachment, sent) = HonezWireFormat::service_get_selector_attachment(
             sender,
             open.namespace(),
             &selector,
             kind,
             &payload,
         );
-        let sent = SentCall::of(open.namespace(), &attachment);
 
         // The honez-side `.timeout(...)` is the query's wire lifetime, not
         // the caller's deadline; see `service_query_lifetime`.
@@ -1023,7 +1021,7 @@ impl MessengerBackend for HonezAdapter {
         open.session
             .get(&selector)
             .payload(payload.into_zbytes())
-            .attachment(attachment.encode())
+            .attachment(attachment)
             .target(honez::query::QueryTarget::All)
             .consolidation(honez::query::ConsolidationMode::None)
             .accept_replies(honez::query::ReplyKeyExpr::Any)
@@ -1067,7 +1065,7 @@ impl MessengerBackend for HonezAdapter {
                 };
                 match TopicMessage::from_zbytes(key_expr, zbytes) {
                     Ok(message) => {
-                        let reply = ServiceReply::received(message, attachment, sent.as_ref());
+                        let reply = ServiceReply::received(message, attachment, sent.as_deref());
                         let _ = tx.try_send(reply);
                     }
                     Err(err) => {

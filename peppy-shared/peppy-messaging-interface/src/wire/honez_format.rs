@@ -8,7 +8,7 @@
 //! diverging this one.
 
 use crate::call_proof::{CallProof, ProofDecodeError, SignedCall};
-use crate::response_proof::ResponseProof;
+use crate::response_proof::{ResponseProof, SentCall};
 use crate::types::{ClientPresence, CoreNodePresence, Payload, PresenceScope};
 use crate::wire::{
     ActionWireReceiver, ActionWireSender, Segment, SenderTarget, ServiceKind, ServiceWireReceiver,
@@ -308,18 +308,20 @@ impl HonezWireFormat {
         })
     }
 
-    /// Caller-side attachment of a service query. Carries the request
+    /// Caller-side attachment bytes for a service query. Carries the request
     /// kind (`UserRequest` vs Probe) so probes can be discriminated from real
     /// requests without smuggling sentinels through the payload, and the
     /// proof of a call that `sender` signs: its signature covers `namespace`,
-    /// `selector`, `kind` and `payload`.
+    /// `selector`, `kind` and `payload`. A signed call comes back beside its
+    /// attachment, for the proofs of its responses; its box keeps the future
+    /// of a call small.
     pub(crate) fn service_get_selector_attachment(
         sender: &ServiceWireSender,
         namespace: &str,
         selector: &str,
         kind: ServiceQueryKind,
         payload: &Payload,
-    ) -> ServiceQueryAttachment {
+    ) -> (bytes::Bytes, Option<Box<SentCall>>) {
         let proof = sender.signing().map(|signing| {
             signing.prove(&SignedCall {
                 namespace,
@@ -328,7 +330,10 @@ impl HonezWireFormat {
                 payload: payload.as_bytes().as_ref(),
             })
         });
-        ServiceQueryAttachment { kind, proof }
+        let sent = proof
+            .as_ref()
+            .map(|proof| Box::new(SentCall::of(namespace, proof)));
+        (ServiceQueryAttachment { kind, proof }.encode(), sent)
     }
 
     // ─── Actions ──────────────────────────────────────────────────────────

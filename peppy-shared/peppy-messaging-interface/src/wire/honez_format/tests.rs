@@ -1226,15 +1226,15 @@ fn signed_sender(receiver: CallReceiver) -> (ServiceWireSender, ClientPublicKey)
 fn a_signed_call_carries_a_proof_that_the_receiver_verifies_against_the_key_expression_it_reads() {
     let (sender, key) = signed_sender(CallReceiver::OtherMachine);
     let selector = HonezWireFormat::service_get_selector(&sender);
-    let attachment = HonezWireFormat::service_get_selector_attachment(
+    let (attachment, sent) = HonezWireFormat::service_get_selector_attachment(
         &sender,
         "ws-a",
         &selector,
         ServiceQueryKind::UserRequest,
         &Payload::from_bytes(bytes::Bytes::from_static(b"payload")),
-    )
-    .encode();
+    );
 
+    assert!(sent.is_some(), "the caller keeps the call that it signed");
     let receiver = sample_sender_producer();
     let parsed = HonezWireFormat::parse_inbound_query(&receiver, &selector, &attachment)
         .expect("a signed query parses");
@@ -1264,18 +1264,18 @@ fn a_signed_call_carries_a_proof_that_the_receiver_verifies_against_the_key_expr
 fn an_unsigned_call_carries_no_proof() {
     let sender = sample_service_sender(ServiceKind::Service);
     let selector = HonezWireFormat::service_get_selector(&sender);
-    let attachment = HonezWireFormat::service_get_selector_attachment(
+    let (attachment, sent) = HonezWireFormat::service_get_selector_attachment(
         &sender,
         "ws-a",
         &selector,
         ServiceQueryKind::UserRequest,
         &Payload::from_bytes(bytes::Bytes::from_static(b"payload")),
-    )
-    .encode();
+    );
     assert_eq!(
         attachment.as_ref(),
         user_request_attachment_bytes().as_ref()
     );
+    assert!(sent.is_none(), "no response proves itself to the call");
     let receiver = sample_sender_producer();
     let parsed = HonezWireFormat::parse_inbound_query(&receiver, &selector, &attachment)
         .expect("an unsigned query parses");
@@ -1286,14 +1286,13 @@ fn an_unsigned_call_carries_no_proof() {
 fn service_query_attachment_decode_rejects_a_proof_that_does_not_decode() {
     let (sender, _) = signed_sender(CallReceiver::ThisMachine);
     let selector = HonezWireFormat::service_get_selector(&sender);
-    let attachment = HonezWireFormat::service_get_selector_attachment(
+    let (attachment, _) = HonezWireFormat::service_get_selector_attachment(
         &sender,
         "ws-a",
         &selector,
         ServiceQueryKind::UserRequest,
         &Payload::from_bytes(bytes::Bytes::new()),
-    )
-    .encode();
+    );
     let cut = &attachment[..attachment.len() - 1];
     assert_matches!(
         ServiceQueryAttachment::decode(cut),
