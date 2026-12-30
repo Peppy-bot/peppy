@@ -187,7 +187,7 @@ impl CoreNodeRunner {
         core_node_done: watch::Sender<bool>,
         log_export: LogExport,
         machine_certificate: Option<peppy_machine_proof::MachineCertificate>,
-    ) -> Self {
+    ) -> std::io::Result<Self> {
         let node_arguments = CoreNodeArguments {
             node_startup_timeout,
             default_setup_timeout,
@@ -227,8 +227,8 @@ impl CoreNodeRunner {
             log_exporter: log_export.exporter(),
             machine_certificate,
             held_launch_values,
-        });
-        Self {
+        })?;
+        Ok(Self {
             core_node,
             messenger,
             messaging_ready,
@@ -236,7 +236,7 @@ impl CoreNodeRunner {
             serve_teardown_token,
             core_node_done,
             log_export,
-        }
+        })
     }
 
     pub(crate) fn node_name(&self) -> &str {

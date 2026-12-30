@@ -302,6 +302,11 @@ impl PeppyDirs {
         self.root.join("bin")
     }
 
+    /// The last range reserved for write turns and contract processes.
+    pub fn write_epoch_path(&self) -> PathBuf {
+        self.root.join("write_epoch")
+    }
+
     /// The halt of the stack, while the stack is halted: the daemon writes
     /// it at `robot_leases.halt` and removes it at `robot_leases.clear_halt`,
     /// so the halt stays after a restart of the daemon, and a clear of a

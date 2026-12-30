@@ -108,7 +108,8 @@ impl Project {
             log_exporter: log_export::LogExporter::disabled(),
             machine_certificate: Some(machine),
             held_launch_values: LaunchValues::default(),
-        });
+        })
+        .expect("reserve the daemon's write epoch");
         let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
         let boot = tokio::spawn(async move { daemon.start_with_ready(Some(ready_tx)).await });
         ready_rx.await.expect("the daemon starts");

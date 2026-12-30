@@ -9,7 +9,7 @@
 //! reader waits for none of that: [`WriteAuthority::keep_settled`] tells the
 //! device that it has a reader.
 
-use super::book::{EndpointGroupOffer, Link, WriteBook, turn_ended};
+use super::book::{EndpointGroupOffer, Link, WriteBook, WriteEpoch, turn_ended};
 use config::node::WriteAccess;
 use config::runtime::{EndpointRef, Name};
 use config::write_access::{
@@ -138,9 +138,7 @@ impl Unsettled {
 }
 
 impl<P: WritePorts> WriteAuthority<P> {
-    /// The authority of the daemon that started at `epoch`, in milliseconds
-    /// since the Unix epoch.
-    pub fn new(epoch: u64, ports: P) -> Self {
+    pub fn new(epoch: WriteEpoch, ports: P) -> Self {
         Self {
             ports,
             book: Mutex::new(WriteBook::new(epoch)),
@@ -291,7 +289,17 @@ impl<P: WritePorts> WriteAuthority<P> {
             if let Some(refusal) = refusal {
                 return book.answer(endpoint, writer, attempt, refusal);
             }
-            book.grant(endpoint, writer, WriteAccess::OnDemand, Some(attempt))
+            match book.grant(endpoint, writer, WriteAccess::OnDemand, Some(attempt)) {
+                Ok(turn) => turn,
+                Err(reason) => {
+                    return book.answer(
+                        endpoint,
+                        writer,
+                        attempt,
+                        WriteAcquireResponse::Refused(reason),
+                    );
+                }
+            }
         };
 
         let installed = self.settle(&mut progress, endpoint).await;
@@ -679,13 +687,19 @@ impl<P: WritePorts> WriteAuthority<P> {
         writer: &WriterRef,
         admitted_at: u64,
     ) -> Result<(), String> {
-        {
+        let grant = {
             let mut book = self.book();
             if book.offered_at(endpoint) == Some(admitted_at) {
-                book.grant(endpoint, writer, WriteAccess::WhileLinked, None);
+                book.grant(endpoint, writer, WriteAccess::WhileLinked, None)
+                    .map(|_| ())
+            } else {
+                Ok(())
             }
-        }
-        let installed = self.settle(progress, endpoint).await;
+        };
+        let installed = match grant {
+            Ok(()) => self.settle(progress, endpoint).await,
+            Err(reason) => Err(reason),
+        };
         if installed.is_err() {
             self.book().unlink(endpoint, writer);
             self.settle_or_warn(progress, endpoint).await;

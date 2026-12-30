@@ -255,8 +255,7 @@ impl Standing {
 /// What is true of an endpoint, as the daemon of the device states it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct EndpointState {
-    /// The start of the daemon that states it. Two states of one epoch are
-    /// ordered by their sequence; two states of two epochs are not ordered.
+    /// States of this device order by daemon start, then by sequence.
     pub epoch: u64,
     pub sequence: u64,
     /// The group of endpoints of the device that the state is about, counted

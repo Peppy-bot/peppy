@@ -56,11 +56,11 @@ impl BootedCoreNode {
         let root = tempfile::tempdir().expect("tempdir");
         let messenger = create_mock_messenger().await;
         let presence_handle = MessengerHandle::from_shared(Arc::clone(&messenger));
-        let core_node = Arc::new(CoreNode::new(test_core_node_config(
+        let core_node = Arc::new(test_core_node(
             messenger,
             Some(core_node_name),
             PeppyDirs::new(root.path()),
-        )));
+        ));
 
         let boot = Arc::clone(&core_node);
         let (ready_tx, ready_rx) = oneshot::channel();
@@ -120,14 +120,12 @@ fn test_node_arguments() -> CoreNodeArguments {
     }
 }
 
-/// Builds a `CoreNodeConfig` for the constructor tests; the cases differ only in
-/// the messenger, the explicit name, and the dirs.
-fn test_core_node_config(
+fn test_core_node(
     messenger: Arc<Mutex<Messenger>>,
     node_name: Option<&str>,
     peppy_dirs: PeppyDirs,
-) -> CoreNodeConfig {
-    CoreNodeConfig {
+) -> CoreNode {
+    CoreNode::new(CoreNodeConfig {
         messenger,
         node_name: node_name.map(str::to_string),
         arguments: test_node_arguments(),
@@ -140,7 +138,8 @@ fn test_core_node_config(
         log_exporter: log_export::LogExporter::disabled(),
         machine_certificate: None,
         held_launch_values: daemon_config::launcher::LaunchValues::default(),
-    }
+    })
+    .expect("reserve the daemon's write epoch")
 }
 
 /// Verifies that the core node is configured to run in-process, not as a spawned
@@ -148,12 +147,9 @@ fn test_core_node_config(
 #[tokio::test]
 async fn core_node_execution_has_no_run_cmd_and_no_container() {
     let messenger = create_mock_messenger().await;
-    let peppy_dirs = PeppyDirs::new(std::env::temp_dir());
-    let core_node = CoreNode::new(test_core_node_config(
-        messenger,
-        Some("test_core_node"),
-        peppy_dirs,
-    ));
+    let root = tempfile::tempdir().unwrap();
+    let peppy_dirs = PeppyDirs::new(root.path());
+    let core_node = test_core_node(messenger, Some("test_core_node"), peppy_dirs);
 
     let execution = &core_node.node_config().execution;
     assert!(
@@ -171,18 +167,11 @@ async fn core_node_execution_has_no_run_cmd_and_no_container() {
 /// the same machine must produce the same name.
 #[tokio::test]
 async fn core_node_default_name_is_deterministic_and_machine_uid_based() {
-    let peppy_dirs = PeppyDirs::new(std::env::temp_dir());
+    let root = tempfile::tempdir().unwrap();
+    let peppy_dirs = PeppyDirs::new(root.path());
 
-    let a = CoreNode::new(test_core_node_config(
-        create_mock_messenger().await,
-        None,
-        peppy_dirs.clone(),
-    ));
-    let b = CoreNode::new(test_core_node_config(
-        create_mock_messenger().await,
-        None,
-        peppy_dirs,
-    ));
+    let a = test_core_node(create_mock_messenger().await, None, peppy_dirs.clone());
+    let b = test_core_node(create_mock_messenger().await, None, peppy_dirs);
 
     let name_a = a.node_config().manifest.name.as_str();
     let name_b = b.node_config().manifest.name.as_str();
@@ -204,12 +193,9 @@ async fn core_node_default_name_is_deterministic_and_machine_uid_based() {
 #[tokio::test]
 async fn core_node_explicit_name_overrides_machine_uid() {
     let messenger = create_mock_messenger().await;
-    let peppy_dirs = PeppyDirs::new(std::env::temp_dir());
-    let core_node = CoreNode::new(test_core_node_config(
-        messenger,
-        Some("custom_name"),
-        peppy_dirs,
-    ));
+    let root = tempfile::tempdir().unwrap();
+    let peppy_dirs = PeppyDirs::new(root.path());
+    let core_node = test_core_node(messenger, Some("custom_name"), peppy_dirs);
     assert_eq!(
         core_node.node_config().manifest.name.as_str(),
         "custom_name"
@@ -266,11 +252,11 @@ async fn start_with_ready_rejects_a_second_start() {
     // The boot clears the instances dir and writes the repositories file, so
     // it runs on a root of its own.
     let root = tempfile::tempdir().expect("tempdir");
-    let core_node = Arc::new(CoreNode::new(test_core_node_config(
+    let core_node = Arc::new(test_core_node(
         create_mock_messenger().await,
         Some("dup_start_node"),
         PeppyDirs::new(root.path()),
-    )));
+    ));
 
     // Drive the first start on a task: it registers listeners then serves until
     // the session closes. The ready signal is a deterministic barrier: once it
@@ -313,11 +299,7 @@ async fn start_refuses_to_boot_when_name_already_claimed() {
     let marker = peppy_dirs.instances_dir().join("stale_instance");
     std::fs::create_dir_all(&marker).expect("pre-existing instances dir");
 
-    let core_node = CoreNode::new(test_core_node_config(
-        messenger,
-        Some("collision_node"),
-        peppy_dirs,
-    ));
+    let core_node = test_core_node(messenger, Some("collision_node"), peppy_dirs);
 
     let err = core_node
         .start_with_ready(None)
@@ -389,16 +371,16 @@ async fn simultaneous_daemons_with_same_derived_name_allow_exactly_one_claim() {
     let presence_handle = MessengerHandle::from_shared(Arc::clone(&messenger));
     let first_root = tempfile::tempdir().expect("first tempdir");
     let second_root = tempfile::tempdir().expect("second tempdir");
-    let first = Arc::new(CoreNode::new(test_core_node_config(
+    let first = Arc::new(test_core_node(
         Arc::clone(&messenger),
         None,
         PeppyDirs::new(first_root.path()),
-    )));
-    let second = Arc::new(CoreNode::new(test_core_node_config(
+    ));
+    let second = Arc::new(test_core_node(
         messenger,
         None,
         PeppyDirs::new(second_root.path()),
-    )));
+    ));
     let core_node_name = first.node_name().to_string();
     assert_eq!(second.node_name(), core_node_name);
 

@@ -393,9 +393,10 @@ pub fn serve(options: &ServeOptions) -> Result<()> {
 
 /// Reads the files of `dirs` that each start of the daemon reads before it
 /// serves, as that start reads them: `peppy_config.json5`, the platform
-/// enrollment and the certificate of this machine. Fails with the error that
-/// stops that start. As the daemon does, it writes the settings file when it
-/// is missing and adds the settings that the file does not have.
+/// enrollment, the certificate of this machine and the saved write epoch.
+/// It checks the next epoch without reserving it. As the daemon does, it writes
+/// the settings file when it is missing and adds the settings that the file
+/// does not have.
 ///
 /// It reads the `peppy_config.json5` of `dirs` and no `PEPPY_CONFIG`
 /// override: a service manager starts the daemon without one.
@@ -408,6 +409,7 @@ pub fn read_start_files(dirs: &PeppyDirs) -> Result<()> {
         enrollment.as_ref(),
         dirs,
     )?;
+    core_node::check_write_epoch(dirs)?;
     Ok(())
 }
 
@@ -551,6 +553,37 @@ fn wait_port_free(port: u16, deadline: Duration) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_checks_the_write_epoch_without_reserving_it() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = PeppyDirs::new(root.path());
+        let path = dirs.write_epoch_path();
+        read_start_files(&dirs).unwrap();
+        assert!(!path.exists());
+
+        let last = (u32::MAX - 1).to_le_bytes();
+        std::fs::write(&path, last).unwrap();
+        read_start_files(&dirs).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), last);
+
+        let refused = |reason: &str| {
+            let error = read_start_files(&dirs).unwrap_err().to_string();
+            assert!(error.contains(&path.display().to_string()), "{error}");
+            assert!(error.contains(reason), "{error}");
+        };
+        for (record, reason) in [
+            (b"bad".as_slice(), "Invalid write epoch"),
+            (&u32::MAX.to_le_bytes(), "Write epochs exhausted"),
+        ] {
+            std::fs::write(&path, record).unwrap();
+            refused(reason);
+            assert_eq!(std::fs::read(&path).unwrap(), record);
+        }
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        refused("Cannot access the write epoch");
+    }
 
     /// Every coordinator of this test process sees a shutdown signal that any
     /// test delivers to the process, so the tests that run a coordinator take

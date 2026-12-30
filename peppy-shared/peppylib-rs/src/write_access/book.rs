@@ -11,6 +11,7 @@ use config::write_access::{
 };
 use core_node_api::encoding::{EndpointOfferRequest, OfferedSlot, WriteAcquireResponse};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Link {
@@ -92,8 +93,8 @@ type GroupKey = (String, Option<Name>);
 /// The endpoints of one daemon.
 #[derive(Debug)]
 pub(super) struct WriteBook {
-    epoch: u64,
-    last_turn: u64,
+    epoch: WriteEpoch,
+    last_turn: u32,
     /// Counts the changes of every endpoint together.
     last_sequence: u64,
     endpoints: BTreeMap<ContractEndpoint, Endpoint>,
@@ -106,13 +107,10 @@ pub(super) struct WriteBook {
 }
 
 impl WriteBook {
-    /// An empty record of the daemon that started at `epoch`, in milliseconds
-    /// since the Unix epoch. The turns count up from it, so a turn of this
-    /// daemon is larger than each turn of its earlier starts.
-    pub(super) fn new(epoch: u64) -> Self {
+    pub(super) fn new(epoch: WriteEpoch) -> Self {
         Self {
             epoch,
-            last_turn: epoch,
+            last_turn: 0,
             last_sequence: 0,
             endpoints: BTreeMap::new(),
             running: BTreeSet::new(),
@@ -161,7 +159,7 @@ impl WriteBook {
     pub(super) fn state(&self, endpoint: &ContractEndpoint) -> EndpointState {
         let entry = self.get(endpoint);
         EndpointState {
-            epoch: self.epoch,
+            epoch: self.epoch.base(),
             sequence: entry.map_or(0, |entry| entry.sequence),
             group: self.offer_of(endpoint).map_or(0, |offer| offer.id),
             standing: self.standing(endpoint),
@@ -420,6 +418,13 @@ impl WriteBook {
         answer
     }
 
+    fn next_turn(&mut self) -> Result<TurnId, String> {
+        self.last_turn = self.last_turn.checked_add(1).ok_or_else(|| {
+            "The daemon has used all its turns. Run `peppy service stop` then `peppy service serve`.".to_owned()
+        })?;
+        Ok(TurnId::new(self.epoch.id(self.last_turn)).expect("turns start at one"))
+    }
+
     /// Gives `writer` a fresh turn, which takes the place of a turn that the
     /// same process still holds. The caller has checked that no other writer
     /// holds the endpoint.
@@ -429,9 +434,8 @@ impl WriteBook {
         writer: &WriterRef,
         access: WriteAccess,
         attempt: Option<u64>,
-    ) -> TurnId {
-        self.last_turn += 1;
-        let id = TurnId::new(self.last_turn).expect("the turns count up from above zero");
+    ) -> Result<TurnId, String> {
+        let id = self.next_turn()?;
         self.update(endpoint, |entry| {
             entry.held = Some(Held {
                 turn: WriteTurn {
@@ -442,7 +446,7 @@ impl WriteBook {
                 attempt,
             });
         });
-        id
+        Ok(id)
     }
 
     /// Ends the turn `id` alone.
@@ -588,23 +592,66 @@ pub(super) fn turn_ended(attempt: u64) -> WriteAcquireResponse {
     WriteAcquireResponse::Refused(format!("the turn of attempt {attempt} ended"))
 }
 
-/// The processes that one daemon starts, each counted once.
-#[derive(Debug)]
-pub struct ProcessCounter(std::sync::atomic::AtomicU64);
+/// One daemon start owns the high word of each turn and process ID.
+/// The low word counts from one and cannot carry into the next start.
+#[derive(Debug, Clone, Copy)]
+pub struct WriteEpoch(pub u32);
 
-impl ProcessCounter {
-    /// Counts up from `epoch`, the start of the daemon in milliseconds since
-    /// the Unix epoch, so that a process of this daemon differs from each one
-    /// of its earlier starts.
-    pub const fn starting_at(epoch: u64) -> Self {
-        Self(std::sync::atomic::AtomicU64::new(epoch))
+impl WriteEpoch {
+    pub fn base(self) -> u64 {
+        u64::from(self.0) << u32::BITS
     }
 
-    pub fn next(&self) -> ProcessId {
-        ProcessId(
-            self.0
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-                .wrapping_add(1),
-        )
+    fn id(self, count: u32) -> u64 {
+        self.base() | u64::from(count)
+    }
+
+    pub(super) fn contains(base: u64, turn: TurnId) -> bool {
+        (turn.get() & !u64::from(u32::MAX)) == base
+    }
+}
+
+/// The processes that one daemon starts, each counted once.
+#[derive(Debug)]
+pub struct ProcessCounter {
+    epoch: WriteEpoch,
+    last: AtomicU32,
+}
+
+impl ProcessCounter {
+    pub const fn new(epoch: WriteEpoch) -> Self {
+        Self {
+            epoch,
+            last: AtomicU32::new(0),
+        }
+    }
+
+    pub fn next(&self) -> Option<ProcessId> {
+        let previous = self
+            .last
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+                count.checked_add(1)
+            })
+            .ok()?;
+        Some(ProcessId(self.epoch.id(previous + 1)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn turn_and_process_counters_stop_at_the_end_of_their_range() {
+        let epoch = WriteEpoch(u32::MAX);
+        let mut book = WriteBook::new(epoch);
+        book.last_turn = u32::MAX - 1;
+        assert_eq!(book.next_turn().unwrap().get(), u64::MAX);
+        book.next_turn().unwrap_err();
+
+        let mut counter = ProcessCounter::new(epoch);
+        *counter.last.get_mut() = u32::MAX - 1;
+        assert_eq!(counter.next(), Some(ProcessId(u64::MAX)));
+        assert_eq!(counter.next(), None);
     }
 }
