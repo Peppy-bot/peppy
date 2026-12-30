@@ -63,6 +63,9 @@ struct Known {
     /// The latest turn that the follower has an answer about: every turn up
     /// to it that is not the one of `state` ended.
     latest: Option<TurnId>,
+    /// Repeated commands from another range share one answer without
+    /// advancing the last turn of the live daemon.
+    refused_other_epoch: Option<TurnId>,
     /// The request of [`Shared::asked`] that the last call to the daemon
     /// covers.
     covered: u64,
@@ -84,9 +87,10 @@ impl Known {
         if self.state.as_ref().and_then(EndpointState::turn_id) == Some(turn) {
             return Standing::Active;
         }
-        match self.latest {
-            Some(latest) if turn <= latest => Standing::Ended,
-            _ => Standing::Unknown,
+        if self.latest >= Some(turn) || self.refused_other_epoch == Some(turn) {
+            Standing::Ended
+        } else {
+            Standing::Unknown
         }
     }
 
@@ -118,11 +122,16 @@ impl Known {
     }
 
     fn replace(&mut self, state: EndpointState) {
-        self.latest = if self.version() > Some((state.epoch, state.sequence)) {
-            state.turn_id()
+        if self
+            .state
+            .as_ref()
+            .is_some_and(|held| held.epoch != state.epoch || held.sequence > state.sequence)
+        {
+            self.refused_other_epoch = None;
+            self.latest = state.turn_id();
         } else {
-            self.latest.max(state.turn_id())
-        };
+            self.latest = self.latest.max(state.turn_id());
+        }
         self.state = Some(state);
     }
 }
@@ -252,15 +261,21 @@ impl WriteFollow {
         };
         let active = known.standing(turn) == Standing::Active;
         let ended = known.answered && known.standing(turn) == Standing::Unknown;
+        let version = known.version();
         drop(known);
         if ended {
             shared.update(|known| {
+                if known.version() != version {
+                    return;
+                }
                 if known
                     .state
                     .as_ref()
                     .is_some_and(|state| WriteEpoch::contains(state.epoch, turn))
                 {
                     known.latest = known.latest.max(Some(turn));
+                } else {
+                    known.refused_other_epoch = Some(turn);
                 }
             });
         }

@@ -1222,7 +1222,10 @@ async fn a_live_daemon_with_a_lower_range_replaces_the_readers_and_writers_state
     tell.send(News::DaemonPresent).unwrap();
     turn.changed().await.unwrap();
     assert!(reader.is_active(first.turn()));
+    let asked = line.states_asked.load(Ordering::Relaxed);
     assert!(!reader.takes(previous.turn()).await);
+    assert!(!reader.takes(previous.turn()).await);
+    assert_eq!(line.states_asked.load(Ordering::Relaxed), asked + 1);
     first.release().await;
     let next = headset.acquire().await;
     assert!(reader.takes(next.turn()).await);
@@ -1514,6 +1517,13 @@ async fn a_reader_takes_the_commands_of_the_active_turn_alone() {
     let (news, _tell) = line.news(&base());
     let reader = WriteFollow::start(base(), Arc::new(Daemon(Arc::clone(&line))), news);
     assert!(reader.wait_asked().await);
+
+    // A reader can join after a restart, before the first grant.
+    let delayed = TurnId::new(EPOCH.base() - 1).unwrap();
+    let asked = line.states_asked.load(Ordering::Relaxed);
+    assert!(!reader.takes(delayed).await);
+    assert!(!reader.takes(delayed).await);
+    assert_eq!(line.states_asked.load(Ordering::Relaxed), asked + 1);
 
     // Every notice is lost, so each new turn is asked for.
     line.connected.send_replace(false);
