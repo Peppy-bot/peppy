@@ -605,6 +605,10 @@ impl WriteEpoch {
     fn id(self, count: u32) -> u64 {
         self.base() | u64::from(count)
     }
+
+    pub(super) fn contains(base: u64, turn: TurnId) -> bool {
+        (turn.get() & !u64::from(u32::MAX)) == base
+    }
 }
 
 /// The processes that one daemon starts, each counted once.

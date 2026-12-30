@@ -25,6 +25,7 @@ mod epoch;
 mod listen;
 mod processes;
 
+pub use epoch::check_write_epoch;
 pub(crate) use listen::{
     ContractLinkListener, answer_acquire, answer_consumer_linked, answer_free, answer_link,
     answer_offer, answer_release, answer_state, answer_unlink, answer_withdraw,

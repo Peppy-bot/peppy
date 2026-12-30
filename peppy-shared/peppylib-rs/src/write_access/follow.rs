@@ -1,6 +1,7 @@
 //! The state of one endpoint, as a process that does not run the device knows
 //! it.
 
+use super::book::WriteEpoch;
 use super::daemon::{DeviceDaemon, EndpointNews, News};
 use super::watch::WriterWatch;
 use crate::error::{Error, Result};
@@ -104,19 +105,24 @@ impl Known {
         false
     }
 
-    /// A delayed reply can arrive after a newer turn, even across a restart.
-    fn learn(&mut self, state: EndpointState) {
-        let overtaken = self
-            .state
-            .as_ref()
-            .is_some_and(|held| (held.epoch, held.sequence) > (state.epoch, state.sequence));
-        if !overtaken {
+    fn version(&self) -> Option<(u64, u64)> {
+        self.state.as_ref().map(|held| (held.epoch, held.sequence))
+    }
+
+    /// A fresh query can confirm a reset of the device's data directory.
+    /// A response overtaken by a grant cannot move the follower back.
+    fn confirm(&mut self, at_request: Option<(u64, u64)>, state: EndpointState) {
+        if self.version() == at_request || self.version() < Some((state.epoch, state.sequence)) {
             self.replace(state);
         }
     }
 
     fn replace(&mut self, state: EndpointState) {
-        self.latest = self.latest.max(state.turn_id());
+        self.latest = if self.version() > Some((state.epoch, state.sequence)) {
+            state.turn_id()
+        } else {
+            self.latest.max(state.turn_id())
+        };
         self.state = Some(state);
     }
 }
@@ -248,14 +254,38 @@ impl WriteFollow {
         let ended = known.answered && known.standing(turn) == Standing::Unknown;
         drop(known);
         if ended {
-            shared.update(|known| known.latest = known.latest.max(Some(turn)));
+            shared.update(|known| {
+                if known
+                    .state
+                    .as_ref()
+                    .is_some_and(|state| WriteEpoch::contains(state.epoch, turn))
+                {
+                    known.latest = known.latest.max(Some(turn));
+                }
+            });
         }
         active
     }
 
-    /// Takes a state that came with the answer to another call.
-    pub(super) fn learn(&self, state: EndpointState) {
-        self.follower.shared.update(|known| known.learn(state));
+    /// A grant can arrive after a later turn. Only a fresh query can confirm
+    /// that the device has restarted with a smaller range.
+    pub(super) fn learn(&self, state: EndpointState) -> bool {
+        let mut learned = false;
+        self.follower.shared.update(|known| {
+            if known.version() <= Some((state.epoch, state.sequence)) {
+                known.replace(state);
+                learned = true;
+            }
+        });
+        learned
+    }
+
+    pub(super) async fn refresh(&self, daemon: &dyn DeviceDaemon) -> Result<()> {
+        let shared = &self.follower.shared;
+        let at_request = shared.known.borrow().version();
+        let state = daemon.state(&shared.endpoint).await?;
+        shared.update(|known| known.confirm(at_request, state));
+        Ok(())
     }
 }
 
@@ -265,6 +295,7 @@ async fn follow(shared: Arc<Shared>, daemon: Arc<dyn DeviceDaemon>, mut news: im
     let mut asked = shared.asked.subscribe();
     loop {
         let request = *asked.borrow_and_update();
+        let at_request = shared.known.borrow().version();
         let answer = daemon.state(&shared.endpoint).await;
         if let Err(error) = &answer {
             tracing::debug!("who writes to {} is not known: {error}", shared.endpoint);
@@ -273,7 +304,7 @@ async fn follow(shared: Arc<Shared>, daemon: Arc<dyn DeviceDaemon>, mut news: im
             known.covered = request;
             known.answered = answer.is_ok();
             if let Ok(state) = answer {
-                known.learn(state);
+                known.confirm(at_request, state);
             }
         });
         loop {

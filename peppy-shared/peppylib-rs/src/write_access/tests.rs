@@ -1191,6 +1191,43 @@ async fn a_restart_invalidates_delayed_commands_and_a_reader_follows_the_new_tur
     assert!(reader.takes(current).await);
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_live_daemon_with_a_lower_range_replaces_the_readers_and_writers_state() {
+    let (world, old) = running_robot().await;
+    let headset = Commander::linked(&world, &old, "headset").await;
+    let previous = headset.acquire().await;
+    let line = Line::new(&world, &old);
+    let (news, tell) = line.news(&base());
+    let reader = WriteFollow::start(base(), Arc::new(Daemon(Arc::clone(&line))), news);
+    assert!(reader.wait_asked().await);
+    assert!(reader.is_active(previous.turn()));
+
+    let replacement = Arc::new(WriteAuthority::new(
+        WriteEpoch(EPOCH.0 - 1),
+        Ports(Arc::default()),
+    ));
+    replacement.device_up("backbone", &[base()]).await;
+    replacement
+        .link(&base(), &writer("headset"), ON_DEMAND)
+        .await
+        .unwrap();
+    *headset.line.authority.lock().unwrap() = Arc::clone(&replacement);
+    *line.authority.lock().unwrap() = replacement;
+    let first = headset.acquire().await;
+    assert!(first.turn() < previous.turn());
+    assert!(first.is_active());
+    assert!(!previous.is_active());
+
+    let mut turn = reader.turn();
+    tell.send(News::DaemonPresent).unwrap();
+    turn.changed().await.unwrap();
+    assert!(reader.is_active(first.turn()));
+    assert!(!reader.takes(previous.turn()).await);
+    first.release().await;
+    let next = headset.acquire().await;
+    assert!(reader.takes(next.turn()).await);
+}
+
 // ─── writers and readers ────────────────────────────────────────────────
 
 /// The daemon of the device as a writer or a reader reaches it.
