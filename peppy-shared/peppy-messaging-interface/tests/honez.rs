@@ -1326,6 +1326,67 @@ mod honez_tests {
         assert!(proof_verifies(&incoming, &key));
     }
 
+    /// A caller reads the reply on the key expression that the daemon signed:
+    /// honez adds the namespace of the session of the daemon and the session of
+    /// the caller takes it off again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_namespaced_caller_gets_evidence_that_verifies_from_a_signed_response() {
+        use pmi::{CallReceiver, CallSigning, ClientCredential, ClientKey, ResponseSigning};
+        use std::sync::Arc;
+
+        let _lock = HONEZ_SERIAL.lock().await;
+        let instance = HonezAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
+            .await
+            .expect("router");
+        let (receiver, sender, _) = signed_stack_reset_call();
+        let signer_with_proof = |machine_proof: &'static [u8]| {
+            let proof = Some(Bytes::from_static(machine_proof));
+            Arc::new(ClientCredential::new(ClientKey::generate(), proof).into_signer())
+        };
+        let sender = sender.signed(CallSigning::new(
+            signer_with_proof(b"caller"),
+            CallReceiver::OtherMachine,
+        ));
+
+        let daemon = open_peer(&instance.host, instance.port, Some("workspace-a")).await;
+        let queryable = daemon.listen_service(&receiver).await.expect("listen");
+        let client = open_peer(&instance.host, instance.port, Some("workspace-a")).await;
+        wait_for_queryable(&client, &receiver).await;
+
+        let mut replies = client
+            .call_service(
+                &sender,
+                Payload::from_bytes(Bytes::from_static(b"reset")),
+                pmi::ServiceQueryKind::UserRequest,
+                Some(RECV_TIMEOUT),
+            )
+            .await
+            .expect("call");
+        let incoming = crate::common::next_request(&queryable, "the signed call").await;
+        let daemon_signer = signer_with_proof(b"daemon");
+        let proof = incoming.proof.as_ref().expect("the call carries its proof");
+        let signing =
+            ResponseSigning::answering(&daemon_signer, proof).expect("the daemon signs its reply");
+        incoming
+            .token
+            .respond_signed_response(Payload::from_bytes(Bytes::from_static(b"done")), &signing)
+            .await
+            .expect("respond");
+
+        let reply = tokio::time::timeout(RECV_TIMEOUT, replies.rx.recv())
+            .await
+            .expect("the reply arrives")
+            .expect("the reply stream is open");
+        let (message, evidence) = reply.into_message_and_evidence();
+        assert_eq!(message.payload(), &Bytes::from_static(b"done"));
+        let evidence = evidence.expect("the reply carries evidence");
+        assert_eq!(evidence.namespace(), "workspace-a");
+        assert_eq!(evidence.core_node(), "cn-desk");
+        assert_eq!(evidence.instance_id(), "brave-otter-1234");
+        assert_eq!(evidence.machine_proof(), b"daemon");
+        assert!(evidence.is_signed_by(&daemon_signer.public_key()));
+    }
+
     /// A session keeps the namespace it opened with: after its adapter takes
     /// another namespace, the session still signs each call it makes, and
     /// reads each call it receives, with the namespace it opened with. The

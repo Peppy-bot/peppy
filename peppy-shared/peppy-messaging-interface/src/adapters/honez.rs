@@ -31,6 +31,7 @@ use crate::honez_config::{
     DropWait, HonezConfigSpec, SessionMode, TlsConfig, connectable_host, peer_listen_endpoint,
     render_config,
 };
+use crate::response_proof::SentCall;
 #[cfg(feature = "router")]
 use crate::router_id::RouterId;
 use crate::subscription_buffer::{Buffering, queue_capacity, subscription_channel};
@@ -993,6 +994,7 @@ impl MessengerBackend for HonezAdapter {
             kind,
             &payload,
         );
+        let sent = SentCall::of(open.namespace(), &attachment);
 
         // The honez-side `.timeout(...)` is the query's wire lifetime, not
         // the caller's deadline; see `service_query_lifetime`.
@@ -1021,7 +1023,7 @@ impl MessengerBackend for HonezAdapter {
         open.session
             .get(&selector)
             .payload(payload.into_zbytes())
-            .attachment(attachment)
+            .attachment(attachment.encode())
             .target(honez::query::QueryTarget::All)
             .consolidation(honez::query::ConsolidationMode::None)
             .accept_replies(honez::query::ReplyKeyExpr::Any)
@@ -1056,8 +1058,8 @@ impl MessengerBackend for HonezAdapter {
                 let attachment_bytes = sample
                     .attachment()
                     .map_or_default(|z| z.to_bytes());
-                let reply_kind = match ServiceReplyAttachment::decode(attachment_bytes.as_ref()) {
-                    Ok(a) => a.kind,
+                let attachment = match ServiceReplyAttachment::decode(attachment_bytes.as_ref()) {
+                    Ok(attachment) => attachment,
                     Err(err) => {
                         tracing::error!(%key_expr, %err, "dropping service reply with malformed attachment");
                         return;
@@ -1065,7 +1067,8 @@ impl MessengerBackend for HonezAdapter {
                 };
                 match TopicMessage::from_zbytes(key_expr, zbytes) {
                     Ok(message) => {
-                        let _ = tx.try_send(ServiceReply::new(message, reply_kind));
+                        let reply = ServiceReply::received(message, attachment, sent.as_ref());
+                        let _ = tx.try_send(reply);
                     }
                     Err(err) => {
                         tracing::error!(%key_expr, %err, "failed to parse service reply keyexpr");

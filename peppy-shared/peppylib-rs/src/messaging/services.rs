@@ -6,8 +6,9 @@ use crate::messaging::ProducerRef;
 use crate::runtime::{TaskHandle, spawn};
 use crate::types::{Message, Payload};
 use pmi::{
-    Failure, IncomingRequest, Messenger, ResponseToken, SenderTarget, ServedTarget, ServiceKind,
-    ServiceQueryKind, ServiceQueryable, ServiceWireReceiver, ServiceWireSender, TopicMessage,
+    CallSigner, Failure, IncomingRequest, Messenger, ResponseEvidence, ResponseSigning,
+    ResponseToken, SenderTarget, ServedTarget, ServiceKind, ServiceQueryKind, ServiceQueryable,
+    ServiceWireReceiver, ServiceWireSender, TopicMessage,
 };
 use std::{fmt, sync::Arc};
 use tokio::{
@@ -134,10 +135,14 @@ impl ServiceTarget<'_> {
 /// `call_check` is the check of the session that exposed the endpoint: when
 /// it has one, the endpoint runs it on each request before any handler reads
 /// the request, and answers a refused request with the failure of the check.
+///
+/// `signer` is the signer of the same session: when it has one, the endpoint
+/// signs its response to each call that carries a machine proof.
 pub struct ServiceEndpoint {
     queryable: ServiceQueryable,
     _messenger: Arc<Mutex<Messenger>>,
     call_check: Option<Arc<dyn CallCheck>>,
+    signer: Option<Arc<CallSigner>>,
     /// How long the service is served; `None` until its session closes.
     lifetime: Option<Lifetime>,
 }
@@ -158,11 +163,13 @@ impl ServiceEndpoint {
         messenger: Arc<Mutex<Messenger>>,
         queryable: ServiceQueryable,
         call_check: Option<Arc<dyn CallCheck>>,
+        signer: Option<Arc<CallSigner>>,
     ) -> Self {
         Self {
             queryable,
             _messenger: messenger,
             call_check,
+            signer,
             lifetime: None,
         }
     }
@@ -170,6 +177,11 @@ impl ServiceEndpoint {
     /// Ends the stream of requests with `lifetime`.
     pub(crate) fn end_with(&mut self, lifetime: Lifetime) {
         self.lifetime = Some(lifetime);
+    }
+
+    /// How the endpoint signs its response to `incoming`, when it signs it.
+    fn response_signing(&self, incoming: &IncomingRequest) -> Option<ResponseSigning> {
+        ResponseSigning::answering(self.signer.as_ref()?, incoming.proof.as_ref()?)
     }
 
     /// The verdict of the check of the endpoint on `incoming`: `Ok(None)`
@@ -199,18 +211,21 @@ impl ServiceEndpoint {
 #[derive(Debug)]
 pub struct ServiceResponder {
     token: ResponseToken,
+    signing: Option<ResponseSigning>,
 }
 
 impl ServiceResponder {
     /// Send the regular response payload for this request. The reply
     /// carries `ServiceReplyKind::Response` on the attachment; the
     /// payload bytes are opaque to the framework and round-trip
-    /// unchanged.
+    /// unchanged. A daemon signs its response to a call of another machine.
     pub async fn respond(self, payload: Payload) -> Result<()> {
-        self.token
-            .respond_response(payload.into_inner().into())
-            .await
-            .map_err(Error::PeppyMessagingInterface)
+        let payload = payload.into_inner().into();
+        match &self.signing {
+            Some(signing) => self.token.respond_signed_response(payload, signing).await,
+            None => self.token.respond_response(payload).await,
+        }
+        .map_err(Error::PeppyMessagingInterface)
     }
 
     /// Send an error reply: `failure` rides in the reply payload and the
@@ -237,7 +252,7 @@ impl ServiceEndpoint {
         &mut self,
     ) -> Result<Option<(ServiceRequestContext, ServiceResponder)>> {
         loop {
-            let (context, token) = match self.next_request().await {
+            let (context, responder) = match self.next_request().await {
                 Ok(request) => request,
                 Err(Error::ServiceRequestStreamClosed) => return Ok(None),
                 Err(err) => return Err(err),
@@ -247,7 +262,7 @@ impl ServiceEndpoint {
             // all) from ServiceTimeout (ACK but no handler response within
             // the timeout). The ACK kind lives on the reply attachment, so
             // the user payload is never touched.
-            if let Err(err) = token.respond_ack().await {
+            if let Err(err) = responder.token.respond_ack().await {
                 warn!(
                     %err,
                     request_id = %context.request_id(),
@@ -255,7 +270,7 @@ impl ServiceEndpoint {
                 );
                 continue;
             }
-            return Ok(Some((context, ServiceResponder { token })));
+            return Ok(Some((context, responder)));
         }
     }
 
@@ -323,7 +338,7 @@ impl ServiceEndpoint {
         }
     }
 
-    async fn next_request(&mut self) -> Result<(ServiceRequestContext, ResponseToken)> {
+    async fn next_request(&mut self) -> Result<(ServiceRequestContext, ServiceResponder)> {
         loop {
             let Some(incoming) = self.next_incoming().await else {
                 return Err(Error::ServiceRequestStreamClosed);
@@ -361,6 +376,10 @@ impl ServiceEndpoint {
                             continue;
                         }
                     };
+                    let responder = ServiceResponder {
+                        signing: self.response_signing(&incoming),
+                        token: incoming.token,
+                    };
                     let topic_message = TopicMessage::from_parts(
                         incoming.caller_core,
                         incoming.caller_inst,
@@ -370,7 +389,7 @@ impl ServiceEndpoint {
                     let request_id = generate_short_id("request");
                     let mut context = ServiceRequestContext::new(topic_message, request_id);
                     context.verified_caller = verified_caller;
-                    return Ok((context, incoming.token));
+                    return Ok((context, responder));
                 }
             }
         }
@@ -480,6 +499,37 @@ impl ServiceMessenger {
         request_payload: Payload,
         response_timeout: impl Into<Option<Duration>>,
     ) -> Result<Message> {
+        let (message, _) = Self::poll_with_evidence(
+            messenger,
+            bound_core_node,
+            as_instance_id,
+            to_target,
+            to_service_name,
+            target,
+            request_payload,
+            response_timeout,
+        )
+        .await?;
+        Ok(message)
+    }
+
+    /// As [`Self::poll`], with the evidence of the daemon that gave the
+    /// response. `None` when the responder does not sign it: a daemon signs
+    /// its response to a call that carries a machine proof, and nothing else.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the arguments are the segments of the wire address and the options of the call"
+    )]
+    pub async fn poll_with_evidence(
+        messenger: &MessengerHandle,
+        bound_core_node: &str,
+        as_instance_id: &str,
+        to_target: SenderTarget,
+        to_service_name: &str,
+        target: ServiceTarget<'_>,
+        request_payload: Payload,
+        response_timeout: impl Into<Option<Duration>>,
+    ) -> Result<(Message, Option<ResponseEvidence>)> {
         let response_timeout: Option<Duration> = response_timeout.into();
 
         let started_at = Instant::now();
@@ -507,7 +557,7 @@ impl ServiceMessenger {
             to_service_name,
         )?;
         messenger
-            .poll_service(
+            .poll_service_with_evidence(
                 &sender,
                 request_payload,
                 ServiceQueryKind::UserRequest,

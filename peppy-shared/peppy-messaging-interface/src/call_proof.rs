@@ -255,6 +255,16 @@ impl CallSigner {
         self.key.public_key()
     }
 
+    /// The machine proof of the key of this signer, when it has one.
+    pub(crate) fn machine_proof(&self) -> Option<&Bytes> {
+        self.machine_proof.as_ref()
+    }
+
+    /// The signature of `message` by the key of this signer.
+    pub(crate) fn sign(&self, message: &[u8]) -> [u8; SIGNATURE_LEN] {
+        self.key.sign(message)
+    }
+
     /// The proof of `call` for `receiver`, signed now with a new nonce.
     pub fn prove(&self, call: &SignedCall<'_>, receiver: CallReceiver) -> CallProof {
         let mut nonce = [0u8; NONCE_LEN];
@@ -378,6 +388,11 @@ impl CallProof {
         &self.nonce
     }
 
+    /// The signature of the call, which a signed response covers.
+    pub(crate) fn signature(&self) -> &[u8; SIGNATURE_LEN] {
+        &self.signature
+    }
+
     /// The machine proof of the key of the sender, which a call to the daemon
     /// of another machine carries.
     pub fn machine_proof(&self) -> Option<&Bytes> {
@@ -411,19 +426,17 @@ impl CallProof {
     }
 
     /// The proof encoded in `bytes`, which hold it whole and nothing after it.
-    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, CallProofDecodeError> {
-        let mut reader = Reader(bytes);
-        let version = reader.take::<1>()?[0];
-        if version != PROOF_VERSION {
-            return Err(CallProofDecodeError::UnknownVersion(version));
-        }
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, ProofDecodeError> {
+        let mut reader = Reader::new(bytes);
+        reader.take_version(PROOF_VERSION)?;
         let timestamp_ms = u64::from_be_bytes(reader.take::<8>()?);
         let nonce = reader.take::<NONCE_LEN>()?;
         let signature = reader.take::<SIGNATURE_LEN>()?;
         let machine_proof_len = u32::from_be_bytes(reader.take::<4>()?) as usize;
         let machine_proof = reader.take_slice(machine_proof_len)?;
-        if !reader.0.is_empty() {
-            return Err(CallProofDecodeError::TrailingBytes(reader.0.len()));
+        let trailing = reader.take_rest();
+        if !trailing.is_empty() {
+            return Err(ProofDecodeError::TrailingBytes(trailing.len()));
         }
         Ok(Self {
             timestamp_ms,
@@ -447,29 +460,47 @@ impl fmt::Debug for CallProof {
     }
 }
 
-/// Why the proof on the attachment of a query does not decode.
+/// Why the proof on the attachment of a query or of a reply does not decode.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum CallProofDecodeError {
-    #[error("the proof of the call is cut short")]
+pub enum ProofDecodeError {
+    #[error("the proof is cut short")]
     Truncated,
-    #[error("the proof of the call has the unknown version {0}")]
+    #[error("the proof has the unknown version {0}")]
     UnknownVersion(u8),
-    #[error("the proof of the call has {0} bytes after its end")]
+    #[error("the proof has {0} bytes after its end")]
     TrailingBytes(usize),
 }
 
 /// Reads the fields of an encoded proof in order.
-struct Reader<'a>(&'a [u8]);
+pub(crate) struct Reader<'a>(&'a [u8]);
 
 impl<'a> Reader<'a> {
-    fn take<const N: usize>(&mut self) -> Result<[u8; N], CallProofDecodeError> {
+    pub(crate) fn new(bytes: &'a [u8]) -> Self {
+        Self(bytes)
+    }
+
+    /// Reads the first byte, which must be `version`.
+    pub(crate) fn take_version(&mut self, version: u8) -> Result<(), ProofDecodeError> {
+        let [given] = self.take()?;
+        if given != version {
+            return Err(ProofDecodeError::UnknownVersion(given));
+        }
+        Ok(())
+    }
+
+    /// Every byte that is left.
+    pub(crate) fn take_rest(&mut self) -> &'a [u8] {
+        std::mem::take(&mut self.0)
+    }
+
+    pub(crate) fn take<const N: usize>(&mut self) -> Result<[u8; N], ProofDecodeError> {
         let field = self.take_slice(N)?;
         Ok(field.try_into().expect("the slice has N bytes"))
     }
 
-    fn take_slice(&mut self, len: usize) -> Result<&'a [u8], CallProofDecodeError> {
+    fn take_slice(&mut self, len: usize) -> Result<&'a [u8], ProofDecodeError> {
         if self.0.len() < len {
-            return Err(CallProofDecodeError::Truncated);
+            return Err(ProofDecodeError::Truncated);
         }
         let (field, rest) = self.0.split_at(len);
         self.0 = rest;
@@ -573,19 +604,19 @@ mod tests {
 
             assert_eq!(
                 CallProof::decode(&encoded[..encoded.len() - 1]),
-                Err(CallProofDecodeError::Truncated)
+                Err(ProofDecodeError::Truncated)
             );
             let mut longer = encoded.clone();
             longer.push(0);
             assert_eq!(
                 CallProof::decode(&longer),
-                Err(CallProofDecodeError::TrailingBytes(1))
+                Err(ProofDecodeError::TrailingBytes(1))
             );
             let mut versioned = encoded;
             versioned[0] = 9;
             assert_eq!(
                 CallProof::decode(&versioned),
-                Err(CallProofDecodeError::UnknownVersion(9))
+                Err(ProofDecodeError::UnknownVersion(9))
             );
         }
     }

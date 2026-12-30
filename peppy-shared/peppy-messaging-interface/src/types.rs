@@ -2,6 +2,7 @@ use super::adapters::mock::{MockAdapter, MockPublisher};
 use super::call_proof::{CallProof, SignedCall};
 use super::error::{Error, Result};
 use super::failure::Failure;
+use super::response_proof::{ResponseEvidence, ResponseSigning, SentCall};
 use super::topic_stats::TopicMeters;
 use super::wire::honez_format::{HonezWireFormat, ServiceReplyAttachment};
 use super::wire::{
@@ -742,11 +743,25 @@ impl ServiceQueryable {
 pub struct ServiceReply {
     message: TopicMessage,
     kind: ServiceReplyKind,
+    evidence: Option<Box<ResponseEvidence>>,
 }
 
 impl ServiceReply {
-    pub fn new(message: TopicMessage, kind: ServiceReplyKind) -> Self {
-        Self { message, kind }
+    /// The reply `message` with `attachment`, to the call that `sent` signed
+    /// when the call is signed.
+    pub(crate) fn received(
+        message: TopicMessage,
+        attachment: ServiceReplyAttachment,
+        sent: Option<&SentCall>,
+    ) -> Self {
+        let evidence = sent
+            .zip(attachment.proof)
+            .map(|(sent, proof)| Box::new(sent.evidence(&message, proof)));
+        Self {
+            message,
+            kind: attachment.kind,
+            evidence,
+        }
     }
 
     pub fn message(&self) -> &TopicMessage {
@@ -755,6 +770,12 @@ impl ServiceReply {
 
     pub fn into_message(self) -> TopicMessage {
         self.message
+    }
+
+    /// The message, and the evidence of the daemon that gave it: `None` when
+    /// the daemon does not sign its reply to this call.
+    pub fn into_message_and_evidence(self) -> (TopicMessage, Option<ResponseEvidence>) {
+        (self.message, self.evidence.map(|evidence| *evidence))
     }
 
     pub fn kind(&self) -> ServiceReplyKind {
@@ -845,7 +866,8 @@ impl ResponseToken {
     /// `ServiceTimeout` (ACK received but handler didn't reply in time).
     pub async fn respond_ack(&self) -> Result<()> {
         let empty = Payload::from_bytes(bytes::Bytes::new());
-        self.respond_with_kind(empty, ServiceReplyKind::Ack).await
+        self.respond_with_kind(empty, ServiceReplyKind::Ack, None)
+            .await
     }
 
     /// Sends the terminal user response (`ServiceReplyKind::Response`).
@@ -855,7 +877,18 @@ impl ResponseToken {
     /// must NOT use [`Self::respond_ack`] because the consumer's poll
     /// loop would otherwise skip the only reply the probe path produces.
     pub async fn respond_response(self, payload: Payload) -> Result<()> {
-        self.respond_with_kind(payload, ServiceReplyKind::Response)
+        self.respond_with_kind(payload, ServiceReplyKind::Response, None)
+            .await
+    }
+
+    /// As [`Self::respond_response`], with the proof of the daemon that
+    /// `signing` gives.
+    pub async fn respond_signed_response(
+        self,
+        payload: Payload,
+        signing: &ResponseSigning,
+    ) -> Result<()> {
+        self.respond_with_kind(payload, ServiceReplyKind::Response, Some(signing))
             .await
     }
 
@@ -865,17 +898,32 @@ impl ResponseToken {
     /// bytes as a normal response. Consumes the token.
     pub async fn respond_failure(self, failure: &Failure) -> Result<()> {
         let payload = Payload::from_bytes(failure.encode());
-        self.respond_with_kind(payload, ServiceReplyKind::Failure)
+        self.respond_with_kind(payload, ServiceReplyKind::Failure, None)
             .await
     }
 
-    /// Sends one reply of `kind` through the transport that delivered the
-    /// request.
-    async fn respond_with_kind(&self, payload: Payload, kind: ServiceReplyKind) -> Result<()> {
+    /// Sends one reply of `kind`, signed when `signing` is given, through the
+    /// transport that delivered the request.
+    async fn respond_with_kind(
+        &self,
+        payload: Payload,
+        kind: ServiceReplyKind,
+        signing: Option<&ResponseSigning>,
+    ) -> Result<()> {
+        let proof = signing.map(|signing| signing.prove(self.reply_keyexpr(), &payload.as_bytes()));
+        let attachment = ServiceReplyAttachment { kind, proof };
         match self {
             #[cfg(feature = "honez")]
-            Self::Honez(token) => token.respond_with_kind(payload, kind).await,
-            Self::Mock(token) => token.respond_with_kind(payload, kind).await,
+            Self::Honez(token) => token.respond(payload, &attachment).await,
+            Self::Mock(token) => token.respond(payload, attachment).await,
+        }
+    }
+
+    fn reply_keyexpr(&self) -> &str {
+        match self {
+            #[cfg(feature = "honez")]
+            Self::Honez(token) => &token.reply_keyexpr,
+            Self::Mock(token) => &token.reply_keyexpr,
         }
     }
 }
@@ -900,41 +948,40 @@ impl HonezResponseToken {
         }
     }
 
-    async fn respond_with_kind(&self, payload: Payload, kind: ServiceReplyKind) -> Result<()> {
-        let attachment = ServiceReplyAttachment { kind }.encode();
+    async fn respond(&self, payload: Payload, attachment: &ServiceReplyAttachment) -> Result<()> {
         self.query
             .reply(self.reply_keyexpr.as_str(), payload.into_zbytes())
-            .attachment(attachment)
+            .attachment(attachment.encode())
             .await
             .map_err(|e| Error::BackendError(e.to_string()))?;
         Ok(())
     }
 }
 
+/// The half of the reply channel of a mock query that its producers write to.
+pub(crate) type MockReplySender = tokio::sync::mpsc::Sender<(TopicMessage, ServiceReplyAttachment)>;
+
 /// In-process variant of [`ResponseToken`]. Holds the reply channel half
 /// the mock's `call_service` is reading from, so each reply pushes one
-/// [`ServiceReply`] back to the caller.
+/// message and its attachment back to the caller.
 #[derive(Debug)]
 pub struct MockResponseToken {
-    reply_tx: tokio::sync::mpsc::Sender<ServiceReply>,
+    reply_tx: MockReplySender,
     reply_keyexpr: String,
 }
 
 impl MockResponseToken {
-    pub(crate) fn new(
-        reply_tx: tokio::sync::mpsc::Sender<ServiceReply>,
-        reply_keyexpr: String,
-    ) -> Self {
+    pub(crate) fn new(reply_tx: MockReplySender, reply_keyexpr: String) -> Self {
         Self {
             reply_tx,
             reply_keyexpr,
         }
     }
 
-    async fn respond_with_kind(&self, payload: Payload, kind: ServiceReplyKind) -> Result<()> {
+    async fn respond(&self, payload: Payload, attachment: ServiceReplyAttachment) -> Result<()> {
         let message = TopicMessage::new(&self.reply_keyexpr, payload)?;
         self.reply_tx
-            .send(ServiceReply::new(message, kind))
+            .send((message, attachment))
             .await
             .map_err(|_| Error::BackendError("mock reply channel closed".into()))?;
         Ok(())
@@ -1503,7 +1550,7 @@ impl MessengerBackend for Messenger {
 mod tests {
     use super::{
         CoreNodePresence, CoreNodePresenceList, HonezWireFormat, Payload, PresenceScope,
-        ServiceReply, SubscriberBufferSizes, SubscriberQoS, TopicMessage,
+        ServiceReply, ServiceReplyAttachment, SubscriberBufferSizes, SubscriberQoS, TopicMessage,
     };
     use crate::error::Error;
     use crate::wire::ServiceReplyKind;
@@ -1682,7 +1729,11 @@ mod tests {
             "responder_inst".to_string(),
             bytes::Bytes::from_static(b"pong"),
         );
-        let reply = ServiceReply::new(message, ServiceReplyKind::Response);
+        let attachment = ServiceReplyAttachment {
+            kind: ServiceReplyKind::Response,
+            proof: None,
+        };
+        let reply = ServiceReply::received(message, attachment, None);
         assert_eq!(reply.kind(), ServiceReplyKind::Response);
         // message() borrows without consuming...
         assert_eq!(reply.message().core_node(), "responder_core");

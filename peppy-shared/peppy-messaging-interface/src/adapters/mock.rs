@@ -1,5 +1,6 @@
 use super::super::declared::DeclaredTopics;
 use super::super::error::{Error, Result};
+use super::super::response_proof::SentCall;
 use super::super::subscription_buffer::{
     Buffering, SubscriptionSink, queue_capacity, subscription_channel,
 };
@@ -7,9 +8,10 @@ use super::super::topic_stats::{Intake, Measured, PublishStream, TopicMeters};
 use super::super::types::{
     AbortOnDrop, ClientPresence, CoreNodePresence, CoreNodePresenceList, FeedbackBuffer,
     IncomingRequest, LivelinessEvent, LivelinessProbe, LivelinessToken, LivelinessWatch, Messenger,
-    MessengerAdapter, MessengerBackend, MockResponseToken, Payload, PresenceScope, PublisherQoS,
-    ReplyStream, ResponseToken, ServiceQueryable, ServiceReply, SubscriberBufferSizes,
-    SubscriberQoS, Subscription, TopicBuffer, TopicMessage, service_query_lifetime,
+    MessengerAdapter, MessengerBackend, MockReplySender, MockResponseToken, Payload, PresenceScope,
+    PublisherQoS, ReplyStream, ResponseToken, ServiceQueryable, ServiceReply,
+    SubscriberBufferSizes, SubscriberQoS, Subscription, TopicBuffer, TopicMessage,
+    service_query_lifetime,
 };
 use super::super::wire::honez_format::{HonezWireFormat, TopicAttachment};
 use super::super::wire::{
@@ -154,7 +156,7 @@ pub(crate) struct MockQuery {
     selector_keyexpr: String,
     payload: Payload,
     attachment: bytes::Bytes,
-    reply_tx: mpsc::Sender<ServiceReply>,
+    reply_tx: MockReplySender,
 }
 
 /// Shared map of declared queryables, keyed by the producer's declared
@@ -383,11 +385,12 @@ impl MessengerBackend for MockAdapter {
             kind,
             &payload,
         );
+        let sent = SentCall::of(MOCK_NAMESPACE, &attachment);
+        let attachment = attachment.encode();
         let timeout = service_query_lifetime(timeout);
 
-        let (reply_tx, mut reply_rx) = mpsc::channel::<ServiceReply>(
-            SubscriberBufferSizes::default().size_for(SubscriberQoS::Standard),
-        );
+        let (reply_tx, mut reply_rx): (MockReplySender, _) =
+            mpsc::channel(SubscriberBufferSizes::default().size_for(SubscriberQoS::Standard));
 
         // Snapshot matching queryable channels under the map lock, then dispatch
         // outside the lock so async send doesn't hold a sync mutex across await.
@@ -420,8 +423,9 @@ impl MessengerBackend for MockAdapter {
         );
         let pump_task = tokio::spawn(async move {
             let _ = tokio::time::timeout(timeout, async move {
-                while let Some(msg) = reply_rx.recv().await {
-                    if output_tx.send(msg).await.is_err() {
+                while let Some((message, attachment)) = reply_rx.recv().await {
+                    let reply = ServiceReply::received(message, attachment, sent.as_ref());
+                    if output_tx.send(reply).await.is_err() {
                         break;
                     }
                 }
