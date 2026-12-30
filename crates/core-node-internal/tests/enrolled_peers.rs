@@ -92,7 +92,7 @@ impl Project {
         let machine = MachineCertificate::new(
             MachineIdentity::read(&[&files.certificate], &files.private_key)
                 .expect("the certificate of the peer reads"),
-            self.trust(files),
+            trust_of(files),
         );
         let data_dir = new_test_data_dir();
         let daemon = CoreNode::new(CoreNodeConfig {
@@ -116,10 +116,6 @@ impl Project {
             boot,
             _data_dir: data_dir,
         }
-    }
-
-    fn trust(&self, files: &MachineFiles) -> MachineTrust {
-        MachineTrust::read(&files.trust_anchor, CaKind::Platform).expect("the CA reads")
     }
 
     /// The bridge, which knows the certificate request of each of `peers`.
@@ -149,10 +145,15 @@ impl Project {
         Bridge {
             messenger: MessengerHandle::from_shared(Arc::clone(&self.session))
                 .signing_calls_with(ClientCredential::new(key, Some(proof)).into_signer()),
-            trust: self.trust(&files),
+            trust: trust_of(&files),
             peers: EnrolledPeers::new(peers),
         }
     }
+}
+
+/// The trust in the CA of the project, as the machine of `files` reads it.
+fn trust_of(files: &MachineFiles) -> MachineTrust {
+    MachineTrust::read(&files.trust_anchor, CaKind::Platform).expect("the CA reads")
 }
 
 struct Bridge {
