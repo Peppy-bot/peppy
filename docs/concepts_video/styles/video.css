@@ -3,8 +3,8 @@
    They are the styles of https://peppy.bot: its light colours, its three
    fonts, its thin rules and square corners, and its orange for the one thing
    to look at. Each kind of node has a colour of the node graph of that page:
-   blue for a camera, purple for a brain, orange for an arm, and grey for a
-   node that is off. */
+   blue for a camera or a recorder, purple for a brain or a controller, orange
+   for an arm, and grey for a node that is off. */
 @font-face {
   font-family: "IBM Plex Sans";
   font-weight: 100 700;
@@ -180,12 +180,12 @@ body {
   flex: 1;
 }
 .shelf-act.is-named > span {
-  width: 250px;
+  margin-right: 30px;
 }
 .shelf-square {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 10px;
   white-space: nowrap;
 }
 .is-named .shelf-square {

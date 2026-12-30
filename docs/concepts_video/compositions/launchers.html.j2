@@ -113,9 +113,9 @@
       M.scene(tl, `${ID}-first-run`, M.before(at.two_steps));
       M.enter(tl, `${ID}-first-run-text`, at.two_steps.start);
       M.enter(tl, `${ID}-peppy`, at.two_steps.start + 0.3, { from: { y: 90 } });
+      M.enter(tl, `${ID}-one-tool`, M.within(at.two_steps, 0.42));
       M.enter(tl, `${ID}-note`, M.within(at.two_steps, 0.7));
       M.enter(tl, `${ID}-ros2`, at.seven_steps.start, { from: { y: 90 } });
-      M.enter(tl, `${ID}-one-tool`, at.one_tool.start);
 
       window.__timelines["{{ id }}"] = tl;
     })();

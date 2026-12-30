@@ -131,23 +131,23 @@
       M.enter(tl, `${ID}-exposure`, at.exposure.start + 0.1, { from: { y: 60 } });
       [0.4, 0.58].forEach((share, index) => M.enter(tl, `${ID}-listed-${index + 1}`, M.within(at.exposure, share), { from: { x: -40 } }));
 
-      M.scene(tl, `${ID}-publishes`, M.before(at.publishes), M.before(at.only_named));
+      M.scene(tl, `${ID}-publishes`, M.before(at.publishes), M.before(at.open_some));
       M.enter(tl, `${ID}-publishes-text`, at.publishes.start);
       [0.14, 0.58, 0.72].forEach(function (share, index) {
         const time = M.within(at.publishes, share);
         M.enter(tl, `${ID}-from-${index + 1}`, time, { from: { x: -60 } });
-        M.flow(tl, `${ID}-publishes-${index + 1}`, time + 0.3, at.only_named.start);
+        M.flow(tl, `${ID}-publishes-${index + 1}`, time + 0.3, at.open_some.start);
         M.enter(tl, `${ID}-as-${index + 1}`, time + 0.45, { from: { x: -60 } });
       });
       M.enter(tl, `${ID}-schemas`, at.schemas.start);
 
-      M.scene(tl, `${ID}-closed`, M.before(at.only_named));
-      [0.35, 0.6].forEach(function (share, index) {
-        M.enter(tl, `${ID}-function-${index + 1}`, M.within(at.only_named, share), { from: { x: 60 } });
-        M.flow(tl, `${ID}-open-${index + 1}`, M.within(at.only_named, share) + 0.2, DURATION);
-        M.flow(tl, `${ID}-reaches-${index + 1}`, M.within(at.open_some, 0.05) + index * 0.2, DURATION);
+      M.scene(tl, `${ID}-closed`, M.before(at.open_some));
+      [0.06, 0.16].forEach(function (share, index) {
+        M.enter(tl, `${ID}-function-${index + 1}`, M.within(at.open_some, share), { from: { x: 60 } });
+        M.flow(tl, `${ID}-open-${index + 1}`, M.within(at.open_some, share) + 0.2, DURATION);
+        M.flow(tl, `${ID}-reaches-${index + 1}`, M.within(at.open_some, share) + 0.6, DURATION);
       });
-      M.enter(tl, `${ID}-reach-text`, at.only_named.start);
+      M.enter(tl, `${ID}-reach-text`, at.open_some.start);
       M.replace(tl, `${ID}-reach-text`, `${ID}-closed-text`, M.within(at.open_some, 0.5));
       M.flow(tl, `${ID}-refused`, M.within(at.open_some, 0.6), DURATION);
       M.enter(tl, `${ID}-function-3`, M.within(at.open_some, 0.6), { from: { x: 60 } });

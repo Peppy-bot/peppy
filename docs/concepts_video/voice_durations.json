@@ -172,8 +172,8 @@
     "spoken_sha256": "1013d56dbedf1817f449fcb4142084594c2b77a0b2e5c49c8f8b64c411c33c9f"
   },
   "run_and_test/not_available": {
-    "seconds": 7.488,
-    "spoken_sha256": "e92e838c2905c7953c890aaf2c920fe87505bbffa32d356f52e794bf27a91031"
+    "seconds": 4.5013,
+    "spoken_sha256": "f796e9bc48ce73308e24c5aefa44abfc8ea66fd4d16f0062268bd7d20e4f0c3a"
   },
   "run_and_test/important": {
     "seconds": 3.0933,
@@ -271,10 +271,6 @@
     "seconds": 5.5893,
     "spoken_sha256": "2f36993772864d7f85b80e78651299540b59da23d8ac2891caa2722bb906735c"
   },
-  "contracts/nodes": {
-    "seconds": 4.6933,
-    "spoken_sha256": "aa3d7d80998a908e92da396326957020c9c415721cd28bf18f680e91317b9258"
-  },
   "contracts/binds": {
     "seconds": 4.544,
     "spoken_sha256": "2af47cb5191b93f7c7d9e5bd596538cf019f7d88fad42ceb3a59d8e74223fdb5"
@@ -282,6 +278,22 @@
   "contracts/replace": {
     "seconds": 5.2693,
     "spoken_sha256": "e2fb7d5b6dc91d7f70123c18e9b8653dd57238868c623b555cb0662b518e8d4f"
+  },
+  "contracts/measurements": {
+    "seconds": 3.84,
+    "spoken_sha256": "755f1cb070ccb1c98dd132461b26da67edb44923655e2e37b025fc91311eb9ed"
+  },
+  "contracts/commands": {
+    "seconds": 7.4027,
+    "spoken_sha256": "157f6a536c0f4923b71644f9eb53e30e660b56f677cfa82b7a0913fecb58f453"
+  },
+  "contracts/one_controller": {
+    "seconds": 5.5893,
+    "spoken_sha256": "584b9c9d1e5919bd716c41a5aa6f54ce9c2771a07f95d2632e7ab549af2588b9"
+  },
+  "contracts/no_controller": {
+    "seconds": 4.5653,
+    "spoken_sha256": "337fafeb52663e0e9805f1d5eb38fc249f57f3910114bbe5cc17ed74671d2995"
   },
   "launchers/problem": {
     "seconds": 4.992,
@@ -308,16 +320,12 @@
     "spoken_sha256": "3e3b662edfad571c6d3bf54c691941cf8f600baaacf4310629df5b5e062be679"
   },
   "launchers/two_steps": {
-    "seconds": 4.608,
-    "spoken_sha256": "781a6f22ae0e36f911e62d7041a4221f1292264212c37c5e73f23427a278b9c2"
+    "seconds": 5.44,
+    "spoken_sha256": "73fd4232fb5fc7079592e43e52dfb87c669caea60729ae9515fac9c9a44fe0cb"
   },
   "launchers/seven_steps": {
     "seconds": 4.0533,
     "spoken_sha256": "5e965179441b8e339cb785041d033697e1cfb6fec6d9c66dd756271afc5f3f5d"
-  },
-  "launchers/one_tool": {
-    "seconds": 2.6453,
-    "spoken_sha256": "cb0e514edf1f2bd576c95152d228df9ec9c2e19ae5e1178750ac3e0e7c075ba0"
   },
   "simulation/act": {
     "seconds": 1.7493,
@@ -422,10 +430,6 @@
   "mcp/schemas": {
     "seconds": 3.6267,
     "spoken_sha256": "1a1350f65e0f505fc5ce48fa3ea98e4180ffda12abd802f3eb0eed5cb791d633"
-  },
-  "mcp/only_named": {
-    "seconds": 3.968,
-    "spoken_sha256": "e5b979df08e2c06d7671607e07c2a4ec29038ae7b83935ac38e4dd383dead6f9"
   },
   "mcp/open_some": {
     "seconds": 5.8453,

@@ -113,7 +113,7 @@
       {{ message("frame-2") }}
       {{ node(id ~ "-publisher", "camera", "blue", 400, 570, screen.nodes.camera, disc=210, note=screen.topic.from) }}
       {{ node(id ~ "-subscriber-1", "brain", "purple", 1290, 450, "", disc=150, w=150) }}
-      {{ node(id ~ "-subscriber-2", "recorder", "grey", 1290, 716, "", disc=150, w=150) }}
+      {{ node(id ~ "-subscriber-2", "recorder", "blue", 1290, 716, "", disc=150, w=150) }}
       {% for name in [screen.nodes.brain, screen.nodes.recorder] %}
       <div id="{{ id }}-subscriber-name-{{ loop.index }}" class="label mono" style="left: 1390px; top: {{ 402 + loop.index0 * 266 }}px; font-size: 38px; font-weight: 600">{{ name }}<br /><span style="color: var(--text-2); font-weight: 500">{{ screen.topic.to }}</span></div>
       {% endfor %}
