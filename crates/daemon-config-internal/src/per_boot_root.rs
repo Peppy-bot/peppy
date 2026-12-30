@@ -28,6 +28,8 @@
 //! - the two lock files: a lock file that is unlinked and recreated lets two
 //!   processes lock two different inodes behind the same path.
 //! - the boot record.
+//! - [`PeppyDirs::write_epoch_path`], so the next daemon gives every turn
+//!   and process a larger number even across a reboot.
 //! - [`PeppyDirs::fleet_halt_path`]: the halt of the stack, which stays until
 //!   a client clears it.
 //!
@@ -157,10 +159,11 @@ fn recorded_boot_id(peppy_dirs: &PeppyDirs) -> io::Result<Option<BootId>> {
 }
 
 /// The entries of the root that a clear keeps: the configuration, the
-/// container build caches, the node builds, the lock files, the boot record
-/// and the halt of the stack.
-fn kept_paths(peppy_dirs: &PeppyDirs) -> [PathBuf; 7] {
+/// container build caches, the node builds, the lock files, the boot record,
+/// the write epoch and the halt of the stack.
+fn kept_paths(peppy_dirs: &PeppyDirs) -> [PathBuf; 8] {
     [
+        peppy_dirs.write_epoch_path(),
         peppy_dirs.fleet_halt_path(),
         peppy_dirs.conf_dir(),
         peppy_dirs.container_build_cache_dir(),
@@ -260,6 +263,7 @@ mod tests {
         write_file(&peppy_dirs.root().join("daemon_state.json5"), 10);
         write_file(&peppy_dirs.runtime_config_dir().join("node.json5"), 10);
         write_file(&peppy_dirs.daemon_lock_path(), 0);
+        write_file(&peppy_dirs.write_epoch_path(), 4);
         (tmp, peppy_dirs)
     }
 
@@ -276,7 +280,7 @@ mod tests {
     fn assert_cleared_to_the_kept_files(peppy_dirs: &PeppyDirs) {
         assert_eq!(
             sorted_entry_names(peppy_dirs.root()),
-            ["built_nodes", "cache", "conf", "runtime"]
+            ["built_nodes", "cache", "conf", "runtime", "write_epoch"]
         );
         assert_eq!(
             std::fs::read(peppy_dirs.built_nodes_dir().join("node_v1/0123.sif")).unwrap(),

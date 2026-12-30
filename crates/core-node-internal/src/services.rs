@@ -23,8 +23,8 @@ pub use node::cache::git::{checkout_dir_for, materialized_checkout};
 pub use node::endpoints::{HostAddressSource, test_host_addresses};
 pub use node::{
     ExportDiscardLog, HealthMonitorPolicy, ManualTime, ReplyBounds, Report, RestartBackoff,
-    TEARDOWN_REAP_BUDGET, TimeSource, TopicMonitorPolicy, force_kill_deadline, node_remove_bound,
-    node_stop_bound, teardown_all_instances,
+    TEARDOWN_REAP_BUDGET, TimeSource, TopicMonitorPolicy, check_write_epoch, force_kill_deadline,
+    node_remove_bound, node_stop_bound, teardown_all_instances,
 };
 pub use presence::NAME_CLAIM_LINKED_SETTLE;
 pub use repo::oci::stored_node_manifest;
@@ -412,7 +412,7 @@ enum NotHostedHere {
 }
 
 impl CoreNode {
-    pub fn new(config: CoreNodeConfig) -> Self {
+    pub fn new(config: CoreNodeConfig) -> std::io::Result<Self> {
         let CoreNodeConfig {
             messenger,
             node_name,
@@ -523,9 +523,10 @@ impl CoreNode {
                 instance_id.as_str(),
             ),
             shutdown_token.clone(),
-        ));
+            &peppy_dirs,
+        )?);
 
-        Self {
+        Ok(Self {
             node_stack,
             node_config,
             instance_id,
@@ -552,7 +553,7 @@ impl CoreNode {
             started: AtomicBool::new(false),
             contract_links,
             keys,
-        }
+        })
     }
 
     pub fn node_stack(&self) -> &NodeStack {

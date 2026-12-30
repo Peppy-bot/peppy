@@ -1,12 +1,12 @@
 //! The state of one endpoint, as a process that does not run the device knows
 //! it.
 
+use super::book::WriteEpoch;
 use super::daemon::{DeviceDaemon, EndpointNews, News};
 use super::watch::WriterWatch;
 use crate::error::{Error, Result};
 use crate::runtime::{TaskHandle, spawn};
 use config::write_access::{ContractEndpoint, EndpointState, TurnId, WriteTurn, WriterRef};
-use std::cmp::Ordering;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 use tokio::sync::watch;
@@ -63,6 +63,9 @@ struct Known {
     /// The latest turn that the follower has an answer about: every turn up
     /// to it that is not the one of `state` ended.
     latest: Option<TurnId>,
+    /// Repeated commands from another range share one answer without
+    /// advancing the last turn of the live daemon.
+    refused_other_epoch: Option<TurnId>,
     /// The request of [`Shared::asked`] that the last call to the daemon
     /// covers.
     covered: u64,
@@ -84,15 +87,15 @@ impl Known {
         if self.state.as_ref().and_then(EndpointState::turn_id) == Some(turn) {
             return Standing::Active;
         }
-        match self.latest {
-            Some(latest) if turn <= latest => Standing::Ended,
-            _ => Standing::Unknown,
+        if self.latest >= Some(turn) || self.refused_other_epoch == Some(turn) {
+            Standing::Ended
+        } else {
+            Standing::Unknown
         }
     }
 
     /// Takes a state that the daemon told unasked. Answers whether the daemon
-    /// has to be asked: a notice can be late, and only the live daemon can
-    /// say which of two epochs is the current one.
+    /// has to be asked to confirm a change of daemon.
     fn hear(&mut self, state: EndpointState) -> bool {
         let Some(held) = &self.state else {
             return true;
@@ -106,19 +109,29 @@ impl Known {
         false
     }
 
-    /// Takes the answer of the live daemon. Only a newer state of the same
-    /// epoch, which arrived while the answer was on its way, stays.
-    fn learn(&mut self, state: EndpointState) {
-        let overtaken = self.state.as_ref().is_some_and(|held| {
-            held.epoch == state.epoch && held.sequence.cmp(&state.sequence) == Ordering::Greater
-        });
-        if !overtaken {
+    fn version(&self) -> Option<(u64, u64)> {
+        self.state.as_ref().map(|held| (held.epoch, held.sequence))
+    }
+
+    /// A fresh query can confirm a reset of the device's data directory.
+    /// A response overtaken by a grant cannot move the follower back.
+    fn confirm(&mut self, at_request: Option<(u64, u64)>, state: EndpointState) {
+        if self.version() == at_request || self.version() < Some((state.epoch, state.sequence)) {
             self.replace(state);
         }
     }
 
     fn replace(&mut self, state: EndpointState) {
-        self.latest = self.latest.max(state.turn_id());
+        if self
+            .state
+            .as_ref()
+            .is_some_and(|held| held.epoch != state.epoch || held.sequence > state.sequence)
+        {
+            self.refused_other_epoch = None;
+            self.latest = state.turn_id();
+        } else {
+            self.latest = self.latest.max(state.turn_id());
+        }
         self.state = Some(state);
     }
 }
@@ -248,16 +261,46 @@ impl WriteFollow {
         };
         let active = known.standing(turn) == Standing::Active;
         let ended = known.answered && known.standing(turn) == Standing::Unknown;
+        let version = known.version();
         drop(known);
         if ended {
-            shared.update(|known| known.latest = known.latest.max(Some(turn)));
+            shared.update(|known| {
+                if known.version() != version {
+                    return;
+                }
+                if known
+                    .state
+                    .as_ref()
+                    .is_some_and(|state| WriteEpoch::contains(state.epoch, turn))
+                {
+                    known.latest = known.latest.max(Some(turn));
+                } else {
+                    known.refused_other_epoch = Some(turn);
+                }
+            });
         }
         active
     }
 
-    /// Takes a state that came with the answer to another call.
-    pub(super) fn learn(&self, state: EndpointState) {
-        self.follower.shared.update(|known| known.learn(state));
+    /// A grant can arrive after a later turn. Only a fresh query can confirm
+    /// that the device has restarted with a smaller range.
+    pub(super) fn learn(&self, state: EndpointState) -> bool {
+        let mut learned = false;
+        self.follower.shared.update(|known| {
+            if known.version() <= Some((state.epoch, state.sequence)) {
+                known.replace(state);
+                learned = true;
+            }
+        });
+        learned
+    }
+
+    pub(super) async fn refresh(&self, daemon: &dyn DeviceDaemon) -> Result<()> {
+        let shared = &self.follower.shared;
+        let at_request = shared.known.borrow().version();
+        let state = daemon.state(&shared.endpoint).await?;
+        shared.update(|known| known.confirm(at_request, state));
+        Ok(())
     }
 }
 
@@ -267,6 +310,7 @@ async fn follow(shared: Arc<Shared>, daemon: Arc<dyn DeviceDaemon>, mut news: im
     let mut asked = shared.asked.subscribe();
     loop {
         let request = *asked.borrow_and_update();
+        let at_request = shared.known.borrow().version();
         let answer = daemon.state(&shared.endpoint).await;
         if let Err(error) = &answer {
             tracing::debug!("who writes to {} is not known: {error}", shared.endpoint);
@@ -275,7 +319,7 @@ async fn follow(shared: Arc<Shared>, daemon: Arc<dyn DeviceDaemon>, mut news: im
             known.covered = request;
             known.answered = answer.is_ok();
             if let Ok(state) = answer {
-                known.learn(state);
+                known.confirm(at_request, state);
             }
         });
         loop {

@@ -394,12 +394,15 @@ From: {DEFAULT_ALPINE_BASE_IMAGE}
     /// Writes an archive that no cache entry names into the uv cache of
     /// `peppy_dirs`, and gives its directory. A prune removes it.
     fn write_orphan_archive(peppy_dirs: &PeppyDirs) -> PathBuf {
-        let archive = peppy_dirs
-            .container_build_cache_dir()
-            .join("uv-cache")
-            .join("archive-v0")
-            .join(ORPHAN_ARCHIVE);
+        let cache = peppy_dirs.container_build_cache_dir().join("uv-cache");
+        let archive = cache.join("archive-v0").join(ORPHAN_ARCHIVE);
         std::fs::create_dir_all(&archive).expect("create the orphan archive");
+        // uv checks the cache directory tag (https://bford.info/cachedir/) before pruning.
+        std::fs::write(
+            cache.join("CACHEDIR.TAG"),
+            b"Signature: 8a477f597d28d172789f06886806bc55",
+        )
+        .expect("tag the uv cache");
         std::fs::write(archive.join("marker"), b"").expect("write into the orphan archive");
         archive
     }

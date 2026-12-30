@@ -45,6 +45,7 @@ pub(super) use binding::BindingCoordinator;
 pub(super) use builder::listen_for_node_build;
 pub(super) use calls::listen_for_call_links;
 pub(crate) use calls::{calls_of, find_call_circle};
+pub use contract_links::check_write_epoch;
 pub(super) use contract_links::{
     ContractLinkCoordinator, ContractLinkListener, answer_acquire, answer_consumer_linked,
     answer_free, answer_link, answer_offer, answer_release, answer_state, answer_unlink,

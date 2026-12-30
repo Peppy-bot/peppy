@@ -23,7 +23,7 @@ from functions.docker import (
     AptSnapshot,
     BaseImage,
     _ensure_buildx_builder,
-    _inspect_builder_platforms,
+    _parse_builder_platforms,
     _require_tag,
     _run_build,
     _run_move_latest,
@@ -34,6 +34,7 @@ from functions.docker import (
     move_latest_main,
     move_latest_to,
     probe_base_image,
+    probe_cargo_git,
     probe_rust_release,
     read_apt_snapshot,
     validate_docker_environment,
@@ -96,110 +97,262 @@ def test_validate_docker_environment_no_buildx() -> None:
             validate_docker_environment()
 
 
-# --- _inspect_builder_platforms ---
+# --- the buildx builder ---
 
 
-INSPECT_OUTPUT_BOTH_PLATFORMS = """\
-Name:          peppy-multiplatform
+# What `docker buildx inspect` of buildx 0.39.1 prints on stdout for a builder
+# whose container Docker reaches. A line with the platforms follows for a
+# builder that runs, and for no other.
+def _inspected_builder(status: str) -> str:
+    return f"""\
+Name:          {BUILDX_BUILDER_NAME}
 Driver:        docker-container
+Last Activity: 2026-12-30 17:52:42 +0000 UTC
+
 Nodes:
-Name:          peppy-multiplatform0
-Platforms:     linux/amd64, linux/arm64/v8
+Name:                  {BUILDX_BUILDER_NAME}0
+Endpoint:              unix:///var/run/docker.sock
+Status:                {status}
+BuildKit daemon flags: --allow-insecure-entitlement=network.host
 """
 
-INSPECT_OUTPUT_AMD64_ONLY = """\
-Name:          peppy-multiplatform
-Driver:        docker-container
-Nodes:
-Name:          peppy-multiplatform0
-Platforms:     linux/amd64
+
+def _running_builder(platforms: str) -> str:
+    return f"""\
+{_inspected_builder("running")}\
+BuildKit version:      v0.35.2
+Platforms:             {platforms}
+Labels:
+ org.mobyproject.buildkit.worker.executor:         oci
+ org.mobyproject.buildkit.worker.snapshotter:      overlayfs
+GC Policy rule#0:
+ All:            false
+ Filters:        type==source.local type==exec.cachemount type==source.git.checkout
 """
 
 
-def test_inspect_builder_platforms_parses_both() -> None:
-    with patch("functions.docker.subprocess.run") as mock_run:
-        mock_run.return_value = MagicMock(
-            returncode=0, stdout=INSPECT_OUTPUT_BOTH_PLATFORMS
-        )
-        platforms = _inspect_builder_platforms(BUILDX_BUILDER_NAME)
+# What it prints for a builder with an error. Its exit status is 0.
+def _builder_with_error(error: str) -> str:
+    return f"""\
+Name:          {BUILDX_BUILDER_NAME}
+Driver:        docker-container
+Last Activity: 2026-12-30 17:52:42 +0000 UTC
 
-    # linux/arm64/v8 is normalised to linux/arm64.
-    assert platforms == {"linux/amd64", "linux/arm64"}
-
-
-def test_inspect_builder_platforms_skips_an_entry_without_an_architecture() -> None:
-    stdout = (
-        "Name:          peppy-multiplatform\nPlatforms:     linux/amd64, unknown,\n"
-    )
-    with patch("functions.docker.subprocess.run") as mock_run:
-        mock_run.return_value = MagicMock(returncode=0, stdout=stdout)
-        platforms = _inspect_builder_platforms(BUILDX_BUILDER_NAME)
-
-    assert platforms == {"linux/amd64"}
+Nodes:
+Name:     {BUILDX_BUILDER_NAME}0
+Endpoint: unix:///var/run/docker.sock
+Error:    {error}
+"""
 
 
-def test_inspect_builder_platforms_returns_empty_on_missing_builder() -> None:
-    with patch("functions.docker.subprocess.run") as mock_run:
-        mock_run.return_value = MagicMock(returncode=1, stdout="", stderr="")
-        platforms = _inspect_builder_platforms("nonexistent")
+_EVERY_PLATFORM = "linux/amd64, linux/amd64/v2, linux/amd64/v3, linux/arm64, linux/386"
+_RUNNING = _running_builder(_EVERY_PLATFORM)
+_NO_BUILDER = f'ERROR: no builder "{BUILDX_BUILDER_NAME}" found\n'
+_PAUSED = (
+    f"Error response from daemon: Container buildx_buildkit_{BUILDX_BUILDER_NAME}0 "
+    "is paused, unpause the container before exec"
+)
+_DAEMON_DOWN = (
+    "failed to connect to the docker API at unix:///var/run/docker.sock; check "
+    "if the path is correct and if the daemon is running: dial unix "
+    "/var/run/docker.sock: connect: no such file or directory"
+)
+_IMAGE_NOT_FOUND = """\
+#1 [internal] booting buildkit
+#1 pulling image moby/buildkit:buildx-stable-1
+#1 pulling image moby/buildkit:buildx-stable-1 1.6s done
+#1 ERROR: Error response from daemon: failed to resolve reference \
+"docker.io/moby/buildkit:buildx-stable-1": not found
+------
+ > [internal] booting buildkit:
+------
+ERROR: Error response from daemon: failed to resolve reference \
+"docker.io/moby/buildkit:buildx-stable-1": not found
+"""
 
-    assert platforms == set()
+_INSPECT = ("inspect", BUILDX_BUILDER_NAME)
+_CREATE = ("create", "--name", BUILDX_BUILDER_NAME, "--driver", "docker-container")
+_START = ("inspect", "--bootstrap", BUILDX_BUILDER_NAME)
 
 
-# --- _ensure_buildx_builder ---
+def _answer(stdout: str = "", stderr: str = "", returncode: int = 0) -> MagicMock:
+    return MagicMock(returncode=returncode, stdout=stdout, stderr=stderr)
 
 
-def test_ensure_buildx_builder_exists_with_platforms() -> None:
-    """Builder already exists with both platforms -- no creation call."""
-    with patch("functions.docker._inspect_builder_platforms") as mock_inspect:
-        mock_inspect.return_value = {"linux/amd64", "linux/arm64"}
+# The start of a builder that runs at the end of it.
+_STARTS = ((_START, _answer(_RUNNING)), (_INSPECT, _answer(_RUNNING)))
+
+
+def _ensure_builder_with(
+    exchange: Sequence[tuple[tuple[str, ...], MagicMock]],
+) -> None:
+    """Run `_ensure_buildx_builder` against a docker that expects the
+    `docker buildx` commands of *exchange* in this order, and no other
+    command, and gives each one its answer."""
+    remaining = list(exchange)
+
+    def run(cmd: Sequence[str], **_: object) -> MagicMock:
+        assert remaining, f"unexpected command: {cmd}"
+        arguments, answer = remaining.pop(0)
+        assert tuple(cmd) == ("docker", "buildx", *arguments)
+        return answer
+
+    with patch("functions.docker.subprocess.run", side_effect=run):
         _ensure_buildx_builder()
+    assert remaining == []
 
-    mock_inspect.assert_called_once_with(BUILDX_BUILDER_NAME)
 
-
-def test_ensure_buildx_builder_creates_when_missing() -> None:
-    """Builder doesn't exist, creation succeeds, re-inspect shows platforms."""
-    with (
-        patch("functions.docker._inspect_builder_platforms") as mock_inspect,
-        patch("functions.docker.subprocess.run") as mock_run,
-    ):
-        mock_inspect.side_effect = [
-            set(),  # first inspect: builder doesn't exist
-            {"linux/amd64", "linux/arm64"},  # re-inspect after creation
+@pytest.mark.parametrize("status", ["inactive", "stopped"])
+def test_ensure_buildx_builder_starts_a_builder_that_does_not_run(status: str) -> None:
+    _ensure_builder_with(
+        [
+            (_INSPECT, _answer(_inspected_builder(status))),
+            (
+                _START,
+                _answer(_RUNNING, "#1 [internal] booting buildkit\n#1 DONE 0.3s\n"),
+            ),
+            (_INSPECT, _answer(_RUNNING)),
         ]
-        mock_run.return_value = MagicMock(returncode=0)  # docker buildx create
-
-        _ensure_buildx_builder()
-
-    assert mock_inspect.call_count == 2
-    cmd = mock_run.call_args[0][0]
-    assert "create" in cmd
-    assert "--driver" in cmd
-    assert "docker-container" in cmd
-    assert "--bootstrap" in cmd
+    )
 
 
-def test_ensure_buildx_builder_create_failure() -> None:
-    """Builder creation fails -- raises ReleaseError."""
-    with (
-        patch("functions.docker._inspect_builder_platforms") as mock_inspect,
-        patch("functions.docker.subprocess.run") as mock_run,
-    ):
-        mock_inspect.return_value = set()
-        mock_run.return_value = MagicMock(returncode=1)
+def test_ensure_buildx_builder_keeps_a_builder_that_runs() -> None:
+    _ensure_builder_with([(_INSPECT, _answer(_RUNNING)), *_STARTS])
 
-        with pytest.raises(ReleaseError, match="failed to create buildx builder"):
-            _ensure_buildx_builder()
+
+def test_ensure_buildx_builder_creates_the_builder_that_docker_does_not_know() -> None:
+    _ensure_builder_with(
+        [
+            (_INSPECT, _answer(stderr=_NO_BUILDER, returncode=1)),
+            (_CREATE, _answer(f"{BUILDX_BUILDER_NAME}\n")),
+            *_STARTS,
+        ]
+    )
+
+
+def test_ensure_buildx_builder_goes_on_after_a_start_longer_than_the_status_limit() -> (
+    None
+):
+    # What buildx 0.36.0 answers, with exit status 0, for a builder that runs
+    # at the end of a start that is longer than the limit.
+    late = _builder_with_error(
+        'Get "http://%2Fvar%2Frun%2Fdocker.sock/v1.55/containers/'
+        f'buildx_buildkit_{BUILDX_BUILDER_NAME}0/json": context deadline exceeded'
+    )
+    _ensure_builder_with(
+        [
+            (_INSPECT, _answer(_inspected_builder("inactive"))),
+            (_START, _answer(late, "#1 DONE 21.4s\n")),
+            (_INSPECT, _answer(_RUNNING)),
+        ]
+    )
+
+
+def test_ensure_buildx_builder_reports_a_builder_that_docker_does_not_create() -> None:
+    with pytest.raises(ReleaseError) as raised:
+        _ensure_builder_with(
+            [
+                (_INSPECT, _answer(stderr=_NO_BUILDER, returncode=1)),
+                (
+                    _CREATE,
+                    _answer(
+                        stderr=f"ERROR: failed to initialize builder: {_DAEMON_DOWN}\n",
+                        returncode=1,
+                    ),
+                ),
+            ]
+        )
+
+    assert str(raised.value) == (
+        f"failed to create buildx builder '{BUILDX_BUILDER_NAME}' (exit 1): "
+        f"ERROR: failed to initialize builder: {_DAEMON_DOWN}"
+    )
+
+
+def test_ensure_buildx_builder_creates_none_when_docker_does_not_say_that_it_lacks_one() -> (
+    None
+):
+    refusal = "ERROR: mkdir /root/.docker: permission denied"
+
+    with pytest.raises(ReleaseError) as raised:
+        _ensure_builder_with([(_INSPECT, _answer(stderr=f"{refusal}\n", returncode=1))])
+
+    assert str(raised.value) == (
+        f"cannot inspect buildx builder '{BUILDX_BUILDER_NAME}' (exit 1): {refusal}"
+    )
+
+
+def test_ensure_buildx_builder_reports_a_start_that_docker_refuses() -> None:
+    # Docker is asked for nothing more: the builder of the user stays.
+    with pytest.raises(ReleaseError) as raised:
+        _ensure_builder_with(
+            [
+                (_INSPECT, _answer(_inspected_builder("inactive"))),
+                (_START, _answer(stderr=_IMAGE_NOT_FOUND, returncode=1)),
+            ]
+        )
+
+    assert str(raised.value) == (
+        f"buildx builder '{BUILDX_BUILDER_NAME}' does not start. Docker answers:\n"
+        f"{_IMAGE_NOT_FOUND.strip()}"
+    )
+
+
+@pytest.mark.parametrize("error", [_PAUSED, _DAEMON_DOWN], ids=["paused", "daemon"])
+def test_ensure_buildx_builder_reports_a_builder_that_does_not_run_after_its_start(
+    error: str,
+) -> None:
+    # Docker exits with 0 for these builders.
+    inspected = _builder_with_error(error)
+
+    with pytest.raises(ReleaseError) as raised:
+        _ensure_builder_with(
+            [
+                (_INSPECT, _answer(inspected)),
+                (_START, _answer(inspected)),
+                (_INSPECT, _answer(inspected)),
+            ]
+        )
+
+    assert str(raised.value) == (
+        f"buildx builder '{BUILDX_BUILDER_NAME}' does not start. Docker answers:\n"
+        f"{inspected.strip()}"
+    )
 
 
 def test_ensure_buildx_builder_missing_qemu() -> None:
-    """Builder exists but missing arm64 platform -- raises with QEMU instructions."""
-    with patch("functions.docker._inspect_builder_platforms") as mock_inspect:
-        mock_inspect.return_value = {"linux/amd64"}  # arm64 missing
+    """The builder runs without arm64: the error says how to register QEMU."""
+    amd64_only = _answer(_running_builder("linux/amd64, linux/amd64/v2, linux/386"))
 
-        with pytest.raises(ReleaseError, match="missing platforms.*linux/arm64"):
-            _ensure_buildx_builder()
+    with pytest.raises(ReleaseError) as raised:
+        _ensure_builder_with(
+            [(_INSPECT, amd64_only), (_START, amd64_only), (_INSPECT, amd64_only)]
+        )
+
+    assert str(raised.value) == (
+        f"buildx builder '{BUILDX_BUILDER_NAME}' is missing platforms: linux/arm64.\n"
+        "Register QEMU with:\n"
+        "  docker run --privileged --rm tonistiigi/binfmt --install all\n"
+        "Then retry."
+    )
+
+
+@pytest.mark.parametrize(
+    ("inspected", "platforms"),
+    [
+        # linux/arm64/v8 is normalised to linux/arm64.
+        (
+            _running_builder("linux/amd64, linux/arm64/v8"),
+            {"linux/amd64", "linux/arm64"},
+        ),
+        # An entry without an architecture names no platform.
+        (_running_builder("linux/amd64, unknown,"), {"linux/amd64"}),
+        (_inspected_builder("stopped"), set()),
+    ],
+    ids=["variant", "no-architecture", "not-running"],
+)
+def test_parse_builder_platforms(inspected: str, platforms: set[str]) -> None:
+    assert _parse_builder_platforms(inspected) == platforms
 
 
 # --- AptSnapshot ---
@@ -1157,9 +1310,15 @@ def _is_rust_probe(cmd: Sequence[str]) -> bool:
     ]
 
 
+def _is_git_probe(cmd: Sequence[str]) -> bool:
+    return list(cmd[:2]) == ["docker", "run"] and list(cmd[-2:]) == ["git", "--version"]
+
+
 def _is_probe(cmd: Sequence[str]) -> bool:
     """Whether *cmd* is a probe of the apt sources of an image."""
-    return list(cmd[:2]) == ["docker", "run"] and not _is_rust_probe(cmd)
+    return list(cmd[:2]) == ["docker", "run"] and not (
+        _is_rust_probe(cmd) or _is_git_probe(cmd)
+    )
 
 
 def _docker_with_rust(release: str) -> Callable[..., MagicMock]:
@@ -1184,8 +1343,10 @@ def test_build_all_base_images_builds_every_image_on_one_snapshot_then_probes(
 
     commands = [run.args[0] for run in mock_run.call_args_list]
     builds = commands[: len(BASE_IMAGES)]
-    rust_probes = commands[len(commands) - len(RUST_IMAGES) * len(DOCKER_PLATFORMS) :]
-    probes = commands[len(builds) : len(commands) - len(rust_probes)]
+    toolchain_probes = commands[
+        len(commands) - 2 * len(RUST_IMAGES) * len(DOCKER_PLATFORMS) :
+    ]
+    probes = commands[len(builds) : len(commands) - len(toolchain_probes)]
 
     assert all(_is_build(cmd) for cmd in builds)
     assert [flag_value(cmd, "-t") for cmd in builds] == [
@@ -1207,11 +1368,14 @@ def test_build_all_base_images_builds_every_image_on_one_snapshot_then_probes(
     ]
     assert {cmd[-1] for cmd in probes} == {SNAPSHOT.id}
 
-    # The Rust of each image that holds one is read on every platform, last.
-    assert all(_is_rust_probe(cmd) for cmd in rust_probes)
-    assert [(cmd[-3], flag_value(cmd, "--platform")) for cmd in rust_probes] == [
-        (f"{image.repo}:v0.2.0", platform)
+    # The Rust and the git of each image that holds a Rust are read on every
+    # platform, last.
+    assert [
+        (cmd[-3], cmd[-2], flag_value(cmd, "--platform")) for cmd in toolchain_probes
+    ] == [
+        (f"{image.repo}:v0.2.0", command, platform)
         for image in RUST_IMAGES
+        for command in ("rustc", "git")
         for platform in DOCKER_PLATFORMS
     ]
 
@@ -1258,6 +1422,19 @@ def test_build_all_base_images_stops_on_a_rust_older_than_a_node_needs(
     assert mock_run.call_count == len(BASE_IMAGES) + apt_probes + 1
 
 
+def test_build_all_base_images_stops_on_an_image_without_git(tmp_path: Path) -> None:
+    passes = _docker_with_rust("1.100.0")
+
+    def run(cmd: Sequence[str], **_: object) -> MagicMock:
+        return _NO_GIT if _is_git_probe(cmd) else passes(cmd)
+
+    with (
+        patch("functions.docker.subprocess.run", side_effect=run),
+        pytest.raises(ReleaseError, match="does not run git"),
+    ):
+        build_all_base_images(tmp_path, "v0.3.0", SNAPSHOT, RUST_VERSION)
+
+
 # --- probe_rust_release ---
 
 
@@ -1278,7 +1455,8 @@ def test_probe_rust_release_reads_the_rustc_of_each_platform() -> None:
     commands = [run.args[0] for run in mock_run.call_args_list]
     assert [flag_value(cmd, "--platform") for cmd in commands] == DOCKER_PLATFORMS
     for cmd in commands:
-        assert cmd[:3] == ["docker", "run", "--rm"]
+        # An error shows the answer of the container, without the pull.
+        assert cmd[:4] == ["docker", "run", "--rm", "--quiet"]
         # The image GHCR serves, not a copy this host holds.
         assert flag_value(cmd, "--pull") == "always"
         assert cmd[-3:] == [f"{image.repo}:v0.1.0", "rustc", "--version"]
@@ -1324,6 +1502,61 @@ def test_probe_rust_release_reports_an_image_that_does_not_run_rustc() -> None:
         "(exit 127): exec: rustc: not found"
     )
     mock_run.assert_called_once()
+
+
+# --- probe_cargo_git ---
+
+
+# What Docker 29.10.2 answers for the command in an image that has no git.
+_NO_GIT = _answer(
+    stderr=(
+        "docker: Error response from daemon: failed to create task for container: "
+        "failed to create shim task: OCI runtime create failed: runc create "
+        "failed: unable to start container process: error during container init: "
+        'exec: "git": executable file not found in $PATH\n\n'
+        "Run 'docker run --help' for more information\n"
+    ),
+    returncode=127,
+)
+
+
+def test_probe_cargo_git_runs_the_git_of_each_platform() -> None:
+    image = RUST_IMAGES[0]
+
+    with patch("functions.docker.subprocess.run") as mock_run:
+        mock_run.return_value = _answer("git version 2.43.0\n")
+        probe_cargo_git(image, "v0.1.0")
+
+    commands = [run.args[0] for run in mock_run.call_args_list]
+    assert [flag_value(cmd, "--platform") for cmd in commands] == DOCKER_PLATFORMS
+    for cmd in commands:
+        assert cmd[:4] == ["docker", "run", "--rm", "--quiet"]
+        # The image GHCR serves, not a copy this host holds.
+        assert flag_value(cmd, "--pull") == "always"
+        # The command by which Cargo decides that it can fetch with git.
+        assert cmd[-3:] == [f"{image.repo}:v0.1.0", "git", "--version"]
+
+
+@pytest.mark.parametrize("platform", DOCKER_PLATFORMS)
+def test_probe_cargo_git_refuses_an_image_without_git(platform: str) -> None:
+    image = RUST_IMAGES[0]
+
+    def run(cmd: Sequence[str], **_: object) -> MagicMock:
+        if flag_value(cmd, "--platform") == platform:
+            return _NO_GIT
+        return _answer("git version 2.43.0\n")
+
+    with (
+        patch("functions.docker.subprocess.run", side_effect=run),
+        pytest.raises(ReleaseError) as raised,
+    ):
+        probe_cargo_git(image, "v0.1.0")
+
+    assert str(raised.value) == (
+        f"{image.repo}:v0.1.0 on {platform} does not run git, with which Cargo "
+        "fetches the git dependencies of a Rust node (exit 127): "
+        f"{_NO_GIT.stderr.strip()}"
+    )
 
 
 # --- read_apt_snapshot ---

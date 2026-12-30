@@ -335,7 +335,7 @@ impl ServeCommandBuilder {
             messaging.core_node_done_tx,
             log_export,
             self.machine_certificate,
-        );
+        )?;
 
         // Write the daemon state file with the core node name. The
         // namespace and router identity are recorded here, before the

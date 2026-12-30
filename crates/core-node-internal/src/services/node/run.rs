@@ -1578,6 +1578,21 @@ async fn process_node_run(
         launch_config.messaging_host = gateway.to_string();
     }
 
+    // The daemon of a device tells the processes of one instance apart by it.
+    let Some(process) = ctx
+        .action
+        .relationships
+        .contract_links()
+        .count_process(&node_config)
+    else {
+        return refuse(
+            &ctx,
+            PeppyFailureKind::AttemptFailed,
+            "The daemon has used all its process IDs. Run `peppy service stop` then `peppy service serve`.".to_owned(),
+        );
+    };
+    launch_config.node_instance.process = process;
+
     // The key file of this start of the instance: the instance signs its calls
     // to a daemon with it, and a daemon refuses an unsigned call.
     let issued_key = match ctx
@@ -1593,14 +1608,6 @@ async fn process_node_run(
         }
     };
     launch_config.credential = Some(issued_key.path.clone());
-
-    // The daemon of a device tells the processes of one instance apart by it.
-    let process = ctx
-        .action
-        .relationships
-        .contract_links()
-        .count_process(&node_config);
-    launch_config.node_instance.process = process;
 
     // Serialize once, after every mutation (synthesized defaults, topology + buffer
     // sizes, the gateway rewrite and the key file), so the spawned process

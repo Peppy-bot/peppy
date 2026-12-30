@@ -9,6 +9,8 @@
 mod common;
 #[path = "listen_for_contract_links/named_endpoints.rs"]
 mod named_endpoints;
+#[path = "listen_for_contract_links/restart.rs"]
+mod restart;
 
 use common::{
     CALLER_INSTANCE_ID, GoalEnd, HeldCleanup, Mock, StartedCoreNode, TEST_NODE_TAG, WAIT,
@@ -38,6 +40,7 @@ use core_node_api::{InstanceState, ServiceId, ServiceRequest};
 use peppylib::core_node::transport::{poll, poll_node_stop};
 use peppylib::messaging::{BoundSetState, CoreNodePresenceMessenger, Failure, MessengerHandle};
 use peppylib::services::binding_update::BindingSlotChannel;
+use peppylib::write_access::WriteGate;
 use std::assert_matches;
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
@@ -266,6 +269,7 @@ type GivenTurn = Option<(TurnId, String)>;
 /// The base: it takes each writer that [`Self::exclude`] does not name, and
 /// records each turn that the daemon gives it.
 struct Base {
+    gate: WriteGate,
     turns: Arc<Mutex<Vec<GivenTurn>>>,
     excluded: Arc<Mutex<Option<String>>>,
     _mocks: (Process, Mock, Mock),
@@ -276,6 +280,8 @@ impl Base {
         let turns = Arc::<Mutex<Vec<_>>>::default();
         let excluded = Arc::<Mutex<Option<String>>>::default();
         let (given, refused) = (Arc::clone(&turns), Arc::clone(&excluded));
+        let gate = WriteGate::default();
+        let installed = gate.clone();
         let mocks = (
             Process::of(started, BASE, BASE_ID).await,
             node_service_mock(
@@ -286,13 +292,23 @@ impl Base {
                 move |context| {
                     let request = EndpointUpdateRequest::decode(&context.message().payload_bytes())
                         .expect("a turn");
-                    given.lock().unwrap().push(
-                        request
+                    let gate = installed.clone();
+                    let given = Arc::clone(&given);
+                    async move {
+                        let turn = request
                             .state
                             .turn
-                            .map(|turn| (turn.id, turn.writer.instance.instance_id)),
-                    );
-                    std::future::ready(LinkAck.encode().map_err(attempt_failed))
+                            .as_ref()
+                            .map(|turn| (turn.id, turn.writer.instance.instance_id.clone()));
+                        if !gate.install(request.state).await {
+                            return Err(Failure::new(
+                                PeppyFailureKind::Rejected,
+                                "the base rejected the endpoint state".to_owned(),
+                            ));
+                        }
+                        given.lock().unwrap().push(turn);
+                        LinkAck.encode().map_err(attempt_failed)
+                    }
                 },
             )
             .await,
@@ -320,6 +336,7 @@ impl Base {
             .await,
         );
         Self {
+            gate,
             turns,
             excluded,
             _mocks: mocks,
@@ -339,8 +356,7 @@ impl Base {
 
     /// The writer that the base takes commands of.
     fn takes(&self) -> Option<String> {
-        let turns = self.turns.lock().unwrap();
-        turns.last()?.as_ref().map(|(_, writer)| writer.clone())
+        self.gate.writer().map(|writer| writer.instance.instance_id)
     }
 }
 
