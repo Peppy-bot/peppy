@@ -23,16 +23,6 @@ fn hello_receiver_node_tests() {
 }
 
 #[test]
-fn pairing_robot_arm() {
-    snippet_suite::pairing_robot_arm(SNIPPETS_ROOT);
-}
-
-#[test]
-fn pairing_arm_controller() {
-    snippet_suite::pairing_arm_controller(SNIPPETS_ROOT);
-}
-
-#[test]
 fn optional_receiver_bound_to_a_producer() {
     snippet_suite::optional_receiver_bound_to_a_producer(SNIPPETS_ROOT);
 }
@@ -45,6 +35,11 @@ fn optional_receiver_declared_vacant() {
 #[test]
 fn joystick_drives_a_mobile_base() {
     snippet_suite::joystick_drives_a_mobile_base(SNIPPETS_ROOT);
+}
+
+#[test]
+fn arm_controller_commands_a_robot_arm() {
+    snippet_suite::arm_controller_commands_a_robot_arm(SNIPPETS_ROOT);
 }
 
 #[test]

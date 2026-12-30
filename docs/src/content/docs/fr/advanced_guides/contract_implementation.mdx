@@ -216,13 +216,13 @@ C'est tout le sens de la conception par entrées explicites : le `peppy.json5` d
 Les `link_id` de `implements` partagent un unique espace de noms plat avec ceux de `depends_on.{nodes,contracts,daemon,pairings,pairing_observers}` ; toute collision est rejetée à l'analyse. Le sens de la relation compte :
 
 - `services.exposes` et `actions.exposes` ne peuvent référencer qu'un emplacement `manifest.implements`.
-- `topics.emits` peut référencer un emplacement `manifest.implements`, un emplacement `depends_on.pairings`, car un rôle d'[appairage](/fr/advanced_guides/pairing/) produit les topics du document tout autant qu'il en consomme, ou un emplacement `depends_on.contracts`, en nommant un topic qu'un [consommateur du contrat émet](/fr/advanced_guides/two_way_contracts/).
+- `topics.emits` peut référencer un emplacement `manifest.implements`, un emplacement `depends_on.pairings`, car un rôle d'[appairage](/fr/advanced_guides/two_way_contracts/) produit les topics du document tout autant qu'il en consomme, ou un emplacement `depends_on.contracts`, en nommant un topic qu'un [consommateur du contrat émet](/fr/advanced_guides/two_way_contracts/).
 - `services.consumes` et `actions.consumes` ne peuvent référencer qu'un emplacement `depends_on.{nodes,contracts}` ; un document d'appairage ne déclare que des topics, il n'expose donc ni service ni action à consommer.
 - `topics.consumes` peut également référencer un emplacement `depends_on.pairings`, en nommant un topic émis par le rôle symétrique, un emplacement `depends_on.pairing_observers`, en nommant un topic émis par le rôle observé, ou un emplacement `manifest.implements`, en nommant un topic émis par un consommateur du contrat.
 
 Choisissez des noms courts et sémantiques pour les `link_id` de `implements` (`cam`, `collision`, `hw_ready`, `moves`), dans le même esprit que côté consommateur, plutôt que de répéter le nom du contrat.
 
-Un même nœud peut implémenter plusieurs contrats (par exemple `depth_camera:v1` et `uvc_camera:v1` sous des `link_id` distincts) et satisfait alors tout emplacement consommateur demandant l'un ou l'autre. Un nœud peut implémenter chaque contrat `(name, tag)` au plus une fois ; gérer plusieurs instances d'une même capacité relève des instances de nœuds et des [appairages](/fr/advanced_guides/pairing/), non d'entrées `implements` répétées. Un nœud peut également implémenter un contrat *et* dépendre de ce même contrat sous un autre `link_id` (le motif relais).
+Un même nœud peut implémenter plusieurs contrats (par exemple `depth_camera:v1` et `uvc_camera:v1` sous des `link_id` distincts) et satisfait alors tout emplacement consommateur demandant l'un ou l'autre. Un nœud peut implémenter chaque contrat `(name, tag)` au plus une fois ; gérer plusieurs instances d'une même capacité relève des instances de nœuds et des [appairages](/fr/advanced_guides/two_way_contracts/), non d'entrées `implements` répétées. Un nœud peut également implémenter un contrat *et* dépendre de ce même contrat sous un autre `link_id` (le motif relais).
 
 Une entrée native et une entrée adossée à un contrat peuvent porter le même nom sur un même producteur : les deux sont séparées dans des espaces de noms distincts au niveau des modules générés, des clés de schéma et des clés réseau.
 
@@ -274,7 +274,7 @@ the document already fixes the length at 3
 
 Un défaut de couverture sur l'emplacement est signalé en premier ; les raffinements sont vérifiés une fois que l'emplacement liste les bons membres. La structure propre du bloc (feuille contenant exactement `$length`, aucun bloc vide, aucun modificateur de forme tel que `$type` à l'intérieur) est vérifiée dès l'analyse, où `refine` sur une entrée native est aussi rejeté : une entrée native possède son propre format et pose `$length` dans son propre `message_format`.
 
-Le raffinement fonctionne à l'identique côté consommateur : une entrée `depends_on.contracts` dans `topics.consumes`, `services.consumes` ou `actions.consumes` peut porter le même bloc `refine`, pour un consommateur qui connaît le matériel auquel il sera lié. Une entrée `depends_on.nodes` ne le peut pas : une dépendance de nœud se résout vers le format natif du producteur, pris tel quel. Les entrées adossées à un appairage raffinent les topics de leur document d'appairage de la même manière ; voir [Appairage](/fr/advanced_guides/pairing/#refining-the-pairings-generic-arrays).
+Le raffinement fonctionne à l'identique côté consommateur : une entrée `depends_on.contracts` dans `topics.consumes`, `services.consumes` ou `actions.consumes` peut porter le même bloc `refine`, pour un consommateur qui connaît le matériel auquel il sera lié. Une entrée `depends_on.nodes` ne le peut pas : une dépendance de nœud se résout vers le format natif du producteur, pris tel quel. Les entrées adossées à un appairage raffinent les topics de leur document d'appairage de la même manière ; voir [Appairage](/fr/advanced_guides/two_way_contracts/).
 
 ### 3. Un consommateur qui dépend du contrat [#3-a-consumer-that-depends-on-the-contract]
 
@@ -399,7 +399,7 @@ Si `depth_cam_inst1` était à la place une instance d'un nœud sans `implements
 
 ### Un emplacement par producteur implémentant [#one-slot-per-implementing-producer]
 
-Le nombre de producteurs implémentants liés à un emplacement dépend de sa [cardinalité](/fr/advanced_guides/topics/#dependency-cardinality) déclarée : exactement un par défaut, au plus un pour `zero_or_one`, un ensemble choisi par l'application pour `one_or_more` / `zero_or_more`. Un consommateur lisant plusieurs producteurs implémentants peut soit déclarer un emplacement de contrat par producteur (donnant à chacun un rôle distinct dans le code), soit déclarer un unique emplacement à cardinalité multiple lié à tout l'ensemble derrière une seule API. Dans les deux cas, les emplacements de contrat constituent la forme naturelle d'une consommation plusieurs-vers-un dont l'application choisit les membres : télémétrie, supervision ou tout consommateur lisant des données d'un ensemble de producteurs déterminé au lancement. Chaque emplacement `one` / `one_or_more` déclaré doit être lié, et un emplacement `zero_or_one` doit être lié ou déclaré vacant ; un lancement qui en laisse un non satisfait est rejeté. (Pour une relation bidirectionnelle exclusive 1:1 entre deux instances précises, utilisez plutôt un [appairage](/fr/advanced_guides/pairing/).)
+Le nombre de producteurs implémentants liés à un emplacement dépend de sa [cardinalité](/fr/advanced_guides/topics/#dependency-cardinality) déclarée : exactement un par défaut, au plus un pour `zero_or_one`, un ensemble choisi par l'application pour `one_or_more` / `zero_or_more`. Un consommateur lisant plusieurs producteurs implémentants peut soit déclarer un emplacement de contrat par producteur (donnant à chacun un rôle distinct dans le code), soit déclarer un unique emplacement à cardinalité multiple lié à tout l'ensemble derrière une seule API. Dans les deux cas, les emplacements de contrat constituent la forme naturelle d'une consommation plusieurs-vers-un dont l'application choisit les membres : télémétrie, supervision ou tout consommateur lisant des données d'un ensemble de producteurs déterminé au lancement. Chaque emplacement `one` / `one_or_more` déclaré doit être lié, et un emplacement `zero_or_one` doit être lié ou déclaré vacant ; un lancement qui en laisse un non satisfait est rejeté. (Pour une relation bidirectionnelle exclusive 1:1 entre deux instances précises, utilisez plutôt un [appairage](/fr/advanced_guides/two_way_contracts/).)
 
 ```json5
 manifest: {
@@ -671,7 +671,7 @@ Une fois la stack lancée, ces dépendances résolues par contrat apparaissent d
 
 ## Les cycles pilotés par l'appelant sont rejetés [#caller-driven-cycles-are-rejected]
 
-Une dépendance de contrat est volontairement invisible au graphe de dépendances entre nœuds, ce qui permet à deux nœuds de dépendre des contrats l'un de l'autre sans former de cycle structurel (la même propriété sur laquelle reposent les [appairages](/fr/advanced_guides/pairing/)). Pour les **topics**, c'est toujours sûr : une dépendance de topic est passive (« je reçois tout ce qui est publié »), donc deux nœuds peuvent chacun recevoir de l'autre sans ordre d'exécution imposé entre eux.
+Une dépendance de contrat est volontairement invisible au graphe de dépendances entre nœuds, ce qui permet à deux nœuds de dépendre des contrats l'un de l'autre sans former de cycle structurel (la même propriété sur laquelle reposent les [appairages](/fr/advanced_guides/two_way_contracts/)). Pour les **topics**, c'est toujours sûr : une dépendance de topic est passive (« je reçois tout ce qui est publié »), donc deux nœuds peuvent chacun recevoir de l'autre sans ordre d'exécution imposé entre eux.
 
 **Les services et les actions sont différents.** Consommer un contrat de service ou d'action signifie « je vais appeler activement le fournisseur et attendre sa réponse ». Si deux nœuds appellent chacun un service (ou une action) fourni par l'autre, aucun ne peut progresser tant que l'autre ne répond pas : c'est un interblocage requête/réponse. Faire passer les appels par des contrats masque ce cycle au graphe statique, mais ne fait pas disparaître l'interblocage. Peppy reconstruit donc séparément les arêtes *pilotées par l'appelant*, en résolvant chaque dépendance de contrat vers ses fournisseurs implémentants via `manifest.implements`, et rejette tout cycle de services ou d'actions détecté.
 
@@ -874,16 +874,16 @@ Le même rejet s'applique quelle que soit la façon de câbler : directement via
 ### Deux propriétés de cette vérification [#two-properties-of-the-check]
 
 - **Elle est conservatrice (au niveau des types).** La vérification raisonne sur les identités de nœuds et leurs `implements` déclarés, et non sur le producteur exact vers lequel pointe un `--link` précis. Si un contrat de service ou d'action compte plusieurs fournisseurs implémentants et qu'un seul d'entre eux referme un cycle, la configuration est tout de même rejetée, car *n'importe quel* fournisseur implémentant pourrait être lié à l'emplacement cyclique. Si vous rencontrez ce cas, épinglez la liaison sur un fournisseur non cyclique ou scindez le contrat afin que la capacité cyclique ne soit pas déclarée sur le contrat partagé.
-- **Les topics ne comptent jamais.** Seuls les liens consommés en tant que *service* ou *action* créent une arête pilotée par l'appelant. Les deux mêmes nœuds câblés pour consommer le `link_id` l'un de l'autre sous forme de **topic** sont acceptés, car les abonnements passifs ne peuvent pas provoquer d'interblocage, ce qui est exactement le principe de l'[appairage](/fr/advanced_guides/pairing/).
+- **Les topics ne comptent jamais.** Seuls les liens consommés en tant que *service* ou *action* créent une arête pilotée par l'appelant. Les deux mêmes nœuds câblés pour consommer le `link_id` l'un de l'autre sous forme de **topic** sont acceptés, car les abonnements passifs ne peuvent pas provoquer d'interblocage, ce qui est exactement le principe de l'[appairage](/fr/advanced_guides/two_way_contracts/).
 
 ### Comment corriger ce cas [#how-to-fix-it]
 
 Si les deux nœuds doivent réellement échanger des données, modélisez cet échange sans cycle piloté par l'appelant :
 
-- Transformez au moins un sens en flux de **topic** plutôt qu'en service ou action : les abonnements passifs ne provoquent jamais d'interblocage. Si les deux nœuds entretiennent une relation exclusive 1:1, modélisez les deux sens par un [appairage](/fr/advanced_guides/pairing/).
+- Transformez au moins un sens en flux de **topic** plutôt qu'en service ou action : les abonnements passifs ne provoquent jamais d'interblocage. Si les deux nœuds entretiennent une relation exclusive 1:1, modélisez les deux sens par un [appairage](/fr/advanced_guides/two_way_contracts/).
 - Ou modélisez l'échange requête/réponse sous forme d'[action](/fr/advanced_guides/actions/), unidirectionnelle par construction (le client dépend du serveur), qui ne requiert donc jamais d'arête de retour.
 
-Voir [Pourquoi uniquement des topics ?](/fr/advanced_guides/pairing/#why-topics-only) pour l'explication complète de la distinction entre topics, services et actions.
+Voir [Pourquoi uniquement des topics ?](/fr/advanced_guides/two_way_contracts/) pour l'explication complète de la distinction entre topics, services et actions.
 
 ## Ce que l'implémentation de contrat n'est pas [#what-contract-implementation-is-not]
 

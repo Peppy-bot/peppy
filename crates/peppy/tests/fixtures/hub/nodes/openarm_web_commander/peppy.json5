@@ -20,14 +20,13 @@
         // unbound and the panel hides the recording controls.
         { name: "lerobot_recorder", tag: "v1", link_id: "recorder", cardinality: "zero_or_more" }
       ],
-      pairing_observers: [
-        // One slot per pairing kind and side; the launcher binds 0..N pairs.
-        // The panel reads whatever the deployment gave it, in the order the
-        // deployment wrote, and shows one readout card per member.
-        { name: "joint_link", tag: "v1", role: "follower", link_id: "observed_joints", cardinality: "zero_or_more" },
-        { name: "joint_link", tag: "v1", role: "leader", link_id: "commanded_joints", cardinality: "zero_or_more" },
-        { name: "gripper_link", tag: "v1", role: "follower", link_id: "observed_grippers", cardinality: "zero_or_more" },
-        { name: "gripper_link", tag: "v1", role: "leader", link_id: "commanded_grippers", cardinality: "zero_or_more" }
+      contracts: [
+        // One slot per limb contract; the launcher binds 0..N limbs. The panel
+        // reads whatever the deployment gave it, in the order the deployment
+        // wrote, and shows one readout card per member. It emits no setpoint,
+        // so it is a reader and holds up no writer.
+        { name: "joint_link", tag: "v1", link_id: "joints", cardinality: "zero_or_more" },
+        { name: "gripper_link", tag: "v1", link_id: "grippers", cardinality: "zero_or_more" }
       ]
     },
     labels: ["commander"]
@@ -69,12 +68,12 @@
       ],
       consumes: [
         { link_id: "backbone", name: "collision_status" },
-        // The observed pairings' back-channels: each observer slot consumes
-        // what its observed role emits, tagged per message with the source.
-        { link_id: "observed_joints", name: "joint_states" },
-        { link_id: "commanded_joints", name: "joint_setpoints" },
-        { link_id: "observed_grippers", name: "gripper_states" },
-        { link_id: "commanded_grippers", name: "gripper_setpoints" }
+        // What each limb measures and what it is commanded, tagged per message
+        // with the limb.
+        { link_id: "joints", name: "joint_states" },
+        { link_id: "joints", name: "joint_setpoints" },
+        { link_id: "grippers", name: "gripper_states" },
+        { link_id: "grippers", name: "gripper_setpoints" }
       ]
     }
   }

@@ -42,10 +42,8 @@ impl PyTopicMessage {
     }
 
     /// The producer's bound `link_id`, parsed from the inbound topic keyexpr.
-    /// On a pairing subscription this is the peer's own slot `link_id`, which is
-    /// what the Rust forwarding path re-checks against the slot's pin; exposing
-    /// it here lets a Python node make the same check. Empty for messages that
-    /// arrived via a non-topic path, where the keyexpr encodes no `link_id`.
+    /// Empty for messages that arrived via a non-topic path, where the keyexpr
+    /// encodes no `link_id`.
     #[getter]
     fn link_id(&self) -> &str {
         self.inner.link_id()
@@ -210,48 +208,6 @@ impl PyTopicMessenger {
         })
     }
 
-    /// [`wait_for_subscriber`](Self::wait_for_subscriber) for a pairing
-    /// publisher from this node's slot `link_id` to `peer`: the match is
-    /// checked against the keyexpr that publisher emits on, both ends of
-    /// the pair included.
-    #[staticmethod]
-    #[pyo3(signature = (messenger, as_core_node, as_instance_id, pairing_target, link_id, as_topic_name, peer, timeout_secs))]
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the arguments are the parameters of the Python method"
-    )]
-    fn wait_for_pairing_subscriber<'py>(
-        py: Python<'py>,
-        messenger: &PyMessengerHandle,
-        as_core_node: String,
-        as_instance_id: String,
-        pairing_target: PySenderTarget,
-        link_id: String,
-        as_topic_name: String,
-        peer: &super::PyPeerInfo,
-        timeout_secs: f64,
-    ) -> PyResult<Bound<'py, PyAny>> {
-        let timeout = duration_from_secs_f64("timeout_secs", timeout_secs)?;
-        let handle = messenger.inner.clone();
-        let pairing_target = pairing_target.into_inner();
-        let peer = peer.inner.clone();
-        crate::py_future::future_into_py(py, async move {
-            let matched = TopicMessenger::wait_for_pairing_subscriber(
-                &handle,
-                &as_core_node,
-                &as_instance_id,
-                pairing_target,
-                &link_id,
-                &as_topic_name,
-                &peer,
-                timeout,
-            )
-            .await
-            .map_err(to_py_err)?;
-            Ok(matched)
-        })
-    }
-
     /// Waits until a subscriber of what this identity, a consumer of
     /// `contract`, emits on `as_topic_name` to `device` is visible. Answers
     /// whether one was within `timeout_secs`.
@@ -284,93 +240,6 @@ impl PyTopicMessenger {
             )
             .await
             .map_err(to_py_err)
-        })
-    }
-
-    /// Declares a pairing publisher from the mock's slot `link_id` to `peer`
-    /// (the node under test, on its slot): the wire shape a pairing emission
-    /// has, for a mock playing the other end of a pair.
-    #[staticmethod]
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the arguments are the parameters of the Python method"
-    )]
-    fn declare_pairing_publisher<'py>(
-        py: Python<'py>,
-        messenger: &PyMessengerHandle,
-        as_core_node: String,
-        as_instance_id: String,
-        pairing_target: PySenderTarget,
-        link_id: String,
-        as_topic_name: String,
-        qos: PyQoSProfile,
-        peer: &super::PyPeerInfo,
-    ) -> PyResult<Bound<'py, PyAny>> {
-        let handle = messenger.inner.clone();
-        let pairing_target = pairing_target.into_inner();
-        let peer = peer.inner.clone();
-        crate::py_future::future_into_py(py, async move {
-            let publisher = TopicMessenger::declare_pairing_publisher(
-                &handle,
-                &as_core_node,
-                &as_instance_id,
-                pairing_target,
-                &link_id,
-                &as_topic_name,
-                qos.into(),
-                &peer,
-            )
-            .await
-            .map_err(to_py_err)?;
-            Ok(PyTopicPublisher { inner: publisher })
-        })
-    }
-
-    /// A statically pinned peer-topic subscription: producer, pairing
-    /// target, producer-side `link_id` and the mock's own slot `as_link_id`
-    /// all pinned, the exact wire shape of a paired peer's subscription,
-    /// without the pin-following machinery (a test mock's pin never
-    /// changes). Test-support seam (`peppylib::testing`); generated pairing
-    /// mocks use it to receive the topics the node under test emits to them.
-    /// The subscription keeps the newest messages, so a test can leave it
-    /// unread without holding up the mock's session.
-    #[staticmethod]
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the arguments are the parameters of the Python method"
-    )]
-    fn subscribe_peer_pinned<'py>(
-        py: Python<'py>,
-        messenger: &PyMessengerHandle,
-        as_core_node: String,
-        as_instance_id: String,
-        as_link_id: String,
-        pairing_target: PySenderTarget,
-        peer: PyProducerRef,
-        peer_link_id: String,
-        to_topic: String,
-        qos: PyQoSProfile,
-    ) -> PyResult<Bound<'py, PyAny>> {
-        let handle = messenger.inner.clone();
-        let pairing_target = pairing_target.into_inner();
-        crate::py_future::future_into_py(py, async move {
-            let subscription = peppylib::testing::subscribe_peer_pinned(
-                &handle,
-                &as_core_node,
-                &as_instance_id,
-                &as_link_id,
-                pairing_target,
-                &peer.into_inner(),
-                &peer_link_id,
-                &to_topic,
-                qos.into(),
-            )
-            .await
-            .map_err(to_py_err)?;
-
-            Ok(PySubscription {
-                inner: Arc::new(Mutex::new(subscription)),
-            })
         })
     }
 
@@ -408,10 +277,9 @@ impl PyTopicMessenger {
     }
 
     /// [`wait_for_subscriber`](Self::wait_for_subscriber) for a publisher
-    /// bound under a concrete producer-side `link_id` (a pairing slot
-    /// publisher): the match is checked against the same keyexpr the
-    /// publisher will emit on, `link_id` segment included. `link_id` of `None`
-    /// matches the reserved default `_` segment.
+    /// bound under a concrete producer-side `link_id`: the match is checked
+    /// against the same keyexpr the publisher will emit on, `link_id` segment
+    /// included. `link_id` of `None` matches the reserved default `_` segment.
     #[staticmethod]
     #[pyo3(signature = (messenger, as_core_node, as_instance_id, as_target, as_topic_name, timeout_secs, link_id=None))]
     #[expect(
@@ -455,8 +323,8 @@ impl PyTopicMessenger {
     /// frames, a sensor at rate).
     ///
     /// `link_id` binds the publisher under a concrete producer-side `link_id`
-    /// wire segment: the slot of a pairing publisher, or the endpoint of a
-    /// contract publisher, whose segment is `<slot>` or `<slot>.<endpoint>`.
+    /// wire segment: the endpoint of a contract publisher, whose segment is
+    /// `<slot>` or `<slot>.<endpoint>`.
     /// `None` is the reserved default `_` segment of a node's own topic.
     ///
     /// `retention` is the topic's declared policy.

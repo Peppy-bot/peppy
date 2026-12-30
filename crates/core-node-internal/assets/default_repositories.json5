@@ -7,7 +7,9 @@
 // --id`, e.g. organization setups registering a private collection), so a
 // pinned id can never collide with a default a future release ships. A
 // collision would silently skip that default, since defaults are only
-// appended for ids not already taken.
+// appended for ids not already taken. Id 1004 is retired: it named
+// `pairings-hub`, which peppy removes from an upgraded installation, and no
+// entry takes it.
 //
 // REF: `ref: "@{peppy-release}"` reads, in each hub, the tag
 // `peppy-release/<version>` of the running peppy release: the hub content
@@ -37,12 +39,6 @@
     id: 1003,
     type: "git",
     url: "https://github.com/Peppy-bot/mcp-hub.git",
-    ref: "@{peppy-release}"
-  },
-  {
-    id: 1004,
-    type: "git",
-    url: "https://github.com/Peppy-bot/pairings-hub.git",
     ref: "@{peppy-release}"
   },
 ]

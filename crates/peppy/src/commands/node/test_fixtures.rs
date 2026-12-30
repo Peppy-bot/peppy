@@ -2,11 +2,10 @@
 //! `echo` and `describe` read, and the mock messaging they run on.
 //!
 //! The node `arm:v1` implements `limb_motion:v1` through the slot `motion`,
-//! refining the goal of `move_to`, which moves the robot, to three joints; it
-//! declares a service and
-//! a topic of its own, and emits `joint_states` through its `arm_link:v1`
-//! pairing slot `controller`, where it plays `arm`. [`documents_offering`]
-//! gives the same node with named endpoints at `motion`.
+//! refining the goal of `move_to`, which moves the robot, to three joints, and
+//! the two-way contract `arm_link:v1` through the slot `controller`; it
+//! declares a service and a topic of its own. [`documents_offering`] gives the
+//! same node with named endpoints at `motion`.
 
 use config::runtime::EndpointRef;
 use core_node_api::encoding::{InstanceDocuments, PinnedDocument};
@@ -25,10 +24,10 @@ pub(crate) const MANIFEST: &str = r#"{
     peppy_schema: "node/v1",
     manifest: {
         name: "arm", tag: "v1", description: ["An arm on a bench."],
-        implements: [{ name: "limb_motion", tag: "v1", link_id: "motion" }],
-        depends_on: {
-            pairings: [{ name: "arm_link", tag: "v1", role: "arm", link_id: "controller" }],
-        },
+        implements: [
+            { name: "limb_motion", tag: "v1", link_id: "motion" },
+            { name: "arm_link", tag: "v1", link_id: "controller" },
+        ],
     },
     interfaces: {
         topics: {
@@ -37,6 +36,7 @@ pub(crate) const MANIFEST: &str = r#"{
                 { link_id: "motion", name: "limb_states" },
                 { link_id: "controller", name: "joint_states" },
             ],
+            consumes: [{ link_id: "controller", name: "joint_commands" }],
         },
         services: {
             exposes: [
@@ -101,25 +101,25 @@ pub(crate) const LIMB_MOTION: &str = r#"{
 }"#;
 
 pub(crate) const ARM_LINK: &str = r#"{
-    peppy_schema: "pairing/v1",
-    manifest: { name: "arm_link", tag: "v1", description: ["The link between an arm and its controller."] },
-    roles: ["controller", "arm"],
-    topics: [
-        {
-            emitted_by: "controller",
-            name: "joint_commands",
-            description: "The joints that the controller wants.",
-            qos_profile: "reliable",
-            message_format: { target: { $type: "array", $items: "f64" } },
-        },
-        {
-            emitted_by: "arm",
-            name: "joint_states",
-            description: "The joints of the arm.",
-            qos_profile: "sensor_data",
-            message_format: { positions: { $type: "array", $items: "f64" } },
-        },
-    ],
+    peppy_schema: "contract/v1",
+    manifest: { name: "arm_link", tag: "v1", description: ["The control of an arm."] },
+    interfaces: {
+        topics: [
+            {
+                name: "joint_commands",
+                description: "The joints that the writer wants.",
+                emitted_by: "consumer",
+                qos_profile: "reliable",
+                message_format: { target: { $type: "array", $items: "f64" } },
+            },
+            {
+                name: "joint_states",
+                description: "The joints of the arm.",
+                qos_profile: "sensor_data",
+                message_format: { positions: { $type: "array", $items: "f64" } },
+            },
+        ],
+    },
 }"#;
 
 /// The pinned documents of the instance, as the daemon gives them.
@@ -128,8 +128,10 @@ pub(crate) fn documents() -> InstanceDocuments {
         core_node: CORE_NODE.to_owned(),
         instance_id: INSTANCE.to_owned(),
         manifest: PinnedDocument::new("arm", "v1", MANIFEST),
-        contracts: vec![PinnedDocument::new("limb_motion", "v1", LIMB_MOTION)],
-        pairings: vec![PinnedDocument::new("arm_link", "v1", ARM_LINK)],
+        contracts: vec![
+            PinnedDocument::new("limb_motion", "v1", LIMB_MOTION),
+            PinnedDocument::new("arm_link", "v1", ARM_LINK),
+        ],
         offered_endpoints: Vec::new(),
     }
 }
@@ -138,8 +140,8 @@ pub(crate) fn documents() -> InstanceDocuments {
 /// `motion`, and offers `offered` now.
 pub(crate) fn documents_offering(offered: &[&str]) -> InstanceDocuments {
     let manifest = MANIFEST.replace(
-        r#"link_id: "motion" }],"#,
-        r#"link_id: "motion", cardinality: "zero_or_more" }],"#,
+        r#"link_id: "motion" },"#,
+        r#"link_id: "motion", cardinality: "zero_or_more" },"#,
     );
     assert_ne!(manifest, MANIFEST, "the slot has a cardinality");
     InstanceDocuments {

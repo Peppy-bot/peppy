@@ -1,4 +1,4 @@
-"""The planner half of a `deliberation` pairing.
+"""The planner of a `deliberation` contract, the one writer of its subgoals.
 
 Reads a camera and an executor that the split-compute launcher places on another
 machine, and publishes a subgoal per planning cycle. It plans nothing: each
@@ -14,9 +14,12 @@ import asyncio
 import time
 
 from peppygen import NodeBuilder, NodeRunner
+from peppygen.consumed_topics.deliberation import situation
 from peppygen.consumed_topics.scene import video_stream
-from peppygen.paired_topics.deliberation import situation, subgoal
+from peppygen.emitted_topics.deliberation import subgoal
 from peppygen.parameters import Parameters
+from peppygen.write_access import deliberation as executor_access
+from peppylib import NoWriteAccess
 
 # How far each planning step nudges the executor. Only has to produce subgoals
 # that move, and move visibly.
@@ -38,56 +41,32 @@ class Scene:
 
 
 async def watch_scene(node_runner: NodeRunner, scene: Scene) -> None:
-    subscription = await video_stream.subscribe(node_runner)
-
-    while True:
-        received = await subscription.next()
-        if received is None:
-            break
-        producer, message = received
+    async for camera, message in await video_stream.subscribe(node_runner):
         scene.frames_seen += 1
         if scene.frames_seen == 1:
             print(
                 f"[deliberative_planner] first frame received across the boundary "
-                f"from {producer.core_node}/{producer.instance_id}: "
+                f"from {camera.core_node}/{camera.instance_id}: "
                 f"{message.width}x{message.height} {message.encoding}",
                 flush=True,
             )
 
 
 async def watch_executor(node_runner: NodeRunner, scene: Scene) -> None:
-    subscription = await situation.subscribe(node_runner)
-
-    peer = await situation.wait_paired(node_runner)
-    print(
-        f"[deliberative_planner] paired with executor "
-        f"{peer.producer.core_node}/{peer.producer.instance_id}",
-        flush=True,
-    )
-
-    while True:
-        received = await subscription.next()
-        if received is None:
-            break
-        _peer, message = received
+    async for _executor, message in await situation.subscribe(node_runner):
         scene.executor_positions = list(message.joint_positions)
         scene.adopted_subgoal_id = message.active_subgoal_id
         if message.escalated:
             scene.escalations += 1
 
 
-async def plan(
-    params: Parameters, node_runner: NodeRunner, scene: Scene
-) -> None:
-    """Publishes a subgoal per planning cycle.
-
-    Planning starts before the first frame arrives and before the pair is
-    established. Publishing on an unpaired slot is a legal no-op, so there is
-    nothing to synchronize here: the executor receives every subgoal published
-    while the pair is live, and none published before it.
+async def plan(params: Parameters, node_runner: NodeRunner, scene: Scene) -> None:
+    """Publishes a subgoal per planning cycle while the executor takes them:
+    the write access comes with the link, and returns by itself when the
+    executor restarts.
     """
+    executor = executor_access.bound_producer(node_runner)
     publisher = await subgoal.declare_publisher(node_runner)
-    token = node_runner.cancellation_token()
     interval = 1.0 / params.plan_rate_hz
     print(
         f"[deliberative_planner] planning at {params.plan_rate_hz} Hz "
@@ -100,12 +79,19 @@ async def plan(
     # always carry different ids, which is what lets a reader tell a newly
     # adopted subgoal from a redelivery of the previous one.
     subgoal_id = 0
-    while not token.is_cancelled():
-        subgoal_id += 1
+    while await executor_access.wait_linked(node_runner, executor):
         target = [round(position + STEP, 3) for position in scene.executor_positions]
-        await publisher.publish(
-            subgoal.build_message(time.time(), subgoal_id, target, params.horizon_s)
-        )
+        try:
+            await publisher.publish(
+                executor,
+                subgoal.build_message(
+                    time.time(), subgoal_id + 1, target, params.horizon_s
+                ),
+            )
+        except NoWriteAccess:
+            # The executor ended between the wait and the publish.
+            continue
+        subgoal_id += 1
         print(
             f"[deliberative_planner] subgoal {subgoal_id} target={target} "
             f"(frames={scene.frames_seen}, escalations={scene.escalations}, "

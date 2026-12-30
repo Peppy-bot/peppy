@@ -4,10 +4,10 @@
 //! A launch coordinator (and `peppy node add <name>:<tag>`, where the
 //! receiving daemon coordinates its own add) resolves a root node here: the
 //! root, its transitive node dependencies through the nodes cache, and the
-//! contract and pairing documents every resolved manifest names. Each
-//! resolved item becomes a [`PinnedItem`], and everything downstream,
-//! including every other daemon in a federated launch, consumes pins and
-//! never resolves a name.
+//! contract documents every resolved manifest names. Each resolved item
+//! becomes a [`PinnedItem`], and everything downstream, including every
+//! other daemon in a federated launch, consumes pins and never resolves a
+//! name.
 //!
 //! Materialization is shared with the pinned executor in `add_batch`:
 //! [`materialize_pinned_node`] reuses local content when its fingerprint
@@ -18,10 +18,10 @@
 use super::cache as node_cache;
 use crate::services::node::Report;
 use crate::services::repo::cache::{
-    self as repo_cache, ContractCacheEntry, EntryOrigin, NodeCacheEntry, PairingCacheEntry,
-    PinnableCacheEntry, RepoCacheEntry,
+    self as repo_cache, ContractCacheEntry, EntryOrigin, NodeCacheEntry, PinnableCacheEntry,
+    RepoCacheEntry,
 };
-use config::node::{DocumentKind, DocumentReference, Manifest, NodeConfig, NodeConfigParser};
+use config::node::{ContractReference, Manifest, NodeConfig, NodeConfigParser};
 use daemon_config::consts::PeppyDirs;
 use daemon_config::repository::{ItemName, ItemTag, PinKind, PinnedDocument, PinnedItem};
 use futures::future::BoxFuture;
@@ -50,10 +50,10 @@ pub(crate) struct MaterializedPin {
 }
 
 /// A root's resolved node closure: every node to add, root first, then in
-/// discovery order. The contract and pairing documents their manifests name
-/// are minted separately ([`doc_pins_for_manifest_sets`]) so a launch can run
-/// its graph validation, whose refusals are the more actionable ones,
-/// before any document is looked up.
+/// discovery order. The contract documents their manifests name are minted
+/// separately ([`doc_pins_for_manifest_sets`]) so a launch can run its graph
+/// validation, whose refusals are the more actionable ones, before any
+/// document is looked up.
 pub(crate) struct PinnedClosure {
     pub nodes: Vec<MaterializedPin>,
 }
@@ -323,11 +323,11 @@ pub(crate) async fn resolve_pinned_closure(
     Ok(PinnedClosure { nodes })
 }
 
-/// The contract and pairing documents that one manifest names, each in hand
-/// beside its pin: the bytes an add generates the node's code from, and that
-/// the entity of the node keeps for `instance_documents`.
+/// The contract documents that one manifest names, each in hand beside its
+/// pin: the bytes an add generates the node's code from, and that the entity
+/// of the node keeps for `instance_documents`.
 ///
-/// One document per `(kind, name, tag)`: the pins they are read by give one
+/// One document per `(name, tag)`: the pins they are read by give one
 /// content for each identity (see [`DocPinMinter`]), so a lookup is never
 /// ambiguous. An author `sha256` pin in a manifest is checked against the
 /// pin, not consulted for resolution.
@@ -343,8 +343,8 @@ impl ManifestDocuments {
     /// A reference absent from `pins` means the coordinator shipped an
     /// incomplete closure; an author pin disagreeing with its pin means the
     /// closure was minted from different bytes than this manifest. Both are
-    /// refusals, never a fall back to resolving the name here. A document
-    /// cache is loaded only when a pin of its kind needs it.
+    /// refusals, never a fall back to resolving the name here. The contract
+    /// cache is loaded only when the manifest names a contract.
     ///
     /// Blocking: a pin whose local copy is gone or drifted is fetched from
     /// its origin. Use [`Self::read_async`] inside Tokio.
@@ -354,30 +354,18 @@ impl ManifestDocuments {
         manifest: &Manifest,
         on_feedback: &dyn Fn(Report<'_>),
     ) -> Result<Self, String> {
-        let mut selected: Vec<(DocumentKind, &PinnedItem)> = Vec::new();
-        for reference in manifest.document_references() {
+        let mut selected: Vec<&PinnedItem> = Vec::new();
+        for reference in manifest.contract_references() {
             let pin = find_pinned(pins, |pin| pin, reference)?;
-            if !selected.iter().any(|(_, chosen)| *chosen == pin) {
-                selected.push((reference.kind, pin));
+            if !selected.contains(&pin) {
+                selected.push(pin);
             }
         }
-        let needs = |kind: DocumentKind| selected.iter().any(|(chosen, _)| *chosen == kind);
-        let contracts: Vec<ContractCacheEntry> =
-            load_doc_cache_if_needed(peppy_dirs, needs(DocumentKind::Contract))?;
-        let pairings: Vec<PairingCacheEntry> =
-            load_doc_cache_if_needed(peppy_dirs, needs(DocumentKind::Pairing))?;
+        let contracts = load_contracts_if_needed(peppy_dirs, !selected.is_empty())?;
         let documents = selected
             .into_iter()
-            .map(|(kind, pin)| match kind {
-                DocumentKind::Contract => repo_cache::materialize_pinned_document(
-                    peppy_dirs,
-                    &contracts,
-                    pin,
-                    on_feedback,
-                ),
-                DocumentKind::Pairing => {
-                    repo_cache::materialize_pinned_document(peppy_dirs, &pairings, pin, on_feedback)
-                }
+            .map(|pin| {
+                repo_cache::materialize_pinned_document(peppy_dirs, &contracts, pin, on_feedback)
             })
             .collect::<Result<_, _>>()?;
         Ok(Self { documents })
@@ -402,7 +390,7 @@ impl ManifestDocuments {
     /// The document of one reference of the manifest, parsed by `parse`.
     pub(crate) fn parse<T>(
         &self,
-        reference: DocumentReference<'_>,
+        reference: ContractReference<'_>,
         parse: impl FnOnce(&str) -> Result<T, String>,
     ) -> Result<T, String> {
         let document = find_pinned(&self.documents, |document| &document.pin, reference)?;
@@ -421,15 +409,14 @@ impl ManifestDocuments {
 fn find_pinned<'a, T>(
     items: &'a [T],
     pin_of: impl Fn(&T) -> &PinnedItem,
-    reference: DocumentReference<'_>,
+    reference: ContractReference<'_>,
 ) -> Result<&'a T, String> {
-    let DocumentReference {
-        kind,
+    let ContractReference {
         name,
         tag,
         sha256: author_sha256,
     } = reference;
-    let kind = PinKind::from(kind);
+    let kind = PinKind::Contract;
     let item = items
         .iter()
         .find(|item| {
@@ -470,17 +457,17 @@ struct DocPinMinter {
     pins: Vec<PinnedItem>,
 }
 
-/// The document cache of `E` when `needed`, and no entry otherwise: a cache
-/// that does not parse fails only the reads that need one of its documents.
-fn load_doc_cache_if_needed<E: RepoCacheEntry>(
+/// The contract cache when `needed`, and no entry otherwise: a cache that
+/// does not parse fails only the reads that need one of its documents.
+fn load_contracts_if_needed(
     peppy_dirs: &PeppyDirs,
     needed: bool,
-) -> Result<Vec<E>, String> {
+) -> Result<Vec<ContractCacheEntry>, String> {
     if !needed {
         return Ok(Vec::new());
     }
-    repo_cache::load_repo_cache(peppy_dirs)
-        .map_err(|e| format!("failed to load {} cache: {e}", E::KIND))
+    repo_cache::load_contract_cache(peppy_dirs)
+        .map_err(|e| format!("failed to load contract cache: {e}"))
 }
 
 impl DocPinMinter {
@@ -489,37 +476,30 @@ impl DocPinMinter {
         peppy_dirs: &PeppyDirs,
         manifest: &Manifest,
         contracts: &[ContractCacheEntry],
-        pairings: &[PairingCacheEntry],
         on_feedback: &dyn Fn(Report<'_>),
     ) -> Result<(), String> {
-        for reference in manifest.document_references() {
-            match reference.kind {
-                DocumentKind::Contract => {
-                    self.mint(peppy_dirs, contracts, reference, on_feedback)?;
-                }
-                DocumentKind::Pairing => self.mint(peppy_dirs, pairings, reference, on_feedback)?,
-            }
+        for reference in manifest.contract_references() {
+            self.mint(peppy_dirs, contracts, reference, on_feedback)?;
         }
         Ok(())
     }
 
-    fn mint<E: RepoCacheEntry>(
+    fn mint(
         &mut self,
         peppy_dirs: &PeppyDirs,
-        entries: &[E],
-        reference: DocumentReference<'_>,
+        contracts: &[ContractCacheEntry],
+        reference: ContractReference<'_>,
         on_feedback: &dyn Fn(Report<'_>),
     ) -> Result<(), String> {
-        let DocumentReference {
-            kind,
+        let ContractReference {
             name,
             tag,
             sha256: author_sha256,
         } = reference;
-        let kind = PinKind::from(kind);
+        let kind = PinKind::Contract;
         let (entry, _bytes) = repo_cache::resolve_cached_doc_entry(
             peppy_dirs,
-            entries,
+            contracts,
             name,
             tag,
             author_sha256,
@@ -554,15 +534,15 @@ impl DocPinMinter {
 }
 
 /// Mints the doc pins of several manifest sets against ONE load of this
-/// machine's document caches: one pin per contract and pairing document each
-/// set references, deduplicated within the set, refusing one identity at two
+/// machine's contract cache: one pin per contract document each set
+/// references, deduplicated within the set, refusing one identity at two
 /// different contents.
 ///
 /// Batched over sets rather than called per set because the caller is a
-/// launch minting for every deployment, and both caches are read from disk
-/// and parsed on each load. Each set keeps its own result so a deployment
+/// launch minting for every deployment, and the cache is read from disk and
+/// parsed on each load. Each set keeps its own result so a deployment
 /// whose documents are missing does not suppress the report for the others.
-/// A cache is loaded only when a manifest names one of its documents.
+/// The cache is loaded only when a manifest names a contract.
 ///
 /// Blocking (a drift check may materialize a checkout); use
 /// [`doc_pins_for_manifest_sets_async`] inside Tokio.
@@ -571,27 +551,17 @@ pub(crate) fn doc_pins_for_manifest_sets(
     sets: &[Vec<Manifest>],
     on_feedback: &dyn Fn(Report<'_>),
 ) -> Result<Vec<Result<Vec<PinnedItem>, String>>, String> {
-    let named = |kind: DocumentKind| {
-        sets.iter().flatten().any(|manifest| {
-            manifest
-                .document_references()
-                .any(|reference| reference.kind == kind)
-        })
-    };
-    let contracts = load_doc_cache_if_needed(peppy_dirs, named(DocumentKind::Contract))?;
-    let pairings = load_doc_cache_if_needed(peppy_dirs, named(DocumentKind::Pairing))?;
+    let named = sets
+        .iter()
+        .flatten()
+        .any(|manifest| manifest.contract_references().next().is_some());
+    let contracts = load_contracts_if_needed(peppy_dirs, named)?;
     Ok(sets
         .iter()
         .map(|manifests| {
             let mut minted = DocPinMinter::default();
             for manifest in manifests {
-                minted.mint_for_manifest(
-                    peppy_dirs,
-                    manifest,
-                    &contracts,
-                    &pairings,
-                    on_feedback,
-                )?;
+                minted.mint_for_manifest(peppy_dirs, manifest, &contracts, on_feedback)?;
             }
             Ok(minted.pins)
         })
@@ -676,14 +646,9 @@ mod tests {
         }
     }
 
-    /// A reference of `kind` to `name:v1`, with the author's `sha256`.
-    fn reference<'a>(
-        kind: DocumentKind,
-        name: &'a str,
-        sha256: Option<&'a str>,
-    ) -> DocumentReference<'a> {
-        DocumentReference {
-            kind,
+    /// A reference to `name:v1`, with the author's `sha256`.
+    fn reference<'a>(name: &'a str, sha256: Option<&'a str>) -> ContractReference<'a> {
+        ContractReference {
             name,
             tag: "v1",
             sha256,
@@ -700,31 +665,20 @@ mod tests {
         let pins = std::slice::from_ref(&pin);
         let find = |reference| find_pinned(pins, |pin| pin, reference);
 
-        let resolved = find(reference(DocumentKind::Contract, "frames", None))
-            .expect("a pinned reference resolves");
+        let resolved = find(reference("frames", None)).expect("a pinned reference resolves");
         assert_eq!(resolved.sha256, pin.sha256);
 
         let matching_author = pin.sha256.as_str().to_owned();
         assert!(
-            find(reference(
-                DocumentKind::Contract,
-                "frames",
-                Some(&matching_author)
-            ))
-            .is_ok(),
+            find(reference("frames", Some(&matching_author))).is_ok(),
             "an author pin agreeing with the launch pin resolves"
         );
 
-        let err = find(reference(DocumentKind::Pairing, "frames", None))
-            .expect_err("the wrong kind is not the same identity");
-        assert!(err.contains("incomplete closure"), "{err}");
-
-        let err = find(reference(DocumentKind::Contract, "absent", None))
-            .expect_err("a missing reference is a gap");
+        let err = find(reference("absent", None)).expect_err("a missing reference is a gap");
         assert!(err.contains("incomplete closure"), "{err}");
 
         let other = "f".repeat(64);
-        let err = find(reference(DocumentKind::Contract, "frames", Some(&other)))
+        let err = find(reference("frames", Some(&other)))
             .expect_err("a disagreeing author pin must refuse");
         assert!(err.contains(&other), "names the author pin: {err}");
         assert!(
@@ -739,28 +693,18 @@ mod tests {
     fn node_pins_stay_out_of_the_doc_lookup() {
         let pins = [doc_pin(PinKind::Node, "frames", "a node body")];
         assert!(
-            find_pinned(
-                &pins,
-                |pin| pin,
-                reference(DocumentKind::Contract, "frames", None)
-            )
-            .is_err(),
+            find_pinned(&pins, |pin| pin, reference("frames", None)).is_err(),
             "a node pin must not serve a contract reference"
         );
     }
 
-    /// Writes `content` as the document `name:v1` of `kind` in `dir`, and
-    /// gives the pin of a local repository entry for it.
-    fn local_document(
-        dir: &std::path::Path,
-        kind: PinKind,
-        name: &str,
-        content: &str,
-    ) -> PinnedItem {
+    /// Writes `content` as the contract `name:v1` in `dir`, and gives the
+    /// pin of a local repository entry for it.
+    fn local_contract(dir: &std::path::Path, name: &str, content: &str) -> PinnedItem {
         let path = dir.join(format!("{name}.json5"));
         std::fs::write(&path, content).expect("write the document");
         PinnedItem {
-            kind,
+            kind: PinKind::Contract,
             name: ItemName::parse(name).expect("valid name"),
             tag: ItemTag::parse("v1").expect("valid tag"),
             sha256: daemon_config::repository::ManifestFingerprint::of_bytes(content.as_bytes()),
@@ -786,37 +730,28 @@ mod tests {
                         { name: "camera", tag: "v1", link_id: "eyes" },
                         { name: "limb_motion", tag: "v1", link_id: "other_arm" },
                     ],
-                    pairings: [{ name: "arm_link", tag: "v1", role: "arm", link_id: "controller" }],
-                    pairing_observers: [{ name: "watch", tag: "v1", role: "arm", link_id: "watched" }],
                 },
             }"#,
         )
         .expect("the manifest parses");
-        let document = |kind, name: &str| {
+        let document = |name: &str| {
             let content = format!(r#"{{ manifest: {{ name: "{name}", tag: "v1" }} }}"#);
-            let pin = local_document(dir.path(), kind, name, &content);
+            let pin = local_contract(dir.path(), name, &content);
             PinnedDocument::new(pin, content)
         };
-        let limb_motion = document(PinKind::Contract, "limb_motion");
-        let camera = document(PinKind::Contract, "camera");
-        let arm_link = document(PinKind::Pairing, "arm_link");
-        let watch = document(PinKind::Pairing, "watch");
+        let limb_motion = document("limb_motion");
+        let camera = document("camera");
         let pins = [
             doc_pin(PinKind::Contract, "gripper", "gripper body"),
             doc_pin(PinKind::Node, "arm", "arm body"),
-            watch.pin.clone(),
             camera.pin.clone(),
-            arm_link.pin.clone(),
             limb_motion.pin.clone(),
         ];
 
         let documents = ManifestDocuments::read(&peppy_dirs, &pins, &manifest, &|_| {})
             .expect("every document is pinned and readable");
 
-        assert_eq!(
-            documents.into_documents(),
-            [limb_motion, camera, arm_link, watch]
-        );
+        assert_eq!(documents.into_documents(), [limb_motion, camera]);
     }
 
     /// A manifest that names a document the pins do not hold has no
@@ -836,86 +771,72 @@ mod tests {
         assert!(err.contains("limb_motion:v1"), "{err}");
     }
 
-    /// The read of the documents loads a document cache only when a pin
-    /// needs it: a contract cache that does not parse fails no read of a
-    /// manifest whose documents are pairings, and fails the read of one
-    /// that names a contract.
-    #[test]
-    fn reading_the_documents_loads_only_the_caches_their_pins_need() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let peppy_dirs = PeppyDirs::new(dir.path());
+    /// Peppy dirs whose contract cache does not parse.
+    fn dirs_with_a_broken_contract_cache(root: &std::path::Path) -> PeppyDirs {
+        let peppy_dirs = PeppyDirs::new(root);
         let contract_cache = repo_cache::contracts_repo_cache_path(&peppy_dirs);
         std::fs::create_dir_all(contract_cache.parent().expect("a cache dir"))
             .expect("create the cache dir");
         std::fs::write(&contract_cache, "not a cache {").expect("write the contract cache");
-        let content = r#"{ manifest: { name: "arm_link", tag: "v1" } }"#;
-        let pairing = local_document(dir.path(), PinKind::Pairing, "arm_link", content);
-        let contract = PinnedItem {
-            kind: PinKind::Contract,
-            ..pairing.clone()
-        };
-        let manifest =
-            |json5: &str| -> Manifest { json5::from_str(json5).expect("the manifest parses") };
-        let pairing_alone = manifest(
-            r#"{ name: "arm", tag: "v1", description: ["A test node."], depends_on: { pairings: [{ name: "arm_link", tag: "v1", role: "arm", link_id: "controller" }] } }"#,
-        );
-        let a_contract = manifest(
-            r#"{ name: "arm", tag: "v1", description: ["A test node."], implements: [{ name: "arm_link", tag: "v1", link_id: "arm" }] }"#,
-        );
+        peppy_dirs
+    }
 
-        let documents = ManifestDocuments::read(
-            &peppy_dirs,
-            std::slice::from_ref(&pairing),
-            &pairing_alone,
-            &|_| {},
+    fn manifest_naming_no_contract() -> Manifest {
+        json5::from_str(r#"{ name: "bare", tag: "v1", description: ["A test node."] }"#)
+            .expect("the manifest parses")
+    }
+
+    fn manifest_naming_a_contract() -> Manifest {
+        json5::from_str(
+            r#"{ name: "arm", tag: "v1", description: ["A test node."], implements: [{ name: "limb_motion", tag: "v1", link_id: "arm" }] }"#,
         )
-        .expect("the pairing reads with no contract cache");
-        assert_eq!(
-            documents.into_documents(),
-            [PinnedDocument::new(pairing, content.to_owned())]
-        );
+        .expect("the manifest parses")
+    }
 
-        let Err(error) = ManifestDocuments::read(&peppy_dirs, &[contract], &a_contract, &|_| {})
+    /// The read of the documents loads the contract cache only when the
+    /// manifest names a contract: a cache that does not parse fails no
+    /// other read.
+    #[test]
+    fn reading_the_documents_loads_the_contract_cache_only_for_a_contract() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let peppy_dirs = dirs_with_a_broken_contract_cache(dir.path());
+        let pin = local_contract(
+            dir.path(),
+            "limb_motion",
+            r#"{ manifest: { name: "limb_motion", tag: "v1" } }"#,
+        );
+        let pins = std::slice::from_ref(&pin);
+
+        let documents =
+            ManifestDocuments::read(&peppy_dirs, pins, &manifest_naming_no_contract(), &|_| {})
+                .expect("no document to read, so the contract cache is not loaded");
+        assert_eq!(documents.into_documents(), []);
+
+        let Err(error) =
+            ManifestDocuments::read(&peppy_dirs, pins, &manifest_naming_a_contract(), &|_| {})
         else {
             panic!("a contract pin needs the contract cache");
         };
         assert!(error.contains("failed to load contract cache"), "{error}");
     }
 
-    /// Minting loads a document cache only when a manifest names one of its
-    /// documents: a contract cache that does not parse fails neither a
-    /// manifest that names no document nor one that names a pairing alone,
-    /// and fails the minting of a manifest that names a contract.
+    /// Minting loads the contract cache only when a manifest names a
+    /// contract: a cache that does not parse fails no other minting.
     #[test]
-    fn minting_loads_only_the_caches_of_the_documents_the_manifests_name() {
+    fn minting_loads_the_contract_cache_only_for_a_contract() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let peppy_dirs = PeppyDirs::new(dir.path());
-        let contract_cache = repo_cache::contracts_repo_cache_path(&peppy_dirs);
-        std::fs::create_dir_all(contract_cache.parent().expect("a cache dir"))
-            .expect("create the cache dir");
-        std::fs::write(&contract_cache, "not a cache {").expect("write the contract cache");
-        let manifest =
-            |json5: &str| -> Manifest { json5::from_str(json5).expect("the manifest parses") };
-        let no_document = manifest(r#"{ name: "bare", tag: "v1", description: ["A test node."] }"#);
-        let pairing_alone = manifest(
-            r#"{ name: "arm", tag: "v1", description: ["A test node."], depends_on: { pairings: [{ name: "arm_link", tag: "v1", role: "arm", link_id: "controller" }] } }"#,
-        );
-        let a_contract = manifest(
-            r#"{ name: "arm", tag: "v1", description: ["A test node."], implements: [{ name: "limb_motion", tag: "v1", link_id: "arm" }] }"#,
-        );
+        let peppy_dirs = dirs_with_a_broken_contract_cache(dir.path());
 
         let minted = doc_pins_for_manifest_sets(
             &peppy_dirs,
-            &[vec![no_document], vec![pairing_alone]],
+            &[vec![manifest_naming_no_contract()]],
             &|_| {},
         )
         .expect("no manifest names a contract, so the contract cache is not loaded");
-        assert_eq!(minted[0], Ok(Vec::new()));
-        let error = minted[1].clone().expect_err("no cache holds the pairing");
-        assert!(error.contains("arm_link"), "{error}");
-        assert!(!error.contains("contract cache"), "{error}");
+        assert_eq!(minted, [Ok(Vec::new())]);
 
-        let Err(error) = doc_pins_for_manifest_sets(&peppy_dirs, &[vec![a_contract]], &|_| {})
+        let Err(error) =
+            doc_pins_for_manifest_sets(&peppy_dirs, &[vec![manifest_naming_a_contract()]], &|_| {})
         else {
             panic!("the contract cache does not parse");
         };

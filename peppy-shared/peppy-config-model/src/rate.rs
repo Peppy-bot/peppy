@@ -6,8 +6,7 @@
 //!
 //! The rate of a topic comes from the first of these that states one: the
 //! launcher, for one instance ([`TopicRateOverrides`]); the `topics.emits`
-//! entry of the node; the contract or the pairing document that declares the
-//! topic.
+//! entry of the node; the contract that declares the topic.
 
 use serde::{Deserialize, Deserializer, Serialize, de};
 use std::fmt;
@@ -191,8 +190,8 @@ pub(crate) fn emitted_topic_label(link_id: Option<&str>, name: &str) -> String {
 }
 
 /// The rates a launcher states for the topics one instance emits: at most
-/// one for each topic. Each one takes the place of the rate the node, the
-/// contract or the pairing declares for that topic.
+/// one for each topic. Each one takes the place of the rate the node or the
+/// contract declares for that topic.
 ///
 /// The list keeps the order the launcher writes it in, which says nothing:
 /// two lists are equal when they state the same rate for the same topics.

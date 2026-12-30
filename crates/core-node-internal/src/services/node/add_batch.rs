@@ -426,7 +426,7 @@ fn stack_holds_identical(node_stack: &node_stack::NodeStack, node: &Materialized
 /// Run a single node-add step inside the batch. Each sub-add gets its
 /// own log file, which the batch's log names, so the user finds the log of
 /// each node from the log the goal response names. The batch's doc pins
-/// ride on every sub-goal, so each node's contract and pairing documents
+/// ride on every sub-goal, so each node's contract documents
 /// resolve to the launch's bytes rather than this machine's cache picks.
 async fn run_single_batched_add(
     node: &MaterializedPin,

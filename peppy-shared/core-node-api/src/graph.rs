@@ -13,9 +13,9 @@ use std::fmt;
 use std::os::unix::process::ExitStatusExt;
 use std::str::FromStr;
 
-use config::node::{Cardinality, EndpointKind, RestartDeclaration, RestartOrigin, RestartPolicy};
+use config::node::{EndpointKind, RestartDeclaration, RestartOrigin, RestartPolicy};
 use config::rate::{MeasuredHz, RateHz};
-use config::runtime::{ClockBinding, PairedPeer, SlotBindings};
+use config::runtime::{ClockBinding, SlotBindings};
 use serde::{Deserialize, Serialize};
 
 /// One endpoint an instance serves, as every listing reports it: the label
@@ -63,9 +63,9 @@ impl InstanceState {
     }
 
     /// Whether a process of this instance exists or is being started.
-    /// Callers use it to skip process-only work such as health probing, pair
-    /// delivery and shutdown requests, and to render an instance without a
-    /// process with no health verdict.
+    /// Callers use it to skip process-only work such as health probing and
+    /// shutdown requests, and to render an instance without a process with no
+    /// health verdict.
     pub fn has_process(self) -> bool {
         matches!(self, Self::Starting | Self::Running)
     }
@@ -357,14 +357,6 @@ pub struct SerializedInstance {
     /// omitted from the wire, so an absent field decodes as empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub slot_bindings: SlotBindings,
-    /// Live pairing-slot state for every `depends_on.pairings` entry, keyed
-    /// by the slot's `link_id`. Overlaid by the daemon from the manifest plus
-    /// its pairing registry when serializing the graph: this is the
-    /// observability surface behind `peppy stack list`'s pairing rows.
-    /// Empty for instances whose manifest declares no pairings, and then
-    /// omitted from the wire, so an absent field decodes as empty.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub pairing_slots: BTreeMap<String, SerializedPairingSlot>,
     /// The endpoints this instance serves, in label order: what `peppy stack
     /// list` prints so an operator finds the URLs without reading the node.
     /// Empty for a node whose manifest declares none, and always on the wire
@@ -393,8 +385,8 @@ pub struct SerializedInstance {
 /// A topic an instance publishes below the rate declared for it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FlaggedTopic {
-    /// The topic as a person reads it: its name, with the contract or the
-    /// pairing it belongs to, and the peer a pairing topic is published to.
+    /// The topic as a person reads it: its name, with the contract it belongs
+    /// to, and the device a consumer of the contract publishes it to.
     pub topic: String,
     pub declared_hz: RateHz,
     /// The rate the daemon measured over the window of the topic.
@@ -503,7 +495,7 @@ pub struct RestartStatus {
 
 impl SerializedInstance {
     /// An instance with every field but its id and state at the value a fresh
-    /// start gives it: healthy, wall clock, no bindings, pairs or endpoints,
+    /// start gives it: healthy, wall clock, no bindings or endpoints,
     /// the built-in restart policy, no restarts.
     pub fn of(instance_id: String, state: InstanceState) -> Self {
         Self {
@@ -512,7 +504,6 @@ impl SerializedInstance {
             healthy: true,
             clock: ClockBinding::Wall,
             slot_bindings: BTreeMap::new(),
-            pairing_slots: BTreeMap::new(),
             endpoints: Vec::new(),
             flagged_topics: Vec::new(),
             unready_links: Vec::new(),
@@ -530,25 +521,6 @@ impl SerializedInstance {
             &self.flagged_topics,
         )
     }
-}
-
-/// One pairing slot of a [`SerializedInstance`]: the declaring manifest's
-/// pairing identity plus the slot's live binding from the daemon's pairing
-/// registry.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SerializedPairingSlot {
-    pub pairing_name: String,
-    pub pairing_tag: String,
-    /// The role this instance plays in the pairing.
-    pub role: String,
-    /// The pairs the slot holds right now, in establishment order; empty
-    /// while unpaired.
-    pub peers: Vec<PairedPeer>,
-    /// The slot's declared cardinality, so a reader can tell a slot holding
-    /// no pair by design from one whose peer is missing. Omitted from the wire
-    /// when `one`, which is also what an absent field decodes to.
-    #[serde(default, skip_serializing_if = "Cardinality::is_one")]
-    pub cardinality: Cardinality,
 }
 
 /// The policy of a daemon older than the restart fields, whose instances
@@ -1004,58 +976,6 @@ mod tests {
         let decoded: SerializedInstance = serde_json::from_str(&absent).expect("decode");
         assert_eq!(decoded, instance);
         assert!(decoded.slot_bindings.is_empty());
-    }
-
-    #[test]
-    fn pairing_slots_round_trip_through_json() {
-        let mut pairing_slots = BTreeMap::new();
-        pairing_slots.insert(
-            "arm".to_string(),
-            SerializedPairingSlot {
-                pairing_name: "arm_link".to_string(),
-                pairing_tag: "v1".to_string(),
-                role: "controller".to_string(),
-                cardinality: Cardinality::One,
-                peers: vec![PairedPeer {
-                    peer: ProducerRef::new("core_a", "arm_1"),
-                    peer_link_id: "controller".to_string(),
-                    copy: None,
-                }],
-            },
-        );
-        pairing_slots.insert(
-            "spare".to_string(),
-            SerializedPairingSlot {
-                pairing_name: "arm_link".to_string(),
-                pairing_tag: "v1".to_string(),
-                role: "controller".to_string(),
-                cardinality: Cardinality::ZeroOrMore,
-                peers: Vec::new(),
-            },
-        );
-        let instance = SerializedInstance {
-            pairing_slots,
-            ..SerializedInstance::of("ctrl_1".to_string(), InstanceState::Running)
-        };
-
-        let json = serde_json::to_string(&instance).expect("serialize");
-        let decoded: SerializedInstance = serde_json::from_str(&json).expect("deserialize");
-        assert_eq!(decoded, instance);
-
-        // No pairings -> the field is omitted, and an absent field reads
-        // back empty.
-        let bare = SerializedInstance {
-            pairing_slots: BTreeMap::new(),
-            ..instance
-        };
-        let json = serde_json::to_string(&bare).expect("serialize");
-        assert!(
-            !json.contains("pairing_slots"),
-            "empty pairing_slots must be omitted from the wire form: {json}"
-        );
-        let absent = without_key(&json, "pairing_slots");
-        let decoded: SerializedInstance = serde_json::from_str(&absent).expect("decode");
-        assert!(decoded.pairing_slots.is_empty());
     }
 
     #[test]

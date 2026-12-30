@@ -1,6 +1,6 @@
 // The waldo simulation engine's declarative surface, as a launch fixture:
-// four implemented contracts, seven `zero_or_one` pairing slots, two exposed
-// services, seven exposed actions, fourteen emitted and four consumed
+// eight implemented contracts, four of them on slots of named endpoints, two
+// exposed services, seven exposed actions, twelve emitted and two consumed
 // topics, with the engine's parameters. This is the interface set whose
 // binding generation (production, mock and fixture surfaces alike) the
 // `waldo_generation_launch_child` test drives through a real launch.
@@ -20,18 +20,11 @@
       { name: "object_state", tag: "v1", link_id: "objects" },
       { name: "contact_state", tag: "v1", link_id: "contacts" },
       { name: "sensor_readout", tag: "v1", link_id: "sensors" },
+      { name: "joint_link", tag: "v1", link_id: "arms", cardinality: "zero_or_more" },
+      { name: "gripper_link", tag: "v1", link_id: "grippers", cardinality: "zero_or_more" },
+      { name: "sim_rgb_camera_link", tag: "v1", link_id: "rgb_cameras", cardinality: "zero_or_more" },
+      { name: "sim_rgbd_camera_link", tag: "v1", link_id: "rgbd_cameras", cardinality: "zero_or_more" },
     ],
-    depends_on: {
-      pairings: [
-        { name: "joint_link", tag: "v1", role: "follower", link_id: "left_arm", cardinality: "zero_or_one" },
-        { name: "joint_link", tag: "v1", role: "follower", link_id: "right_arm", cardinality: "zero_or_one" },
-        { name: "gripper_link", tag: "v1", role: "follower", link_id: "left_gripper", cardinality: "zero_or_one" },
-        { name: "gripper_link", tag: "v1", role: "follower", link_id: "right_gripper", cardinality: "zero_or_one" },
-        { name: "sim_rgb_camera_link", tag: "v1", role: "camera", link_id: "wrist_left", cardinality: "zero_or_one" },
-        { name: "sim_rgb_camera_link", tag: "v1", role: "camera", link_id: "wrist_right", cardinality: "zero_or_one" },
-        { name: "sim_rgbd_camera_link", tag: "v1", role: "camera", link_id: "chest", cardinality: "zero_or_one" },
-      ],
-    },
   },
   interfaces: {
     services: {
@@ -53,26 +46,22 @@
     },
     topics: {
       emits: [
-        { link_id: "left_arm", name: "joint_states" },
-        { link_id: "right_arm", name: "joint_states" },
-        { link_id: "left_gripper", name: "gripper_states" },
-        { link_id: "right_gripper", name: "gripper_states" },
-        { link_id: "wrist_left", name: "video_stream" },
-        { link_id: "wrist_left", name: "stream_info" },
-        { link_id: "wrist_right", name: "video_stream" },
-        { link_id: "wrist_right", name: "stream_info" },
-        { link_id: "chest", name: "video_stream" },
-        { link_id: "chest", name: "depth_stream" },
-        { link_id: "chest", name: "stream_info" },
+        { link_id: "arms", name: "joint_states" },
+        { link_id: "grippers", name: "gripper_states" },
+        { link_id: "rgb_cameras", name: "video_stream" },
+        { link_id: "rgb_cameras", name: "stream_info" },
+        { link_id: "rgb_cameras", name: "geometry" },
+        { link_id: "rgbd_cameras", name: "video_stream" },
+        { link_id: "rgbd_cameras", name: "depth_stream" },
+        { link_id: "rgbd_cameras", name: "stream_info" },
+        { link_id: "rgbd_cameras", name: "geometry" },
         { link_id: "objects", name: "object_states" },
         { link_id: "contacts", name: "contacts" },
         { link_id: "sensors", name: "sensor_readings" },
       ],
       consumes: [
-        { link_id: "left_arm", name: "joint_setpoints" },
-        { link_id: "right_arm", name: "joint_setpoints" },
-        { link_id: "left_gripper", name: "gripper_setpoints" },
-        { link_id: "right_gripper", name: "gripper_setpoints" },
+        { link_id: "arms", name: "joint_setpoints" },
+        { link_id: "grippers", name: "gripper_setpoints" },
       ],
     },
   },
@@ -83,7 +72,7 @@
     // the Cap'n Proto schemas and the deployed peppylib crate. The staged
     // tree carries no git.hash. The marker prints only once every check
     // has passed, and the exit status fails the build on purpose.
-    build_cmd: ["sh", "-c", "for f in src/lib.rs src/parameters.rs peppy.json5.sha256 src/exposed_services/scene/get_assets_list.rs src/exposed_actions/scene/spawn_object.rs src/emitted_topics/objects/object_states.rs src/emitted_topics/contacts/contacts.rs src/emitted_topics/sensors/sensor_readings.rs src/paired_topics/left_arm/joint_setpoints.rs src/paired_topics/right_gripper/gripper_states.rs src/paired_topics/chest/depth_stream.rs src/paired_topics/wrist_right/stream_info.rs src/mock.rs src/mock/pairings/left_arm.rs src/mock/pairings/chest.rs src/fixtures.rs src/fixtures/harness.rs src/fixtures/exposed_actions/scene/move_robot.rs src/fixtures/exposed_services/scene/get_objects_list.rs src/fixtures/emitted_topics/objects/object_states.rs src/capnp.rs src/capnp/scene_control_v1_spawn_object_goal_message.capnp src/capnp/scene_control_v1_spawn_object_goal_message_capnp.rs src/capnp/peer_chest_stream_info_message_capnp.rs src/capnp/object_state_v1_object_states_message_capnp.rs; do test -f \".peppy/libs/peppygen/$f\" || { echo \"missing generated file $f\" >&2; exit 2; }; done; test -f .peppy/libs/peppylib/Cargo.toml || { echo \"peppylib is not deployed beside peppygen\" >&2; exit 2; }; test ! -e .peppy/git.hash || { echo \"a staged tree carries no git.hash\" >&2; exit 2; }; echo WALDO_CODEGEN_CHECKPOINT; exit 3"],
+    build_cmd: ["sh", "-c", "for f in src/lib.rs src/parameters.rs peppy.json5.sha256 src/exposed_services/scene/get_assets_list.rs src/exposed_actions/scene/spawn_object.rs src/emitted_topics/objects/object_states.rs src/emitted_topics/contacts/contacts.rs src/emitted_topics/sensors/sensor_readings.rs src/emitted_topics/grippers/gripper_states.rs src/emitted_topics/rgbd_cameras/depth_stream.rs src/emitted_topics/rgb_cameras/stream_info.rs src/consumed_topics/arms/joint_setpoints.rs src/mock.rs src/fixtures.rs src/fixtures/harness.rs src/fixtures/exposed_actions/scene/move_robot.rs src/fixtures/exposed_services/scene/get_objects_list.rs src/fixtures/emitted_topics/objects/object_states.rs src/fixtures/consumed_topics/arms/joint_setpoints.rs src/capnp.rs src/capnp/scene_control_v1_spawn_object_goal_message.capnp src/capnp/scene_control_v1_spawn_object_goal_message_capnp.rs src/capnp/sim_rgbd_camera_link_v1_stream_info_message_capnp.rs src/capnp/object_state_v1_object_states_message_capnp.rs; do test -f \".peppy/libs/peppygen/$f\" || { echo \"missing generated file $f\" >&2; exit 2; }; done; test -f .peppy/libs/peppylib/Cargo.toml || { echo \"peppylib is not deployed beside peppygen\" >&2; exit 2; }; test ! -e .peppy/git.hash || { echo \"a staged tree carries no git.hash\" >&2; exit 2; }; echo WALDO_CODEGEN_CHECKPOINT; exit 3"],
     run_cmd: ["true"],
     parameters: {
       scene: "string",

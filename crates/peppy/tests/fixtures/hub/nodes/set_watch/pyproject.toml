@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "set_watch"
 version = "0.1.0"
-description = "Fixture watching the arms and leaders copies add to two zero_or_more slots, logging each set and the first message from every member"
+description = "Fixture watching the arms and limbs copies add to two zero_or_more slots, logging each set and the first message from every member"
 requires-python = ">=3.13,<3.14"
 dependencies = ["peppygen", "peppylib"]
 

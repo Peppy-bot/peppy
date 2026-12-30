@@ -1,30 +1,51 @@
-//! Harness Config rendering per pairing-slot cardinality: a `zero_or_one`
-//! slot gets a `<link>_vacant` knob guarding only the peer-pin seeding (the
-//! mock still starts, its pinned subscription resolves the readiness
-//! barrier); a `one` slot gets none; a multi slot gets a member count and an
-//! explicit member list, one mock per member. The generated harness lints
-//! clean whether or not the node emits anything.
+//! Harness `Config` rendering: the cardinality of a dependency slot types its
+//! knobs (a `zero_or_one` slot gets `<link>_vacant`, a multi slot an instance
+//! count and explicit names, a `one` slot neither). The generated harness
+//! lints clean whether or not the node emits anything.
 
 use super::*;
 use crate::generator::testgen::{
-    DepLinkSpec, DepServiceSpec, DepTopicSpec, PairingLinkSpec, TargetSpec, TestGenRegistry,
+    DepLinkSpec, DepServiceSpec, DepTopicSpec, TargetSpec, TestGenRegistry,
 };
 use std::assert_matches;
 
-fn registry_with_pairing(cardinality: Cardinality) -> TestGenRegistry {
+/// A dependency slot `camera` whose producer emits one topic per name and
+/// exposes `services`.
+fn registry_with_camera(
+    cardinality: Cardinality,
+    topics: &[&str],
+    services: Vec<DepServiceSpec>,
+) -> TestGenRegistry {
     let mut registry = TestGenRegistry::default();
     registry.record_node_identity("relay_node", "v1");
-    registry.pairings.insert(
-        "backbone".to_string(),
-        PairingLinkSpec {
-            pairing_name: "joint_link".to_string(),
-            pairing_tag: "v1".to_string(),
+    registry.deps.insert(
+        "camera".to_string(),
+        DepLinkSpec {
+            producer_name: "uvc_camera".to_string(),
+            target: TargetSpec::Node {
+                name: "uvc_camera".to_string(),
+                tag: "v1".to_string(),
+            },
             cardinality,
-            node_emits: Vec::new(),
-            node_consumes: Vec::new(),
+            topics: topics
+                .iter()
+                .map(|name| DepTopicSpec {
+                    name: (*name).to_string(),
+                    module_link: "camera".to_string(),
+                    format: MessageFormat::default(),
+                    retention: TopicRetention::LiveOnly,
+                })
+                .collect(),
+            services,
+            actions: Vec::new(),
+            commands: None,
         },
     );
     registry
+}
+
+fn registry_with_camera_topics(names: &[&str]) -> TestGenRegistry {
+    registry_with_camera(Cardinality::One, names, Vec::new())
 }
 
 fn rendered_harness(registry: &TestGenRegistry) -> String {
@@ -36,24 +57,6 @@ fn rendered_harness(registry: &TestGenRegistry) -> String {
         .find(|artifact| artifact.module_path == vec!["harness".to_string()])
         .expect("fixtures::render emits the harness artifact")
         .code_output
-}
-
-#[test]
-fn optional_pairing_slot_gets_a_vacant_knob_guarding_only_the_pin() {
-    let rendered = rendered_harness(&registry_with_pairing(Cardinality::ZeroOrOne));
-    assert_contains_all(
-        &rendered,
-        &[
-            "pub backbone_vacant: bool",
-            "backbone_vacant: false",
-            "if !config.backbone_vacant",
-            "with_peer_pin(",
-        ],
-    );
-    assert!(
-        !rendered.contains("if config.backbone_vacant"),
-        "the mock must start unconditionally; only the pin seeding is guarded"
-    );
 }
 
 #[test]
@@ -93,26 +96,7 @@ fn a_multi_instance_contract_slot_gets_a_target_override() {
 /// service or action has no readiness to wait for, so it renders no guard.
 #[test]
 fn optional_dep_slot_guards_only_the_readiness_its_mock_serves() {
-    let registry_serving = |services: Vec<DepServiceSpec>| {
-        let mut registry = TestGenRegistry::default();
-        registry.record_node_identity("relay_node", "v1");
-        registry.deps.insert(
-            "camera".to_string(),
-            DepLinkSpec {
-                producer_name: "uvc_camera".to_string(),
-                target: TargetSpec::Node {
-                    name: "uvc_camera".to_string(),
-                    tag: "v1".to_string(),
-                },
-                cardinality: Cardinality::ZeroOrOne,
-                topics: Vec::new(),
-                services,
-                actions: Vec::new(),
-                commands: None,
-            },
-        );
-        registry
-    };
+    let registry_serving = |services| registry_with_camera(Cardinality::ZeroOrOne, &[], services);
 
     let serving_nothing = rendered_harness(&registry_serving(Vec::new()));
     assert_contains_all(
@@ -161,74 +145,48 @@ fn every_harness_carries_the_daemon_clock_stand_in() {
 }
 
 #[test]
-fn multi_pairing_slot_gets_member_knobs_and_one_mock_per_member() {
-    let rendered = rendered_harness(&registry_with_pairing(Cardinality::ZeroOrMore));
+fn a_multi_dep_slot_gets_an_instance_count_and_one_mock_per_member() {
+    let rendered = rendered_harness(&registry_with_camera(
+        Cardinality::ZeroOrMore,
+        &[],
+        Vec::new(),
+    ));
     assert_contains_all(
         &rendered,
         &[
-            "pub struct PeerMemberSpec",
-            "pub backbone_instances: usize",
-            "backbone_instances: 0",
-            "pub backbone_members: Vec<PeerMemberSpec>",
-            "backbone_members: Vec::new()",
-            "pub backbone: Vec<",
+            "pub camera_instances: usize",
+            "camera_instances: 0",
+            "pub camera_instance_ids: Vec<String>",
+            "camera_instance_ids: Vec::new()",
+            "pub camera: Vec<",
             "Mock::start_as(",
-            "&member.instance_id,",
-            "for member in &backbone_member_specs",
-            "with_peer_pin_in_copy(",
-            "with_peer_pin(",
+            "for member in &camera_member_names",
         ],
     );
     assert!(
-        !rendered.contains("backbone_vacant"),
-        "a multi slot has no vacant boot; an empty member list is its empty state"
+        !rendered.contains("camera_vacant"),
+        "a multi slot has no vacant boot; no instance is its empty state"
     );
 
-    let floored = rendered_harness(&registry_with_pairing(Cardinality::OneOrMore));
+    let floored = rendered_harness(&registry_with_camera(
+        Cardinality::OneOrMore,
+        &[],
+        Vec::new(),
+    ));
     assert!(
-        floored.contains("backbone_instances: 1"),
-        "a one_or_more slot starts one mock peer by default"
+        floored.contains("camera_instances: 1"),
+        "a one_or_more slot starts one mock producer by default"
     );
 }
 
 #[test]
-fn required_pairing_slot_has_no_vacancy_knob() {
-    let rendered = rendered_harness(&registry_with_pairing(Cardinality::One));
-    assert!(rendered.contains("with_peer_pin("));
+fn a_required_dep_slot_has_no_vacancy_knob() {
+    let rendered = rendered_harness(&registry_with_camera(Cardinality::One, &[], Vec::new()));
+    assert!(rendered.contains("with_bound_producer("));
     assert!(
-        !rendered.contains("backbone_vacant"),
-        "a slot the deployment cannot leave unpaired must not offer a vacant boot"
+        !rendered.contains("camera_vacant"),
+        "a slot the deployment cannot leave vacant must not offer a vacant boot"
     );
-}
-
-/// A dependency slot `camera` whose producer emits one topic per name.
-fn registry_with_camera_topics(names: &[&str]) -> TestGenRegistry {
-    let mut registry = TestGenRegistry::default();
-    registry.record_node_identity("relay_node", "v1");
-    registry.deps.insert(
-        "camera".to_string(),
-        DepLinkSpec {
-            producer_name: "uvc_camera".to_string(),
-            target: TargetSpec::Node {
-                name: "uvc_camera".to_string(),
-                tag: "v1".to_string(),
-            },
-            cardinality: Cardinality::One,
-            topics: names
-                .iter()
-                .map(|name| DepTopicSpec {
-                    name: (*name).to_string(),
-                    module_link: "camera".to_string(),
-                    format: MessageFormat::default(),
-                    retention: TopicRetention::LiveOnly,
-                })
-                .collect(),
-            services: Vec::new(),
-            actions: Vec::new(),
-            commands: None,
-        },
-    );
-    registry
 }
 
 #[test]
@@ -438,25 +396,6 @@ fn harness_of_a_node_with_rust_keyword_names_lints_clean() {
                 &(&keyword_action).into(),
                 &DependencyContext::native("for_node", "v1", "for", Cardinality::ZeroOrMore),
             )
-            .unwrap();
-
-        let peer = crate::generator::types::PeerContext {
-            link_id: "mod".to_string(),
-            pairing_name: "mod_link".to_string(),
-            pairing_tag: "v1".to_string(),
-            cardinality: Cardinality::ZeroOrOne,
-        };
-        generator
-            .add_peer_emitted_topic(&keyword_topic, &peer)
-            .unwrap();
-        let observer = crate::generator::types::PeerContext {
-            link_id: "trait".to_string(),
-            pairing_name: "trait_link".to_string(),
-            pairing_tag: "v1".to_string(),
-            cardinality: Cardinality::OneOrMore,
-        };
-        generator
-            .add_observed_topic(&keyword_topic, &observer, Cardinality::OneOrMore)
             .unwrap();
     });
 }

@@ -299,7 +299,7 @@ En Rust `now()` devuelve `std::time::SystemTime`, `monotonic()` devuelve `std::t
 
 #### Un bucle de control [#a-control-loop]
 
-El `arm_controller` de la [guía de emparejamiento](/es/advanced_guides/pairing/#example-robot-arm-control-loop) envía un comando a su brazo por cada estado articular que recibe. El siguiente ejemplo, con el mismo emparejamiento, controla el brazo con un bucle de pasos a 100 Hz. Espera a que arranque su reloj, anota en `monotonic()` cuándo llega cada estado articular y no envía comandos con un estado más antiguo de 100 ms, de modo que el brazo se mantiene quieto si se detienen los estados.
+El `arm_controller` de la [guía de emparejamiento](/es/advanced_guides/two_way_contracts/) envía un comando a su brazo por cada estado articular que recibe. El siguiente ejemplo, con el mismo emparejamiento, controla el brazo con un bucle de pasos a 100 Hz. Espera a que arranque su reloj, anota en `monotonic()` cuándo llega cada estado articular y no envía comandos con un estado más antiguo de 100 ms, de modo que el brazo se mantiene quieto si se detienen los estados.
 
 <Tabs>
   <TabItem label="Python">

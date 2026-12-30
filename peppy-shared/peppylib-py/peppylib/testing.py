@@ -46,7 +46,6 @@ from peppylib import (
     GoalContext,
     MessengerHandle,
     NodeRunner,
-    PeerInfo,
     PendingGoal,
     ProducerRef,
     QoSProfile,
@@ -193,28 +192,24 @@ def resolve_node_dir(
 
 
 class Mocks:
-    """Every started mock, grouped by namespace (``deps`` / ``pairings`` /
-    ``observed``), one attribute per link. A test can consume an individual
-    mock (``await mock.stop()`` is producer-loss) without giving up the
-    harness.
+    """Every started mock, one attribute of ``deps`` per link. A test can
+    consume an individual mock (``await mock.stop()`` is producer-loss)
+    without giving up the harness.
 
-    The three groups are the generated per-node namespace objects; this class
-    only aggregates them and knows how to tear the whole set down. Python-only
-    for that last reason: Rust's ``Mocks`` is a plain struct whose fields drop,
-    so it needs no explicit stop pass."""
+    ``deps`` is the generated per-node namespace object; this class only holds
+    it and knows how to tear the whole set down. Python-only for that last
+    reason: Rust's ``Mocks`` is a plain struct whose fields drop, so it needs
+    no explicit stop pass."""
 
-    def __init__(self, deps: Any, pairings: Any, observed: Any) -> None:
+    def __init__(self, deps: Any) -> None:
         self.deps = deps
-        self.pairings = pairings
-        self.observed = observed
 
     async def stop_all(self) -> None:
-        """Stops every mock in every group, multi-instance slots included.
-        Each mock's own ``stop()`` is idempotent, so calling this after
-        stopping some by hand is safe; the harness calls it on shutdown."""
-        for group in (self.deps, self.pairings, self.observed):
-            for mock in _started_mocks(group):
-                await mock.stop()
+        """Stops every mock, multi-instance slots included. Each mock's own
+        ``stop()`` is idempotent, so calling this after stopping some by hand
+        is safe; the harness calls it on shutdown."""
+        for mock in _started_mocks(self.deps):
+            await mock.stop()
 
 
 class _StoppableMock(Protocol):
@@ -224,8 +219,8 @@ class _StoppableMock(Protocol):
 
 
 def _started_mocks(group: object) -> Iterator[_StoppableMock]:
-    """Every mock of one namespace group, in attribute order: a multi-instance
-    slot's list gives each of its members, and a vacant slot (``None``) gives
+    """Every mock of ``group``, in attribute order: a multi-instance slot's
+    list gives each of its members, and a vacant slot (``None``) gives
     none."""
     for value in vars(group).values():
         if value is None:
@@ -396,15 +391,12 @@ async def _wait_for_matching_subscriber(
     as_target: SenderTarget,
     topic: str,
     link_id: str | None,
-    peer: PeerInfo | None,
     device: ProducerRef | None,
     timeout: float,
 ) -> bool:
     """Wait until a subscriber matching the exact keyexpr that a publisher
     with this identity emits on is visible, or ``timeout`` elapses: the one of
-    the commands to ``device``, the pairing keyexpr when the publisher
-    addresses ``peer`` from its slot ``link_id``, else the plain one scoped by
-    ``link_id``."""
+    the commands to ``device``, else the plain one scoped by ``link_id``."""
     if device is not None:
         return bool(
             await TopicMessenger.wait_for_device_subscriber(
@@ -414,19 +406,6 @@ async def _wait_for_matching_subscriber(
                 as_target,
                 topic,
                 device,
-                timeout,
-            )
-        )
-    if peer is not None and link_id is not None:
-        return bool(
-            await TopicMessenger.wait_for_pairing_subscriber(
-                messenger,
-                as_core_node,
-                as_instance_id,
-                as_target,
-                link_id,
-                topic,
-                peer,
                 timeout,
             )
         )
@@ -465,7 +444,6 @@ class TestTopicPublisher:
         link_id: str | None,
         topic: str,
         readiness_timeout: float,
-        peer: PeerInfo | None = None,
     ) -> None:
         self._publisher = publisher
         self._messenger = messenger
@@ -473,8 +451,6 @@ class TestTopicPublisher:
         self._as_instance_id = as_instance_id
         self._as_target = as_target
         self._link_id = link_id
-        #: The peer a pairing publisher addresses; ``None`` on every other target.
-        self._peer = peer
         self._topic = topic
         self._matched = False
         self.readiness_timeout = readiness_timeout
@@ -513,44 +489,6 @@ class TestTopicPublisher:
             readiness_timeout,
         )
 
-    @classmethod
-    async def declare_to_peer(
-        cls,
-        messenger: MessengerHandle,
-        as_core_node: str,
-        as_instance_id: str,
-        as_target: SenderTarget,
-        link_id: str,
-        topic: str,
-        qos: QoSProfile,
-        peer: PeerInfo,
-        readiness_timeout: float = READINESS_TIMEOUT,
-    ) -> TestTopicPublisher:
-        """Declare a pairing publisher from the mock's slot ``link_id`` to
-        ``peer`` (the node under test, on its slot), for a mock playing the
-        other end of a pair."""
-        publisher = await TopicMessenger.declare_pairing_publisher(
-            messenger,
-            as_core_node,
-            as_instance_id,
-            as_target,
-            link_id,
-            topic,
-            qos,
-            peer,
-        )
-        return cls(
-            publisher,
-            messenger,
-            as_core_node,
-            as_instance_id,
-            as_target,
-            link_id,
-            topic,
-            readiness_timeout,
-            peer=peer,
-        )
-
     async def wait_for_subscriber(self, timeout: float) -> bool:
         """Wait until a subscriber matching this publisher's exact wire
         identity is visible, or ``timeout`` elapses; marks the publisher
@@ -562,7 +500,6 @@ class TestTopicPublisher:
             self._as_target,
             self._topic,
             self._link_id,
-            self._peer,
             None,
             timeout,
         )
@@ -1206,13 +1143,9 @@ class PublisherReadiness:
 
     target: SenderTarget
     topic: str
-    #: The node's own producer-side link_id for slot-scoped publishers: a
-    #: pairing slot, or the wire segment of the endpoint of a contract topic;
-    #: ``None`` for a topic of the node itself.
+    #: The wire segment of the endpoint of a contract topic; ``None`` for a
+    #: topic of the node itself.
     link_id: str | None = None
-    #: The mock peer a pairing publisher addresses; ``None`` for plain
-    #: emitted topics.
-    peer: PeerInfo | None = None
     #: The mocked device that the node writes to, for a topic that it emits as
     #: a consumer of a contract; ``None`` for every other topic.
     device: ProducerRef | None = None
@@ -1425,7 +1358,6 @@ async def _wait_publisher_ready(
         probe.target,
         probe.topic,
         probe.link_id,
-        probe.peer,
         probe.device,
         READINESS_TIMEOUT,
     )

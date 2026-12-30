@@ -6,6 +6,11 @@
         path: "nodes/deliberative_planner/peppy.json5"
       }
     },
+    driven_limb: {
+      v1: {
+        path: "nodes/driven_limb/peppy.json5"
+      }
+    },
     episode_recorder: {
       v1: {
         path: "nodes/episode_recorder/peppy.json5"
@@ -41,19 +46,14 @@
         path: "nodes/isolation_gate/peppy.json5"
       }
     },
+    limb_driver: {
+      v1: {
+        path: "nodes/limb_driver/peppy.json5"
+      }
+    },
     my_python_robot_arm: {
       v1: {
         path: "nodes/my_python_robot_arm/peppy.json5"
-      }
-    },
-    pairing_hub: {
-      v1: {
-        path: "nodes/pairing_hub/peppy.json5"
-      }
-    },
-    pairing_leader: {
-      v1: {
-        path: "nodes/pairing_leader/peppy.json5"
       }
     },
     reactive_policy: {
@@ -93,6 +93,21 @@
     }
   },
   contracts: {
+    deliberation: {
+      v1: {
+        path: "contracts/deliberation.json5"
+      }
+    },
+    gripper_link: {
+      v1: {
+        path: "contracts/gripper_link.json5"
+      }
+    },
+    joint_link: {
+      v1: {
+        path: "contracts/joint_link.json5"
+      }
+    },
     limb_motion: {
       v1: {
         path: "contracts/limb_motion.json5"
@@ -111,23 +126,6 @@
     robot_attachment: {
       v1: {
         path: "contracts/robot_attachment.json5"
-      }
-    }
-  },
-  pairings: {
-    deliberation: {
-      v1: {
-        path: "pairings/deliberation.json5"
-      }
-    },
-    gripper_link: {
-      v1: {
-        path: "pairings/gripper_link.json5"
-      }
-    },
-    joint_link: {
-      v1: {
-        path: "pairings/joint_link.json5"
       }
     }
   }

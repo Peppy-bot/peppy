@@ -7,7 +7,7 @@ use common::{
 use config::failure_kind::PeppyFailureKind;
 use core_node::{
     contracts_repo_cache_path, launchers_repo_cache_path, nodes_repo_cache_path,
-    pairings_repo_cache_path, repositories_list_path,
+    repositories_list_path,
 };
 use core_node_api::encoding::RepoRemoveRequest;
 
@@ -28,13 +28,12 @@ async fn remove_fs_repo_succeeds() {
     assert!(repos.is_empty(), "repos should be empty after removal");
 
     // Cache refresh is triggered for all repo types (including fs) and
-    // rewrites all four cache files together: a partial rewrite would
-    // leave the untouched files still listing the removed repo's items.
+    // rewrites the cache files together: a partial rewrite would leave the
+    // untouched files still listing the removed repo's items.
     for cache_path in [
         nodes_repo_cache_path(&started.peppy_dirs),
         launchers_repo_cache_path(&started.peppy_dirs),
         contracts_repo_cache_path(&started.peppy_dirs),
-        pairings_repo_cache_path(&started.peppy_dirs),
     ] {
         assert!(
             cache_path.exists(),

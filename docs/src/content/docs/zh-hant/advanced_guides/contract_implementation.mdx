@@ -216,13 +216,13 @@ referencing link_id `cam`; missing: [video_stream_info (service), set_contrast (
 `implements` 的 `link_id` 與 `depends_on.{nodes,contracts,daemon,pairings,pairing_observers}` 的 `link_id` 共用同一個扁平命名空間，任何名稱衝突在解析時即會遭到拒絕。方向性亦有嚴格區分：
 
 - `services.exposes` 與 `actions.exposes` 只能參照 `manifest.implements` 插槽。
-- `topics.emits` 可參照 `manifest.implements` 插槽、`depends_on.pairings` 插槽（因為[配對](/zh-hant/advanced_guides/pairing/)角色同時會產出與消費文件中的主題），或 `depends_on.contracts` 插槽（指定[由契約消費者發出](/zh-hant/advanced_guides/two_way_contracts/)的主題）。
+- `topics.emits` 可參照 `manifest.implements` 插槽、`depends_on.pairings` 插槽（因為[配對](/zh-hant/advanced_guides/two_way_contracts/)角色同時會產出與消費文件中的主題），或 `depends_on.contracts` 插槽（指定[由契約消費者發出](/zh-hant/advanced_guides/two_way_contracts/)的主題）。
 - `services.consumes` 與 `actions.consumes` 只能參照 `depends_on.{nodes,contracts}` 插槽；配對文件只宣告主題，沒有可供消費的服務或動作。
 - `topics.consumes` 除此之外還可參照 `depends_on.pairings` 插槽（指定對方角色發出的主題）、`depends_on.pairing_observers` 插槽（指定被觀察角色發出的主題），或 `manifest.implements` 插槽（指定由契約消費者發出的主題）。
 
 建議為 `implements` 的 `link_id` 挑選簡短且具語意的名稱（如 `cam`、`collision`、`hw_ready`、`moves`），與消費端風格一致，而不必重複抄寫完整契約名稱。
 
-單一節點可以同時實作多份契約（例如以不同 `link_id` 實作 `depth_camera:v1` 與 `uvc_camera:v1`），進而滿足請求其中任一份契約的消費者插槽。單一節點針對每一組契約 `(name, tag)` 最多只能實作一次；若要提供同一能力的多個執行個體，應使用多個節點執行個體或[配對](/zh-hant/advanced_guides/pairing/)，而非重複宣告 `implements` 項目。節點也可以在實作某份契約的*同時*，以不同的 `link_id` 相依於同一份契約（中繼模式）。
+單一節點可以同時實作多份契約（例如以不同 `link_id` 實作 `depth_camera:v1` 與 `uvc_camera:v1`），進而滿足請求其中任一份契約的消費者插槽。單一節點針對每一組契約 `(name, tag)` 最多只能實作一次；若要提供同一能力的多個執行個體，應使用多個節點執行個體或[配對](/zh-hant/advanced_guides/two_way_contracts/)，而非重複宣告 `implements` 項目。節點也可以在實作某份契約的*同時*，以不同的 `link_id` 相依於同一份契約（中繼模式）。
 
 在同一個生產者上，原生項目與契約支援項目可以同名：兩者在產生的模組、結構描述鍵與線路鍵上都屬於獨立命名空間。
 
@@ -274,7 +274,7 @@ the document already fixes the length at 3
 
 若插槽有成員覆蓋缺漏，會優先回報覆蓋錯誤；待成員清單正確後才會檢查細化規則。區塊本身的結構（葉節點只能包含 `$length`、不得為空區塊、內部不得出現 `$type` 等結構修飾詞）會在解析階段即被檢查，同時在原生項目上寫入 `refine` 也會在解析階段遭拒：原生項目自行定義格式，應直接在 `message_format` 中設定 `$length`。
 
-消費端同樣支援細化：`topics.consumes`、`services.consumes` 或 `actions.consumes` 中的 `depends_on.contracts` 項目皆可帶有相同的 `refine` 區塊，適用於明確知道將繫結何種裝置的消費者。`depends_on.nodes` 項目則不支援：節點相依會直接解析為生產者的原生結構並原樣沿用。配對支援項目亦可依相同方式細化配對文件中的主題，請參閱[配對](/zh-hant/advanced_guides/pairing/#refining-the-pairings-generic-arrays)。
+消費端同樣支援細化：`topics.consumes`、`services.consumes` 或 `actions.consumes` 中的 `depends_on.contracts` 項目皆可帶有相同的 `refine` 區塊，適用於明確知道將繫結何種裝置的消費者。`depends_on.nodes` 項目則不支援：節點相依會直接解析為生產者的原生結構並原樣沿用。配對支援項目亦可依相同方式細化配對文件中的主題，請參閱[配對](/zh-hant/advanced_guides/two_way_contracts/)。
 
 ### 3. 相依於契約的消費者 [#3-a-consumer-that-depends-on-the-contract]
 
@@ -399,7 +399,7 @@ peppy node run --instance-id=video_rec_1 --link rear_camera@depth_cam_inst1 vide
 
 ### 每個實作生產者對應一個插槽 [#one-slot-per-implementing-producer]
 
-一個插槽可繫結的實作生產者數量取決於其宣告的[基數（cardinality）](/zh-hant/advanced_guides/topics/#dependency-cardinality)：預設為恰好一個，`zero_or_one` 為最多一個，`one_or_more` / `zero_or_more` 則是由應用程式挑選的一組集合。需要從多個實作生產者讀取資料的消費者，既可以為每個生產者各自宣告獨立的契約插槽（讓每個插槽在程式碼中扮演不同角色），也可以宣告單一多基數插槽，透過單一 API 繫結整個集合。兩種寫法都讓契約插槽非常適合由應用程式控制成員的多對一消費情境，例如遙測、監控，或從啟動時選定的一組生產者讀取資料的任何消費者。所有宣告為 `one` / `one_or_more` 的插槽都必須繫結，而 `zero_or_one` 插槽必須繫結或明確宣告為空缺；留下未滿足插槽的啟動作業會遭到拒絕。（若是兩個特定執行個體之間獨佔的 1:1 雙向關係，請改用[配對](/zh-hant/advanced_guides/pairing/)。）
+一個插槽可繫結的實作生產者數量取決於其宣告的[基數（cardinality）](/zh-hant/advanced_guides/topics/#dependency-cardinality)：預設為恰好一個，`zero_or_one` 為最多一個，`one_or_more` / `zero_or_more` 則是由應用程式挑選的一組集合。需要從多個實作生產者讀取資料的消費者，既可以為每個生產者各自宣告獨立的契約插槽（讓每個插槽在程式碼中扮演不同角色），也可以宣告單一多基數插槽，透過單一 API 繫結整個集合。兩種寫法都讓契約插槽非常適合由應用程式控制成員的多對一消費情境，例如遙測、監控，或從啟動時選定的一組生產者讀取資料的任何消費者。所有宣告為 `one` / `one_or_more` 的插槽都必須繫結，而 `zero_or_one` 插槽必須繫結或明確宣告為空缺；留下未滿足插槽的啟動作業會遭到拒絕。（若是兩個特定執行個體之間獨佔的 1:1 雙向關係，請改用[配對](/zh-hant/advanced_guides/two_way_contracts/)。）
 
 ```json5
 manifest: {
@@ -671,7 +671,7 @@ video_reconstruction:v1 (consumer)
 
 ## 拒絕呼叫端驅動的循環 [#caller-driven-cycles-are-rejected]
 
-契約相依刻意不納入靜態節點相依圖中，如此才能讓兩個節點互相相依於對方的契約而不形成結構性循環（[配對](/zh-hant/advanced_guides/pairing/)也仰賴這項特性）。對於**主題**而言這永遠是安全的：主題相依是被動的（「發佈什麼我就接收什麼」），因此兩個節點彼此訂閱對方不需要任何執行時期的先後順序。
+契約相依刻意不納入靜態節點相依圖中，如此才能讓兩個節點互相相依於對方的契約而不形成結構性循環（[配對](/zh-hant/advanced_guides/two_way_contracts/)也仰賴這項特性）。對於**主題**而言這永遠是安全的：主題相依是被動的（「發佈什麼我就接收什麼」），因此兩個節點彼此訂閱對方不需要任何執行時期的先後順序。
 
 **服務與動作則截然不同。**消費服務或動作契約意味著「我會主動呼叫提供者並等待回覆」。若兩個節點各自呼叫對方提供的服務（或動作），雙方都在等對方回應而無法前進，形成請求／回應死結。雖然透過契約繞道會讓這條循環在靜態圖中隱身，死結卻依然存在。因此 Peppy 會另外重建*呼叫端驅動*的邊，透過 `manifest.implements` 將每個契約相依解析至實作它的提供者，一旦發現服務／動作循環即予以拒絕。
 
@@ -874,16 +874,16 @@ service dependency cycle through contracts involving localizer:v1 -> mapper:v1 (
 ### 檢查機制的兩項特性 [#two-properties-of-the-check]
 
 - **保守的型別層級檢查**：此檢查分析的是節點身分及其宣告的 `implements`，而非某個特定 `--link` 實際解析到哪一個生產者。如果某份服務或動作契約有多個實作提供者，即使其中只有一個會構成循環，整份組態依然會被拒絕，因為*任何*實作提供者都可能被繫結到該循環插槽中。若遇到此情況，請將繫結釘選至不會構成循環的提供者，或拆分契約，避免將導致循環的能力宣告在共用契約中。
-- **主題不計入循環**：只有以*服務*或*動作*消費的連結才會形成呼叫端驅動邊。這兩個完全相同的節點若改為以**主題**消費對方的 `link_id` 便會獲得允許，因為被動訂閱不可能發生死結，這正是[配對](/zh-hant/advanced_guides/pairing/)運作的基礎。
+- **主題不計入循環**：只有以*服務*或*動作*消費的連結才會形成呼叫端驅動邊。這兩個完全相同的節點若改為以**主題**消費對方的 `link_id` 便會獲得允許，因為被動訂閱不可能發生死結，這正是[配對](/zh-hant/advanced_guides/two_way_contracts/)運作的基礎。
 
 ### 修正方式 [#how-to-fix-it]
 
 如果兩個節點確實需要雙向交換資料，請以無呼叫端驅動循環的方式建模：
 
-- 至少將其中一個方向改為**主題**串流而非服務或動作：被動訂閱絕不會死結。若兩個節點構成獨佔的 1:1 關係，則可將雙向通訊建模為[配對](/zh-hant/advanced_guides/pairing/)。
+- 至少將其中一個方向改為**主題**串流而非服務或動作：被動訂閱絕不會死結。若兩個節點構成獨佔的 1:1 關係，則可將雙向通訊建模為[配對](/zh-hant/advanced_guides/two_way_contracts/)。
 - 或者將請求／回應互動建模為[動作](/zh-hant/advanced_guides/actions/)，動作在設計上本就是單向的（由用戶端相依於伺服器），因此不需要反向相依邊。
 
-關於主題、服務與動作之間區別的完整原理，請參閱[為何僅限主題？](/zh-hant/advanced_guides/pairing/#why-topics-only)。
+關於主題、服務與動作之間區別的完整原理，請參閱[為何僅限主題？](/zh-hant/advanced_guides/two_way_contracts/)。
 
 ## 契約實作「不是」什麼 [#what-contract-implementation-is-not]
 

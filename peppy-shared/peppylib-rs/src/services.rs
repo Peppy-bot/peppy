@@ -2,11 +2,8 @@ pub mod binding_update;
 pub mod daemon_watchdog;
 pub mod endpoints;
 pub mod health;
-pub mod observation_update;
-pub mod peer_update;
 pub mod ready;
 pub mod shutdown;
-pub mod slot_update;
 pub mod topic_stats;
 pub mod write_access;
 

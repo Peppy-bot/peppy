@@ -1,6 +1,5 @@
 mod actions;
 mod golden;
-mod pairings;
 mod parameters;
 mod services;
 mod testing;
@@ -8,6 +7,7 @@ mod topics;
 
 use super::*;
 use crate::generator::test_helpers::*;
+use config::node::Cardinality;
 use std::path::Path;
 
 /// Builds the package of `generator` into `output_dir` with the default data

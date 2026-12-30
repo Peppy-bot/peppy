@@ -298,7 +298,7 @@ Rust では `now()` が `std::time::SystemTime`、`monotonic()` が `std::time::
 
 #### 制御ループの例 [#a-control-loop]
 
-[ペアリングガイド](/ja/advanced_guides/pairing/#example-robot-arm-control-loop)の `arm_controller` は関節状態を受信するたびに 1 回コマンドを送っていました。下の例では同じペアリングを使い、100 Hz のステップループでアームへ指令を出します。クロック開始を待ち、各関節状態の到着時刻を `monotonic()` で記録し、100 ms より古い状態からは指令を出さないことで、状態配信が止まったときにアームを静止させます。
+[ペアリングガイド](/ja/advanced_guides/two_way_contracts/)の `arm_controller` は関節状態を受信するたびに 1 回コマンドを送っていました。下の例では同じペアリングを使い、100 Hz のステップループでアームへ指令を出します。クロック開始を待ち、各関節状態の到着時刻を `monotonic()` で記録し、100 ms より古い状態からは指令を出さないことで、状態配信が止まったときにアームを静止させます。
 
 <Tabs>
   <TabItem label="Python">

@@ -5,8 +5,7 @@
 - Declare topics, services, actions and dependencies in `peppy.json5`. Run
   `peppy node sync .` after edits. Treat generated files under `.peppy/` as read-only.
 - Use the typed `peppygen` API for each operation it covers. Declare publishers
-  through `emitted_topics` or, for pairings, `paired_topics`. Reuse the publisher.
-  Use the generated service handlers and action handles. For contract members,
+  through `emitted_topics`. Reuse the publisher. Use the generated service handlers and action handles. For contract members,
   look under the implementation's `link_id` in the generated module.
 - A contract topic with `emitted_by: "consumer"` is a command: the node that
   implements the contract lists it under `topics.consumes`, takes it from one

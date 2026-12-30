@@ -70,11 +70,10 @@ async fn repo_refresh_async(ctx: &Arc<AppContext>, strict: bool) -> Result<()> {
     scrolling_output.clear();
 
     info!(
-        "Repository refresh complete. {} node(s), {} launcher(s), {} contract(s), {} pairing(s), {} MCP exposure(s) found.",
+        "Repository refresh complete. {} node(s), {} launcher(s), {} contract(s), {} MCP exposure(s) found.",
         result.total_nodes_found,
         result.total_launchers_found,
         result.total_contracts_found,
-        result.total_pairings_found,
         result.total_mcp_exposures_found
     );
 

@@ -1,14 +1,10 @@
 use super::lifetime::LimitedPublisher;
-use super::{Lifetime, MessengerHandle, PeerInfo, ProducerRef};
+use super::{Lifetime, MessengerHandle, ProducerRef};
 use crate::error::{Error, Result};
-use crate::runtime::PeerPublisher;
 use crate::types::{Message, Payload};
 use config::node::{QoSProfile, TopicRetention};
 use config::runtime::EndpointRef;
-use pmi::{
-    MessengerPublisher, PairingRecipient, SenderTarget, TopicBuffer, TopicWireReceiver,
-    TopicWireSender, WirePeer,
-};
+use pmi::{MessengerPublisher, SenderTarget, TopicBuffer, TopicWireReceiver, TopicWireSender};
 
 use std::sync::Arc;
 
@@ -182,106 +178,6 @@ impl TopicMessenger {
         Ok(Subscription::new(subscription))
     }
 
-    /// Subscribe to one topic of a pairing, pinned to a producer's full wire
-    /// triple: `(core_node, instance_id)` plus the producer-side `link_id` segment
-    /// of its publishes. Unlike [`Self::subscribe`], the `link_id` slot is a
-    /// literal, never a wildcard. Pairing traffic rides the `pairing` wire
-    /// discriminator, which no interface subscription can match.
-    ///
-    /// This is the shared pinned-subscribe seam for both pairing forms: a
-    /// participant pins its current peer (an unpaired slot has no wire
-    /// subscription at all, so there is no wildcard shape to build), and an
-    /// observer pins its configured source, and the one peer of it when the
-    /// observation is pinned to a pair. Both are pairing-discriminator
-    /// traffic and both pin every wire slot, so the `is_pairing` assertion holds
-    /// for either caller. Applications never construct raw key expressions;
-    /// every pinned subscription comes through this seam. `buffer` is as in
-    /// [`Self::subscribe`].
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the arguments are the segments of the wire address and the options of the call"
-    )]
-    pub(crate) async fn subscribe_peer_pinned(
-        messenger: &MessengerHandle,
-        as_core_node: &str,
-        as_instance_id: &str,
-        pairing_target: SenderTarget,
-        peer: &ProducerRef,
-        peer_link_id: &str,
-        recipient: PairingRecipient,
-        to_topic: &str,
-        qos: QoSProfile,
-        buffer: TopicBuffer,
-    ) -> Result<Subscription> {
-        let producer = WirePeer::new(&peer.core_node, &peer.instance_id, peer_link_id)?;
-        let recv = match recipient {
-            PairingRecipient::Slot(own_link_id) => TopicWireReceiver::paired(
-                as_core_node,
-                as_instance_id,
-                pairing_target,
-                &producer,
-                own_link_id.as_str(),
-                to_topic,
-            )?,
-            PairingRecipient::Any => TopicWireReceiver::observing(
-                as_core_node,
-                as_instance_id,
-                pairing_target,
-                &producer,
-                to_topic,
-            )?,
-            PairingRecipient::Peer(peer) => TopicWireReceiver::observing_pair(
-                as_core_node,
-                as_instance_id,
-                pairing_target,
-                &producer,
-                &peer,
-                to_topic,
-            )?,
-        };
-        let subscription = messenger
-            .subscribe_to_topic(&recv, qos, TopicRetention::LiveOnly, buffer)
-            .await?;
-        Ok(Subscription::new(subscription))
-    }
-
-    /// Subscribe to one topic of a pairing as an observer of every pair that
-    /// one producer slot holds: pinned to the producer's
-    /// `(core_node, instance_id)` and the `link_id` of its slot, whichever peer
-    /// each message goes to. For a client that names the producer itself,
-    /// such as `peppy node echo`, with no observer slot of its own. A slot
-    /// that holds no pair publishes nothing, so the subscription receives
-    /// nothing until it does. `buffer` is as in [`Self::subscribe`].
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the arguments are the segments of the wire address and the options of the call"
-    )]
-    pub async fn subscribe_observing(
-        messenger: &MessengerHandle,
-        as_core_node: &str,
-        as_instance_id: &str,
-        pairing_target: SenderTarget,
-        producer: &ProducerRef,
-        producer_link_id: &str,
-        to_topic: &str,
-        qos: QoSProfile,
-        buffer: TopicBuffer,
-    ) -> Result<Subscription> {
-        Self::subscribe_peer_pinned(
-            messenger,
-            as_core_node,
-            as_instance_id,
-            pairing_target,
-            producer,
-            producer_link_id,
-            PairingRecipient::Any,
-            to_topic,
-            qos,
-            buffer,
-        )
-        .await
-    }
-
     /// Subscribe to one topic pinned to the exact publisher that emits it:
     /// its `(core_node, instance_id)` plus the producer-side `link_id`
     /// segment, on a target the caller names.
@@ -295,10 +191,9 @@ impl TopicMessenger {
     /// one publisher's ticks. Pinning every slot is also what makes a stale
     /// lifetime's ticks unreachable: they carry a different `link_id`.
     ///
-    /// Distinct from [`Self::subscribe_peer_pinned`], which asserts a
-    /// pairing-shaped target and names the recipient it stands for, and from
-    /// [`Self::subscribe_target_scoped`], which leaves the publisher's identity
-    /// and `link_id` wildcarded. `buffer` is as in [`Self::subscribe`].
+    /// Distinct from [`Self::subscribe_target_scoped`], which leaves the
+    /// publisher's identity and `link_id` wildcarded. `buffer` is as in
+    /// [`Self::subscribe`].
     #[expect(
         clippy::too_many_arguments,
         reason = "the arguments are the segments of the wire address and the options of the call"
@@ -408,66 +303,6 @@ impl TopicMessenger {
             .await
     }
 
-    /// Whether a subscriber matching a pairing emission from this node's
-    /// slot `link_id` to `peer` is visible, within `timeout`.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the arguments are the segments of the wire address and the options of the call"
-    )]
-    pub async fn wait_for_pairing_subscriber(
-        messenger: &MessengerHandle,
-        as_core_node: &str,
-        as_instance_id: &str,
-        pairing_target: SenderTarget,
-        link_id: &str,
-        as_topic_name: &str,
-        peer: &PeerInfo,
-        timeout: std::time::Duration,
-    ) -> Result<bool> {
-        let sender = pairing_sender(
-            as_core_node,
-            as_instance_id,
-            pairing_target,
-            link_id,
-            as_topic_name,
-            peer,
-        )?;
-        messenger
-            .wait_for_matching_subscriber(&sender, timeout)
-            .await
-    }
-
-    /// Declares the publisher for pairing emissions from this node's slot
-    /// `link_id` to `peer`: one wire publisher per pair, which is what a
-    /// [`crate::runtime::PeerPublisher`] keeps per peer of its slot.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the arguments are the segments of the wire address and the options of the call"
-    )]
-    pub async fn declare_pairing_publisher(
-        messenger: &MessengerHandle,
-        as_core_node: &str,
-        as_instance_id: &str,
-        pairing_target: SenderTarget,
-        link_id: &str,
-        as_topic_name: &str,
-        qos: QoSProfile,
-        peer: &PeerInfo,
-    ) -> Result<TopicPublisher> {
-        let sender = pairing_sender(
-            as_core_node,
-            as_instance_id,
-            pairing_target,
-            link_id,
-            as_topic_name,
-            peer,
-        )?;
-        let inner = messenger
-            .declare_topic_publisher(&sender, qos.into(), TopicRetention::LiveOnly)
-            .await?;
-        Ok(TopicPublisher::new(Arc::new(inner)))
-    }
-
     /// Waits until a subscriber for this topic is known to the publisher's
     /// session, or `timeout` elapses; returns whether a match was observed.
     ///
@@ -498,9 +333,8 @@ impl TopicMessenger {
     }
 
     /// [`Self::wait_for_subscriber`] for a publisher bound under a concrete
-    /// producer-side `link_id` (a pairing slot publisher, or any
-    /// `--link-id`-scoped publisher): the match is checked against the same
-    /// keyexpr the publisher will emit on, `link_id` segment included.
+    /// producer-side `link_id`: the match is checked against the same keyexpr
+    /// the publisher will emit on, `link_id` segment included.
     pub async fn wait_for_subscriber_with_link_id(
         messenger: &MessengerHandle,
         as_core_node: &str,
@@ -597,30 +431,6 @@ impl TopicMessenger {
     }
 }
 
-/// The wire sender of a pairing emission: this node's slot to one peer.
-fn pairing_sender(
-    as_core_node: &str,
-    as_instance_id: &str,
-    pairing_target: SenderTarget,
-    link_id: &str,
-    as_topic_name: &str,
-    peer: &PeerInfo,
-) -> Result<TopicWireSender> {
-    let to_peer = WirePeer::new(
-        &peer.producer.core_node,
-        &peer.producer.instance_id,
-        &peer.peer_link_id,
-    )?;
-    Ok(TopicWireSender::to_peer(
-        as_core_node,
-        as_instance_id,
-        pairing_target,
-        link_id,
-        as_topic_name,
-        to_peer,
-    )?)
-}
-
 /// Lock-free per-topic publisher returned by
 /// [`TopicMessenger::declare_publisher`]. Wraps a [`pmi::MessengerPublisher`]
 /// so `publish` skips the central `Arc<Mutex<Messenger>>` lock, and callers in
@@ -629,11 +439,6 @@ fn pairing_sender(
 /// Cloneable so action handlers (e.g. feedback streams) can hand the same
 /// publisher to multiple background tasks; clones share the same underlying
 /// adapter handle (`Arc<honez::Session>` or mock `Arc<Mutex<HashMap>>`).
-///
-/// The publisher of a topic of a scalar pairing slot
-/// ([`crate::runtime::declare_sole_peer_publisher`]) addresses each publish
-/// to the one peer that holds the pair when it runs, and sends nothing while
-/// the slot is unpaired.
 #[derive(Debug, Clone)]
 pub struct TopicPublisher {
     route: PublisherRoute,
@@ -645,25 +450,12 @@ enum PublisherRoute {
     Fixed(Arc<MessengerPublisher>),
     /// The same for a topic of an endpoint that can be withdrawn.
     Limited(LimitedPublisher),
-    /// A topic of a scalar pairing slot: one wire publisher per peer, each
-    /// with a key that names it.
-    SolePeer(Arc<PeerPublisher>),
 }
 
 impl TopicPublisher {
     pub(crate) fn new(inner: Arc<MessengerPublisher>) -> Self {
         Self {
             route: PublisherRoute::Fixed(inner),
-        }
-    }
-
-    /// The publisher of a topic of a scalar pairing slot, which publishes
-    /// through `publisher` to the one peer of the slot. With
-    /// [`crate::runtime::declare_peer_publisher_with_watch`], the seam for
-    /// embedders and tests that manage peer state themselves.
-    pub fn to_sole_peer(publisher: PeerPublisher) -> Self {
-        Self {
-            route: PublisherRoute::SolePeer(Arc::new(publisher)),
         }
     }
 
@@ -674,11 +466,6 @@ impl TopicPublisher {
                 .await
                 .map_err(Error::PeppyMessagingInterface),
             PublisherRoute::Limited(publisher) => publisher.publish(payload).await,
-            // Boxed: the peer publisher publishes through the fixed
-            // `TopicPublisher` of the peer, so its future holds this one.
-            PublisherRoute::SolePeer(publisher) => {
-                Box::pin(publisher.publish_to_sole_peer(payload)).await
-            }
         }
     }
 }

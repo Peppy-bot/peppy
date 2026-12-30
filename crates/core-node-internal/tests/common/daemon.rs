@@ -555,11 +555,7 @@ fn manual_time_arguments() -> CoreNodeArguments {
     args.reply_bounds = ReplyBounds {
         shutdown: OUT_OF_REACH,
         notify: OUT_OF_REACH,
-        // A pair commit contains the peer update of its receiver.
-        pair_commit: OUT_OF_REACH * 2,
-        peer_update: OUT_OF_REACH,
         binding_update: OUT_OF_REACH,
-        observation_update: OUT_OF_REACH,
     };
     args
 }
@@ -846,7 +842,6 @@ async fn prepare_and_spawn_on_ready_entity(
             core_node: &started.core_node_name,
             run_log_path: &run_log_path,
             instance_id,
-            copy: None,
             runtime_config_json5: "{}",
             slot_bindings: std::collections::BTreeMap::new(),
             clock: Default::default(),

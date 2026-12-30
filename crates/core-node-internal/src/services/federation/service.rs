@@ -1,6 +1,6 @@
 //! The daemon-to-daemon endpoints of a federated launch: reserve, begin the
-//! slice, remove instances, update sets, commit a pair, release, and the
-//! runtime relationship notification.
+//! slice, remove instances, update sets, release, and the runtime relationship
+//! notification.
 //!
 //! Reserving and beginning the slice are deliberately two calls. Reserving is
 //! non-destructive and happens before the coordinator knows whether every
@@ -25,11 +25,10 @@ use crate::services::response::failure;
 use crate::services::stack::LocalMounts;
 use config::failure_kind::PeppyFailureKind;
 use core_node_api::encoding::{
-    FederationAck, InstanceEnd, LaunchIdentity, PairCommitRequest,
-    ParticipantInstancesRemoveRequest, ParticipantReleaseRequest, ParticipantReserveRequest,
-    ParticipantReserveResponse, ParticipantSetsUpdateRequest, ParticipantSliceBeginRequest,
-    ParticipantSliceBeginResponse, RelationshipEvent, RelationshipNotification,
-    RelationshipNotificationAck,
+    FederationAck, LaunchIdentity, ParticipantInstancesRemoveRequest, ParticipantReleaseRequest,
+    ParticipantReserveRequest, ParticipantReserveResponse, ParticipantSetsUpdateRequest,
+    ParticipantSliceBeginRequest, ParticipantSliceBeginResponse, RelationshipEvent,
+    RelationshipNotification, RelationshipNotificationAck,
 };
 use core_node_api::names;
 use core_node_api::{DaemonFailureKind, ServiceId};
@@ -71,7 +70,7 @@ pub(crate) struct FederationServiceContext {
 
 /// Declares the listener for one federation endpoint.
 ///
-/// The seven endpoints differ only in which [`ServiceId`] they bind and which
+/// The endpoints differ only in which [`ServiceId`] they bind and which
 /// handler they run; binding and spawning are identical for all of them.
 /// Stating that once is what stops a change to how these endpoints are served
 /// from landing on only some of them. Each handler answers its response, or
@@ -124,11 +123,6 @@ federation_endpoint!(
     listen_for_participant_sets_update,
     ServiceId::ParticipantSetsUpdate,
     sets_update_inner
-);
-federation_endpoint!(
-    listen_for_pair_commit,
-    ServiceId::PairCommit,
-    pair_commit_inner
 );
 federation_endpoint!(
     listen_for_participant_release,
@@ -355,8 +349,7 @@ fn validate_deployment_pins(pins_json5: &[String]) -> std::result::Result<(), St
 ///
 /// Without this, a coordinator that died mid-launch would wedge every machine
 /// it had reserved until each daemon restarted, with nothing in the UI to
-/// explain the refusals. That is the exact failure mode this plan refuses to
-/// accept for cross-daemon pairing, so it must not be introduced one level up.
+/// explain the refusals.
 ///
 /// The task lives exactly as long as the reservation it supervises. Ending the
 /// lifetime (a release, a `stack reset`, or this task's own) stops the watch, so
@@ -540,15 +533,7 @@ async fn slice_begin_inner(
         Err(rejection) => Err(rejection),
     };
     match prepared {
-        Ok(auto_created) => {
-            for (instance, hosts) in decoded.lifecycle_watchers {
-                context.relationships.record_watchers(
-                    instance.as_str(),
-                    &hosts.iter().map(ToString::to_string).collect::<Vec<_>>(),
-                );
-            }
-            encoded(ParticipantSliceBeginResponse::new(auto_created).encode())
-        }
+        Ok(auto_created) => encoded(ParticipantSliceBeginResponse::new(auto_created).encode()),
         Err(reason) => Err(failure(
             PeppyFailureKind::AttemptFailed,
             format!(
@@ -557,34 +542,6 @@ async fn slice_begin_inner(
             ),
         )),
     }
-}
-
-/// Records this daemon's half of a cross-daemon pair, on behalf of the daemon
-/// that started the other endpoint.
-///
-/// A refusal here makes the requester revert its own half, so a refused pair
-/// is left on neither machine.
-async fn pair_commit_inner(
-    request: &ServiceRequestContext,
-    context: &FederationServiceContext,
-) -> ServiceAnswer {
-    let decoded = PairCommitRequest::decode(request.message().payload_bytes().as_ref())
-        .map_err(undecodable)?;
-
-    debug!(
-        "Received `pair_commit` for `{}`:`{}` with `{}` on `{}`",
-        decoded.local.instance_id,
-        decoded.local_link_id,
-        decoded.peer.instance_id,
-        decoded.peer.core_node
-    );
-
-    context
-        .relationships
-        .pairing()
-        .commit_pair_from_peer(&decoded)
-        .await?;
-    encoded(FederationAck::new().encode())
 }
 
 /// Releases the reservation of the launch the request names, or refuses
@@ -623,6 +580,10 @@ async fn release_inner(
 /// sending daemon stays authoritative and only reports what already happened,
 /// so a duplicate changes nothing and a lost one leaves this daemon stale
 /// rather than in disagreement with its peer.
+#[expect(
+    clippy::unused_async,
+    reason = "the endpoint calls a handler that returns a future"
+)]
 async fn notify_inner(
     request: &ServiceRequestContext,
     context: &FederationServiceContext,
@@ -635,58 +596,15 @@ async fn notify_inner(
         decoded.instance.instance_id, decoded.instance.core_node, decoded.event
     );
 
-    match decoded.event {
-        // A fresh incarnation of a remote source. Feeds the same fan-out a
-        // local source's lifecycle event feeds, so an observer drops and
-        // redeclares its subscription across a remote restart exactly as it
-        // does across a local one.
-        RelationshipEvent::ReachedRunning => {
-            note_process(
-                &context.ownership,
-                &decoded.instance.core_node,
-                &decoded.instance.instance_id,
-                true,
-            );
-            context
-                .relationships
-                .observation()
-                .remote_source_reached_running(
-                    &decoded.instance.core_node,
-                    &decoded.instance.instance_id,
-                )
-                .await;
-        }
-        // Death-driven dissolution, the one relationship event that genuinely
-        // crosses daemons at runtime. Authoritative on the daemon that owns the
-        // dead instance; this side only converges. An instance stopped on
-        // purpose does not run again, so the pairs held with it are forgotten;
-        // one that exited keeps them for either endpoint's restart.
-        RelationshipEvent::Ended(end) => {
-            let instance = &decoded.instance;
-            note_process(
-                &context.ownership,
-                &instance.core_node,
-                &instance.instance_id,
-                false,
-            );
-            context
-                .relationships
-                .observation()
-                .remote_source_stopped(&instance.core_node, &instance.instance_id)
-                .await;
-            context
-                .relationships
-                .pairing()
-                .dissolve_pairs_with_remote_instance(&instance.core_node, &instance.instance_id)
-                .await;
-            if end == InstanceEnd::Stopped {
-                context
-                    .relationships
-                    .forget_pairs_held_with(&instance.core_node, &instance.instance_id);
-            }
-        }
-    }
-
+    note_process(
+        &context.ownership,
+        &decoded.instance.core_node,
+        &decoded.instance.instance_id,
+        match decoded.event {
+            RelationshipEvent::ReachedRunning => true,
+            RelationshipEvent::Ended => false,
+        },
+    );
     encoded(RelationshipNotificationAck::new().encode())
 }
 

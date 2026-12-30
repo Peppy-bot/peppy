@@ -1,4 +1,4 @@
-use crate::internal::node::DocumentKind;
+use crate::consts::PAIRING_REPLACEMENT;
 use thiserror::Error;
 
 pub(crate) type Result<T> = core::result::Result<T, Error>;
@@ -147,48 +147,28 @@ impl std::fmt::Display for ContractCoverageMismatch {
 
 impl std::error::Error for ContractCoverageMismatch {}
 
-/// Tier B (raised where documents resolve): one document-backed entry whose
-/// `refine` block names things the resolved document does not admit, every
-/// problem at once. `document` names the resolved document the way the slot
-/// declares it (``contract `limb_motion:v1` ``, ``pairing `joint_link:v1` ``).
+/// Tier B (raised where contracts resolve): one contract-backed entry whose
+/// `refine` block names things the resolved contract does not admit, every
+/// problem at once. `contract` is the `name:tag` that the slot declares.
 #[derive(Debug, Clone)]
 pub struct RefinementMismatch {
-    pub document: String,
+    pub contract: String,
     pub link_id: String,
     pub name: String,
     pub problems: Vec<crate::internal::node::RefinementProblem>,
 }
 
 impl RefinementMismatch {
-    /// The mismatch for an entry whose slot resolved to a contract.
-    pub fn for_contract(
-        contract: (&str, &str),
-        link_id: &str,
-        name: &str,
-        problems: Vec<crate::internal::node::RefinementProblem>,
-    ) -> Self {
-        Self::new("contract", contract, link_id, name, problems)
-    }
-
-    /// The mismatch for an entry whose slot resolved to a pairing.
-    pub fn for_pairing(
-        pairing: (&str, &str),
-        link_id: &str,
-        name: &str,
-        problems: Vec<crate::internal::node::RefinementProblem>,
-    ) -> Self {
-        Self::new("pairing", pairing, link_id, name, problems)
-    }
-
-    fn new(
-        kind: &str,
-        (document_name, tag): (&str, &str),
+    /// The mismatch of entry `name` of the slot `link_id`, whose contract is
+    /// `contract_name:tag`.
+    pub fn new(
+        (contract_name, tag): (&str, &str),
         link_id: &str,
         name: &str,
         problems: Vec<crate::internal::node::RefinementProblem>,
     ) -> Self {
         Self {
-            document: format!("{kind} `{document_name}:{tag}`"),
+            contract: format!("{contract_name}:{tag}"),
             link_id: link_id.to_owned(),
             name: name.to_owned(),
             problems,
@@ -200,87 +180,14 @@ impl std::fmt::Display for RefinementMismatch {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "entry `{}` (link_id `{}`) refines {} in ways the document does not admit: ",
-            self.name, self.link_id, self.document
+            "entry `{}` (link_id `{}`) refines contract `{}` in ways the contract does not admit: ",
+            self.name, self.link_id, self.contract
         )?;
         write_joined(f, &self.problems, "; ")
     }
 }
 
 impl std::error::Error for RefinementMismatch {}
-
-/// Tier B (raised at node add/sync, where pairing documents resolve): the
-/// set-diff between one pairing slot and the pairing-backed
-/// entries referencing it. The pairing counterpart of
-/// [`ContractCoverageMismatch`], aggregating every discrepancy for the slot in
-/// one error instead of failing on the first.
-///
-/// The two directions are held apart because their policies differ: the emit
-/// side must cover the role's topics exactly, while the consume side is free
-/// to name any subset of the counterpart role's topics.
-#[derive(Debug, Clone)]
-pub struct PairingCoverageMismatch {
-    pub pairing_name: String,
-    pub pairing_tag: String,
-    pub link_id: String,
-    /// The role this node's slot plays.
-    pub role: String,
-    /// Topics the role emits per the document, with no `topics.emits` entry.
-    pub missing_emits: Vec<String>,
-    /// `topics.emits` entries naming no topic of the document.
-    pub unknown_emits: Vec<String>,
-    /// Topics referenced by more than one `topics.emits` entry.
-    pub duplicated_emits: Vec<String>,
-    /// `topics.emits` entries naming a topic the counterpart role emits,
-    /// rendered as `name (emitted by X)`.
-    pub wrong_role_emits: Vec<String>,
-    /// `topics.consumes` entries naming no topic of the document.
-    pub unknown_consumes: Vec<String>,
-    /// Topics referenced by more than one `topics.consumes` entry.
-    pub duplicated_consumes: Vec<String>,
-    /// `topics.consumes` entries naming a topic this node's own role emits,
-    /// rendered as `name (emitted by this node's role X)`.
-    pub wrong_role_consumes: Vec<String>,
-}
-
-impl PairingCoverageMismatch {
-    pub fn is_empty(&self) -> bool {
-        self.missing_emits.is_empty()
-            && self.unknown_emits.is_empty()
-            && self.duplicated_emits.is_empty()
-            && self.wrong_role_emits.is_empty()
-            && self.unknown_consumes.is_empty()
-            && self.duplicated_consumes.is_empty()
-            && self.wrong_role_consumes.is_empty()
-    }
-}
-
-impl std::fmt::Display for PairingCoverageMismatch {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "pairing `{}:{}` (slot `{}`, role `{}`) is not correctly declared: \
-             every topic the role emits needs exactly one entry in `topics.emits` \
-             referencing link_id `{}`, and every `topics.consumes` entry must name \
-             a topic the counterpart role emits",
-            self.pairing_name, self.pairing_tag, self.link_id, self.role, self.link_id
-        )?;
-        write_labeled_lists(
-            f,
-            &[
-                ("missing emits", &self.missing_emits),
-                ("unknown emits", &self.unknown_emits),
-                ("duplicated emits", &self.duplicated_emits),
-                ("wrong role emits", &self.wrong_role_emits),
-                ("unknown consumes", &self.unknown_consumes),
-                ("duplicated consumes", &self.duplicated_consumes),
-                ("wrong role consumes", &self.wrong_role_consumes),
-            ],
-        )
-    }
-}
-
-impl std::error::Error for PairingCoverageMismatch {}
 
 /// Appends every non-empty `label: [a, b]` section to a coverage-diff message.
 fn write_labeled_lists(
@@ -332,7 +239,7 @@ pub enum ParsingError {
     #[error("Empty name")]
     EmptyName,
     #[error(
-        "Duplicate link_id `{0}` in manifest (link_ids share one flat namespace across depends_on.nodes, depends_on.contracts, depends_on.daemon, depends_on.pairings, depends_on.pairing_observers, and manifest.implements)"
+        "Duplicate link_id `{0}` in manifest (link_ids share one flat namespace across depends_on.nodes, depends_on.contracts, depends_on.daemon, and manifest.implements)"
     )]
     DuplicateLinkId(String),
     #[error(
@@ -351,11 +258,8 @@ pub enum ParsingError {
         first: String,
         second: String,
     },
-    #[error(
-        "Pairing link_id `{link_id}` in manifest.depends_on.pairings or manifest.depends_on.pairing_observers holds `{reserved}`, which the producer-side link_id segment on the wire cannot hold: write the link_id without any of `{reserved_chars}`",
-        reserved_chars = crate::consts::WIRE_SEGMENT_RESERVED_CHARS
-    )]
-    PairingLinkIdReservedChar { link_id: String, reserved: char },
+    #[error("A node manifest has no `depends_on.{section}` section: {PAIRING_REPLACEMENT}")]
+    PairingSection { section: String },
     #[error(
         "Duplicate producer `{0}` in a slot's bound set: a producer is a member of a slot once"
     )]
@@ -459,15 +363,6 @@ pub enum ParsingError {
         dependant_tag: String,
         link_id: String,
     },
-    #[error(
-        "`{dependant}:{dependant_tag}` references pairing link_id `{link_id}` in `{section}` — a pairing document declares topics only, so a pairing slot exposes no service or action to consume; only `topics.consumes` may name a pairing slot"
-    )]
-    ConsumedItemReferencesPairingLinkId {
-        dependant: String,
-        dependant_tag: String,
-        link_id: String,
-        section: String,
-    },
     /// Boxed so the String-heavy payload does not inflate `ParsingError`
     /// past the `clippy::result_large_err` threshold.
     #[error(transparent)]
@@ -475,7 +370,7 @@ pub enum ParsingError {
 
     // -- manifest.implements + produced-interface entries
     #[error(
-        "Document-backed entry `{name}` (link_id `{link_id}`) in `{section}` must not carry `{field}`: the contract or pairing document the slot resolves to declares the description, the shape and QoS, and a contract declares the retention; a document-backed entry carries `link_id`, `name`, at most a `refine` block pinning the length of arrays the document leaves generic, and in `topics.emits` at most the `rate_hz` at which the node publishes the topic"
+        "Document-backed entry `{name}` (link_id `{link_id}`) in `{section}` must not carry `{field}`: the contract the slot resolves to declares the description, the shape and QoS, and a contract declares the retention; a document-backed entry carries `link_id`, `name`, at most a `refine` block pinning the length of arrays the document leaves generic, and in `topics.emits` at most the `rate_hz` at which the node publishes the topic"
     )]
     LinkedEntryWithInlineShape {
         section: String,
@@ -484,7 +379,7 @@ pub enum ParsingError {
         field: String,
     },
     #[error(
-        "Native entry `{name}` in `{section}` carries `refine`, which pins the length of arrays a contract or pairing document leaves generic; a native entry owns its shape and sets `$length` in its own `message_format`"
+        "Native entry `{name}` in `{section}` carries `refine`, which pins the length of arrays a contract leaves generic; a native entry owns its shape and sets `$length` in its own `message_format`"
     )]
     RefineWithoutLinkId { section: String, name: String },
     #[error(
@@ -492,7 +387,7 @@ pub enum ParsingError {
     )]
     NativeEntryWithoutDescription { section: String, name: String },
     #[error(
-        "Consumed entry `{name}` (link_id `{link_id}`) in `{section}` carries `refine`, but the slot names a `depends_on.nodes` producer, whose native shape is taken as is; `refine` applies to entries whose slot resolves to a contract or pairing document"
+        "Consumed entry `{name}` (link_id `{link_id}`) in `{section}` carries `refine`, but the slot names a `depends_on.nodes` producer, whose native shape is taken as is; `refine` applies to entries whose slot resolves to a contract"
     )]
     RefineOnNodeSlot {
         section: String,
@@ -514,17 +409,16 @@ pub enum ParsingError {
         tag_b: String,
     },
     #[error(
-        "The manifest pins {kind} `{name}:{tag}` to two sha256 values, `{first}` and `{second}`; every reference to one name and tag of a document must name the same content"
+        "The manifest pins contract `{name}:{tag}` to two sha256 values, `{first}` and `{second}`; every reference to one name and tag of a contract must name the same content"
     )]
-    DocumentPinnedTwice {
-        kind: DocumentKind,
+    ContractPinnedTwice {
         name: String,
         tag: String,
         first: String,
         second: String,
     },
     #[error(
-        "Entry in `{section}` references link_id `{link_id}`, which is declared in `depends_on.{found_in}` — `topics.emits` may reference a `manifest.implements`, `depends_on.contracts` or `depends_on.pairings` slot, while `services.exposes` and `actions.exposes` may reference only a `manifest.implements` slot; interfaces obtained from a dependency belong in the `consumes` lists"
+        "Entry in `{section}` references link_id `{link_id}`, which is declared in `depends_on.{found_in}`; `topics.emits` may reference a `manifest.implements` or `depends_on.contracts` slot, while `services.exposes` and `actions.exposes` may reference only a `manifest.implements` slot; interfaces obtained from a dependency belong in the `consumes` lists"
     )]
     EmitsLinkIdNotImplements {
         section: String,
@@ -543,22 +437,6 @@ pub enum ParsingError {
         "Contract slot `{link_id}` in depends_on.contracts declares `write_access` and emits no topic. Write access belongs to a slot that writes: add an `interfaces.topics.emits` entry with `link_id: \"{link_id}\"` for a consumer-emitted topic of the contract, or remove `write_access`"
     )]
     WriteAccessWithoutEmits { link_id: String },
-    #[error(
-        "Pairing slot `{link_id}` in {section} carries an `optional` key. A slot that may run with no peer declares `cardinality: \"zero_or_one\"`; `cardinality` takes the same four spellings on every depends_on list"
-    )]
-    OptionalOnPairingSlot { link_id: String, section: String },
-    #[error(
-        "Pairing slot `{link_id}` declares no `role`. Every entry in depends_on.pairings names the role this node plays, and every entry in depends_on.pairing_observers names the role it observes"
-    )]
-    PairingSlotMissingRole { link_id: String },
-    #[error(
-        "Observer pairing slot `{link_id}` is declared but never consumed. Add an `interfaces.topics.consumes` entry with `link_id: \"{link_id}\"`, or remove the dependency"
-    )]
-    ObserverLinkNeverConsumed { link_id: String },
-    #[error(
-        "Observer pairing slot `{link_id}` is referenced in `topics.emits`. An observer plays no role and emits nothing; it may only consume the observed role's topics via `interfaces.topics.consumes`"
-    )]
-    EmitsOnObserverSlot { link_id: String },
     #[error("Duplicate entry `{key}` in `{section}`")]
     DuplicateInterfaceEntry { section: String, key: String },
 
@@ -598,12 +476,8 @@ pub enum StructuredError {
         section: String,
         name: String,
     },
-    OptionalOnPairingSlot {
-        link_id: String,
+    PairingSection {
         section: String,
-    },
-    PairingSlotMissingRole {
-        link_id: String,
     },
     InvalidEndpointLabel {
         label: String,
@@ -657,12 +531,7 @@ impl From<StructuredError> for ParsingError {
             StructuredError::InterfaceNameWithoutLetterOrDigit { section, name } => {
                 Self::InterfaceNameWithoutLetterOrDigit { section, name }
             }
-            StructuredError::OptionalOnPairingSlot { link_id, section } => {
-                Self::OptionalOnPairingSlot { link_id, section }
-            }
-            StructuredError::PairingSlotMissingRole { link_id } => {
-                Self::PairingSlotMissingRole { link_id }
-            }
+            StructuredError::PairingSection { section } => Self::PairingSection { section },
             StructuredError::InvalidEndpointLabel { label } => Self::InvalidEndpointLabel { label },
             StructuredError::InvalidEndpointKind { label, kind } => {
                 Self::InvalidEndpointKind { label, kind }

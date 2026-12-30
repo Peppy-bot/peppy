@@ -328,16 +328,6 @@ pub enum CompositionError {
     CopyAdjustmentTargetUndefined(Box<CopyAdjustmentTargetUndefined>),
 
     #[error(
-        "copy `{name}` releases the vacant slot `{instance}.links.{slot}` and pairs nothing into \
-         it; link into it as `{instance}/{slot}` from the copy's own instance `links`"
-    )]
-    CopyReleasesUnpairedVacancy {
-        name: String,
-        instance: String,
-        slot: String,
-    },
-
-    #[error(
         "joining `{name}` would add `{target}` to `{instance}.links.{slot}`, and `{target}` is \
          neither one of `{name}`'s instances nor an endpoint offered for `{name}`; a join adds \
          only its own. In the option's `add_links` name an id the option's fragments deploy (the \

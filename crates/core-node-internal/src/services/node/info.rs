@@ -104,28 +104,11 @@ async fn handle_node_info_request_inner(
             .map_err(encode_failure);
     };
 
-    // Live pairs, read before the entity lock (`live_pairs` filters dead
-    // endpoints without taking the stack write lock).
-    let live_pairs = node_stack.live_pairs();
-    let core_node = node_stack
-        .root()
-        .read()
-        .config()
-        .manifest
-        .name
-        .as_str()
-        .to_owned();
-
     let (node_config, stage, mut instances, run_log_paths) = {
         let guard = entity.read();
         let stage = guard.stage().to_serialized();
         let node_config = guard.config().clone();
         let tracked = guard.instances();
-        let pairing_deps = node_config
-            .manifest
-            .depends_on
-            .as_ref()
-            .map_or_default(|d| d.pairings.as_slice());
         let mut instances: Vec<NodeInstanceInfo> = Vec::with_capacity(tracked.len());
         let mut run_log_paths: Vec<PathBuf> = Vec::with_capacity(tracked.len());
         for instance in tracked {
@@ -136,12 +119,6 @@ async fn handle_node_info_request_inner(
                 healthy: instance.healthy(),
                 clock: instance.clock().clone(),
                 slot_bindings: instance.slot_bindings().clone(),
-                pairing_slots: node_stack::pairing_slot_view(
-                    &core_node,
-                    id,
-                    pairing_deps,
-                    &live_pairs,
-                ),
                 endpoints: instance.endpoints().to_vec(),
                 flagged_topics: instance.flagged_topics(),
                 unready_links: Vec::new(),

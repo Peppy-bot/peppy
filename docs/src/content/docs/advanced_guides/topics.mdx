@@ -19,7 +19,7 @@ A node *emits* a topic to publish messages, and other nodes *consume* that topic
 Use topics for continuous, unidirectional data streams such as sensor readings, camera frames, state updates, or any information that flows over time.
 Multiple consumers can listen to the same topic simultaneously.
 
-Topics also underpin two higher-level constructs: [contract implementation](/advanced_guides/contract_implementation/), where a topic's contract lives in a standalone contract document that producers implement, and [pairing](/advanced_guides/pairing/), where two node instances exchange topics 1:1 in both directions over a two-role contract. For a side-by-side decision guide across every mechanism, see [Choosing a communication pattern](/advanced_guides/communication_patterns/).
+Topics also underpin two higher-level constructs: [contract implementation](/advanced_guides/contract_implementation/), where a topic's contract lives in a standalone contract document that producers implement, and [two-way contracts](/advanced_guides/two_way_contracts/), where a consumer also emits topics, such as commands, to the one producer that it is linked to. For a side-by-side decision guide across every mechanism, see [Choosing a communication pattern](/advanced_guides/communication_patterns/).
 
 ## Emitting a topic
 
@@ -135,7 +135,7 @@ A topic that must arrive at a known rate declares it as `rate_hz`, a number of h
 }
 ```
 
-The rate changes nothing in how the node publishes: the code of the node sets the pace. It is the promise the daemon checks. Every node counts the messages of each topic it publishes and receives, and the daemon flags a topic published below 75 % of its declared rate: its instance shows as `degraded` in `peppy stack list`. [`peppy stack topics`](/advanced_guides/stack_topics/) shows the rate, the losses and the delivery latency of every topic, with or without a declared rate, and [Stack topics](/advanced_guides/stack_topics/#declaring-the-rate-of-a-topic) gives where else a rate can be declared: a contract, a pairing and a launcher.
+The rate changes nothing in how the node publishes: the code of the node sets the pace. It is the promise the daemon checks. Every node counts the messages of each topic it publishes and receives, and the daemon flags a topic published below 75 % of its declared rate: its instance shows as `degraded` in `peppy stack list`. [`peppy stack topics`](/advanced_guides/stack_topics/) shows the rate, the losses and the delivery latency of every topic, with or without a declared rate, and [Stack topics](/advanced_guides/stack_topics/#declaring-the-rate-of-a-topic) gives where else a rate can be declared: a contract and a launcher.
 
 ### Retaining the latest value
 
@@ -182,7 +182,7 @@ Retention guarantees and limits:
 - **Per-producer and in-memory**: Each producer instance retains its own newest messages for as long as its process runs (even after dropping the publisher handle). Nothing is retained before the first publish or across a restart; use the [datastore](/advanced_guides/datastore/) for values that must outlive the producer.
 - **Ordering and reconnects**: Late subscribers receive retained messages in publish order followed by live updates (if a live message in transit arrives first, older retained messages are skipped; cross-machine ordering relies on clocks agreeing within 500 ms). After a brief disconnect/reconnect, missed messages still in the retention buffer are replayed without duplicating already-read ones. A producer re-entering a dynamic slot replays its retained messages again.
 - **QoS and memory**: Retained messages use the topic's `qos_profile` (`reliable`/`critical` block on congestion; `standard`/`sensor_data` may drop). Keep the count small for large payloads, since both the producer and consumer buffer at least that many messages in memory and a new subscription fetches retained history twice (on start and on producer discovery). Carry a timestamp in the payload if message staleness matters.
-- **Where retention does not apply**: [Pairing](/advanced_guides/pairing/) topics, pairing observers, [action](/advanced_guides/actions/) feedback, and [MCP resources](/advanced_guides/mcp/) are always live only.
+- **Where retention does not apply**: The topics that a consumer emits in a [two-way contract](/advanced_guides/two_way_contracts/), [action](/advanced_guides/actions/) feedback, and [MCP resources](/advanced_guides/mcp/) are always live only.
 
 :::caution
 Use retention for **state**, not **events or commands**. A retained command is replayed to every late subscriber and re-joining consumer, causing it to execute again.
@@ -527,8 +527,6 @@ Python mirrors the split by name and annotation: a `one` slot generates `bound_p
 
 A member of a `one_or_more` or `zero_or_more` slot is a `BoundMember`: its `producer` is the `ProducerRef` the slot's subscription tags messages with, and its `copy` is the [copy](/guides/launch_files/#copies) the producer's instance belongs to, `None` for an instance the launcher file deploys outside any copy. A `copy` carries the copy's `name` and the `instance_id` the copy's fragment wrote, which is the instance's name inside the copy. A node that holds members from several copies groups them by `copy.name` and names each one inside its copy by `copy.instance_id`; one that addresses a member passes its `producer` to the slot's service and action calls. `peppy stack list` prints the copy beside each member (`alpha_arm_inst@cn-robot [copy alpha]`).
 
-An [observer slot](/advanced_guides/pairing/#observing-several-pairings-through-one-slot) types its own `source()` / `sources()` accessor the same four ways against its own cardinality.
-
 Every module sharing the slot's `link_id` returns the same set in the same order. The set is the one the deployment binds: a producer disconnecting does not shrink it, trigger discovery, or cause automatic rebinding. On a `one_or_more` or `zero_or_more` slot the deployment changes it while the node runs when a [copy joins or leaves](/guides/launch_files/#copies), so the accessor returns the set as it is when called, and a `subscribe` follows it. A cardinality change is therefore visible at compile time in the consuming node: the accessor's type changes and every call site that relied on the old guarantee must be revisited. This is intended: a cardinality flip is a semantic change to the node.
 
 ### Receiving messages continuously
@@ -697,7 +695,7 @@ To follow a single camera instead, filter on the yielded producer (`bound_produc
 
 ## Bindings and routing
 
-Routing is **entirely consumer-side**. Producers publish unconditionally and are binding-agnostic; only the consumer's `depends_on` slots and the application bindings that fill them decide which producer instance reaches which slot. ([Pairing](/advanced_guides/pairing/) topics are the one exception: a pairing slot is routed by the pair itself, established with `--link` at instance start, not by a binding.)
+Routing is **entirely consumer-side**. Producers publish unconditionally and are binding-agnostic; only the consumer's `depends_on` slots and the application bindings that fill them decide which producer instance reaches which slot. (The commands of a [two-way contract](/advanced_guides/two_way_contracts/) are the one exception: their publisher names the one device that each message goes to.)
 
 A binding takes the form `KEY: VALUE`, where `KEY` is a `link_id` declared in the consumer's `depends_on` and `VALUE` selects the slot's target producer instance(s). Each bound target creates a private one-way channel from that producer instance to the consumer's slot: a multi-cardinality slot expands into N independent application-selected bound edges sharing the same `link_id`. How many targets a slot takes is the slot's declared [cardinality](#dependency-cardinality); there is no wildcard fallback and no discovery, only explicitly bound producers.
 
@@ -725,7 +723,7 @@ peppy node run --link uvc_camera@my-camera-instance web_video_stream:v1
 
 ### Dependency cardinality
 
-Every `depends_on.contracts`, `depends_on.nodes`, `depends_on.pairing_observers` and `depends_on.pairings` entry may declare a `cardinality`, constraining how many sources the application may bind to the slot: producers for the first two, [observed pairings](/advanced_guides/pairing/#observing-several-pairings-through-one-slot) for the third, [pairs](/advanced_guides/pairing/#pairing-with-several-peers-through-one-slot) for the fourth.
+Every `depends_on.contracts` and `depends_on.nodes` entry may declare a `cardinality`, constraining how many producers the application may bind to the slot.
 
 ```json5
 depends_on: {
@@ -735,14 +733,14 @@ depends_on: {
 }
 ```
 
-| Cardinality     | Valid unique targets | Slot kinds it is valid on       | Omitted binding | At join and remove |
-| --------------- | -------------------- | ------------------------------- | --------------- | ------------------ |
-| `one` / omitted | exactly 1            | producer, observer, participant | error           | unchanged |
-| `zero_or_one`   | 0 or 1               | producer, observer, participant | error: link it, or write it `{ vacant: "<why>" }` | unchanged, except a participant slot a copy pairs into |
-| `one_or_more`   | 1 or more            | producer, observer, participant | error           | grows and shrinks |
-| `zero_or_more`  | 0 or more            | producer, observer, participant | empty set       | grows and shrinks |
+| Cardinality     | Valid unique targets | Omitted binding | At join and remove |
+| --------------- | -------------------- | --------------- | ------------------ |
+| `one` / omitted | exactly 1            | error           | unchanged          |
+| `zero_or_one`   | 0 or 1               | error: link it, or write it `{ vacant: "<why>" }` | unchanged |
+| `one_or_more`   | 1 or more            | error           | grows and shrinks  |
+| `zero_or_more`  | 0 or more            | empty set       | grows and shrinks  |
 
-`zero_or_one` is the one cardinality a [vacancy](/guides/launch_files/#links-optional) is legal on, on a producer slot, an observer slot and a participant slot alike: its empty state is written rather than omitted, so a slot nobody mentioned stays an error and "this rig deliberately has none" stays distinguishable from "whoever wrote this launcher forgot it".
+`zero_or_one` is the one cardinality a [vacancy](/guides/launch_files/#links-optional) is legal on: its empty state is written rather than omitted, so a slot nobody mentioned stays an error and "this rig deliberately has none" stays distinguishable from "whoever wrote this launcher forgot it".
 
 The binding value's shape mirrors the slot's cardinality. A scalar slot (`one` or `zero_or_one`) takes a scalar string only, exactly as above. A `one_or_more` or `zero_or_more` slot takes an **array** of instance ids; for `zero_or_more` the empty array `[]` is a valid definition, equivalent to omitting the binding entirely:
 
@@ -760,20 +758,16 @@ peppy node run --link camera@front_camera --link camera@rear_camera web_video_st
 
 An instance id is the short form of a target. The target of a contract slot can also name a slot of the instance and one of the endpoints of that slot, as in `camera_rig_1/cameras/left`, so one slot can link two cameras of one instance. See [Named endpoints](/advanced_guides/named_endpoints/).
 
-How cardinality behaves at runtime across slot types:
-
-- **Producer slots (`nodes` / `contracts`)**: Cardinality constrains the *planned* bound set, not runtime liveness. A crashing producer never shrinks the set or triggers discovery. On `one_or_more` / `zero_or_more` slots, the set changes only when a [copy joins or is removed](/guides/launch_files/#copies) (removal refuses to empty a `one_or_more` slot).
-- **Observer slots**: Same dynamic growth/shrink on copy join/remove, plus live per-member liveness updates from the daemon.
-- **Pairing participant slots**: Counted in active pairs; grows on join and shrinks when either endpoint stops (so runtime reads may temporarily have fewer pairs than the launch floor).
+Cardinality constrains the *planned* bound set, not runtime liveness. A crashing producer never shrinks the set or triggers discovery. On `one_or_more` / `zero_or_more` slots, the set changes only when a [copy joins or is removed](/guides/launch_files/#copies) (removal refuses to empty a `one_or_more` slot).
 
 Generated accessors encode cardinality directly in their name and return type (so changing cardinality surfaces as a compile/type change at every call site):
 
-| Cardinality | Producer slot accessor | Observer slot accessor |
-|---|---|---|
-| `one` | `bound_producer()` -> `ProducerRef` | `source()` -> `ObservedSource` |
-| `zero_or_one` | `bound_producer()` -> `Option<ProducerRef>` | `source()` -> `Option<ObservedSource>` |
-| `one_or_more` | `bound_producers()` -> non-empty set (`first()` infallible) | `sources()` -> non-empty set |
-| `zero_or_more` | `bound_producers()` -> list (possibly empty) | `sources()` -> list (possibly empty) |
+| Cardinality | Accessor |
+|---|---|
+| `one` | `bound_producer()` -> `ProducerRef` |
+| `zero_or_one` | `bound_producer()` -> `Option<ProducerRef>` |
+| `one_or_more` | `bound_producers()` -> non-empty set (`first()` infallible) |
+| `zero_or_more` | `bound_producers()` -> list (possibly empty) |
 
 For an empty slot (vacant `zero_or_one` or unbound `zero_or_more`), `subscribe()` simply yields nothing until the node stops. For [services](/advanced_guides/services/) and [actions](/advanced_guides/actions/), callers always pick one target from the slot's bound set.
 

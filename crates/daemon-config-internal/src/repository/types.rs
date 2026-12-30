@@ -1,4 +1,4 @@
-use config::schema::PeppySchema;
+use config::{consts::PAIRING_REPLACEMENT, schema::PeppySchema};
 use core_node_api::encoding::RepoItemKind;
 use serde::{
     Deserialize, Serialize,
@@ -178,9 +178,25 @@ pub struct RepositoryIndex {
     #[serde(default, skip_serializing_if = "UniqueMap::is_empty")]
     pub contracts: TaggedSection,
     #[serde(default, skip_serializing_if = "UniqueMap::is_empty")]
-    pub pairings: TaggedSection,
-    #[serde(default, skip_serializing_if = "UniqueMap::is_empty")]
     pub mcp_exposures: TaggedSection,
+    #[serde(default, skip_serializing)]
+    pairings: PairingsSection,
+}
+
+/// The `pairings` section, which no index states: reading one is the refusal
+/// that names what replaces it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct PairingsSection;
+
+impl<'de> Deserialize<'de> for PairingsSection {
+    fn deserialize<D>(_deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Err(de::Error::custom(format!(
+            "A repository index has no `pairings` section: {PAIRING_REPLACEMENT}"
+        )))
+    }
 }
 
 /// Flattens one two-level section into items. A free function rather than a
@@ -226,8 +242,8 @@ impl Default for RepositoryIndex {
             nodes: UniqueMap::default(),
             launchers: UniqueMap::default(),
             contracts: UniqueMap::default(),
-            pairings: UniqueMap::default(),
             mcp_exposures: UniqueMap::default(),
+            pairings: PairingsSection,
         }
     }
 }
@@ -256,7 +272,6 @@ impl RepositoryIndex {
             }
             RepoItemKind::Node => &mut self.nodes,
             RepoItemKind::Contract => &mut self.contracts,
-            RepoItemKind::Pairing => &mut self.pairings,
             RepoItemKind::McpExposure => &mut self.mcp_exposures,
         };
         let Some(tag) = tag else {
@@ -276,7 +291,6 @@ impl RepositoryIndex {
                 path: &item.path,
             }))
             .chain(tagged_items(RepoItemKind::Contract, &self.contracts))
-            .chain(tagged_items(RepoItemKind::Pairing, &self.pairings))
             .chain(tagged_items(RepoItemKind::McpExposure, &self.mcp_exposures))
     }
 

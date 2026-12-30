@@ -3,30 +3,18 @@
   manifest: {
     name: "robot_arm",
     tag: "v1",
-    description: ["The arm role of arm_link:v1: it moves to the joints that its controller commands and gives back the state of its joints."],
-    depends_on: {
-      pairings: [
-        // One pairing slot: this node plays the `arm` role of arm_link/v1.
-        // The slot's link_id names the OTHER end from this node's point of
-        // view; while paired, one controller instance sits behind it.
-        // `cardinality: "zero_or_one"` says this node runs fine with nobody
-        // commanding it, so a deployment may write the slot vacant; at the
-        // default `one`, every deployment must pair the slot.
-        { name: "arm_link", tag: "v1", role: "arm", link_id: "controller", cardinality: "zero_or_one" },
-      ],
-    },
+    description: ["The driver of an arm with three joints, which moves to the joint positions that its writer commands and holds them with no writer."],
+    implements: [
+      { name: "arm_link", tag: "v1", link_id: "joints" },
+    ],
   },
   interfaces: {
     topics: {
-      // The `arm` role's side of the conversation, declared the same way a
-      // contract implementer declares its contract members. The pairing
-      // document stays the source of shape and QoS; these entries only say
-      // which of its topics this node uses.
       emits: [
-        { link_id: "controller", name: "joint_states" },
+        { link_id: "joints", name: "joint_states" },
       ],
       consumes: [
-        { link_id: "controller", name: "joint_commands" },
+        { link_id: "joints", name: "joint_commands" },
       ],
     },
   },

@@ -13,7 +13,7 @@
 
 use super::super::testgen::{
     DepLinkSpec, EmittedSpec, ExposedActionSpec, ExposedServiceSpec, FIXTURE_CORE_NODE,
-    FIXTURE_INSTANCE_ID, ObservedLinkSpec, PairingLinkSpec, TargetSpec, TestGenRegistry,
+    FIXTURE_INSTANCE_ID, TargetSpec, TestGenRegistry,
 };
 use super::identifiers::suffixed_rust_identifier;
 use super::mock::{
@@ -258,7 +258,6 @@ fn render_emitted_topic(
                                 .endpoint
                                 .as_ref()
                                 .map(peppylib::messaging::EndpointRef::to_wire_segment),
-                            peer: None,
                             device: None,
                             topic: #topic_name.to_string(),
                         })
@@ -887,7 +886,7 @@ struct HarnessParts {
     service_readiness: Vec<TokenStream>,
 }
 
-/// The started mocks of one slot kind: the fields of its mocks struct and
+/// The started mocks of the dependency slots: the fields of `DepMocks` and
 /// the locals that initialize them.
 #[derive(Default)]
 struct MockGroup {
@@ -903,17 +902,9 @@ fn render_harness(
 ) -> String {
     let mut parts = HarnessParts::default();
     let mut dep_mocks = MockGroup::default();
-    let mut pairing_mocks = MockGroup::default();
-    let mut observed_mocks = MockGroup::default();
 
     for (link_id, spec) in &registry.deps {
         render_dep_harness_parts(link_id, spec, &mut parts, &mut dep_mocks);
-    }
-    for (link_id, spec) in &registry.pairings {
-        render_pairing_harness_parts(link_id, spec, &mut parts, &mut pairing_mocks);
-    }
-    for (link_id, spec) in &registry.observed {
-        render_observed_harness_parts(link_id, spec, &mut parts, &mut observed_mocks);
     }
 
     // Emitted-topic subscriptions: opened on the fixture session before the
@@ -940,7 +931,6 @@ fn render_harness(
             publisher_readiness.push(peppylib::testing::PublisherReadiness {
                 target: #target,
                 link_id: #link_id,
-                peer: None,
                 device: None,
                 topic: #topic.to_string(),
             });
@@ -959,17 +949,9 @@ fn render_harness(
         fields: dep_mock_fields,
         inits: dep_mock_inits,
     } = dep_mocks;
-    let MockGroup {
-        fields: pairing_mock_fields,
-        inits: pairing_mock_inits,
-    } = pairing_mocks;
-    let MockGroup {
-        fields: observed_mock_fields,
-        inits: observed_mock_inits,
-    } = observed_mocks;
 
     // Every publisher readiness statement pushes onto the list, so a node
-    // with none (it emits nothing, on its own surface or a pairing slot)
+    // with none (it emits nothing)
     // declares the list immutable.
     let publisher_readiness_binding = if publisher_readiness.is_empty() {
         quote!(publisher_readiness)
@@ -1034,14 +1016,6 @@ fn render_harness(
         pub const PEPPY_CONFIG_PATH: &str =
             concat!(env!("CARGO_MANIFEST_DIR"), #config_path_suffix);
 
-        /// One mock peer of a multi pairing slot, as [`Config`] names it:
-        /// its instance id and the copy it belongs to, `None` outside a copy.
-        #[derive(Debug, Clone, PartialEq, Eq)]
-        pub struct PeerMemberSpec {
-            pub instance_id: String,
-            pub copy: Option<String>,
-        }
-
         /// Optional overrides for [`Harness::start_with`].
         pub struct Config {
             /// Typed parameters for the node; `None` uses the schema
@@ -1086,20 +1060,10 @@ fn render_harness(
         /// producer-loss) without giving up the harness.
         pub struct Mocks {
             pub deps: DepMocks,
-            pub pairings: PairingMocks,
-            pub observed: ObservedMocks,
         }
 
         pub struct DepMocks {
             #( #dep_mock_fields ),*
-        }
-
-        pub struct PairingMocks {
-            #( #pairing_mock_fields ),*
-        }
-
-        pub struct ObservedMocks {
-            #( #observed_mock_fields ),*
         }
 
         /// Typed subscriptions to the node's emitted topics, opened before
@@ -1217,12 +1181,6 @@ fn render_harness(
                 let mocks = Mocks {
                     deps: DepMocks {
                         #( #dep_mock_inits ),*
-                    },
-                    pairings: PairingMocks {
-                        #( #pairing_mock_inits ),*
-                    },
-                    observed: ObservedMocks {
-                        #( #observed_mock_inits ),*
                     },
                 };
                 Ok((harness, mocks))
@@ -1545,7 +1503,6 @@ fn render_dep_harness_parts(
                     publisher_readiness.push(peppylib::testing::PublisherReadiness {
                         target: #target,
                         link_id: None,
-                        peer: None,
                         device: Some(#device),
                         topic: #topic_name.to_string(),
                     });
@@ -1702,269 +1659,6 @@ fn render_dep_harness_parts(
                         #link_id,
                         #module::MOCK_CORE_NODE,
                         #seeded,
-                    );
-                }
-            });
-            mocks.inits.push(field);
-        }
-    }
-}
-
-/// The harness parts of one pairing slot: its mock peer (one, or one per
-/// member of a multi slot), the peer pins seeded for it and the readiness
-/// of every topic the node emits on the slot.
-fn render_pairing_harness_parts(
-    link_id: &str,
-    spec: &PairingLinkSpec,
-    parts: &mut HarnessParts,
-    mocks: &mut MockGroup,
-) {
-    let field = Ident::new(&sanitize_rust_module_name(link_id), Span::call_site());
-    let module = production_module("mock", &["pairings", link_id]);
-    let pairing_target = target_expr(&TargetSpec::Pairing {
-        name: spec.pairing_name.clone(),
-        tag: spec.pairing_tag.clone(),
-    });
-    // The mock subscribes to every topic the node emits on this slot;
-    // barrier on each, addressed to the mock's identity, so the node's
-    // first publish routes.
-    let readiness_of = |peer: TokenStream| -> Vec<TokenStream> {
-        spec.node_emits
-            .iter()
-            .map(|topic| {
-                let topic_name = topic.name.as_str();
-                quote! {
-                    publisher_readiness.push(peppylib::testing::PublisherReadiness {
-                        target: #pairing_target,
-                        link_id: Some(#link_id.to_string()),
-                        peer: Some(#peer),
-                        device: None,
-                        topic: #topic_name.to_string(),
-                    });
-                }
-            })
-            .collect()
-    };
-    match spec.cardinality {
-        Cardinality::One | Cardinality::ZeroOrOne => {
-            mocks.fields.push(quote!(pub #field: #module::Mock));
-            parts.mock_starts.push(quote! {
-                let #field = #module::Mock::start(&router, &instance_id).await?;
-            });
-            mocks.inits.push(field);
-            let seed_pin = quote! {
-                standalone = standalone.with_peer_pin(
-                    #link_id,
-                    #module::MOCK_CORE_NODE,
-                    #module::MOCK_INSTANCE_ID,
-                    #module::PEER_LINK_ID,
-                );
-            };
-            if spec.cardinality == Cardinality::ZeroOrOne {
-                // The mock still starts when vacant: its pinned subscription is
-                // what resolves the publisher-readiness barrier, and an unpaired
-                // node's publishes on the slot are legal no-ops, so only the
-                // pin seeding is withheld.
-                let vacant_doc = format!(
-                    "Boot with the `zero_or_one` pairing slot `{link_id}` unpaired: \
-                     the peer pin is not seeded, so the node's `paired()` stays \
-                     `None`, its publishes on this slot are no-ops, and the \
-                     still-started mock's subscriptions stay silent."
-                );
-                let vacant_field = declare_vacant_knob(parts, link_id, &vacant_doc);
-                parts.seeding.push(quote! {
-                    if !config.#vacant_field {
-                        #seed_pin
-                    }
-                });
-            } else {
-                parts.seeding.push(seed_pin);
-            }
-            parts
-                .publisher_readiness
-                .extend(readiness_of(quote!(#module::peer_info())));
-        }
-        Cardinality::OneOrMore | Cardinality::ZeroOrMore => {
-            let count_field = suffixed_rust_identifier(link_id, "instances");
-            let default_count = default_instance_count(spec.cardinality);
-            let count_doc = format!(
-                "How many mock peers to pair into the `{link_id}` pairing slot, \
-                 each under its own instance id and outside any copy."
-            );
-            let members_field = suffixed_rust_identifier(link_id, "members");
-            let members_doc = format!(
-                "Explicit mock peers for the `{link_id}` pairing slot, each with \
-                 the copy it belongs to, overriding `{count_field}` when non-empty. \
-                 For nodes that group pairs by copy or classify peers by instance \
-                 name."
-            );
-            let members_local = suffixed_rust_identifier(link_id, "member_specs");
-            parts.config_fields.push(quote! {
-                #[doc = #count_doc]
-                pub #count_field: usize
-            });
-            parts.config_fields.push(quote! {
-                #[doc = #members_doc]
-                pub #members_field: Vec<PeerMemberSpec>
-            });
-            parts
-                .config_defaults
-                .push(quote!(#count_field: #default_count));
-            parts
-                .config_defaults
-                .push(quote!(#members_field: Vec::new()));
-            mocks.fields.push(quote!(pub #field: Vec<#module::Mock>));
-            parts.mock_starts.push(quote! {
-                let #members_local: Vec<PeerMemberSpec> = if config.#members_field.is_empty() {
-                    (0..config.#count_field)
-                        .map(|index| PeerMemberSpec {
-                            instance_id: format!("{}-{}", #module::MOCK_INSTANCE_ID, index),
-                            copy: None,
-                        })
-                        .collect()
-                } else {
-                    config.#members_field.clone()
-                };
-                let mut #field = Vec::new();
-                for member in &#members_local {
-                    #field.push(
-                        #module::Mock::start_as(&router, &member.instance_id, &instance_id)
-                            .await?,
-                    );
-                }
-            });
-            parts.seeding.push(quote! {
-                for member in &#members_local {
-                    standalone = match &member.copy {
-                        Some(copy) => standalone.with_peer_pin_in_copy(
-                            #link_id,
-                            #module::MOCK_CORE_NODE,
-                            member.instance_id.clone(),
-                            #module::PEER_LINK_ID,
-                            copy.clone(),
-                        ),
-                        None => standalone.with_peer_pin(
-                            #link_id,
-                            #module::MOCK_CORE_NODE,
-                            member.instance_id.clone(),
-                            #module::PEER_LINK_ID,
-                        ),
-                    };
-                }
-            });
-            let per_member = readiness_of(quote!(#module::peer_info_for(&member.instance_id)));
-            if !per_member.is_empty() {
-                parts.publisher_readiness.push(quote! {
-                    for member in &#members_local {
-                        #( #per_member )*
-                    }
-                });
-            }
-            mocks.inits.push(field);
-        }
-    }
-}
-
-/// The harness parts of one observer slot: its mock sources (one, an
-/// optional one or a set, per the slot's cardinality) and the observed
-/// sources seeded for them.
-fn render_observed_harness_parts(
-    link_id: &str,
-    spec: &ObservedLinkSpec,
-    parts: &mut HarnessParts,
-    mocks: &mut MockGroup,
-) {
-    let field = Ident::new(&sanitize_rust_module_name(link_id), Span::call_site());
-    let module = production_module("mock", &["observed", link_id]);
-    match spec.cardinality {
-        Cardinality::One => {
-            mocks.fields.push(quote!(pub #field: #module::Mock));
-            parts.mock_starts.push(quote! {
-                let #field = #module::Mock::start(&router).await?;
-            });
-            parts.seeding.push(quote! {
-                standalone = standalone.with_observed_source(
-                    #link_id,
-                    #module::MOCK_CORE_NODE,
-                    #module::MOCK_INSTANCE_ID,
-                    #module::SOURCE_LINK_ID,
-                );
-            });
-            mocks.inits.push(field);
-        }
-        Cardinality::ZeroOrOne => {
-            let vacant_doc = format!(
-                "Leave the `{link_id}` observer slot empty (its cardinality \
-                 admits an empty set)."
-            );
-            let vacant_field = declare_vacant_knob(parts, link_id, &vacant_doc);
-            mocks.fields.push(quote!(pub #field: Option<#module::Mock>));
-            parts.mock_starts.push(quote! {
-                let #field = if config.#vacant_field {
-                    None
-                } else {
-                    Some(#module::Mock::start(&router).await?)
-                };
-            });
-            parts.seeding.push(quote! {
-                if !config.#vacant_field {
-                    standalone = standalone.with_observed_source(
-                        #link_id,
-                        #module::MOCK_CORE_NODE,
-                        #module::MOCK_INSTANCE_ID,
-                        #module::SOURCE_LINK_ID,
-                    );
-                }
-            });
-            mocks.inits.push(field);
-        }
-        Cardinality::OneOrMore | Cardinality::ZeroOrMore => {
-            let count_field = suffixed_rust_identifier(link_id, "instances");
-            let default_count = default_instance_count(spec.cardinality);
-            let count_doc =
-                format!("How many mock sources to start for the `{link_id}` observer slot.");
-            let ids_field = suffixed_rust_identifier(link_id, "instance_ids");
-            let ids_doc = format!(
-                "Explicit instance ids for the `{link_id}` mock sources, \
-                 overriding `{count_field}` when non-empty. For nodes that \
-                 classify sources by instance name."
-            );
-            let ids_local = suffixed_rust_identifier(link_id, "member_ids");
-            parts.config_fields.push(quote! {
-                #[doc = #count_doc]
-                pub #count_field: usize
-            });
-            parts.config_fields.push(quote! {
-                #[doc = #ids_doc]
-                pub #ids_field: Vec<String>
-            });
-            parts
-                .config_defaults
-                .push(quote!(#count_field: #default_count));
-            parts.config_defaults.push(quote!(#ids_field: Vec::new()));
-            mocks.fields.push(quote!(pub #field: Vec<#module::Mock>));
-            parts.mock_starts.push(quote! {
-                let #ids_local: Vec<String> = if config.#ids_field.is_empty() {
-                    (0..config.#count_field)
-                        .map(|index| format!("{}-{}", #module::MOCK_INSTANCE_ID, index))
-                        .collect()
-                } else {
-                    config.#ids_field.clone()
-                };
-                let mut #field = Vec::new();
-                for member_instance_id in &#ids_local {
-                    #field.push(
-                        #module::Mock::start_as(&router, member_instance_id).await?,
-                    );
-                }
-            });
-            parts.seeding.push(quote! {
-                for member_instance_id in &#ids_local {
-                    standalone = standalone.with_observed_source(
-                        #link_id,
-                        #module::MOCK_CORE_NODE,
-                        member_instance_id.clone(),
-                        #module::SOURCE_LINK_ID,
                     );
                 }
             });

@@ -20,8 +20,6 @@ use config::runtime::{
     ClockBinding, ClockDomainId, ClockIncarnation, Name, ProducerRef, SlotBindings,
 };
 
-use super::observations::PlannedObservation;
-use super::pairings::PlannedPairing;
 use super::types::{ClockDeclaration, PeppyLauncher, Placements, WALL_CLOCK};
 use crate::error::{ClockMismatch, ParsingError};
 
@@ -249,55 +247,34 @@ pub fn resolve_clocks(
 
 /// Holds every clock-dependent connection of the plan to one timeline.
 ///
-/// Producer bindings, participant pairings and observations are all
-/// clock-dependent: each carries timestamps one side stamps and the other
-/// interprets. Two aliases of wall time are one timeline; two simulated
+/// A binding is clock-dependent: it carries timestamps one side stamps and the
+/// other interprets. Two aliases of wall time are one timeline; two simulated
 /// domains never are, however close their instants happen to run.
 pub fn validate_clock_connections(
     clocks: &ResolvedClocks,
     slot_bindings: &BTreeMap<String, SlotBindings>,
-    pairings: &[PlannedPairing],
-    observations: &[PlannedObservation],
 ) -> Vec<ParsingError> {
     let mut errors = Vec::new();
-    let mut refuse = |a: &str, b: &str, via: String| {
-        let (a_clock, b_clock) = (clocks.of(a), clocks.of(b));
-        if a_clock.is_compatible_with(b_clock) {
-            return;
-        }
-        errors.push(ParsingError::ClockMismatch(Box::new(ClockMismatch {
-            a: a.to_owned(),
-            a_clock: a_clock.label(),
-            b: b.to_owned(),
-            b_clock: b_clock.label(),
-            via,
-        })));
-    };
-
     for (consumer, slots) in slot_bindings {
         for (link_id, producers) in slots {
             let instances: BTreeSet<&str> = producers
                 .producers()
                 .map(|producer| producer.instance_id.as_str())
                 .collect();
-            for instance in instances {
-                refuse(consumer, instance, format!("binding `{link_id}`"));
+            for producer in instances {
+                let (consumer_clock, producer_clock) = (clocks.of(consumer), clocks.of(producer));
+                if consumer_clock.is_compatible_with(producer_clock) {
+                    continue;
+                }
+                errors.push(ParsingError::ClockMismatch(Box::new(ClockMismatch {
+                    consumer: consumer.clone(),
+                    consumer_clock: consumer_clock.label(),
+                    producer: producer.to_owned(),
+                    producer_clock: producer_clock.label(),
+                    link_id: link_id.clone(),
+                })));
             }
         }
-    }
-    for pairing in pairings {
-        refuse(
-            &pairing.a.instance_id,
-            &pairing.b.instance_id,
-            format!("pairing `{}`", pairing.a.link_id),
-        );
-    }
-    for observation in observations {
-        refuse(
-            &observation.observer_instance_id,
-            &observation.source.instance_id,
-            format!("observation `{}`", observation.observer_link_id),
-        );
     }
     errors
 }

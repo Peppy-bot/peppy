@@ -154,25 +154,32 @@ fn repo_refresh_strict_fails_naming_each_repository_it_could_not_read() {
     assert!(cache.contains("reachable_node"), "{cache}");
 }
 
-/// A `pairing/v1` document in an fs repo is discovered by `repo refresh`
-/// and lands in the daemon's pairing cache file.
+/// A repository whose committed index lists pairings is not read, and the
+/// report says what to write in the place of a pairing.
 #[test]
-fn repo_refresh_discovers_pairing_docs() {
+fn repo_refresh_refuses_an_index_that_lists_pairings() {
     let (_rt, serve, ctx, _work_dir) = setup();
-
     let repo_dir = tempfile::tempdir().expect("temp repo dir");
-    super::common::seed_pairing_repo(&serve, &ctx, repo_dir.path());
+    std::fs::write(
+        repo_dir.path().join("peppy_repository.json5"),
+        r#"{
+            peppy_schema: "repository/v1",
+            pairings: { arm_link: { v1: { path: "arm_link.json5" } } },
+        }"#,
+    )
+    .expect("write the index");
+    write_fs_repositories(&serve, &[repo_dir.path()]);
 
-    let peppy_dirs = daemon_config::consts::PeppyDirs::new(serve.temp_dir());
-    let cache_path = core_node::pairings_repo_cache_path(&peppy_dirs);
+    let error = RepoCommand {
+        command: RepoCommands::Refresh { strict: true },
+    }
+    .execute(&ctx)
+    .expect_err("--strict fails when a repository cannot be read")
+    .to_string();
+
     assert!(
-        cache_path.exists(),
-        "pairing cache should exist at {}",
-        cache_path.display()
-    );
-    let cache = std::fs::read_to_string(&cache_path).expect("pairing cache should read");
-    assert!(
-        cache.contains("arm_link"),
-        "pairing cache should contain the discovered doc:\n{cache}"
+        error.contains(config::consts::PAIRING_REPLACEMENT)
+            && error.contains(&repo_dir.path().display().to_string()),
+        "{error}"
     );
 }

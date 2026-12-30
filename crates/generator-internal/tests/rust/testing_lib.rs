@@ -1,35 +1,35 @@
-//! End-to-end proof of the generated test surfaces (Rust): generate a
-//! consumer node with topic + service + action + pairing links, write a real
-//! node (`lib.rs` setup) and a real test using `fixtures::harness::Harness` +
-//! the per-link mocks, then run `cargo test` in the node: the full loop over
-//! real honez: mock publish → node consumes → node polls the mock service →
-//! node drives the mock action (accept → feedback → complete) → node's own
-//! emissions observed via fixtures (emitted topic + pairing slot), plus the
-//! deterministic producer-loss path (`Mock::stop` mid-goal → the node sees
-//! `ActionFeedbackProducerGone`, never a hang or clean close). A second test
-//! boots the same node as a consumer of the harness's clock domain
-//! (`Config::clock`) and plays the simulator: every `harness.clock.tick(..)`
-//! instant is what the node's `peppygen::clock::now_ns` observes. A third
-//! boots it as that domain's publisher: the node supplies the instants, the
-//! test reads them back off the domain's stream and never ticks. A fourth
-//! leaves an emitted topic unread while the node publishes more than its
-//! queue holds: the harness's session still receives the node's next
-//! message, and the unread queue keeps the newest messages. A fifth drives
-//! every way a call fails through the mocks: an error reply with a kind of
-//! the contract of the slot, a refusal, a failed goal and a goal cancelled
-//! for a reason; the node reads each as the typed `Failure` of its member.
+//! End-to-end proof of the generated test surfaces (Rust): generate a consumer
+//! node with topic + service + action links, write a real node (`lib.rs`
+//! setup) and a real test using `fixtures::harness::Harness` + the per-link
+//! mocks, then run `cargo test` in the node: the full loop over real honez:
+//! mock publish → node consumes → node polls the mock service → node drives
+//! the mock action (accept → feedback → complete) → node's own emissions
+//! observed via fixtures, plus the deterministic producer-loss path
+//! (`Mock::stop` mid-goal → the node sees `ActionFeedbackProducerGone`, never
+//! a hang or clean close). A second test boots the same node as a consumer of
+//! the harness's clock domain (`Config::clock`) and plays the simulator: every
+//! `harness.clock.tick(..)` instant is what the node's
+//! `peppygen::clock::now_ns` observes. A third boots it as that domain's
+//! publisher: the node supplies the instants, the test reads them back off the
+//! domain's stream and never ticks. A fourth leaves an emitted topic unread
+//! while the node publishes more than its queue holds: the harness's session
+//! still receives the node's next message, and the unread queue keeps the
+//! newest messages. A fifth drives every way a call fails through the mocks:
+//! an error reply with a kind of the contract of the slot, a refusal, a failed
+//! goal and a goal cancelled for a reason; the node reads each as the typed
+//! `Failure` of its member.
 
 use config::failure_kind::MemberSection;
 use config::node::{
     Cardinality, ConsumedAction, ConsumedService, ConsumedTopic, MessageFormat, NativeEmittedTopic,
     NativeExposedService, TopicRetention,
 };
-use generator::{ConsumedActionMessage, DependencyContext, LanguageGenerator, PeerContext};
+use generator::{ConsumedActionMessage, DependencyContext, LanguageGenerator};
 
 use crate::helpers::{generate_node_project, run_harness_tests};
 
 // The manifest must declare the slots the generated code addresses: the
-// standalone processor sizes its bound/peer sets from `depends_on`, and the
+// standalone processor sizes its bound sets from `depends_on`, and the
 // harness seeding calls are warn-skipped for undeclared slots (the runtime
 // then refuses the mismatched generated code as version skew).
 const NODE_CONFIG: &str = r#"{
@@ -45,10 +45,6 @@ const NODE_CONFIG: &str = r#"{
       ],
       contracts: [
         { name: "lens_contract", tag: "v1", link_id: "lens" }
-      ],
-      pairings: [
-        { name: "arm_link", tag: "v1", role: "controller", link_id: "arm" },
-        { name: "arm_link", tag: "v1", role: "controller", link_id: "limbs", cardinality: "zero_or_more" }
       ]
     }
   },
@@ -98,23 +94,9 @@ const PLAN_GOAL_RESPONSE_FORMAT: &str = r#"{ accepted: "bool" }"#;
 const PLAN_FEEDBACK_FORMAT: &str = r#"{ progress: "f64" }"#;
 const PLAN_RESULT_FORMAT: &str = r#"{ success: "bool" }"#;
 
-const PEER_COMMANDS: &str = r#"{
-  name: "joint_commands",
-  description: "A test member.",
-  qos_profile: "reliable",
-  message_format: { max_velocity: "f64" }
-}"#;
-
-const PEER_STATES: &str = r#"{
-  name: "joint_states",
-  description: "A test member.",
-  qos_profile: "sensor_data",
-  message_format: { positions: { $type: "array", $items: "f64", $length: 3 } }
-}"#;
-
 /// The node under test: consumes a frame topic, and per frame polls the dep
 /// service, drives the dep action to completion (or reports its loss), then
-/// reports on its own emitted topic and pairing slot. Every branch a real
+/// reports on its own emitted topic. Every branch a real
 /// node-author test would need is exercised through the generated surfaces.
 const NODE_LIB: &str = r#"
 use std::sync::Arc;
@@ -130,10 +112,6 @@ pub async fn setup(
     assert!(peppygen::clock::now_ns()? > 0);
     let status =
         peppygen::emitted_topics::status::declare_publisher(&node_runner).await?;
-    let commands =
-        peppygen::paired_topics::arm::joint_commands::declare_publisher(&node_runner).await?;
-    let limb_commands =
-        peppygen::paired_topics::limbs::joint_commands::declare_publisher(&node_runner).await?;
     // The node's own exposed service, answered concurrently with the frame
     // loop. A value of zero gets an error reply with a kind of peppy.
     let ping_runner = Arc::clone(&node_runner);
@@ -195,23 +173,6 @@ pub async fn setup(
         status
             .publish(peppygen::emitted_topics::status::build_message(outcome)?)
             .await?;
-        commands
-            .publish(peppygen::paired_topics::arm::joint_commands::build_message(0.5)?)
-            .await?;
-        // The multi slot: one message per pair, shaped by the copy the peer
-        // belongs to, addressed to that peer alone.
-        for member in peppygen::paired_topics::limbs::joint_commands::peers(&node_runner)? {
-            let max_velocity = match member.copy.as_deref() {
-                Some("robot_a") => 1.0,
-                _ => 2.0,
-            };
-            limb_commands
-                .publish_to(
-                    &member.info,
-                    peppygen::paired_topics::limbs::joint_commands::build_message(max_velocity)?,
-                )
-                .await?;
-        }
     }
     Ok(())
 }
@@ -416,23 +377,6 @@ fn generated_mocks_and_fixtures_drive_a_node_end_to_end() {
                     &DependencyContext::native("brain", "v1", "brain", Cardinality::One),
                 )
                 .unwrap();
-
-            let commands: NativeEmittedTopic = json5::from_str(PEER_COMMANDS).unwrap();
-            let states: NativeEmittedTopic = json5::from_str(PEER_STATES).unwrap();
-            let peer = PeerContext {
-                link_id: "arm".to_string(),
-                pairing_name: "arm_link".to_string(),
-                pairing_tag: "v1".to_string(),
-                cardinality: Cardinality::One,
-            };
-            generator.add_peer_emitted_topic(&commands, &peer).unwrap();
-            generator.add_peer_consumed_topic(&states, &peer).unwrap();
-            let limbs = PeerContext {
-                link_id: "limbs".to_string(),
-                cardinality: Cardinality::ZeroOrMore,
-                ..peer
-            };
-            generator.add_peer_emitted_topic(&commands, &limbs).unwrap();
         });
 
     // The harness's queue for a `reliable` topic: the standard tier's size,
@@ -442,7 +386,7 @@ fn generated_mocks_and_fixtures_drive_a_node_end_to_end() {
         r#"
 use std::time::Duration;
 
-use peppygen::fixtures::harness::{{Config, Harness, PeerMemberSpec}};
+use peppygen::fixtures::harness::{{Config, Harness}};
 use peppygen::mock::deps::brain::plan_motion as mock_plan;
 use peppygen::mock::deps::camera::enable_camera as mock_enable;
 use peppygen::mock::deps::camera::video_stream as mock_frames;
@@ -450,21 +394,7 @@ use peppygen::mock::deps::lens::check_lens as mock_lens;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mocks_and_fixtures_drive_the_node_end_to_end() {{
-    // Two mock peers in the multi slot, one per robot copy.
-    let config = Config {{
-        limbs_members: vec![
-            PeerMemberSpec {{
-                instance_id: "left".to_string(),
-                copy: Some("robot_a".to_string()),
-            }},
-            PeerMemberSpec {{
-                instance_id: "right".to_string(),
-                copy: Some("robot_b".to_string()),
-            }},
-        ],
-        ..Config::default()
-    }};
-    let (mut harness, mut mocks) = Harness::start_with(config, NODE::setup)
+    let (mut harness, mut mocks) = Harness::start(NODE::setup)
         .await
         .expect("harness should start");
 
@@ -517,33 +447,6 @@ async fn mocks_and_fixtures_drive_the_node_end_to_end() {{
         .expect("status should decode")
         .expect("status subscription should be open");
     assert_eq!(status.outcome, "done fb=0.5 ok=true");
-
-    let command = mocks
-        .pairings
-        .arm
-        .joint_commands
-        .next()
-        .await
-        .expect("pairing command should decode")
-        .expect("pairing subscription should be open");
-    assert!((command.max_velocity - 0.5).abs() < f64::EPSILON);
-
-    // Each mock peer of the multi slot hears the one message addressed to
-    // it, shaped by the copy the harness seeded it in.
-    let left = mocks.pairings.limbs[0]
-        .joint_commands
-        .next()
-        .await
-        .expect("left limb command should decode")
-        .expect("left limb subscription should be open");
-    assert!((left.max_velocity - 1.0).abs() < f64::EPSILON);
-    let right = mocks.pairings.limbs[1]
-        .joint_commands
-        .next()
-        .await
-        .expect("right limb command should decode")
-        .expect("right limb subscription should be open");
-    assert!((right.max_velocity - 2.0).abs() < f64::EPSILON);
 
     // The node's own exposed service, driven through fixtures.
     let pong = peppygen::fixtures::exposed_services::ping::poll(

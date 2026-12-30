@@ -26,7 +26,7 @@ El manifiesto define la identidad de un nodo:
 | `description` | Qué hace el nodo y qué necesita para ejecutarse, en forma de lista de párrafos. El primer párrafo es el resumen. Obligatorio; consulta [Descripciones](#descriptions) |
 | `labels` | Etiquetas opcionales de metadatos |
 | `implements` | Lista opcional de contratos que implementa este nodo, lo que lo habilita para ocupar ranuras de contrato; consulta [Implementación de contratos](/es/advanced_guides/contract_implementation/) |
-| `depends_on` | Declaraciones opcionales de dependencias, organizadas en cinco listas: `nodes`, `contracts`, `daemon`, `pairings` y `pairing_observers`; consulta [Implementación de contratos](/es/advanced_guides/contract_implementation/), [Objetivos del demonio](/es/advanced_guides/core_node_functions/#daemon-targets) y [Emparejamiento](/es/advanced_guides/pairing/) |
+| `depends_on` | Declaraciones opcionales de dependencias, organizadas en cinco listas: `nodes`, `contracts`, `daemon`, `pairings` y `pairing_observers`; consulta [Implementación de contratos](/es/advanced_guides/contract_implementation/), [Objetivos del demonio](/es/advanced_guides/core_node_functions/#daemon-targets) y [Emparejamiento](/es/advanced_guides/two_way_contracts/) |
 
 Un nodo se identifica de manera única por su combinación `name:tag`.
 
@@ -69,8 +69,8 @@ Un nodo puede **exponer** interfaces (ponerlas a disposición de otros) y **cons
 Tres patrones de más alto nivel se construyen sobre ellos:
 
 - [**Implementación de contratos**](/es/advanced_guides/contract_implementation/): un contrato independiente define las interfaces y cualquier nodo que lo implemente puede ocupar la ranura de un consumidor.
-- [**Emparejamiento (Pairing)**](/es/advanced_guides/pairing/): una conexión de topics bidireccional exclusiva 1:1 entre dos instancias concretas.
-- [**Ranuras observadoras**](/es/advanced_guides/pairing/#observers-watching-a-pairing-without-joining-it): escuchas de solo lectura sobre uno de los lados de un emparejamiento existente.
+- [**Emparejamiento (Pairing)**](/es/advanced_guides/two_way_contracts/): una conexión de topics bidireccional exclusiva 1:1 entre dos instancias concretas.
+- [**Ranuras observadoras**](/es/advanced_guides/two_way_contracts/): escuchas de solo lectura sobre uno de los lados de un emparejamiento existente.
 
 Consulta [Elegir un patrón de comunicación](/es/advanced_guides/communication_patterns/) para una comparativa detallada.
 

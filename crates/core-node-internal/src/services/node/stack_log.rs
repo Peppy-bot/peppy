@@ -93,10 +93,10 @@ pub(crate) enum StackLogEvent {
         declared: RateHz,
         measured: MeasuredHz,
     },
-    /// The peer or the device that the instance published `topic` to left its
-    /// slot while the topic was below the rate `declared` for it, so the daemon
-    /// judges the topic no more.
-    TopicPeerLeft { topic: String, declared: RateHz },
+    /// The device that the instance published `topic` to left its slot, or the
+    /// last reader left the endpoint that published it, while the topic was
+    /// below the rate `declared` for it, so the daemon judges the topic no more.
+    TopicRecipientLeft { topic: String, declared: RateHz },
 }
 
 impl StackLogEvent {
@@ -106,7 +106,7 @@ impl StackLogEvent {
             | Self::Recovered { .. }
             | Self::Restarted { .. }
             | Self::TopicRateRecovered { .. }
-            | Self::TopicPeerLeft { .. } => Severity::Info,
+            | Self::TopicRecipientLeft { .. } => Severity::Info,
             Self::Unhealthy { .. }
             | Self::Restarting { .. }
             | Self::HealthKill { .. }
@@ -182,7 +182,7 @@ impl StackLogEvent {
                  rate of {declared}",
                 percent(CLEAR_AT)
             ),
-            Self::TopicPeerLeft { topic, declared } => format!(
+            Self::TopicRecipientLeft { topic, declared } => format!(
                 "publishes topic `{topic}` no more: its recipient left while the topic was \
                  below its declared rate of {declared}"
             ),
@@ -462,14 +462,14 @@ mod tests {
                  arm:v1)` at 99.6 Hz, back at 85 % or more of its declared rate of 100 Hz",
             ),
             (
-                StackLogEvent::TopicPeerLeft {
-                    topic: "state (pairing arm_link:v1) to leader_1@core_b".to_owned(),
+                StackLogEvent::TopicRecipientLeft {
+                    topic: "command (contract gripper:v1) to gripper_1@core_b".to_owned(),
                     declared: RateHz::new(250.0).unwrap(),
                 },
                 Severity::Info,
-                "Instance 'arm_inst' of node 'openarm_arm:v1' publishes topic `state (pairing \
-                 arm_link:v1) to leader_1@core_b` no more: its recipient left while the topic was \
-                 below its declared rate of 250 Hz",
+                "Instance 'arm_inst' of node 'openarm_arm:v1' publishes topic `command \
+                 (contract gripper:v1) to gripper_1@core_b` no more: its recipient left while the \
+                 topic was below its declared rate of 250 Hz",
             ),
         ];
         for (event, _, _) in &events {

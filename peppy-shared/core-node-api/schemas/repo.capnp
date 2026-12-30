@@ -52,10 +52,10 @@ struct RepoRefreshGoalResponse {
 
 struct RepoRefreshFeedback {
     payload :union {
-        # A discovered node, launcher, contract, pairing, or MCP exposure manifest.
+        # A discovered node, launcher, contract, or MCP exposure manifest.
         discovered :group {
             # Kind of item being reported: "node", "launcher", "contract",
-            # "pairing", or "mcp_exposure".
+            # or "mcp_exposure".
             kind @0 :Text;
             # Name of the discovered item.
             itemName @1 :Text;
@@ -89,12 +89,11 @@ struct RepoRefreshResult {
     totalNodesFound @0 :UInt32;
     totalLaunchersFound @1 :UInt32;
     totalContractsFound @2 :UInt32;
-    totalPairingsFound @3 :UInt32;
-    totalMcpExposuresFound @4 :UInt32;
+    totalMcpExposuresFound @3 :UInt32;
     # The repositories that could not be read this run, each still serving
     # the entries it last published, and why. Empty when every configured
     # repository was read.
-    readFailureReport @5 :Text;
+    readFailureReport @4 :Text;
 }
 
 # ── Repo List (request-response) ────────────────────────────────

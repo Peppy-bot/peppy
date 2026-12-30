@@ -299,7 +299,7 @@ En Rust, `now()` renvoie un `std::time::SystemTime`, `monotonic()` un `std::time
 
 #### Une boucle de commande [#a-control-loop]
 
-Le nœud `arm_controller` du [guide d'appairage](/fr/advanced_guides/pairing/#example-robot-arm-control-loop) commande son bras une fois pour chaque état articulaire reçu. Celui ci-dessous, sur le même appairage, commande son bras dans une boucle de pas à 100 Hz. Il attend le démarrage de son horloge, note sur `monotonic()` l'arrivée de chaque état articulaire et n'envoie aucune commande à partir d'un état vieux de plus de 100 ms, afin que son bras reste immobile lorsque les états s'interrompent.
+Le nœud `arm_controller` du [guide d'appairage](/fr/advanced_guides/two_way_contracts/) commande son bras une fois pour chaque état articulaire reçu. Celui ci-dessous, sur le même appairage, commande son bras dans une boucle de pas à 100 Hz. Il attend le démarrage de son horloge, note sur `monotonic()` l'arrivée de chaque état articulaire et n'envoie aucune commande à partir d'un état vieux de plus de 100 ms, afin que son bras reste immobile lorsque les états s'interrompent.
 
 <Tabs>
   <TabItem label="Python">

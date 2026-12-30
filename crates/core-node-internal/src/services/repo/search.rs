@@ -11,9 +11,8 @@
 
 use crate::services::repo::cache::{
     ContractCacheEntry, DeclaredLinks, LauncherCacheEntry, McpExposureCacheEntry, NodeCacheEntry,
-    PairingCacheEntry, PairingSlot, RepoCacheEntry, excluded_repositories_hint,
-    load_contract_cache, load_node_cache, load_pairing_cache, load_repo_cache, lookup_repo_entry,
-    lookup_repo_entry_by_sha256,
+    RepoCacheEntry, excluded_repositories_hint, load_contract_cache, load_node_cache,
+    load_repo_cache, lookup_repo_entry, lookup_repo_entry_by_sha256,
 };
 use crate::services::repo::descriptions::CachedDescriptions;
 use crate::services::repo::index::kind_rank;
@@ -104,9 +103,9 @@ impl SearchQuery {
     }
 
     /// The same query, whose name pattern also matches the descriptions of
-    /// each contract, pairing, node and launcher, with no regard to case:
-    /// the paragraphs of the document, and for a contract or a pairing the
-    /// description of each member or topic and of each field. A document
+    /// each contract, node and launcher, with no regard to case: the
+    /// paragraphs of the document, and for a contract the description of
+    /// each member and of each field. A document
     /// found by its name still ranks ahead of one found by a description.
     ///
     /// Refused as [`Self::parse`] refuses an invalid pattern when the name
@@ -249,52 +248,6 @@ pub struct Consumer {
     pub pin: PinStatus,
 }
 
-/// A `depends_on.pairings` slot on the searched identity.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Participant {
-    pub node: IndexedNode,
-    pub role: String,
-    pub link_id: String,
-    pub cardinality: Cardinality,
-    pub sha256: Option<String>,
-    pub pin: PinStatus,
-}
-
-/// A `depends_on.pairing_observers` slot on the searched identity.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Observer {
-    pub node: IndexedNode,
-    pub role: String,
-    pub link_id: String,
-    pub cardinality: Cardinality,
-    pub sha256: Option<String>,
-    pub pin: PinStatus,
-}
-
-/// One `depends_on.pairings` slot the searched node declares, with the
-/// slots that could fill it: a pairing has two roles, so a peer is any
-/// indexed node declaring the same pairing in the role this slot does not
-/// play.
-///
-/// Reported for node identities only, and only for participant slots. An
-/// observer watches a pair two other nodes form, so its slot is filled by
-/// that pair rather than by a complementary role, and a contract slot's
-/// candidates are the contract's implementers, one `repo show` away.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SlotPeers {
-    /// The slot, as a launcher's `links:` names it.
-    pub link_id: String,
-    pub pairing_name: String,
-    pub pairing_tag: String,
-    /// The role the searched node plays; a peer plays the other one.
-    pub role: String,
-    /// How many pairs the slot holds; a floor of zero makes an empty
-    /// `peers` survivable.
-    pub cardinality: Cardinality,
-    /// The complementary slots, ordered as every other section is.
-    pub peers: Vec<Participant>,
-}
-
 /// The document a reference resolves to: the lowest-id repository's copy,
 /// or, for a digest query, the copy carrying that digest.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -344,33 +297,25 @@ pub struct ShowOutcome {
     /// Every identity the query matches, in the search's rank order.
     pub matches: Vec<MatchedItem>,
     /// One report per matched identity in match order. An identity
-    /// published as both a contract and a pairing has two entries in
+    /// published as both a node and a contract has two entries in
     /// `matches` and one report covering both.
     pub reports: Vec<SearchReport>,
     /// `excluded_repositories_hint`, as on [`SearchOutcome`].
     pub excluded_hint: String,
 }
 
-/// Who uses one identity: the nodes that implement, consume, participate
-/// in, or observe it, read from the links `repo refresh` recorded. When the
-/// identity is a node, also what its own pairing slots can pair with, which
-/// is the same cache read in the other direction.
+/// Who uses one identity: the nodes that implement or consume it, read from
+/// the links `repo refresh` recorded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchReport {
     pub name: String,
     pub tag: String,
     pub implementers: Vec<Implementer>,
     pub consumers: Vec<Consumer>,
-    pub participants: Vec<Participant>,
-    pub observers: Vec<Observer>,
-    /// The searched node's own `depends_on.pairings` slots in manifest
-    /// order, each with the peers that could fill it. Empty for every
-    /// other kind, and for a node that declares no pairing slot.
-    pub pairing_slots: Vec<SlotPeers>,
 }
 
 /// Searches this machine's caches for every indexed item the query
-/// matches, across all five kinds.
+/// matches, across all four kinds.
 ///
 /// An unreadable cache is an error. An identity one repository publishes
 /// twice keeps its row, pointing at that repository's first copy in path
@@ -413,7 +358,6 @@ pub fn show_repo_items(peppy_dirs: &PeppyDirs, query: &SearchQuery) -> Result<Sh
         reports.push(usage_report(
             &found.nodes,
             &found.contracts,
-            &found.pairings,
             &found.repos,
             &item.name,
             &item.tag,
@@ -426,12 +370,11 @@ pub fn show_repo_items(peppy_dirs: &PeppyDirs, query: &SearchQuery) -> Result<Sh
     })
 }
 
-/// What one pass over the five caches finds: the ranked matches, the
+/// What one pass over the four caches finds: the ranked matches, the
 /// contested identities among them, and the caches a usage report reads.
 struct MatchedCaches {
     nodes: Vec<NodeCacheEntry>,
     contracts: Vec<ContractCacheEntry>,
-    pairings: Vec<PairingCacheEntry>,
     repos: Vec<ListedRepo>,
     matches: Vec<MatchedItem>,
     contests: Vec<ContestedIdentity>,
@@ -442,7 +385,6 @@ fn matched_caches(peppy_dirs: &PeppyDirs, query: &SearchQuery) -> Result<Matched
     let launchers: Vec<LauncherCacheEntry> =
         load_repo_cache(peppy_dirs).map_err(|e| e.to_string())?;
     let contracts = load_contract_cache(peppy_dirs).map_err(|e| e.to_string())?;
-    let pairings = load_pairing_cache(peppy_dirs).map_err(|e| e.to_string())?;
     let exposures: Vec<McpExposureCacheEntry> =
         load_repo_cache(peppy_dirs).map_err(|e| e.to_string())?;
     let repos = listed_repositories(peppy_dirs).map_err(|e| e.to_string())?;
@@ -451,14 +393,12 @@ fn matched_caches(peppy_dirs: &PeppyDirs, query: &SearchQuery) -> Result<Matched
     let mut matches = matched_identities(&nodes, &repos, query, &mut contests);
     matches.extend(matched_identities(&launchers, &repos, query, &mut contests));
     matches.extend(matched_identities(&contracts, &repos, query, &mut contests));
-    matches.extend(matched_identities(&pairings, &repos, query, &mut contests));
     matches.extend(matched_identities(&exposures, &repos, query, &mut contests));
     matches.sort_by(|a, b| match_order(a).cmp(&match_order(b)));
 
     Ok(MatchedCaches {
         nodes,
         contracts,
-        pairings,
         repos,
         matches,
         contests,
@@ -573,65 +513,30 @@ fn match_order(item: &MatchedItem) -> (bool, bool, &str, &str, u8) {
     )
 }
 
-/// Who uses `name:tag`: the nodes whose cached links implement, consume,
-/// participate in, or observe it, with each claim's pin checked, and, when
-/// `name:tag` is itself a node, what each of its pairing slots can pair
-/// with. Each section is ordered by repository id, then node name, tag and
-/// slot.
+/// Who uses `name:tag`: the nodes whose cached links implement or consume
+/// it, with each claim's pin checked. Each section is ordered by repository
+/// id, then node name, tag and slot.
 fn usage_report(
     nodes: &[NodeCacheEntry],
     contracts: &[ContractCacheEntry],
-    pairings: &[PairingCacheEntry],
     repos: &[ListedRepo],
     name: &str,
     tag: &str,
 ) -> Result<SearchReport, String> {
     let contract = published_doc(contracts, repos, name, tag)?;
-    let pairing = published_doc(pairings, repos, name, tag)?;
-
     let contract_pin =
         |sha256: Option<&str>| pin_status(contracts, contract.as_ref(), repos, name, tag, sha256);
-    let pairing_pin =
-        |sha256: Option<&str>| pin_status(pairings, pairing.as_ref(), repos, name, tag, sha256);
     let about = |claim_name: &config::runtime::Name, claim_tag: &str| {
         claim_name.as_str() == name && claim_tag == tag
     };
 
-    // The pairing slots `name:tag` declares when it is a node, read from
-    // the copy a launch resolves to, so the peers reported are the peers
-    // that node asks for. Empty for every other kind.
-    let own_slots: Vec<PairingSlot> = lookup_repo_entry(nodes, name, tag)
-        .map_err(|ambiguity| ambiguity.to_string())?
-        .map_or_default(|entry| entry.links.pairings.clone());
-    // Each slot's pairing resolves to its own document, so a peer's pin is
-    // checked against the pairing it claims, not against `name:tag`.
-    let slot_docs: Vec<Option<PublishedDoc>> = own_slots
-        .iter()
-        .map(|slot| published_doc(pairings, repos, slot.name.as_str(), &slot.tag))
-        .collect::<Result<_, _>>()?;
-    let slot_pin = |index: usize, slot: &PairingSlot, sha256: Option<&str>| {
-        pin_status(
-            pairings,
-            slot_docs[index].as_ref(),
-            repos,
-            slot.name.as_str(),
-            &slot.tag,
-            sha256,
-        )
-    };
-
     let mut implementers = Vec::new();
     let mut consumers = Vec::new();
-    let mut participants = Vec::new();
-    let mut observers = Vec::new();
-    let mut slot_peers: Vec<Vec<Participant>> = vec![Vec::new(); own_slots.len()];
     for RepoNodes { repo, nodes } in nodes_by_repository(repos, nodes) {
         for node in &nodes {
             let DeclaredLinks {
                 implements,
                 contracts,
-                pairings,
-                pairing_observers,
             } = &node.entry.links;
             for claim in implements.iter().filter(|c| about(&c.name, &c.tag)) {
                 implementers.push(Implementer {
@@ -651,81 +556,16 @@ fn usage_report(
                     pin: contract_pin(slot.sha256.as_deref()),
                 });
             }
-            for slot in pairings.iter().filter(|s| about(&s.name, &s.tag)) {
-                participants.push(Participant {
-                    node: indexed(repo, node),
-                    role: slot.role.clone(),
-                    link_id: slot.link_id.clone(),
-                    cardinality: slot.cardinality,
-                    sha256: slot.sha256.clone(),
-                    pin: pairing_pin(slot.sha256.as_deref()),
-                });
-            }
-            for slot in pairing_observers.iter().filter(|s| about(&s.name, &s.tag)) {
-                observers.push(Observer {
-                    node: indexed(repo, node),
-                    role: slot.role.clone(),
-                    link_id: slot.link_id.clone(),
-                    cardinality: slot.cardinality,
-                    sha256: slot.sha256.clone(),
-                    pin: pairing_pin(slot.sha256.as_deref()),
-                });
-            }
-            // The other direction: this node's pairing slots against the
-            // searched node's, one peer per slot of the same pairing in
-            // the role the searched slot leaves to the other end. What
-            // the role test leaves out is every slot playing the searched
-            // slot's own role, the searched slot included; a node
-            // declaring both roles pairs two of its own instances, so it
-            // is a peer of itself here.
-            for (index, own) in own_slots.iter().enumerate() {
-                let complementary = pairings.iter().filter(|slot| {
-                    slot.name.as_str() == own.name.as_str()
-                        && slot.tag == own.tag
-                        && slot.role != own.role
-                });
-                for slot in complementary {
-                    slot_peers[index].push(Participant {
-                        node: indexed(repo, node),
-                        role: slot.role.clone(),
-                        link_id: slot.link_id.clone(),
-                        cardinality: slot.cardinality,
-                        sha256: slot.sha256.clone(),
-                        pin: slot_pin(index, own, slot.sha256.as_deref()),
-                    });
-                }
-            }
         }
     }
     implementers.sort_by_key(|hit| hit_order(&hit.node, &hit.link_id));
     consumers.sort_by_key(|hit| hit_order(&hit.node, &hit.link_id));
-    participants.sort_by_key(|hit| hit_order(&hit.node, &hit.link_id));
-    observers.sort_by_key(|hit| hit_order(&hit.node, &hit.link_id));
-
-    let pairing_slots = own_slots
-        .into_iter()
-        .zip(slot_peers)
-        .map(|(slot, mut peers)| {
-            peers.sort_by_key(|hit| hit_order(&hit.node, &hit.link_id));
-            SlotPeers {
-                link_id: slot.link_id,
-                pairing_name: slot.name.as_str().to_owned(),
-                pairing_tag: slot.tag,
-                role: slot.role,
-                cardinality: slot.cardinality,
-                peers,
-            }
-        })
-        .collect();
 
     Ok(SearchReport {
         name: name.to_owned(),
         tag: tag.to_owned(),
         implementers,
         consumers,
-        participants,
-        observers,
-        pairing_slots,
     })
 }
 
@@ -825,8 +665,7 @@ mod tests {
     use super::*;
     use crate::services::repo::cache::test_support::{
         consumes, contract_entry, descriptions, fingerprint, fs_repos, implements, launcher_entry,
-        mcp_exposure_entry, node_entry, observes, pairing_entry, participates, with_links,
-        write_excluded_repos, write_repos,
+        mcp_exposure_entry, node_entry, with_links, write_excluded_repos, write_repos,
     };
     use crate::services::repo::cache::{EntryOrigin, write_repo_cache};
     use std::path::{Path, PathBuf};
@@ -905,7 +744,7 @@ mod tests {
 
     /// A hub whose documents speak of grippers in each of the places a
     /// description sits: a contract named after one, a member of another
-    /// contract, a field of a pairing topic, a node, and an exposure named
+    /// contract, a field of a contract topic, a node, and an exposure named
     /// after one, which a description search finds by its name alone.
     fn gripper_hub(home: &Home) {
         let hub = home.repo("hub");
@@ -923,21 +762,16 @@ mod tests {
                  manifest: { name: "limb_motion", tag: "v1", description: ["Arm motion."] },
                  interfaces: { services: [{ name: "move_gripper", description: "Open or close the Gripper." }] } }"#,
         );
-        let mut arm_link = pairing_entry("arm_link", "v1", fs(hub.join("c.json5")));
-        arm_link.descriptions = CachedDescriptions::of_pairing(
-            &daemon_config::pairing::PeppyPairingParser::from_content(
-                r#"{ peppy_schema: "pairing/v1",
-                     manifest: { name: "arm_link", tag: "v1", description: ["A leader and a follower."] },
-                     roles: ["leader", "follower"],
-                     topics: [{ emitted_by: "leader", name: "setpoints", description: "The setpoints.",
-                       message_format: { opening: { $type: "f64", $description: "The opening of the gripper." } } }] }"#,
-            )
-            .unwrap(),
+        let mut arm_link = contract_entry("arm_link", "v1", fs(hub.join("c.json5")));
+        arm_link.descriptions = contract(
+            r#"{ peppy_schema: "contract/v1",
+                 manifest: { name: "arm_link", tag: "v1", description: ["An arm and its controller."] },
+                 interfaces: { topics: [{ emitted_by: "consumer", name: "setpoints", description: "The setpoints.",
+                   message_format: { opening: { $type: "f64", $description: "The opening of the gripper." } } }] } }"#,
         );
         let mut brain = node_entry("vla_brain", "v1", fs(hub.join("brain/peppy.json5")));
         brain.descriptions = descriptions("brain that runs its models on the GPU of the robot");
-        home.cache(&[gripper_state, limb_motion]);
-        home.cache(&[arm_link]);
+        home.cache(&[gripper_state, limb_motion, arm_link]);
         home.cache(&[brain]);
         home.cache(&[mcp_exposure_entry(
             "gripper_tools",
@@ -970,7 +804,7 @@ mod tests {
             [
                 (RepoItemKind::Contract, "gripper_state", true),
                 (RepoItemKind::McpExposure, "gripper_tools", true),
-                (RepoItemKind::Pairing, "arm_link", false),
+                (RepoItemKind::Contract, "arm_link", false),
                 (RepoItemKind::Contract, "limb_motion", false),
             ]
         );
@@ -988,15 +822,18 @@ mod tests {
         gripper_hub(&home);
 
         assert!(search_text(&home, "gripper:v2").unwrap().matches.is_empty());
-        let outcome = search_text(&home, "follower").unwrap();
+        let outcome = search_text(&home, "controller").unwrap();
         let [item] = outcome.matches.as_slice() else {
             panic!("one match: {:?}", found(&outcome));
         };
         let descriptions = item
             .descriptions
             .as_ref()
-            .expect("a pairing has descriptions");
-        assert_eq!(descriptions.summary().as_str(), "A leader and a follower.");
+            .expect("a contract has descriptions");
+        assert_eq!(
+            descriptions.summary().as_str(),
+            "An arm and its controller."
+        );
         assert_eq!(descriptions.members[0].name, "setpoints");
         let exposure = search(&home, "gripper_tools").unwrap();
         assert_eq!(exposure.matches[0].descriptions, None);
@@ -1109,9 +946,9 @@ mod tests {
     }
 
     /// One identity, every kind of link on it, published as both a
-    /// contract and a pairing: both documents are matches, one report
-    /// covers them, and each hit lands in its section with the slot facts
-    /// the manifest declared.
+    /// contract and a node: both documents are matches, one report covers
+    /// them, and each hit lands in its section with the slot facts the
+    /// manifest declared.
     #[test]
     fn every_link_kind_on_one_identity_is_reported() {
         let home = Home::new();
@@ -1120,10 +957,10 @@ mod tests {
         let contract = contract_entry("rgb_camera", "v1", fs(hub.join("contracts/rgb.json5")));
         let contract_sha = contract.sha256.as_str().to_owned();
         home.cache(&[contract]);
-        let pairing = pairing_entry("rgb_camera", "v1", fs(hub.join("pairings/rgb.json5")));
-        let pairing_sha = pairing.sha256.as_str().to_owned();
-        home.cache(&[pairing]);
+        let camera = node_entry("rgb_camera", "v1", fs(hub.join("rgb_camera/peppy.json5")));
+        let camera_sha = camera.sha256.as_str().to_owned();
         home.cache(&[
+            camera,
             only_implements(
                 node_entry("cam", "v1", fs(hub.join("cam/peppy.json5"))),
                 implements("rgb_camera", "v1", "camera", Some(&contract_sha)),
@@ -1141,34 +978,6 @@ mod tests {
                     ..DeclaredLinks::default()
                 },
             ),
-            with_links(
-                node_entry("arm", "v1", fs(hub.join("arm/peppy.json5"))),
-                DeclaredLinks {
-                    pairings: vec![participates(
-                        "rgb_camera",
-                        "v1",
-                        "arm",
-                        "arm",
-                        Cardinality::ZeroOrOne,
-                        None,
-                    )],
-                    ..DeclaredLinks::default()
-                },
-            ),
-            with_links(
-                node_entry("logger", "v1", fs(hub.join("logger/peppy.json5"))),
-                DeclaredLinks {
-                    pairing_observers: vec![observes(
-                        "rgb_camera",
-                        "v1",
-                        "controller",
-                        "watch",
-                        Cardinality::OneOrMore,
-                        None,
-                    )],
-                    ..DeclaredLinks::default()
-                },
-            ),
             node_entry("plain", "v1", fs(hub.join("plain/peppy.json5"))),
         ]);
 
@@ -1177,6 +986,20 @@ mod tests {
         assert_eq!(
             outcome.matches,
             vec![
+                MatchedItem {
+                    kind: RepoItemKind::Node,
+                    name: "rgb_camera".to_owned(),
+                    tag: "v1".to_owned(),
+                    by_name: true,
+                    exact: true,
+                    published: PublishedDoc {
+                        repo_id: 1,
+                        repo_label: label(&hub),
+                        path: label(&hub.join("rgb_camera/peppy.json5")),
+                        sha256: ManifestFingerprint::parse(&camera_sha).unwrap(),
+                    },
+                    descriptions: Some(descriptions("node rgb_camera:v1")),
+                },
                 MatchedItem {
                     kind: RepoItemKind::Contract,
                     name: "rgb_camera".to_owned(),
@@ -1190,20 +1013,6 @@ mod tests {
                         sha256: ManifestFingerprint::parse(&contract_sha).unwrap(),
                     },
                     descriptions: Some(descriptions("contract rgb_camera:v1")),
-                },
-                MatchedItem {
-                    kind: RepoItemKind::Pairing,
-                    name: "rgb_camera".to_owned(),
-                    tag: "v1".to_owned(),
-                    by_name: true,
-                    exact: true,
-                    published: PublishedDoc {
-                        repo_id: 1,
-                        repo_label: label(&hub),
-                        path: label(&hub.join("pairings/rgb.json5")),
-                        sha256: ManifestFingerprint::parse(&pairing_sha).unwrap(),
-                    },
-                    descriptions: Some(descriptions("pairing rgb_camera:v1")),
                 },
             ]
         );
@@ -1242,214 +1051,9 @@ mod tests {
                 pin: PinStatus::Unpinned,
             }]
         );
-        assert_eq!(
-            report.participants,
-            vec![Participant {
-                node: node("arm"),
-                role: "arm".to_owned(),
-                link_id: "arm".to_owned(),
-                cardinality: Cardinality::ZeroOrOne,
-                sha256: None,
-                pin: PinStatus::Unpinned,
-            }]
-        );
-        assert_eq!(
-            report.observers,
-            vec![Observer {
-                node: node("logger"),
-                role: "controller".to_owned(),
-                link_id: "watch".to_owned(),
-                cardinality: Cardinality::OneOrMore,
-                sha256: None,
-                pin: PinStatus::Unpinned,
-            }]
-        );
-        assert_eq!(
-            report.pairing_slots,
-            vec![],
-            "no node is published as `rgb_camera:v1`, so it declares no slots"
-        );
     }
 
-    /// A node's report reads its own pairing slots the other way: each
-    /// slot in manifest order, with the slots that could fill it, which
-    /// are the slots of the same pairing in the role the searched slot
-    /// leaves open. Same-role slots, observers, and the searched node's
-    /// own slot are not peers; a slot nothing complements reports none.
-    #[test]
-    fn a_nodes_pairing_slots_report_the_peers_that_could_fill_them() {
-        let home = Home::new();
-        let hub = home.repo("hub");
-        home.configure(&[(1, &hub)]);
-        let pairing = pairing_entry("arm_link", "v1", fs(hub.join("pairings/arm.json5")));
-        let pairing_sha = pairing.sha256.as_str().to_owned();
-        home.cache(&[pairing]);
-        home.cache(&[
-            with_links(
-                node_entry("arm", "v1", fs(hub.join("arm/peppy.json5"))),
-                DeclaredLinks {
-                    pairings: vec![
-                        participates("arm_link", "v1", "arm", "link", Cardinality::One, None),
-                        participates(
-                            "solo_link",
-                            "v1",
-                            "watcher",
-                            "solo",
-                            Cardinality::ZeroOrOne,
-                            None,
-                        ),
-                    ],
-                    ..DeclaredLinks::default()
-                },
-            ),
-            with_links(
-                node_entry("controller", "v1", fs(hub.join("controller/peppy.json5"))),
-                DeclaredLinks {
-                    pairings: vec![participates(
-                        "arm_link",
-                        "v1",
-                        "controller",
-                        "arm",
-                        Cardinality::One,
-                        Some(&pairing_sha),
-                    )],
-                    ..DeclaredLinks::default()
-                },
-            ),
-            with_links(
-                node_entry("second_arm", "v1", fs(hub.join("second_arm/peppy.json5"))),
-                DeclaredLinks {
-                    pairings: vec![participates(
-                        "arm_link",
-                        "v1",
-                        "arm",
-                        "link",
-                        Cardinality::ZeroOrOne,
-                        None,
-                    )],
-                    ..DeclaredLinks::default()
-                },
-            ),
-            with_links(
-                node_entry("logger", "v1", fs(hub.join("logger/peppy.json5"))),
-                DeclaredLinks {
-                    pairing_observers: vec![observes(
-                        "arm_link",
-                        "v1",
-                        "controller",
-                        "watch",
-                        Cardinality::One,
-                        None,
-                    )],
-                    ..DeclaredLinks::default()
-                },
-            ),
-        ]);
-
-        let outcome = show(&home, "arm:v1").expect("shows");
-
-        let report = &outcome.reports[0];
-        assert_eq!(
-            report.pairing_slots,
-            vec![
-                SlotPeers {
-                    link_id: "link".to_owned(),
-                    pairing_name: "arm_link".to_owned(),
-                    pairing_tag: "v1".to_owned(),
-                    role: "arm".to_owned(),
-                    cardinality: Cardinality::One,
-                    peers: vec![Participant {
-                        node: IndexedNode {
-                            node_name: "controller".to_owned(),
-                            node_tag: "v1".to_owned(),
-                            repo_id: 1,
-                            repo_label: label(&hub),
-                            source_type: RepoSourceKind::Fs,
-                            path: label(&hub.join("controller/peppy.json5")),
-                            shadowed_by: None,
-                        },
-                        role: "controller".to_owned(),
-                        link_id: "arm".to_owned(),
-                        cardinality: Cardinality::One,
-                        sha256: Some(pairing_sha),
-                        pin: PinStatus::Current,
-                    }],
-                },
-                SlotPeers {
-                    link_id: "solo".to_owned(),
-                    pairing_name: "solo_link".to_owned(),
-                    pairing_tag: "v1".to_owned(),
-                    role: "watcher".to_owned(),
-                    cardinality: Cardinality::ZeroOrOne,
-                    peers: Vec::new(),
-                },
-            ],
-        );
-    }
-
-    /// A node declaring both roles of one pairing pairs two of its own
-    /// instances, so it is its own peer: only the searched slot itself is
-    /// left out, not every slot the node declares.
-    #[test]
-    fn a_node_playing_both_roles_is_its_own_peer() {
-        let home = Home::new();
-        let hub = home.repo("hub");
-        home.configure(&[(1, &hub)]);
-        home.cache(&[pairing_entry(
-            "arm_link",
-            "v1",
-            fs(hub.join("pairings/arm.json5")),
-        )]);
-        home.cache(&[with_links(
-            node_entry("backbone", "v1", fs(hub.join("backbone/peppy.json5"))),
-            DeclaredLinks {
-                pairings: vec![
-                    participates(
-                        "arm_link",
-                        "v1",
-                        "controller",
-                        "downstream",
-                        Cardinality::One,
-                        None,
-                    ),
-                    participates(
-                        "arm_link",
-                        "v1",
-                        "arm",
-                        "upstream",
-                        Cardinality::ZeroOrOne,
-                        None,
-                    ),
-                ],
-                ..DeclaredLinks::default()
-            },
-        )]);
-
-        let outcome = show(&home, "backbone:v1").expect("shows");
-
-        let slots = &outcome.reports[0].pairing_slots;
-        assert_eq!(slots.len(), 2);
-        assert_eq!(slots[0].link_id, "downstream");
-        assert_eq!(
-            slots[0]
-                .peers
-                .iter()
-                .map(|peer| peer.link_id.as_str())
-                .collect::<Vec<_>>(),
-            vec!["upstream"],
-            "the other role's slot on the same node fills it"
-        );
-        assert_eq!(
-            slots[1]
-                .peers
-                .iter()
-                .map(|peer| peer.link_id.as_str())
-                .collect::<Vec<_>>(),
-            vec!["downstream"],
-        );
-    }
-
-    /// A partial name lists every matching identity across the five
+    /// A partial name lists every matching identity across the four
     /// kinds, ordered by name whatever the kind.
     #[test]
     fn a_partial_name_lists_every_matching_identity() {
@@ -1684,9 +1288,8 @@ mod tests {
     /// Each pin state is decided the way a sync decides it: unpinned takes
     /// the published copy, a pin equal to it is current, a pin another
     /// repository's copy carries resolves through that copy, a pin nothing
-    /// carries fails, and a pin that is not a fingerprint is refused. A
-    /// pairing claim is checked against the pairings cache, never the
-    /// contracts one. Hits come back ordered by slot within a node.
+    /// carries fails, and a pin that is not a fingerprint is refused. Hits
+    /// come back ordered by slot within a node.
     #[test]
     fn pin_status_follows_what_a_sync_would_do() {
         let home = Home::new();
@@ -1699,9 +1302,6 @@ mod tests {
         older.sha256 = fingerprint("older revision");
         let older_sha = older.sha256.as_str().to_owned();
         home.cache(&[current, older]);
-        let pairing = pairing_entry("rgb_camera", "v1", fs(hub.join("pairings/rgb.json5")));
-        let pairing_sha = pairing.sha256.as_str().to_owned();
-        home.cache(&[pairing]);
         let absent = fingerprint("never published");
         home.cache(&[with_links(
             node_entry("cam", "v1", fs(hub.join("cam/peppy.json5"))),
@@ -1719,22 +1319,6 @@ mod tests {
                     "frames",
                     Cardinality::One,
                     Some(&older_sha),
-                )],
-                pairings: vec![participates(
-                    "rgb_camera",
-                    "v1",
-                    "arm",
-                    "arm",
-                    Cardinality::One,
-                    Some(&pairing_sha),
-                )],
-                pairing_observers: vec![observes(
-                    "rgb_camera",
-                    "v1",
-                    "controller",
-                    "watch",
-                    Cardinality::One,
-                    Some(&current_sha),
                 )],
             },
         )]);
@@ -1764,12 +1348,6 @@ mod tests {
         assert_eq!(pins.len(), 5);
 
         assert_eq!(report.consumers[0].pin, resolvable);
-        assert_eq!(report.participants[0].pin, PinStatus::Current);
-        assert_eq!(
-            report.observers[0].pin,
-            PinStatus::Unresolvable,
-            "a contract's fingerprint names no pairing"
-        );
     }
 
     /// An identity nobody publishes or uses is an empty outcome, not an

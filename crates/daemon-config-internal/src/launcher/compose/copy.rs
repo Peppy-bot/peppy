@@ -684,8 +684,7 @@ enum Claim {
 
 /// The stack with its copies folded in: each copy's writes to a stack
 /// instance must agree with every other copy's, appended links are the
-/// union, a vacant slot is released only by a copy that pairs into it, and
-/// its deployments merge in after the stack's own.
+/// union, and its deployments merge in after the stack's own.
 pub(super) fn combine(
     launcher: &PeppyLauncher,
     bare: &Expanded,
@@ -729,9 +728,6 @@ pub(super) fn combine(
                 (Some(Claim::Appended { copy: first }), _) => {
                     return Err(conflict(first, String::from("appended producers")));
                 }
-            }
-            if let AppliedChange::LinkRemoved { slot, .. } = &entry.write {
-                refuse_unpaired_release(copy, &bare.deployments, &entry.instance, slot)?;
             }
             let instance = instance_named_mut(&mut flat.deployments, &entry.instance)
                 .expect("a copy writes only instances of the stack it composed over");
@@ -807,12 +803,10 @@ fn apply_write(
 }
 
 /// The running stack with one more copy: every field the copy writes on
-/// a stack instance already holds that value, except a slot `bare`, the
-/// stack the launch composed, declares vacant, which the copy releases to
-/// pair into it, and a set slot the copy's own instances join.
+/// a stack instance already holds that value, except a set slot the copy's
+/// own instances join.
 pub(super) fn attach(
     existing: &PeppyLauncher,
-    bare: &Expanded,
     copy: &ComposedCopy,
 ) -> Result<PeppyLauncher, CompositionError> {
     let mut flat = existing.clone();
@@ -843,25 +837,16 @@ pub(super) fn attach(
             } => {
                 let old = running.links.get(slot);
                 if old != Some(value) {
-                    return Err(refusal(match old {
-                        Some(LinkValue::Vacant(_)) => format!(
-                            "{field} is vacant; pair into it from the copy's own instance \
-                             `links` and release it with `unset_links`"
-                        ),
-                        _ => format!("{field}: {} -> {}", render_option(old), render(value)),
-                    }));
+                    return Err(refusal(format!(
+                        "{field}: {} -> {}",
+                        render_option(old),
+                        render(value)
+                    )));
                 }
             }
             AppliedChange::LinkRemoved { slot, .. } => {
-                refuse_unpaired_release(copy, &bare.deployments, &entry.instance, slot)?;
-                match running.links.get(slot) {
-                    None => {}
-                    Some(LinkValue::Vacant(_)) => {
-                        running.links.remove(slot);
-                    }
-                    Some(bound) => {
-                        return Err(refusal(format!("{field}: {} -> (absent)", render(bound))));
-                    }
+                if let Some(old) = running.links.get(slot) {
+                    return Err(refusal(format!("{field}: {} -> (absent)", render(old))));
                 }
             }
             AppliedChange::LinkAdded { slot, target } => {
@@ -948,7 +933,7 @@ pub(super) fn attach(
 
 /// The applied changes with each `old` read off the running stack, for a
 /// join's report: the copy composes over the bare stack and joins what
-/// runs. A release of a slot the running instance no longer has wrote
+/// runs. The removal of a link the running instance does not have wrote
 /// nothing and is left out.
 pub(super) fn against_running(
     existing: &PeppyLauncher,
@@ -1000,98 +985,6 @@ pub(super) fn against_running(
         .collect()
 }
 
-/// Writes back the vacancies the stack declares, except on the slots the
-/// copies that remain have released.
-///
-/// Releasing a vacancy is the one write that changes a stack instance
-/// ([`attach`] verifies every other write against what already runs), so a
-/// copy's instances leaving is undone by taking the slot's value from the
-/// stack the launch composed: the same reason a bare stack boots with, which
-/// [`super::super::pairings`] reads as the slot's cover. A slot another copy
-/// released stays as that copy needs it.
-fn restore_vacancies(
-    remaining: &mut PeppyLauncher,
-    bare: &PeppyLauncher,
-    released: &HashSet<(String, String)>,
-) {
-    let vacancies: Vec<(String, String, LinkValue)> = bare
-        .deployments
-        .iter()
-        .flat_map(|deployment| &deployment.instances)
-        .flat_map(|instance| {
-            instance.links.iter().filter_map(|(slot, value)| {
-                value.vacancy()?;
-                Some((
-                    instance.instance_id.to_string(),
-                    slot.clone(),
-                    value.clone(),
-                ))
-            })
-        })
-        .filter(|(instance, slot, _)| !released.contains(&(instance.clone(), slot.clone())))
-        .collect();
-    for (instance, slot, value) in vacancies {
-        if let Some(running) = instance_named_mut(&mut remaining.deployments, &instance) {
-            running.links.entry(slot).or_insert(value);
-        }
-    }
-}
-
-/// The stack slots a composed copy releases to pair into them itself.
-pub(super) fn released_vacancies(copy: &ComposedCopy) -> impl Iterator<Item = (String, String)> {
-    copy.stack_writes
-        .iter()
-        .filter_map(|entry| match &entry.write {
-            AppliedChange::LinkRemoved { slot, .. } => Some((entry.instance.clone(), slot.clone())),
-            _ => None,
-        })
-}
-
-/// Refuses the release of `slot` on the stack instance `instance` by
-/// `copy` when `stack`, the stack the launch composed, declares the slot
-/// vacant and no instance of the copy pairs into it: each copy releases a
-/// vacancy to pair into it, whether the file lists it or a join adds it,
-/// and whatever the copies before it released.
-fn refuse_unpaired_release(
-    copy: &ComposedCopy,
-    stack: &[Deployment],
-    instance: &str,
-    slot: &str,
-) -> Result<(), CompositionError> {
-    let declared_vacant = stack
-        .iter()
-        .flat_map(|deployment| &deployment.instances)
-        .find(|declared| declared.instance_id.as_str() == instance)
-        .and_then(|declared| declared.links.get(slot))
-        .is_some_and(|value| value.vacancy().is_some());
-    if declared_vacant && !pairs_into(copy, instance, slot) {
-        return Err(CompositionError::CopyReleasesUnpairedVacancy {
-            name: copy.name.to_string(),
-            instance: instance.to_owned(),
-            slot: slot.to_owned(),
-        });
-    }
-    Ok(())
-}
-
-/// Whether one of the copy's instances links into `slot` of `instance`,
-/// by `instance/slot` or by the instance alone.
-fn pairs_into(copy: &ComposedCopy, instance: &str, slot: &str) -> bool {
-    copy.deployments
-        .iter()
-        .flat_map(|deployment| &deployment.instances)
-        .flat_map(|owned| owned.links.values())
-        .filter_map(LinkValue::selection)
-        .flat_map(Selection::targets)
-        .any(|target| {
-            target.instance_id.as_str() == instance
-                && target
-                    .endpoint
-                    .as_ref()
-                    .is_none_or(|named| named.slot().as_str() == slot)
-        })
-}
-
 /// The running stack without one copy: its instances, the members it added
 /// to stack sets, and its placement link gone. A stack instance linking to
 /// one of the copy's instances through any other link keeps the copy. A link
@@ -1100,8 +993,6 @@ fn pairs_into(copy: &ComposedCopy, instance: &str, slot: &str) -> bool {
 pub(super) fn detach(
     existing: &PeppyLauncher,
     copy: &CopyRecord,
-    bare: &PeppyLauncher,
-    released: &HashSet<(String, String)>,
 ) -> Result<PeppyLauncher, CompositionError> {
     let removed: HashSet<&str> = copy.instance_ids().map(Name::as_str).collect();
     let mut remaining = existing.clone();
@@ -1146,7 +1037,6 @@ pub(super) fn detach(
             links: linked.join(", "),
         });
     }
-    restore_vacancies(&mut remaining, bare, released);
     validate_flat(&remaining)
 }
 

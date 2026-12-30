@@ -470,7 +470,6 @@ async fn instance_documents_give_the_manifest_and_the_contracts_of_an_instance()
         contracts,
         [("uvc_camera", "v1", contract_sha.as_str(), CAMERA_CONTRACT)]
     );
-    assert!(documents.pairings.is_empty());
 }
 
 /// An id that no instance of the stack has is refused with `rejected`.

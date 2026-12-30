@@ -26,7 +26,7 @@ The manifest defines a node's identity:
 | `description` | What the node does and what it needs to run, as a list of paragraphs. The first paragraph is the summary. Required; see [Descriptions](#descriptions) |
 | `labels` | Optional metadata labels |
 | `implements` | Optional list of contracts this node implements, making it eligible to fill contract slots; see [Contract implementation](/advanced_guides/contract_implementation/) and [Named endpoints](/advanced_guides/named_endpoints/) |
-| `depends_on` | Optional dependency declarations, in five lists: `nodes`, `contracts`, `daemon`, `pairings`, and `pairing_observers`; see [Contract implementation](/advanced_guides/contract_implementation/), [Daemon targets](/advanced_guides/core_node_functions/#daemon-targets) and [Pairing](/advanced_guides/pairing/) |
+| `depends_on` | Optional dependency declarations, in three lists: `nodes`, `contracts`, and `daemon`; see [Contract implementation](/advanced_guides/contract_implementation/) and [Daemon targets](/advanced_guides/core_node_functions/#daemon-targets) |
 
 A node is uniquely identified by its `name:tag` combination.
 
@@ -66,23 +66,22 @@ Nodes communicate through three interface types:
 
 A node can **expose** interfaces (make them available to others) and **consume** interfaces from other nodes.
 
-Three higher-level patterns build on these:
+Two higher-level patterns build on these:
 
 - [**Contract implementation**](/advanced_guides/contract_implementation/): a standalone contract defines the interfaces, and any implementing node can fill a consumer's slot.
-- [**Pairing**](/advanced_guides/pairing/): an exclusive 1:1 bidirectional topic connection between two specific instances.
-- [**Observer slots**](/advanced_guides/pairing/#observers-watching-a-pairing-without-joining-it): read-only taps on one side of an existing pairing.
+- [**Two-way contracts**](/advanced_guides/two_way_contracts/): a contract whose consumers also emit topics to the node that implements it. An arm implements the contract and emits its joint states, and its controller emits the joint commands. The arm takes the commands from one writer at a time, and a recorder reads both topics through the same contract.
 
 See [Choosing a communication pattern](/advanced_guides/communication_patterns/) for a side-by-side comparison.
 
 ## Descriptions
 
-Contracts, pairings, nodes, and launchers store human- and machine-readable **descriptions** directly in their JSON5 files. CLI search tools, inspection commands, and AI models all read these fields.
+Contracts, nodes, and launchers store human- and machine-readable **descriptions** directly in their JSON5 files. CLI search tools, inspection commands, and AI models all read these fields.
 
 | Document or element | Key | Rule |
 | --- | --- | --- |
-| Contract, pairing, or node | `manifest.description` | Required. List of one or more non-blank paragraphs. |
+| Contract or node | `manifest.description` | Required. List of one or more non-blank paragraphs. |
 | Launcher | `description` (at root, since launchers have no manifest) | Required. Same list of paragraphs. |
-| Topic, service, or action in a contract, or topic in a pairing | `description` (after `name`) | Required. Single non-blank string. |
+| Topic, service, or action in a contract | `description` (after `name`) | Required. Single non-blank string. |
 | Native member declared directly by a node (`emits` or `exposes` with no `link_id`) | `description` (after `name`) | Required. Single non-blank string. |
 | Message format field | [`$description`](/reference/message_format/#description-modifier) (beside `$type`) | Optional. Single non-blank string. |
 
@@ -127,7 +126,7 @@ The first paragraph of a document is its **summary**, printed by `peppy repo sea
 Validation rules:
 
 - Missing or blank required descriptions fail parsing with the exact field path (for example, `manifest.description[1]: the description is blank; write what it describes` or ``Native entry `beat` in `topics.emits` has no `description` ``).
-- Entries with a `link_id` (implementing or consuming a contract, pairing, or producer node) must **not** set `description`; the defining document owns the description.
+- Entries with a `link_id` (implementing a contract, or consuming a contract or a producer node) must **not** set `description`; the defining document owns the description.
 - Launcher fragments, MCP exposures, and `peppy_repository.json5` files have no document description (MCP exposures already carry their own tool and resource descriptions).
 - JSON5 comments are for maintainers only and are never surfaced by Peppy tools.
 - Peppy never parses behavioral rules from description text. Use structured fields instead: [enums](/reference/message_format/#enum-modifier), [marks](/advanced_guides/contract_implementation/#marks), and [failure kinds](/advanced_guides/contract_implementation/#failure-kinds).
@@ -137,9 +136,9 @@ Where descriptions appear:
 | Tool or API | What it displays |
 | --- | --- |
 | [`peppy repo search`](/advanced_guides/repositories/#search-the-repositories) | Document summary. With `--text`, searches inside descriptions as well. |
-| [`peppy repo show`](/advanced_guides/repositories/#show-what-a-query-matches) | All paragraphs, plus every contract member or pairing topic description. |
+| [`peppy repo show`](/advanced_guides/repositories/#show-what-a-query-matches) | All paragraphs, plus the description of every contract member. |
 | [`peppy node info`](/guides/node_stack/#inspecting-a-node-with-peppy-node-info) | All paragraphs of the node description. |
-| [`peppy node describe`](/advanced_guides/calling_instances/#peppy-node-describe) | Descriptions of the node, its contracts and pairings, every member, and every field. |
+| [`peppy node describe`](/advanced_guides/calling_instances/#peppy-node-describe) | Descriptions of the node, its contracts, every member, and every field. |
 | [Codec API](/advanced_guides/codec_api/#parse-a-contract) | Descriptions of a contract, its members, and its fields. |
 | [MCP server](/advanced_guides/mcp/#the-published-schemas) | Field `$description` values exported as JSON Schema property descriptions. |
 | [Fleet listing](/advanced_guides/fleet/#the-fleet-listing) | Pinned contract documents for each robot, including their descriptions. |
@@ -165,7 +164,7 @@ You can run multiple instances of the same node at once (for example, two camera
 The **Node Stack** is the directed acyclic graph (DAG) that tracks all registered nodes and their dependencies on a daemon:
 
 - **Vertices** are registered nodes.
-- **Edges** point from a dependent node to its direct dependencies declared in `depends_on.nodes`. (Contract, pairing, and observer slots are bound per instance and do not add static DAG edges.)
+- **Edges** point from a dependent node to its direct dependencies declared in `depends_on.nodes`. (Contract slots are bound per instance and do not add static DAG edges.)
 
 ### Key responsibilities
 

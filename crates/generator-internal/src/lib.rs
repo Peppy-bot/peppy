@@ -47,6 +47,5 @@ pub use generator::python::{
 pub use generator::rust::RustGenerator;
 pub use generator::types::{
     CommandSlot, CommandTopic, ConsumedActionMessage, ContractOrigin, DependencyContext,
-    DeploymentInterface, DeviceSlot, InterfaceVariant, LanguageGenerator, PeerContext,
-    WrittenCommands,
+    DeploymentInterface, DeviceSlot, InterfaceVariant, LanguageGenerator, WrittenCommands,
 };

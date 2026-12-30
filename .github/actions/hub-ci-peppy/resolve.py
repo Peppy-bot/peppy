@@ -144,7 +144,6 @@ HUBS = (
         Visibility.PUBLIC,
         index_arguments=MCP_EXPOSURE_INDEX_ARGUMENTS,
     ),
-    Hub("pairings-hub", 1004, Visibility.PUBLIC),
     Hub("private-nodes-hub", 2000, Visibility.PRIVATE),
     Hub("private-launchers-hub", 2001, Visibility.PRIVATE),
     Hub("private-contracts-hub", 2002, Visibility.PRIVATE),
@@ -154,7 +153,6 @@ HUBS = (
         Visibility.PRIVATE,
         index_arguments=MCP_EXPOSURE_INDEX_ARGUMENTS,
     ),
-    Hub("private-pairings-hub", 2004, Visibility.PRIVATE),
 )
 HUBS_BY_NAME = {hub.name: hub for hub in HUBS}
 PRIVATE_HUBS = tuple(hub for hub in HUBS if hub.visibility is Visibility.PRIVATE)

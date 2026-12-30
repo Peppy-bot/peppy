@@ -216,13 +216,13 @@ referencing link_id `cam`; missing: [video_stream_info (service), set_contrast (
 `implements` 的 `link_id` 与 `depends_on.{nodes,contracts,daemon,pairings,pairing_observers}` 的 `link_id` 共用同一个扁平命名空间，冲突会在解析时被拒绝。引用方向同样受约束：
 
 - `services.exposes` 和 `actions.exposes` 只能引用 `manifest.implements` 槽位。
-- `topics.emits` 可以引用 `manifest.implements` 槽位；可以引用 `depends_on.pairings` 槽位，因为[配对](/zh-hans/advanced_guides/pairing/)角色既会发布文档中定义的话题，也会消费话题；还可以引用 `depends_on.contracts` 槽位，指定由[契约的消费者发布](/zh-hans/advanced_guides/two_way_contracts/)的话题。
+- `topics.emits` 可以引用 `manifest.implements` 槽位；可以引用 `depends_on.pairings` 槽位，因为[配对](/zh-hans/advanced_guides/two_way_contracts/)角色既会发布文档中定义的话题，也会消费话题；还可以引用 `depends_on.contracts` 槽位，指定由[契约的消费者发布](/zh-hans/advanced_guides/two_way_contracts/)的话题。
 - `services.consumes` 和 `actions.consumes` 只能引用 `depends_on.{nodes,contracts}` 槽位；配对文档仅声明话题，因此不存在可消费的服务或动作。
 - `topics.consumes` 除了上述槽位外，还可以引用 `depends_on.pairings` 槽位（指定对端角色发布的话题）、`depends_on.pairing_observers` 槽位（指定被观察角色发布的话题）或 `manifest.implements` 槽位（指定由契约的消费者发布的话题）。
 
 请为 `implements` 槽位选择简洁且语义清晰的短名称（如 `cam`、`collision`、`hw_ready`、`moves`），与消费端风格保持一致，不必照抄契约名称。
 
-单个节点可以在不同的 `link_id` 下同时实现多个契约（例如同时实现 `depth_camera:v1` 和 `uvc_camera:v1`），从而能够满足请求其中任一契约的消费者槽位。每个节点对同一个契约 `(name, tag)` 最多只能实现一次；需要提供同一种能力的多个实例时，应使用多个节点实例或[配对](/zh-hans/advanced_guides/pairing/)，而不是重复声明 `implements`。节点也可以在实现某个契约的同时，在另一个 `link_id` 下依赖同一份契约（即中继形态）。
+单个节点可以在不同的 `link_id` 下同时实现多个契约（例如同时实现 `depth_camera:v1` 和 `uvc_camera:v1`），从而能够满足请求其中任一契约的消费者槽位。每个节点对同一个契约 `(name, tag)` 最多只能实现一次；需要提供同一种能力的多个实例时，应使用多个节点实例或[配对](/zh-hans/advanced_guides/two_way_contracts/)，而不是重复声明 `implements`。节点也可以在实现某个契约的同时，在另一个 `link_id` 下依赖同一份契约（即中继形态）。
 
 同一生产者上允许原生条目与契约支撑条目重名：两者在生成模块、模式键和线缆键中均处于独立命名空间，互不冲突。
 
@@ -274,7 +274,7 @@ the document already fixes the length at 3
 
 系统会先报告槽位覆盖完整性错误；只有槽位列出了正确的成员后，才会继续校验细化块。细化块自身的结构（叶子节点只能是 `$length`、不允许空块、内部不允许出现 `$type` 等结构修饰符）会在解析时校验；在原生条目上使用 `refine` 同样会在解析时被拒绝，因为原生条目拥有自己的结构，应直接在 `message_format` 中设置 `$length`。
 
-消费端同样支持细化：如果消费者明确知道自己将绑定的设备规格，也可以在 `topics.consumes`、`services.consumes` 或 `actions.consumes` 的 `depends_on.contracts` 条目上使用相同的 `refine` 块。但 `depends_on.nodes` 条目不支持细化，因为节点依赖直接解析为生产者的原生结构并原样使用。配对支撑的条目也支持以相同方式细化配对文档中的话题，参见[配对](/zh-hans/advanced_guides/pairing/#refining-the-pairings-generic-arrays)。
+消费端同样支持细化：如果消费者明确知道自己将绑定的设备规格，也可以在 `topics.consumes`、`services.consumes` 或 `actions.consumes` 的 `depends_on.contracts` 条目上使用相同的 `refine` 块。但 `depends_on.nodes` 条目不支持细化，因为节点依赖直接解析为生产者的原生结构并原样使用。配对支撑的条目也支持以相同方式细化配对文档中的话题，参见[配对](/zh-hans/advanced_guides/two_way_contracts/)。
 
 ### 3. 依赖契约的消费者 [#3-a-consumer-that-depends-on-the-contract]
 
@@ -399,7 +399,7 @@ peppy node run --instance-id=video_rec_1 --link rear_camera@depth_cam_inst1 vide
 
 ### 每个实现生产者对应一个槽位 [#one-slot-per-implementing-producer]
 
-单个槽位可以绑定多少个实现生产者取决于其声明的[基数](/zh-hans/advanced_guides/topics/#dependency-cardinality)：默认为恰好一个，`zero_or_one` 为至多一个，`one_or_more` / `zero_or_more` 为由应用选定的一组生产者。需要从多个实现生产者读取数据的消费者，既可以为每个生产者声明一个独立契约槽位（从而在代码中赋予各自不同的角色），也可以声明一个多基数槽位，通过同一套 API 绑定整组生产者。无论哪种方式，契约槽位都非常适合成员由应用控制的多对一消费场景，例如遥测、监控或读取启动器指定的一组数据源。每个声明为 `one` / `one_or_more` 的槽位都必须绑定，`zero_or_one` 槽位必须绑定或显式声明为空置，任何遗漏都会导致启动被拒绝。（如果需要在两个特定实例之间建立独占的 1:1 双向关系，请改用[配对](/zh-hans/advanced_guides/pairing/)。）
+单个槽位可以绑定多少个实现生产者取决于其声明的[基数](/zh-hans/advanced_guides/topics/#dependency-cardinality)：默认为恰好一个，`zero_or_one` 为至多一个，`one_or_more` / `zero_or_more` 为由应用选定的一组生产者。需要从多个实现生产者读取数据的消费者，既可以为每个生产者声明一个独立契约槽位（从而在代码中赋予各自不同的角色），也可以声明一个多基数槽位，通过同一套 API 绑定整组生产者。无论哪种方式，契约槽位都非常适合成员由应用控制的多对一消费场景，例如遥测、监控或读取启动器指定的一组数据源。每个声明为 `one` / `one_or_more` 的槽位都必须绑定，`zero_or_one` 槽位必须绑定或显式声明为空置，任何遗漏都会导致启动被拒绝。（如果需要在两个特定实例之间建立独占的 1:1 双向关系，请改用[配对](/zh-hans/advanced_guides/two_way_contracts/)。）
 
 ```json5
 manifest: {
@@ -671,7 +671,7 @@ video_reconstruction:v1 (consumer)
 
 ## 调用方驱动的环路会被拒绝 [#caller-driven-cycles-are-rejected]
 
-契约依赖被刻意设计为对节点依赖图不可见，从而允许两个节点互相依赖对方的契约而不会构成静态结构环路（[配对](/zh-hans/advanced_guides/pairing/)依赖的正是这一特性）。对于**话题**而言这始终是安全的：话题依赖是被动的（“发布什么就接收什么”），两个节点可以互相订阅对方的话题而不存在运行时先后等待。
+契约依赖被刻意设计为对节点依赖图不可见，从而允许两个节点互相依赖对方的契约而不会构成静态结构环路（[配对](/zh-hans/advanced_guides/two_way_contracts/)依赖的正是这一特性）。对于**话题**而言这始终是安全的：话题依赖是被动的（“发布什么就接收什么”），两个节点可以互相订阅对方的话题而不存在运行时先后等待。
 
 **服务和动作则不同。** 消费服务或动作契约意味着“主动调用提供方并等待其回复”。如果两个节点各自调用对方提供的服务（或动作），就会形成谁都在等谁的请求/响应死锁。通过契约中转虽然把环路从静态图中隐藏了，却并没有消除死锁。因此，Peppy 会单独重建所有*调用方驱动*的边，将每条契约依赖经由 `manifest.implements` 解析到对应的实现提供方，一旦发现服务/动作环路就会直接拒绝。
 
@@ -874,16 +874,16 @@ service dependency cycle through contracts involving localizer:v1 -> mapper:v1 (
 ### 检查的两项特性 [#two-properties-of-the-check]
 
 - **保守检查（类型级）。** 该检查基于节点标识及其声明的 `implements` 进行推断，而不考虑某条具体 `--link` 最终绑定到哪个生产者。如果某份服务或动作契约有多个实现提供方，即便只有其中一个构成了环路，整个配置仍会被拒绝，因为*任意*实现提供方都可能被绑定进该环路槽位。如果遇到此情况，请将绑定固定到不会成环的提供方，或拆分契约，把会成环的能力从共享契约中分离出去。
-- **话题永不计入环路。** 只有作为*服务*或*动作*消费的链接才会形成调用方驱动的边。同样的两个节点如果改成以**话题**方式互相消费对方的 `link_id`，则会被完全允许，因为被动订阅不会死锁，而[配对](/zh-hans/advanced_guides/pairing/)正是建立在这一基础之上。
+- **话题永不计入环路。** 只有作为*服务*或*动作*消费的链接才会形成调用方驱动的边。同样的两个节点如果改成以**话题**方式互相消费对方的 `link_id`，则会被完全允许，因为被动订阅不会死锁，而[配对](/zh-hans/advanced_guides/two_way_contracts/)正是建立在这一基础之上。
 
 ### 如何修复 [#how-to-fix-it]
 
 如果两个节点确实需要双向交换数据，请以无调用方驱动环路的方式建模：
 
-- 至少将一个方向改为**话题**流而非服务或动作：被动订阅永远不会死锁。如果两个节点之间构成独占的 1:1 关系，请将双向交互建模为[配对](/zh-hans/advanced_guides/pairing/)。
+- 至少将一个方向改为**话题**流而非服务或动作：被动订阅永远不会死锁。如果两个节点之间构成独占的 1:1 关系，请将双向交互建模为[配对](/zh-hans/advanced_guides/two_way_contracts/)。
 - 或者将请求/响应交互建模为[动作](/zh-hans/advanced_guides/actions/)：动作在结构上是单向依赖的（客户端依赖服务端），天然不需要反向边。
 
-关于话题、服务与动作三者差异的完整说明，请参见[为什么只支持话题？](/zh-hans/advanced_guides/pairing/#why-topics-only)。
+关于话题、服务与动作三者差异的完整说明，请参见[为什么只支持话题？](/zh-hans/advanced_guides/two_way_contracts/)。
 
 ## 契约实现不是什么 [#what-contract-implementation-is-not]
 

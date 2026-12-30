@@ -18,19 +18,18 @@ pub use services::mcp::{
     resolve_exposure_documents, resolve_exposure_plan,
 };
 pub use services::repo::cache::{
-    ContractSlot, DeclaredLinks, EntryOrigin, ImplementsClaim, NodeCacheEntry, ObserverSlot,
-    PairingSlot, contracts_repo_cache_path, launchers_repo_cache_path, load_node_cache, lookup,
-    nodes_repo_cache_path, pairings_repo_cache_path, repositories_list_path,
-    resolve_repo_launcher_path,
+    ContractSlot, DeclaredLinks, EntryOrigin, ImplementsClaim, NodeCacheEntry,
+    contracts_repo_cache_path, launchers_repo_cache_path, load_node_cache, lookup,
+    nodes_repo_cache_path, repositories_list_path, resolve_repo_launcher_path,
 };
 pub use services::repo::descriptions::{CachedDescriptions, FieldDescription, MemberDescriptions};
 pub use services::repo::index::{
     IndexDrift, IndexError, RepoConflict, check_repository_index, publish_repository_index,
 };
 pub use services::repo::{
-    Consumer, Implementer, IndexedNode, InitOutcome, MatchedItem, Observer, Participant, PinStatus,
-    PublishedDoc, SearchOutcome, SearchQuery, SearchReport, ShowOutcome, SlotPeers,
-    ensure_default_repos, search_repo_items, show_repo_items,
+    Consumer, Implementer, IndexedNode, InitOutcome, MatchedItem, PinStatus, PublishedDoc,
+    SearchOutcome, SearchQuery, SearchReport, ShowOutcome, ensure_default_repos, search_repo_items,
+    show_repo_items,
 };
 pub use services::{
     CoreNode, CoreNodeArguments, CoreNodeConfig, DAEMON_SENDER_GRACE, ExportDiscardLog,

@@ -29,19 +29,6 @@ pub(crate) async fn push_built(
     real_lifecycle::build_ready(stack, harness, config, config_path).await
 }
 
-/// Pushes a config, builds, and spawns one `Running` instance. Returns the
-/// guard; drop it to clean up the child process.
-pub(crate) async fn push_started(
-    stack: &NodeStack,
-    harness: &LifecycleHarness,
-    config: NodeConfig,
-    instance_id: Option<&Name>,
-) -> RunningInstanceGuard {
-    let handle = push_built(stack, harness, config).await;
-    let instance_id = instance_id.cloned().unwrap_or_else(fixture_instance_name);
-    real_lifecycle::spawn_running_instance(handle, harness, instance_id).await
-}
-
 /// Spawns a real `Running` instance on the existing entity at `(name, tag)`.
 /// Caller must hold the returned guard for the test lifetime.
 pub(crate) async fn start_instance_in_stack(

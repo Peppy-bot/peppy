@@ -31,7 +31,7 @@
 //! While its goal on such a member runs, the command follows the changes of
 //! the fleet, and at a halt it cancels the goal as at a Ctrl-C.
 
-use super::interfaces::{Member, MemberAddress, SelectedMember};
+use super::interfaces::{Member, SelectedMember};
 use super::json_lines::write_json_line;
 use super::request::MessageArguments;
 use crate::commands::action_poll::{CtrlC, Interrupts};
@@ -162,9 +162,6 @@ impl MemberCall {
     /// laid out from the formats of the pinned manifest.
     pub(super) fn new(selected: &SelectedMember<'_>, arguments: &MessageArguments) -> Result<Self> {
         let name = selected.full_name.clone();
-        let MemberAddress::Interface { target } = &selected.address else {
-            return Err(topic_is_not_called(&name));
-        };
         let label = selected.codec_label();
         let (client, message_format) = match selected.member {
             Member::Service(service) => {
@@ -195,7 +192,7 @@ impl MemberCall {
             .map_err(|reason| Error::ExecutionFailed(format!("`{name}`: {reason}")))?;
         Ok(Self {
             binding: MemberBinding {
-                target: target.clone(),
+                target: selected.target.clone(),
                 member: selected.member.name().to_owned(),
             },
             producer: selected.producer.clone(),

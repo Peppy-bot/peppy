@@ -25,10 +25,10 @@ use peppylib::services::shutdown::listen_for_shutdown;
 
 use super::common::{
     assert_daemon_failure, build_count, build_logs_for, built_artifacts_for, counting_build_cmd,
-    emulate_cooperative_shutdown, emulate_node_services, emulate_pairing_node_services,
-    emulate_startup_services, install_node_manifest, launcher_args, node_add_command,
-    read_daemon_git_hash, record_of_a_lone_resolve, register_repo_caches, selection_records,
-    serve_app_context, stack_graph, test_node_target, timeouts, write_minimal_node_config,
+    emulate_cooperative_shutdown, emulate_node_services, emulate_startup_services,
+    install_node_manifest, launcher_args, node_add_command, read_daemon_git_hash,
+    record_of_a_lone_resolve, register_repo_caches, selection_records, serve_app_context,
+    stack_graph, test_node_target, timeouts, write_minimal_node_config,
     write_node_config_for_helper,
 };
 
@@ -179,16 +179,14 @@ fn stage_hub_fixture_node(
     )
 }
 
-/// Copies checked-in hub pairing and contract documents into a repo directory,
-/// so a test can seed exactly the documents its fixtures reference.
-fn stage_hub_docs(repo_dir: &Path, pairings: &[&str], contracts: &[&str]) {
-    for (kind, names) in [("pairings", pairings), ("contracts", contracts)] {
-        for name in names {
-            let file = format!("{name}.json5");
-            let source = Path::new("tests/fixtures/hub").join(kind).join(&file);
-            fs::copy(&source, repo_dir.join(&file))
-                .unwrap_or_else(|e| panic!("hub doc {} should copy: {e}", source.display()));
-        }
+/// Copies checked-in hub contracts into a repo directory, so a test can seed
+/// exactly the documents its fixtures reference.
+fn stage_hub_contracts(repo_dir: &Path, contracts: &[&str]) {
+    for name in contracts {
+        let file = format!("{name}.json5");
+        let source = Path::new("tests/fixtures/hub/contracts").join(&file);
+        fs::copy(&source, repo_dir.join(&file))
+            .unwrap_or_else(|e| panic!("hub doc {} should copy: {e}", source.display()));
     }
 }
 
@@ -2176,589 +2174,6 @@ async fn stack_launch_rejects_unbound_slot() {
     );
 }
 
-/// A launcher `links:` entry on a pairing slot establishes the pair at launch:
-/// the earlier-started endpoint boots with its slot covered, the later one
-/// carries the request, and both running instances receive their
-/// `peer_update` pins live. The dummy `sh` nodes expose
-/// `ready/health/shutdown/peer_update` from the test process.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn stack_launch_establishes_launcher_pairings() {
-    let serve = ServeCommandEmulation::with_honez()
-        .await
-        .expect("failed to create honez serve emulation");
-    let core_node_name = serve.core_node_name().to_string();
-
-    let nodes_dir = tempfile::tempdir().expect("failed to create temp nodes directory");
-    let ctx = serve_app_context(&serve, nodes_dir.path());
-
-    // The arm_link pairing doc must be in the daemon's pairing cache for
-    // the launch-time `node add` codegen to resolve `depends_on.pairings`.
-    let repo_dir = tempfile::tempdir().expect("temp repo dir");
-    super::common::seed_pairing_repo(&serve, &ctx, repo_dir.path());
-
-    let git_hash = read_daemon_git_hash(serve.daemon_state_path());
-    // Keep-alive rather than `sleep 30`: both instances must be live for the
-    // pin assertions, and the teardown below ends them explicitly instead of
-    // leaving the daemon to wait out its force-kill deadline once per instance.
-    let instances = InstanceLifetime::new();
-    let run_cmd = instances.keep_alive_argv();
-    let arm_path = write_node_config_for_helper(
-        nodes_dir.path(),
-        "robot_arm",
-        "v1",
-        &git_hash,
-        &run_cmd,
-        Some(
-            r#"{ pairings: [{ name: "arm_link", tag: "v1", role: "arm", link_id: "controller" }] }"#,
-        ),
-        None,
-        Some(
-            r#"{ topics: {
-                emits: [{ link_id: "controller", name: "joint_states" }],
-                consumes: [{ link_id: "controller", name: "joint_commands" }]
-            } }"#,
-        ),
-    );
-    let ctrl_path = write_node_config_for_helper(
-        nodes_dir.path(),
-        "arm_controller",
-        "v1",
-        &git_hash,
-        &run_cmd,
-        Some(
-            r#"{ pairings: [{ name: "arm_link", tag: "v1", role: "controller", link_id: "arm" }] }"#,
-        ),
-        None,
-        Some(
-            r#"{ topics: {
-                emits: [{ link_id: "arm", name: "joint_commands" }],
-                consumes: [{ link_id: "arm", name: "joint_states" }]
-            } }"#,
-        ),
-    );
-
-    // In-process node services for both instances, including the
-    // `peer_update` endpoints whose watches observe the delivered pins.
-    let node_messenger = MessengerHandle::from_shared(serve.messenger());
-    let mut watches = Vec::new();
-    for (node_name, instance_id, link_id) in [
-        ("robot_arm", "arm_1", "controller"),
-        ("arm_controller", "ctrl_1", "arm"),
-    ] {
-        watches.push(
-            emulate_pairing_node_services(
-                &node_messenger,
-                &core_node_name,
-                node_name,
-                instance_id,
-                link_id,
-                config::node::Cardinality::One,
-            )
-            .await,
-        );
-    }
-
-    // The pair is declared once, on the controller instance; the launcher
-    // works out the establishment order.
-    let launcher_path = nodes_dir.path().join("peppy_launcher.json5");
-    let launcher_json5 = r#"{
-            peppy_schema: "launcher/v1",
-            description: ["A test launcher."],
-            deployments: [
-                {
-                    source: { name: "robot_arm:v1" },
-                    instances: [{ instance_id: "arm_1" }]
-                },
-                {
-                    source: { name: "arm_controller:v1" },
-                    instances: [{
-                        instance_id: "ctrl_1",
-                        links: { arm: "arm_1" }
-                    }]
-                }
-            ]
-        }"#;
-    fs::write(&launcher_path, launcher_json5).expect("launcher config should be writable");
-    // After `seed_pairing_repo`'s refresh: refresh rewrites the node and
-    // launcher caches, so these registrations must come later to survive.
-    register_repo_caches(
-        serve.temp_dir(),
-        &[
-            ("robot_arm", "v1", &arm_path),
-            ("arm_controller", "v1", &ctrl_path),
-        ],
-    );
-
-    StackCommand {
-        command: StackCommands::Launch(launcher_args(launcher_path, Some(120))),
-    }
-    .execute(&ctx)
-    .expect("launch with pairings should succeed");
-
-    // Both endpoints are pinned to each other by the time launch returns.
-    let arm_pin = watches[0].borrow().clone();
-    let pin = arm_pin
-        .peers()
-        .next()
-        .expect("arm_1's slot should be pinned");
-    assert_eq!(pin.producer.instance_id, "ctrl_1");
-    assert_eq!(pin.peer_link_id, "arm");
-    let ctrl_pin = watches[1].borrow().clone();
-    let pin = ctrl_pin
-        .peers()
-        .next()
-        .expect("ctrl_1's slot should be pinned");
-    assert_eq!(pin.producer.instance_id, "arm_1");
-    assert_eq!(pin.peer_link_id, "controller");
-
-    end_instances(instances, &ctx, &["ctrl_1", "arm_1"]);
-}
-
-/// Vacancy is per instance, which is the whole reason it lives in the
-/// launcher rather than the manifest: one node with one `zero_or_one` slot,
-/// two instances of it in one deployment, one paired and one vacant. Both boot,
-/// and only the paired one ends up with a pin, so a slot's manifest optionality
-/// is a permission rather than a fate the node carries into every deployment.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn stack_launch_pairs_one_instance_and_vacates_another_of_the_same_node() {
-    let serve = ServeCommandEmulation::with_honez()
-        .await
-        .expect("failed to create honez serve emulation");
-    let core_node_name = serve.core_node_name().to_string();
-
-    let nodes_dir = tempfile::tempdir().expect("failed to create temp nodes directory");
-    let ctx = serve_app_context(&serve, nodes_dir.path());
-
-    let repo_dir = tempfile::tempdir().expect("temp repo dir");
-    super::common::seed_pairing_repo(&serve, &ctx, repo_dir.path());
-
-    let git_hash = read_daemon_git_hash(serve.daemon_state_path());
-    let instances = InstanceLifetime::new();
-    let run_cmd = instances.keep_alive_argv();
-    // One arm manifest, whose `controller` slot the node itself declares
-    // optional: some rigs drive the arm, some only watch it.
-    let arm_path = write_node_config_for_helper(
-        nodes_dir.path(),
-        "robot_arm",
-        "v1",
-        &git_hash,
-        &run_cmd,
-        Some(
-            r#"{ pairings: [{ name: "arm_link", tag: "v1", role: "arm", link_id: "controller", cardinality: "zero_or_one" }] }"#,
-        ),
-        None,
-        Some(
-            r#"{ topics: {
-                emits: [{ link_id: "controller", name: "joint_states" }],
-                consumes: [{ link_id: "controller", name: "joint_commands" }]
-            } }"#,
-        ),
-    );
-    let ctrl_path = write_node_config_for_helper(
-        nodes_dir.path(),
-        "arm_controller",
-        "v1",
-        &git_hash,
-        &run_cmd,
-        Some(
-            r#"{ pairings: [{ name: "arm_link", tag: "v1", role: "controller", link_id: "arm" }] }"#,
-        ),
-        None,
-        Some(
-            r#"{ topics: {
-                emits: [{ link_id: "arm", name: "joint_commands" }],
-                consumes: [{ link_id: "arm", name: "joint_states" }]
-            } }"#,
-        ),
-    );
-
-    let node_messenger = MessengerHandle::from_shared(serve.messenger());
-    let mut watches = Vec::new();
-    for (node_name, instance_id, link_id) in [
-        ("robot_arm", "arm_governed", "controller"),
-        ("robot_arm", "arm_watched", "controller"),
-        ("arm_controller", "ctrl_1", "arm"),
-    ] {
-        watches.push(
-            emulate_pairing_node_services(
-                &node_messenger,
-                &core_node_name,
-                node_name,
-                instance_id,
-                link_id,
-                config::node::Cardinality::One,
-            )
-            .await,
-        );
-    }
-
-    // Two instances of one node choosing different fates for the same slot:
-    // `arm_governed` is claimed reciprocally by the controller's link, and
-    // `arm_watched` says in its own words that nothing drives it.
-    let launcher_path = nodes_dir.path().join("peppy_launcher.json5");
-    let launcher_json5 = r#"{
-            peppy_schema: "launcher/v1",
-            description: ["A test launcher."],
-            deployments: [
-                {
-                    source: { name: "robot_arm:v1" },
-                    instances: [
-                        { instance_id: "arm_governed" },
-                        {
-                            instance_id: "arm_watched",
-                            links: { controller: { vacant: "monitor rig: nothing commands this arm" } }
-                        }
-                    ]
-                },
-                {
-                    source: { name: "arm_controller:v1" },
-                    instances: [{
-                        instance_id: "ctrl_1",
-                        links: { arm: "arm_governed" }
-                    }]
-                }
-            ]
-        }"#;
-    fs::write(&launcher_path, launcher_json5).expect("launcher config should be writable");
-    register_repo_caches(
-        serve.temp_dir(),
-        &[
-            ("robot_arm", "v1", &arm_path),
-            ("arm_controller", "v1", &ctrl_path),
-        ],
-    );
-
-    StackCommand {
-        command: StackCommands::Launch(launcher_args(launcher_path, Some(120))),
-    }
-    .execute(&ctx)
-    .expect("one instance paired and one vacant is a valid launch");
-
-    let governed = watches[0].borrow().clone();
-    let pin = governed
-        .peers()
-        .next()
-        .expect("the governed instance's slot should be pinned");
-    assert_eq!(pin.producer.instance_id, "ctrl_1");
-    assert_eq!(pin.peer_link_id, "arm");
-
-    let watched = watches[1].borrow().clone();
-    assert!(
-        watched.members.is_empty(),
-        "the vacant instance's slot must stay unpaired: {:?}",
-        watched.members
-    );
-
-    let controller = watches[2].borrow().clone();
-    let pin = controller
-        .peers()
-        .next()
-        .expect("the controller's slot should be pinned");
-    assert_eq!(
-        pin.producer.instance_id, "arm_governed",
-        "the controller pairs the instance it named, not its vacant sibling"
-    );
-
-    end_instances(instances, &ctx, &["ctrl_1", "arm_watched", "arm_governed"]);
-}
-
-/// An observer slot the deployment wrote gets its member set twice over: once
-/// in the boot config the daemon hands the process at spawn, and again live
-/// after the instance reaches Running. A recorder observing the `arm` role of
-/// `arm_link/v1` declares three slots: a `one` slot linked to `arm_1`, a
-/// `one_or_more` slot linked to `["arm_2", "arm_1"]`, and a `zero_or_more` slot
-/// the launcher omits entirely: the one slot with nothing to seed and nothing
-/// to deliver, asserted empty on both boundaries rather than populated. The
-/// sources are `robot_arm` instances whose own participant slots are declared
-/// vacant, so they boot unpaired but still publish their role's topics.
-///
-/// One launch shows both boundaries, because they are independent: the recorder
-/// snapshots its own `PEPPY_RUNTIME_CONFIG` before settling into the keep-alive
-/// (the spawn seed, which the live delivery would mask), and its
-/// `observation_update` service records what the coordinator pushed afterwards
-/// (the live set, in launcher order at live generations). This is the observer
-/// analogue of `stack_launch_establishes_launcher_pairings`.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn stack_launch_delivers_observer_member_sets() {
-    let serve = ServeCommandEmulation::with_honez()
-        .await
-        .expect("failed to create honez serve emulation");
-    let core_node_name = serve.core_node_name().to_string();
-
-    let nodes_dir = tempfile::tempdir().expect("failed to create temp nodes directory");
-    let dump_dir = tempfile::tempdir().expect("failed to create temp dump directory");
-    let recorder_dump = dump_dir.path().join("recorder.json5");
-    let ctx = serve_app_context(&serve, nodes_dir.path());
-
-    let repo_dir = tempfile::tempdir().expect("temp repo dir");
-    super::common::seed_pairing_repo(&serve, &ctx, repo_dir.path());
-
-    let git_hash = read_daemon_git_hash(serve.daemon_state_path());
-    // Keep-alive rather than `sleep 30`: every instance must be live for the
-    // member-set assertions, and the teardown below ends them explicitly
-    // instead of leaving the daemon to wait out its force-kill deadline once
-    // per instance.
-    let instances = InstanceLifetime::new();
-    let run_cmd = instances.keep_alive_argv();
-    // The recorder copies the boot config the daemon wrote before keeping alive,
-    // so the spawn seed survives the live delivery that replaces it in memory.
-    let recorder_run_cmd = runtime_config_dumping_run_cmd(&recorder_dump, &instances);
-    // The source plays the `arm` role through its participant slot `controller`,
-    // declared optional so a watched-only deployment may write it vacant.
-    let arm_path = write_node_config_for_helper(
-        nodes_dir.path(),
-        "robot_arm",
-        "v1",
-        &git_hash,
-        &run_cmd,
-        Some(
-            r#"{ pairings: [{ name: "arm_link", tag: "v1", role: "arm", link_id: "controller", cardinality: "zero_or_one" }] }"#,
-        ),
-        None,
-        Some(
-            r#"{ topics: {
-                emits: [{ link_id: "controller", name: "joint_states" }],
-                consumes: [{ link_id: "controller", name: "joint_commands" }]
-            } }"#,
-        ),
-    );
-    // The recorder observes the `arm` role through observer slot `watch`,
-    // consuming the topic that role emits (`joint_states`).
-    let recorder_path = write_node_config_for_helper(
-        nodes_dir.path(),
-        "recorder",
-        "v1",
-        &git_hash,
-        &recorder_run_cmd,
-        Some(
-            r#"{ pairing_observers: [
-                { name: "arm_link", tag: "v1", role: "arm", link_id: "watch" },
-                { name: "arm_link", tag: "v1", role: "arm", link_id: "watched", cardinality: "one_or_more" },
-                { name: "arm_link", tag: "v1", role: "arm", link_id: "spare", cardinality: "zero_or_more" }
-            ] }"#,
-        ),
-        None,
-        Some(
-            r#"{ topics: { consumes: [
-                { link_id: "watch", name: "joint_states" },
-                { link_id: "watched", name: "joint_states" },
-                { link_id: "spare", name: "joint_states" }
-            ] } }"#,
-        ),
-    );
-
-    let node_messenger = MessengerHandle::from_shared(serve.messenger());
-    // Every instance answers ready/health/shutdown. The sources serve no
-    // peer_update: their slot is vacant, so they are never paired.
-    for (node_name, instance_id) in [
-        ("robot_arm", "arm_1"),
-        ("robot_arm", "arm_2"),
-        ("recorder", "rec_1"),
-    ] {
-        emulate_node_services(&node_messenger, &core_node_name, node_name, instance_id).await;
-    }
-    // The recorder's `observation_update` endpoint, whose watches observe the
-    // delivered source pins: one watch channel per declared observer slot,
-    // exactly as a real node's processor seeds them.
-    let (obs_slots, obs_receivers) =
-        super::common::observer_slot_channels(&["watch", "watched", "spare"]);
-    peppylib::services::observation_update::listen_for_observation_update(
-        &node_messenger,
-        &core_node_name,
-        "rec_1",
-        test_node_target("recorder"),
-        obs_slots,
-    )
-    .await
-    .expect("observation_update service should start");
-
-    let launcher_path = nodes_dir.path().join("peppy_launcher.json5");
-    let launcher_json5 = r#"{
-            peppy_schema: "launcher/v1",
-            description: ["A test launcher."],
-            deployments: [
-                {
-                    source: { name: "robot_arm:v1" },
-                    instances: [
-                        {
-                            instance_id: "arm_1",
-                            links: { controller: { vacant: "watched only: nothing drives this arm" } }
-                        },
-                        {
-                            instance_id: "arm_2",
-                            links: { controller: { vacant: "watched only: nothing drives this arm" } }
-                        }
-                    ]
-                },
-                {
-                    source: { name: "recorder:v1" },
-                    instances: [{
-                        instance_id: "rec_1",
-                        links: { watch: "arm_1", watched: ["arm_2", "arm_1"] }
-                    }]
-                }
-            ]
-        }"#;
-    fs::write(&launcher_path, launcher_json5).expect("launcher config should be writable");
-    register_repo_caches(
-        serve.temp_dir(),
-        &[
-            ("robot_arm", "v1", &arm_path),
-            ("recorder", "v1", &recorder_path),
-        ],
-    );
-
-    StackCommand {
-        command: StackCommands::Launch(launcher_args(launcher_path, Some(120))),
-    }
-    .execute(&ctx)
-    .expect("launch with an observer should succeed");
-
-    // By the time launch returns, every observer slot holds its complete member
-    // set, each member pinned to its source's producer-side `controller` slot at
-    // a live generation.
-    let slot_members = |link_id: &str| -> Vec<peppylib::messaging::ObservedMemberState> {
-        obs_receivers[link_id].borrow().members.clone()
-    };
-
-    let watch = slot_members("watch");
-    assert_eq!(watch.len(), 1, "a `one` slot holds exactly its one member");
-    assert_eq!(watch[0].source.producer.instance_id, "arm_1");
-    assert_eq!(watch[0].source.source_link_id, "controller");
-    assert!(watch[0].source_live, "the source is Running, so it is live");
-    assert!(
-        watch[0].source_generation >= 1,
-        "a live source carries a bumped incarnation generation, got {}",
-        watch[0].source_generation
-    );
-
-    let watched = slot_members("watched");
-    assert_eq!(
-        watched
-            .iter()
-            .map(|member| member.source.producer.instance_id.as_str())
-            .collect::<Vec<_>>(),
-        ["arm_2", "arm_1"],
-        "a multi slot holds its members in launcher order, not sorted"
-    );
-    assert!(
-        watched.iter().all(|member| member.source_live
-            && member.source.source_link_id == "controller"
-            && member.source_generation >= 1),
-        "every member is pinned to its source's participant slot at a live generation: {watched:?}"
-    );
-
-    assert!(
-        slot_members("spare").is_empty(),
-        "a `zero_or_more` slot the launcher omits boots with an empty member set"
-    );
-
-    // The other boundary: the boot config the recorder's process actually
-    // received. A floored slot rejects an empty seed at node construction, so a
-    // real observer could not even start unseeded; this asserts what the daemon
-    // wrote, which the live delivery above would otherwise mask.
-    let [boot] = read_runtime_config_dumps([&recorder_dump]).await;
-    let boot = expect_runtime_config(boot, "recorder", &recorder_dump);
-    let seeds = &boot.node_instance.observation_seeds;
-
-    let watch_seed = seeds
-        .get("watch")
-        .expect("a `one` slot must be seeded, or the node cannot construct");
-    let [seeded] = watch_seed.as_slice() else {
-        panic!(
-            "a `one` slot seeds exactly one member, got {}",
-            watch_seed.len()
-        );
-    };
-    assert_eq!(seeded.source.instance_id, "arm_1");
-    assert_eq!(seeded.source.core_node, core_node_name);
-    assert_eq!(seeded.source_link_id, "controller");
-
-    assert_eq!(
-        seeds
-            .get("watched")
-            .expect("a `one_or_more` slot must be seeded too")
-            .iter()
-            .map(|member| member.source.instance_id.as_str())
-            .collect::<Vec<_>>(),
-        ["arm_2", "arm_1"],
-        "a multi slot seeds its members in launcher order, not sorted"
-    );
-
-    assert!(
-        !seeds.contains_key("spare"),
-        "a `zero_or_more` slot the launcher omits has nothing to seed: {seeds:?}"
-    );
-
-    end_instances(instances, &ctx, &["rec_1", "arm_1", "arm_2"]);
-}
-
-/// A required pairing slot with neither a `links:` entry (on either
-/// side) nor a `{ vacant: "<why>" }` opt-out fails the launch at validation,
-/// before anything is added or spawned.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn stack_launch_rejects_uncovered_pairing_slot() {
-    let serve = ServeCommandEmulation::with_mock()
-        .await
-        .expect("failed to create serve emulation");
-
-    let nodes_dir = tempfile::tempdir().expect("failed to create temp nodes directory");
-    let ctx = serve_app_context(&serve, nodes_dir.path());
-
-    let git_hash = read_daemon_git_hash(serve.daemon_state_path());
-    let run_cmd = vec!["sleep".to_string(), "5".to_string()];
-    let arm_path = write_node_config_for_helper(
-        nodes_dir.path(),
-        "robot_arm",
-        "v1",
-        &git_hash,
-        &run_cmd,
-        Some(
-            r#"{ pairings: [{ name: "arm_link", tag: "v1", role: "arm", link_id: "controller" }] }"#,
-        ),
-        None,
-        Some(
-            r#"{ topics: {
-                emits: [{ link_id: "controller", name: "joint_states" }],
-                consumes: [{ link_id: "controller", name: "joint_commands" }]
-            } }"#,
-        ),
-    );
-
-    let launcher_path = nodes_dir.path().join("peppy_launcher.json5");
-    let launcher_json5 = r#"{
-            peppy_schema: "launcher/v1",
-            description: ["A test launcher."],
-            deployments: [
-                {
-                    source: { name: "robot_arm:v1" },
-                    instances: [{ instance_id: "arm_1" }]
-                }
-            ]
-        }"#;
-    fs::write(&launcher_path, launcher_json5).expect("launcher config should be writable");
-    register_repo_caches(serve.temp_dir(), &[("robot_arm", "v1", &arm_path)]);
-
-    let err = StackCommand {
-        command: StackCommands::Launch(launcher_args(launcher_path, Some(60))),
-    }
-    .execute(&ctx)
-    .expect_err("an uncovered required pairing slot must fail the launch");
-    let msg = err.to_string();
-    assert!(
-        msg.contains("controller")
-            && msg.contains("--link")
-            && msg.contains(r#"`cardinality: "zero_or_one"`"#),
-        "the failure should name the uncovered slot, the pairing key and the manifest key: {msg}"
-    );
-    assert_daemon_failure(&msg, PeppyFailureKind::Rejected, "controller");
-    assert!(
-        msg.contains("if it is meant to run empty, declare"),
-        "the vacancy must be offered only behind the manifest change, never as a standalone \
-         fix: {msg}"
-    );
-}
-
 /// A launcher file may only reference nodes by `name:tag`: a path-shaped
 /// `local:` source fails the launch with an error naming the offending key.
 /// Local nodes become resolvable by registering their directory with
@@ -2797,25 +2212,22 @@ async fn stack_launch_rejects_a_path_shaped_deployment_source() {
     );
 }
 
-/// The first real consumer of observer cardinality, end to end over the
-/// checked-in hub fixtures: a teleoperation panel whose four observer slots are
-/// all `zero_or_more`, so one launch exercises every shape the feature has.
+/// A reader of two-way contracts, over the checked-in hub fixtures: a
+/// teleoperation panel whose two limb slots are both `zero_or_more` and whose
+/// links name limbs that no node drives.
 ///
-/// The stack is a backbone, two paired arm limbs and one paired gripper limb.
-/// The commander links `observed_joints` to both followers (an ordered
-/// two-member set), `commanded_joints` to one leader (a one-member set),
-/// `observed_grippers` to the explicit empty set, and omits `commanded_grippers`
-/// entirely. Its `recorder` producer slot is `zero_or_more` and left unbound, so
-/// the same launch also covers the producer-side empty set the panel hides its
-/// recording controls behind.
+/// The stack is a backbone and three limbs. The commander links `joints` to
+/// both arms (an ordered two-member set) and `grippers` to the explicit empty
+/// set. Its `recorder` node slot is `zero_or_more` and left out, so the same
+/// launch also covers the omitted slot the panel hides its recording controls
+/// behind.
 ///
-/// What it proves that the narrower observer tests do not: the plan's order
-/// survives all the way to the node (member N is the deployment's Nth entry, so
-/// the panel can pair a readout card with its own Nth command slot), the two
-/// ways of writing "observes nothing" both arrive as an empty set, and one
-/// member going down moves only its own member.
+/// The plan's order survives all the way to the node (member N is the
+/// deployment's Nth entry, so the panel can match a readout card with its own
+/// Nth command slot), and the two ways of writing an empty slot both arrive as
+/// an empty set.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn stack_launch_serves_a_commander_panels_observer_slots() {
+async fn stack_launch_serves_the_reader_slots_of_a_commander_panel() {
     let instances = InstanceLifetime::new();
     let serve = ServeCommandEmulation::with_honez()
         .await
@@ -2825,19 +2237,18 @@ async fn stack_launch_serves_a_commander_panels_observer_slots() {
     let nodes_dir = tempfile::tempdir().expect("failed to create temp nodes directory");
     let ctx = serve_app_context(&serve, nodes_dir.path());
 
-    // The pairing and contract documents the fixtures reference.
+    // The contracts the fixtures reference.
     let repo_dir = tempfile::tempdir().expect("temp repo dir");
-    stage_hub_docs(
+    stage_hub_contracts(
         repo_dir.path(),
-        &["joint_link", "gripper_link"],
-        &["openarm_governor_control"],
+        &["joint_link", "gripper_link", "openarm_governor_control"],
     );
     super::common::seed_docs_repo(&serve, &ctx, repo_dir.path());
 
     let git_hash = read_daemon_git_hash(serve.daemon_state_path());
     let run_cmd = instances.keep_alive_argv();
-    // The commander snapshots its own boot config so the producer-side empty
-    // set can be read back from what the daemon actually assembled.
+    // The commander snapshots its own boot config, so its slots can be read
+    // back from what the daemon actually assembled.
     let dump_dir = tempfile::tempdir().expect("temp dump dir");
     let commander_dump = dump_dir.path().join("commander.json5");
     let commander_run_cmd = runtime_config_dumping_run_cmd(&commander_dump, &instances);
@@ -2848,9 +2259,7 @@ async fn stack_launch_serves_a_commander_panels_observer_slots() {
     let fixtures = [
         "openarm_backbone",
         "lerobot_recorder",
-        "openarm_joint_leader",
         "openarm_joint_follower",
-        "openarm_gripper_leader",
         "openarm_gripper_follower",
     ];
     let mut staged: Vec<(&str, &str, PathBuf)> = fixtures
@@ -2887,47 +2296,13 @@ async fn stack_launch_serves_a_commander_panels_observer_slots() {
     for (node_name, instance_id) in [
         ("openarm_backbone", "backbone_inst"),
         ("lerobot_recorder", "recorder_inst"),
+        ("openarm_joint_follower", "follower_1"),
+        ("openarm_joint_follower", "follower_2"),
+        ("openarm_gripper_follower", "grip_follower_1"),
         ("openarm_web_commander", "commander_inst"),
     ] {
         emulate_node_services(&node_messenger, &core_node_name, node_name, instance_id).await;
     }
-    // The limbs pair with each other, so each also carries a `peer_update`
-    // endpoint.
-    for (node_name, instance_id) in [
-        ("openarm_joint_leader", "leader_1"),
-        ("openarm_joint_leader", "leader_2"),
-        ("openarm_joint_follower", "follower_1"),
-        ("openarm_joint_follower", "follower_2"),
-        ("openarm_gripper_leader", "grip_leader_1"),
-        ("openarm_gripper_follower", "grip_follower_1"),
-    ] {
-        emulate_pairing_node_services(
-            &node_messenger,
-            &core_node_name,
-            node_name,
-            instance_id,
-            "limb",
-            config::node::Cardinality::ZeroOrOne,
-        )
-        .await;
-    }
-    // One observation watch per declared observer slot, as a real node's
-    // processor seeds them.
-    let (obs_senders, obs_receivers) = super::common::observer_slot_channels(&[
-        "observed_joints",
-        "commanded_joints",
-        "observed_grippers",
-        "commanded_grippers",
-    ]);
-    let _obs_handle = peppylib::services::observation_update::listen_for_observation_update(
-        &node_messenger,
-        &core_node_name,
-        "commander_inst",
-        test_node_target("openarm_web_commander"),
-        obs_senders,
-    )
-    .await
-    .expect("observation_update service should start");
 
     let launcher_path = nodes_dir.path().join("peppy_launcher.json5");
     let launcher_json5 = r#"{
@@ -2947,22 +2322,11 @@ async fn stack_launch_serves_a_commander_panels_observer_slots() {
                     instances: [{ instance_id: "recorder_inst" }]
                 },
                 {
-                    source: { name: "openarm_joint_leader:v1" },
-                    instances: [
-                        { instance_id: "leader_1", links: { limb: "follower_1" } },
-                        { instance_id: "leader_2", links: { limb: "follower_2" } }
-                    ]
-                },
-                {
                     source: { name: "openarm_joint_follower:v1" },
                     instances: [
                         { instance_id: "follower_1" },
                         { instance_id: "follower_2" }
                     ]
-                },
-                {
-                    source: { name: "openarm_gripper_leader:v1" },
-                    instances: [{ instance_id: "grip_leader_1", links: { limb: "grip_follower_1" } }]
                 },
                 {
                     source: { name: "openarm_gripper_follower:v1" },
@@ -2974,13 +2338,12 @@ async fn stack_launch_serves_a_commander_panels_observer_slots() {
                         instance_id: "commander_inst",
                         links: {
                             backbone: "backbone_inst",
-                            // Two followers, in the order the panel reads them
-                            // back and pairs with its own command slots.
-                            observed_joints: ["follower_1", "follower_2"],
-                            commanded_joints: ["leader_1"],
+                            // Two arms, in the order the panel reads them back
+                            // and matches with its own command slots.
+                            joints: ["follower_2", "follower_1"],
                             // The explicit empty set, next to the omitted
-                            // `commanded_grippers` and the omitted `recorder`.
-                            observed_grippers: []
+                            // `recorder`.
+                            grippers: []
                         }
                     }]
                 }
@@ -2994,87 +2357,41 @@ async fn stack_launch_serves_a_commander_panels_observer_slots() {
     .execute(&ctx)
     .expect("launching the commander panel stack should succeed");
 
-    // The unbound `zero_or_more` producer slot reaches the node as an explicit
-    // empty set, so the panel's "is there a recorder?" branch is a set size and
-    // never a missing key.
+    // An empty `zero_or_more` slot reaches the node as an explicit empty set,
+    // so the panel's "is there a recorder?" branch is a set size and never a
+    // missing key.
     let [commander_config] = read_runtime_config_dumps([&commander_dump]).await;
     let runtime_config = expect_runtime_config(commander_config, "commander", &commander_dump);
-    let recorder = runtime_config
-        .node_instance
-        .slot_bindings
-        .get("recorder")
-        .expect("an unbound zero_or_more slot still materializes");
-    assert!(
-        recorder.is_empty(),
-        "the recorder slot binds nothing in this deployment: {recorder:?}"
-    );
-    assert_eq!(
-        runtime_config.node_instance.slot_bindings["backbone"]
+    let slots = &runtime_config.node_instance.slot_bindings;
+    let bound_to = |link_id: &str| -> Vec<config::runtime::ProducerRef> {
+        slots
+            .get(link_id)
+            .unwrap_or_else(|| panic!("slot `{link_id}` materializes: {slots:?}"))
             .producers()
-            .map(|producer| producer.instance_id.as_str())
-            .collect::<Vec<_>>(),
-        ["backbone_inst"]
-    );
-
-    let slot_members = |link_id: &str| -> Vec<peppylib::messaging::ObservedMemberState> {
-        obs_receivers[link_id].borrow().members.clone()
-    };
-    let observed_instances = |link_id: &str| -> Vec<String> {
-        slot_members(link_id)
-            .iter()
-            .map(|member| member.source.producer.instance_id.clone())
+            .cloned()
             .collect()
     };
-
     assert_eq!(
-        observed_instances("observed_joints"),
-        ["follower_1", "follower_2"],
-        "the panel reads its followers in the order the launcher wrote them"
+        bound_to("joints"),
+        [
+            producer_at(&core_node_name, "follower_2", "limb"),
+            producer_at(&core_node_name, "follower_1", "limb"),
+        ],
+        "the panel reads its arms in the order the launcher wrote them"
     );
-    assert_eq!(observed_instances("commanded_joints"), ["leader_1"]);
-    assert!(
-        slot_members("observed_joints")
-            .iter()
-            .chain(slot_members("commanded_joints").iter())
-            .all(|member| member.source_live && member.source.source_link_id == "limb"),
-        "every observed member is pinned to its source's participant slot and live"
+    assert_eq!(
+        bound_to("backbone"),
+        [config::runtime::ProducerRef::new(
+            &core_node_name,
+            "backbone_inst"
+        )]
     );
-    for empty_slot in ["observed_grippers", "commanded_grippers"] {
+    for empty_slot in ["grippers", "recorder"] {
         assert!(
-            slot_members(empty_slot).is_empty(),
-            "`{empty_slot}` observes nothing, whether written as [] or omitted"
+            bound_to(empty_slot).is_empty(),
+            "`{empty_slot}` binds nothing, whether written as [] or omitted"
         );
     }
-
-    // One followed limb going down moves only its own member: the panel greys
-    // that readout card and keeps the rest live.
-    NodeCommand {
-        command: NodeCommands::Stop {
-            instance_id: "follower_2".to_string(),
-        },
-    }
-    .execute(&ctx)
-    .expect("stopping one observed follower should succeed");
-
-    let members = slot_members("observed_joints");
-    assert_eq!(
-        members
-            .iter()
-            .map(|member| member.source.producer.instance_id.as_str())
-            .collect::<Vec<_>>(),
-        ["follower_1", "follower_2"],
-        "a stopped source keeps its position in the set"
-    );
-    assert!(
-        members[0].source_live,
-        "the untouched member stays live: {:?}",
-        members[0]
-    );
-    assert!(
-        !members[1].source_live,
-        "the stopped member reports source_live=false: {:?}",
-        members[1]
-    );
 
     end_instances(
         instances,
@@ -3083,10 +2400,8 @@ async fn stack_launch_serves_a_commander_panels_observer_slots() {
             "commander_inst",
             "recorder_inst",
             "grip_follower_1",
-            "grip_leader_1",
             "follower_1",
-            "leader_2",
-            "leader_1",
+            "follower_2",
             "backbone_inst",
         ],
     );
@@ -3974,26 +3289,25 @@ fn empty_peppy_root() -> (daemon_config::consts::PeppyDirs, tempfile::TempDir) {
     (dirs, root)
 }
 
-/// The node every pairing root publishes: one manifest declaring a single
-/// optional pairing slot, which is what the pairing rules are judged on.
-const VIEWER_PAIRING_MANIFEST: &str = r#"{
+/// The node every viewer root publishes: one manifest declaring a single
+/// optional slot, which is what the link rules are judged on.
+const VIEWER_MANIFEST: &str = r#"{
     peppy_schema: "node/v1",
     manifest: {
         name: "viewer",
         tag: "v1",
         description: ["A test node."],
         depends_on: {
-            pairings: [
-                { name: "camera_link", tag: "v1", role: "viewer",
-                  link_id: "camera", cardinality: "zero_or_one" },
+            nodes: [
+                { name: "camera", tag: "v1", link_id: "camera", cardinality: "zero_or_one" },
             ],
         },
     },
     execution: { language: "rust", run_cmd: ["./bin/viewer"] },
 }"#;
 
-/// A launcher deploying the viewer with its pairing slot neither paired nor
-/// vacant, so whether the link rules ran is exactly whether it resolves.
+/// A launcher deploying the viewer with its slot neither linked nor vacant, so
+/// whether the link rules ran is exactly whether it resolves.
 const UNCOVERED_VIEWER_LAUNCHER: &str = r#"{
     peppy_schema: "launcher/v1",
     description: ["A test launcher."],
@@ -4011,14 +3325,14 @@ const VIEWER_REPO_URL: &str = "https://github.com/peppy-test/nodes-hub.git";
 /// Where the git-backed root files the viewer inside that repository.
 const VIEWER_REPO_MANIFEST_PATH: &str = "nodes/viewer/peppy.json5";
 
-/// Writes the nodes cache of a root publishing [`VIEWER_PAIRING_MANIFEST`]
+/// Writes the nodes cache of a root publishing [`VIEWER_MANIFEST`]
 /// from `origin`, in the shape `repo refresh` writes.
 fn write_viewer_nodes_cache(cache_dir: &Path, origin: &str) {
     fs::create_dir_all(cache_dir).expect("cache dir");
     // The links and the descriptions are serialized from the types `repo
     // refresh` writes, so a change to their shape reaches this fixture.
     let links = serde_json::to_string(&core_node::DeclaredLinks::default()).expect("links");
-    let manifest = config::node::NodeConfigParser::from_content(VIEWER_PAIRING_MANIFEST)
+    let manifest = config::node::NodeConfigParser::from_content(VIEWER_MANIFEST)
         .expect("the viewer manifest parses")
         .manifest;
     let descriptions = serde_json::to_string(&core_node::CachedDescriptions::of_document(
@@ -4039,15 +3353,15 @@ fn write_viewer_nodes_cache(cache_dir: &Path, origin: &str) {
     .expect("nodes cache");
 }
 
-/// A peppy root, a node manifest declaring one optional pairing slot, and a
-/// nodes cache pointing at it, so `stack resolve` can hold a launcher to the
-/// pairing rules without a daemon. Returns the dirs and the launcher dir;
+/// A peppy root, a node manifest declaring one optional slot, and a nodes cache
+/// pointing at it, so `stack resolve` can hold a launcher to the link rules
+/// without a daemon. Returns the dirs and the launcher dir;
 /// the caller writes the launcher it wants judged.
-fn peppy_root_with_pairing_node() -> (daemon_config::consts::PeppyDirs, tempfile::TempDir) {
+fn peppy_root_with_viewer() -> (daemon_config::consts::PeppyDirs, tempfile::TempDir) {
     let root = tempfile::tempdir().expect("temp peppy root");
     let node_dir = root.path().join("nodes/viewer");
     fs::create_dir_all(&node_dir).expect("node dir");
-    fs::write(node_dir.join("peppy.json5"), VIEWER_PAIRING_MANIFEST).expect("node manifest");
+    fs::write(node_dir.join("peppy.json5"), VIEWER_MANIFEST).expect("node manifest");
     write_viewer_nodes_cache(
         &root.path().join("cache"),
         &format!(
@@ -4101,13 +3415,12 @@ fn commit_worktree(dir: &Path) -> daemon_config::repository::GitCommit {
 /// under the checkout cache and a nodes cache entry naming that commit, which
 /// is what a machine holds once `repo refresh` has read a hub. Returns the
 /// dirs, the launcher dir, and the checkout the manifest is read from.
-fn peppy_root_with_git_pairing_node()
--> (daemon_config::consts::PeppyDirs, tempfile::TempDir, PathBuf) {
+fn peppy_root_with_git_viewer() -> (daemon_config::consts::PeppyDirs, tempfile::TempDir, PathBuf) {
     let root = tempfile::tempdir().expect("temp peppy root");
     let clone = root.path().join("clone");
     let node_dir = clone.join("nodes/viewer");
     fs::create_dir_all(&node_dir).expect("node dir");
-    fs::write(node_dir.join("peppy.json5"), VIEWER_PAIRING_MANIFEST).expect("node manifest");
+    fs::write(node_dir.join("peppy.json5"), VIEWER_MANIFEST).expect("node manifest");
     let commit = commit_worktree(&clone);
 
     let dirs = daemon_config::consts::PeppyDirs::new(root.path());
@@ -4124,22 +3437,21 @@ fn peppy_root_with_git_pairing_node()
     (dirs, root, checkout)
 }
 
-/// A launcher that leaves a `zero_or_one` pairing slot neither paired nor
-/// vacant fails `stack resolve` with the launch's own error, before any
-/// image is built.
+/// A launcher that leaves a `zero_or_one` slot neither linked nor vacant fails
+/// `stack resolve` with the launch's own error, before any image is built.
 #[test]
-fn stack_resolve_fails_a_zero_or_one_pairing_slot_left_uncovered() {
-    let (dirs, root) = peppy_root_with_pairing_node();
+fn stack_resolve_fails_a_zero_or_one_slot_left_uncovered() {
+    let (dirs, root) = peppy_root_with_viewer();
     let launcher = root.path().join("solo.json5");
     fs::write(&launcher, UNCOVERED_VIEWER_LAUNCHER).expect("launcher");
 
     let err = resolve_rendered(&dirs, launcher, &[], &[])
-        .expect_err("an uncovered zero_or_one pairing slot must not resolve");
+        .expect_err("an uncovered zero_or_one slot must not resolve");
     let msg = err.to_string();
     assert!(
-        msg.contains("pairing slot `camera`")
+        msg.contains("leaves slot `camera`")
             && msg.contains("cardinality `zero_or_one`")
-            && msg.contains("with no pair"),
+            && msg.contains("unfulfilled"),
         "the refusal names the slot, its cardinality and the rule: {msg}"
     );
     assert!(
@@ -4151,8 +3463,8 @@ fn stack_resolve_fails_a_zero_or_one_pairing_slot_left_uncovered() {
 /// The same launcher with the slot declared vacant resolves, and the report
 /// says the link rules were actually checked rather than skipped.
 #[test]
-fn stack_resolve_accepts_a_vacant_pairing_slot_and_says_it_checked() {
-    let (dirs, root) = peppy_root_with_pairing_node();
+fn stack_resolve_accepts_a_vacant_slot_and_says_it_checked() {
+    let (dirs, root) = peppy_root_with_viewer();
     let launcher = root.path().join("solo.json5");
     fs::write(
         &launcher,
@@ -4178,12 +3490,12 @@ fn stack_resolve_accepts_a_vacant_pairing_slot_and_says_it_checked() {
 }
 
 /// A deployment whose manifest is not in the nodes cache turns the check
-/// into a named skip, never a silent pass and never a false error: the
-/// pairing rules judge links by both endpoints' declarations, so a partial
-/// item list must not be validated.
+/// into a named skip, never a silent pass and never a false error: the link
+/// rules judge a link by the declarations of both its ends, so a partial item
+/// list must not be validated.
 #[test]
 fn stack_resolve_reports_the_check_skipped_when_a_manifest_is_missing() {
-    let (dirs, root) = peppy_root_with_pairing_node();
+    let (dirs, root) = peppy_root_with_viewer();
     let launcher = root.path().join("solo.json5");
     fs::write(
         &launcher,
@@ -4220,7 +3532,7 @@ fn stack_resolve_reports_the_check_skipped_when_a_manifest_is_missing() {
 /// declarations the deployed identity does not own.
 #[test]
 fn stack_resolve_reports_the_check_skipped_on_a_mislabeled_manifest() {
-    let (dirs, root) = peppy_root_with_pairing_node();
+    let (dirs, root) = peppy_root_with_viewer();
     // The cached path stays the same; the file at it now declares another
     // node, as a stale cache after a rename does.
     let manifest = root.path().join("nodes/viewer/peppy.json5");
@@ -4270,22 +3582,22 @@ fn stack_resolve_reports_the_check_skipped_on_an_empty_cache() {
 
 /// A node a git repository publishes is judged like any other: its manifest
 /// is read out of the checkout the caches already hold, so a launcher that
-/// leaves a `zero_or_one` pairing slot uncovered fails here. This is the
+/// leaves a `zero_or_one` slot uncovered fails here. This is the
 /// shape every hub has, and a check that skipped it would pass every plan a
 /// machine resolves against published nodes.
 #[test]
 fn stack_resolve_checks_link_rules_against_a_cached_git_checkout() {
-    let (dirs, root, _checkout) = peppy_root_with_git_pairing_node();
+    let (dirs, root, _checkout) = peppy_root_with_git_viewer();
     let launcher = root.path().join("solo.json5");
     fs::write(&launcher, UNCOVERED_VIEWER_LAUNCHER).expect("launcher");
 
     let err = resolve_rendered(&dirs, launcher, &[], &[])
-        .expect_err("an uncovered zero_or_one pairing slot must not resolve");
+        .expect_err("an uncovered zero_or_one slot must not resolve");
     let msg = err.to_string();
     assert!(
-        msg.contains("pairing slot `camera`")
+        msg.contains("leaves slot `camera`")
             && msg.contains("cardinality `zero_or_one`")
-            && msg.contains("with no pair"),
+            && msg.contains("unfulfilled"),
         "the refusal names the slot, its cardinality and the rule: {msg}"
     );
 }
@@ -4295,7 +3607,7 @@ fn stack_resolve_checks_link_rules_against_a_cached_git_checkout() {
 /// commit it could not read and what brings it down.
 #[test]
 fn stack_resolve_reports_the_check_skipped_when_a_git_checkout_is_missing() {
-    let (dirs, root, checkout) = peppy_root_with_git_pairing_node();
+    let (dirs, root, checkout) = peppy_root_with_git_viewer();
     fs::remove_dir_all(&checkout).expect("emptying the checkout cache");
     let launcher = root.path().join("solo.json5");
     fs::write(&launcher, UNCOVERED_VIEWER_LAUNCHER).expect("launcher");
@@ -4315,7 +3627,7 @@ fn stack_resolve_reports_the_check_skipped_when_a_git_checkout_is_missing() {
     );
 }
 
-/// A launcher over the pairing root: the cached viewer, a recorder that a
+/// A launcher over the viewer root: the cached viewer, a recorder that a
 /// word turns on, and a robot that runs as copies. No cache holds the
 /// recorder or the arm.
 const VIEWER_FLEET_LAUNCHER: &str = r#"{
@@ -4342,11 +3654,11 @@ const VIEWER_FLEET_LAUNCHER: &str = r#"{
     ],
 }"#;
 
-/// A peppy root with the pairing node of [`peppy_root_with_pairing_node`]
+/// A peppy root with the viewer of [`peppy_root_with_viewer`]
 /// and [`VIEWER_FLEET_LAUNCHER`] written in it. Returns the dirs, the root
 /// and the path of the launcher.
 fn fleet_root() -> (daemon_config::consts::PeppyDirs, tempfile::TempDir, PathBuf) {
-    let (dirs, root) = peppy_root_with_pairing_node();
+    let (dirs, root) = peppy_root_with_viewer();
     let launcher = root.path().join("fleet.json5");
     fs::write(&launcher, VIEWER_FLEET_LAUNCHER).expect("launcher");
     (dirs, root, launcher)

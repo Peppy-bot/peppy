@@ -35,8 +35,8 @@ pub(crate) fn name_released_honez_in_lockfile(node_dir: &Path) -> std::io::Resul
 
 use super::types::{
     CapnpSchema, CommandSlot, ConsumedActionMessage, ContractOrigin, DependencyContext, DeviceSlot,
-    InterfaceArtifact, InterfaceKind, LanguageGenerator, PairTopicConsumerKind,
-    member_failure_kinds, non_empty_message_format, scoped_schema_key,
+    InterfaceArtifact, InterfaceKind, LanguageGenerator, member_failure_kinds,
+    non_empty_message_format, scoped_schema_key,
 };
 use crate::error::{Error, Result};
 use crate::generator::naming::{
@@ -44,7 +44,7 @@ use crate::generator::naming::{
 };
 use config::failure_kind::MemberSection;
 use config::node::{
-    Cardinality, ConsumedAction, ConsumedService, ConsumedTopic, MessageFormat, NativeEmittedTopic,
+    ConsumedAction, ConsumedService, ConsumedTopic, MessageFormat, NativeEmittedTopic,
     NativeExposedAction, NativeExposedService, TopicRetention,
 };
 use encoding::{CapnpSchemaArtifacts, FunctionParam};
@@ -76,9 +76,7 @@ use services::{
     deserialize_fields_from_format,
 };
 use topics::{
-    ConsumedTopicSubscriptionSpec, PeerTopicSubscriptionSpec, build_consumed_topic_subscription,
-    build_observed_module_header, build_observed_topic_subscription, build_peer_module_header,
-    build_peer_topic_publisher, build_peer_topic_subscription, build_topic_publisher,
+    ConsumedTopicSubscriptionSpec, build_consumed_topic_subscription, build_topic_publisher,
     consumed_to_target_expression,
 };
 use type_mapping::render_tokens;
@@ -765,7 +763,7 @@ struct SubscribedMessage {
 
 impl RustGenerator {
     /// Prepares the [`SubscribedMessage`] of a topic schema. The bound-set
-    /// and the pairing consumers both build their subscription on it, so a
+    /// and the command consumers both build their subscription on it, so a
     /// topic decodes into the same struct through the same helper whichever
     /// way it is consumed.
     fn prepare_subscribed_message(
@@ -797,83 +795,6 @@ impl RustGenerator {
             helper_fn_ident: Ident::new("deseralize_payload", Span::call_site()),
             encoding,
         })
-    }
-
-    /// Shared consume-side scaffold for peer and observer pairing topics. The
-    /// two modes differ only in their module header, subscription runtime, and
-    /// artifact classification.
-    fn add_pair_topic_consumer(
-        &mut self,
-        topic: &NativeEmittedTopic,
-        peer: &crate::generator::types::PeerContext,
-        kind: PairTopicConsumerKind,
-    ) -> Result<()> {
-        let schema_key =
-            crate::generator::naming::peer_schema_key(&peer.link_id, topic.name.as_str());
-        let struct_prefix = to_camel_case(&schema_key);
-
-        let format_artifacts = map_message_format(&schema_key, topic.message_format.as_ref())?
-            .ok_or_else(|| Error::PeerTopicMissingMessageFormat {
-                link_id: peer.link_id.clone(),
-                topic: topic.name.clone(),
-            })?;
-
-        let message =
-            self.prepare_subscribed_message(&schema_key, &struct_prefix, &format_artifacts)?;
-        let spec = PeerTopicSubscriptionSpec {
-            helper_fn_ident: &message.helper_fn_ident,
-            args_struct_ident: &message.struct_ident,
-            params: &message.params,
-            artifacts: &format_artifacts,
-            encoding: &message.encoding,
-            qos_profile: &topic.qos_profile,
-            struct_prefix: SUBSCRIBED_MESSAGE_STRUCT_NAME,
-        };
-        let (header_tokens, method_tokens, artifact_kind) = match kind {
-            PairTopicConsumerKind::Peer => (
-                build_peer_module_header(topic.name.as_str(), peer),
-                build_peer_topic_subscription(spec)?,
-                InterfaceKind::PeerConsumedTopic,
-            ),
-            PairTopicConsumerKind::Observed(cardinality) => (
-                build_observed_module_header(topic.name.as_str(), peer, cardinality),
-                build_observed_topic_subscription(spec, cardinality)?,
-                InterfaceKind::ObservedTopic,
-            ),
-        };
-        let mut items = message.context.into_tokens();
-        items.push(method_tokens);
-        let rendered = render_tokens(&quote! {
-            #header_tokens
-            #( #items )*
-        });
-        self.push_pair_topic_section(topic, peer, artifact_kind, rendered)
-    }
-
-    /// Pushes the module of a pairing topic at `[link_id, leaf]`, where the leaf
-    /// is the topic name sanitized into a Rust module name, after checking that
-    /// no other pairing artifact of the node already sits there.
-    fn push_pair_topic_section(
-        &mut self,
-        topic: &NativeEmittedTopic,
-        peer: &crate::generator::types::PeerContext,
-        kind: InterfaceKind,
-        code: String,
-    ) -> Result<()> {
-        let topic_component = sanitize_component(topic.name.as_str());
-        let module_path = peer.module_path_for(&sanitize_node_display_name(&topic_component));
-        crate::generator::types::ensure_no_peer_collision(
-            &self.sections,
-            &module_path,
-            peer,
-            topic,
-        )?;
-        self.push_section(InterfaceArtifact {
-            module_path,
-            kind,
-            code_output: code,
-        });
-        Ok(())
     }
 }
 
@@ -1564,70 +1485,6 @@ impl LanguageGenerator for RustGenerator {
             code_output: rendered,
         });
         Ok(())
-    }
-
-    fn add_peer_emitted_topic(
-        &mut self,
-        topic: &NativeEmittedTopic,
-        peer: &crate::generator::types::PeerContext,
-    ) -> Result<()> {
-        self.testgen.record_peer_emitted_topic(topic, peer);
-        let schema_key =
-            crate::generator::naming::peer_schema_key(&peer.link_id, topic.name.as_str());
-        let schema_prefix = to_camel_case(&schema_key);
-        let struct_prefix = String::from("Message");
-
-        let mut context = GenerationContext::default();
-        let format_artifacts = map_message_format(&schema_key, topic.message_format.as_ref())?;
-        let params =
-            collect_function_params(format_artifacts.as_ref(), &struct_prefix, &mut context)?;
-        let encoding = self.prepare_message_encoding(
-            &schema_key,
-            &schema_prefix,
-            format_artifacts.as_ref(),
-            &params,
-        )?;
-        let struct_tokens = context.into_tokens();
-        let header_tokens = build_peer_module_header(topic.name.as_str(), peer);
-        let method_tokens = build_peer_topic_publisher(
-            &params,
-            encoding.as_ref(),
-            &topic.qos_profile,
-            &schema_key,
-            peer.cardinality,
-        );
-
-        let tokens: TokenStream = quote! {
-            #header_tokens
-            #( #struct_tokens )*
-            #method_tokens
-        };
-        let rendered = render_tokens(&tokens);
-        self.push_pair_topic_section(topic, peer, InterfaceKind::PeerEmittedTopic, rendered)
-    }
-
-    fn add_peer_consumed_topic(
-        &mut self,
-        topic: &NativeEmittedTopic,
-        peer: &crate::generator::types::PeerContext,
-    ) -> Result<()> {
-        self.testgen.record_peer_consumed_topic(topic, peer);
-        self.add_pair_topic_consumer(topic, peer, PairTopicConsumerKind::Peer)
-    }
-
-    fn add_observed_topic(
-        &mut self,
-        topic: &NativeEmittedTopic,
-        observer: &crate::generator::types::PeerContext,
-        cardinality: Cardinality,
-    ) -> Result<()> {
-        self.testgen
-            .record_observed_topic(topic, observer, cardinality);
-        self.add_pair_topic_consumer(
-            topic,
-            observer,
-            PairTopicConsumerKind::Observed(cardinality),
-        )
     }
 
     fn add_device_slot(&mut self, slot: &DeviceSlot) -> Result<()> {

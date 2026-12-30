@@ -16,8 +16,6 @@ mod git_utils;
 mod health_monitor;
 mod info;
 mod init;
-pub(crate) mod observation;
-pub(crate) mod pairing;
 pub(crate) mod pins;
 pub(crate) mod publish;
 mod pull;
@@ -36,8 +34,7 @@ pub(crate) mod topic_watch;
 mod transfer_progress;
 
 use config::node::NodeConfig;
-use core_node_api::encoding::InstanceEnd;
-use node_stack::{KeptRelations, NodeStack, Registrations};
+use node_stack::NodeStack;
 use std::sync::Arc;
 
 // Re-exports: a `pub` one is part of what the crate exports, and a narrower one
@@ -58,8 +55,6 @@ pub use health_monitor::HealthMonitorPolicy;
 pub(super) use info::listen_for_node_info;
 pub(super) use init::listen_for_node_init;
 pub use node_stack::{ManualTime, ReplyBounds, RestartBackoff, TimeSource};
-pub(super) use observation::ObservationCoordinator;
-pub(super) use pairing::PairingCoordinator;
 pub(crate) use relationship_notify::RelationshipNotifier;
 pub(super) use remove::listen_for_node_remove;
 pub(super) use run::{DaemonDefaults, NodeRunServiceConfig, listen_for_node_run};
@@ -149,8 +144,6 @@ pub(crate) fn manifest_fingerprint(config: &NodeConfig) -> Result<String, String
 pub(crate) struct RelationshipCoordinators {
     /// The instances this daemon runs, which the sets it replaces must belong to.
     node_stack: Arc<NodeStack>,
-    pairing: Arc<PairingCoordinator>,
-    observation: Arc<ObservationCoordinator>,
     binding: Arc<BindingCoordinator>,
     contract_links: Arc<ContractLinkCoordinator>,
     notifier: Arc<RelationshipNotifier>,
@@ -159,28 +152,16 @@ pub(crate) struct RelationshipCoordinators {
 impl RelationshipCoordinators {
     pub(crate) fn new(
         node_stack: Arc<NodeStack>,
-        pairing: Arc<PairingCoordinator>,
-        observation: Arc<ObservationCoordinator>,
         binding: Arc<BindingCoordinator>,
         contract_links: Arc<ContractLinkCoordinator>,
         notifier: Arc<RelationshipNotifier>,
     ) -> Self {
         Self {
             node_stack,
-            pairing,
-            observation,
             binding,
             contract_links,
             notifier,
         }
-    }
-
-    pub(crate) fn pairing(&self) -> &Arc<PairingCoordinator> {
-        &self.pairing
-    }
-
-    pub(crate) fn observation(&self) -> &Arc<ObservationCoordinator> {
-        &self.observation
     }
 
     pub(crate) fn contract_links(&self) -> &Arc<ContractLinkCoordinator> {
@@ -193,81 +174,35 @@ impl RelationshipCoordinators {
 
     /// Ends every cross-instance relationship of an instance a stop path
     /// ends on purpose, keyed on its id whether or not the stack still
-    /// tracks it: takes its registrations, forgets the pairs its local peers
-    /// held with it, and announces its end as stopped
-    /// ([`Self::announce_down`]), on which a remote peer forgets the pair
-    /// too. `kept` is what the removed slot kept: after a self-exit emptied
-    /// the registries, its held pairs name the remote peers and its kept
-    /// watchers the daemons to tell. A self-exit keeps the held pairs for
-    /// the restart it may wait for, so the exit watcher calls
-    /// `take_registrations` and `announce_down` itself.
-    pub(crate) async fn tear_down_instance(&self, instance_id: &str, kept: KeptRelations) {
-        let registrations = self.take_registrations(instance_id);
-        self.forget_pairs_held_with(&self.node_stack.core_node_name(), instance_id);
-        let told = registrations
-            .watchers
+    /// tracks it, and announces its end ([`Self::announce_down`]). `kept` are
+    /// the watchers of the removed slot, which name the daemons to tell once a
+    /// self-exit emptied the registry.
+    pub(crate) async fn tear_down_instance(&self, instance_id: &str, kept: Vec<String>) {
+        let told = self
+            .notifier
+            .take_watchers(instance_id)
             .into_iter()
-            .chain(kept.watchers)
-            .chain(kept.pair_daemons);
-        self.announce_down(instance_id, InstanceEnd::Stopped, told)
-            .await;
+            .chain(kept);
+        self.announce_down(instance_id, told).await;
     }
 
-    /// Takes what `instance_id` registered as an observer and the watchers
-    /// of its lifecycle, synchronously, so an exit can take them under the
-    /// slot's own lock before anything observes the new state.
-    pub(crate) fn take_registrations(&self, instance_id: &str) -> Registrations {
-        Registrations {
-            observations: self.observation.take_observations(instance_id),
-            watchers: self.notifier.take_watchers(instance_id),
-        }
-    }
-
-    /// The announcements of an instance's end, after
-    /// [`Self::take_registrations`]: the end to the daemons in `told` and to
-    /// its pair peers, then its pairs dissolved with each survivor told, then
-    /// its observers told the source went down. The end is announced first
-    /// because its recipients include the peers of the pairs the dissolution
-    /// removes; pairs are dissolved before the source announcement, so a peer
-    /// hears of its slot first. The contract links of the process end beside
-    /// them: another writer can take a device from the moment its writer is
-    /// gone.
+    /// Announces the end of an instance to the daemons in `told`. The contract
+    /// links of its process end beside it: another writer can take a device
+    /// from the moment its writer is gone.
     pub(crate) async fn announce_down(
         &self,
         instance_id: &str,
-        end: InstanceEnd,
         told: impl IntoIterator<Item = String>,
     ) {
-        let announced = async {
-            self.notifier.announce_end(instance_id, end, told).await;
-            self.pairing.dissolve_for_instance(instance_id).await;
-            self.observation.announce_source_down(instance_id).await;
-        };
-        futures::join!(announced, self.contract_links.process_ended(instance_id));
+        futures::join!(
+            self.notifier.announce_end(instance_id, told),
+            self.contract_links.process_ended(instance_id)
+        );
     }
 
-    /// Forgets what the registries hold about the instances of a stack that was
-    /// emptied: the observers, and the contract links.
+    /// Forgets the contract links of the instances of a stack that was emptied.
     pub(crate) async fn clear(&self) {
-        self.observation.clear();
         self.contract_links.clear().await;
-    }
-
-    /// Forgets, on every local instance, the pairs held with the instance
-    /// `instance_id` of the daemon `core_node`, which a stop ended on purpose.
-    pub(crate) fn forget_pairs_held_with(&self, core_node: &str, instance_id: &str) {
-        self.node_stack
-            .forget_pairs_held_with(core_node, instance_id);
-    }
-
-    /// Records the daemons whose observers tap `instance_id`, as a launch,
-    /// join or removal names them: in the registry a running instance
-    /// announces to, and on the slot of a `restarting` instance for its next
-    /// process.
-    pub(crate) fn record_watchers(&self, instance_id: &str, core_nodes: &[String]) {
-        self.notifier.set_watchers(instance_id, core_nodes);
-        self.node_stack
-            .record_watchers_for_restart(instance_id, core_nodes);
     }
 }
 

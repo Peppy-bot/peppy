@@ -45,7 +45,7 @@ flagged: joint_state (contract arm:v1) from arm_1@core_a to viewer_1@core_b: som
 
 トピックはそれを受信するインスタンスごとに1行表示され、受信するインスタンスがない場合は `TO` が `-` の1行として表示されます。行はトピック名順に並びます。サブスクライバーは停止したプロデューサーやマシンごとフェデレーションから抜けたプロデューサーのカウントも保持していますが、テーブルには表示されません。行が表示されるには、そのプロデューサーが所属コアノードのデーモン上で依然として実行中である必要があります。
 
-- **`TOPIC`**：トピック名です。[コントラクト](/ja/advanced_guides/contract_implementation/) または [ペアリング](/ja/advanced_guides/pairing/) のトピックは2行目にドキュメント名を表示し、ペアリングトピックは3行目に送信先ピア名を表示します。宣言レートを下回っている間、トピック名は黄色で表示されます。
+- **`TOPIC`**：トピック名です。[コントラクト](/ja/advanced_guides/contract_implementation/) または [ペアリング](/ja/advanced_guides/two_way_contracts/) のトピックは2行目にドキュメント名を表示し、ペアリングトピックは3行目に送信先ピア名を表示します。宣言レートを下回っている間、トピック名は黄色で表示されます。
 - **`FROM`** / **`TO`**：トピックをパブリッシュするインスタンスと受信するインスタンス（それぞれコアノード付き）。
 - **`DECLARED`**：トピックが維持すべきレート（[トピックのレートを宣言する](#declaring-the-rate-of-a-topic) を参照）。宣言がないトピックは `-` になります。
 - **`PUBLISHED`**：プロデューサーのパブリッシュレートです。宣言レートを下回っている場合はその下に `below rate` と表示されます。
@@ -81,7 +81,7 @@ interfaces: {
 },
 ```
 
-[コントラクト](/ja/advanced_guides/contract_implementation/#1-the-contract-document) と [ペアリング](/ja/advanced_guides/pairing/#define-the-pairing) も同様に、`topics` リスト内の各トピックに宣言します。そのトピックを発行する各ノードにはそのレートが適用されます。
+[コントラクト](/ja/advanced_guides/contract_implementation/#1-the-contract-document) と [ペアリング](/ja/advanced_guides/two_way_contracts/) も同様に、`topics` リスト内の各トピックに宣言します。そのトピックを発行する各ノードにはそのレートが適用されます。
 
 レートがデバイスやデプロイ環境に依存する場合、次の3か所でドキュメントのレートを上書きできます（優先度の低い順から高い順）。
 

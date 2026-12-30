@@ -296,38 +296,6 @@ impl NodeRunner {
         self.processor.setup_timeout()
     }
 
-    /// Handle onto the scalar pairing slot declared at `link_id` in
-    /// `depends_on.pairings` (a `one` or `zero_or_one` slot). Exposes the
-    /// slot's live pair: `peer(link_id)?.paired()` returns the current peer
-    /// (if any) and `wait_paired()` awaits one. Errors if the manifest
-    /// declares no such slot, and panics if it declares one with a
-    /// multi-peer cardinality, which is read through [`Self::peer_set`].
-    pub fn peer(&self, link_id: &str) -> Result<super::PeerSlot> {
-        let cardinality = self.pairing_slot_cardinality(link_id)?;
-        if !cardinality.is_scalar() {
-            super::pairing::pairing_shape_panic(link_id, "peer()", cardinality.as_str());
-        }
-        Ok(super::PeerSlot::new(
-            link_id,
-            cardinality,
-            self.peer_set_watch(link_id)?,
-        ))
-    }
-
-    /// Handle onto the multi-peer pairing slot declared at `link_id` in
-    /// `depends_on.pairings` (a `one_or_more` or `zero_or_more` slot).
-    /// Exposes every pair the slot holds, in establishment order, through
-    /// `members()` or `peers()`. Errors if the manifest declares no such
-    /// slot, and panics if it declares one with a scalar cardinality, which
-    /// is read through [`Self::peer`].
-    pub fn peer_set(&self, link_id: &str) -> Result<super::PeerSlotSet> {
-        let cardinality = self.pairing_slot_cardinality(link_id)?;
-        if cardinality.is_scalar() {
-            super::pairing::pairing_shape_panic(link_id, "peer_set()", cardinality.as_str());
-        }
-        Ok(super::PeerSlotSet::new(self.peer_set_watch(link_id)?))
-    }
-
     /// The endpoint of the implementation slot `link_id`, which offers one:
     /// whether it is linked, who writes to it, and which writers it takes.
     /// Errors for a slot that offers named endpoints, which
@@ -426,96 +394,6 @@ impl NodeRunner {
     /// instance, and one run standalone, has none.
     pub fn daemon_scopes(&self) -> &BTreeMap<String, serde_json::Value> {
         self.processor.daemon_scopes()
-    }
-
-    fn pairing_slot_cardinality(&self, link_id: &str) -> Result<config::node::Cardinality> {
-        self.processor
-            .pairing_slot_cardinality(link_id)
-            .ok_or_else(|| crate::error::Error::UnknownPairingSlot {
-                link_id: link_id.to_string(),
-            })
-    }
-
-    pub(crate) fn peer_set_watch(
-        &self,
-        link_id: &str,
-    ) -> Result<tokio::sync::watch::Receiver<crate::messaging::PeerSetState>> {
-        self.processor.peer_set_watch(link_id).ok_or_else(|| {
-            crate::error::Error::UnknownPairingSlot {
-                link_id: link_id.to_string(),
-            }
-        })
-    }
-
-    /// Handle onto the scalar observer slot declared at `link_id` in
-    /// `depends_on.pairing_observers` (a `one` or `zero_or_one` slot). Exposes
-    /// the slot's observed source, through the accessor its cardinality declares:
-    /// `observation_slot(link_id)?.sole_source()` for a `one` slot, which always
-    /// observes a pairing, and `observation_slot(link_id)?.source()` for a
-    /// `zero_or_one` slot, which answers `None` where the deployment wrote it
-    /// vacant. Errors if the manifest declares no such observer slot, and panics
-    /// if it declares one with a multi-member cardinality, which is read through
-    /// [`Self::observation_slot_set`] instead.
-    pub fn observation_slot(&self, link_id: &str) -> Result<super::ObservationSlot> {
-        let cardinality = self.observation_slot_cardinality(link_id)?;
-        if !cardinality.is_scalar() {
-            super::observation::observer_shape_panic(
-                link_id,
-                "observation_slot()",
-                cardinality.as_str(),
-            );
-        }
-        Ok(super::ObservationSlot::new(
-            link_id,
-            cardinality,
-            self.observation_slot_watch(link_id)?,
-        ))
-    }
-
-    /// Handle onto the multi-member observer slot declared at `link_id` in
-    /// `depends_on.pairing_observers` (a `one_or_more` or `zero_or_more` slot).
-    /// Exposes every pairing the slot observes, in plan order, through the
-    /// accessor its cardinality declares:
-    /// `observation_slot_set(link_id)?.non_empty_sources()` for a `one_or_more`
-    /// slot, whose set is never empty, and
-    /// `observation_slot_set(link_id)?.sources()` for a `zero_or_more` slot,
-    /// whose set is empty where the plan bound no pairing. Errors if the
-    /// manifest declares no such observer slot, and panics if it declares one
-    /// with a scalar cardinality, which is read through
-    /// [`Self::observation_slot`] instead.
-    pub fn observation_slot_set(&self, link_id: &str) -> Result<super::ObservationSlotSet> {
-        let cardinality = self.observation_slot_cardinality(link_id)?;
-        if cardinality.is_scalar() {
-            super::observation::observer_shape_panic(
-                link_id,
-                "observation_slot_set()",
-                cardinality.as_str(),
-            );
-        }
-        Ok(super::ObservationSlotSet::new(
-            link_id,
-            cardinality,
-            self.observation_slot_watch(link_id)?,
-        ))
-    }
-
-    fn observation_slot_cardinality(&self, link_id: &str) -> Result<config::node::Cardinality> {
-        self.processor
-            .observation_slot_cardinality(link_id)
-            .ok_or_else(|| crate::error::Error::UnknownObservationSlot {
-                link_id: link_id.to_string(),
-            })
-    }
-
-    pub(crate) fn observation_slot_watch(
-        &self,
-        link_id: &str,
-    ) -> Result<tokio::sync::watch::Receiver<crate::messaging::ObservationState>> {
-        self.processor
-            .observation_slot_watch(link_id)
-            .ok_or_else(|| crate::error::Error::UnknownObservationSlot {
-                link_id: link_id.to_string(),
-            })
     }
 
     /// Get the cancellation token for coordinating graceful shutdown.

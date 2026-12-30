@@ -10,7 +10,7 @@ sidebar:
 - **节点（Nodes）**：按内容识别，任何正文声明了 `peppy_schema: "node/v1"` 的 `.json5` 文件均视为节点配置（不限文件名），以其清单中声明的 `name:tag` 作为键。
 - **启动器（Launchers）**：按内容识别，任何正文声明了 `peppy_schema: "launcher/v1"` 的 `.json5` 文件均视为启动器（不限文件名），以文件名主干作为键（例如 `openarm01_sim_teleop.json5` 对应名为 `openarm01_sim_teleop` 的启动器）。
 - **契约（Contracts）**：按内容识别，任何正文声明了 `peppy_schema: "contract/v1"` 的 `.json5` 文件均视为契约（不限文件名）。契约是可复用的主题、服务与动作声明，以其清单中声明的 `name:tag` 作为键；节点在 `manifest.implements` 中按 `name:tag` 声明实现对应契约。
-- **配对（Pairings）**：按内容识别，任何正文声明了 `peppy_schema: "pairing/v1"` 的 `.json5` 文件均视为配对（不限文件名）。配对是面向两个角色、仅包含主题的契约，供两个节点实例建立 1:1 配对，以其清单中声明的 `name:tag` 作为键；参见[配对](/zh-hans/advanced_guides/pairing/)。
+- **配对（Pairings）**：按内容识别，任何正文声明了 `peppy_schema: "pairing/v1"` 的 `.json5` 文件均视为配对（不限文件名）。配对是面向两个角色、仅包含主题的契约，供两个节点实例建立 1:1 配对，以其清单中声明的 `name:tag` 作为键；参见[配对](/zh-hans/advanced_guides/two_way_contracts/)。
 - **MCP 暴露（MCP exposures）**：按内容识别，任何正文声明了 `peppy_schema: "mcp_exposure/v1"` 的 `.json5` 文件均视为 MCP 暴露文档（不限文件名），以其清单中声明的 `name:tag` 作为键。暴露文档从契约中挑选成员，并赋予稳定的公开名称、面向 MCP 的描述与运行策略；启动器按 `name:tag` 列出暴露文档，由 `peppy` 内置的服务器对外提供服务，[`peppy repo index --check --validate-mcp-exposures`](#check-the-exposures-a-repository-publishes) 则会逐一对照其引用的契约和守护进程接口完成校验。参见[MCP 暴露](/zh-hans/advanced_guides/mcp/)。
 
 开箱即用时默认配置了五个仓库：
@@ -19,7 +19,7 @@ sidebar:
 - **`launchers-hub`**（`https://github.com/Peppy-bot/launchers-hub.git`，`ref: "@{peppy-release}"`，id `1001`）：用于编排各个 hub 节点的社区启动文件。
 - **`contracts-hub`**（`https://github.com/Peppy-bot/contracts-hub.git`，`ref: "@{peppy-release}"`，id `1002`）：共享契约定义，供节点在 `manifest.implements` 中按 `name:tag` 声明实现。
 - **`mcp-hub`**（`https://github.com/Peppy-bot/mcp-hub.git`，`ref: "@{peppy-release}"`，id `1003`）：[MCP 暴露](/zh-hans/advanced_guides/mcp/)文档集合，供启动器按 `name:tag` 列出并由 `peppy` 内置服务器对外提供。
-- **`pairings-hub`**（`https://github.com/Peppy-bot/pairings-hub.git`，`ref: "@{peppy-release}"`，id `1004`）：共享配对定义，供节点在 `depends_on.pairings` 中按 `name:tag` 扮演角色；参见[配对](/zh-hans/advanced_guides/pairing/)。
+- **`pairings-hub`**（`https://github.com/Peppy-bot/pairings-hub.git`，`ref: "@{peppy-release}"`，id `1004`）：共享配对定义，供节点在 `depends_on.pairings` 中按 `name:tag` 扮演角色；参见[配对](/zh-hans/advanced_guides/two_way_contracts/)。
 
 Peppy 的发行版构建在每个默认 hub 中都会读取 `peppy-release/<its version>` 标签：例如 Peppy `v0.32.0` 读取 `peppy-release/v0.32.0`。每次 Peppy 发布在打标签前都会将该版本与对应 hub 提交联合测试，且这些标签不可移动或删除。因此默认 hub 的内容只会在你安装其他 Peppy 版本时发生变化。不带发行版本号的 Peppy 构建则会读取各 hub 的 `main` 分支。
 

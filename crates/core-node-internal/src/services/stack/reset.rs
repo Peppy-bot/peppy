@@ -20,10 +20,9 @@ use tracing::debug;
 ///
 /// Shared by the three paths that replace a slice (`stack reset`, the launch's
 /// own teardown, and a federated `participant_slice_begin`) because they must
-/// agree exactly. `node_stack.reset()` drops the pairing registry, but the
-/// observation registry and the links of the writers are separate authorities:
-/// a path that forgot them would let a re-run of the same instance ids inherit
-/// the previous stack's observer records and writers.
+/// agree exactly. The links of the writers are an authority of their own beside
+/// `node_stack`: a path that forgot them would let a re-run of the same instance
+/// ids inherit the previous stack's writers.
 ///
 /// Deliberately says nothing about launch ownership. Emptying a slice and
 /// deciding which launch the next one belongs to are different questions, and

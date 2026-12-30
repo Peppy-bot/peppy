@@ -115,7 +115,6 @@ fn sync_and_add_node(
     daemon_root: &Path,
     node_dir: &Path,
     context: &str,
-    extra_sync_args: &[&str],
 ) -> MutexGuard<'static, ()> {
     // A test that panics mid-span poisons this; the next test still has to run,
     // and it starts by rewriting the same generated directory anyway.
@@ -123,9 +122,7 @@ fn sync_and_add_node(
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
 
-    let mut sync_cmd = vec!["node", "sync"];
-    sync_cmd.extend_from_slice(extra_sync_args);
-    let sync_output = peppy_output(peppy, daemon_root, node_dir, &sync_cmd);
+    let sync_output = peppy_output(peppy, daemon_root, node_dir, &["node", "sync"]);
     assert_success(&sync_output, &format!("peppy node sync for {context}"));
 
     let add_output = peppy_output(
@@ -142,7 +139,7 @@ fn sync_and_add_node(
 /// Registers `contracts_root` (relative to the workspace) as a filesystem
 /// repository the emulated daemon will scan, then refreshes so that
 /// `depends_on.contracts` and `manifest.implements` references resolve from the
-/// contract cache during `node sync -r`. The serve emulation seeds an empty
+/// contract cache during `node sync`. The serve emulation seeds an empty
 /// `repositories.json5` at startup; we overwrite it with the single fs entry.
 fn register_contract_repo(peppy: &Path, setup: &NodeSetup, contracts_root: &str) {
     let contracts_dir = workspace_root().join(contracts_root);
@@ -220,8 +217,8 @@ pub fn run_snippet_with_deps(
 
 /// [`run_snippet_with_deps`] plus an assertion on what the snippet printed.
 /// With a `contracts_root`, a workspace-relative directory of `contract/v1`
-/// and `pairing/v1` documents, the nodes resolve their document references
-/// from that directory, registered as an fs repo.
+/// documents, the nodes resolve their contract references from that directory,
+/// registered as an fs repo.
 ///
 /// The main node runs under the deterministic instance id `<snippet_name>_1`,
 /// so its stdout is readable at `<PEPPY_HOME>/logs/run/<instance_id>_<timestamp>.log`
@@ -253,7 +250,7 @@ pub fn run_snippet_with_deps_asserting_output(
         let dep_config = NodeConfigParser::from_path(&dep_config_path)
             .unwrap_or_else(|e| panic!("failed to parse {}: {e}", dep_config_path.display()));
         let dep_ref = node_ref(&dep_config);
-        let _dep_dir_guard = sync_and_add_node(peppy, &setup.daemon_root, &dep_dir, dep, &[]);
+        let _dep_dir_guard = sync_and_add_node(peppy, &setup.daemon_root, &dep_dir, dep);
         build_node(peppy, &setup.daemon_root, &dep_dir, &dep_ref);
         run_node(
             peppy,
@@ -266,7 +263,7 @@ pub fn run_snippet_with_deps_asserting_output(
     }
 
     // Now sync, add, and build the main node
-    let _dir_guard = sync_and_add_node(peppy, &setup.daemon_root, &node_dir, snippet_name, &[]);
+    let _dir_guard = sync_and_add_node(peppy, &setup.daemon_root, &node_dir, snippet_name);
     build_node(peppy, &setup.daemon_root, &node_dir, &setup.node_ref);
 
     let instance_id = format!("{snippet_name}_1");
@@ -320,12 +317,12 @@ pub fn run_node_tests(snippets_root: &str, snippet_name: &str, deps: &[&str]) {
     // sync time, whether or not an instance ever runs).
     for dep in deps {
         let dep_dir = snippet_dir(snippets_root, dep);
-        let _dep_dir_guard = sync_and_add_node(peppy, &setup.daemon_root, &dep_dir, dep, &[]);
+        let _dep_dir_guard = sync_and_add_node(peppy, &setup.daemon_root, &dep_dir, dep);
     }
 
     // Hold the snippet directory's guard through the test run: the suite
     // compiles against the sources this sync just generated.
-    let _dir_guard = sync_and_add_node(peppy, &setup.daemon_root, &node_dir, snippet_name, &[]);
+    let _dir_guard = sync_and_add_node(peppy, &setup.daemon_root, &node_dir, snippet_name);
 
     let output = match setup.language {
         PeppygenLanguage::Rust => run_cargo_node_tests(&node_dir, snippet_name),
@@ -404,40 +401,4 @@ fn forward_resolved_honezd(command: &mut Command) {
     if let Some(honezd) = pmi::HonezdFacade::resolved_honezd_binary() {
         command.env(pmi::HONEZD_PATH_VAR, honezd);
     }
-}
-
-/// Run a snippet whose `depends_on` contract references (contract docs,
-/// pairing docs, `manifest.implements`) are resolved from a document repository
-/// rather than from other nodes in the stack. `contracts_root` is a
-/// workspace-relative directory of `contract/v1` / `pairing/v1` documents;
-/// it is registered as an fs repo and refreshed, then the snippet is synced
-/// with `-r`, added, built, and launched with `start_args`. The pairing
-/// snippets launch solo with `--vacant-link <slot>=<why>`: a slot the manifest
-/// declares `cardinality: "zero_or_one"` boots unpaired when the run declares
-/// it vacant, with no peer present.
-pub fn run_snippet_with_contract_repo(
-    snippets_root: &str,
-    snippet_name: &str,
-    start_args: &[&str],
-    contracts_root: &str,
-) {
-    let peppy = peppy_binary();
-    let node_dir = snippet_dir(snippets_root, snippet_name);
-
-    let setup = setup_env(peppy, &node_dir);
-
-    register_contract_repo(peppy, &setup, contracts_root);
-
-    // `-r` lets the daemon resolve the contract deps from the repo cache
-    // populated by the refresh above (no producer node is in the stack).
-    let _dir_guard = sync_and_add_node(peppy, &setup.daemon_root, &node_dir, snippet_name, &["-r"]);
-    build_node(peppy, &setup.daemon_root, &node_dir, &setup.node_ref);
-    run_node(
-        peppy,
-        &setup.daemon_root,
-        &node_dir,
-        &setup.node_ref,
-        None,
-        start_args,
-    );
 }

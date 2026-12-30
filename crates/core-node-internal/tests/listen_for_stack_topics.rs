@@ -13,22 +13,21 @@
 mod common;
 
 use common::{
-    CALLER_INSTANCE_ID, StartedCoreNode, TEST_NODE_TAG, TIMEOUTS, TestPackagesCache, WAIT,
-    core_node_target, default_instance_plan, mocks, never, node_run_goal, node_service_mock,
-    peer_daemon_service, poll_core_node, run, run_plan, send_node_add_then_build,
-    send_node_run_goal_and_wait, stack_log, start_core_node_with_topic_monitor, state_of,
-    wait_for_state, wait_for_supervision_end, write_peppy_json5,
+    CALLER_INSTANCE_ID, StartedCoreNode, TEST_NODE_TAG, TestPackagesCache, WAIT, core_node_target,
+    default_instance_plan, mocks, never, node_service_mock, peer_daemon_service, poll_core_node,
+    run, run_plan, send_node_add_then_build, stack_log, start_core_node_with_topic_monitor,
+    state_of, wait_for_state, wait_for_supervision_end, write_peppy_json5,
 };
 use config::failure_kind::PeppyFailureKind;
 use config::rate::{MeasuredHz, RateHz, TopicRateOverrides};
-use config::runtime::{NodeInstancePlan, ProducerRef};
+use config::runtime::{BoundProducers, NodeInstancePlan, ProducerRef, SlotBindings};
 use core_node::{ManualTime, TimeSource};
 use core_node_api::encoding::{
     ClockOffset, ClockRequest, ClockResponse, DeliveryLatency, InstanceClockRequest,
-    InstanceClockResponse, LatencyStats, NodeInfoRequest, NodeInfoResponse, NodePublisherStats,
-    NodeSourceStats, NodeStopRequest, NodeSubscriptionStats, NodeTopicStatsRequest,
-    NodeTopicStatsResponse, PairTarget, PublishedTopic, RateCheck, StackTopicsRequest,
-    StackTopicsResponse, TopicOwnerKind,
+    InstanceClockResponse, LatencyStats, LinkAck, NodeInfoRequest, NodeInfoResponse,
+    NodePublisherStats, NodeSourceStats, NodeStopRequest, NodeSubscriptionStats,
+    NodeTopicStatsRequest, NodeTopicStatsResponse, PublishedTopic, RateCheck, StackTopicsRequest,
+    StackTopicsResponse, TopicOwnerKind, WriteAdmissionResponse,
 };
 use core_node_api::{FlaggedTopic, InstanceHealth, InstanceState, SerializedInstance, ServiceId};
 use node_stack::action_log::test_support::lines_without_time;
@@ -36,7 +35,6 @@ use peppylib::core_node::transport::poll_node_stop;
 use peppylib::messaging::{Failure, SenderTarget, ServiceAnswer, ServiceRequestContext};
 use peppylib::{CoreNodePresenceMessenger, LivelinessToken};
 use pmi::TopicWireSender;
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tempfile::TempDir;
@@ -995,25 +993,33 @@ async fn the_declared_rate_comes_from_the_launcher_then_the_node_then_the_contra
     );
 }
 
-const ARM_LINK_PAIRING: &str = r#"{
-    peppy_schema: "pairing/v1",
-    manifest: { name: "arm_link", tag: "v1", description: ["A test pairing."] },
-    roles: ["leader", "follower"],
-    topics: [
-        { emitted_by: "leader", name: "setpoints", description: "A test topic.",
+/// A two-way contract whose command carries a declared rate.
+const JOINT_LINK: &str = r#"{
+    peppy_schema: "contract/v1",
+    manifest: { name: "joint_link", tag: "v1", description: ["A test contract."] },
+    interfaces: { topics: [
+        { name: "states", description: "A test topic.",
           message_format: { positions: { $type: "array", $items: "f64" } } },
-        { emitted_by: "follower", name: "state", description: "A test topic.", rate_hz: 250,
+        { name: "setpoints", description: "A test topic.", emitted_by: "consumer", rate_hz: 250,
           message_format: { positions: { $type: "array", $items: "f64" } } },
-    ],
+    ] },
 }"#;
 
-const LEADER: &str = "leader";
-const LEADER_ID: &str = "leader_1";
 const FOLLOWER: &str = "follower";
+const FOLLOWER_ID: &str = "follower_1";
+const LEADER: &str = "leader";
+/// The slot of [`LEADER`] that writes to the devices of `joint_link:v1`.
+const LEADER_SLOT: &str = "arms";
 
-/// A node that plays `role` of the pairing `arm_link:v1` on the slot `link`,
-/// which holds any number of peers.
-fn arm_link_manifest(node: &str, role: &str, emits: &str, consumes: &str) -> String {
+/// A node with one slot `link_id` of `joint_link:v1`, which `relation`
+/// declares.
+fn joint_link_manifest(
+    node: &str,
+    relation: &str,
+    link_id: &str,
+    emits: &str,
+    consumes: &str,
+) -> String {
     format!(
         r#"{{
             peppy_schema: "node/v1",
@@ -1021,104 +1027,97 @@ fn arm_link_manifest(node: &str, role: &str, emits: &str, consumes: &str) -> Str
                 name: "{node}",
                 tag: "{TEST_NODE_TAG}",
                 description: ["A test node."],
-                depends_on: {{ pairings: [{{
-                    name: "arm_link", tag: "v1", role: "{role}",
-                    link_id: "link", cardinality: "zero_or_more"
-                }}] }},
+                {relation},
             }},
             interfaces: {{ topics: {{
-                emits: [{{ link_id: "link", name: "{emits}" }}],
-                consumes: [{{ link_id: "link", name: "{consumes}" }}],
+                emits: [{{ link_id: "{link_id}", name: "{emits}" }}],
+                consumes: [{{ link_id: "{link_id}", name: "{consumes}" }}],
             }} }},
             execution: {{ language: "rust", run_cmd: ["sleep", "300"] }},
         }}"#
     )
 }
 
-/// The node of `instance_id`, which takes each set of peers the daemon sends
-/// it for its pairing slots.
-async fn takes_its_peers(
+/// The service `service` of [`FOLLOWER`], which gives `answer` to each
+/// request of the daemon.
+async fn follower_answers(
     started: &StartedCoreNode,
-    node: &str,
-    instance_id: &str,
+    service: ServiceId,
+    answer: core_node_api::Result<peppylib::Payload>,
 ) -> common::AbortOnDrop<peppylib::PeppyResult<()>> {
-    node_service_mock(
-        started,
-        node,
-        instance_id,
-        peppylib::messaging::PEER_UPDATE_SERVICE,
-        |request| std::future::ready(Ok(request.message().payload())),
-    )
+    let answer = answer.expect("the answer encodes");
+    node_service_mock(started, FOLLOWER, FOLLOWER_ID, service.name(), move |_| {
+        std::future::ready(Ok(answer.clone()))
+    })
     .await
 }
 
-/// A pairing topic is judged only while its slot holds a peer. A follower
-/// with no peer publishes its state to nobody: the daemon follows no key
-/// for it and flags nothing. A follower paired with a leader publishes its
-/// state to that leader, at the rate the pairing declares: silent, it is
-/// flagged, and the flag names the peer.
+/// A command is judged only while its slot holds a device. A leader with no
+/// device publishes its setpoints to nobody: the daemon follows no key for
+/// them and flags nothing. A leader linked to a follower publishes them to
+/// that follower, at the rate the contract declares: silent, the topic is
+/// flagged, and the flag names the follower.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_pairing_topic_is_judged_only_while_its_slot_holds_a_peer() {
-    const FREE_ID: &str = "follower_free";
-    const PAIRED_ID: &str = "follower_paired";
+async fn a_command_is_judged_only_while_its_slot_holds_a_device() {
+    const FREE_ID: &str = "leader_free";
+    const LINKED_ID: &str = "leader_linked";
     let started = start_core_node_with_topic_monitor(TOPIC_INTERVAL).await;
-    let pairing_dir = TempDir::new().expect("pairing dir");
-    let pairing_path = pairing_dir.path().join("arm_link.json5");
-    std::fs::write(&pairing_path, ARM_LINK_PAIRING).expect("write the pairing");
+    let contract_dir = TempDir::new().expect("contract dir");
+    let contract_path = contract_dir.path().join("joint_link.json5");
+    std::fs::write(&contract_path, JOINT_LINK).expect("write the contract");
     TestPackagesCache::new()
-        .pairing_fs_entry("arm_link", "v1", &pairing_path, ARM_LINK_PAIRING)
+        .contract_fs_entry("joint_link", "v1", &contract_path, JOINT_LINK)
         .write(&started.peppy_dirs);
 
-    let _leader_dir = add_node(
+    let implements = r#"implements: [{ name: "joint_link", tag: "v1", link_id: "arm" }]"#;
+    let follower = joint_link_manifest(FOLLOWER, implements, "arm", "states", "setpoints");
+    let _follower_dir = add_node(&started, &follower).await;
+    let _follower_probes = mocks(&started, FOLLOWER, FOLLOWER_ID).await;
+    let _follower_admits = follower_answers(
         &started,
-        &arm_link_manifest(LEADER, "leader", "setpoints", "state"),
+        ServiceId::WriteAdmission,
+        WriteAdmissionResponse(Ok(())).encode(),
     )
     .await;
-    let _leader_probes = mocks(&started, LEADER, LEADER_ID).await;
-    let _leader_pairs = takes_its_peers(&started, LEADER, LEADER_ID).await;
-    run(&started, LEADER, LEADER_ID, never()).await;
+    let _follower_turns =
+        follower_answers(&started, ServiceId::EndpointUpdate, LinkAck.encode()).await;
+    run(&started, FOLLOWER, FOLLOWER_ID, never()).await;
 
-    let _follower_dir = add_node(
-        &started,
-        &arm_link_manifest(FOLLOWER, "follower", "state", "setpoints"),
-    )
-    .await;
-    // Each follower answers with no publisher: it publishes nothing.
-    let followers = ScriptedNode::default();
-    let _free_probes = mocks(&started, FOLLOWER, FREE_ID).await;
-    let _free_stats = followers.serve(&started, FOLLOWER, FREE_ID).await;
-    run(&started, FOLLOWER, FREE_ID, never()).await;
-    let _paired_probes = mocks(&started, FOLLOWER, PAIRED_ID).await;
-    let _paired_stats = followers.serve(&started, FOLLOWER, PAIRED_ID).await;
-    let _paired_pairs = takes_its_peers(&started, FOLLOWER, PAIRED_ID).await;
-    send_node_run_goal_and_wait(
-        &started.caller_handle,
-        &started.core_node_name,
-        node_run_goal(
-            default_instance_plan(PAIRED_ID),
-            FOLLOWER,
-            TEST_NODE_TAG,
-            &TIMEOUTS,
-        )
-        .with_requested_pairs(BTreeMap::from([(
-            "link".to_owned(),
-            vec![PairTarget {
-                peer: ProducerRef::new(&started.core_node_name, LEADER_ID),
-                peer_link_id: Some("link".to_owned()),
-                remote_peer: None,
-            }],
-        )])),
-        &TIMEOUTS,
-    )
-    .await
-    .expect("node_run completes")
-    .end
-    .completed();
+    let depends_on = format!(
+        r#"depends_on: {{ contracts: [{{
+            name: "joint_link", tag: "v1", link_id: "{LEADER_SLOT}",
+            cardinality: "zero_or_more", write_access: "while_linked",
+        }}] }}"#
+    );
+    let leader = joint_link_manifest(LEADER, &depends_on, LEADER_SLOT, "setpoints", "states");
+    let _leader_dir = add_node(&started, &leader).await;
+    // Each leader answers with no publisher: it publishes nothing.
+    let leaders = ScriptedNode::default();
+    let device = ProducerRef::new(&started.core_node_name, FOLLOWER_ID)
+        .at("arm".parse().expect("an endpoint"));
+    let mut mocked = Vec::new();
+    for (id, devices) in [
+        (FREE_ID, BoundProducers::default()),
+        (LINKED_ID, BoundProducers::from(device.clone())),
+    ] {
+        mocked.push((
+            mocks(&started, LEADER, id).await,
+            leaders.serve(&started, LEADER, id).await,
+        ));
+        let plan = NodeInstancePlan {
+            slot_bindings: SlotBindings::from([(LEADER_SLOT.to_owned(), devices)]),
+            ..default_instance_plan(id)
+        };
+        run_plan(&started, LEADER, plan, never())
+            .await
+            .expect("node_run completes")
+            .completed();
+    }
 
-    // The monitors of the leader and of the two followers.
+    // The monitors of the follower and of the two leaders.
     for second in 0..8 {
         wait_for_monitors(&started, 3).await;
-        followers.set(NodeTopicStatsResponse {
+        leaders.set(NodeTopicStatsResponse {
             taken_at_ns: second * SECOND_NS,
             publishers: Vec::new(),
             subscriptions: Vec::new(),
@@ -1130,33 +1129,29 @@ async fn a_pairing_topic_is_judged_only_while_its_slot_holds_a_peer() {
     let free = serialized(&started, FREE_ID);
     assert_eq!(free.flagged_topics, Vec::new());
     assert_eq!(free.health(), Some(InstanceHealth::Healthy));
-    let state_to_the_leader = format!(
-        "state (pairing arm_link:v1) to {LEADER_ID}@{}",
+    let setpoints_to_the_follower = format!(
+        "setpoints (contract joint_link:v1) to {FOLLOWER_ID}/arm@{}",
         started.core_node_name
     );
     assert_eq!(
-        serialized(&started, PAIRED_ID).flagged_topics,
+        serialized(&started, LINKED_ID).flagged_topics,
         vec![FlaggedTopic {
-            topic: state_to_the_leader,
+            topic: setpoints_to_the_follower,
             declared_hz: hertz(250.0),
             measured_hz: MeasuredHz::ZERO,
         }]
     );
 
     let topics = poll_core_node(&started, &StackTopicsRequest::new()).await;
-    let pairing_topics: Vec<(&str, Option<ProducerRef>)> = topics
+    let commands: Vec<(&str, Option<ProducerRef>)> = topics
         .published
         .iter()
-        .filter(|topic| topic.name.owner_kind == TopicOwnerKind::Pairing)
-        .map(|topic| (topic.instance_id.as_str(), topic.to_peer.clone()))
+        .filter(|topic| topic.name.topic == "setpoints")
+        .map(|topic| (topic.instance_id.as_str(), topic.to_device.clone()))
         .collect();
     assert_eq!(
-        pairing_topics,
-        vec![(
-            PAIRED_ID,
-            Some(ProducerRef::new(&started.core_node_name, LEADER_ID))
-        )],
-        "the key of the pair, and none for the follower with no peer; the node of the leader \
-         gives no measurement"
+        commands,
+        vec![(LINKED_ID, Some(device))],
+        "the key of the link, and none for the leader with no device"
     );
 }

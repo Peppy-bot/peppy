@@ -1,85 +1,84 @@
 import asyncio
-import logging
+from dataclasses import dataclass
 
 from peppygen import NodeBuilder, NodeRunner, clock
-from peppygen.paired_topics.controller import joint_commands, joint_states
+from peppygen.consumed_topics.joints import joint_commands
+from peppygen.emitted_topics.joints import joint_states
 from peppygen.parameters import Parameters
+from peppylib import Turn
 
-logger = logging.getLogger(__name__)
+PERIOD_S = 0.01
 
-# `robot_arm` plays the `arm` role of the `arm_link` pairing. Both
-# directions of its `controller` slot live under
-# `peppygen.paired_topics.controller`: it consumes `joint_commands` from and emits
-# `joint_states` to whichever single controller instance is currently
-# paired on the slot. Unpaired, the subscription stays silent and
-# publishes go nowhere; the code does not change either way.
+# `robot_arm` implements `arm_link`: it emits `joint_states` to every consumer,
+# and takes `joint_commands` from the one consumer that has the write access.
 
 
-async def handle_commands(node_runner: NodeRunner, instance_clock: clock.PeppyClock):
-    # Declare the publisher once, then publish each state on it.
-    try:
-        publisher = await joint_states.declare_publisher(node_runner)
-    except Exception:
-        logger.exception("Failed to declare joint_states publisher")
-        return
+@dataclass
+class Commanded:
+    turn: Turn
+    target_positions: list[float]
+    max_velocity: float
 
-    # Subscribing while unpaired is legal: the held subscription yields
-    # nothing until a controller pairs, then only that controller's messages.
-    try:
-        subscription = await joint_commands.subscribe(node_runner)
-    except Exception:
-        logger.exception("Failed to subscribe to joint_commands")
-        return
 
-    # Optional: block until a controller is paired and log who it is.
-    try:
-        peer = await joint_commands.wait_paired(node_runner)
-        print(
-            f"paired with controller {peer.producer.core_node}/{peer.producer.instance_id}"
-        )
-    except Exception:
-        logger.exception("Failed to wait for a paired controller")
-        return
+class Arm:
+    def __init__(self) -> None:
+        self.positions = [0.0, 0.0, 0.0]
+        self.commanded: Commanded | None = None
 
-    # At once on a wall binding; at the first tick on a simulated domain.
-    await instance_clock.started()
-    while True:
-        try:
-            received = await subscription.next()
-        except Exception:
-            # Log the failure, then pause before retrying so a persistent
-            # receive error does not spin the loop at full speed.
-            logger.exception("Error receiving joint command")
-            await asyncio.sleep(1.0)
-            continue
+    async def follow_commands(self, node_runner: NodeRunner) -> None:
+        async for turn, command in await joint_commands.subscribe(node_runner):
+            if self.commanded is None or self.commanded.turn != turn:
+                print(f"{turn.writer} commands the arm")
+            self.commanded = Commanded(
+                turn, command.target_positions, command.max_velocity
+            )
 
-        if received is None:
-            break  # subscription closed
-        peer, command = received
+    def move_joints(self) -> list[float]:
+        """Moves the joints for one control period, and answers their
+        velocities."""
+        commanded = self.commanded
+        if commanded is None:
+            return [0.0, 0.0, 0.0]
+        # `None` once the turn ended, so the arm stops where it is even if the
+        # last command of the writer is still far.
+        permit = commanded.turn.try_apply()
+        if permit is None:
+            return [0.0, 0.0, 0.0]
+        with permit:
+            reach = commanded.max_velocity * PERIOD_S
+            steps = [
+                max(-reach, min(reach, target - position))
+                for target, position in zip(commanded.target_positions, self.positions)
+            ]
+            self.positions = [
+                position + step for position, step in zip(self.positions, steps)
+            ]
+        return [step / PERIOD_S for step in steps]
 
-        # `peer` is always the paired controller's identity.
-        print(
-            f"command from {peer.producer.core_node}/{peer.producer.instance_id}: "
-            f"target={command.target_positions} max_vel={command.max_velocity}"
-        )
-
-        # Drive the joints, then report the resulting state back to the
-        # paired controller.
-        try:
-            await publisher.publish(
+    async def control(
+        self, node_runner: NodeRunner, instance_clock: clock.PeppyClock
+    ) -> None:
+        states = await joint_states.declare_publisher(node_runner)
+        # At once on a wall binding; at the first tick on a simulated domain.
+        await instance_clock.started()
+        steps = instance_clock.steps(PERIOD_S)
+        while True:
+            await steps.next_step()
+            velocities = self.move_joints()
+            await states.publish(
                 joint_states.build_message(
-                    command.target_positions,
-                    [0.0, 0.0, 0.0],
-                    instance_clock.now(),
+                    self.positions, velocities, instance_clock.now()
                 )
             )
-        except Exception:
-            logger.exception("Failed to publish joint state")
 
 
 async def setup(_params: Parameters, node_runner: NodeRunner) -> list[asyncio.Task]:
     instance_clock = await clock.init(node_runner)
-    return [asyncio.create_task(handle_commands(node_runner, instance_clock))]
+    arm = Arm()
+    return [
+        asyncio.create_task(arm.follow_commands(node_runner)),
+        asyncio.create_task(arm.control(node_runner, instance_clock)),
+    ]
 
 
 def main():

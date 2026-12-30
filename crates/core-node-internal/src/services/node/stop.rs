@@ -7,8 +7,8 @@ use core_node_api::ServiceId;
 use core_node_api::encoding::{NodeStopRequest, NodeStopResponse};
 use core_node_api::names;
 use node_stack::{
-    EntityHandle, GUEST_FORCE_KILL_BUDGET, InstanceState, KeptRelations, NodeEntity, NodeStack,
-    ProcessClaim, ReplyBounds, SlotRemoval, StartingClaim, TrackedNodeInstance, kill_guest_groups,
+    EntityHandle, GUEST_FORCE_KILL_BUDGET, InstanceState, NodeEntity, NodeStack, ProcessClaim,
+    ReplyBounds, SlotRemoval, StartingClaim, TrackedNodeInstance, kill_guest_groups,
     kill_process_group, terminate_process_group,
 };
 use peppylib::MessengerHandle;
@@ -147,10 +147,10 @@ async fn handle_node_stop_request_inner(
         }
     };
 
-    let (kept, response) = loop {
+    let (watchers, response) = loop {
         match act_on_slot(&node_stack, &instance_id).await {
             SlotStep::Refused(refusal) => return Err(refusal.failure(&instance_id)),
-            SlotStep::Cleared(kept) => break (Some(kept), NodeStopResponse::graceful()),
+            SlotStep::Cleared(watchers) => break (Some(watchers), NodeStopResponse::graceful()),
             SlotStep::Stop { pid, entity } => {
                 break stop_process(
                     messenger,
@@ -169,9 +169,9 @@ async fn handle_node_stop_request_inner(
 
     // This stop tears down only what its claim took: a slot it removed, or a
     // start it claimed, once that start's abort ended it.
-    if let Some(kept) = kept {
+    if let Some(watchers) = watchers {
         relationships
-            .tear_down_instance(instance_id.as_str(), kept)
+            .tear_down_instance(instance_id.as_str(), watchers)
             .await;
     }
     Ok(response)
@@ -179,8 +179,8 @@ async fn handle_node_stop_request_inner(
 
 /// Stops the process `pid` (`None` for a fixture slot) of `instance_id` of
 /// `entity_handle`, whose slot this stop or another stop path claimed, then
-/// removes the slot through [`NodeEntity::claim_and_remove`], returning what
-/// the removed slot kept of its relations and the answer. Nothing is removed
+/// removes the slot through [`NodeEntity::claim_and_remove`], returning the
+/// watchers of the removed slot and the answer. Nothing is removed
 /// when another stop path removed the slot meanwhile, or a new run under the
 /// id runs its own process.
 async fn stop_process(
@@ -191,7 +191,7 @@ async fn stop_process(
     instance_id: &Name,
     pid: Option<u32>,
     entity_handle: &EntityHandle,
-) -> (Option<KeptRelations>, NodeStopResponse) {
+) -> (Option<Vec<String>>, NodeStopResponse) {
     // Resolve everything we need from the entity up front, under a short-lived
     // read lock that is NOT held across any await. The slot was claimed before
     // this, so its exit watcher leaves the exit to the stop paths.
@@ -215,8 +215,8 @@ async fn stop_process(
 
     // Process is gone (properly or improperly): finalize the registry
     // removal; the handler tears the instance down.
-    let kept = match NodeEntity::claim_and_remove(entity_handle, instance_id, pid) {
-        SlotRemoval::Removed(kept) => Some(kept),
+    let watchers = match NodeEntity::claim_and_remove(entity_handle, instance_id, pid) {
+        SlotRemoval::Removed { watchers } => Some(watchers),
         SlotRemoval::Left(_) | SlotRemoval::Untracked => None,
     };
 
@@ -226,15 +226,15 @@ async fn stop_process(
         StopOutcome::ForceKilled => NodeStopResponse::forced(),
         StopOutcome::Graceful | StopOutcome::NoProcess => NodeStopResponse::graceful(),
     };
-    (kept, response)
+    (watchers, response)
 }
 
 /// What a stop does with the slot it read under the id.
 enum SlotStep {
     /// The stop is refused.
     Refused(Refusal),
-    /// The slot is gone, claimed with the relations it kept.
-    Cleared(KeptRelations),
+    /// The slot is gone, claimed with its watchers.
+    Cleared(Vec<String>),
     /// The running instance this stop or another stop path claimed is
     /// stopped: its process `pid`, `None` for a fixture slot without one.
     Stop {
@@ -272,9 +272,9 @@ async fn act_on_slot(node_stack: &NodeStack, instance_id: &Name) -> SlotStep {
         InstanceState::Starting => {
             let claim = entity_handle.read().claim_starting(instance_id);
             match claim {
-                StartingClaim::Claimed(kept) => {
+                StartingClaim::Claimed { watchers } => {
                     match wait_for_claimed_start(node_stack, instance_id).await {
-                        ClaimedStart::Ended => SlotStep::Cleared(kept),
+                        ClaimedStart::Ended => SlotStep::Cleared(watchers),
                         ClaimedStart::Committed { pid } => SlotStep::Stop {
                             pid,
                             entity: entity_handle,
@@ -308,7 +308,7 @@ fn claim_running(entity_handle: EntityHandle, instance_id: &Name, pid: u32) -> S
 /// slot that started one meanwhile is read again.
 fn clear_without_process(entity_handle: &EntityHandle, instance_id: &Name) -> SlotStep {
     match NodeEntity::claim_and_remove(entity_handle, instance_id, None) {
-        SlotRemoval::Removed(kept) => SlotStep::Cleared(kept),
+        SlotRemoval::Removed { watchers } => SlotStep::Cleared(watchers),
         SlotRemoval::Left(_) | SlotRemoval::Untracked => SlotStep::ReadAgain,
     }
 }
@@ -709,8 +709,8 @@ async fn terminate_failed_container_instances_best_effort(doomed: &[&DoomedInsta
     }
 }
 
-/// Removes a stopped instance from the entity's registry, returning what
-/// its slot kept of its relations (nothing for an untracked one). Called
+/// Removes a stopped instance from the entity's registry, returning the
+/// watchers of its slot (none for an untracked one). Called
 /// only after the OS process, when there was one, has been confirmed
 /// terminated.
 fn remove_instance_from_registry(
@@ -718,13 +718,13 @@ fn remove_instance_from_registry(
     node_name: &str,
     node_tag: &str,
     instance_id: &Name,
-) -> KeptRelations {
+) -> Vec<String> {
     let Some(handle) = node_stack.find(node_name, node_tag) else {
-        return KeptRelations::default();
+        return Vec::new();
     };
     let mut guard = handle.write();
-    if let Some(kept) = guard.stop_instance(instance_id) {
-        return kept;
+    if let Some(watchers) = guard.stop_instance(instance_id) {
+        return watchers;
     }
     let starting = guard
         .instance(instance_id)
@@ -745,7 +745,7 @@ fn remove_instance_from_registry(
             node_tag
         );
     }
-    KeptRelations::default()
+    Vec::new()
 }
 
 /// Cooperative-then-force stop of the given running instances of one entity,
@@ -760,7 +760,7 @@ fn remove_instance_from_registry(
 /// together: every cooperative shutdown is sent concurrently and the instances
 /// share ONE grace budget, so an overwrite of an entity with several stuck
 /// instances costs one grace window, not one per instance. Returns only once
-/// every process is gone, with what each removed slot kept of its relations.
+/// every process is gone, with the watchers of each removed slot.
 /// Infallible.
 pub(crate) async fn stop_instances(
     messenger: &MessengerHandle,
@@ -770,7 +770,7 @@ pub(crate) async fn stop_instances(
     node_name: &str,
     node_tag: &str,
     instance_ids: &[Name],
-) -> BTreeMap<Name, KeptRelations> {
+) -> BTreeMap<Name, Vec<String>> {
     if instance_ids.is_empty() {
         return BTreeMap::new();
     }
@@ -872,9 +872,8 @@ pub(crate) fn named_instances<'a>(
 }
 
 /// Stops one instance of [`named_instances`]: the instance the stack holds,
-/// then its entries in the relationship registries with what its removed
-/// slot kept of its relations, where a start that never came still
-/// registered it.
+/// then its entries in the relationship registries with the watchers
+/// of its removed slot, where a start that never came still registered it.
 pub(crate) async fn stop_named_instance(
     messenger: &MessengerHandle,
     core_node: &str,
@@ -883,7 +882,7 @@ pub(crate) async fn stop_named_instance(
     relationships: &RelationshipCoordinators,
     instance: &NamedInstance<'_>,
 ) {
-    let kept = match &instance.node {
+    let watchers = match &instance.node {
         Some((name, tag)) => stop_instances(
             messenger,
             core_node,
@@ -896,16 +895,16 @@ pub(crate) async fn stop_named_instance(
         .await
         .remove(instance.id)
         .unwrap_or_default(),
-        None => KeptRelations::default(),
+        None => Vec::new(),
     };
     relationships
-        .tear_down_instance(instance.id.as_str(), kept)
+        .tear_down_instance(instance.id.as_str(), watchers)
         .await;
 }
 
 /// Cooperative-then-force stop of `doomed` (see [`force_stop_instances`]),
-/// then removal of each from the stack, returning what each removed slot
-/// kept of its relations. Once a process is gone the stack must
+/// then removal of each from the stack, returning the watchers of each
+/// removed slot. Once a process is gone the stack must
 /// not keep tracking its pid: the stack's drop signals every pid it still
 /// holds, and a pid whose process exited could be reused.
 async fn force_stop_and_forget(
@@ -914,7 +913,7 @@ async fn force_stop_and_forget(
     core_instance_id: &str,
     node_stack: &NodeStack,
     doomed: &[DoomedInstance],
-) -> BTreeMap<Name, KeptRelations> {
+) -> BTreeMap<Name, Vec<String>> {
     force_stop_instances(
         messenger,
         core_node_node,
@@ -930,13 +929,13 @@ async fn force_stop_and_forget(
     doomed
         .iter()
         .map(|d| {
-            let kept = remove_instance_from_registry(
+            let watchers = remove_instance_from_registry(
                 node_stack,
                 &d.node_name,
                 &d.node_tag,
                 &d.instance_id,
             );
-            (d.instance_id.clone(), kept)
+            (d.instance_id.clone(), watchers)
         })
         .collect()
 }
@@ -958,14 +957,9 @@ fn force_stop_bound(shutdown_grace: Duration) -> Duration {
 /// in flight, has forked: a running instance's force phase and the notice of
 /// its end to the daemons its relations name. A restart's start the stop
 /// cancels ends within its readers' bound and its in-VM kill, which the reap
-/// and the in-VM kill cover. Outside the bound: the dissolve of its pairs and
-/// the source-down update of its observers wait for the pairing and
-/// observation coordinators, which a delivery in progress on this daemon
-/// holds across its peers' answers; a local peer that does not answer its
-/// pair's dissolve, or a local observer its source-down update, adds its own
-/// wait; and a stop that meets a start committing polls once more. The
-/// bound is a daemon's on the reply bounds it runs with,
-/// [`ReplyBounds::DEFAULT`].
+/// and the in-VM kill cover. Outside the bound: a stop that meets a start
+/// committing polls once more. The bound is a daemon's on the reply bounds it
+/// runs with, [`ReplyBounds::DEFAULT`].
 pub fn node_stop_bound(shutdown_grace: Duration) -> Duration {
     force_stop_bound(shutdown_grace) + ReplyBounds::DEFAULT.notify
 }

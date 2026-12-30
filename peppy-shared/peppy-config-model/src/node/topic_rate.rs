@@ -2,8 +2,8 @@
 //!
 //! A `topics.emits` entry declares its rate as `rate_hz`: a number of hertz,
 //! or `${parameters:<name>}`, the parameter of the node that holds the rate.
-//! A contract and a pairing document declare the rate of a topic as a number
-//! ([`RateHz`]): they have no parameters.
+//! A contract declares the rate of a topic as a number ([`RateHz`]): it has no
+//! parameters.
 
 use crate::common::{AnyType, ParameterSchema, ParameterSpec, resolve_parameter_path};
 use crate::internal::rate::{RateHz, WrittenRate};

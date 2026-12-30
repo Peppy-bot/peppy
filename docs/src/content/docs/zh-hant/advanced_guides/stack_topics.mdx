@@ -45,7 +45,7 @@ flagged: joint_state (contract arm:v1) from arm_1@core_a to viewer_1@core_b: som
 
 每個主題會為每一個接收它的執行個體列出獨立一列；如果沒有任何執行個體接收，則列出 `TO` 為 `-` 的單一列。各列依主題名稱排序。即使某個生產者已經停止，或隨其所在機器離開聯邦，訂閱者仍會保留該生產者的計數，但表格不會為它顯示資料列：一列資料需要所屬核心節點的守護程式仍在執行該生產者。
 
-- **`TOPIC`**：主題名稱。屬於[契約](/zh-hant/advanced_guides/contract_implementation/)或[配對](/zh-hant/advanced_guides/pairing/)的主題會在第二行列出所屬文件，配對主題更會在第三行列出對應的對等端。當主題低於宣告速率時，名稱會以黃色顯示。
+- **`TOPIC`**：主題名稱。屬於[契約](/zh-hant/advanced_guides/contract_implementation/)或[配對](/zh-hant/advanced_guides/two_way_contracts/)的主題會在第二行列出所屬文件，配對主題更會在第三行列出對應的對等端。當主題低於宣告速率時，名稱會以黃色顯示。
 - **`FROM`** / **`TO`**：發佈該主題的執行個體與接收它的執行個體，皆附帶所屬核心節點名稱。
 - **`DECLARED`**：主題必須維持的速率（參閱[宣告主題的速率](#declaring-the-rate-of-a-topic)）；若未宣告則顯示 `-`。
 - **`PUBLISHED`**：生產者的實際發佈速率。其下方的 `below rate` 表示主題低於宣告速率。
@@ -81,7 +81,7 @@ interfaces: {
 },
 ```
 
-[契約](/zh-hant/advanced_guides/contract_implementation/#1-the-contract-document)與[配對](/zh-hant/advanced_guides/pairing/#define-the-pairing)也以相同方式在其 `topics` 清單的主題上宣告速率：之後每個發出該主題的節點都會繼承此速率。
+[契約](/zh-hant/advanced_guides/contract_implementation/#1-the-contract-document)與[配對](/zh-hant/advanced_guides/two_way_contracts/)也以相同方式在其 `topics` 清單的主題上宣告速率：之後每個發出該主題的節點都會繼承此速率。
 
 當速率取決於具體裝置或部署環境時，有三個層級可以覆寫文件的預設速率，優先權由低到高如下：
 

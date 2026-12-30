@@ -12,8 +12,6 @@ mod node_build;
 mod node_free;
 mod node_info;
 mod node_init;
-mod node_observe;
-mod node_pair;
 mod node_remove;
 mod node_restart;
 mod node_run;

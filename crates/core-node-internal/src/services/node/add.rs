@@ -1691,7 +1691,7 @@ fn check_dependencies_present(
     }
 }
 
-/// The contract and pairing documents an add generates the node's code
+/// The contract documents an add generates the node's code
 /// from, read by their pins. A goal carrying pins fixes which bytes its
 /// documents are: the launch (or the resolve-ref lowering) decided them once,
 /// and this machine's own cache picks must not override that. A goal without

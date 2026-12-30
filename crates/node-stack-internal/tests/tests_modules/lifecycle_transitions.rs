@@ -699,10 +699,6 @@ async fn build_sensor_from(
 }
 
 /// [`build_sensor_from`] for a build that may fail.
-#[expect(
-    clippy::result_large_err,
-    reason = "`NodeStackError` is the error of `NodeEntity::build`, which the library keeps large"
-)]
 async fn try_build_sensor_from(
     h: &BuildHarness,
     config: config::node::NodeConfig,

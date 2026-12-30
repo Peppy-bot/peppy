@@ -17,16 +17,17 @@
 
 use crate::services::repo::cache::{
     ContractCacheEntry, DeclaredLinks, EntryOrigin, LauncherCacheEntry, McpExposureCacheEntry,
-    NodeCacheEntry, PairingCacheEntry, RepoItems,
+    NodeCacheEntry, RepoItems,
 };
 use crate::services::repo::descriptions::CachedDescriptions;
 use crate::services::repo::refresh::RepoReadFailure;
+use config::consts::PAIRING_REPLACEMENT;
 use config::node::NodeConfigParser;
-use config::schema::PeppySchema;
+use config::schema::{PAIRING_TAG, PeppySchema};
+use config::{ConfigError, ParsingError};
 use core_node_api::encoding::{ReadRef, RepoItemKind};
 use daemon_config::launcher::PeppyLauncherParser;
 use daemon_config::mcp_exposure::PeppyMcpExposureParser;
-use daemon_config::pairing::PeppyPairingParser;
 use daemon_config::repository::{
     DeclaredItem, GitCommit, ItemName, ItemTag, ManifestFingerprint, PeppyRepositoryIndexParser,
     RepoRelativePath, RepositoryIndex,
@@ -67,6 +68,7 @@ pub(crate) struct WalkedItem {
 }
 
 /// Items found by walking one repository's working tree.
+#[derive(Default)]
 pub(crate) struct WalkResult {
     pub items: Vec<WalkedItem>,
     /// Identities claimed by more than one manifest in this repository.
@@ -77,6 +79,11 @@ pub(crate) struct WalkResult {
     /// They declare no item and never enter an index; a check that must
     /// not let a broken document pass unnoticed reads them from here.
     pub malformed: Vec<MalformedDocument>,
+    /// Repository-relative paths of the documents that use pairings: the
+    /// `pairing/v1` documents and the node manifests with a pairing section.
+    /// Non-empty means the author has to rewrite them, so generation refuses
+    /// rather than leaving their items out of the index.
+    pub uses_pairings: Vec<String>,
 }
 
 /// A `.json5` file whose schema tag names a kind it fails to parse as.
@@ -168,8 +175,7 @@ pub(crate) fn kind_rank(kind: RepoItemKind) -> u8 {
         RepoItemKind::Node => 0,
         RepoItemKind::Launcher => 1,
         RepoItemKind::Contract => 2,
-        RepoItemKind::Pairing => 3,
-        RepoItemKind::McpExposure => 4,
+        RepoItemKind::McpExposure => 3,
     }
 }
 
@@ -188,9 +194,8 @@ pub(crate) struct PublishedItem {
 }
 
 /// What the parse of a document records beyond its identity, which its
-/// kind decides: the contract and pairing links of a node, and the
-/// descriptions of every kind but an MCP exposure, whose text is not a
-/// description.
+/// kind decides: the contract links of a node, and the descriptions of every
+/// kind but an MCP exposure, whose text is not a description.
 #[derive(Debug)]
 pub(crate) enum DeclaredContent {
     Node {
@@ -203,9 +208,6 @@ pub(crate) enum DeclaredContent {
     Contract {
         descriptions: CachedDescriptions,
     },
-    Pairing {
-        descriptions: CachedDescriptions,
-    },
     McpExposure,
 }
 
@@ -216,7 +218,6 @@ impl DeclaredContent {
             Self::Node { .. } => RepoItemKind::Node,
             Self::Launcher { .. } => RepoItemKind::Launcher,
             Self::Contract { .. } => RepoItemKind::Contract,
-            Self::Pairing { .. } => RepoItemKind::Pairing,
             Self::McpExposure => RepoItemKind::McpExposure,
         }
     }
@@ -356,7 +357,7 @@ pub(crate) fn read_published_items(
     Err(contradictory(problems.join("; ")))
 }
 
-/// Turns published items into the five cache-entry vectors.
+/// Turns published items into the four cache-entry vectors.
 ///
 /// The one place an identity crosses from what a repository declares into
 /// what a machine caches, so the two cannot disagree about which field
@@ -364,7 +365,7 @@ pub(crate) fn read_published_items(
 pub(crate) fn build_cache_entries(items: Vec<PublishedItem>) -> Result<RepoItems, String> {
     let mut built = RepoItems::default();
     for item in items {
-        // A tag is present for exactly the four tagged kinds, because the
+        // A tag is present for exactly the three tagged kinds, because the
         // index nests those under one and launchers one level less deep.
         // Spelling the mismatch out keeps the conversion total rather than
         // resting the invariant on a panic.
@@ -404,14 +405,6 @@ pub(crate) fn build_cache_entries(items: Vec<PublishedItem>) -> Result<RepoItems
                     repo_id: 0,
                 });
             }
-            DeclaredContent::Pairing { descriptions } => built.pairings.push(PairingCacheEntry {
-                tag: tagged(item.tag, &item.name)?,
-                pairing_name: item.name,
-                sha256: item.sha256,
-                origin: item.origin,
-                descriptions,
-                repo_id: 0,
-            }),
             DeclaredContent::McpExposure => built.mcp_exposures.push(McpExposureCacheEntry {
                 tag: tagged(item.tag, &item.name)?,
                 exposure_name: item.name,
@@ -445,6 +438,11 @@ pub enum IndexError {
     /// while the item is invisible to peppy.
     #[error("{0}")]
     Unrepresentable(String),
+    #[error(
+        "Peppy has no pairings, and these documents use them:{}\nFor each of them, {PAIRING_REPLACEMENT}",
+        daemon_config::format_bulleted(.0)
+    )]
+    UsesPairings(Vec<String>),
     /// A composed launcher that cannot deliver what it declares: a missing
     /// or malformed fragment, an option that does not provide its axis's
     /// interface, or a legal selection that does not flatten. Author-time,
@@ -519,6 +517,9 @@ impl std::fmt::Display for IndexDrift {
 /// Walks `root` and produces the index it should contain.
 pub(crate) fn generate_repository_index(root: &Path) -> Result<RepositoryIndex, IndexError> {
     let walked = walk_directory(root);
+    if !walked.uses_pairings.is_empty() {
+        return Err(IndexError::UsesPairings(walked.uses_pairings));
+    }
     if !walked.conflicts.is_empty() {
         return Err(IndexError::ContestedIdentity(walked.conflicts));
     }
@@ -639,6 +640,25 @@ struct Declaration {
     content: DeclaredContent,
 }
 
+/// Why a document does not declare an item of the kind it is read as.
+#[derive(Debug, thiserror::Error)]
+enum DeclarationError {
+    /// A node manifest with a pairing section.
+    #[error(transparent)]
+    UsesPairings(ConfigError),
+    #[error("{0}")]
+    Unusable(String),
+}
+
+impl From<ConfigError> for DeclarationError {
+    fn from(error: ConfigError) -> Self {
+        match error {
+            ConfigError::Parsing(ParsingError::PairingSection { .. }) => Self::UsesPairings(error),
+            other => Self::Unusable(other.to_string()),
+        }
+    }
+}
+
 /// The declaration a document makes when read as `kind`: its `(name, tag)`,
 /// with an empty tag for a launcher, plus what it records beyond them.
 ///
@@ -649,10 +669,14 @@ struct Declaration {
 /// disagree. `Err` carries why the file is not a usable `kind`: it does not
 /// parse as one, carries a `peppy_schema` that is not this kind's, or (for a
 /// launcher) has no usable file stem to take a name from.
-fn declaration_of(kind: RepoItemKind, content: &str, path: &Path) -> Result<Declaration, String> {
+fn declaration_of(
+    kind: RepoItemKind,
+    content: &str,
+    path: &Path,
+) -> Result<Declaration, DeclarationError> {
     match kind {
         RepoItemKind::Node => {
-            let parsed = NodeConfigParser::from_content(content).map_err(|e| e.to_string())?;
+            let parsed = NodeConfigParser::from_content(content)?;
             Ok(Declaration {
                 name: parsed.manifest.name.as_str().to_owned(),
                 tag: parsed.manifest.tag.clone(),
@@ -663,9 +687,10 @@ fn declaration_of(kind: RepoItemKind, content: &str, path: &Path) -> Result<Decl
             })
         }
         RepoItemKind::Launcher => {
-            let parsed = PeppyLauncherParser::from_content(content).map_err(|e| e.to_string())?;
+            let parsed = PeppyLauncherParser::from_content(content)
+                .map_err(|e| DeclarationError::Unusable(e.to_string()))?;
             if parsed.peppy_schema != PeppySchema::LauncherV1 {
-                return Err("wrong schema tag".to_owned());
+                return Err(DeclarationError::Unusable("wrong schema tag".to_owned()));
             }
             // Launcher name = basename without `.json5` (launcher documents
             // carry no manifest name). This matches `resolve_launcher_path`,
@@ -675,7 +700,7 @@ fn declaration_of(kind: RepoItemKind, content: &str, path: &Path) -> Result<Decl
                 .file_stem()
                 .and_then(|s| s.to_str())
                 .filter(|stem| !stem.is_empty())
-                .ok_or_else(|| "has no usable file stem".to_owned())?;
+                .ok_or_else(|| DeclarationError::Unusable("has no usable file stem".to_owned()))?;
             Ok(Declaration {
                 name: stem.to_owned(),
                 tag: String::new(),
@@ -685,7 +710,8 @@ fn declaration_of(kind: RepoItemKind, content: &str, path: &Path) -> Result<Decl
             })
         }
         RepoItemKind::Contract => {
-            let parsed = PeppyContractParser::from_content(content).map_err(|e| e.to_string())?;
+            let parsed = PeppyContractParser::from_content(content)
+                .map_err(|e| DeclarationError::Unusable(e.to_string()))?;
             Ok(Declaration {
                 name: parsed.manifest.name.as_str().to_owned(),
                 tag: parsed.manifest.tag.clone(),
@@ -694,19 +720,9 @@ fn declaration_of(kind: RepoItemKind, content: &str, path: &Path) -> Result<Decl
                 },
             })
         }
-        RepoItemKind::Pairing => {
-            let parsed = PeppyPairingParser::from_content(content).map_err(|e| e.to_string())?;
-            Ok(Declaration {
-                name: parsed.manifest.name.as_str().to_owned(),
-                tag: parsed.manifest.tag.clone(),
-                content: DeclaredContent::Pairing {
-                    descriptions: CachedDescriptions::of_pairing(&parsed),
-                },
-            })
-        }
         RepoItemKind::McpExposure => {
-            let parsed =
-                PeppyMcpExposureParser::from_content(content).map_err(|e| e.to_string())?;
+            let parsed = PeppyMcpExposureParser::from_content(content)
+                .map_err(|e| DeclarationError::Unusable(e.to_string()))?;
             Ok(Declaration {
                 name: parsed.manifest.name.as_str().to_owned(),
                 tag: parsed.manifest.tag.clone(),
@@ -872,8 +888,7 @@ pub(crate) fn walk_directory(root: &Path) -> WalkResult {
         .build();
 
     let mut claims = ClaimMap::new();
-    let mut items: Vec<WalkedItem> = Vec::new();
-    let mut malformed: Vec<MalformedDocument> = Vec::new();
+    let mut found = WalkResult::default();
 
     for entry in walker.flatten() {
         let config_path = entry.path();
@@ -892,22 +907,30 @@ pub(crate) fn walk_directory(root: &Path) -> WalkResult {
                 continue;
             }
         };
-        let Some(kind) = peek_peppy_schema(&bytes).and_then(declared_item_kind) else {
+        let Some(tag) = peek_schema_tag(&bytes) else {
+            continue;
+        };
+        let relative_path = config_path
+            .strip_prefix(&root)
+            .map_or_default(|p| p.to_string_lossy().into_owned());
+        if tag == PAIRING_TAG {
+            found.uses_pairings.push(relative_path);
+            continue;
+        }
+        let Some(kind) = PeppySchema::from_tag(&tag).and_then(declared_item_kind) else {
             continue;
         };
         let ctx = EntryContext {
-            root: &root,
             config_path,
+            relative_path,
             bytes: &bytes,
         };
-        collect_item(&ctx, kind, &mut claims, &mut items, &mut malformed);
+        collect_item(ctx, kind, &mut claims, &mut found);
     }
 
-    WalkResult {
-        items,
-        conflicts: conflicts_from_claims(claims),
-        malformed,
-    }
+    found.conflicts = conflicts_from_claims(claims);
+    found.uses_pairings.sort();
+    found
 }
 
 /// The kind of item a document of `schema` declares, or `None` for a
@@ -917,7 +940,6 @@ fn declared_item_kind(schema: PeppySchema) -> Option<RepoItemKind> {
         PeppySchema::NodeV1 => Some(RepoItemKind::Node),
         PeppySchema::LauncherV1 => Some(RepoItemKind::Launcher),
         PeppySchema::ContractV1 => Some(RepoItemKind::Contract),
-        PeppySchema::PairingV1 => Some(RepoItemKind::Pairing),
         PeppySchema::McpExposureV1 => Some(RepoItemKind::McpExposure),
         // The repository's own index declares no item. It is the output of
         // the walk, not an input to it.
@@ -935,13 +957,12 @@ fn has_json5_extension(path: &Path) -> bool {
     path.extension().is_some_and(|ext| ext == "json5")
 }
 
-/// Cheap schema sniff over the raw bytes. Returns `None` when the file
-/// either doesn't declare a `peppy_schema` field or declares one we
-/// don't know about; the caller treats both as "skip silently".
-fn peek_peppy_schema(bytes: &[u8]) -> Option<PeppySchema> {
+/// Cheap schema sniff over the raw bytes: the `peppy_schema` that the file
+/// declares, or `None` when it declares none.
+fn peek_schema_tag(bytes: &[u8]) -> Option<String> {
     #[derive(Deserialize)]
     struct SchemaPeek {
-        peppy_schema: PeppySchema,
+        peppy_schema: String,
     }
     let content = std::str::from_utf8(bytes).ok()?;
     json5::from_str::<SchemaPeek>(content)
@@ -949,12 +970,12 @@ fn peek_peppy_schema(bytes: &[u8]) -> Option<PeppySchema> {
         .map(|p| p.peppy_schema)
 }
 
-/// The file [`collect_item`] reads: where it lies under the walked root,
-/// and its bytes. Bundled so the collector's signature stays on the walk's
-/// own state (claims, items, malformed documents).
+/// The file [`collect_item`] reads: where it lies, also under the walked
+/// root, and its bytes. Bundled so the collector's signature stays on the
+/// walk's own state.
 struct EntryContext<'a> {
-    root: &'a Path,
     config_path: &'a Path,
+    relative_path: String,
     bytes: &'a [u8],
 }
 
@@ -962,27 +983,24 @@ struct EntryContext<'a> {
 /// `kind`, records the claim and pushes the item.
 ///
 /// Every claimant is recorded in `claims`, including the second and later ones
-/// that are not pushed to `out`; the caller turns identities with several
+/// that are not pushed to `found.items`; the caller turns identities with several
 /// claimants into [`RepoConflict`]s and refuses the whole repository. Which
-/// claimant reaches `out` is walk-order dependent and deliberately not relied
+/// claimant reaches the items is walk-order dependent and deliberately not relied
 /// upon.
 ///
 /// A file that does not name a usable identity (non-UTF-8 bytes, a parse
 /// failure, a launcher with no usable stem) is skipped with a debug line
 /// rather than failing the walk: the strict parse in [`declaration_of`] catches
 /// structural problems the cheap schema peek can't, and a repository is free
-/// to hold `.json5` files that declare nothing.
+/// to hold `.json5` files that declare nothing. A node manifest with a
+/// pairing section goes to `found.uses_pairings` instead.
 fn collect_item(
-    ctx: &EntryContext<'_>,
+    ctx: EntryContext<'_>,
     kind: RepoItemKind,
     claims: &mut ClaimMap,
-    out: &mut Vec<WalkedItem>,
-    malformed: &mut Vec<MalformedDocument>,
+    found: &mut WalkResult,
 ) {
-    let relative_path = ctx
-        .config_path
-        .strip_prefix(ctx.root)
-        .map_or_default(|p| p.to_string_lossy().into_owned());
+    let relative_path = ctx.relative_path;
     let mut skip = |reason: String| {
         debug!(
             "Skipping {} .json5 at {}: {}",
@@ -990,7 +1008,7 @@ fn collect_item(
             ctx.config_path.display(),
             reason
         );
-        malformed.push(MalformedDocument {
+        found.malformed.push(MalformedDocument {
             kind,
             path: relative_path.clone(),
             reason,
@@ -1007,8 +1025,12 @@ fn collect_item(
     // a node's links are not carried into the index.
     let Declaration { name, tag, .. } = match declaration_of(kind, content, ctx.config_path) {
         Ok(declaration) => declaration,
-        Err(e) => {
-            skip(e);
+        Err(DeclarationError::UsesPairings(_)) => {
+            found.uses_pairings.push(relative_path);
+            return;
+        }
+        Err(DeclarationError::Unusable(reason)) => {
+            skip(reason);
             return;
         }
     };
@@ -1019,7 +1041,7 @@ fn collect_item(
         return;
     }
 
-    out.push(WalkedItem {
+    found.items.push(WalkedItem {
         kind,
         name,
         tag,
@@ -1084,28 +1106,6 @@ pub(crate) mod test_support {
         body.into_bytes()
     }
 
-    /// Helper: write a minimal valid pairing manifest at `path`.
-    pub(crate) fn write_pairing_json5(path: &Path, name: &str, tag: &str) {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).unwrap();
-        }
-        std::fs::write(
-            path,
-            format!(
-                r#"{{
-  peppy_schema: "pairing/v1",
-  manifest: {{ name: "{name}", tag: "{tag}", description: ["A test pairing."] }},
-  roles: ["leader", "follower"],
-  topics: [
-    {{ emitted_by: "leader", name: "setpoints", description: "A test topic." }},
-    {{ emitted_by: "follower", name: "states", description: "A test topic." }}
-  ]
-}}"#
-            ),
-        )
-        .unwrap();
-    }
-
     /// Helper: write a minimal valid MCP exposure manifest at `path`. The
     /// sha256 pin only has to be well-formed here: the walk extracts the
     /// identity and never resolves the pinned contract.
@@ -1164,8 +1164,8 @@ mod tests {
     }
 
     /// The walk dispatches `.json5` files by `peppy_schema`: a node
-    /// manifest, a launcher, a contract, a pairing and an MCP exposure
-    /// coexisting in the same repository each land under the matching kind.
+    /// manifest, a launcher, a contract and an MCP exposure coexisting in the
+    /// same repository each land under the matching kind.
     #[test]
     fn walk_directory_dispatches_by_schema() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1177,7 +1177,6 @@ mod tests {
             "uvc_camera",
             "v1",
         );
-        write_pairing_json5(&repo.join("robot/joint.json5"), "joint_link", "v1");
         write_mcp_exposure_json5(
             &repo.join("exposures/camera_surface.json5"),
             "camera_surface",
@@ -1192,7 +1191,6 @@ mod tests {
             found(&walked, RepoItemKind::Contract),
             vec!["uvc_camera:v1"]
         );
-        assert_eq!(found(&walked, RepoItemKind::Pairing), vec!["joint_link:v1"]);
         assert_eq!(
             found(&walked, RepoItemKind::McpExposure),
             vec!["camera_surface:v1"]
@@ -1316,27 +1314,27 @@ mod tests {
         assert_eq!(walked.conflicts[0].paths.len(), 2);
     }
 
-    /// Contracts and pairings are contested the same way as nodes, so a
-    /// duplicate in either is caught rather than silently resolved.
+    /// Contracts are contested the same way as nodes, so a duplicate of either
+    /// is caught rather than silently resolved.
     #[test]
-    fn walk_directory_reports_contract_and_pairing_claimed_twice() {
+    fn walk_directory_reports_a_contract_and_a_node_claimed_twice() {
         let tmp = tempfile::tempdir().unwrap();
         let repo = tmp.path().join("contracts-hub");
         write_contract_json5(&repo.join("a/rgb.json5"), "rgb_camera", "v1");
         write_contract_json5(&repo.join("b/rgb.json5"), "rgb_camera", "v1");
-        write_pairing_json5(&repo.join("a/joint.json5"), "joint_link", "v1");
-        write_pairing_json5(&repo.join("b/joint.json5"), "joint_link", "v1");
+        write_node_json5(&repo.join("a/camera"), "camera", "v1");
+        write_node_json5(&repo.join("b/camera"), "camera", "v1");
 
         let walked = walk_directory(&repo);
 
         let kinds: Vec<RepoItemKind> = walked.conflicts.iter().map(|c| c.kind).collect();
         assert_eq!(
             kinds,
-            vec![RepoItemKind::Contract, RepoItemKind::Pairing],
+            vec![RepoItemKind::Node, RepoItemKind::Contract],
             "one conflict per kind, grouped by kind"
         );
-        assert_eq!(walked.conflicts[0].name, "rgb_camera");
-        assert_eq!(walked.conflicts[1].name, "joint_link");
+        assert_eq!(walked.conflicts[0].name, "camera");
+        assert_eq!(walked.conflicts[1].name, "rgb_camera");
     }
 
     /// The report is ordered by identity with sorted paths, so it is
@@ -1434,14 +1432,12 @@ mod tests {
         );
     }
 
-    /// Reading a repository records the contract and pairing links each
-    /// node manifest declares, exactly as the manifest spells them, so a
+    /// Reading a repository records the contract links each node manifest
+    /// declares, exactly as the manifest spells them, so a
     /// search over the cache answers without re-reading the manifest.
     #[test]
     fn read_published_items_records_the_links_each_node_declares() {
-        use crate::services::repo::cache::test_support::{
-            consumes, implements, observes, participates,
-        };
+        use crate::services::repo::cache::test_support::{consumes, implements};
         use config::node::Cardinality;
 
         let tmp = tempfile::tempdir().unwrap();
@@ -1460,11 +1456,9 @@ mod tests {
     implements: [{{ name: "rgb_camera", tag: "v1", link_id: "camera", sha256: "{pin}" }}],
     depends_on: {{
       contracts: [{{ name: "depth", tag: "v2", link_id: "depth_in", cardinality: "zero_or_one" }}],
-      pairings: [{{ name: "arm_link", tag: "v1", role: "arm", link_id: "arm", cardinality: "zero_or_one" }}],
-      pairing_observers: [{{ name: "arm_link", tag: "v1", role: "controller", link_id: "watch" }}],
     }},
   }},
-  interfaces: {{ topics: {{ consumes: [{{ link_id: "watch", name: "joint_commands" }}] }} }},
+  interfaces: {{ topics: {{ consumes: [{{ link_id: "depth_in", name: "frames" }}] }} }},
   execution: {{ language: "rust", build_cmd: ["true"], run_cmd: ["true"] }},
 }}"#
             ),
@@ -1499,22 +1493,6 @@ mod tests {
                     "v2",
                     "depth_in",
                     Cardinality::ZeroOrOne,
-                    None
-                )],
-                pairings: vec![participates(
-                    "arm_link",
-                    "v1",
-                    "arm",
-                    "arm",
-                    Cardinality::ZeroOrOne,
-                    None
-                )],
-                pairing_observers: vec![observes(
-                    "arm_link",
-                    "v1",
-                    "controller",
-                    "watch",
-                    Cardinality::One,
                     None
                 )],
             }
@@ -1583,14 +1561,23 @@ mod tests {
     /// know without failing its walk.
     #[test]
     fn an_unrecognized_schema_tag_is_skipped_rather_than_refused() {
-        assert_eq!(
-            peek_peppy_schema(br#"{ peppy_schema: "repository/v99" }"#),
-            None
-        );
-        assert_eq!(peek_peppy_schema(br"{ unrelated: true }"), None);
-        assert_eq!(
-            peek_peppy_schema(br#"{ peppy_schema: "repository/v1" }"#),
-            Some(PeppySchema::RepositoryV1)
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        std::fs::write(
+            repo.join("later.json5"),
+            r#"{ peppy_schema: "repository/v99" }"#,
+        )
+        .unwrap();
+        std::fs::write(repo.join("other.json5"), "{ unrelated: true }").unwrap();
+
+        let walked = walk_directory(repo);
+
+        assert!(walked.items.is_empty(), "{:?}", walked.items);
+        assert!(walked.malformed.is_empty(), "{:?}", walked.malformed);
+        assert!(
+            walked.uses_pairings.is_empty(),
+            "{:?}",
+            walked.uses_pairings
         );
     }
 
@@ -1604,7 +1591,7 @@ mod tests {
         write_node_json5(&repo.join("nodes/my_sensor_v2"), "my_sensor", "v2");
         write_launcher_json5(&repo.join("teleop.json5"));
         write_contract_json5(&repo.join("interfaces/rgb.json5"), "rgb_camera", "v1");
-        write_pairing_json5(&repo.join("robot/joint.json5"), "joint_link", "v1");
+        write_mcp_exposure_json5(&repo.join("exposures/surface.json5"), "surface", "v1");
 
         let index = generate_repository_index(&repo).expect("generates");
 
@@ -1619,7 +1606,7 @@ mod tests {
                 "node `my_sensor:v2` -> nodes/my_sensor_v2/peppy.json5",
                 "launcher `teleop` -> teleop.json5",
                 "contract `rgb_camera:v1` -> interfaces/rgb.json5",
-                "pairing `joint_link:v1` -> robot/joint.json5",
+                "mcp_exposure `surface:v1` -> exposures/surface.json5",
             ]
         );
     }
@@ -1689,6 +1676,71 @@ mod tests {
         assert!(message.contains("v0.1.0"), "{message}");
     }
 
+    /// Every document that uses pairings is named, so its author learns what to
+    /// rewrite instead of publishing an index that leaves the item out.
+    #[test]
+    fn generate_names_every_document_that_uses_pairings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        write_node_json5(&repo.join("nodes/sensor"), "sensor", "v1");
+        std::fs::write(
+            repo.join("arm_link.json5"),
+            r#"{ peppy_schema: "pairing/v1", manifest: { name: "arm_link", tag: "v1" } }"#,
+        )
+        .unwrap();
+        for section in ["pairings", "pairing_observers"] {
+            let dir = repo.join("nodes").join(section);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join(NODE_CONFIG_FILE),
+                format!(
+                    r#"{{
+  peppy_schema: "node/v1",
+  manifest: {{
+    name: "{section}",
+    tag: "v1",
+    description: ["A test node."],
+    depends_on: {{ {section}: [] }},
+  }},
+  interfaces: {{}},
+  execution: {{ language: "rust", build_cmd: ["true"], run_cmd: ["true"] }},
+}}"#
+                ),
+            )
+            .unwrap();
+        }
+
+        let refusal = publish_repository_index(&repo).unwrap_err().to_string();
+
+        assert_eq!(
+            refusal,
+            format!(
+                "Peppy has no pairings, and these documents use them:\
+                 \n  - arm_link.json5\
+                 \n  - nodes/pairing_observers/peppy.json5\
+                 \n  - nodes/pairings/peppy.json5\
+                 \nFor each of them, {PAIRING_REPLACEMENT}"
+            )
+        );
+        assert!(
+            !repo
+                .join(daemon_config::consts::REPOSITORY_INDEX_FILE)
+                .exists(),
+            "a refused index is not written"
+        );
+
+        std::fs::write(
+            repo.join(daemon_config::consts::REPOSITORY_INDEX_FILE),
+            r#"{ peppy_schema: "repository/v1", nodes: { "sensor": { "v1": { path: "nodes/sensor/peppy.json5" } } } }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            check_repository_index(&repo).unwrap_err().to_string(),
+            refusal,
+            "the check refuses the repository for the same reason"
+        );
+    }
+
     /// A repository that publishes nothing gets an index with no sections,
     /// which is valid. Only a missing index means it has not adopted one.
     #[test]
@@ -1715,7 +1767,7 @@ mod tests {
         write_node_json5(&repo.join("nodes/b"), "b", "v2");
         write_launcher_json5(&repo.join("teleop.json5"));
         write_contract_json5(&repo.join("interfaces/rgb.json5"), "rgb_camera", "v1");
-        write_pairing_json5(&repo.join("robot/joint.json5"), "joint_link", "v1");
+        write_mcp_exposure_json5(&repo.join("exposures/surface.json5"), "surface", "v1");
 
         let walked = walk_directory(&repo);
         let index = generate_repository_index(&repo).expect("generates");
@@ -1777,15 +1829,15 @@ mod tests {
         write_node_json5(&repo.join("nodes/a"), "a", "v1");
         let index = generate_repository_index(&repo).expect("generates");
         write_repository_index(&repo, &index).expect("writes");
-        write_pairing_json5(&repo.join("robot/wrist.json5"), "wrist_link", "v1");
+        write_contract_json5(&repo.join("robot/wrist.json5"), "wrist_camera", "v1");
 
         let drifts = check_repository_index(&repo).expect("checks");
 
         assert_eq!(
             drifts,
             vec![IndexDrift::Unlisted {
-                kind: RepoItemKind::Pairing,
-                id: "wrist_link:v1".to_owned(),
+                kind: RepoItemKind::Contract,
+                id: "wrist_camera:v1".to_owned(),
                 path: "robot/wrist.json5".to_owned(),
             }]
         );

@@ -12,8 +12,6 @@ use crate::runtime::processor::Processor;
 use crate::services::binding_update::listen_for_binding_update;
 use crate::services::endpoints::listen_for_node_endpoints;
 use crate::services::health::listen_for_node_health;
-use crate::services::observation_update::listen_for_observation_update;
-use crate::services::peer_update::listen_for_peer_update;
 use crate::services::ready::listen_for_node_ready;
 use crate::services::shutdown::listen_for_shutdown;
 use crate::services::topic_stats::listen_for_node_topic_stats;
@@ -30,14 +28,6 @@ pub(crate) enum ExecutionMode {
     /// map per daemon-less seeding kind and the sibling variant carries nothing,
     /// so inlining it would size every `ExecutionMode` for the rarer case.
     Standalone(Box<StandaloneConfig>),
-}
-
-/// One pair a standalone pairing slot holds at boot: the peer's identity and
-/// the copy it belongs to, `None` outside a copy.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PeerPin {
-    pub info: crate::messaging::PeerInfo,
-    pub copy: Option<String>,
 }
 
 /// One producer a standalone consumer slot binds at boot. Its texts are parsed
@@ -81,11 +71,6 @@ pub struct StandaloneConfig {
     /// time to read until its publisher ticks, which under the generated test
     /// harness is the harness's clock stand-in, driven by the test.
     pub clock: config::runtime::ClockBinding,
-    /// Daemon-less pairing pins: the pairs each declared pairing slot (keyed
-    /// by its `link_id`) holds at boot, standing in for the set the daemon
-    /// stamps into a spawned node's boot config. A scalar slot holds at most
-    /// one.
-    pub peer_pins: std::collections::BTreeMap<String, Vec<PeerPin>>,
     /// Daemon-less consumer-slot bindings: the ordered producer set bound
     /// to each declared `depends_on` slot (keyed by its `link_id`), standing
     /// in for the launcher's validated binding map during standalone
@@ -93,12 +78,6 @@ pub struct StandaloneConfig {
     /// cardinality at startup, exactly as a daemon launch would have
     /// enforced at plan time.
     pub bound_producers: std::collections::BTreeMap<String, Vec<BoundPin>>,
-    /// Daemon-less observer membership: the ordered pairing set each declared
-    /// `pairing_observers` slot observes (keyed by its `link_id`), standing in
-    /// for the member set the daemon stamps into a spawned node's boot config.
-    /// Each slot's set must satisfy the slot's declared cardinality at
-    /// startup, exactly as a daemon launch would have enforced at plan time.
-    pub observed_sources: std::collections::BTreeMap<String, Vec<crate::messaging::ObservedSource>>,
 }
 
 impl StandaloneConfig {
@@ -178,75 +157,6 @@ impl StandaloneConfig {
         self
     }
 
-    /// Pre-pair the pairing slot at `link_id` to the peer at
-    /// `(peer_core_node, peer_instance_id)` whose complementary slot is
-    /// `peer_link_id`. Repeat calls with the same `link_id` accumulate in
-    /// call order, mirroring how repeated `--link KEY@instance` flags fill a
-    /// multi slot; a scalar slot takes at most one, and a second one fails
-    /// startup. Standalone-mode stand-in for the daemon's pair delivery;
-    /// ignored (with a warning) if the manifest declares no such slot.
-    #[must_use]
-    pub fn with_peer_pin(
-        self,
-        link_id: impl Into<String>,
-        peer_core_node: impl Into<String>,
-        peer_instance_id: impl Into<String>,
-        peer_link_id: impl Into<String>,
-    ) -> Self {
-        self.push_peer_pin(
-            link_id,
-            peer_core_node,
-            peer_instance_id,
-            peer_link_id,
-            None,
-        )
-    }
-
-    /// [`with_peer_pin`](Self::with_peer_pin) for a peer that belongs to the
-    /// copy named `copy`, as a `stack join` stamps it: the member the node
-    /// reads for this pair carries that copy name.
-    #[must_use]
-    pub fn with_peer_pin_in_copy(
-        self,
-        link_id: impl Into<String>,
-        peer_core_node: impl Into<String>,
-        peer_instance_id: impl Into<String>,
-        peer_link_id: impl Into<String>,
-        copy: impl Into<String>,
-    ) -> Self {
-        self.push_peer_pin(
-            link_id,
-            peer_core_node,
-            peer_instance_id,
-            peer_link_id,
-            Some(copy.into()),
-        )
-    }
-
-    fn push_peer_pin(
-        mut self,
-        link_id: impl Into<String>,
-        peer_core_node: impl Into<String>,
-        peer_instance_id: impl Into<String>,
-        peer_link_id: impl Into<String>,
-        copy: Option<String>,
-    ) -> Self {
-        self.peer_pins
-            .entry(link_id.into())
-            .or_default()
-            .push(PeerPin {
-                info: crate::messaging::PeerInfo {
-                    producer: crate::messaging::ProducerRef::new(
-                        peer_core_node.into(),
-                        peer_instance_id.into(),
-                    ),
-                    peer_link_id: peer_link_id.into(),
-                },
-                copy,
-            });
-        self
-    }
-
     /// Append `producer`, which runs on `producer_core_node`, to the bound set
     /// of the consumer slot at `link_id`. It is written as a link target: the
     /// instance id for a `depends_on.nodes` slot, and the endpoint of the
@@ -316,44 +226,6 @@ impl StandaloneConfig {
     #[must_use]
     pub fn with_vacant_producer_slot(mut self, link_id: impl Into<String>) -> Self {
         self.bound_producers.entry(link_id.into()).or_default();
-        self
-    }
-
-    /// Append the pairing at `(source_core_node, source_instance_id)`'s
-    /// `source_link_id` slot to the member set the observer slot at `link_id`
-    /// observes. Repeat calls with the same `link_id` accumulate in call order,
-    /// mirroring how a launcher's `links` array orders a slot's members: the
-    /// resulting set must satisfy the slot's declared cardinality at startup
-    /// (exactly one for `one`, at most one for `zero_or_one`, at least one for
-    /// `one_or_more`, any size for `zero_or_more`). A `zero_or_one` or
-    /// `zero_or_more` slot left unseeded observes nothing, which those
-    /// cardinalities admit; the two floored ones have no such state and so must
-    /// be seeded. Standalone-mode stand-in for the member set the daemon stamps
-    /// at spawn; ignored (with a warning) if the manifest declares no such
-    /// observer slot.
-    ///
-    /// The seeded members boot live, at the generation the daemon would assign a
-    /// first incarnation: there is no daemon to report a source going down, so
-    /// standalone liveness never changes.
-    #[must_use]
-    pub fn with_observed_source(
-        mut self,
-        link_id: impl Into<String>,
-        source_core_node: impl Into<String>,
-        source_instance_id: impl Into<String>,
-        source_link_id: impl Into<String>,
-    ) -> Self {
-        self.observed_sources
-            .entry(link_id.into())
-            .or_default()
-            .push(crate::messaging::ObservedSource {
-                producer: crate::messaging::ProducerRef::new(
-                    source_core_node.into(),
-                    source_instance_id.into(),
-                ),
-                source_link_id: source_link_id.into(),
-                peer: None,
-            });
         self
     }
 
@@ -895,8 +767,6 @@ fn spawn_signal_to_cancel_bridge(token: CancellationToken) -> TaskHandle<()> {
 struct PreSetupHandles {
     ready_handle: TaskHandle<Result<()>>,
     shutdown_handle: TaskHandle<Result<()>>,
-    peer_update_handle: TaskHandle<Result<()>>,
-    observation_update_handle: TaskHandle<Result<()>>,
     binding_update_handle: TaskHandle<Result<()>>,
     write_access_handles: Vec<TaskHandle<Result<()>>>,
     shutdown_rx: oneshot::Receiver<()>,
@@ -918,32 +788,9 @@ async fn start_pre_setup_services(node_runner: Arc<NodeRunner>) -> Result<PreSet
     )
     .await?;
 
-    // Pairing delivery must be reachable before (and regardless of) user
-    // setup: a node may block in `setup_fn` forever, and the daemon pushes
-    // pairs the moment the instance commits to Running.
-    let peer_update_handle = listen_for_peer_update(
-        node_runner.messenger(),
-        processor.bound_core_node(),
-        processor.bound_instance_id(),
-        as_identity.clone(),
-        processor.pairing_slot_channels(),
-    )
-    .await?;
-
-    // Observation delivery joins pairing delivery in pre-setup for the same
-    // reason: the daemon pushes an observer's resolved source the moment the
-    // instance commits, and that must not wait on user `setup_fn`.
-    let observation_update_handle = listen_for_observation_update(
-        node_runner.messenger(),
-        processor.bound_core_node(),
-        processor.bound_instance_id(),
-        as_identity.clone(),
-        processor.observation_slot_channels(),
-    )
-    .await?;
-
-    // Binding delivery joins them for the same reason: a join grows a running
-    // consumer's producer set, and that must not wait on user `setup_fn`.
+    // Binding delivery must be reachable before (and regardless of) user
+    // setup: a node may block in `setup_fn` forever, and a join grows a
+    // running consumer's producer set.
     let binding_update_handle = listen_for_binding_update(
         node_runner.messenger(),
         processor.bound_core_node(),
@@ -992,8 +839,6 @@ async fn start_pre_setup_services(node_runner: Arc<NodeRunner>) -> Result<PreSet
     Ok(PreSetupHandles {
         ready_handle,
         shutdown_handle,
-        peer_update_handle,
-        observation_update_handle,
         binding_update_handle,
         write_access_handles,
         shutdown_rx,
@@ -1009,8 +854,6 @@ async fn run_post_setup_services(
     let PreSetupHandles {
         ready_handle,
         shutdown_handle,
-        peer_update_handle,
-        observation_update_handle,
         binding_update_handle,
         write_access_handles,
         mut shutdown_rx,
@@ -1081,8 +924,6 @@ async fn run_post_setup_services(
         ready_handle,
         health_handle,
         topic_stats_handle,
-        peer_update_handle,
-        observation_update_handle,
         binding_update_handle,
         shutdown_handle,
     ];

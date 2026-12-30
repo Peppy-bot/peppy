@@ -1,9 +1,7 @@
 use std::path::Path;
 
 use crate::error::{Error, ParameterDeserializationError, Result};
-use crate::messaging::{
-    BoundSetState, ObservationState, ObservedMemberState, PeerMember, PeerSetState,
-};
+use crate::messaging::BoundSetState;
 use config::{
     AnyType, NodeArguments,
     consts::{PEPPYGEN_OUTPUT_PATH, RUNTIME_CONFIG_VAR_NAME},
@@ -16,11 +14,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use tokio::sync::watch;
 
-use super::builder::{BoundPin, PeerPin, StandaloneConfig};
-use crate::services::binding_update::BindingSlotChannels;
-use crate::services::observation_update::ObservationSlotChannels;
-use crate::services::peer_update::PairingSlotChannels;
-use crate::services::slot_update::SlotChannel;
+use super::builder::{BoundPin, StandaloneConfig};
+use crate::services::binding_update::{BindingSlotChannel, BindingSlotChannels};
 
 /// The core-node identity segment every standalone (daemon-less) node runs
 /// under. Generated test surfaces pin subscriptions and producer refs to the
@@ -44,29 +39,6 @@ pub struct Processor {
     /// validated `slot_bindings`: a live channel for a set slot, the producer
     /// its deployment bound for a scalar one (see [`BoundSlots`]).
     bound_slots: BoundSlots,
-    /// One live pairing-slot channel per `depends_on.pairings` entry, keyed
-    /// by the slot's `link_id`. The map's key set is fixed at startup (slots
-    /// are declared in the manifest); only the channel values move: the
-    /// daemon replaces them over the `peer_update` service, and per-slot
-    /// `PeerSubscription`s, `PeerSlot`s, `PeerSlotSet`s and `PeerPublisher`s
-    /// observe them. Behind an `Arc` so `Processor::clone` shares the live
-    /// channels instead of forking them.
-    /// Each channel carries the slot's declared `cardinality`, which picks the
-    /// slot's handle (`peer` vs `peer_set`) and which accessor that slot's
-    /// generated module calls.
-    pairing_slots: PairingSlotChannels,
-    /// One live observation-slot channel per `depends_on.pairing_observers`
-    /// entry, keyed by the slot's `link_id`. Same lifecycle shape as
-    /// `pairing_slots`: the key set is fixed at startup and the daemon mutates
-    /// the channel values over the `observation_update` service, while per-slot
-    /// `ObservedTopicSubscription`s / `ObservationSlot`s observe them.
-    /// Each channel carries the slot's declared `cardinality`, which picks the
-    /// slot's handle (`observation_slot` vs `observation_slot_set`) and,
-    /// through the handle, which accessor that slot's generated module calls;
-    /// it also gates the slot's seed at startup, so a floored slot cannot boot
-    /// observing less than its manifest declares, and gates every delivery the
-    /// daemon makes into it.
-    observation_slots: ObservationSlotChannels,
     /// The implementation slots of the node.
     implements: Arc<[ImplementsEntry]>,
     /// The contract of each `depends_on.contracts` slot, by its `link_id`.
@@ -212,16 +184,12 @@ impl Processor {
             })?;
 
         let slot_bindings = seed_slot_bindings(&node_config, &config.bound_producers)?;
-        let observation_seeds = seed_observations(&node_config, &config.observed_sources);
-        let pairing_slots_seed = seed_pairing_slots(&node_config, &config.peer_pins)?;
 
         let mut runtime_config = RuntimeConfig::new(
             &messaging_host,
             messaging_port,
             NodeInstanceConfig {
                 slot_bindings,
-                observation_seeds,
-                pairing_slots: pairing_slots_seed,
                 // Daemon-less stand-in for a launcher's clock binding,
                 // written to the same resolved `framework` field a daemon
                 // launch fills, so neither `clock::for_node` nor
@@ -244,27 +212,18 @@ impl Processor {
     }
 
     /// The step every constructor ends in: builds the slot caches from the
-    /// runtime config's seeds and the manifest's `depends_on`, pairing slots
-    /// first, then consumer slots, then observer slots, so a bad config
-    /// reports the same first error whichever mode built it.
+    /// runtime config's bindings and the manifest's `depends_on`.
     fn from_runtime_config(
         runtime_config: RuntimeConfig,
         validated_arguments: NodeArguments,
         node_config: &NodeConfig,
     ) -> Result<Self> {
-        let pairing_cardinalities = build_pairing_cardinalities(node_config);
-        let pairing_slots = build_pairing_slots(&runtime_config, &pairing_cardinalities)?;
         let bound_slots = build_bound_slots(&runtime_config, node_config)?;
-        let observation_cardinalities = build_observer_cardinalities(node_config);
-        let observation_slots =
-            build_observation_slots(&runtime_config, &observation_cardinalities)?;
 
         Ok(Self {
             runtime_config,
             validated_arguments,
             bound_slots,
-            pairing_slots,
-            observation_slots,
             implements: node_config.manifest.implements.as_slice().into(),
             contracts: Arc::new(contracts_by_slot(node_config)),
             endpoint_labels: declared_endpoint_labels(node_config),
@@ -556,25 +515,6 @@ impl Processor {
         Arc::clone(&self.bound_slots.sets)
     }
 
-    /// The live watch channel for the pairing slot declared at `link_id`, or
-    /// `None` when the manifest declares no such slot. Used by
-    /// [`crate::runtime::NodeRunner::peer`] and the generated
-    /// `subscribe_peer` seam to observe the slot's pairs; the `peer_update` service uses
-    /// the sender side via [`Self::pairing_slot_channels`].
-    pub(crate) fn peer_set_watch(&self, link_id: &str) -> Option<watch::Receiver<PeerSetState>> {
-        self.pairing_slots
-            .get(link_id)
-            .map(|slot| slot.sender().subscribe())
-    }
-
-    /// The declared cardinality of the pairing slot at `link_id`, or `None`
-    /// when the manifest declares no such slot.
-    pub(crate) fn pairing_slot_cardinality(&self, link_id: &str) -> Option<Cardinality> {
-        self.pairing_slots
-            .get(link_id)
-            .map(SlotChannel::cardinality)
-    }
-
     /// The copy this instance belongs to, as the launch composed it; `None`
     /// for an instance run outside a copy.
     pub fn copy(&self) -> Option<&str> {
@@ -590,44 +530,6 @@ impl Processor {
     /// serves no daemon target, and for one run standalone.
     pub fn daemon_scopes(&self) -> &config::runtime::DaemonScopes {
         &self.runtime_config.node_instance.daemon_scopes
-    }
-
-    /// Shared handle to all pairing-slot channels, handed to the pre-setup
-    /// `peer_update` service listener.
-    pub(crate) fn pairing_slot_channels(&self) -> PairingSlotChannels {
-        Arc::clone(&self.pairing_slots)
-    }
-
-    /// The live watch channel for the observer slot declared at `link_id`, or
-    /// `None` when the manifest declares no such slot. Used by
-    /// [`crate::runtime::NodeRunner::observation_slot`] and the generated
-    /// `subscribe_observed` seam to observe the resolved source; the
-    /// `observation_update` service uses the sender side via
-    /// [`Self::observation_slot_channels`].
-    pub(crate) fn observation_slot_watch(
-        &self,
-        link_id: &str,
-    ) -> Option<watch::Receiver<ObservationState>> {
-        self.observation_slots
-            .get(link_id)
-            .map(|slot| slot.sender().subscribe())
-    }
-
-    /// The `cardinality` the manifest declares for the observer slot at
-    /// `link_id`, or `None` when it declares no such slot. Types the slot's
-    /// accessor: scalar slots (`one`, `zero_or_one`) are read through
-    /// [`crate::runtime::NodeRunner::observation_slot`], the multi-member ones
-    /// through [`crate::runtime::NodeRunner::observation_slot_set`].
-    pub(crate) fn observation_slot_cardinality(&self, link_id: &str) -> Option<Cardinality> {
-        self.observation_slots
-            .get(link_id)
-            .map(SlotChannel::cardinality)
-    }
-
-    /// Shared handle to all observation-slot channels, handed to the pre-setup
-    /// `observation_update` service listener.
-    pub(crate) fn observation_slot_channels(&self) -> ObservationSlotChannels {
-        Arc::clone(&self.observation_slots)
     }
 
     /// The start of this instance, as the daemon that spawned it counts them.
@@ -673,153 +575,6 @@ fn undeclared_consumer_slot(link_id: &str) -> ! {
 /// announcements for and checks setup against.
 fn declared_endpoint_labels(node_config: &NodeConfig) -> BTreeSet<EndpointLabel> {
     node_config.execution.endpoints.keys().cloned().collect()
-}
-
-/// Seed one watch channel per **observer** pairing slot declared in
-/// `depends_on.pairing_observers`, keyed by slot `link_id`, each initialized
-/// from the boot config's `observation_seeds` entry for that slot: the
-/// launch-time member set the daemon stamped at spawn, at sequence zero, so
-/// `sources()` answers the plan's membership from the node's first
-/// instruction, setup included. Membership changes, generation bumps, and
-/// liveness transitions arrive over the `observation_update` service at
-/// strictly larger sequences and replace the seed wholesale.
-///
-/// The startup backstop mirrors the producer-binding rules: a missing seed
-/// counts as empty, an empty slot is legal only where the plan could have
-/// written one (`zero_or_one` vacant, `zero_or_more` observing nothing), and
-/// a seed whose size the declared cardinality does not allow, or that names
-/// a slot the manifest does not declare, fails construction as component
-/// version skew rather than booting a slot the plan says cannot exist.
-///
-/// `cardinalities` is [`build_observer_cardinalities`]'s map, so the slots
-/// seeded here and the cardinalities their accessors read are one set of
-/// `link_ids` by construction rather than by two walks agreeing.
-fn build_observation_slots(
-    runtime_config: &RuntimeConfig,
-    cardinalities: &BTreeMap<String, Cardinality>,
-) -> Result<ObservationSlotChannels> {
-    let seeds = &runtime_config.node_instance.observation_seeds;
-    if let Some(link_id) = seeds.keys().find(|k| !cardinalities.contains_key(*k)) {
-        return Err(Error::ObservationSeedUndeclared {
-            link_id: link_id.clone(),
-        });
-    }
-
-    cardinalities
-        .iter()
-        .map(|(link_id, cardinality)| {
-            let members: Vec<ObservedMemberState> = seeds
-                .get(link_id)
-                .map_or_default(|seeded| seeded.iter().map(ObservedMemberState::from).collect());
-            // The wire decoder rejects a repeated observed pairing on a live
-            // delivery; the seed path holds the same line, keyed on the whole
-            // `ObservedSource`, which is the member identity and carries the
-            // `Hash`/`Eq` pinned for exactly this use.
-            let mut identities = std::collections::HashSet::with_capacity(members.len());
-            for member in &members {
-                if !identities.insert(&member.source) {
-                    return Err(Error::ObservationSeedDuplicate {
-                        link_id: link_id.clone(),
-                        core_node: member.source.producer.core_node.clone(),
-                        instance_id: member.source.producer.instance_id.clone(),
-                        source_link_id: member.source.source_link_id.clone(),
-                    });
-                }
-            }
-            if !cardinality.admits(members.len()) {
-                return Err(Error::ObservationSeedViolated {
-                    link_id: link_id.clone(),
-                    cardinality: *cardinality,
-                    seeded: members.len(),
-                });
-            }
-            let (tx, _rx) = watch::channel(ObservationState::seeded(members));
-            Ok((link_id.clone(), SlotChannel::new(*cardinality, tx)))
-        })
-        .collect::<Result<_>>()
-        .map(Arc::new)
-}
-
-/// Each observer slot's declared `cardinality`, keyed by `link_id`: the `link_ids`
-/// [`build_observation_slots`] seeds a channel for, and the ones
-/// [`seed_observations`] accepts a standalone seed on.
-fn build_observer_cardinalities(node_config: &NodeConfig) -> BTreeMap<String, Cardinality> {
-    node_config
-        .manifest
-        .depends_on
-        .iter()
-        .flat_map(|deps| &deps.pairing_observers)
-        .map(|dep| (dep.link_id.clone(), dep.cardinality))
-        .collect()
-}
-
-/// One watch channel per declared `depends_on.pairings` slot, seeded with the
-/// pairs the boot config's `pairing_slots` entry carries for it. A
-/// daemon-spawned instance seeds empty and its pairs arrive over
-/// `peer_update` once it commits to Running, so a seed may hold fewer pairs
-/// than the slot's floor. A scalar slot's seed holds at most one: several
-/// pairs are [`Error::PairingSeedNotScalar`], since the generated code reads
-/// the slot through `peer()`, which has one peer to answer. A seed naming an
-/// undeclared slot or repeating one pair is refused the way
-/// [`build_observation_slots`] refuses the same two.
-///
-/// An observer slot is not a pairing slot: it holds no peer set and receives
-/// no `peer_update`. Its source pins arrive over `observation_update` into a
-/// separate observation-slot channel.
-fn build_pairing_slots(
-    runtime_config: &RuntimeConfig,
-    cardinalities: &BTreeMap<String, Cardinality>,
-) -> Result<PairingSlotChannels> {
-    let seeds = &runtime_config.node_instance.pairing_slots;
-    if let Some(link_id) = seeds.keys().find(|k| !cardinalities.contains_key(*k)) {
-        return Err(Error::PairingSeedUndeclared {
-            link_id: link_id.clone(),
-        });
-    }
-
-    cardinalities
-        .iter()
-        .map(|(link_id, cardinality)| {
-            let seeded: Vec<PeerMember> = seeds
-                .get(link_id)
-                .map_or_default(|pairs| pairs.iter().map(PeerMember::from).collect());
-            // A pair is one peer to this slot, and a slot holds each peer
-            // once. The identity is the peer triple, which is what the wire
-            // decoder keys its own duplicate refusal on.
-            let mut identities = std::collections::HashSet::with_capacity(seeded.len());
-            for member in &seeded {
-                if !identities.insert(&member.info) {
-                    return Err(Error::PairingSeedDuplicate {
-                        link_id: link_id.clone(),
-                        core_node: member.info.producer.core_node.clone(),
-                        instance_id: member.info.producer.instance_id.clone(),
-                        peer_link_id: member.info.peer_link_id.clone(),
-                    });
-                }
-            }
-            if !cardinality.admits_pairs(seeded.len()) {
-                return Err(Error::PairingSeedNotScalar {
-                    link_id: link_id.clone(),
-                    cardinality: cardinality.as_str().to_string(),
-                    count: seeded.len(),
-                });
-            }
-            let (tx, _rx) = watch::channel(PeerSetState::seeded(seeded));
-            Ok((link_id.clone(), SlotChannel::new(*cardinality, tx)))
-        })
-        .collect::<Result<BTreeMap<_, _>>>()
-        .map(Arc::new)
-}
-
-/// Each pairing slot's declared `cardinality`, from the manifest.
-fn build_pairing_cardinalities(node_config: &NodeConfig) -> BTreeMap<String, Cardinality> {
-    node_config
-        .manifest
-        .depends_on
-        .iter()
-        .flat_map(|deps| &deps.pairings)
-        .map(|dep| (dep.link_id.clone(), dep.cardinality))
-        .collect()
 }
 
 /// The consumer slots `node_config` declares, with their cardinalities: its
@@ -905,7 +660,10 @@ fn build_bound_slots(
                 .map(|member| member.producer.clone());
             scalars.insert(link_id.to_string(), ScalarSlot { producer, channel });
         } else {
-            sets.insert(link_id.to_string(), SlotChannel::new(cardinality, channel));
+            sets.insert(
+                link_id.to_string(),
+                BindingSlotChannel::new(cardinality, channel),
+            );
         }
     }
     Ok(BoundSlots {
@@ -957,9 +715,8 @@ fn one_or_more_slot_is_empty(link_id: &str) -> ! {
 
 /// Daemon-less development: `StandaloneConfig::with_bound_producer` seeds a
 /// consumer slot's producer set, standing in for the launcher's validated
-/// binding map. Undeclared `link_ids` are ignored with a warning (as
-/// [`seed_observations`] and [`seed_pairing_slots`] do); a declared slot
-/// whose seeded set violates its cardinality fails [`build_bound_slots`],
+/// binding map. Undeclared `link_ids` are ignored with a warning; a declared
+/// slot whose seeded set violates its cardinality fails [`build_bound_slots`],
 /// exactly like a daemon boot config with a bad binding. Duplicate seeded
 /// producers are rejected here, where `BoundProducers::try_from` mirrors the
 /// boot-config parse rule.
@@ -988,86 +745,6 @@ fn seed_slot_bindings(
         slot_bindings.insert(link_id.clone(), bound);
     }
     Ok(slot_bindings)
-}
-
-/// Daemon-less development: `StandaloneConfig::with_observed_source` seeds an
-/// observer slot's member set, standing in for the set the daemon stamps into
-/// a spawned node's boot config. Undeclared `link_ids` are ignored with a
-/// warning, on the same terms as [`seed_slot_bindings`]; a declared slot whose
-/// seeded set violates its cardinality, or that repeats a pairing, fails
-/// [`build_observation_slots`], exactly like a daemon boot config with a bad
-/// seed. Members boot live at generation zero: standalone has no daemon to
-/// report an incarnation change or a source going down.
-fn seed_observations(
-    node_config: &NodeConfig,
-    observed_sources: &BTreeMap<String, Vec<crate::messaging::ObservedSource>>,
-) -> config::runtime::ObservationSeeds {
-    let cardinalities = build_observer_cardinalities(node_config);
-    let mut observation_seeds = config::runtime::ObservationSeeds::new();
-    for (link_id, sources) in observed_sources {
-        if !cardinalities.contains_key(link_id) {
-            tracing::warn!(
-                link_id = %link_id,
-                "StandaloneConfig observed source names an undeclared observer slot; ignoring"
-            );
-            continue;
-        }
-        observation_seeds.insert(
-            link_id.clone(),
-            sources
-                .iter()
-                .map(|source| config::runtime::ObservationSeedMember {
-                    source: source.producer.clone(),
-                    source_link_id: source.source_link_id.clone(),
-                    peer: source
-                        .peer
-                        .as_ref()
-                        .map(config::runtime::ObservedPeer::from),
-                    source_generation: 0,
-                    source_live: true,
-                })
-                .collect(),
-        );
-    }
-    observation_seeds
-}
-
-/// Daemon-less development: `StandaloneConfig::with_peer_pin` seeds a pairing
-/// slot's pairs, standing in for the set the daemon stamps into a spawned
-/// node's boot config. Undeclared `link_ids` are ignored with a warning, on the
-/// same terms as [`seed_slot_bindings`]; a scalar slot seeded with two pairs
-/// fails [`build_pairing_slots`].
-fn seed_pairing_slots(
-    node_config: &NodeConfig,
-    peer_pins: &BTreeMap<String, Vec<PeerPin>>,
-) -> Result<config::runtime::PairingSlots> {
-    let cardinalities = build_pairing_cardinalities(node_config);
-    let mut pairing_slots = config::runtime::PairingSlots::new();
-    for (link_id, pins) in peer_pins {
-        if !cardinalities.contains_key(link_id) {
-            tracing::warn!(
-                link_id = %link_id,
-                "StandaloneConfig peer pin names an undeclared pairing slot; ignoring"
-            );
-            continue;
-        }
-        let pairs = pins
-            .iter()
-            .map(|pin| {
-                Ok(config::runtime::PairedPeer {
-                    peer: pin.info.producer.clone(),
-                    peer_link_id: pin.info.peer_link_id.clone(),
-                    copy: pin
-                        .copy
-                        .as_deref()
-                        .map(|copy| seed_copy_name(link_id, copy))
-                        .transpose()?,
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
-        pairing_slots.insert(link_id.clone(), pairs);
-    }
-    Ok(pairing_slots)
 }
 
 /// The member a standalone seed pins to slot `link_id`: a producer under the id
@@ -1146,7 +823,7 @@ impl BoundSlots {
     fn channel(&self, link_id: &str) -> Option<&watch::Sender<BoundSetState>> {
         self.sets
             .get(link_id)
-            .map(SlotChannel::sender)
+            .map(BindingSlotChannel::sender)
             .or_else(|| self.scalars.get(link_id).map(|slot| &slot.channel))
     }
 }
@@ -1872,128 +1549,6 @@ mod tests {
     }
 
     #[test]
-    fn standalone_mode_peer_pin_is_retained_for_late_subscriber() {
-        // `with_peer_pin` seeds the slot before any watch receiver exists
-        // (the first `peer(...)` subscribes later); the seed must land in the
-        // receiver-less channel rather than being discarded.
-        let peppy_config = r#"{
-            peppy_schema: "node/v1",
-            manifest: {
-                name: "my_node",
-                tag: "v1",
-                description: ["A test node."],
-                depends_on: {
-                    pairings: [
-                        { name: "arm_link", tag: "v1", role: "controller", link_id: "arm" },
-                    ],
-                },
-            },
-            execution: { language: "rust", run_cmd: ["./target/debug/my_node"] },
-        }"#;
-
-        let config = StandaloneConfig::new().with_peer_pin("arm", "core_a", "arm_1", "controller");
-        let processor =
-            standalone_processor(peppy_config, &config).expect("should create processor");
-
-        let watch_rx = processor
-            .peer_set_watch("arm")
-            .expect("declared slot should have a channel");
-        let state = watch_rx.borrow();
-        let [member] = state.members.as_slice() else {
-            panic!("the seeded pair should survive until the first subscriber");
-        };
-        assert_eq!(member.info.producer.core_node, "core_a");
-        assert_eq!(member.info.producer.instance_id, "arm_1");
-        assert_eq!(member.info.peer_link_id, "controller");
-        assert_eq!(member.copy, None);
-    }
-
-    /// Manifest fixture with one scalar and one multi pairing slot.
-    const PAIRING_SLOTS_CONFIG: &str = r#"{
-        peppy_schema: "node/v1",
-        manifest: {
-            name: "my_node",
-            tag: "v1",
-            description: ["A test node."],
-            depends_on: {
-                pairings: [
-                    { name: "arm_link", tag: "v1", role: "controller", link_id: "arm" },
-                    { name: "arm_link", tag: "v1", role: "controller", link_id: "limbs", cardinality: "zero_or_more" },
-                ],
-            },
-        },
-        execution: { language: "rust", run_cmd: ["./target/debug/my_node"] },
-    }"#;
-
-    #[test]
-    fn standalone_mode_seeds_a_multi_slot_with_every_pin_and_its_copy() {
-        let config = StandaloneConfig::new()
-            .with_peer_pin_in_copy("limbs", "core_a", "left_1", "engine", "robot_a")
-            .with_peer_pin("limbs", "core_a", "left_2", "engine");
-        let processor =
-            standalone_processor(PAIRING_SLOTS_CONFIG, &config).expect("should create processor");
-
-        let watch_rx = processor
-            .peer_set_watch("limbs")
-            .expect("declared slot should have a channel");
-        let state = watch_rx.borrow();
-        let copies: Vec<(String, Option<String>)> = state
-            .members
-            .iter()
-            .map(|member| {
-                (
-                    member.info.producer.instance_id.clone(),
-                    member.copy.clone(),
-                )
-            })
-            .collect();
-        assert_eq!(
-            copies,
-            vec![
-                ("left_1".to_string(), Some("robot_a".to_string())),
-                ("left_2".to_string(), None),
-            ]
-        );
-        assert!(
-            processor
-                .peer_set_watch("arm")
-                .expect("declared slot should have a channel")
-                .borrow()
-                .members
-                .is_empty(),
-            "an unseeded slot boots unpaired"
-        );
-    }
-
-    #[test]
-    fn standalone_mode_refuses_two_pins_on_a_scalar_slot() {
-        let config = StandaloneConfig::new()
-            .with_peer_pin("arm", "core_a", "arm_1", "controller")
-            .with_peer_pin("arm", "core_a", "arm_2", "controller");
-        let Err(err) = standalone_processor(PAIRING_SLOTS_CONFIG, &config) else {
-            panic!("a scalar slot holds one pair");
-        };
-        assert_matches!(
-                &err,
-                crate::error::Error::PairingSeedNotScalar { link_id, count: 2, .. } if link_id == "arm",
-            "got: {err:?}"
-        );
-        assert!(err.to_string().contains("one_or_more"), "{err}");
-    }
-
-    #[test]
-    fn standalone_mode_refuses_a_copy_that_is_not_a_name() {
-        let config = StandaloneConfig::new()
-            .with_peer_pin_in_copy("limbs", "core_a", "left_1", "engine", "robot a");
-        let Err(err) = standalone_processor(PAIRING_SLOTS_CONFIG, &config) else {
-            panic!("a copy is a name");
-        };
-        assert_matches!(&err, crate::error::Error::InvalidCopyName { copy, .. } if copy == "robot a",
-            "got: {err:?}"
-        );
-    }
-
-    #[test]
     fn standalone_mode_fails_when_required_parameters_missing() {
         let peppy_config = r#"{
             peppy_schema: "node/v1",
@@ -2506,9 +2061,9 @@ mod tests {
     #[test]
     fn a_delivery_cannot_replace_a_scalar_slots_launch_binding() {
         let processor = multi_slot_processor();
-        let response = crate::services::slot_update::apply_slot_update(
+        let response = crate::services::binding_update::apply_binding_update(
             &processor.binding_slot_channels(),
-            &crate::encoding::binding_update::BindingUpdateRequest {
+            crate::encoding::binding_update::BindingUpdateRequest {
                 link_id: "main".to_string(),
                 sequence: 1,
                 producers: config::runtime::BoundProducers::from(
@@ -2537,9 +2092,9 @@ mod tests {
         let processor = multi_slot_processor();
         let camera_3 = config::runtime::ProducerRef::new("core-1234", "camera_3");
         let deliver = |sequence: u64, producers: Vec<config::runtime::ProducerRef>| {
-            crate::services::slot_update::apply_slot_update(
+            crate::services::binding_update::apply_binding_update(
                 &processor.binding_slot_channels(),
-                &crate::encoding::binding_update::BindingUpdateRequest {
+                crate::encoding::binding_update::BindingUpdateRequest {
                     link_id: "spare_cameras".to_string(),
                     sequence,
                     producers: config::runtime::BoundProducers::try_from(producers)
@@ -2710,282 +2265,6 @@ mod tests {
         )
         .expect("missing zero_or_more entry should construct");
         assert!(processor.bound_producers("spare_cameras").is_empty());
-    }
-
-    /// Manifest fixture with one observer slot of each cardinality. Every
-    /// declared observer slot is consumed, which the manifest parser requires.
-    const OBSERVER_PEPPY_CONFIG: &str = r#"{
-        peppy_schema: "node/v1",
-        manifest: {
-            name: "consumer_node",
-            tag: "v1",
-            description: ["A test node."],
-            depends_on: {
-                pairing_observers: [
-                    { name: "arm_link", tag: "v1", role: "arm", link_id: "sole_arm" },
-                    { name: "arm_link", tag: "v1", role: "arm", link_id: "watched_arms", cardinality: "one_or_more" },
-                    { name: "arm_link", tag: "v1", role: "arm", link_id: "spare_arms", cardinality: "zero_or_more" }
-                ]
-            }
-        },
-        interfaces: {
-            topics: {
-                consumes: [
-                    { link_id: "sole_arm", name: "joint_states" },
-                    { link_id: "watched_arms", name: "joint_states" },
-                    { link_id: "spare_arms", name: "joint_states" }
-                ]
-            }
-        },
-        execution: { language: "rust", run_cmd: ["./target/debug/consumer_node"] },
-    }"#;
-
-    /// Like [`OBSERVER_PEPPY_CONFIG`] but with only the cardinalities whose
-    /// empty state is a legal plan (`zero_or_one` vacant, `zero_or_more`
-    /// observing nothing), so a seedless boot config constructs.
-    const ZERO_FLOOR_OBSERVER_PEPPY_CONFIG: &str = r#"{
-        peppy_schema: "node/v1",
-        manifest: {
-            name: "consumer_node",
-            tag: "v1",
-            description: ["A test node."],
-            depends_on: {
-                pairing_observers: [
-                    { name: "arm_link", tag: "v1", role: "arm", link_id: "maybe_arm", cardinality: "zero_or_one" },
-                    { name: "arm_link", tag: "v1", role: "arm", link_id: "spare_arms", cardinality: "zero_or_more" }
-                ]
-            }
-        },
-        interfaces: {
-            topics: {
-                consumes: [
-                    { link_id: "maybe_arm", name: "joint_states" },
-                    { link_id: "spare_arms", name: "joint_states" }
-                ]
-            }
-        },
-        execution: { language: "rust", run_cmd: ["./target/debug/consumer_node"] },
-    }"#;
-
-    /// A boot config without `observation_seeds` boots a zero-floor slot
-    /// empty: that is a legal plan (vacant / observing nothing), never a
-    /// missing delivery.
-    #[test]
-    fn zero_floor_observer_slots_boot_empty_without_seeds() {
-        let processor = daemon_processor_with_bindings(ZERO_FLOOR_OBSERVER_PEPPY_CONFIG, None)
-            .expect("zero-floor observer slots need no seed");
-
-        for (link_id, expected) in [
-            ("maybe_arm", Cardinality::ZeroOrOne),
-            ("spare_arms", Cardinality::ZeroOrMore),
-        ] {
-            assert_eq!(
-                processor.observation_slot_cardinality(link_id),
-                Some(expected),
-                "slot `{link_id}` must carry its declared cardinality"
-            );
-            let watch = processor
-                .observation_slot_watch(link_id)
-                .unwrap_or_else(|| panic!("slot `{link_id}` must have a channel"));
-            assert!(watch.borrow().members.is_empty());
-        }
-
-        assert_eq!(processor.observation_slot_cardinality("not_declared"), None);
-        assert!(processor.observation_slot_watch("not_declared").is_none());
-    }
-
-    /// The observation twin of `fails_at_startup_when_declared_slot_has_no_binding`:
-    /// a missing seed counts as empty, and an empty `one` / `one_or_more`
-    /// slot is a set the plan cannot have written, so construction fails as
-    /// version skew (a daemon that predates seeding) instead of booting a
-    /// slot in an impossible state.
-    #[test]
-    fn a_missing_seed_for_a_floored_observer_slot_fails_startup() {
-        let Err(err) = daemon_processor_with_bindings(OBSERVER_PEPPY_CONFIG, None) else {
-            panic!("expected missing-seed startup error");
-        };
-        assert_matches!(
-                &err,
-                crate::error::Error::ObservationSeedViolated { link_id, cardinality, seeded }
-                    if link_id == "sole_arm" && *cardinality == Cardinality::One && *seeded == 0,
-            "expected ObservationSeedViolated for `sole_arm`, got: {err}"
-        );
-    }
-
-    /// A seed whose size the declared cardinality does not allow fails the
-    /// same way: the launcher validated the plan, so an oversized set is an
-    /// incompatible component, not a user error.
-    #[test]
-    fn an_oversized_seed_fails_startup() {
-        let Err(err) = daemon_processor_with_instance_block(
-            ZERO_FLOOR_OBSERVER_PEPPY_CONFIG,
-            r#"{
-                instance_id: "consumer_1",
-                observation_seeds: {
-                    maybe_arm: [
-                        {
-                            source: { core_node: "core-1234", instance_id: "arm_1" },
-                            source_link_id: "controller",
-                            source_generation: 1,
-                            source_live: true
-                        },
-                        {
-                            source: { core_node: "core-1234", instance_id: "arm_2" },
-                            source_link_id: "controller",
-                            source_generation: 1,
-                            source_live: true
-                        }
-                    ]
-                }
-            }"#,
-        ) else {
-            panic!("expected oversized-seed startup error");
-        };
-        assert_matches!(
-                &err,
-                crate::error::Error::ObservationSeedViolated { link_id, cardinality, seeded }
-                    if link_id == "maybe_arm"
-                        && *cardinality == Cardinality::ZeroOrOne
-                        && *seeded == 2,
-            "expected ObservationSeedViolated for `maybe_arm`, got: {err}"
-        );
-    }
-
-    /// The seed path holds the wire decoder's line: one observed pairing may
-    /// appear only once in a slot's member set, so a hand-edited boot config
-    /// cannot open duplicate subscriptions.
-    #[test]
-    fn a_duplicate_seed_identity_fails_startup() {
-        let Err(err) = daemon_processor_with_instance_block(
-            ZERO_FLOOR_OBSERVER_PEPPY_CONFIG,
-            r#"{
-                instance_id: "consumer_1",
-                observation_seeds: {
-                    spare_arms: [
-                        {
-                            source: { core_node: "core-1234", instance_id: "arm_1" },
-                            source_link_id: "controller",
-                            source_generation: 1,
-                            source_live: true
-                        },
-                        {
-                            source: { core_node: "core-1234", instance_id: "arm_1" },
-                            source_link_id: "controller",
-                            source_generation: 1,
-                            source_live: true
-                        }
-                    ]
-                }
-            }"#,
-        ) else {
-            panic!("expected duplicate-seed startup error");
-        };
-        assert_matches!(
-                &err,
-                crate::error::Error::ObservationSeedDuplicate { link_id, instance_id, .. }
-                    if link_id == "spare_arms" && instance_id == "arm_1",
-            "expected ObservationSeedDuplicate, got: {err}"
-        );
-    }
-
-    /// A seed for a slot the manifest does not declare is version skew and
-    /// fails construction rather than being silently dropped.
-    #[test]
-    fn a_seed_for_an_undeclared_slot_fails_startup() {
-        let Err(err) = daemon_processor_with_instance_block(
-            ZERO_FLOOR_OBSERVER_PEPPY_CONFIG,
-            r#"{
-                instance_id: "consumer_1",
-                observation_seeds: {
-                    phantom_slot: []
-                }
-            }"#,
-        ) else {
-            panic!("expected undeclared-seed startup error");
-        };
-        assert_matches!(
-                &err,
-                crate::error::Error::ObservationSeedUndeclared { link_id } if link_id == "phantom_slot",
-            "expected ObservationSeedUndeclared, got: {err}"
-        );
-    }
-
-    /// A boot config's `observation_seeds` is each slot's first delivery: the
-    /// member set answers from construction (so setup-time discovery sees the
-    /// plan's membership), in plan order, stamped exactly as the daemon wrote
-    /// it. An unseeded slot in the same config still boots empty, and a live
-    /// `observation_update` (whose sequence is always positive) replaces the
-    /// sequence-zero seed.
-    #[test]
-    fn observation_seeds_answer_from_construction() {
-        let processor = daemon_processor_with_instance_block(
-            OBSERVER_PEPPY_CONFIG,
-            r#"{
-                instance_id: "consumer_1",
-                observation_seeds: {
-                    sole_arm: [
-                        {
-                            source: { core_node: "core-1234", instance_id: "arm_1" },
-                            source_link_id: "controller",
-                            source_generation: 3,
-                            source_live: true
-                        }
-                    ],
-                    watched_arms: [
-                        {
-                            source: { core_node: "core-1234", instance_id: "arm_9" },
-                            source_link_id: "controller",
-                            source_generation: 2,
-                            source_live: true
-                        },
-                        {
-                            source: { core_node: "remote-5678", instance_id: "arm_3" },
-                            source_link_id: "controller",
-                            source_generation: 0,
-                            source_live: false
-                        }
-                    ]
-                }
-            }"#,
-        )
-        .expect("a seeded observer config should construct");
-
-        let sole = processor
-            .observation_slot_watch("sole_arm")
-            .expect("declared slot has a channel");
-        let state = sole.borrow().clone();
-        assert_eq!(state.sequence, 0, "the seed is the pre-delivery state");
-        assert_eq!(state.members.len(), 1);
-        assert_eq!(state.members[0].source.producer.instance_id, "arm_1");
-        assert_eq!(state.members[0].source.source_link_id, "controller");
-        assert_eq!(state.members[0].source_generation, 3);
-        assert!(state.members[0].source_live);
-
-        let watched = processor
-            .observation_slot_watch("watched_arms")
-            .expect("declared slot has a channel");
-        let members = watched.borrow().members.clone();
-        assert_eq!(
-            members
-                .iter()
-                .map(|m| m.source.producer.instance_id.as_str())
-                .collect::<Vec<_>>(),
-            ["arm_9", "arm_3"],
-            "plan order is preserved through the seed (arm_9 sorts after arm_3, \
-             so a sorted set would flip this)"
-        );
-        assert!(
-            !members[1].source_live,
-            "a member whose source has not run yet is seeded down, membership intact"
-        );
-
-        let spare = processor
-            .observation_slot_watch("spare_arms")
-            .expect("declared slot has a channel");
-        assert!(
-            spare.borrow().members.is_empty(),
-            "an unseeded slot boots empty exactly as before"
-        );
     }
 
     /// A producer seeded in a copy runs under the id the copy mints and reads
@@ -3186,91 +2465,6 @@ mod tests {
         );
     }
 
-    /// `StandaloneConfig::with_observed_source` is the observer counterpart of
-    /// `with_bound_producer`: a declared `one` slot left unseeded fails startup,
-    /// repeat calls accumulate a multi slot's set in call order, and the seeded
-    /// members answer the slot's accessors from construction.
-    #[test]
-    fn standalone_observed_sources_accumulate_and_enforce_cardinality() {
-        let unseeded = StandaloneConfig::new();
-        let Err(err) = standalone_processor(OBSERVER_PEPPY_CONFIG, &unseeded) else {
-            panic!("expected an unseeded floored observer slot to fail startup");
-        };
-        assert_matches!(
-                &err,
-                crate::error::Error::ObservationSeedViolated { link_id, cardinality, seeded }
-                    if link_id == "sole_arm" && *cardinality == Cardinality::One && *seeded == 0,
-            "expected ObservationSeedViolated for `sole_arm`, got: {err}"
-        );
-
-        // `spare_arms` (zero_or_more) is deliberately left unseeded.
-        let seeded = StandaloneConfig::new()
-            .with_observed_source("sole_arm", "core_x", "left_arm", "commander")
-            .with_observed_source("watched_arms", "core_x", "right_arm", "commander")
-            .with_observed_source("watched_arms", "core_x", "left_arm", "commander");
-        let processor = standalone_processor(OBSERVER_PEPPY_CONFIG, &seeded)
-            .expect("seeded observer slots should construct");
-
-        let sole = processor
-            .observation_slot_watch("sole_arm")
-            .expect("declared slot has a watch channel");
-        assert_eq!(
-            sole.borrow()
-                .members
-                .iter()
-                .map(|m| m.source.producer.instance_id.clone())
-                .collect::<Vec<_>>(),
-            ["left_arm"]
-        );
-
-        let watched = processor
-            .observation_slot_watch("watched_arms")
-            .expect("declared slot has a watch channel");
-        assert_eq!(
-            watched
-                .borrow()
-                .members
-                .iter()
-                .map(|m| m.source.producer.instance_id.clone())
-                .collect::<Vec<_>>(),
-            ["right_arm", "left_arm"],
-            "with_observed_source call order must be preserved"
-        );
-
-        let spare = processor
-            .observation_slot_watch("spare_arms")
-            .expect("declared slot has a watch channel");
-        assert!(spare.borrow().members.is_empty());
-
-        let duplicated = StandaloneConfig::new()
-            .with_observed_source("sole_arm", "core_x", "left_arm", "commander")
-            .with_observed_source("watched_arms", "core_x", "right_arm", "commander")
-            .with_observed_source("watched_arms", "core_x", "right_arm", "commander");
-        let Err(err) = standalone_processor(OBSERVER_PEPPY_CONFIG, &duplicated) else {
-            panic!("duplicate seeded pairing must be rejected");
-        };
-        assert!(
-            err.to_string().contains("right_arm"),
-            "duplicate error should name the source, got: {err}"
-        );
-    }
-
-    /// An undeclared `link_id` is a standalone typo, not a manifest violation, so
-    /// it warns and is dropped rather than failing startup, on the same terms as
-    /// `with_bound_producer`.
-    #[test]
-    fn standalone_observed_source_on_an_undeclared_slot_is_ignored() {
-        let stray = StandaloneConfig::new().with_observed_source(
-            "not_a_slot",
-            "core_x",
-            "left_arm",
-            "commander",
-        );
-        let processor = standalone_processor(ZERO_FLOOR_OBSERVER_PEPPY_CONFIG, &stray)
-            .expect("an undeclared observer seed should be ignored, not fatal");
-        assert!(processor.observation_slot_watch("not_a_slot").is_none());
-    }
-
     /// A bound producer seeded on an undeclared `link_id` is dropped, on the same
     /// terms, before any part of the seed is parsed: a copy that is not a name
     /// does not fail startup there, and the declared slots boot from their own
@@ -3288,27 +2482,6 @@ mod tests {
         assert_eq!(
             instance_ids(&processor.bound_producers("arms")),
             ["right_arm"]
-        );
-    }
-
-    /// A peer pin on an undeclared `link_id` is dropped on the same terms, where
-    /// the boot-config parse would refuse a pairing seed naming an undeclared
-    /// slot.
-    #[test]
-    fn standalone_peer_pin_on_an_undeclared_slot_is_ignored() {
-        let stray =
-            StandaloneConfig::new().with_peer_pin("not_a_slot", "core_a", "arm_1", "controller");
-        let processor = standalone_processor(PAIRING_SLOTS_CONFIG, &stray)
-            .expect("an undeclared peer pin should be ignored, not fatal");
-        assert!(processor.peer_set_watch("not_a_slot").is_none());
-        assert!(
-            processor
-                .peer_set_watch("arm")
-                .expect("declared slot should have a channel")
-                .borrow()
-                .members
-                .is_empty(),
-            "a declared slot boots unpaired"
         );
     }
 }

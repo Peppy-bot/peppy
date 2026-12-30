@@ -1,9 +1,9 @@
 //! The interfaces of one running instance, read from its pinned documents:
-//! the members of the contracts its node implements, the members the node
-//! declares itself, and the topics of the pairings it plays a role of, each
-//! with the message formats of its pinned manifest (a contract's formats
-//! with the `refine` blocks of the manifest applied). `peppy node call`,
-//! `echo` and `describe` read this model, never the code of a node.
+//! the members of the contracts its node implements and the members the node
+//! declares itself, each with the message formats of its pinned manifest (a
+//! contract's formats with the `refine` blocks of the manifest applied).
+//! `peppy node call`, `echo` and `describe` read this model, never the code
+//! of a node.
 
 use crate::commands::{CALLER_INSTANCE_ID, request_failure_text};
 use crate::context::DaemonConnection;
@@ -14,13 +14,12 @@ use config::failure_kind::{MemberFailureKinds, MemberSection};
 use config::mark::Marks;
 use config::node::{
     InterfaceKind, LinkedMember, NativeEmittedTopic, NativeExposedAction, NativeExposedService,
-    NodeConfig, NodeConfigParser, refined,
+    NodeConfig, NodeConfigParser,
 };
 use config::runtime::{EndpointMember, EndpointRef, Name};
 use core_node_api::encoding::InstanceDocumentsRequest;
 use core_node_api::encoding::{InstanceDocuments, PinnedDocument};
 use daemon_config::format_quoted_list;
-use daemon_config::pairing::{PeppyPairing, PeppyPairingParser};
 use peppy_codec::CodecError;
 use peppy_codec::contract::{PeppyContract, PeppyContractParser, RefinedMember};
 use peppylib::messaging::{ProducerRef, SenderTarget};
@@ -66,7 +65,6 @@ pub(crate) struct InstanceInterfaces {
     pub node: DocumentIdentity,
     pub contracts: Vec<ContractInterfaces>,
     pub own_members: Vec<Member>,
-    pub pairings: Vec<PairingInterfaces>,
 }
 
 /// A pinned document: its name, its tag, the SHA-256 of its content and
@@ -103,17 +101,6 @@ pub(crate) struct ContractInterfaces {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub endpoints: Option<Vec<EndpointMember>>,
     pub members: Vec<Member>,
-}
-
-/// The topics the node emits through its pairing slot `link_id`, where it
-/// plays `role`.
-#[derive(Debug, Clone, Serialize)]
-pub(crate) struct PairingInterfaces {
-    #[serde(flatten)]
-    pub pairing: DocumentIdentity,
-    pub link_id: String,
-    pub role: String,
-    pub topics: Vec<Member>,
 }
 
 /// One topic, service or action, with the message formats of the pinned
@@ -193,8 +180,7 @@ impl Member {
         }
     }
 
-    /// What the member does, as its contract, its pairing or its node
-    /// says.
+    /// What the member does, as its contract or its node says.
     pub(super) fn description(&self) -> &config::description::Description {
         match self {
             Self::Topic(topic) => &topic.description,
@@ -252,20 +238,6 @@ impl ContractInterfaces {
     }
 }
 
-/// How the wire addresses a member of the instance, besides its name: the
-/// target it is served under, and for a pairing topic the slot it is
-/// emitted through.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum MemberAddress {
-    /// A contract member or an own member, under `target`.
-    Interface { target: SenderTarget },
-    /// A pairing topic, under `target`, emitted through the slot `link_id`.
-    Pairing {
-        target: SenderTarget,
-        link_id: String,
-    },
-}
-
 /// A member of the instance, with where it comes from.
 #[derive(Clone, Copy)]
 struct Candidate<'a> {
@@ -277,7 +249,6 @@ struct Candidate<'a> {
 enum Source<'a> {
     Contract(&'a ContractInterfaces),
     Own,
-    Pairing(&'a PairingInterfaces),
 }
 
 impl<'a> Candidate<'a> {
@@ -293,7 +264,6 @@ impl<'a> Candidate<'a> {
         match self.source {
             Source::Contract(contract) => Some(contract.link_id.as_str()),
             Source::Own => None,
-            Source::Pairing(pairing) => Some(&pairing.link_id),
         }
     }
 
@@ -309,7 +279,8 @@ pub(crate) struct SelectedMember<'a> {
     /// [`full_name`]).
     pub full_name: String,
     pub member: &'a Member,
-    pub address: MemberAddress,
+    /// The target that the member is served under.
+    pub target: SenderTarget,
     pub producer: ProducerRef,
 }
 
@@ -333,12 +304,11 @@ impl SelectedMember<'_> {
 
 /// The name of a member that `peppy node call` and `echo` take, the path of
 /// the member in the code generated for its node: `<slot>.<name>` for a
-/// member that the node serves through the slot `slot` of its manifest (a
-/// contract that it implements, or a pairing that it plays a role of), and
+/// member that the node serves through the slot `slot` of its manifest, and
 /// the name alone for a member of the node's own. The slots of a manifest
 /// have distinct names, so a member that two slots serve, such as a topic
-/// of one pairing that the node holds in two slots, has a full name for
-/// each slot.
+/// of one contract that the node implements in two slots, has a full name
+/// for each slot.
 pub(crate) fn full_name(slot: Option<&str>, name: &str) -> String {
     match slot {
         Some(slot) => format!("{slot}.{name}"),
@@ -351,20 +321,19 @@ pub(crate) fn full_name(slot: Option<&str>, name: &str) -> String {
 pub(crate) enum DocumentsError {
     #[error("the manifest of instance `{instance}` does not parse: {reason}")]
     Manifest { instance: String, reason: String },
-    #[error("{kind} `{name}:{tag}` of instance `{instance}` does not parse: {reason}")]
-    Document {
+    #[error("contract `{name}:{tag}` of instance `{instance}` does not parse: {reason}")]
+    Contract {
         instance: String,
-        kind: &'static str,
         name: String,
         tag: String,
         reason: String,
     },
     #[error(
-        "the daemon gave no {kind} `{name}:{tag}`, which the manifest of instance `{instance}` names"
+        "the daemon gave no contract `{name}:{tag}`, which the manifest of instance `{instance}` \
+         names"
     )]
     Missing {
         instance: String,
-        kind: &'static str,
         name: String,
         tag: String,
     },
@@ -392,25 +361,11 @@ impl InstanceInterfaces {
                 reason: e.to_string(),
             }
         })?;
-        let contracts = parse_documents(
-            instance,
-            "contract",
-            &documents.contracts,
-            |content| PeppyContractParser::from_content(content).map_err(|e| e.to_string()),
-            PeppyContract::description,
-        )?;
-        let pairings = parse_documents(
-            instance,
-            "pairing",
-            &documents.pairings,
-            |content| PeppyPairingParser::from_content(content).map_err(|e| e.to_string()),
-            |pairing| &pairing.manifest.description,
-        )?;
+        let contracts = parse_contracts(instance, &documents.contracts)?;
         let builder = Builder {
             instance,
             config: &config,
             contracts: &contracts,
-            pairings: &pairings,
             offered: &documents.offered_endpoints,
         };
         Ok(Self {
@@ -419,7 +374,6 @@ impl InstanceInterfaces {
             node: DocumentIdentity::new(&documents.manifest, &config.manifest.description),
             contracts: builder.contract_interfaces()?,
             own_members: builder.own_members(),
-            pairings: builder.pairing_interfaces()?,
         })
     }
 
@@ -484,19 +438,14 @@ impl InstanceInterfaces {
         }
     }
 
-    /// Every member of the instance: the contract members, then the own members,
-    /// then the pairing topics.
+    /// Every member of the instance: the contract members, then the own members.
     fn members(&self) -> impl Iterator<Item = Candidate<'_>> {
-        let contracts = self.contracts.iter().flat_map(move |contract| {
-            Candidate::each(Source::Contract(contract), &contract.members)
-        });
-        let pairings = self
-            .pairings
+        self.contracts
             .iter()
-            .flat_map(move |pairing| Candidate::each(Source::Pairing(pairing), &pairing.topics));
-        contracts
+            .flat_map(move |contract| {
+                Candidate::each(Source::Contract(contract), &contract.members)
+            })
             .chain(Candidate::each(Source::Own, &self.own_members))
-            .chain(pairings)
     }
 
     /// `candidate` with how the wire reaches it, at the endpoint that `at` names
@@ -508,37 +457,24 @@ impl InstanceInterfaces {
     ) -> Result<SelectedMember<'s>, String> {
         let invalid = |e: peppylib::messaging::SenderTargetError| e.to_string();
         let instance = ProducerRef::new(self.core_node.clone(), self.instance_id.clone());
-        let (address, producer) = match candidate.source {
+        let (target, producer) = match candidate.source {
             Source::Contract(contract) => {
                 let endpoint = contract.endpoint(&self.instance_id, at)?;
                 let target =
                     SenderTarget::contract(&contract.contract.name, &contract.contract.tag)
                         .map_err(invalid)?;
-                (MemberAddress::Interface { target }, instance.at(endpoint))
+                (target, instance.at(endpoint))
             }
             Source::Own => {
                 let target =
                     SenderTarget::node(&self.node.name, &self.node.tag).map_err(invalid)?;
-                (MemberAddress::Interface { target }, instance)
-            }
-            Source::Pairing(pairing) => {
-                if let Some(member) = at.and_then(EndpointRef::member) {
-                    return Err(format!(
-                        "slot `{}` of instance `{}` is a pairing slot, so `{member}` names \
-                         nothing there",
-                        pairing.link_id, self.instance_id
-                    ));
-                }
-                let target = SenderTarget::pairing(&pairing.pairing.name, &pairing.pairing.tag)
-                    .map_err(invalid)?;
-                let link_id = pairing.link_id.clone();
-                (MemberAddress::Pairing { target, link_id }, instance)
+                (target, instance)
             }
         };
         Ok(SelectedMember {
             full_name: candidate.full_name(),
             member: candidate.member,
-            address,
+            target,
             producer,
         })
     }
@@ -590,26 +526,25 @@ fn name_list<'a, 'b: 'a>(
     names.join(", ")
 }
 
-/// Each document of `documents` parsed with `parse`, with its identity and
-/// the description that `describe` reads from the parsed document.
-fn parse_documents<T>(
+/// Each contract of `documents` parsed, with its identity.
+fn parse_contracts(
     instance: &str,
-    kind: &'static str,
     documents: &[PinnedDocument],
-    parse: impl Fn(&str) -> Result<T, String>,
-    describe: impl Fn(&T) -> &DocumentDescription,
-) -> Result<Vec<(DocumentIdentity, T)>, DocumentsError> {
+) -> Result<Vec<(DocumentIdentity, PeppyContract)>, DocumentsError> {
     documents
         .iter()
         .map(|document| {
-            let parsed = parse(document.content()).map_err(|reason| DocumentsError::Document {
-                instance: instance.to_owned(),
-                kind,
-                name: document.name().to_owned(),
-                tag: document.tag().to_owned(),
-                reason,
-            })?;
-            Ok((DocumentIdentity::new(document, describe(&parsed)), parsed))
+            let contract =
+                PeppyContractParser::from_content(document.content()).map_err(|error| {
+                    DocumentsError::Contract {
+                        instance: instance.to_owned(),
+                        name: document.name().to_owned(),
+                        tag: document.tag().to_owned(),
+                        reason: error.to_string(),
+                    }
+                })?;
+            let identity = DocumentIdentity::new(document, contract.description());
+            Ok((identity, contract))
         })
         .collect()
 }
@@ -620,7 +555,6 @@ struct Builder<'a> {
     instance: &'a str,
     config: &'a NodeConfig,
     contracts: &'a [(DocumentIdentity, PeppyContract)],
-    pairings: &'a [(DocumentIdentity, PeppyPairing)],
     /// The named endpoints that the instance offers.
     offered: &'a [EndpointRef],
 }
@@ -631,8 +565,7 @@ impl Builder<'_> {
     fn contract_interfaces(&self) -> Result<Vec<ContractInterfaces>, DocumentsError> {
         let mut groups = Vec::with_capacity(self.config.manifest.implements.len());
         for slot in &self.config.manifest.implements {
-            let (identity, contract) =
-                self.document(self.contracts, "contract", slot.name.as_str(), &slot.tag)?;
+            let (identity, contract) = self.contract(slot.name.as_str(), &slot.tag)?;
             let mut members = Vec::new();
             for entry in self.config.interfaces.linked_entries() {
                 if entry.link_id() != slot.link_id {
@@ -681,8 +614,7 @@ impl Builder<'_> {
             .map_err(|problems| {
                 let pinned = (identity.name.as_str(), identity.tag.as_str());
                 mismatch(
-                    RefinementMismatch::for_contract(pinned, link_id, entry.name(), problems)
-                        .to_string(),
+                    RefinementMismatch::new(pinned, link_id, entry.name(), problems).to_string(),
                 )
             })?;
         let kinds = &contract.failure_kinds;
@@ -724,77 +656,17 @@ impl Builder<'_> {
         topics.chain(services).chain(actions).collect()
     }
 
-    /// One group per `depends_on.pairings` slot, holding the topics the
-    /// node emits through it, in manifest order. An observer slot emits
-    /// nothing, so it has no group.
-    fn pairing_interfaces(&self) -> Result<Vec<PairingInterfaces>, DocumentsError> {
-        let Some(depends_on) = self.config.manifest.depends_on.as_ref() else {
-            return Ok(Vec::new());
-        };
-        let mut groups = Vec::with_capacity(depends_on.pairings.len());
-        for slot in &depends_on.pairings {
-            let (identity, pairing) =
-                self.document(self.pairings, "pairing", slot.name.as_str(), &slot.tag)?;
-            let mut topics = Vec::new();
-            for entry in self.config.interfaces.linked_entries() {
-                let LinkedMember::Topic(topic_entry) = entry else {
-                    continue;
-                };
-                if topic_entry.link_id != slot.link_id {
-                    continue;
-                }
-                let mismatch = |reason: String| DocumentsError::Entry {
-                    instance: self.instance.to_owned(),
-                    link_id: slot.link_id.clone(),
-                    name: topic_entry.name.clone(),
-                    entry_kind: InterfaceKind::Topic,
-                    reason,
-                };
-                let topic = pairing
-                    .topics
-                    .iter()
-                    .find(|topic| topic.name == topic_entry.name)
-                    .ok_or_else(|| mismatch("the pairing declares no such topic".to_owned()))?;
-                let native = refined(topic_entry.refine.as_deref(), topic.as_native()).map_err(
-                    |problems| {
-                        let pinned = (identity.name.as_str(), identity.tag.as_str());
-                        mismatch(
-                            RefinementMismatch::for_pairing(
-                                pinned,
-                                &slot.link_id,
-                                &topic_entry.name,
-                                problems,
-                            )
-                            .to_string(),
-                        )
-                    },
-                )?;
-                topics.push(Member::Topic(native));
-            }
-            groups.push(PairingInterfaces {
-                pairing: identity.clone(),
-                link_id: slot.link_id.clone(),
-                role: slot.role.clone(),
-                topics,
-            });
-        }
-        Ok(groups)
-    }
-
-    /// The pinned document `name:tag` of `documents`.
-    fn document<'d, T>(
+    /// The pinned contract `name:tag`.
+    fn contract(
         &self,
-        documents: &'d [(DocumentIdentity, T)],
-        kind: &'static str,
         name: &str,
         tag: &str,
-    ) -> Result<&'d (DocumentIdentity, T), DocumentsError> {
-        documents
+    ) -> Result<&(DocumentIdentity, PeppyContract), DocumentsError> {
+        self.contracts
             .iter()
             .find(|(identity, _)| identity.name == name && identity.tag == tag)
             .ok_or_else(|| DocumentsError::Missing {
                 instance: self.instance.to_owned(),
-                kind,
                 name: name.to_owned(),
                 tag: tag.to_owned(),
             })
@@ -876,16 +748,15 @@ mod tests {
         assert_eq!(own[1]["name"], "set_gain");
         assert_eq!(own[1]["failure_kinds"], json!([]));
 
-        let pairing = &described["pairings"][0];
-        assert_eq!(pairing["name"], "arm_link");
-        assert_eq!(pairing["link_id"], "controller");
-        assert_eq!(pairing["role"], "arm");
-        assert_eq!(pairing["topics"][0]["name"], "joint_states");
-        assert_eq!(pairing["topics"][0]["qos_profile"], "sensor_data");
+        let two_way = &described["contracts"][1];
+        assert_eq!(two_way["name"], "arm_link");
+        assert_eq!(two_way["link_id"], "controller");
+        assert_eq!(two_way["members"][0]["name"], "joint_states");
+        assert_eq!(two_way["members"][0]["qos_profile"], "sensor_data");
         assert_eq!(
-            pairing["topics"].as_array().map(Vec::len),
+            two_way["members"].as_array().map(Vec::len),
             Some(1),
-            "the node emits only the topics of its role"
+            "the node takes the command of the contract, it does not serve it"
         );
     }
 
@@ -901,10 +772,8 @@ mod tests {
         let move_to = interfaces.select(None, "move_to", &calls).expect("unique");
         assert_eq!(move_to.full_name, "motion.move_to");
         assert_eq!(
-            move_to.address,
-            MemberAddress::Interface {
-                target: SenderTarget::contract("limb_motion", "v1").unwrap()
-            }
+            move_to.target,
+            SenderTarget::contract("limb_motion", "v1").unwrap()
         );
         assert_eq!(move_to.producer, instance.clone().at(endpoint("motion")));
         assert_eq!(
@@ -919,12 +788,7 @@ mod tests {
             .select(None, "set_gain", &calls)
             .expect("own member");
         assert_eq!(set_gain.full_name, "set_gain");
-        assert_eq!(
-            set_gain.address,
-            MemberAddress::Interface {
-                target: SenderTarget::node("arm", "v1").unwrap()
-            }
-        );
+        assert_eq!(set_gain.target, SenderTarget::node("arm", "v1").unwrap());
         assert_eq!(set_gain.producer, instance);
 
         let joint_states = interfaces
@@ -932,13 +796,10 @@ mod tests {
             .expect("unique");
         assert_eq!(joint_states.full_name, "controller.joint_states");
         assert_eq!(
-            joint_states.address,
-            MemberAddress::Pairing {
-                target: SenderTarget::pairing("arm_link", "v1").unwrap(),
-                link_id: "controller".to_owned(),
-            }
+            joint_states.target,
+            SenderTarget::contract("arm_link", "v1").unwrap()
         );
-        assert_eq!(joint_states.producer, instance);
+        assert_eq!(joint_states.producer, instance.at(endpoint("controller")));
     }
 
     /// A slot keeps its members only, and a slot that is one endpoint takes no
@@ -970,15 +831,6 @@ mod tests {
             refusal("motion/alpha.left", "move_to", &calls),
             "slot `motion` of instance `arm_inst` is one endpoint, so `alpha.left` names nothing \
              there; name it as `arm_inst/motion`"
-        );
-        assert_eq!(
-            refusal(
-                "controller/alpha.left",
-                "joint_states",
-                &[InterfaceKind::Topic]
-            ),
-            "slot `controller` of instance `arm_inst` is a pairing slot, so `alpha.left` names \
-             nothing there"
         );
     }
 
@@ -1030,7 +882,7 @@ mod tests {
         assert_eq!(
             error,
             "instance `arm_inst` has no topic `move_to`; its topics: motion.limb_states, \
-             heartbeat, controller.joint_states"
+             controller.joint_states, heartbeat"
         );
         let error = interfaces()
             .select(
@@ -1059,27 +911,20 @@ mod tests {
         let own = interfaces
             .select(None, "check_move", &services)
             .expect("own");
-        assert_eq!(
-            own.address,
-            MemberAddress::Interface {
-                target: SenderTarget::node("arm", "v1").unwrap()
-            }
-        );
+        assert_eq!(own.target, SenderTarget::node("arm", "v1").unwrap());
         let contract = interfaces
             .select(None, "motion.check_move", &services)
             .expect("contract");
         assert_eq!(
-            contract.address,
-            MemberAddress::Interface {
-                target: SenderTarget::contract("limb_motion", "v1").unwrap()
-            }
+            contract.target,
+            SenderTarget::contract("limb_motion", "v1").unwrap()
         );
     }
 
-    /// A node that holds one pairing in two slots emits each of its topics
-    /// through both: each slot gives the topic a full name of its own.
+    /// A node that implements one contract in two slots emits each of its
+    /// topics through both: each slot gives the topic a full name of its own.
     #[test]
-    fn a_pairing_held_in_two_slots_gives_each_topic_a_full_name_for_each_slot() {
+    fn a_contract_implemented_in_two_slots_gives_each_topic_a_full_name_for_each_slot() {
         let mut documents = documents();
         documents.manifest = PinnedDocument::new(
             "arm",
@@ -1088,12 +933,10 @@ mod tests {
                 peppy_schema: "node/v1",
                 manifest: {
                     name: "arm", tag: "v1", description: ["A test node."],
-                    depends_on: {
-                        pairings: [
-                            { name: "arm_link", tag: "v1", role: "arm", link_id: "left" },
-                            { name: "arm_link", tag: "v1", role: "arm", link_id: "right" },
-                        ],
-                    },
+                    implements: [
+                        { name: "arm_link", tag: "v1", link_id: "left" },
+                        { name: "arm_link", tag: "v1", link_id: "right" },
+                    ],
                 },
                 interfaces: {
                     topics: {
@@ -1101,12 +944,15 @@ mod tests {
                             { link_id: "left", name: "joint_states" },
                             { link_id: "right", name: "joint_states" },
                         ],
+                        consumes: [
+                            { link_id: "left", name: "joint_commands" },
+                            { link_id: "right", name: "joint_commands" },
+                        ],
                     },
                 },
                 execution: { language: "rust", run_cmd: ["sleep", "10"] },
             }"#,
         );
-        documents.contracts.clear();
         let interfaces = InstanceInterfaces::from_documents(&documents).expect("the interfaces");
         let topics = [InterfaceKind::Topic];
 
@@ -1122,11 +968,8 @@ mod tests {
             .select(None, "right.joint_states", &topics)
             .expect("the full name");
         assert_eq!(
-            right.address,
-            MemberAddress::Pairing {
-                target: SenderTarget::pairing("arm_link", "v1").unwrap(),
-                link_id: "right".to_owned(),
-            }
+            right.producer,
+            ProducerRef::new(CORE_NODE, INSTANCE).at(endpoint("right"))
         );
     }
 
@@ -1160,13 +1003,13 @@ mod tests {
     }
 
     #[test]
-    fn a_manifest_that_names_a_document_the_daemon_did_not_give_is_refused() {
+    fn a_manifest_that_names_a_contract_the_daemon_did_not_give_is_refused() {
         let mut documents = documents();
-        documents.pairings.clear();
-        let error = InstanceInterfaces::from_documents(&documents).expect_err("no pairing");
+        documents.contracts.pop();
+        let error = InstanceInterfaces::from_documents(&documents).expect_err("no `arm_link`");
         assert_eq!(
             error.to_string(),
-            "the daemon gave no pairing `arm_link:v1`, which the manifest of instance `arm_inst` \
+            "the daemon gave no contract `arm_link:v1`, which the manifest of instance `arm_inst` \
              names"
         );
     }

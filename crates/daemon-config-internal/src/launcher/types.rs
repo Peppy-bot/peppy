@@ -4,7 +4,7 @@ use super::composition::{
     OptionDeployment, SelectionConstraint,
 };
 use super::launch_variables::{LaunchVariables, VariableGivenTwoValues, VariablesGivenTwoValues};
-use crate::error::{EndpointProblem, LinkTargetEndpoint, ParsingError, StructuredError};
+use crate::error::StructuredError;
 use config::validate_named_items;
 use config::{
     AnyType,
@@ -609,9 +609,8 @@ impl DeploymentInstance {
 }
 
 /// One `links:` value: either a binding to real targets, or a deliberate
-/// non-binding carrying the reason the slot stays empty. Every launcher link
-/// kind (a producer binding, a pairing, or an observer) shares this value
-/// type, so the fate of a declared slot is one entry in one map.
+/// non-binding carrying the reason the slot stays empty, so the fate of a
+/// declared slot is one entry in one map.
 ///
 /// Vacancy is NOT a binding, so it is a variant of this enum rather than a
 /// fourth shape inside [`Selection`]: a consumer that wants targets must
@@ -625,9 +624,8 @@ pub enum LinkValue {
     /// `leader_left_arm: { vacant: "monitor rig: nothing commands this
     /// backbone" }`: the slot boots unresolved on purpose, and the deployment
     /// says why. Legal only where the node's own manifest declares the slot
-    /// emptiable: `cardinality: "zero_or_one"` on a participant pairing slot,
-    /// an observer slot or a producer-binding slot. A slot the manifest
-    /// declares required cannot be vacated at all,
+    /// `cardinality: "zero_or_one"`. A slot the manifest declares required
+    /// cannot be vacated at all,
     /// and a multi-cardinality slot writes its emptiness as `[]` or an omitted
     /// key; `validate_link_slots` rejects a vacancy on either.
     Vacant(VacantReason),
@@ -638,16 +636,14 @@ pub enum LinkValue {
 ///
 /// A producer binding's shape mirrors its slot's declared cardinality, but
 /// the launch parser has no manifest knowledge, so both launch-file shapes
-/// parse everywhere and plan-time validation enforces shape-vs-kind (a
-/// pairing or observer slot takes a single scalar target; a producer slot's
-/// shape must match its cardinality). Shape-local rules (empty-string
+/// parse everywhere and plan-time validation enforces that the shape matches
+/// the cardinality. Shape-local rules (empty-string
 /// targets, duplicate targets within one array, malformed `/` grammar) still
 /// fail at parse.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Selection {
     /// `camera: "front_camera"` / `arm: "arm_1/controller"`: the launch-file
-    /// scalar shape. Valid on a `cardinality: "one"` producer slot and on
-    /// every pairing/observer slot.
+    /// scalar shape, valid on a `one` or `zero_or_one` slot.
     Scalar(LinkTarget),
     /// `camera: ["front_camera", "rear_camera"]`: the launch-file array
     /// shape, valid only on `one_or_more` / `zero_or_more` producer slots
@@ -688,26 +684,6 @@ impl Selection {
             Self::Array(targets) | Self::Flags(targets) => targets.as_slice(),
         }
     }
-}
-
-/// The `{ vacant: "<why>" }` entries of one instance's `links` map that name a
-/// participant pairing slot, in the `link_id -> reason` shape a node-run goal's
-/// `vacant_pairs` field carries. Observer and producer vacancies are dropped:
-/// each is validated by its own family and neither produces a vacancy record on
-/// the goal. A vacant producer slot's goal-side artifact is the explicit empty
-/// set its `slot_bindings` entry carries, not a reason the daemon forwards.
-pub fn participant_vacancies(
-    links: &BTreeMap<String, LinkValue>,
-    participant_link_ids: &std::collections::BTreeSet<&str>,
-) -> BTreeMap<String, String> {
-    links
-        .iter()
-        .filter(|(link_id, _)| participant_link_ids.contains(link_id.as_str()))
-        .filter_map(|(link_id, value)| {
-            let reason = value.vacancy()?;
-            Some((link_id.clone(), reason.as_str().to_owned()))
-        })
-        .collect()
 }
 
 /// Why a slot is deliberately left unresolved, in the deployment's own words.
@@ -761,8 +737,8 @@ impl std::fmt::Display for EmptyVacantReason {
 impl std::error::Error for EmptyVacantReason {}
 
 /// Why a [`Selection`] does not satisfy its slot's declared `cardinality`,
-/// shape-only and vocabulary-free: the caller turns it into the error variant
-/// its own slot kind speaks (producer binding or observation).
+/// shape-only: the caller turns it into the error variant that names the
+/// instance and the slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CardinalityShapeViolation {
     /// A launch-file array value on a scalar slot, of any length.
@@ -788,16 +764,13 @@ pub(super) enum CardinalityShapeViolation {
 /// Launch-file shapes are strict (a scalar is only valid on a `one` slot and an
 /// array only on a multi slot), while flag occurrences carry no shape and are
 /// checked by count alone. CLI-built [`Selection::Flags`] is non-empty (zero
-/// occurrences is an omitted link, judged by each family's coverage rule), but
+/// occurrences is an omitted link, judged by the coverage rule), but
 /// an empty programmatic value on `one_or_more` is still rejected.
 ///
 /// Takes a [`Selection`] rather than a [`LinkValue`] because a vacant slot
 /// selects nothing and has no shape to size: whether it may be vacant at all is
 /// the legality question `super::links::validate_link_slots` answers,
 /// before any of this.
-///
-/// The one shape rule, shared by producer-binding slots and observer slots so a
-/// deployment writes `["a", "b"]` for the same reason on both.
 #[expect(
     clippy::match_same_arms,
     reason = "the match has one arm for each row of the shape table, in the order of the table"
@@ -924,27 +897,6 @@ fn parse_target(raw: &str) -> Result<LinkTarget, String> {
     })
 }
 
-/// The slot that the target of a pairing or an observer link names, which
-/// names no endpoint inside it.
-pub(super) fn slot_of_peer<'a>(
-    owner_instance_id: &str,
-    link: &str,
-    target: &'a LinkTarget,
-) -> Result<Option<&'a str>, ParsingError> {
-    let Some(endpoint) = &target.endpoint else {
-        return Ok(None);
-    };
-    if endpoint.member().is_some() {
-        return Err(LinkTargetEndpoint::error(
-            owner_instance_id,
-            link,
-            target,
-            EndpointProblem::OnPairing,
-        ));
-    }
-    Ok(Some(endpoint.slot().as_str()))
-}
-
 /// The `vacant` key, the launch-file grammar's only object-valued link.
 const VACANT_KEY: &str = "vacant";
 
@@ -1059,7 +1011,7 @@ pub struct DeploymentInstance {
     #[serde(default)]
     pub framework: FrameworkOverrides,
     /// The unified per-instance link map: own `link_id` → target(s). One
-    /// key namespace covers all three link kinds, disambiguated at plan time
+    /// key namespace covers both kinds of slot, disambiguated at plan time
     /// against the node's `depends_on`:
     ///   - a node slot (`depends_on.nodes`) takes a scalar or an array of
     ///     producer `instance_id`s per its cardinality;
@@ -1068,16 +1020,7 @@ pub struct DeploymentInstance {
     ///     the instance implements the contract, `"<instance_id>/<slot>"` to
     ///     name one of several, and `"<instance_id>/<slot>/<endpoint>"` for a
     ///     slot that offers several endpoints. In the fragment of a copy, the
-    ///     endpoint is a part of the robot, and Peppy adds the name of the copy;
-    ///   - a participant pairing slot takes one peer target per pair
-    ///     (`"<instance_id>"` or `"<instance_id>/<peer_link_id>"` to
-    ///     disambiguate), a scalar on a `one` or `zero_or_one` slot and an
-    ///     array on a `one_or_more` or `zero_or_more` slot; declaring a pair
-    ///     on ONE side covers both endpoints' slots;
-    ///   - an observer slot takes source targets
-    ///     (`"<source_instance>"` or `"<source_instance>/<source_link_id>"`),
-    ///     as a scalar or an array per its cardinality, exactly like a
-    ///     producer slot.
+    ///     endpoint is a part of the robot, and Peppy adds the name of the copy.
     ///
     /// A slot that starts unresolved on purpose says so in this same map, as
     /// `{ vacant: "<why>" }`: the fate of every declared slot is one entry
@@ -1131,11 +1074,10 @@ pub struct DeploymentInstance {
 }
 
 /// The per-instance `links:` map: each key is a `link_id` literal declared
-/// by the deployed node's `depends_on` (a producer slot under
-/// `{nodes,contracts}`, or a participant/observer slot under `pairings`), and
-/// each value selects the slot's target(s) (see [`LinkValue`]). Every shape
-/// parses here because the launch parser has no manifest knowledge; whether a
-/// value's shape matches its slot kind is enforced at plan time. Shape-local
+/// by the deployed node's `depends_on.{nodes,contracts}`, and each value
+/// selects the slot's target(s) (see [`LinkValue`]). Every shape parses here
+/// because the launch parser has no manifest knowledge; whether a value's
+/// shape matches its slot's cardinality is enforced at plan time. Shape-local
 /// rules fail at parse: keys are validated for non-emptiness and
 /// intra-collection duplicates via [`validate_named_items`], each target
 /// parses into a [`LinkTarget`], and a target appearing more than once within
@@ -1238,8 +1180,8 @@ pub struct FrameworkOverrides {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restart: Option<RestartDeclaration>,
     /// The rate at which this instance publishes topics it emits, for the
-    /// ones this deployment knows better than the node, the contract or the
-    /// pairing that declares them: each rate here takes the place of theirs.
+    /// ones this deployment knows better than the node or the contract that
+    /// declares them: each rate here takes the place of theirs.
     /// The daemon flags a topic whose measured rate is below its rate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub topic_rates: Option<TopicRateOverrides>,
@@ -1365,6 +1307,7 @@ impl Placements {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::ParsingError;
 
     fn target(raw: &str) -> LinkTarget {
         raw.parse().expect("a valid link target")
@@ -1693,19 +1636,7 @@ mod tests {
                 &["duplicate", "main"],
             ),
             (
-                "a duplicate pairing key",
-                "ctrl_1",
-                r#"{ "arm": "a1", "arm": "a2" }"#,
-                &["duplicate"],
-            ),
-            (
-                "an empty pairing target",
-                "ctrl_1",
-                r#"{ "arm": "" }"#,
-                &["malformed"],
-            ),
-            (
-                "an empty pairing key",
+                "an empty link key",
                 "ctrl_1",
                 r#"{ "": "arm_1" }"#,
                 &["empty"],
@@ -1953,7 +1884,7 @@ mod tests {
             Some([target("arm_1")].as_slice())
         );
 
-        // The peer-slot suffix parses and still resolves the instance part.
+        // A target that names a slot parses and still resolves the instance part.
         let json5 = r#"{
             peppy_schema: "launcher/v1",
             description: ["A test launcher."],
@@ -1972,7 +1903,7 @@ mod tests {
             ]
         }"#;
         let launcher: PeppyLauncher =
-            json5::from_str(json5).expect("suffixed pairing should parse");
+            json5::from_str(json5).expect("a target with a slot should parse");
         let ctrl = &launcher.deployments[1].instances[0];
         assert_eq!(
             scalar_target(ctrl, "arm").as_deref(),
@@ -1980,11 +1911,10 @@ mod tests {
         );
     }
 
-    /// A pairing value naming an unknown instance is a structured error,
-    /// even with the `/<peer_link_id>` suffix (only the instance part is
-    /// resolved).
+    /// A target naming a slot of an unknown instance is a structured error:
+    /// only the instance part is resolved.
     #[test]
-    fn pairings_reject_unknown_instance_id() {
+    fn a_slot_of_an_unknown_instance_is_rejected() {
         let json5 = r#"{
             peppy_schema: "launcher/v1",
             description: ["A test launcher."],
@@ -1999,7 +1929,7 @@ mod tests {
             ]
         }"#;
         let err = json5::from_str::<PeppyLauncher>(json5)
-            .expect_err("unknown pairing target must be rejected");
+            .expect_err("an unknown target must be rejected");
         let parsing_err = ParsingError::from(err);
         let ParsingError::UnknownInstanceId {
             owner_instance_id,

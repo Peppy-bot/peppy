@@ -105,7 +105,7 @@ The second argument is a timeout. Rust accepts anything that converts to `Option
 
 Each node entry includes `core_node`, `name`, `tag`, `config_path`, optional `artifact_path`, `stage` (`Added`, `Building`, `Ready`, or `Root`), and `instances`.
 
-Each instance includes `instance_id`, `state` (`starting`, `running`, `restarting`, `finished`, `failed`), `healthy`, `slot_bindings`, `pairing_slots`, and its [restart status](/guides/launch_files/#restart-policy):
+Each instance includes `instance_id`, `state` (`starting`, `running`, `restarting`, `finished`, `failed`), `healthy`, `slot_bindings`, and its [restart status](/guides/launch_files/#restart-policy):
 - `restart` / `restart_origin`: effective policy (`"on_failure"` or `{ policy, max_restarts }`) and where it came from (`instance`, `flag`, `node`, `launcher_root`, or `default`).
 - `restart_count`: number of times a restarted process reached `running`.
 - `attempt`: current consecutive restart attempt counter capped by `max_restarts` (resets to 1 after 2+ minutes of healthy uptime; resets to 0 on `peppy node remove`).

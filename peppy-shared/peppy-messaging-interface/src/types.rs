@@ -1113,10 +1113,9 @@ impl TopicMessage {
 
     /// Producer's bound `link_id`, parsed out of the inbound keyexpr at
     /// segment 8 of the topic publish format (a service reply carries the
-    /// responder's claimed `link_id` at the same segment). peppylib's pairing
-    /// slot streams compare it with the slot a producer publishes on. Empty
-    /// for a message built with [`Self::from_parts`], such as a service
-    /// request.
+    /// responder's claimed `link_id` at the same segment): the endpoint of a
+    /// contract. Empty for a message built with [`Self::from_parts`], such as
+    /// a service request.
     pub fn link_id(&self) -> &str {
         &self.link_id
     }

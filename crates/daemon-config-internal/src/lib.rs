@@ -39,7 +39,6 @@ mod internal {
     pub(crate) mod local_host;
     pub(crate) mod mcp_deployment;
     pub(crate) mod mcp_exposure;
-    pub(crate) mod pairing;
     pub(crate) mod peppy_config;
     pub(crate) mod per_boot_root;
     pub(crate) mod repository;
@@ -109,23 +108,21 @@ pub mod launcher {
     #[cfg(any(test, feature = "test-support"))]
     pub use crate::internal::launcher::hosted_brain;
     pub use crate::internal::launcher::{
-        AlreadyPairedSlots, AppliedChange, AxisRole, BindingValidationItem, ClockIncarnations,
-        ComponentAxis, ComposedJoin, ComposedLaunch, CompositionError, CompositionReport,
-        CopyInstance, CopyMembership, CopyRecord, CoreNodeLink, DaemonScopeError,
-        DaemonScopeRefusals, Deployment, DeploymentInstance, DeploymentSource, DeploymentTargets,
-        ExternallyCoveredSlots, FrameworkOverrides, InvalidLaunchVariables, JoinRequest, Joinable,
-        JoinableNode, JoinableNodes, LaunchValues, LaunchVariable, LaunchVariables,
-        LauncherFragmentParser, LinkTargets, LinkValue, MemberAddressing, MissingLaunchVariables,
-        OptionSpec, PairingValidationItem, PartMachines, PartRefusal, PeppyLauncher,
-        PeppyLauncherParser, Placements, PlannedObservation, PlannedPairEndpoint, PlannedPairing,
-        PreparedLauncher, Requirement, ResolvedClocks, RunningStack, SETS_READ_WHOLE, ScopeCheck,
-        Selection, SkipReason, SkippedAdjustment, Starter, TrialCopy, TrialStack, UnitSelection,
-        UnusableLaunchVariables, VacantReason, VariableChange, VariableGivenTwoValues,
-        VariableNeed, VariableNeeds, VariablesGivenTwoValues, WALL_CLOCK, WrittenWord,
-        check_composition, check_daemon_scopes, instance_restart, mint_incarnation,
-        participant_vacancies, refuse_peer_placements, resolve_clocks, resolve_restart,
-        restart_request_of, validate_bindings, validate_clock_connections, validate_link_plan,
-        validate_pairings,
+        AppliedChange, AxisRole, BindingValidationItem, ClockIncarnations, ComponentAxis,
+        ComposedJoin, ComposedLaunch, CompositionError, CompositionReport, CopyInstance,
+        CopyMembership, CopyRecord, CoreNodeLink, DaemonScopeError, DaemonScopeRefusals,
+        Deployment, DeploymentInstance, DeploymentSource, DeploymentTargets, FrameworkOverrides,
+        InvalidLaunchVariables, JoinRequest, Joinable, JoinableNode, JoinableNodes, LaunchValues,
+        LaunchVariable, LaunchVariables, LauncherFragmentParser, LinkTargets, LinkValue,
+        MemberAddressing, MissingLaunchVariables, OptionSpec, PartMachines, PartRefusal,
+        PeppyLauncher, PeppyLauncherParser, Placements, PreparedLauncher, Requirement,
+        ResolvedClocks, RunningStack, SETS_READ_WHOLE, ScopeCheck, Selection, SkipReason,
+        SkippedAdjustment, Starter, TrialCopy, TrialStack, UnitSelection, UnusableLaunchVariables,
+        VacantReason, VariableChange, VariableGivenTwoValues, VariableNeed, VariableNeeds,
+        VariablesGivenTwoValues, WALL_CLOCK, WrittenWord, check_composition, check_daemon_scopes,
+        instance_restart, mint_incarnation, refuse_peer_placements, resolve_clocks,
+        resolve_restart, restart_request_of, validate_bindings, validate_clock_connections,
+        validate_link_plan,
     };
 }
 
@@ -166,11 +163,6 @@ pub mod mcp_deployment {
         McpServeSpec, PORT_PARAMETER, Pinned, PinnedContract, PinnedExposure, RUN_COMMAND,
         SPEC_ENV_VAR, SourceConflict, built_in_identity, endpoint_label, plan_deployment,
     };
-}
-
-// -- pairing --
-pub mod pairing {
-    pub use crate::internal::pairing::{PairingTopic, PeppyPairing, PeppyPairingParser};
 }
 
 // -- repository --

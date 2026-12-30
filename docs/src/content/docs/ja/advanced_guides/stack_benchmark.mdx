@@ -14,7 +14,7 @@ sidebar:
 - **直接**依存（`depends_on.nodes`）：細い矢印 `→` で表示されます。
 - **コントラクト実装**によって解決された依存（プロデューサーの `manifest.implements` と一致する `depends_on.contracts`）：太い矢印 `➔` で表示されます。[コントラクト実装](/ja/advanced_guides/contract_implementation/)を参照してください。
 
-[ペアリングスロットまたはオブザーバースロット](/ja/advanced_guides/pairing/)（`depends_on.pairings` / `depends_on.pairing_observers`）に基づくトピックはベンチマーク対象外であり、これらのエッジの行は生成されません。
+[ペアリングスロットまたはオブザーバースロット](/ja/advanced_guides/two_way_contracts/)（`depends_on.pairings` / `depends_on.pairing_observers`）に基づくトピックはベンチマーク対象外であり、これらのエッジの行は生成されません。
 
 レポートは 1 つのデーモンが担当するスタックの範囲を対象とします。ベンチマークのゴールは単一のデーモンに送られ、そのデーモン自身のノードスタックのみを列挙します。フェデレーション起動では、グローバルの `--core-node <name>` フラグで各参加マシンを指定して個別にベンチマークを実行してください。
 

@@ -470,7 +470,7 @@ let other = base.device.writer_as("other", WriteAccess::OnDemand).await?;
 
 ### Pares de emparejamiento [#pairing-peers]
 
-El mock de una ranura de [emparejamiento](/es/advanced_guides/pairing/) es un par: publica los tópicos que su nodo consume en la ranura y se suscribe a los tópicos que su nodo emite en ella, fijado a la identidad de su nodo exactamente como lo estaría un par emparejado real. El arnés siembra la fijación del par, de modo que desde el punto de vista del nodo el emparejamiento está establecido al arrancar: `paired()` / `wait_paired()` se resuelven de inmediato a la identidad del mock, expuesta como `peer_info()` en el módulo mock.
+El mock de una ranura de [emparejamiento](/es/advanced_guides/two_way_contracts/) es un par: publica los tópicos que su nodo consume en la ranura y se suscribe a los tópicos que su nodo emite en ella, fijado a la identidad de su nodo exactamente como lo estaría un par emparejado real. El arnés siembra la fijación del par, de modo que desde el punto de vista del nodo el emparejamiento está establecido al arrancar: `paired()` / `wait_paired()` se resuelven de inmediato a la identidad del mock, expuesta como `peer_info()` en el módulo mock.
 
 <Tabs>
   <TabItem label="Python">
@@ -522,7 +522,7 @@ assert!((command.max_velocity - 0.5).abs() < f64::EPSILON);
 
 Ambas direcciones mantienen las garantías de entrega determinista del emparejamiento: la primera publicación en la dirección de consumo espera a la suscripción fijada del nodo, y la suscripción de la dirección de emisión se abrió antes de que arrancara el nodo. Las suscripciones del mock conservan los mensajes más recientes que la prueba no ha leído, igual que hacen las [suscripciones de tópicos emitidos](#emitted-topics), de modo que una prueba puede dejarlos sin leer sin atascar la sesión del mock.
 
-Una [ranura múltiple](/es/advanced_guides/pairing/#pairing-with-several-peers-through-one-slot) recibe un mock por miembro, entregado como lista en el orden en que los nombra la configuración, cada uno con su propio ID de instancia y la copia en la que lo colocó la configuración; `peer_info_for(instance_id)` es el `info` que `peers()` del nodo lista para ese miembro. El `publish_to` del nodo llega únicamente al mock que nombra:
+Una [ranura múltiple](/es/advanced_guides/two_way_contracts/) recibe un mock por miembro, entregado como lista en el orden en que los nombra la configuración, cada uno con su propio ID de instancia y la copia en la que lo colocó la configuración; `peer_info_for(instance_id)` es el `info` que `peers()` del nodo lista para ese miembro. El `publish_to` del nodo llega únicamente al mock que nombra:
 
 <Tabs>
   <TabItem label="Python">
@@ -553,7 +553,7 @@ let command = mocks.pairings.limbs[0].joint_commands.next().await?;
 
 ### Fuentes observadas [#observed-sources]
 
-El mock de una [ranura de observador](/es/advanced_guides/pairing/#observing-several-pairings-through-one-slot) es una fuente: publica los tópicos observados bajo la identidad que el arnés sembró en la ranura, de modo que el descriptor `source()` / `sources()` del nodo y su suscripción de observación la ven como un miembro activo.
+El mock de una [ranura de observador](/es/advanced_guides/two_way_contracts/) es una fuente: publica los tópicos observados bajo la identidad que el arnés sembró en la ranura, de modo que el descriptor `source()` / `sources()` del nodo y su suscripción de observación la ven como un miembro activo.
 
 <Tabs>
   <TabItem label="Python">

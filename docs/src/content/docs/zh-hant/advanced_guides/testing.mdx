@@ -470,7 +470,7 @@ let other = base.device.writer_as("other", WriteAccess::OnDemand).await?;
 
 ### 配對的對等節點 [#pairing-peers]
 
-[配對](/zh-hant/advanced_guides/pairing/)插槽的模擬物件扮演對等節點：它會發布你的節點在該插槽消費的主題，並訂閱你的節點在該插槽發射的主題，同時如真實配對一樣精準釘選至你的節點身分。測試框架會預先植入配對釘選，因此從節點視角看來配對在啟動當下即已成立：`paired()` 與 `wait_paired()` 會立即解析為模擬物件的身分（可透過模擬模組的 `peer_info()` 取得）。
+[配對](/zh-hant/advanced_guides/two_way_contracts/)插槽的模擬物件扮演對等節點：它會發布你的節點在該插槽消費的主題，並訂閱你的節點在該插槽發射的主題，同時如真實配對一樣精準釘選至你的節點身分。測試框架會預先植入配對釘選，因此從節點視角看來配對在啟動當下即已成立：`paired()` 與 `wait_paired()` 會立即解析為模擬物件的身分（可透過模擬模組的 `peer_info()` 取得）。
 
 <Tabs>
   <TabItem label="Python">
@@ -522,7 +522,7 @@ assert!((command.max_velocity - 0.5).abs() < f64::EPSILON);
 
 兩個方向都具備配對的確定性投遞保證：消費方向的首次發布會等待節點的釘選訂閱，而發射方向的訂閱在節點啟動前便已建立。模擬物件的訂閱與[發射主題訂閱](#emitted-topics)一樣只保留測試尚未讀取的最新訊息，因此測試就算不讀它也不會卡住模擬物件的工作階段。
 
-[多重插槽](/zh-hant/advanced_guides/pairing/#pairing-with-several-peers-through-one-slot)會為每個成員建立一個模擬物件，依設定指定的順序以清單提供，各自帶有獨立的執行個體 ID 與所屬副本；`peer_info_for(instance_id)` 回傳節點 `peers()` 列出的對應 `info`。節點的 `publish_to` 只會送達其指定的單一模擬物件：
+[多重插槽](/zh-hant/advanced_guides/two_way_contracts/)會為每個成員建立一個模擬物件，依設定指定的順序以清單提供，各自帶有獨立的執行個體 ID 與所屬副本；`peer_info_for(instance_id)` 回傳節點 `peers()` 列出的對應 `info`。節點的 `publish_to` 只會送達其指定的單一模擬物件：
 
 <Tabs>
   <TabItem label="Python">
@@ -553,7 +553,7 @@ let command = mocks.pairings.limbs[0].joint_commands.next().await?;
 
 ### 被觀察的來源 [#observed-sources]
 
-[觀察者插槽](/zh-hant/advanced_guides/pairing/#observing-several-pairings-through-one-slot)的模擬物件扮演來源端：它以測試框架植入插槽的身分發布被觀察主題，讓節點的 `source()` / `sources()` 存取方法與觀察訂閱都能看到它處於存活狀態。
+[觀察者插槽](/zh-hant/advanced_guides/two_way_contracts/)的模擬物件扮演來源端：它以測試框架植入插槽的身分發布被觀察主題，讓節點的 `source()` / `sources()` 存取方法與觀察訂閱都能看到它處於存活狀態。
 
 <Tabs>
   <TabItem label="Python">

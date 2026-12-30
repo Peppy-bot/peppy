@@ -1,0 +1,47 @@
+{
+  peppy_schema: "contract/v1",
+  manifest: {
+    name: "joint_link",
+    tag: "v1",
+    description: [
+      "The control conversation between one jointed device, an arm or any actuated kinematic chain, and the node that drives it: the writer streams the joint setpoint it wants, and the implementer, the device's node, streams back the joint state it measures. One instance at a time is the writer, by the write access that Peppy gives for each device. The device runs with no writer, and every consumer reads its joint_states, and the joint_setpoints of its writer, with a writer or without one.",
+      "The turn of a writer is the time from the moment it gets the write access of the device until it gives it back, stops or loses it. When the turn ends, the writer's stream ends with it. A device in position mode, such as an arm, keeps holding the last setpoint it took, so a loaded arm does not sag; a device in velocity mode drops motion and holds at zero at once. A setpoint of a turn that ended counts as no setpoint, one that the implementer received before and has not applied yet included. An implementer that drives the device through another node, as a backbone drives an arm, discards the targets it keeps from the turn that ended, and the device keeps holding. The write access covers joint_setpoints alone, and it replaces no robot lease, no hold and no limit.",
+      "A gripper opening is not a joint vector and a pose is not a joint vector; they have their own gripper_link and pose_link contracts.",
+      "Joint conventions, identical in both directions: vectors are index-aligned across positions, velocities and efforts, and carry one entry per joint in the device's fixed joint order. positions are radians (revolute) or meters (prismatic). velocities are rad/s or m/s; empty when not commanded or not measured. efforts are N*m (revolute) or N (prismatic); empty when not commanded or not sensed.",
+      "Joint names, order, and revolute/prismatic kinds are fixed properties of the device, not carried per message.",
+      "In velocity mode, as for wheel motors, the writer sends velocities and stamps each setpoint on the same clock the implementer uses for joint_states. Positions give where the writer expects each joint. The implementer applies nonzero velocities only while the turn runs and the stamp and arrival are each at most 0.5 s old. In simulation, arrival is the first physics step to read the setpoint and its age runs on the simulation clock. The implementer drops motion and holds at zero if either window expires, the stamp lies in the future, the clock is unavailable or either clock steps backward. The implementer always accepts a valid all-zero velocity command. The implementer drops a setpoint with no velocities and logs a request for one velocity per joint. A dropped setpoint does not refresh the window.",
+      "A backbone that implements this contract holds its joints in robot_stop's fleet hold, while the stack is halted and while it has no fleet listing: it drops each setpoint, and follows the writer again from its next setpoint once the hold ends.",
+    ],
+  },
+  interfaces: {
+    topics: [
+      {
+        name: "joint_setpoints",
+        description: "The joint setpoint that the writer wants: the joint positions, with optional feedforward velocities and efforts.",
+        emitted_by: "consumer",
+        // High-frequency stream where only the latest setpoint matters;
+        // occasional drops are acceptable.
+        qos_profile: "sensor_data",
+        message_format: {
+          timestamp: { $type: "time", $description: "Writer-side capture time of this setpoint. In velocity mode this uses the joint_states clock." },
+          positions: { $type: "array", $items: "f64", $description: "Desired joint positions." },
+          velocities: { $type: "array", $items: "f64", $description: "Desired joint velocities (feedforward)." },
+          efforts: { $type: "array", $items: "f64", $description: "Desired joint efforts (feedforward)." },
+        },
+      },
+      {
+        name: "joint_states",
+        description: "The joint state that the implementer measures: its joint positions and, when it measures them, its joint velocities and efforts.",
+        // High-frequency stream where only the latest state matters;
+        // occasional drops are acceptable.
+        qos_profile: "sensor_data",
+        message_format: {
+          timestamp: { $type: "time", $description: "Implementer-side capture time of this measurement." },
+          positions: { $type: "array", $items: "f64", $description: "Measured joint positions." },
+          velocities: { $type: "array", $items: "f64", $description: "Measured joint velocities." },
+          efforts: { $type: "array", $items: "f64", $description: "Measured joint efforts." },
+        },
+      },
+    ],
+  },
+}

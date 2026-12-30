@@ -297,7 +297,7 @@ options: {
 
 #### 控制迴圈範例 [#a-control-loop]
 
-[配對指南](/zh-hant/advanced_guides/pairing/#example-robot-arm-control-loop)中的 `arm_controller` 是每收到一筆關節狀態就回送一次指令。下方同樣基於該配對的範例，則改以 100 Hz 的步進迴圈控制手臂：它會等待時鐘啟動、以 `monotonic()` 記錄每筆關節狀態的到達時間，並在狀態超過 100 毫秒未更新時停止發送指令，讓手臂在狀態中斷時保持靜止。
+[配對指南](/zh-hant/advanced_guides/two_way_contracts/)中的 `arm_controller` 是每收到一筆關節狀態就回送一次指令。下方同樣基於該配對的範例，則改以 100 Hz 的步進迴圈控制手臂：它會等待時鐘啟動、以 `monotonic()` 記錄每筆關節狀態的到達時間，並在狀態超過 100 毫秒未更新時停止發送指令，讓手臂在狀態中斷時保持靜止。
 
 <Tabs>
   <TabItem label="Python">

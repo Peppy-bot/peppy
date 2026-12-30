@@ -1,4 +1,4 @@
-use super::common::{ARM_LINK_PAIRING, seed_docs_repo, setup};
+use super::common::{seed_docs_repo, setup};
 use config::consts::NODE_CONFIG_FILE;
 use daemon_config::consts::PeppyDirs;
 use peppy::commands::repo::{search_rendered, show_rendered};
@@ -46,11 +46,10 @@ fn camera_surface_exposure(contract_sha: &str) -> String {
     )
 }
 
-/// A node manifest with `manifest_extra` spliced after the identity and
-/// `interfaces` as given. Coverage of the links it declares is a sync-time
-/// rule, so a manifest with empty `interfaces` publishes fine; an observer
-/// slot is the one link the parser holds to consuming at least one topic.
-fn write_node(dir: &Path, name: &str, manifest_extra: &str, interfaces: &str) {
+/// A node manifest with `manifest_extra` spliced after the identity. Coverage
+/// of the links it declares is a sync-time rule, so a manifest with empty
+/// `interfaces` publishes fine.
+fn write_node(dir: &Path, name: &str, manifest_extra: &str) {
     std::fs::create_dir_all(dir).expect("create node dir");
     std::fs::write(
         dir.join(NODE_CONFIG_FILE),
@@ -58,7 +57,7 @@ fn write_node(dir: &Path, name: &str, manifest_extra: &str, interfaces: &str) {
             r#"{{
   peppy_schema: "node/v1",
   manifest: {{ name: "{name}", tag: "v1", description: ["A test node."]{manifest_extra} }},
-  interfaces: {interfaces},
+  interfaces: {{}},
   execution: {{ language: "rust", build_cmd: ["true"], run_cmd: ["true"] }},
 }}"#
         ),
@@ -67,10 +66,9 @@ fn write_node(dir: &Path, name: &str, manifest_extra: &str, interfaces: &str) {
 }
 
 /// One fs repository publishing every indexed kind: the `rgb_camera:v1`
-/// contract, the `arm_link:v1` pairing, the `demo` launcher, the
-/// `camera_surface:v1` MCP exposure, and a node for each way of using the
-/// contract and pairing, both of the pairing's roles included, refreshed
-/// into the emulated daemon's caches.
+/// contract, the `demo` launcher, the `camera_surface:v1` MCP exposure, and a
+/// node for each way of using the contract, refreshed into the emulated
+/// daemon's caches.
 /// Returns the Peppy home, the repository root (canonical, as the caches
 /// record it) and the contract's fingerprint.
 fn seeded(
@@ -83,7 +81,6 @@ fn seeded(
     let repo_dir = std::fs::canonicalize(&repo_dir).expect("canonical repo dir");
 
     std::fs::write(repo_dir.join("rgb_camera.json5"), RGB_CAMERA_CONTRACT).expect("contract");
-    std::fs::write(repo_dir.join("arm_link.json5"), ARM_LINK_PAIRING).expect("pairing");
     let contract_sha = config::fingerprint::fingerprint_for_bytes(RGB_CAMERA_CONTRACT.as_bytes());
     std::fs::write(repo_dir.join("demo.json5"), DEMO_LAUNCHER).expect("launcher");
     std::fs::write(
@@ -98,33 +95,13 @@ fn seeded(
         &format!(
             r#", implements: [{{ name: "rgb_camera", tag: "v1", link_id: "camera", sha256: "{contract_sha}" }}]"#
         ),
-        "{}",
     );
     write_node(
         &repo_dir.join("recorder"),
         "recorder",
         r#", depends_on: { contracts: [{ name: "rgb_camera", tag: "v1", link_id: "frames", cardinality: "zero_or_one" }] }"#,
-        "{}",
     );
-    write_node(
-        &repo_dir.join("follower_arm"),
-        "follower_arm",
-        r#", depends_on: { pairings: [{ name: "arm_link", tag: "v1", role: "arm", link_id: "link", cardinality: "zero_or_one" }] }"#,
-        "{}",
-    );
-    write_node(
-        &repo_dir.join("leader_arm"),
-        "leader_arm",
-        r#", depends_on: { pairings: [{ name: "arm_link", tag: "v1", role: "controller", link_id: "arm" }] }"#,
-        "{}",
-    );
-    write_node(
-        &repo_dir.join("arm_logger"),
-        "arm_logger",
-        r#", depends_on: { pairing_observers: [{ name: "arm_link", tag: "v1", role: "controller", link_id: "watch" }] }"#,
-        r#"{ topics: { consumes: [{ link_id: "watch", name: "joint_commands" }] } }"#,
-    );
-    write_node(&repo_dir.join("plain"), "plain", "", "{}");
+    write_node(&repo_dir.join("plain"), "plain", "");
     seed_docs_repo(serve, ctx, &repo_dir);
 
     (peppy_dirs, repo_dir, contract_sha)
@@ -167,110 +144,32 @@ fn repo_show_reports_a_contracts_implementers_and_consumers() {
         )),
         "{text}"
     );
-    assert!(!text.contains("Pairing roles played by"), "{text}");
-    assert!(!text.contains("Observed by"), "{text}");
     assert!(
         !text.contains("plain"),
         "an unlinked node is not a hit: {text}"
     );
 }
 
-/// A pairing show reports the roles played and observed, with the role
-/// and slot facts the manifests declare.
+/// A node show is the published line and the description of the node.
 #[test]
-fn repo_show_reports_a_pairings_participants_and_observers() {
+fn repo_show_details_a_node() {
     let (_rt, serve, ctx, _work_dir) = setup();
     let (peppy_dirs, repo_dir, _) = seeded(&serve, &ctx);
 
-    let text = show_rendered(&peppy_dirs, "arm_link:v1", false, None).expect("shows");
+    let text = show_rendered(&peppy_dirs, "plain:v1", false, None).expect("shows");
 
-    assert!(
-        text.contains(&format!(
-            "  pairing arm_link:v1 published by {} at {} (sha256 {})\n",
+    let manifest = repo_dir.join("plain").join(NODE_CONFIG_FILE);
+    let sha = config::fingerprint::fingerprint_for_bytes(
+        &std::fs::read(&manifest).expect("the node manifest"),
+    );
+    assert_eq!(
+        text,
+        format!(
+            "plain:v1\n  node plain:v1 published by {} at {} (sha256 {sha})\n\n    A test node.\n",
             repo_dir.display(),
-            repo_dir.join("arm_link.json5").display(),
-            config::fingerprint::fingerprint_for_bytes(ARM_LINK_PAIRING.as_bytes())
-        )),
-        "{text}"
+            manifest.display(),
+        )
     );
-    assert!(!text.contains("contract arm_link"), "{text}");
-    assert!(
-        text.contains("\nPairing roles played by 2 indexed nodes\n"),
-        "{text}"
-    );
-    assert!(
-        text.contains("    │ follower_arm │ v1  │ arm        │ link (zero_or_one) │ unpinned │ "),
-        "{text}"
-    );
-    assert!(
-        text.contains("    │ leader_arm   │ v1  │ controller │ arm (one)          │ unpinned │ "),
-        "{text}"
-    );
-    assert!(text.contains("\nObserved by 1 indexed node\n"), "{text}");
-    assert!(
-        text.contains("    │ arm_logger │ v1  │ controller │ watch (one) │ unpinned │ "),
-        "{text}"
-    );
-    assert!(!text.contains("Implemented by"), "{text}");
-    assert!(!text.contains("Consumed by"), "{text}");
-}
-
-/// A node show reads the same cache the other way: its own pairing slots,
-/// each with the nodes playing the pairing's other role. The observer of
-/// the same pairing is not one of them, and neither is the node itself.
-#[test]
-fn repo_show_reports_a_nodes_pairing_slot_peers() {
-    let (_rt, serve, ctx, _work_dir) = setup();
-    let (peppy_dirs, repo_dir, _) = seeded(&serve, &ctx);
-
-    let text = show_rendered(&peppy_dirs, "follower_arm:v1", false, None).expect("shows");
-
-    assert!(
-        text.contains(&format!(
-            "  node follower_arm:v1 published by {} at {} ",
-            repo_dir.display(),
-            repo_dir
-                .join("follower_arm")
-                .join(NODE_CONFIG_FILE)
-                .display(),
-        )),
-        "{text}"
-    );
-    assert!(
-        text.contains(
-            "\nSlot link (arm_link:v1 as arm, zero_or_one) can pair with 1 indexed node\n"
-        ),
-        "{text}"
-    );
-    assert!(
-        text.contains("    │ leader_arm │ v1  │ controller │ arm (one) │ unpinned │ "),
-        "{text}"
-    );
-    assert!(
-        !text.contains("arm_logger"),
-        "an observer watches the pair, it does not fill a slot: {text}"
-    );
-    assert!(
-        !text.contains("follower_arm │"),
-        "a node's own slot is not its peer: {text}"
-    );
-
-    // The other end reports the mirror image, and a node with no pairing
-    // slot has nothing to add to its published line and its description.
-    let leader = show_rendered(&peppy_dirs, "leader_arm:v1", false, None).expect("shows");
-    assert!(
-        leader
-            .contains("\nSlot arm (arm_link:v1 as controller, one) can pair with 1 indexed node\n"),
-        "{leader}"
-    );
-    assert!(
-        leader.contains("    │ follower_arm │ v1  │ arm  │ link (zero_or_one) │"),
-        "{leader}"
-    );
-
-    let plain = show_rendered(&peppy_dirs, "plain:v1", false, None).expect("shows");
-    assert!(plain.ends_with("\n\n    A test node.\n"), "{plain}");
-    assert!(!plain.contains("Slot "), "{plain}");
 }
 
 /// A bare name is a pattern matching any tag: the contract's report comes
@@ -459,22 +358,11 @@ fn repo_show_json_carries_the_report() {
     assert_eq!(report["implementers"][0]["pin"]["status"], "current");
     assert_eq!(report["consumers"][0]["node"]["node_name"], "recorder");
     assert_eq!(report["consumers"][0]["cardinality"], "zero_or_one");
-    assert_eq!(report["participants"], serde_json::json!([]));
-    assert_eq!(report["observers"], serde_json::json!([]));
-
-    let text = show_rendered(&peppy_dirs, "arm_link:v1", true, None).expect("shows");
-    let doc: serde_json::Value = serde_json::from_str(&text).expect("valid JSON");
-    assert_eq!(doc["matches"][0]["kind"], "pairing");
-    let report = &doc["reports"][0];
-    assert_eq!(report["participants"][0]["role"], "arm");
-    assert_eq!(report["participants"][0]["cardinality"], "zero_or_one");
-    assert_eq!(report["observers"][0]["role"], "controller");
-    assert_eq!(report["observers"][0]["cardinality"], "one");
 }
 
-/// A search with `--text` finds a contract by a member description and a
-/// pairing by a field description, after the hits by name, and a node by a
-/// word of its summary, with no regard to case; the table prints the summary
+/// A search with `--text` finds a contract by a member description and another
+/// by a field description, after the hits by name, and a node by a word of its
+/// summary, with no regard to case; the table prints the summary
 /// of each match. A search without `--text` finds the names alone.
 #[test]
 fn repo_search_text_finds_documents_by_their_descriptions() {
@@ -502,11 +390,10 @@ fn repo_search_text_finds_documents_by_their_descriptions() {
         (
             "hand_link.json5",
             r#"{
-  peppy_schema: "pairing/v1",
-  manifest: { name: "hand_link", tag: "v1", description: ["A leader and a follower hand."] },
-  roles: ["leader", "follower"],
-  topics: [{ emitted_by: "leader", name: "setpoints", description: "What the leader wants.",
-    message_format: { opening: { $type: "f64", $description: "The opening of the gripper." } } }],
+  peppy_schema: "contract/v1",
+  manifest: { name: "hand_link", tag: "v1", description: ["A hand and the node that drives it."] },
+  interfaces: { topics: [{ emitted_by: "consumer", name: "setpoints", description: "What the driver wants.",
+    message_format: { opening: { $type: "f64", $description: "The opening of the gripper." } } }] },
 }"#,
         ),
     ];

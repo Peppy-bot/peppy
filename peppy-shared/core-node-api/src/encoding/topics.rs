@@ -364,7 +364,6 @@ pub enum TopicOwnerKind {
     /// A topic a node declares itself.
     Node,
     Contract,
-    Pairing,
 }
 
 impl TopicOwnerKind {
@@ -372,7 +371,6 @@ impl TopicOwnerKind {
         match self {
             Self::Node => "node",
             Self::Contract => "contract",
-            Self::Pairing => "pairing",
         }
     }
 
@@ -381,7 +379,6 @@ impl TopicOwnerKind {
         match self {
             Self::Node => W::Node,
             Self::Contract => W::Contract,
-            Self::Pairing => W::Pairing,
         }
     }
 
@@ -390,7 +387,6 @@ impl TopicOwnerKind {
         match value {
             W::Node => Self::Node,
             W::Contract => Self::Contract,
-            W::Pairing => Self::Pairing,
         }
     }
 }
@@ -404,14 +400,14 @@ pub struct TopicName {
     pub topic: String,
 }
 
-/// The topic as a person reads it: its name, and the contract or the pairing
-/// it belongs to. A topic a node declares itself is its name alone, since the
-/// node that publishes it stands beside it wherever a topic is shown.
+/// The topic as a person reads it: its name, and the contract it belongs to. A
+/// topic a node declares itself is its name alone, since the node that
+/// publishes it stands beside it wherever a topic is shown.
 impl std::fmt::Display for TopicName {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self.owner_kind {
             TopicOwnerKind::Node => f.write_str(&self.topic),
-            TopicOwnerKind::Contract | TopicOwnerKind::Pairing => write!(
+            TopicOwnerKind::Contract => write!(
                 f,
                 "{} ({} {}:{})",
                 self.topic,
@@ -550,12 +546,12 @@ pub struct PublishedTopic {
     pub node_name: String,
     pub node_tag: String,
     /// The endpoint of the instance that the topic is published at. `None` for a
-    /// topic of a node, of a pairing or to a device.
+    /// topic of a node or to a device.
     pub endpoint: Option<EndpointRef>,
-    /// The one instance the topic is published to: the peer of a pairing
-    /// topic, or the device of a topic that the consumers of a contract emit.
-    /// `None` for a topic that every subscriber gets.
-    pub to_peer: Option<ProducerRef>,
+    /// The device that the topic is published to, for a topic that the
+    /// consumers of a contract emit. `None` for a topic that every subscriber
+    /// gets.
+    pub to_device: Option<ProducerRef>,
     /// The messages the node put on the wire since it declared the
     /// publisher.
     pub published: u64,
@@ -754,10 +750,10 @@ impl StackTopicsResponse {
                     entry.set_node_name(&topic.node_name);
                     entry.set_node_tag(&topic.node_tag);
                     entry.set_endpoint(EndpointRef::to_wire(topic.endpoint.as_ref()));
-                    if let Some(peer) = &topic.to_peer {
-                        entry.set_to_core_node(&peer.core_node);
-                        entry.set_to_instance_id(&peer.instance_id);
-                        entry.set_to_endpoint(EndpointRef::to_wire(peer.endpoint.as_ref()));
+                    if let Some(device) = &topic.to_device {
+                        entry.set_to_core_node(&device.core_node);
+                        entry.set_to_instance_id(&device.instance_id);
+                        entry.set_to_endpoint(EndpointRef::to_wire(device.endpoint.as_ref()));
                     }
                     entry.set_published(topic.published);
                     write_rate(entry.reborrow().init_rate(), topic.rate_hz);
@@ -823,7 +819,7 @@ impl StackTopicsResponse {
                     entry.get_endpoint()?.to_str()?,
                     "published.endpoint",
                 )?,
-                to_peer: read_optional_instance(
+                to_device: read_optional_instance(
                     entry.get_to_core_node()?.to_str()?,
                     entry.get_to_instance_id()?.to_str()?,
                     entry.get_to_endpoint()?.to_str()?,
@@ -958,7 +954,7 @@ mod tests {
             node_name: "uvc_camera".to_string(),
             node_tag: "v1".to_string(),
             endpoint: None,
-            to_peer: None,
+            to_device: None,
             published: 4_200,
             rate_hz,
             check,
@@ -1161,15 +1157,15 @@ mod tests {
     }
 
     #[test]
-    fn a_pairing_topic_round_trips_with_the_peer_it_is_published_to() {
+    fn a_topic_to_a_device_round_trips_with_the_device() {
         let mut topic = published(RateCheck::OnRate(rate(100.0)), Some(measured(100.0)));
         topic.name = TopicName {
-            owner_kind: TopicOwnerKind::Pairing,
+            owner_kind: TopicOwnerKind::Contract,
             owner_name: "arm_link".to_string(),
             owner_tag: "v1".to_string(),
             topic: "command".to_string(),
         };
-        topic.to_peer =
+        topic.to_device =
             Some(ProducerRef::new("core_b", "follower_1").at("leader_left_arm".parse().unwrap()));
         let sent = response(vec![topic], Vec::new());
         assert_eq!(round_trip(&sent), sent);
@@ -1211,13 +1207,8 @@ mod tests {
             of(TopicOwnerKind::Contract, "arm", "state").to_string(),
             "state (contract arm:v1)"
         );
-        assert_eq!(
-            of(TopicOwnerKind::Pairing, "arm_link", "command").to_string(),
-            "command (pairing arm_link:v1)"
-        );
         assert_eq!(TopicOwnerKind::Node.as_str(), "node");
         assert_eq!(TopicOwnerKind::Contract.as_str(), "contract");
-        assert_eq!(TopicOwnerKind::Pairing.as_str(), "pairing");
     }
 
     /// Encodes `response`, then rewrites its first published topic on the
@@ -1297,7 +1288,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pairing_peer_named_by_half_is_refused() {
+    fn a_device_named_by_half_is_refused() {
         let sent = response(vec![published(RateCheck::Unchecked, None)], Vec::new());
         let bytes = with_published_edited(&sent, |mut topic| topic.set_to_core_node("core_b"));
         let message = decoding_error(StackTopicsResponse::decode(&bytes));

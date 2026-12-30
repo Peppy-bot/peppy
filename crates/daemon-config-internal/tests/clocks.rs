@@ -10,8 +10,7 @@ use config::runtime::{
 };
 use daemon_config::launcher::{
     AppliedChange, ClockIncarnations, ComposedLaunch, CompositionError, PeppyLauncherParser,
-    Placements, PlannedObservation, PlannedPairEndpoint, PlannedPairing, PreparedLauncher,
-    ResolvedClocks, resolve_clocks, validate_clock_connections,
+    Placements, PreparedLauncher, ResolvedClocks, resolve_clocks, validate_clock_connections,
 };
 use std::assert_matches;
 use std::collections::BTreeMap;
@@ -506,8 +505,6 @@ fn a_copy_binds_a_launcher_domain_and_declares_none() {
     );
 }
 
-/// The connection rule, over each kind of clock-dependent connection: a
-/// producer binding, a participant pairing and an observation.
 #[test]
 fn a_connection_across_two_clocks_is_refused_naming_both() {
     let clocks = resolve(&document(
@@ -519,36 +516,9 @@ fn a_connection_across_two_clocks_is_refused_naming_both() {
     .expect("resolves");
 
     let slot_bindings = one_producer_bindings("unbound", "camera", "bound");
-    let pairings = [PlannedPairing {
-        pairing_name: "arm_control".to_owned(),
-        pairing_tag: "v1".to_owned(),
-        a: PlannedPairEndpoint {
-            instance_id: "unbound".to_owned(),
-            link_id: "arm".to_owned(),
-            role: "commander".to_owned(),
-            cardinality: config::node::Cardinality::One,
-        },
-        b: PlannedPairEndpoint {
-            instance_id: "bound".to_owned(),
-            link_id: "commander".to_owned(),
-            role: "arm".to_owned(),
-            cardinality: config::node::Cardinality::One,
-        },
-    }];
-    let observations = [PlannedObservation {
-        observer_instance_id: "unbound".to_owned(),
-        observer_link_id: "watched_arm".to_owned(),
-        pairing_name: "arm_control".to_owned(),
-        pairing_tag: "v1".to_owned(),
-        observed_role: "arm".to_owned(),
-        source: ProducerRef::new(MACHINE, "bound"),
-        source_link_id: "commander".to_owned(),
-        peer: None,
-    }];
-
-    let errors = validate_clock_connections(&clocks, &slot_bindings, &pairings, &observations);
+    let errors = validate_clock_connections(&clocks, &slot_bindings);
     let message = connection_refusals(&errors);
-    assert_eq!(errors.len(), 3, "{message}");
+    assert_eq!(errors.len(), 1, "{message}");
     assert!(
         message.contains("`unbound`") && message.contains("`bound`"),
         "{message}"
@@ -558,8 +528,6 @@ fn a_connection_across_two_clocks_is_refused_naming_both() {
         "{message}"
     );
     assert!(message.contains("binding `camera`"), "{message}");
-    assert!(message.contains("pairing `arm`"), "{message}");
-    assert!(message.contains("observation `watched_arm`"), "{message}");
 }
 
 /// Endpoints on one timeline connect freely, which is the case every
@@ -576,7 +544,7 @@ fn a_connection_within_one_clock_holds() {
     let slot_bindings = one_producer_bindings("arm_inst", "simulation", "sim_inst");
 
     assert!(
-        validate_clock_connections(&clocks, &slot_bindings, &[], &[]).is_empty(),
+        validate_clock_connections(&clocks, &slot_bindings).is_empty(),
         "one domain carries its own connections"
     );
 }
@@ -598,7 +566,7 @@ fn running_instances_bring_their_own_clocks() {
 
     let slot_bindings = one_producer_bindings("fresh_inst", "simulation", "sim_inst");
 
-    let errors = validate_clock_connections(&clocks, &slot_bindings, &[], &[]);
+    let errors = validate_clock_connections(&clocks, &slot_bindings);
     let message = connection_refusals(&errors);
     assert_eq!(errors.len(), 1, "{message}");
     assert!(
@@ -627,6 +595,6 @@ fn a_slot_that_links_two_endpoints_of_one_instance_is_refused_once() {
         vec![camera("alpha.left"), camera("alpha.right")],
     );
 
-    let errors = validate_clock_connections(&clocks, &slot_bindings, &[], &[]);
+    let errors = validate_clock_connections(&clocks, &slot_bindings);
     assert_eq!(errors.len(), 1, "{}", connection_refusals(&errors));
 }

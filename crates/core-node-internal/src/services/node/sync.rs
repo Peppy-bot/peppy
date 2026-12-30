@@ -1,7 +1,6 @@
 mod codegen;
 mod deps;
 mod interfaces;
-mod pairings;
 
 pub(super) use self::codegen::{AutoSyncParams, auto_sync_if_missing};
 pub(super) use self::interfaces::{collect_all_deployment_interfaces, stack_resolver};

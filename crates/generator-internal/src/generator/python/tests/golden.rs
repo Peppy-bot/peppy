@@ -19,8 +19,8 @@
 use super::*;
 use crate::generator::golden_support::{
     CONSUMED_ACTION, CONSUMED_SERVICE, CONSUMED_SERVICE_REQUEST, CONSUMED_SERVICE_RESPONSE,
-    CONSUMED_TOPIC, CONSUMED_TOPIC_FORMAT, GoldenDocument, PEER_TOPIC, arm_control_dependency,
-    assert_matches_golden, full_action_messages, parse, peer, push_artifact_section,
+    CONSUMED_TOPIC, CONSUMED_TOPIC_FORMAT, GoldenDocument, arm_control_dependency,
+    assert_matches_golden, full_action_messages, parse, push_artifact_section,
     register_bodyless_dependency, register_command_slots, register_named_endpoints,
     register_optional_scalar_services, register_own_emitted_topics,
     register_own_services_and_actions,
@@ -45,9 +45,8 @@ const PARAMETERS_WITH_A_MISSING_DEFAULT: &str = r#"
 "#;
 
 /// Drives the generator across every branch the renderers distinguish: both
-/// origins (manifest and contract), every dependency/observer cardinality,
-/// optional and required pairing slots, and each present/absent combination
-/// of request, response, goal, feedback and result formats.
+/// origins (manifest and contract), every dependency cardinality, and each
+/// present/absent combination of request, response, goal, feedback and result formats.
 fn render_everything(node_dir: &Path) -> Vec<InterfaceArtifact> {
     let mut generator = PythonGenerator::new();
     generator.set_node_identity("relay_node", "v1");
@@ -94,33 +93,6 @@ fn render_everything(node_dir: &Path) -> Vec<InterfaceArtifact> {
     generator
         .add_consumed_action(&action, &full_action_messages(), &arm_control_dependency())
         .unwrap();
-
-    // Pairing slots: required and optional, in both directions.
-    let peer_topic: NativeEmittedTopic = parse(PEER_TOPIC);
-    generator
-        .add_peer_emitted_topic(&peer_topic, &peer("controller", Cardinality::One))
-        .unwrap();
-    generator
-        .add_peer_consumed_topic(&peer_topic, &peer("sensor_bus", Cardinality::One))
-        .unwrap();
-    generator
-        .add_peer_emitted_topic(
-            &peer_topic,
-            &peer("spare_controller", Cardinality::ZeroOrOne),
-        )
-        .unwrap();
-
-    // Observer slots, one per cardinality.
-    for (link_id, cardinality) in [
-        ("watchers", Cardinality::One),
-        ("spare_watcher", Cardinality::ZeroOrOne),
-        ("watcher_bank", Cardinality::OneOrMore),
-        ("watcher_pool", Cardinality::ZeroOrMore),
-    ] {
-        generator
-            .add_observed_topic(&peer_topic, &peer(link_id, cardinality), cardinality)
-            .unwrap();
-    }
 
     let registry = std::mem::take(&mut generator.testgen);
     mock::render(&mut generator, &registry).unwrap();

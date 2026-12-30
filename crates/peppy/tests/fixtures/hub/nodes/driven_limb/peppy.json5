@@ -1,0 +1,33 @@
+{
+  peppy_schema: "node/v1",
+  manifest: {
+    name: "driven_limb",
+    tag: "v1",
+    description: ["A test node."],
+    implements: [
+      { name: "joint_link", tag: "v1", link_id: "limb" }
+    ],
+    labels: ["limb"]
+  },
+  execution: {
+    language: "python",
+    build_cmd: ["uv", "sync", "--no-editable"],
+    run_cmd: ["./.venv/bin/python", "-m", "driven_limb"],
+    parameters: {
+      // The value this limb reports as the position of every joint, so the
+      // setpoints that come back name the limb they were sent to.
+      value: "f64",
+      publish_rate_hz: { $type: "u16", $default: 5 }
+    }
+  },
+  interfaces: {
+    topics: {
+      emits: [
+        { link_id: "limb", name: "joint_states" }
+      ],
+      consumes: [
+        { link_id: "limb", name: "joint_setpoints" }
+      ]
+    }
+  }
+}

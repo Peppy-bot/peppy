@@ -159,11 +159,6 @@ pub enum EndpointProblem {
     )]
     OnNode,
     #[error(
-        "names an endpoint of a slot, and a `depends_on.pairings` slot links to the slot of its \
-         peer: write `<instance>` or `<instance>/<slot>`"
-    )]
-    OnPairing,
-    #[error(
         "names a slot that does not implement `{contract}`; it is implemented at: {}",
         format_quoted_list(slots)
     )]
@@ -289,32 +284,29 @@ pub struct WritersExclude {
     pub existing_access: config::node::WriteAccess,
 }
 
-/// Payload for [`ParsingError::ClockMismatch`]. Two instances a
-/// clock-dependent connection joins read different clocks, so one side would
-/// be interpreting the other's timestamps against a clock that never produced
-/// them.
+/// Payload for [`ParsingError::ClockMismatch`]. A consumer and a producer it
+/// is linked to read different clocks, so one side would be interpreting the
+/// other's timestamps against a clock that never produced them.
 #[derive(Debug, Clone, Error)]
 #[error(
-    "`{a}` reads clock {a_clock} and `{b}` reads {b_clock}, so their {via} would carry \
-     timestamps neither side can read on its own clock. Bind both instances to one domain, \
-     or give each domain its own instance of the node"
+    "`{consumer}` reads clock {consumer_clock} and `{producer}` reads {producer_clock}, so their \
+     binding `{link_id}` would carry timestamps neither side can read on its own clock. Bind \
+     both instances to one domain, or give each domain its own instance of the node"
 )]
 pub struct ClockMismatch {
-    pub a: String,
+    pub consumer: String,
     /// `wall`, or the domain as `name@core_node`.
-    pub a_clock: String,
-    pub b: String,
-    pub b_clock: String,
-    /// The connection, as the deployment writes it: ``binding `cam` ``,
-    /// ``pairing `left_arm` `` or ``observation `arms` ``.
-    pub via: String,
+    pub consumer_clock: String,
+    pub producer: String,
+    pub producer_clock: String,
+    /// The slot of the consumer that the link fills.
+    pub link_id: String,
 }
 
 /// Payload for [`ParsingError::LinkUnknownSlot`]. A `links:` key (or
-/// `--link KEY`) that names no declared slot of the instance's node across
-/// any family: `depends_on.{nodes,contracts}` producer slots or
-/// `depends_on.pairings` participant/observer slots. Every link key must be a
-/// declared slot `link_id`; there are no free-form keys.
+/// `--link KEY`) that names no `depends_on.{nodes,contracts}` slot of the
+/// instance's node. Every link key must be a declared slot `link_id`; there
+/// are no free-form keys.
 #[derive(Debug, Clone, Error)]
 #[error(
     "link `{link}` on instance `{owner_instance_id}` names no \
@@ -350,7 +342,7 @@ pub struct TopicRateUnknownTopic {
 ///
 /// `Display` is hand-written rather than derived because both the launcher
 /// link shape it suggests and the remedy it offers follow the slot's
-/// cardinality, exactly as [`ObservationSlotUncovered`]'s do.
+/// cardinality.
 #[derive(Debug, Clone)]
 pub struct BindingSlotUnfulfilled {
     pub owner_instance_id: String,
@@ -371,8 +363,8 @@ impl std::fmt::Display for BindingSlotUnfulfilled {
             slot_tag,
             cardinality,
         } = self;
-        let link_shape = link_shape_hint(link_id, "<producer_instance_id>", *cardinality);
-        let fix = uncovered_slot_fix(link_id, *cardinality, BINDING_EMPTIABLE_KEY);
+        let link_shape = link_shape_hint(link_id, *cardinality);
+        let fix = uncovered_slot_fix(link_id, *cardinality);
         write!(
             f,
             "instance `{owner_instance_id}` leaves slot `{link_id}` ({slot_kind} \
@@ -384,278 +376,6 @@ impl std::fmt::Display for BindingSlotUnfulfilled {
 }
 
 impl std::error::Error for BindingSlotUnfulfilled {}
-
-/// Payload for [`ParsingError::PairingTargetNotComplementary`]. The target
-/// instance declares no unclaimed pairing slot with the same `(name, tag)`
-/// and the opposite role.
-#[derive(Debug, Clone, Error)]
-#[error(
-    "pairing `{key}` on instance `{owner_instance_id}`: target `{target_instance_id}` \
-     (deploys `{producer_name}:{producer_tag}`) has no available slot complementary to \
-     `{pairing_name}:{pairing_tag}` role `{role}`"
-)]
-pub struct PairingTargetNotComplementary {
-    pub owner_instance_id: String,
-    pub key: String,
-    pub target_instance_id: String,
-    pub producer_name: String,
-    pub producer_tag: String,
-    pub pairing_name: String,
-    pub pairing_tag: String,
-    pub role: String,
-}
-
-/// Payload for [`ParsingError::PairingTargetAmbiguous`]. The target instance
-/// has more than one complementary unclaimed slot and the pair spec did not
-/// name one.
-#[derive(Debug, Clone, Error)]
-#[error(
-    "pairing `{key}` on instance `{owner_instance_id}`: target `{target_instance_id}` \
-     has multiple complementary slots for `{pairing_name}:{pairing_tag}` \
-     ([{candidate_link_ids}]) — disambiguate with `{key}@{target_instance_id}/<peer_link_id>`"
-)]
-pub struct PairingTargetAmbiguous {
-    pub owner_instance_id: String,
-    pub key: String,
-    pub target_instance_id: String,
-    pub pairing_name: String,
-    pub pairing_tag: String,
-    pub candidate_link_ids: String,
-}
-
-/// Payload for [`ParsingError::PairingSlotAlreadyPaired`]. A `one` or
-/// `zero_or_one` slot (instance × `link_id`) was claimed by more than one pair
-/// in the same plan, or is already paired in the running stack.
-#[derive(Debug, Clone, Error)]
-#[error(
-    "pairing slot `{link_id}` of instance `{instance_id}` is already paired \
-     (with `{existing_peer}`); a `one` or `zero_or_one` slot holds one pair until it is cleared"
-)]
-pub struct PairingSlotAlreadyPaired {
-    pub instance_id: String,
-    pub link_id: String,
-    pub existing_peer: String,
-}
-
-/// Payload for [`ParsingError::PairAlreadyHeld`]. A `one_or_more` or
-/// `zero_or_more` slot (instance × `link_id`) already holds the pair a
-/// declaration names.
-#[derive(Debug, Clone, Error)]
-#[error(
-    "pairing slot `{link_id}` of instance `{instance_id}` already holds a pair with \
-     `{peer}`; a slot holds each pair once until it is cleared"
-)]
-pub struct PairAlreadyHeld {
-    pub instance_id: String,
-    pub link_id: String,
-    pub peer: String,
-}
-
-/// Payload for [`ParsingError::PairingConflict`]. Both endpoints declared the
-/// pair but their declarations disagree.
-#[derive(Debug, Clone, Error)]
-#[error(
-    "conflicting pairing declarations: `{instance_a}` pairs slot `{link_a}` with \
-     `{target_a}`, but `{instance_b}` pairs slot `{link_b}` with `{target_b}` — \
-     declaring a pair from both sides is allowed only when both agree"
-)]
-pub struct PairingConflict {
-    pub instance_a: String,
-    pub link_a: String,
-    pub target_a: String,
-    pub instance_b: String,
-    pub link_b: String,
-    pub target_b: String,
-}
-
-/// Payload for [`ParsingError::PairingSha256Mismatch`]. Both sides pin a
-/// sha256 for the same pairing document and the pins differ.
-#[derive(Debug, Clone, Error)]
-#[error(
-    "pairing `{pairing_name}:{pairing_tag}`: `{instance_a}` pins sha256 `{sha_a}` but \
-     `{instance_b}` pins `{sha_b}` — both sides of a pair must reference the same document"
-)]
-pub struct PairingSha256Mismatch {
-    pub instance_a: String,
-    pub sha_a: String,
-    pub instance_b: String,
-    pub sha_b: String,
-    pub pairing_name: String,
-    pub pairing_tag: String,
-}
-
-/// Payload for [`ParsingError::PairingSlotUncovered`]. A declared pairing slot
-/// was neither paired nor declared vacant. Forgetting a `one`, `zero_or_one`
-/// or `one_or_more` slot is an error; a `zero_or_more` slot may hold nothing.
-/// A `zero_or_one` slot may run empty, but only where the deployment says so.
-///
-/// `Display` is hand-written rather than derived because the remedies it offers
-/// follow the slot's cardinality: each cardinality gets its own remedy (see
-/// `uncovered_slot_fix`).
-#[derive(Debug, Clone)]
-pub struct PairingSlotUncovered {
-    pub instance_id: String,
-    pub link_id: String,
-    pub pairing_name: String,
-    pub pairing_tag: String,
-    pub role: String,
-    /// The slot's declared cardinality, which picks the remedy.
-    pub cardinality: Cardinality,
-}
-
-impl std::fmt::Display for PairingSlotUncovered {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let Self {
-            instance_id,
-            link_id,
-            pairing_name,
-            pairing_tag,
-            role,
-            cardinality,
-        } = self;
-        let shape = link_shape_hint(link_id, "<peer_instance>", *cardinality);
-        let fix = uncovered_slot_fix(link_id, *cardinality, PARTICIPANT_EMPTIABLE_KEY);
-        write!(
-            f,
-            "instance `{instance_id}` declares pairing slot `{link_id}` (pairing \
-             `{pairing_name}:{pairing_tag}`, role `{role}`, cardinality `{cardinality}`) with \
-             no pair. Pair it (launcher `{shape}` / `--link {link_id}@<peer_instance>`), {fix}"
-        )
-    }
-}
-
-impl std::error::Error for PairingSlotUncovered {}
-
-/// Payload for [`ParsingError::ObservationTargetNotObservable`]. The observer
-/// link's target instance declares no participant slot of the observed
-/// pairing, or none under the `/<link_id>` the link named. Mirror of
-/// [`PairingTargetNotComplementary`] for the observer mechanism: an observer
-/// taps one role's stream of a pairing, so the target names either an
-/// instance playing that role or the other end of one of its pairs.
-#[derive(Debug, Clone, Error)]
-#[error(
-    "observer link `{key}` on instance `{owner_instance_id}`: target `{source_instance_id}` \
-     (deploys `{source_name}:{source_tag}`) declares no participant slot of pairing \
-     `{pairing_name}:{pairing_tag}` the link can name: name an instance playing role \
-     `{observed_role}` (`{key}@<instance>[/<link_id>]`), or the other end of one of its pairs"
-)]
-pub struct ObservationTargetNotObservable {
-    pub owner_instance_id: String,
-    pub key: String,
-    pub source_instance_id: String,
-    pub source_name: String,
-    pub source_tag: String,
-    pub pairing_name: String,
-    pub pairing_tag: String,
-    pub observed_role: String,
-}
-
-/// Payload for [`ParsingError::ObservationTargetAmbiguous`]. The observer's
-/// target instance plays one role of the pairing through more than one
-/// participant slot and the observer spec did not name one. Mirror of
-/// [`PairingTargetAmbiguous`]; unlike pairing there is no exclusivity, so
-/// every candidate is available, but the observer must still pick which
-/// producer-side `link_id` to pin.
-#[derive(Debug, Clone, Error)]
-#[error(
-    "observer link `{key}` on instance `{owner_instance_id}`: target `{source_instance_id}` \
-     plays role `{candidate_role}` for `{pairing_name}:{pairing_tag}` through several slots \
-     ([{candidate_link_ids}]): name one, `{key}@{source_instance_id}/<link_id>`"
-)]
-pub struct ObservationTargetAmbiguous {
-    pub owner_instance_id: String,
-    pub key: String,
-    pub source_instance_id: String,
-    pub pairing_name: String,
-    pub pairing_tag: String,
-    /// The role the candidate slots play: the observed role, or the other
-    /// role when the link names a pair by its far end.
-    pub candidate_role: String,
-    pub candidate_link_ids: String,
-}
-
-/// Payload for [`ParsingError::ObservationTargetUnpaired`]. The observer link
-/// named a pair by the end playing the other role, and that end holds no pair
-/// in the plan or the running stack, so there is no stream to tap through it.
-#[derive(Debug, Clone, Error)]
-#[error(
-    "observer link `{key}` on instance `{owner_instance_id}`: \
-     `{target_instance_id}/{target_link_id}` plays role `{target_role}` of pairing \
-     `{pairing_name}:{pairing_tag}` and holds no pair, so it names no `{observed_role}` \
-     stream: pair that slot in this launch, or name an instance playing role \
-     `{observed_role}` directly"
-)]
-pub struct ObservationTargetUnpaired {
-    pub owner_instance_id: String,
-    pub key: String,
-    pub target_instance_id: String,
-    pub target_link_id: String,
-    pub target_role: String,
-    pub pairing_name: String,
-    pub pairing_tag: String,
-    pub observed_role: String,
-}
-
-/// Payload for [`ParsingError::ObservationTargetHoldsSeveralPairs`]. The
-/// observer link named a pair by an end that holds several, so it names no
-/// single pair.
-#[derive(Debug, Clone, Error)]
-#[error(
-    "observer link `{key}` on instance `{owner_instance_id}`: \
-     `{target_instance_id}/{target_link_id}` holds {pair_count} pairs (with [{peers}]), so it \
-     names no single pair: name the pair by the end that holds one, \
-     `{key}@<peer_instance>/<peer_link_id>` for one of those peers"
-)]
-pub struct ObservationTargetHoldsSeveralPairs {
-    pub owner_instance_id: String,
-    pub key: String,
-    pub target_instance_id: String,
-    pub target_link_id: String,
-    pub pair_count: usize,
-    pub peers: String,
-}
-
-/// Payload for [`ParsingError::ObservationSlotUncovered`]. A declared `one`,
-/// `zero_or_one` or `one_or_more` observer slot was neither linked to a source
-/// nor declared vacant. Mirror of [`PairingSlotUncovered`] for observers. A
-/// `zero_or_more` slot never raises this: omitting it IS its empty set.
-///
-/// `Display` is hand-written rather than derived because the launcher link shape
-/// it suggests follows the slot's cardinality, the way the binding errors'
-/// suggestions do.
-#[derive(Debug, Clone)]
-pub struct ObservationSlotUncovered {
-    pub instance_id: String,
-    pub link_id: String,
-    pub pairing_name: String,
-    pub pairing_tag: String,
-    pub observed_role: String,
-    pub cardinality: Cardinality,
-}
-
-impl std::fmt::Display for ObservationSlotUncovered {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let Self {
-            instance_id,
-            link_id,
-            pairing_name,
-            pairing_tag,
-            observed_role,
-            cardinality,
-        } = self;
-        let link_shape = link_shape_hint(link_id, "<source_instance>", *cardinality);
-        let fix = uncovered_slot_fix(link_id, *cardinality, OBSERVER_EMPTIABLE_KEY);
-        write!(
-            f,
-            "instance `{instance_id}` declares observer slot `{link_id}` (cardinality \
-             `{cardinality}`, observes role `{observed_role}` of pairing \
-             `{pairing_name}:{pairing_tag}`) with no source. Link it (launcher `{link_shape}` / \
-             `--link {link_id}@<source_instance>`), {fix}"
-        )
-    }
-}
-
-impl std::error::Error for ObservationSlotUncovered {}
 
 #[derive(Debug, Error, Clone)]
 pub enum ParsingError {
@@ -691,9 +411,8 @@ pub enum ParsingError {
         owner_instance_id: String,
         link: String,
     },
-    /// A `--link KEY@VALUE` / `links:` key that names no declared slot across
-    /// any family (`depends_on.{nodes,contracts,pairings}`, participant or
-    /// observer).
+    /// A `--link KEY@VALUE` / `links:` key that names no
+    /// `depends_on.{nodes,contracts}` slot.
     #[error(transparent)]
     LinkUnknownSlot(Box<LinkUnknownSlot>),
     /// A rate in `framework.topic_rates` for a topic the node of the instance
@@ -709,47 +428,6 @@ pub enum ParsingError {
          target a scope in `daemon_scopes` instead"
     )]
     LinkToDaemonTarget {
-        owner_instance_id: String,
-        link: String,
-    },
-    /// A `links:` value on a scalar participant pairing slot (`one` or
-    /// `zero_or_one`) arrived in array (or repeated-flag) shape. Such a slot
-    /// holds one pair, so it takes exactly one target
-    /// (`<peer_instance>[/<link_id>]`); a slot that holds several declares
-    /// `one_or_more` or `zero_or_more` and takes an array.
-    #[error(
-        "link `{link}` on instance `{owner_instance_id}` names a participant pairing slot of \
-         cardinality `one` or `zero_or_one`, which takes a single `<instance>[/<link_id>]` \
-         target; a slot that holds several pairs declares `cardinality: \"one_or_more\"` or \
-         `\"zero_or_more\"` on its `depends_on.pairings` entry and takes an array"
-    )]
-    LinkTargetNotScalar {
-        owner_instance_id: String,
-        link: String,
-    },
-    /// A `links:` scalar on a multi participant pairing slot (`one_or_more` /
-    /// `zero_or_more`). Such a slot takes one target per pair it holds, even
-    /// when it holds one, so the value is an array on every multi slot.
-    #[error(
-        "link `{link}` on instance `{owner_instance_id}` is a scalar, but the participant \
-         pairing slot's cardinality is `{cardinality}`: link an array \
-         (`{link}: [\"<peer_instance>\", ...]`)"
-    )]
-    PairingScalarOnMultiSlot {
-        owner_instance_id: String,
-        link: String,
-        cardinality: Cardinality,
-    },
-    /// An empty array on a `one_or_more` participant pairing slot: the link
-    /// entry exists but names no peer, so the slot's minimum of one pair is
-    /// unmet. (An empty array is a valid definition only for `zero_or_more`.)
-    #[error(
-        "link `{link}` on instance `{owner_instance_id}` is an empty array, but the participant \
-         pairing slot's cardinality is `one_or_more`: link at least one peer, or declare \
-         `cardinality: \"zero_or_more\"` on the `depends_on.pairings` entry if holding no pair \
-         is meaningful"
-    )]
-    PairingCardinalityUnmet {
         owner_instance_id: String,
         link: String,
     },
@@ -897,235 +575,98 @@ pub enum ParsingError {
     #[error(transparent)]
     WritersExclude(Box<WritersExclude>),
 
-    // -- launcher/CLI: pairings
-    #[error(transparent)]
-    PairingTargetNotComplementary(Box<PairingTargetNotComplementary>),
-    #[error(transparent)]
-    PairingTargetAmbiguous(Box<PairingTargetAmbiguous>),
-    #[error(transparent)]
-    PairingSlotAlreadyPaired(Box<PairingSlotAlreadyPaired>),
-    #[error(transparent)]
-    PairAlreadyHeld(Box<PairAlreadyHeld>),
-    #[error(transparent)]
-    PairingConflict(Box<PairingConflict>),
-    #[error(transparent)]
-    PairingSha256Mismatch(Box<PairingSha256Mismatch>),
-    #[error(transparent)]
-    PairingSlotUncovered(Box<PairingSlotUncovered>),
-
-    // -- launcher/CLI: observers
-    #[error(transparent)]
-    ObservationTargetNotObservable(Box<ObservationTargetNotObservable>),
-    #[error(transparent)]
-    ObservationTargetAmbiguous(Box<ObservationTargetAmbiguous>),
-    #[error(transparent)]
-    ObservationTargetUnpaired(Box<ObservationTargetUnpaired>),
-    #[error(transparent)]
-    ObservationTargetHoldsSeveralPairs(Box<ObservationTargetHoldsSeveralPairs>),
-    #[error(transparent)]
-    ObservationSlotUncovered(Box<ObservationSlotUncovered>),
-    /// A launch-file array value (of any length) on a `cardinality: "one"`
-    /// observer slot. An observer link's shape mirrors the slot's declared
-    /// cardinality exactly as a producer binding's does: a `one` slot takes a
-    /// single `<instance>[/<link_id>]` target.
-    #[error(
-        "link `{link}` on instance `{owner_instance_id}` is an array, but the observer slot's \
-         cardinality is `{cardinality}`: link a single `<source_instance>[/<source_link_id>]` \
-         target, or declare `cardinality: \"one_or_more\"` / `\"zero_or_more\"` on the observer \
-         entry"
-    )]
-    ObservationArrayOnScalarSlot {
-        owner_instance_id: String,
-        link: String,
-        cardinality: Cardinality,
-    },
-    /// A launch-file scalar value on a `one_or_more` / `zero_or_more` observer
-    /// slot. Multi-cardinality slots take an array of targets, even for a
-    /// single observed pairing.
-    #[error(
-        "link `{link}` on instance `{owner_instance_id}` is a scalar, but the observer slot's \
-         cardinality is `{cardinality}`: link an array \
-         (`{link}: [\"<source_instance>\", ...]`)"
-    )]
-    ObservationScalarOnMultiSlot {
-        owner_instance_id: String,
-        link: String,
-        cardinality: Cardinality,
-    },
-    /// An empty array on a `one_or_more` observer slot: the link entry exists
-    /// but its set does not meet the slot's minimum of one observed pairing.
-    /// (An empty array is a valid definition only for `zero_or_more`.)
-    #[error(
-        "link `{link}` on instance `{owner_instance_id}` is an empty array, but the observer \
-         slot's cardinality is `one_or_more`: link at least one source, or declare \
-         `cardinality: \"zero_or_more\"` on the observer entry if observing nothing is \
-         meaningful"
-    )]
-    ObservationCardinalityUnmet {
-        owner_instance_id: String,
-        link: String,
-    },
-    /// Repeated `--link KEY@…` occurrences on a scalar observer slot. Flag
-    /// repetition accumulates a multi slot's set and stays a hard error on a
-    /// `one` or `zero_or_one` slot.
-    #[error(
-        "{target_count} `--link {link}@…` occurrences on instance `{owner_instance_id}`, but the \
-         observer slot's cardinality is `{cardinality}`: pass exactly one, or declare \
-         `cardinality: \"one_or_more\"` / `\"zero_or_more\"` on the observer entry"
-    )]
-    ObservationSingleSlotMultipleTargets {
-        owner_instance_id: String,
-        link: String,
-        cardinality: Cardinality,
-        target_count: usize,
-    },
-    /// Two of an observer slot's targets resolved to the same observed pairing
-    /// (same source instance, same source-side slot, same pinned peer if any).
-    /// Caught after resolution because distinct target strings can name one
-    /// pairing: on a source with a single observable slot, `"dual_1"` and
-    /// `"dual_1/left_ctl"` are the same member, and so are a pair named by
-    /// either of its ends.
-    #[error(
-        "link `{link}` on instance `{owner_instance_id}` observes `{source_instance_id}/\
-         {source_link_id}` twice: an observer slot observes each pairing once, so drop the \
-         repeated target"
-    )]
-    DuplicateObservationTarget {
-        owner_instance_id: String,
-        link: String,
-        source_instance_id: String,
-        source_link_id: String,
-    },
-
     /// A `{ vacant: "<why>" }` value on a slot whose manifest does not declare
     /// it emptiable, or one that already has a spelling for its empty state.
     /// A deployment decides that a specific instance runs a slot empty; the
     /// node decides whether any deployment may.
     #[error(
-        "link `{link_id}` on instance `{owner_instance_id}` is {slot_kind} and cannot be \
-         vacant. {refusal}"
+        "link `{link_id}` on instance `{owner_instance_id}` is a producer-binding slot \
+         (cardinality `{cardinality}`) and cannot be vacant. {refusal}"
     )]
     LinkVacantInvalid {
         owner_instance_id: String,
         link_id: String,
-        slot_kind: String,
+        cardinality: Cardinality,
         refusal: VacancyRefusal,
     },
 }
 
 /// Why a slot refuses `{ vacant: "<why>" }`, and what to write instead. The
-/// three arms are three different facts with three different remedies: the node
-/// has not declared the slot emptiable, the slot has no empty state at all, or
-/// it has one and spells it another way. Every payload is prose fixed by the
-/// slot's kind, so the arms carry `&'static str`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// three variants are three different facts with three different remedies: the
+/// node has not declared the slot emptiable, the slot has no empty state at
+/// all, or it has one and spells it another way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VacancyRefusal {
     /// The manifest declares the slot required, so no deployment may empty it.
-    ManifestRequires {
-        /// The manifest key that would make the slot emptiable, named so the
-        /// error offers the node-side remedy alongside the deployment-side one.
-        declare_emptiable: &'static str,
-    },
+    ManifestRequires,
     /// The slot cannot be empty in any spelling, so the only remedy is to fill
     /// it (or to declare a cardinality with a floor of zero).
-    NoEmptyState {
-        /// What the slot takes instead, and why it has no empty state.
-        requirement: &'static str,
-    },
+    NoEmptyState,
     /// The slot may be empty, but writes it another way.
-    SpelledDifferently { empty_spelling: &'static str },
+    SpelledDifferently,
 }
 
 impl std::fmt::Display for VacancyRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::ManifestRequires { declare_emptiable } => write!(
+            Self::ManifestRequires => write!(
                 f,
-                "The node manifest declares it required: link it, or declare {declare_emptiable}"
+                "The node manifest declares it required: link it, or declare {EMPTIABLE_KEY}"
             ),
-            Self::NoEmptyState { requirement } => {
-                write!(f, "It has no empty state: it takes {requirement}")
-            }
-            Self::SpelledDifferently { empty_spelling } => {
-                write!(f, "Its empty state is {empty_spelling}")
+            Self::NoEmptyState => f.write_str(
+                "It has no empty state: it takes at least one bound producer, or \
+                 `cardinality: \"zero_or_more\"` on its `depends_on.nodes` / \
+                 `depends_on.contracts` entry",
+            ),
+            Self::SpelledDifferently => {
+                f.write_str("Its empty state is an empty array `[]`, or omitting the key entirely")
             }
         }
     }
 }
 
-/// The manifest key that declares a participant pairing slot emptiable, spelled
-/// once so the uncovered-slot remedy and [`VacancyRefusal::ManifestRequires`]
-/// cannot drift on it.
-pub(crate) const PARTICIPANT_EMPTIABLE_KEY: &str =
-    "`cardinality: \"zero_or_one\"` on its `depends_on.pairings` entry";
-
-/// The manifest key that declares an observer slot emptiable, shared for the
-/// same reason as [`PARTICIPANT_EMPTIABLE_KEY`].
-pub(crate) const OBSERVER_EMPTIABLE_KEY: &str =
-    "`cardinality: \"zero_or_one\"` on its `depends_on.pairing_observers` entry";
-
-/// The manifest key that declares a producer-binding slot emptiable at a
-/// ceiling of one, shared for the same reason as
-/// [`PARTICIPANT_EMPTIABLE_KEY`]. A slot that may bind any number of
-/// producers says `cardinality: "zero_or_more"` instead and spells its empty
-/// state as `[]` or an omitted key, so this key names the scalar case alone.
-pub(crate) const BINDING_EMPTIABLE_KEY: &str =
+/// The manifest key that declares a slot emptiable at a ceiling of one,
+/// spelled once so the uncovered-slot remedy and
+/// [`VacancyRefusal::ManifestRequires`] cannot drift on it. A slot that may
+/// bind any number of producers says `cardinality: "zero_or_more"` instead and
+/// spells its empty state as `[]` or an omitted key, so this key names the
+/// scalar case alone.
+const EMPTIABLE_KEY: &str =
     "`cardinality: \"zero_or_one\"` on its `depends_on.nodes` / `depends_on.contracts` entry";
 
 /// The launcher `links:` shape that would fill a slot: a scalar slot takes a
-/// single id, a multi slot an array. Shared by [`BindingSlotUnfulfilled`],
-/// [`PairingSlotUncovered`] and [`ObservationSlotUncovered`] so the three
-/// surfaces cannot drift on the shape rule; `placeholder` names the id in each
-/// family's own vocabulary.
-fn link_shape_hint(link_id: &str, placeholder: &str, cardinality: Cardinality) -> String {
+/// single id, a multi slot an array.
+fn link_shape_hint(link_id: &str, cardinality: Cardinality) -> String {
     if cardinality.is_scalar() {
-        format!("links: {{ {link_id}: \"{placeholder}\" }}")
+        format!("links: {{ {link_id}: \"<producer_instance_id>\" }}")
     } else {
-        format!("links: {{ {link_id}: [\"{placeholder}\", ...] }}")
+        format!("links: {{ {link_id}: [\"<producer_instance_id>\", ...] }}")
     }
 }
 
 /// The remedy clause for an uncovered slot, chosen by its cardinality: a
 /// `zero_or_one` slot is offered the vacancy spelling, a `one` slot the
-/// manifest key that would earn it an empty state (`declare_emptiable`), and a
-/// `one_or_more` slot the cardinality whose empty state is an omitted key.
-/// Shared by [`BindingSlotUnfulfilled`], [`PairingSlotUncovered`] and
-/// [`ObservationSlotUncovered`] so the three surfaces cannot drift on which
-/// remedy fits which slot. A `zero_or_more` slot never raises any of them
-/// (omission is its empty set); its arm only keeps the match exhaustive so a
-/// new cardinality variant must choose a remedy here.
-fn uncovered_slot_fix(link_id: &str, cardinality: Cardinality, declare_emptiable: &str) -> String {
+/// manifest key that would earn it an empty state and then the vacancy, since
+/// the key alone leaves the slot just as uncovered, and a `one_or_more` slot
+/// the cardinality whose empty state is an omitted key. A `zero_or_more` slot
+/// is never uncovered (omission is its empty set); its arm only keeps the
+/// match exhaustive so a new cardinality variant must choose a remedy here.
+fn uncovered_slot_fix(link_id: &str, cardinality: Cardinality) -> String {
+    let vacancy = format!(
+        "leave it empty on purpose (`links: {{ {link_id}: {{ vacant: \"<why>\" }} }}` / \
+         `--vacant-link '{link_id}=<why>'`)"
+    );
     match cardinality {
-        Cardinality::ZeroOrOne => format!("or {}", vacancy_hint(link_id)),
+        Cardinality::ZeroOrOne => format!("or {vacancy}"),
         Cardinality::OneOrMore => format!(
             "or, if it is meant to run empty, declare `cardinality: \"zero_or_more\"` on that \
              entry and then leave `{link_id}` out of `links:` (an omitted `zero_or_more` slot \
              is its own empty set)"
         ),
-        Cardinality::One | Cardinality::ZeroOrMore => emptiable_hint(link_id, declare_emptiable),
+        Cardinality::One | Cardinality::ZeroOrMore => {
+            format!("or, if it is meant to run empty, declare {EMPTIABLE_KEY} and then {vacancy}")
+        }
     }
-}
-
-/// The vacancy spelling an uncovered-slot remedy offers, shared through
-/// [`uncovered_slot_fix`] by [`BindingSlotUnfulfilled`],
-/// [`PairingSlotUncovered`] and [`ObservationSlotUncovered`] so the three
-/// cannot drift on the one spelling of a vacancy.
-fn vacancy_hint(link_id: &str) -> String {
-    format!(
-        "leave it empty on purpose (`links: {{ {link_id}: {{ vacant: \"<why>\" }} }}` / \
-         `--vacant-link '{link_id}=<why>'`)"
-    )
-}
-
-/// The remedy for an uncovered slot whose node has not declared it emptiable.
-/// It names BOTH steps, because the manifest key alone leaves the slot just as
-/// uncovered: an emptiable slot still needs the deployment to write the vacancy
-/// down. `declare_emptiable` names the key for this slot kind.
-fn emptiable_hint(link_id: &str, declare_emptiable: &str) -> String {
-    format!(
-        "or, if it is meant to run empty, declare {declare_emptiable} and then {vacancy}",
-        vacancy = vacancy_hint(link_id)
-    )
 }
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]

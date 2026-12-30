@@ -1,6 +1,6 @@
 ---
 title: Content pins
-description: How a manifest pins the exact contract or pairing document it was written against, and how that composes with launch-time pinning
+description: How a manifest pins the exact contract it was written against, and how that composes with launch-time pinning
 sidebar:
   order: 9
 ---
@@ -11,9 +11,9 @@ decides.
 
 ## Author pins: what a manifest may state
 
-Every place a manifest references a contract or pairing document by
-`name:tag` accepts an optional `sha256`, the fingerprint of the exact
-document file the author wrote the node against:
+Every place a manifest references a contract by `name:tag` accepts an
+optional `sha256`, the fingerprint of the exact document file the author
+wrote the node against:
 
 ```json5
 depends_on: {
@@ -38,12 +38,12 @@ evolves.
 An author pin is a statement about authorship: it travels with the manifest,
 so every machine that ever adds the node enforces it.
 
-A node uses one content for each document that its manifest names. Two
-references to one `name:tag` of a contract, or of a pairing, with two
-different `sha256` values make the manifest invalid, so `node sync` and
-`node add` refuse it and name both values. A reference without a `sha256`
+A node uses one content for each contract that its manifest names. Two
+references to one `name:tag` with two different `sha256` values make the
+manifest invalid, so `node sync` and `node add` refuse it and name both
+values. A reference without a `sha256`
 resolves when the node is added: an add whose references resolve to two
-contents of one document is refused, naming both fingerprints.
+contents of one contract is refused, naming both fingerprints.
 
 The contract references of an [MCP exposure](/advanced_guides/mcp/#contracts-are-referenced-by-identity-and-optionally-by-content)
 take the same optional `sha256` with the same meaning: a launch serving the
@@ -54,8 +54,8 @@ fingerprints when the caches hold other bytes.
 
 A launch pins everything, whether the manifests do or not. The machine the
 launch is submitted to resolves every node, every transitive dependency, and
-every contract and pairing document once, and every machine in the launch
-runs exactly the content it resolved; see
+every contract once, and every machine in the launch runs exactly the
+content it resolved; see
 [Federation](/advanced_guides/federation/#what-crosses-a-daemon-boundary).
 A launch pin exists for the duration of one launch and is minted from
 whatever the submitting machine's caches held at that moment.

@@ -55,7 +55,8 @@ pub enum RepoCommands {
     /// Sync the local `repositories.json5` with the bundled defaults.
     ///
     /// Creates the file if it does not exist, otherwise appends any default
-    /// entries that are missing without touching existing user entries.
+    /// entries that are missing and removes the ones peppy retired, without
+    /// touching the entries of the user.
     /// Operates on the local config file directly; no daemon required.
     Init,
     /// Write a repository's `peppy_repository.json5` index, or verify it.
@@ -92,10 +93,9 @@ pub enum RepoCommands {
     /// List configured repositories
     List,
     /// Search the repositories for any indexed item (node, launcher,
-    /// contract, pairing, MCP exposure). Every match is listed with its
-    /// kind, the summary of its description, its repository, path, and
-    /// fingerprint; `repo show` takes the same query and prints each
-    /// match's full report instead.
+    /// contract, MCP exposure). Every match is listed with its kind, the
+    /// summary of its description, its repository, path, and fingerprint; `repo
+    /// show` takes the same query and prints each match's full report instead.
     ///
     /// Each query part is an unanchored regular expression, as `apt
     /// search` reads its patterns: `camera` finds `rgb_camera`,
@@ -112,10 +112,9 @@ pub enum RepoCommands {
         #[arg(allow_hyphen_values = true)]
         query: String,
         /// Also match the name part of the query, with no regard to case,
-        /// against the descriptions: of each contract, pairing, node and
-        /// launcher, and of the members, topics and fields of each contract
-        /// and pairing. Hits by name come first. An MCP exposure matches by
-        /// its name only.
+        /// against the descriptions: of each contract, node and launcher, and
+        /// of the members and fields of each contract. Hits by name come first.
+        /// An MCP exposure matches by its name only.
         #[arg(long)]
         text: bool,
         /// Emit machine-readable JSON.
@@ -124,9 +123,8 @@ pub enum RepoCommands {
     },
     /// Show the full report of every indexed item the query matches, as
     /// `apt show` prints a package's record: where each document is
-    /// published and, for a contract or pairing, the nodes that
-    /// implement, consume, participate in, or observe it, with each pin
-    /// checked.
+    /// published and, for a contract, the nodes that implement or consume
+    /// it, with each pin checked.
     ///
     /// Takes the same `<name-regex>[:<tag-regex>][@<sha256>]` query as
     /// `repo search` and reports every identity it matches, in the
