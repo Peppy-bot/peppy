@@ -10,56 +10,58 @@
     ],
   },
   interfaces: {
-    topics: [
-      {
-        name: "video_stream",
-        description: "Each color picture that the camera renders, with the camera's frame, its capture time and its capture counter.",
-        // High-frequency stream where only the latest frame matters;
-        // occasional drops are acceptable.
-        qos_profile: "sensor_data",
-        message_format: {
-          header: {
-            $type: "object",
-            $description: "The camera's frame, the capture time and the capture counter of the picture.",
-            frame: { $type: "string", $description: "The frame of the record's values, as transforms names frames; a sensor's values are in frame through the sensor's own geometry." },
-            timestamp: { $type: "time", $description: "The time on the clock of transforms at which the values hold." },
-            capture_index: { $type: "u32", $description: "The capture counter of the picture." },
+    topics: {
+      emits: [
+        {
+          name: "video_stream",
+          description: "Each color picture that the camera renders, with the camera's frame, its capture time and its capture counter.",
+          // High-frequency stream where only the latest frame matters;
+          // occasional drops are acceptable.
+          qos_profile: "sensor_data",
+          message_format: {
+            header: {
+              $type: "object",
+              $description: "The camera's frame, the capture time and the capture counter of the picture.",
+              frame: { $type: "string", $description: "The frame of the record's values, as transforms names frames; a sensor's values are in frame through the sensor's own geometry." },
+              timestamp: { $type: "time", $description: "The time on the clock of transforms at which the values hold." },
+              capture_index: { $type: "u32", $description: "The capture counter of the picture." },
+            },
+            encoding: { $type: "string", $description: "The pixel encoding of data, e.g. \"rgb8\", \"bgr8\", \"yuyv\" or \"mjpeg\"." },
+            width: "u32",
+            height: "u32",
+            data: {
+              $type: "array",
+              $items: "u8",
+            },
           },
-          encoding: { $type: "string", $description: "The pixel encoding of data, e.g. \"rgb8\", \"bgr8\", \"yuyv\" or \"mjpeg\"." },
-          width: "u32",
-          height: "u32",
-          data: {
-            $type: "array",
-            $items: "u8",
+        },
+        {
+          name: "stream_info",
+          description: "Low-rate stream description: the size, frame rate and encoding of the stream. The latest value describes the current stream.",
+          qos_profile: "standard",
+          message_format: {
+            width: "u32",
+            height: "u32",
+            frames_per_second: "u8",
+            encoding: "string",
           },
         },
-      },
-      {
-        name: "stream_info",
-        description: "Low-rate stream description: the size, frame rate and encoding of the stream. The latest value describes the current stream.",
-        qos_profile: "standard",
-        message_format: {
-          width: "u32",
-          height: "u32",
-          frames_per_second: "u8",
-          encoding: "string",
+        {
+          name: "geometry",
+          description: "Low-rate description of where the camera's pixels point; the latest value describes the current stream. Fields match the camera_geometry contract's get_color_intrinsics response field for field, under that contract's conventions: width, height, fx, fy, cx and cy are the pinhole model of the colour stream at its published size, focal lengths and principal point in pixels.",
+          qos_profile: "standard",
+          message_format: {
+            width: "u32",
+            height: "u32",
+            fx: "f64",
+            fy: "f64",
+            cx: "f64",
+            cy: "f64",
+            distortion_model: { $type: "string", $description: "The distortion model: \"none\" for a rendered image." },
+            distortion: { $type: "array", $items: "f64", $description: "The coefficients of the distortion model; empty for \"none\"." },
+          },
         },
-      },
-      {
-        name: "geometry",
-        description: "Low-rate description of where the camera's pixels point; the latest value describes the current stream. Fields match the camera_geometry contract's get_color_intrinsics response field for field, under that contract's conventions: width, height, fx, fy, cx and cy are the pinhole model of the colour stream at its published size, focal lengths and principal point in pixels.",
-        qos_profile: "standard",
-        message_format: {
-          width: "u32",
-          height: "u32",
-          fx: "f64",
-          fy: "f64",
-          cx: "f64",
-          cy: "f64",
-          distortion_model: { $type: "string", $description: "The distortion model: \"none\" for a rendered image." },
-          distortion: { $type: "array", $items: "f64", $description: "The coefficients of the distortion model; empty for \"none\"." },
-        },
-      },
-    ],
+      ],
+    },
   },
 }

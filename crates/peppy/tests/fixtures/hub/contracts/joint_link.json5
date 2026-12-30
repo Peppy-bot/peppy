@@ -8,31 +8,34 @@
   // One driven arm limb: the limb implements it, and one writer at a time
   // sends the joint positions that the limb tracks.
   interfaces: {
-    topics: [
-      {
-        name: "joint_states",
-        description: "A test topic.",
-        qos_profile: "sensor_data",
-        message_format: {
-          stamp: "time",
-          positions: { $type: "array", $items: "f64", $length: 7 },
-          // Whether the limb is currently tracking its writer, so a panel can
-          // tell a held pose from a live one.
-          tracking: "bool"
+    topics: {
+      emits: [
+        {
+          name: "joint_states",
+          description: "A test topic.",
+          qos_profile: "sensor_data",
+          message_format: {
+            stamp: "time",
+            positions: { $type: "array", $items: "f64", $length: 7 },
+            // Whether the limb is currently tracking its writer, so a panel can
+            // tell a held pose from a live one.
+            tracking: "bool"
+          }
+        },
+      ],
+      consumes: [
+        {
+          name: "joint_setpoints",
+          description: "A test topic.",
+          // Streamed at the writer's own rate: a limb that misses one sample
+          // wants the next one, not a replay of the last.
+          qos_profile: "sensor_data",
+          message_format: {
+            stamp: "time",
+            positions: { $type: "array", $items: "f64", $length: 7 }
+          }
         }
-      },
-      {
-        name: "joint_setpoints",
-        description: "A test topic.",
-        emitted_by: "consumer",
-        // Streamed at the writer's own rate: a limb that misses one sample
-        // wants the next one, not a replay of the last.
-        qos_profile: "sensor_data",
-        message_format: {
-          stamp: "time",
-          positions: { $type: "array", $items: "f64", $length: 7 }
-        }
-      }
-    ]
+      ],
+    }
   }
 }

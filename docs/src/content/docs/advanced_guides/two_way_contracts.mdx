@@ -25,9 +25,9 @@ import robotArmRust from '../guides/snippets/rust/robot_arm/src/main.rs?raw';
 import armControllerPython from '../guides/snippets/python/arm_controller/src/arm_controller/__main__.py?raw';
 import armControllerRust from '../guides/snippets/rust/arm_controller/src/main.rs?raw';
 
-A [contract](/advanced_guides/contract_implementation/) lets any node that implements it fill the slot of a consumer. Its services and actions go from the consumer to the implementer, and its topics go from the implementer to every consumer. A **two-way contract** also has topics in the other direction: a consumer emits them, to the one implementer that it is linked to. Commands that a node streams, such as the velocity of a base or the setpoints of a gripper, belong in such a topic.
+In a **two-way contract**, a device sends measurements and receives commands over the same link. The device implements the [contract](/advanced_guides/contract_implementation/). A controller depends on it and can send commands such as a velocity for a base or a setpoint for a gripper.
 
-Two nodes that command one device at the same time would fight over it. So the device, which is the instance that implements the contract, takes these topics from **one writer at a time**:
+Each device endpoint takes commands from **one writer at a time**.
 
 - The device runs with no writer, and gives its measurements to every consumer.
 - The daemon of the device gives the **write access** to one writer, and refuses the next one at once, with the name of the writer that has it.
@@ -36,17 +36,17 @@ Two nodes that command one device at the same time would fight over it. So the d
 
 ## The contract
 
-`emitted_by` gives the side that emits a topic. It is `"implementer"` when a topic does not say it, and `"consumer"` for a command:
+Write the contract from the device's perspective. In `velocity_drive`, the base publishes `base_states` under `topics.emits` and receives `velocity_commands` under `topics.consumes`.
 
 <Code code={velocityDrive} lang="json5" title="contracts/velocity_drive/peppy.json5" />
 
-The topics that a consumer emits are commands, and they are live only: `retention` on one of them is refused, so that no device gets a command of an earlier writer.
+Commands are live only. Peppy rejects a positive `retention.latest` on a topic in `topics.consumes`.
 
 Write in the description of the contract what the device does when its writer is gone, as this one does. The nodes on both sides depend on it.
 
 ## The device
 
-The node that implements the contract lists every member of it, as [full coverage](/advanced_guides/contract_implementation/#full-coverage-is-mandatory) asks. The topics of its own side go under `emits`, and the topics that a consumer emits go under `consumes`, with the `link_id` of the same `implements` entry:
+The device [lists every member](/advanced_guides/contract_implementation/#full-coverage-is-mandatory) of the contract under the `link_id` of its `implements` entry. Its `topics.emits` and `topics.consumes` match the contract.
 
 <Tabs>
   <TabItem label="Python">
@@ -117,7 +117,11 @@ The function is called when a writer is linked, not at each turn, and the reason
 
 ## The writer
 
-A consumer of the contract that lists a command under `emits` is a **writer**. Its `depends_on.contracts` entry says how it holds the write access:
+Write access covers all commands on an endpoint. A **writer** lists every topic from the contract's `topics.consumes` under its own `topics.emits`. A reader emits none of those commands and can subscribe to any subset of the topics. `peppy node add` and `peppy node sync` check each `link_id` in `depends_on.contracts` separately.
+
+For example, if a device takes `drive_setpoints` and `drive_trims`, a controller must declare both even when it only sends setpoints. Declaring just `drive_setpoints` and subscribing to `drive_trims` fails the check. A recorder can subscribe to `drive_trims` alone.
+
+The writer's `depends_on.contracts` entry sets how it holds write access.
 
 | `write_access` | The writer has the write access | Fits |
 | --- | --- | --- |

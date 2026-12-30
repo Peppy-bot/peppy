@@ -1,7 +1,7 @@
 use super::*;
 use crate::policy::{ImageCodec, OversizePolicy};
 use peppy_config_model::contract_member::{
-    ContractAction, ContractMembers, ContractService, ContractTopic,
+    ContractAction, ContractMembers, ContractService, ContractTopics,
 };
 use peppy_config_model::failure_kind::ContractFailureKinds;
 use serde::Deserialize;
@@ -43,7 +43,7 @@ struct ContractManifest {
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct DocumentMembers {
-    topics: Vec<ContractTopic>,
+    topics: ContractTopics,
     services: Vec<ContractService>,
     actions: Vec<ContractAction>,
 }
@@ -1089,14 +1089,14 @@ const STATUS_CONTRACT: &str = r#"{
     peppy_schema: "contract/v1",
     manifest: { name: "robot_status", tag: "v1", description: ["A test contract."] },
     interfaces: {
-        topics: [
+        topics: { emits: [
             {
                 name: "status",
                 description: "A test topic.",
                 qos_profile: "sensor_data",
                 message_format: { battery: "u8", mode: "string" },
             },
-        ],
+        ] },
         services: [
             {
                 name: "get_identity",
@@ -1538,7 +1538,7 @@ const GRID_CONTRACT: &str = r#"{
     peppy_schema: "contract/v1",
     manifest: { name: "room_map", tag: "v1", description: ["A test contract."] },
     interfaces: {
-        topics: [
+        topics: { emits: [
             {
                 name: "costmap",
                 description: "A test topic.",
@@ -1549,7 +1549,7 @@ const GRID_CONTRACT: &str = r#"{
                     cell_size_m: "f32",
                 },
             },
-        ],
+        ] },
         services: [
             {
                 name: "get_map",

@@ -158,20 +158,22 @@ By default, topics are **live only**: a subscriber receives messages published a
 | `{ latest: 1 }` | The newest message. |
 | `{ latest: 5 }` | Up to the newest 5 messages, oldest first (max `1024`; `{ latest: 0 }` is live only). |
 
-Contracts declare `retention` the same way on their topics so every implementing producer retains consistently:
+Set `retention` on a contract topic under `topics.emits` so every implementing producer retains the same number of messages.
 
 ```json5
 interfaces: {
-  topics: [
-    {
-      name: "robot_mode",
-      description: "The mode of the robot, each time it changes.",
-      retention: { latest: 5 },
-      message_format: {
-        mode: "string"
+  topics: {
+    emits: [
+      {
+        name: "robot_mode",
+        description: "The mode of the robot, each time it changes.",
+        retention: { latest: 5 },
+        message_format: {
+          mode: "string"
+        }
       }
-    }
-  ]
+    ]
+  }
 }
 ```
 

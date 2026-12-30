@@ -35,7 +35,7 @@ pub const DEFAULT_LINK_ID_SENTINEL: &str = "_";
 /// to write.
 pub const PAIRING_REPLACEMENT: &str = "write the connection as a two-way contract \
      (`peppy_schema: \"contract/v1\"`). The device implements the contract. Its controller \
-     depends on the contract and emits the topics that carry `emitted_by: \"consumer\"`. A node \
+     depends on the contract and emits all topics in the contract's `topics.consumes`. A node \
      that only reads, such as a recorder, depends on the contract and emits none of its topics. \
      See https://docs.peppy.bot/advanced_guides/two_way_contracts/";
 

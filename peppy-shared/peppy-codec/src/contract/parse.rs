@@ -70,9 +70,9 @@ mod tests {
             peppy_schema: "contract/v1",
             manifest: { name: "depth_camera", tag: "v1", description: ["A test contract."] },
             interfaces: {
-                topics: [
+                topics: { emits: [
                     { name: "video_stream", description: "A test topic.", qos_profile: "sensor_data" }
-                ]
+                ] }
             }
         }"#;
         let parsed = PeppyContractParser::from_content(json5).expect("should parse");

@@ -1212,10 +1212,10 @@ async fn the_undo_of_a_failed_join_reports_each_instance_it_stops() {
 const JOINT_LINK: &str = r#"{
     peppy_schema: "contract/v1",
     manifest: { name: "joint_link", tag: "v1", description: ["The joints of an arm."] },
-    interfaces: { topics: [{
+    interfaces: { topics: { emits: [{
         name: "joint_states", description: "A test topic.", qos_profile: "sensor_data",
         message_format: { positions: { $type: "array", $items: "f64" } },
-    }] },
+    }] } },
 }"#;
 const MONITOR_INTERFACES: &str = r#"{ topics: { consumes: [
     { link_id: "robots", name: "heartbeat" },

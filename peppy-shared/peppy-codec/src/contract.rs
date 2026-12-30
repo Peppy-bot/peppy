@@ -15,7 +15,7 @@ mod types;
 
 pub use parse::{ContractError, PeppyContractParser};
 pub use side::MessageSide;
-pub use types::{Interfaces, Manifest, PeppyContract, RefinedMember};
+pub use types::{Interfaces, Manifest, PeppyContract, RefinedMember, TopicEmitter};
 
 // The types of the config model that the API of a contract names, so a node
 // that links this crate alone can name them.

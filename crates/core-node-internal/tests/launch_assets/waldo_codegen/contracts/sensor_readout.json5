@@ -19,31 +19,33 @@
     description: ["A test contract."],
   },
   interfaces: {
-    topics: [
-      {
-        name: "sensor_readings",
-        description: "A test topic.",
-        // High-frequency stream where only the latest snapshot matters;
-        // occasional drops are acceptable.
-        qos_profile: "sensor_data",
-        message_format: {
-          // Implementer-side capture time of this snapshot.
-          timestamp: "time",
-          sensors: {
-            $type: "array",
-            $items: {
-              $type: "object",
-              // The sensor's name in the model.
-              name: "string",
-              // The sensor's kind as the model declares it (for MuJoCo,
-              // the MJCF element: touch, force, torque, framepos, ...).
-              kind: "string",
-              // The reading, as many numbers as the kind produces.
-              values: { $type: "array", $items: "f64" },
+    topics: {
+      emits: [
+        {
+          name: "sensor_readings",
+          description: "A test topic.",
+          // High-frequency stream where only the latest snapshot matters;
+          // occasional drops are acceptable.
+          qos_profile: "sensor_data",
+          message_format: {
+            // Implementer-side capture time of this snapshot.
+            timestamp: "time",
+            sensors: {
+              $type: "array",
+              $items: {
+                $type: "object",
+                // The sensor's name in the model.
+                name: "string",
+                // The sensor's kind as the model declares it (for MuJoCo,
+                // the MJCF element: touch, force, torque, framepos, ...).
+                kind: "string",
+                // The reading, as many numbers as the kind produces.
+                values: { $type: "array", $items: "f64" },
+              },
             },
           },
         },
-      },
-    ],
+      ],
+    },
   },
 }

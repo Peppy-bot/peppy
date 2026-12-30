@@ -9,24 +9,23 @@
     ],
   },
   interfaces: {
-    topics: [
-      // The node that implements the contract emits this topic, which is the
-      // default side.
-      {
-        name: "base_states",
-        description: "The distance that the base covered since its start, and its velocity.",
-        qos_profile: "sensor_data",
-        message_format: { distance: "f64", velocity: "f64" },
-      },
-      // A consumer of the contract emits this one, to the base it is linked
-      // to. The base takes it from one writer at a time.
-      {
-        name: "velocity_commands",
-        description: "The forward velocity to drive at, in meters per second.",
-        emitted_by: "consumer",
-        qos_profile: "sensor_data",
-        message_format: { velocity: "f64" },
-      },
-    ],
+    topics: {
+      emits: [
+        {
+          name: "base_states",
+          description: "The distance that the base covered since its start, and its velocity.",
+          qos_profile: "sensor_data",
+          message_format: { distance: "f64", velocity: "f64" },
+        },
+      ],
+      consumes: [
+        {
+          name: "velocity_commands",
+          description: "The forward velocity to drive at, in meters per second.",
+          qos_profile: "sensor_data",
+          message_format: { velocity: "f64" },
+        },
+      ],
+    },
   },
 }

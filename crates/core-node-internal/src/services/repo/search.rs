@@ -766,8 +766,8 @@ mod tests {
         arm_link.descriptions = contract(
             r#"{ peppy_schema: "contract/v1",
                  manifest: { name: "arm_link", tag: "v1", description: ["An arm and its controller."] },
-                 interfaces: { topics: [{ emitted_by: "consumer", name: "setpoints", description: "The setpoints.",
-                   message_format: { opening: { $type: "f64", $description: "The opening of the gripper." } } }] } }"#,
+                 interfaces: { topics: { consumes: [{ name: "setpoints", description: "The setpoints.",
+                   message_format: { opening: { $type: "f64", $description: "The opening of the gripper." } } }] } } }"#,
         );
         let mut brain = node_entry("vla_brain", "v1", fs(hub.join("brain/peppy.json5")));
         brain.descriptions = descriptions("brain that runs its models on the GPU of the robot");

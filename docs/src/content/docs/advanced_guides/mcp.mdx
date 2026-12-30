@@ -40,7 +40,7 @@ Here is a complete example with two targets. The camera provides an image resour
 
 <Code code={cameraAndRecordingExposure} lang="json5" title="exposures/camera_and_recording.json5" />
 
-It selects from these two contracts:
+The exposure selects members from these two contracts. Save the camera example with its first comment and final newline so its bytes match the `sha256` pin.
 
 ```json5
 // contracts/rgb_camera.json5
@@ -52,19 +52,21 @@ It selects from these two contracts:
     description: ["A color camera: its pictures, the settings of its stream and its brightness."],
   },
   interfaces: {
-    topics: [
-      {
-        name: "video_stream",
-        description: "Each picture of the camera, with its size and its encoding.",
-        qos_profile: "sensor_data",
-        message_format: {
-          data: { $type: "array", $items: "u8", $description: "The pixels of the picture, in its encoding." },
-          encoding: "string",
-          width: "u32",
-          height: "u32",
+    topics: {
+      emits: [
+        {
+          name: "video_stream",
+          description: "Each picture of the camera, with its size and its encoding.",
+          qos_profile: "sensor_data",
+          message_format: {
+            data: { $type: "array", $items: "u8", $description: "The pixels of the picture, in its encoding." },
+            encoding: "string",
+            width: "u32",
+            height: "u32",
+          },
         },
-      },
-    ],
+      ],
+    },
     services: [
       {
         name: "video_stream_info",
@@ -479,7 +481,7 @@ peppy mcp catalog camera_and_recording:v1             # the catalog an endpoint 
     "instructions": "Observe the front camera and record teleoperation episodes."
   },
   "contracts": [
-    { "name": "rgb_camera", "tag": "v1", "sha256": "44527ab0…fb736ab", "link_id": "front_camera" },
+    { "name": "rgb_camera", "tag": "v1", "sha256": "7bf10137…4a2e7d7f", "link_id": "front_camera" },
     { "name": "episode_recording", "tag": "v1", "sha256": "a4cfd6ec…f177c0d2", "link_id": "recorder" }
   ],
   "resources": [ { "name": "front_camera.latest_frame", "uri": "peppy://resource/front_camera.latest_frame", "…": "…" } ],

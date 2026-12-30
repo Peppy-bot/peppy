@@ -1,8 +1,8 @@
 use super::side::MessageSide;
 use config::{
     contract_member::{
-        ContractAction, ContractMarks, ContractMembers, ContractService, ContractTopic,
-        InvalidContractMembers, TopicEmitter,
+        ContractAction, ContractMarks, ContractMembers, ContractService, ContractTopics,
+        InvalidContractMembers,
     },
     description::{Description, DocumentDescription},
     failure_kind::{ContractFailureKinds, ContractKinds},
@@ -26,6 +26,15 @@ where
     D: Deserializer<'de>,
 {
     PeppySchema::deserialize_expecting(deserializer, PeppySchema::ContractV1)
+}
+
+/// The side of a contract that emits a topic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TopicEmitter {
+    /// The node that implements the contract, to every consumer.
+    Implementer,
+    /// A consumer of the contract, to the implementer it writes to.
+    Consumer,
 }
 
 /// A reusable contract describing the topics, services, and actions a node
@@ -243,20 +252,16 @@ struct ContractDocument {
     interfaces: DocumentInterfaces,
 }
 
-/// The `interfaces` of a contract document. Each section is a flat list of
-/// items; there is no `emits`/`consumes` split because `emitted_by` on a topic
-/// names the side that emits it. Members carry their shape inline: a contract
-/// member is the source of shape, so the contract-backed `{link_id, name}`
-/// entry form node manifests use cannot appear here.
+/// The members of a contract document. Each carries its shape inline.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DocumentInterfaces {
     #[serde(
         default,
-        skip_serializing_if = "Vec::is_empty",
+        skip_serializing_if = "ContractTopics::is_empty",
         deserialize_with = "deserialize_topics"
     )]
-    topics: Vec<ContractTopic>,
+    topics: ContractTopics,
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
@@ -373,14 +378,31 @@ pub struct Interfaces {
     pub actions: Vec<NativeExposedAction>,
 }
 
-fn deserialize_topics<'de, D>(deserializer: D) -> Result<Vec<ContractTopic>, D::Error>
+fn deserialize_topics<'de, D>(deserializer: D) -> Result<ContractTopics, D::Error>
 where
     D: Deserializer<'de>,
 {
-    let items = Vec::<ContractTopic>::deserialize(deserializer)?;
-    validate_named_items(items.iter().map(|t| t.name.as_str()), "topic")
-        .map_err(de::Error::custom)?;
-    Ok(items)
+    struct TopicsVisitor;
+
+    impl<'de> de::Visitor<'de> for TopicsVisitor {
+        type Value = ContractTopics;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(
+                "an object with `emits` or `consumes` lists from the implementer's perspective",
+            )
+        }
+
+        fn visit_map<A: de::MapAccess<'de>>(self, map: A) -> Result<ContractTopics, A::Error> {
+            let topics = ContractTopics::deserialize(de::value::MapAccessDeserializer::new(map))?;
+            let all = topics.emits.iter().chain(&topics.consumes);
+            validate_named_items(all.map(|topic| topic.name.as_str()), "topic")
+                .map_err(de::Error::custom)?;
+            Ok(topics)
+        }
+    }
+
+    deserializer.deserialize_any(TopicsVisitor)
 }
 
 fn deserialize_services<'de, D>(deserializer: D) -> Result<Vec<ContractService>, D::Error>
@@ -432,7 +454,7 @@ mod tests {
                 description: ["A test contract."],
             },
             interfaces: {
-                topics: [
+                topics: { emits: [
                     {
                         name: "video_stream",
                         description: "A test topic.",
@@ -453,7 +475,7 @@ mod tests {
                             },
                         },
                     }
-                ],
+                ] },
                 services: [
                     {
                         name: "video_stream_info",
@@ -523,11 +545,11 @@ mod tests {
             peppy_schema: "contract/v1",
             manifest: { name: "robot_state", tag: "v1", description: ["A test contract."] },
             interfaces: {
-                topics: [
+                topics: { emits: [
                     { name: "joint_state", description: "A test topic.", message_format: { position: "f64" } },
                     { name: "robot_mode", description: "A test topic.", retention: { latest: 1 }, message_format: { mode: "string" } },
                     { name: "calibration", description: "A test topic.", retention: { latest: 5 }, message_format: { offset: "f64" } },
-                ]
+                ] }
             }
         }"#;
 
@@ -555,10 +577,10 @@ mod tests {
             peppy_schema: "contract/v1",
             manifest: { name: "robot_state", tag: "v1", description: ["A test contract."] },
             interfaces: {
-                topics: [
+                topics: { emits: [
                     { name: "joint_state", description: "A test topic.", rate_hz: 100, message_format: { position: "f64" } },
                     { name: "robot_mode", description: "A test topic.", message_format: { mode: "string" } },
-                ]
+                ] }
             }
         }"#;
 
@@ -599,7 +621,7 @@ mod tests {
                 peppy_schema: "contract/v1",
                 manifest: {{ name: "robot_state", tag: "v1", description: ["A test contract."] }},
                 interfaces: {{
-                    topics: [{{ name: "joint_state", description: "A test topic.", rate_hz: {rate} }}]
+                    topics: {{ emits: [{{ name: "joint_state", description: "A test topic.", rate_hz: {rate} }}] }}
                 }}
             }}"#
             );
@@ -923,7 +945,7 @@ mod tests {
             peppy_schema: "contract/v1",
             manifest: { name: "x", tag: "v1", description: ["A test contract."] },
             interfaces: {
-                topics: [ { name: " ", description: "A test topic.", qos_profile: "standard" } ]
+                topics: { emits: [ { name: " ", description: "A test topic.", qos_profile: "standard" } ] }
             }
         }"#;
         let err = json5::from_str::<PeppyContract>(json5).expect_err("empty name must be rejected");
@@ -931,12 +953,8 @@ mod tests {
     }
 
     #[test]
-    fn rejects_duplicate_names_in_each_interface_section() {
-        for (section, name) in [
-            ("topics", "stream"),
-            ("services", "svc"),
-            ("actions", "act"),
-        ] {
+    fn rejects_duplicate_service_and_action_names() {
+        for (section, name) in [("services", "svc"), ("actions", "act")] {
             let json5 = format!(
                 r#"{{
                     peppy_schema: "contract/v1",
@@ -968,7 +986,7 @@ mod tests {
             peppy_schema: "contract/v1",
             manifest: { name: "x", tag: "v1", description: ["A test contract."] },
             interfaces: {
-                topics: [ { name: "ping", description: "A test topic." } ],
+                topics: { emits: [ { name: "ping", description: "A test topic." } ] },
                 services: [ { name: "ping", description: "A test service." } ],
                 actions: [ { name: "ping", description: "A test action." } ]
             }
@@ -988,7 +1006,7 @@ mod tests {
             peppy_schema: "contract/v1",
             manifest: { name: "arm", tag: "v1", description: ["A test contract."] },
             interfaces: {
-                topics: [{ name: "state", description: "A test topic.", marks: ["robot_state"] }],
+                topics: { emits: [{ name: "state", description: "A test topic.", marks: ["robot_state"] }] },
                 services: [{ name: "move", description: "A test service.", marks: ["moves_robot"] }, { name: "read", description: "A test service." }],
                 actions: [{ name: "move", description: "A test action.", marks: ["moves_robot", "long_motion"] }],
             },
@@ -1015,7 +1033,7 @@ mod tests {
                 "twice",
             ),
             (
-                r#"topics: [{ name: "a", marks: ["Moves"] }]"#,
+                r#"topics: { emits: [{ name: "a", marks: ["Moves"] }] }"#,
                 "invalid mark name",
             ),
         ] {
@@ -1041,7 +1059,7 @@ mod tests {
             description: ["An arm with a gripper.", "Positions are in meters."],
         },
         interfaces: {
-            topics: [
+            topics: { emits: [
                 {
                     name: "state",
                     description: "The state of the arm, at each control step.",
@@ -1050,7 +1068,7 @@ mod tests {
                         joints: { $type: "array", $items: { $type: "object", angle: { $type: "f64", $marks: ["joint_angle"] } } },
                     },
                 },
-            ],
+            ] },
             actions: [
                 {
                     name: "move_gripper",
@@ -1272,7 +1290,7 @@ mod tests {
             peppy_schema: "contract/v1",
             manifest: {{ name: "arm", tag: "v1"{manifest} }},
             interfaces: {{
-                topics: [{{ name: "state"{topic}, message_format: {{ x: {{ $type: "f64"{field} }} }} }}],
+                topics: {{ emits: [{{ name: "state"{topic}, message_format: {{ x: {{ $type: "f64"{field} }} }} }}] }},
                 services: [{{ name: "home"{service} }}],
                 actions: [{{ name: "reach"{action} }}],
             }},
@@ -1302,7 +1320,10 @@ mod tests {
                 (blank_paragraph, MEMBER, MEMBER, MEMBER, ""),
                 "manifest.description[1]",
             ),
-            ((DOCUMENT, "", MEMBER, MEMBER, ""), "interfaces.topics[0]"),
+            (
+                (DOCUMENT, "", MEMBER, MEMBER, ""),
+                "interfaces.topics.emits[0]",
+            ),
             ((DOCUMENT, MEMBER, "", MEMBER, ""), "interfaces.services[0]"),
             ((DOCUMENT, MEMBER, MEMBER, "", ""), "interfaces.actions[0]"),
             (
@@ -1311,7 +1332,7 @@ mod tests {
             ),
             (
                 (DOCUMENT, MEMBER, MEMBER, MEMBER, blank_field),
-                "interfaces.topics[0].message_format",
+                "interfaces.topics.emits[0].message_format",
             ),
         ];
         for ((manifest, topic, service, action, field), path) in cases {
@@ -1427,7 +1448,7 @@ mod tests {
             r#"{{
             peppy_schema: "contract/v1",
             manifest: {{ name: "drive_link", tag: "v1", description: ["A base."] }},
-            interfaces: {{ topics: [{topics}] }},
+            interfaces: {{ topics: {topics} }},
         }}"#
         ))
         .map_err(|e| e.to_string())
@@ -1436,11 +1457,13 @@ mod tests {
     #[test]
     fn each_topic_belongs_to_the_side_that_emits_it() {
         let contract = contract_with_topics(
-            r#"
-            { name: "drive_states", description: "What the base measures." },
-            { name: "drive_commands", description: "What the base does.", emitted_by: "consumer" },
-            { name: "faults", description: "What went wrong.", emitted_by: "implementer" },
-            "#,
+            r#"{
+                emits: [
+                    { name: "drive_states", description: "What the base measures." },
+                    { name: "faults", description: "What went wrong." },
+                ],
+                consumes: [{ name: "drive_commands", description: "What the base does." }],
+            }"#,
         )
         .expect("the contract parses");
 
@@ -1459,43 +1482,72 @@ mod tests {
             ("drive_states", TopicEmitter::Implementer),
             ("drive_commands", TopicEmitter::Consumer),
         ] {
-            let (topic, emitted_by) = contract.topic_with_emitter(name).expect("a topic");
-            assert_eq!((topic.name.as_str(), emitted_by), (name, emitter));
+            let (topic, actual) = contract.topic_with_emitter(name).expect("a topic");
+            assert_eq!((topic.name.as_str(), actual), (name, emitter));
         }
         assert!(contract.topic("missing").is_none());
     }
 
     #[test]
-    fn a_topic_emitted_by_an_unknown_side_is_refused() {
-        let error = contract_with_topics(
-            r#"{ name: "a", description: "A topic.", emitted_by: "operator" }"#,
-        )
-        .expect_err("`operator` is no side of a contract");
-        assert!(error.contains("operator"), "{error}");
+    fn contract_topics_require_named_lists() {
+        for (topics, problem) in [
+            (r#"[{ name: "a", description: "A topic." }]"#, "emits"),
+            ("[]", "consumes"),
+            ("{ writes: [] }", "writes"),
+            (
+                r#"{ emits: [{ name: "a", description: "A topic.", emitted_by: "consumer" }] }"#,
+                "emitted_by",
+            ),
+        ] {
+            let error = contract_with_topics(topics).expect_err(topics);
+            assert!(
+                error.contains("interfaces.topics") && error.contains(problem),
+                "{error}"
+            );
+        }
     }
 
-    /// The topics of both sides share one namespace.
     #[test]
-    fn two_sides_do_not_emit_one_topic_name() {
-        let error = contract_with_topics(
-            r#"
-            { name: "a", description: "A topic." },
-            { name: "a", description: "A topic.", emitted_by: "consumer" },
-            "#,
-        )
-        .expect_err("one name, two topics");
-        assert!(error.contains('a'), "{error}");
+    fn contract_topic_names_are_unique_within_and_across_both_lists() {
+        let topic = r#"{ name: "state", description: "A topic." }"#;
+        for topics in [
+            format!("{{ emits: [{topic}, {topic}] }}"),
+            format!("{{ consumes: [{topic}, {topic}] }}"),
+            format!("{{ emits: [{topic}], consumes: [{topic}] }}"),
+        ] {
+            let error = contract_with_topics(&topics).expect_err("one name, two topics");
+            assert!(
+                error.contains("duplicate interface topic name: `state`"),
+                "{error}"
+            );
+        }
     }
 
     #[test]
     fn a_consumer_topic_is_live_only() {
         let error = contract_with_topics(
-            r#"{ name: "drive_commands", description: "A topic.", emitted_by: "consumer", retention: { latest: 1 } }"#,
+            r#"{ consumes: [{ name: "drive_commands", description: "A topic.", retention: { latest: 1 } }] }"#,
         )
         .expect_err("a retained command outlives its writer");
         assert!(
             error.contains("drive_commands") && error.contains("live only"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn a_one_way_contract_writes_only_the_list_it_uses() {
+        for (side, absent) in [("emits", "consumes"), ("consumes", "emits")] {
+            let contract = contract_with_topics(&format!(
+                r#"{{ {side}: [{{ name: "state", description: "A topic.", marks: ["robot_state"] }}] }}"#
+            ))
+            .expect("a single list is enough");
+            let written = serde_json::to_value(&contract).expect("serialize");
+            let topics = &written["interfaces"]["topics"];
+            assert_eq!(topics[side][0]["name"], "state");
+            assert!(topics.get(absent).is_none(), "{written}");
+            let again: PeppyContract = serde_json::from_value(written).expect("re-parse");
+            assert_eq!(again, contract);
+        }
     }
 }

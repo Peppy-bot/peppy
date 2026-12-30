@@ -308,20 +308,28 @@ const ARM_DRIVER: &str = r#"{
 const ARM_CONTRACT: &str = r#"{
     peppy_schema: "contract/v1",
     manifest: { name: "arm", tag: "v1", description: ["A test contract."] },
-    interfaces: { topics: [
-        { name: "joint_state", description: "A test topic.", rate_hz: 100 },
-        { name: "wrench", description: "A test topic.", rate_hz: 500 },
-        { name: "effort", description: "A test topic.", emitted_by: "consumer", rate_hz: 500 },
-    ] },
+    interfaces: { topics: {
+        emits: [
+            { name: "joint_state", description: "A test topic.", rate_hz: 100 },
+            { name: "wrench", description: "A test topic.", rate_hz: 500 },
+        ],
+        consumes: [
+            { name: "effort", description: "A test topic.", rate_hz: 500 },
+        ],
+    } },
 }"#;
 
 const GRIPPER_CONTRACT: &str = r#"{
     peppy_schema: "contract/v1",
     manifest: { name: "gripper", tag: "v1", description: ["A test contract."] },
-    interfaces: { topics: [
-        { name: "width", description: "A test topic." },
-        { name: "command", description: "A test topic.", emitted_by: "consumer", rate_hz: 250 },
-    ] },
+    interfaces: { topics: {
+        emits: [
+            { name: "width", description: "A test topic." },
+        ],
+        consumes: [
+            { name: "command", description: "A test topic.", rate_hz: 250 },
+        ],
+    } },
 }"#;
 
 fn arm_driver() -> NodeConfig {

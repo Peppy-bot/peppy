@@ -32,34 +32,36 @@
     description: ["A test contract."],
   },
   interfaces: {
-    topics: [
-      {
-        name: "object_states",
-        description: "A test topic.",
-        // High-frequency stream where only the latest snapshot matters;
-        // occasional drops are acceptable.
-        qos_profile: "sensor_data",
-        message_format: {
-          // Implementer-side capture time of this snapshot.
-          timestamp: "time",
-          // One record per spawned object, in the implementer's order.
-          objects: {
-            $type: "array",
-            $items: {
-              $type: "object",
-              object_id: "string",
-              // The asset it was spawned from.
-              asset_id: "string",
-              // "dynamic", "static" or "none", as spawned.
-              physics: "string",
-              position: { $type: "array", $items: "f64", $length: 3 },
-              orientation: { $type: "array", $items: "f64", $length: 4 },
-              linear_velocity: { $type: "array", $items: "f64", $length: 3 },
-              angular_velocity: { $type: "array", $items: "f64", $length: 3 },
+    topics: {
+      emits: [
+        {
+          name: "object_states",
+          description: "A test topic.",
+          // High-frequency stream where only the latest snapshot matters;
+          // occasional drops are acceptable.
+          qos_profile: "sensor_data",
+          message_format: {
+            // Implementer-side capture time of this snapshot.
+            timestamp: "time",
+            // One record per spawned object, in the implementer's order.
+            objects: {
+              $type: "array",
+              $items: {
+                $type: "object",
+                object_id: "string",
+                // The asset it was spawned from.
+                asset_id: "string",
+                // "dynamic", "static" or "none", as spawned.
+                physics: "string",
+                position: { $type: "array", $items: "f64", $length: 3 },
+                orientation: { $type: "array", $items: "f64", $length: 4 },
+                linear_velocity: { $type: "array", $items: "f64", $length: 3 },
+                angular_velocity: { $type: "array", $items: "f64", $length: 3 },
+              },
             },
           },
         },
-      },
-    ],
+      ],
+    },
   },
 }

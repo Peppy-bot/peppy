@@ -7,10 +7,12 @@
 - Use the typed `peppygen` API for each operation it covers. Declare publishers
   through `emitted_topics`. Reuse the publisher. Use the generated service handlers and action handles. For contract members,
   look under the implementation's `link_id` in the generated module.
-- A contract topic with `emitted_by: "consumer"` is a command: the node that
-  implements the contract lists it under `topics.consumes`, takes it from one
-  writer at a time, and applies it while it holds the permit of
-  `turn.try_apply()`. See
+- A contract lists the topics its implementer publishes under `topics.emits`
+  and the commands it accepts under `topics.consumes`. For each contract
+  dependency, a writer declares every command under `topics.emits`. A reader
+  can subscribe to any subset under `topics.consumes`. The implementer
+  accepts commands from one writer at a time and applies them while it holds
+  the permit of `turn.try_apply()`. See
   [two-way contracts](https://docs.peppy.bot/advanced_guides/two_way_contracts/).
 - Use `peppylib` for runtime types and operations such as clock diagnostics.
   If a generated operation is missing, propose it in `peppygen` before writing

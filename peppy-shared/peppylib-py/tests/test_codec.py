@@ -60,30 +60,33 @@ ARM = """// A note for the maintainers, which no reader gets.
     },
     failure_kinds: { unreachable: "No plan to the target" },
     interfaces: {
-        topics: [
-            {
-                name: "state",
-                description: "The state of the arm.",
-                retention: { latest: 1 },
-                message_format: {
-                    mode: {
-                        $type: "string",
-                        $enum: ["idle", "moving"],
-                        $description: "The mode of the arm.",
-                    },
-                    joints: {
-                        $type: "array",
-                        $items: { $type: "object", angle: { $type: "f64", $marks: ["joint_angle"] } },
+        topics: {
+            emits: [
+                {
+                    name: "state",
+                    description: "The state of the arm.",
+                    retention: { latest: 1 },
+                    message_format: {
+                        mode: {
+                            $type: "string",
+                            $enum: ["idle", "moving"],
+                            $description: "The mode of the arm.",
+                        },
+                        joints: {
+                            $type: "array",
+                            $items: { $type: "object", angle: { $type: "f64", $marks: ["joint_angle"] } },
+                        },
                     },
                 },
-            },
-            {
-                name: "setpoint",
-                description: "Where the arm goes.",
-                emitted_by: "consumer",
-                message_format: { x: "f64" },
-            },
-        ],
+            ],
+            consumes: [
+                {
+                    name: "setpoint",
+                    description: "Where the arm goes.",
+                    message_format: { x: "f64" },
+                },
+            ],
+        },
         services: [
             {
                 name: "home",

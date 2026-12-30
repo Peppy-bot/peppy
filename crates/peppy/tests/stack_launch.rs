@@ -1243,14 +1243,14 @@ fn write_contract_v1_doc_with_topic(
             peppy_schema: "contract/v1",
             manifest: {{ name: "{name}", tag: "{tag}", description: ["A test contract."] }},
             interfaces: {{
-                topics: [
+                topics: {{ emits: [
                     {{
                         name: "{topic_name}",
                         description: "A test topic.",
                         qos_profile: "sensor_data",
                         message_format: {message_format_json5}
                     }}
-                ]
+                ] }}
             }}
         }}"#
     );

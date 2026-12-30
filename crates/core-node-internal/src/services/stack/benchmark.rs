@@ -967,7 +967,7 @@ mod tests {
             r#"{
                 peppy_schema: "contract/v1",
                 manifest: { name: "uvc_camera", tag: "v1", description: ["A test contract."] },
-                interfaces: { topics: [ {
+                interfaces: { topics: { emits: [ {
                     name: "video_stream",
                     description: "A test topic.",
                     message_format: {
@@ -976,7 +976,7 @@ mod tests {
                         height: "u32",
                         frame: { $type: "array", $items: "u8" }
                     }
-                } ] }
+                } ] } }
             }"#,
         )
         .expect("parse interface");

@@ -290,7 +290,7 @@ mod exposures {
         peppy_schema: "contract/v1",
         manifest: { name: "rgb_camera", tag: "v1", description: ["A test contract."] },
         interfaces: {
-            topics: [
+            topics: { emits: [
                 {
                     name: "video_stream",
                     description: "A test topic.",
@@ -301,7 +301,7 @@ mod exposures {
                         height: "u16",
                     },
                 },
-            ],
+            ] },
             services: [
                 {
                     name: "set_brightness",

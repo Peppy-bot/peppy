@@ -476,21 +476,24 @@ const ARM_LINK_CONTRACT: &str = r#"{
     peppy_schema: "contract/v1",
     manifest: { name: "arm_link", tag: "v1", description: ["A test contract."] },
     interfaces: {
-        topics: [
-            {
-                name: "joint_states",
-                description: "A test topic.",
-                qos_profile: "sensor_data",
-                message_format: { positions: { $type: "array", $items: "f64", $length: 3 } }
-            },
-            {
-                name: "joint_commands",
-                description: "A test topic.",
-                emitted_by: "consumer",
-                qos_profile: "reliable",
-                message_format: { target_positions: { $type: "array", $items: "f64", $length: 3 } }
-            }
-        ]
+        topics: {
+            emits: [
+                {
+                    name: "joint_states",
+                    description: "A test topic.",
+                    qos_profile: "sensor_data",
+                    message_format: { positions: { $type: "array", $items: "f64", $length: 3 } }
+                },
+            ],
+            consumes: [
+                {
+                    name: "joint_commands",
+                    description: "A test topic.",
+                    qos_profile: "reliable",
+                    message_format: { target_positions: { $type: "array", $items: "f64", $length: 3 } }
+                }
+            ],
+        }
     }
 }"#;
 

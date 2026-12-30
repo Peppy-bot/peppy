@@ -37,10 +37,10 @@ const FLEET_TARGET: &str = r#"{ daemon: [{ name: "robot_leases", tag: "v1", link
 const POSES: &str = r#"{
     peppy_schema: "contract/v1",
     manifest: { name: "poses", tag: "v1", description: ["The pose of a part of a robot."] },
-    interfaces: { topics: [{
+    interfaces: { topics: { emits: [{
         name: "pose", description: "A test topic.", qos_profile: "standard",
         message_format: { x: "f64" },
-    }] },
+    }] } },
 }"#;
 
 /// Writes the node `follower:v1` under `directory`: a node that lists and

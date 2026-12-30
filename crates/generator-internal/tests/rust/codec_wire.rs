@@ -96,9 +96,9 @@ fn fixture_contract() -> String {
             busy: "The provider counts and answers nothing else",
         }},
         interfaces: {{
-            topics: [
+            topics: {{ emits: [
                 {{ name: "frame", description: "A test topic.", message_format: {FRAME_FORMAT} }},
-            ],
+            ] }},
             services: [
                 {{
                     name: "echo_everything",

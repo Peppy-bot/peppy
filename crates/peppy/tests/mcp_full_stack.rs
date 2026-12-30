@@ -84,7 +84,7 @@ const CAMERA_CONTRACT: &str = r#"{
         shutter_closed: "The shutter of the camera is closed",
     },
     interfaces: {
-        topics: [
+        topics: { emits: [
             {
                 name: "video_stream",
                 description: "A test topic.",
@@ -105,7 +105,7 @@ const CAMERA_CONTRACT: &str = r#"{
                     recording: "bool",
                 },
             },
-        ],
+        ] },
         services: [
             {
                 name: "video_stream_info",

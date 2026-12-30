@@ -6,7 +6,7 @@
         description: ["A color camera: its frames, its status and its settings."],
     },
     interfaces: {
-        topics: [
+        topics: { emits: [
             {
                 name: "video_stream",
                 description: "Each frame of the camera, as it is captured.",
@@ -27,7 +27,7 @@
                     recording: "bool",
                 },
             },
-        ],
+        ] },
         services: [
             {
                 name: "video_stream_info",
