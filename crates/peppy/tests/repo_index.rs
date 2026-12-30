@@ -230,6 +230,41 @@ fn repo_index_refuses_an_identity_claimed_twice() {
     );
 }
 
+/// A document that does not parse fails the write and the check, by name, and
+/// the committed index stays as it is.
+#[test]
+fn repo_index_refuses_a_document_that_does_not_parse() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("hub");
+    write_indexable_node(&repo.join("nodes/a"), "a", "v1");
+    repo_index(Some(repo.clone()), None).expect("indexing should succeed");
+    let committed = std::fs::read(repo.join(REPOSITORY_INDEX_FILE)).unwrap();
+    std::fs::create_dir(repo.join("exposures")).unwrap();
+    std::fs::write(
+        repo.join("exposures/broken.json5"),
+        r#"{ peppy_schema: "mcp_exposure/v1" }"#,
+    )
+    .unwrap();
+
+    for check in [
+        None,
+        Some(CheckScope::Index),
+        Some(CheckScope::IndexAndMcpExposures),
+    ] {
+        let message = repo_index(Some(repo.clone()), check)
+            .expect_err("a broken document must be refused")
+            .to_string();
+        assert!(
+            message.contains("exposures/broken.json5 is not a valid mcp_exposure"),
+            "{message}"
+        );
+    }
+    assert_eq!(
+        std::fs::read(repo.join(REPOSITORY_INDEX_FILE)).unwrap(),
+        committed
+    );
+}
+
 #[test]
 fn repo_index_rejects_a_path_that_is_not_a_directory() {
     let tmp = TempDir::new().unwrap();
@@ -435,33 +470,31 @@ mod exposures {
                 ]"#,
             ),
         );
-        write(
-            "duplicate_names.json5",
-            format!(
-                r#"{{
-                peppy_schema: "mcp_exposure/v1",
-                manifest: {{ name: "duplicate_names", tag: "v1" }},
-                server: {{ title: "Duplicate" }},
-                targets: {{
-                    front_camera: {{
-                        {},
-                        topics: [
-                            {{ member: "video_stream", resource: "front_camera.same", description: "F.",
-                              freshness: {{ max_age_ms: 1000 }}, update: {{ max_hz: 10 }},
-                              max_result_bytes: 65536, on_oversize: "reject" }},
-                        ],
-                        services: [
-                            {{ member: "set_brightness", tool: "front_camera.same", description: "S.",
-                              operation: "mutating", deadline_ms: 1000 }},
-                        ],
-                    }},
-                }},
-            }}"#,
-                camera_ref(None)
-            ),
-        );
         repo_index(Some(repo.clone()), None).expect("the hub indexes");
         repo
+    }
+
+    /// Adds `documents` (file name, content, reason) to the hub, and holds that
+    /// the check refuses all of them at once: a document that does not parse
+    /// declares no exposure to validate.
+    fn assert_refused_as_unparseable(
+        repo: &Path,
+        dirs: &PeppyDirs,
+        documents: &[(&str, String, &str)],
+    ) {
+        for (file, content, _) in documents {
+            std::fs::write(repo.join("exposures").join(file), content).unwrap();
+        }
+        let report = check_index(repo, CheckScope::IndexAndMcpExposures, dirs)
+            .expect_err("a document that does not parse is refused")
+            .to_string();
+        for (file, _, reason) in documents {
+            let line = report
+                .lines()
+                .find(|line| line.contains(&format!("exposures/{file} is not a valid")))
+                .unwrap_or_else(|| panic!("{file} missing from:\n{report}"));
+            assert!(line.contains(reason), "{file}: {line}");
+        }
     }
 
     /// Seeds the contract cache of `dirs` from the given documents, written
@@ -535,9 +568,6 @@ mod exposures {
             ),
             ("unresolvable:v1", "contract `ghost:v1`"),
             ("unconvertible:v1", "reserved"),
-            // A document naming one public name twice does not parse, so it
-            // is listed by no index and reported by path.
-            ("exposures/duplicate_names.json5", "declared more than once"),
         ] {
             assert!(
                 report.contains(&format!("`{id}`")),
@@ -548,7 +578,39 @@ mod exposures {
                 "{id}: `{phrase}` missing from:\n{report}"
             );
         }
-        assert!(report.contains("9 exposures do not validate"), "{report}");
+        assert!(report.contains("8 exposures do not validate"), "{report}");
+
+        let duplicate_names = format!(
+            r#"{{
+                peppy_schema: "mcp_exposure/v1",
+                manifest: {{ name: "duplicate_names", tag: "v1" }},
+                server: {{ title: "Duplicate" }},
+                targets: {{
+                    front_camera: {{
+                        {},
+                        topics: [
+                            {{ member: "video_stream", resource: "front_camera.same", description: "F.",
+                              freshness: {{ max_age_ms: 1000 }}, update: {{ max_hz: 10 }},
+                              max_result_bytes: 65536, on_oversize: "reject" }},
+                        ],
+                        services: [
+                            {{ member: "set_brightness", tool: "front_camera.same", description: "S.",
+                              operation: "mutating", deadline_ms: 1000 }},
+                        ],
+                    }},
+                }},
+            }}"#,
+            camera_ref(None)
+        );
+        assert_refused_as_unparseable(
+            &repo,
+            &dirs,
+            &[(
+                "duplicate_names.json5",
+                duplicate_names,
+                "declared more than once",
+            )],
+        );
     }
 
     #[test]
@@ -637,29 +699,6 @@ mod exposures {
                 (r#"member: "list""#, r#"member: "lists""#),
             ),
         );
-        write(
-            "pinned.json5",
-            framework_document(
-                "pinned",
-                (
-                    ROBOT_MEMBERSHIP_REFERENCE,
-                    &format!(
-                        r#"daemon: {{ name: "robot_membership", tag: "v1", sha256: "{}" }}"#,
-                        "a".repeat(64)
-                    ),
-                ),
-            ),
-        );
-        write(
-            "both_sources.json5",
-            framework_document(
-                "both_sources",
-                (
-                    ROBOT_MEMBERSHIP_REFERENCE,
-                    r#"daemon: { name: "robot_membership", tag: "v1" }, contract: { name: "rgb_camera", tag: "v1" }"#,
-                ),
-            ),
-        );
         repo_index(Some(repo.clone()), None).expect("the hub indexes");
         let dirs = PeppyDirs::new(tmp.path().join("home"));
 
@@ -683,14 +722,6 @@ mod exposures {
                 "selects service member `lists`, but daemon interface `robot_membership:v1` \
                  declares no such service",
             ),
-            (
-                "exposures/pinned.json5",
-                "a daemon interface is compiled into peppy and is never pinned",
-            ),
-            (
-                "exposures/both_sources.json5",
-                "names both `contract` and `daemon`",
-            ),
         ] {
             assert!(
                 report.contains(&format!("`{id}`")),
@@ -701,7 +732,29 @@ mod exposures {
                 "{id}: `{phrase}` missing from:\n{report}"
             );
         }
-        assert!(report.contains("5 exposures do not validate"), "{report}");
+        assert!(report.contains("3 exposures do not validate"), "{report}");
+
+        let pinned = format!(
+            r#"daemon: {{ name: "robot_membership", tag: "v1", sha256: "{}" }}"#,
+            "a".repeat(64)
+        );
+        let both_sources = r#"daemon: { name: "robot_membership", tag: "v1" }, contract: { name: "rgb_camera", tag: "v1" }"#;
+        assert_refused_as_unparseable(
+            &repo,
+            &dirs,
+            &[
+                (
+                    "pinned.json5",
+                    framework_document("pinned", (ROBOT_MEMBERSHIP_REFERENCE, &pinned)),
+                    "a daemon interface is compiled into peppy and is never pinned",
+                ),
+                (
+                    "both_sources.json5",
+                    framework_document("both_sources", (ROBOT_MEMBERSHIP_REFERENCE, both_sources)),
+                    "names both `contract` and `daemon`",
+                ),
+            ],
+        );
     }
 
     /// `peppy mcp catalog` prints a daemon target's schemas as the interface

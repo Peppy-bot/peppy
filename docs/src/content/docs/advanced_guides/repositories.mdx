@@ -456,7 +456,31 @@ refuses and names both files:
 2 node manifests claim `uvc_camera_video_reconstruction:v1`: uvc_camera_video_reconstruction/python/peppy.json5, uvc_camera_video_reconstruction/rust/peppy.json5
 ```
 
-`--check` verifies four things against the repository, and reports everything it finds at once:
+Peppy also refuses the repository when it cannot tell which items a path declares, because the index
+would leave those items out and nobody would find them. One run lists every such path with its reason:
+
+```
+Peppy cannot index these paths:
+  - teleop.json5 is not valid JSON5: expected comma at line 3 column 3
+  - uvc_camera/peppy.json5 is not a valid node: Cannot parse configuration: manifest.descripton: unknown field `descripton`, expected one of `name`, `tag`, `description`, `labels`, `implements`, `depends_on` at line 3 column 40
+Correct each of them, or exclude it with a `.ignore` file if it is broken on purpose, such as a test fixture
+```
+
+This covers:
+
+- a document whose `peppy_schema` names a node, a launcher, a contract, or an MCP exposure, and which
+  does not parse as one;
+- a `.json5` file that is not valid JSON5 or not UTF-8, or whose `peppy_schema` is not a string;
+- a `.json5` file or a directory that cannot be read.
+
+Peppy skips the `.json5` files that declare no item: an empty file, a file without `peppy_schema`, and
+a file whose `peppy_schema` is unknown to this Peppy. To keep a broken file on purpose, such as a test
+fixture, exclude it with a [`.ignore` file](#directory-pruning) in the repository.
+
+Writing and `--check` refuse the repository for the same reasons. A refused run leaves an existing
+`peppy_repository.json5` as it is.
+
+`--check` then verifies four things against the repository, and reports everything it finds at once:
 
 - every item in the tree is listed (the mistake people actually make is adding an item and
   forgetting the index, which would otherwise leave it silently invisible);
@@ -469,7 +493,7 @@ Run it on every pull request to a repository others consume. Catching a conteste
 branch of the person who caused it is the entire point: the alternative is every machine in the
 fleet reporting it the next morning, none of which can fix it.
 
-The remedy for any failure is the same: re-run `peppy repo index` and commit the result.
+When the index and the repository differ, re-run `peppy repo index` and commit the result.
 
 ### Check the exposures a repository publishes
 
@@ -493,8 +517,8 @@ The check is only as good as the caches, so a contract the caches cannot resolve
 naming that contract, never a pass: register and refresh the contract repository first
 (`peppy repo add`, then `peppy repo refresh`). A hub's CI does exactly that, starting a
 throwaway daemon for the refresh, then running the check without one. A file that declares the
-exposure schema but does not parse as an exposure declares no item and is listed by no index, so
-the check reports it by path rather than letting it pass unseen.
+exposure schema but does not parse as an exposure never reaches this check: the structural check
+refuses the repository and names the file.
 
 [MCP exposure](/advanced_guides/mcp/) is the guide to writing an exposure and deploying it, and
 `peppy mcp catalog <name:tag>` prints the catalog an endpoint for an exposure advertises, from

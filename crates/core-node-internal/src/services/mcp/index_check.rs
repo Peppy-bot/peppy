@@ -3,9 +3,7 @@
 use super::resolve::resolve_cached_document;
 use crate::services::node::Report;
 use crate::services::repo::cache::{self as repo_cache, ContractCacheEntry};
-use crate::services::repo::index::{
-    IndexError, read_repository_index, resolve_declared_item, walk_directory,
-};
+use crate::services::repo::index::{IndexError, read_repository_index, resolve_declared_item};
 use daemon_config::consts::PeppyDirs;
 use daemon_config::daemon_interface::{DaemonInterface, served_interfaces};
 use daemon_config::mcp_deployment::PinnedContract;
@@ -42,10 +40,10 @@ impl std::fmt::Display for ExposureFinding {
 /// Validates every exposure the committed index of `root` lists against the
 /// contracts it references, resolved through this machine's repository
 /// caches, and the daemon interfaces it references, which this peppy
-/// serves, reporting every problem of every exposure at once. A file that
-/// declares the exposure schema but does not parse as one (a document
-/// naming a public name twice, say) declares no item and is listed by no
-/// index, so it is reported here by path rather than passing unseen.
+/// serves, reporting every problem of every exposure at once. An exposure
+/// that the index does not list is a finding of
+/// [`check_repository_index`](crate::check_repository_index), which also
+/// refuses the files that do not parse.
 ///
 /// A contract that cannot be resolved is a problem naming that contract,
 /// never a pass: the check is only as good as the caches, so a hub's CI
@@ -69,19 +67,7 @@ pub fn check_repository_exposures(
         resolved: BTreeMap::new(),
     };
 
-    let mut findings: Vec<ExposureFinding> = walk_directory(&root)
-        .malformed
-        .into_iter()
-        .filter(|document| document.kind == RepoItemKind::McpExposure)
-        .map(|document| ExposureFinding {
-            id: document.path.clone(),
-            path: document.path,
-            problems: vec![format!(
-                "does not parse as an exposure: {}",
-                document.reason
-            )],
-        })
-        .collect();
+    let mut findings: Vec<ExposureFinding> = Vec::new();
     for item in committed
         .declared_items()
         .filter(|item| item.kind == RepoItemKind::McpExposure)

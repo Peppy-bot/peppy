@@ -33,10 +33,9 @@ use daemon_config::repository::{
     RepoRelativePath, RepositoryIndex,
 };
 use peppy_codec::contract::PeppyContractParser;
-use serde::Deserialize;
+use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use tracing::debug;
 
 /// Directory names that are never descended into while looking for the
 /// files that declare items.
@@ -75,10 +74,9 @@ pub(crate) struct WalkResult {
     /// Non-empty means the repository has no defensible answer for those
     /// identities, so the caller refuses it rather than picking one.
     pub conflicts: Vec<RepoConflict>,
-    /// Files declaring a kind's schema tag that do not parse as that kind.
-    /// They declare no item and never enter an index; a check that must
-    /// not let a broken document pass unnoticed reads them from here.
-    pub malformed: Vec<MalformedDocument>,
+    /// Non-empty means that the items of these paths are unknown, so
+    /// generation refuses rather than leaving them out of the index.
+    pub broken: Vec<BrokenPath>,
     /// Repository-relative paths of the documents that use pairings: the
     /// `pairing/v1` documents and the node manifests with a pairing section.
     /// Non-empty means the author has to rewrite them, so generation refuses
@@ -86,13 +84,22 @@ pub(crate) struct WalkResult {
     pub uses_pairings: Vec<String>,
 }
 
-/// A `.json5` file whose schema tag names a kind it fails to parse as.
+/// A path that may declare items, and that the walk cannot read them from: a
+/// document that does not parse as the kind its schema tag names, a `.json5`
+/// file that is not valid JSON5 or UTF-8, or a file or a directory that cannot
+/// be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct MalformedDocument {
-    pub kind: RepoItemKind,
-    /// Repository-relative path.
+pub struct BrokenPath {
+    /// Repository-relative, and `.` for the root.
     pub path: String,
+    /// Completes a sentence that starts with the path.
     pub reason: String,
+}
+
+impl std::fmt::Display for BrokenPath {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} {}", self.path, self.reason)
+    }
 }
 
 /// An identity claimed by several manifests inside one repository. There
@@ -438,11 +445,13 @@ pub enum IndexError {
     /// while the item is invisible to peppy.
     #[error("{0}")]
     Unrepresentable(String),
-    #[error(
-        "Peppy has no pairings, and these documents use them:{}\nFor each of them, {PAIRING_REPLACEMENT}",
-        daemon_config::format_bulleted(.0)
-    )]
-    UsesPairings(Vec<String>),
+    /// Paths whose items the index would leave out. All of them are refused at
+    /// once, so that their author repairs them in one pass.
+    #[error("{}", format_refused_paths(.uses_pairings, .broken))]
+    RefusedPaths {
+        uses_pairings: Vec<String>,
+        broken: Vec<BrokenPath>,
+    },
     /// A composed launcher that cannot deliver what it declares: a missing
     /// or malformed fragment, an option that does not provide its axis's
     /// interface, or a legal selection that does not flatten. Author-time,
@@ -457,6 +466,24 @@ fn format_conflicts(conflicts: &[RepoConflict]) -> String {
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join("; ")
+}
+
+fn format_refused_paths(uses_pairings: &[String], broken: &[BrokenPath]) -> String {
+    let mut refusals = Vec::new();
+    if !uses_pairings.is_empty() {
+        refusals.push(format!(
+            "Peppy has no pairings, and these documents use them:{}\nFor each of them, {PAIRING_REPLACEMENT}",
+            daemon_config::format_bulleted(uses_pairings)
+        ));
+    }
+    if !broken.is_empty() {
+        refusals.push(format!(
+            "Peppy cannot index these paths:{}\nCorrect each of them, or exclude \
+             it with a `.ignore` file if it is broken on purpose, such as a test fixture",
+            daemon_config::format_bulleted(broken)
+        ));
+    }
+    refusals.join("\n\n")
 }
 
 /// How a committed index differs from the repository it describes.
@@ -517,8 +544,11 @@ impl std::fmt::Display for IndexDrift {
 /// Walks `root` and produces the index it should contain.
 pub(crate) fn generate_repository_index(root: &Path) -> Result<RepositoryIndex, IndexError> {
     let walked = walk_directory(root);
-    if !walked.uses_pairings.is_empty() {
-        return Err(IndexError::UsesPairings(walked.uses_pairings));
+    if !walked.uses_pairings.is_empty() || !walked.broken.is_empty() {
+        return Err(IndexError::RefusedPaths {
+            uses_pairings: walked.uses_pairings,
+            broken: walked.broken,
+        });
     }
     if !walked.conflicts.is_empty() {
         return Err(IndexError::ContestedIdentity(walked.conflicts));
@@ -748,8 +778,8 @@ pub fn check_repository_index(root: &Path) -> Result<Vec<IndexDrift>, IndexError
         path: root.display().to_string(),
         source,
     })?;
-    let committed = read_repository_index(&root)?;
     let generated = generate_repository_index(&root)?;
+    let committed = read_repository_index(&root)?;
 
     let listed_paths: HashMap<(&str, String), &str> = committed
         .declared_items()
@@ -828,12 +858,12 @@ fn check_compositions(root: &Path, generated: &RepositoryIndex) -> Result<(), In
         .filter(|item| item.kind == RepoItemKind::Launcher)
     {
         let launcher_file = root.join(item.path.as_str());
-        let Ok(parsed) = PeppyLauncherParser::from_path(&launcher_file) else {
-            // An unparseable launcher is the walk's failure to report (it
-            // skips the file, so the item is not listed) or the committed
-            // index's (reported as Unmatched above). Either way it is not a
-            // composition problem.
-            continue;
+        let parsed = match PeppyLauncherParser::from_path(&launcher_file) {
+            Ok(parsed) => parsed,
+            Err(e) => {
+                problems.push(format!("{} is not a valid launcher: {e}", item.path));
+                continue;
+            }
         };
         if parsed.components.is_empty() {
             continue;
@@ -887,50 +917,66 @@ pub(crate) fn walk_directory(root: &Path) -> WalkResult {
         })
         .build();
 
+    let index_path = root.join(daemon_config::consts::REPOSITORY_INDEX_FILE);
     let mut claims = ClaimMap::new();
     let mut found = WalkResult::default();
 
-    for entry in walker.flatten() {
-        let config_path = entry.path();
-        if !has_json5_extension(config_path) {
-            continue;
-        }
-        let bytes = match std::fs::read(config_path) {
-            Ok(bytes) if !bytes.is_empty() => bytes,
-            Ok(_) => continue,
-            Err(e) => {
-                debug!(
-                    "Skipping unreadable .json5 at {}: {}",
-                    config_path.display(),
-                    e
-                );
+    for entry in walker {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                found.broken.extend(unread_directory(&error, &root));
                 continue;
             }
         };
-        let Some(tag) = peek_schema_tag(&bytes) else {
-            continue;
-        };
-        let relative_path = config_path
-            .strip_prefix(&root)
-            .map_or_default(|p| p.to_string_lossy().into_owned());
-        if tag == PAIRING_TAG {
-            found.uses_pairings.push(relative_path);
+        let path = entry.path();
+        // The index is the output of the walk, so one that is broken, such as
+        // one with the markers of a merge conflict, never prevents the run
+        // that writes it again.
+        if !has_json5_extension(path) || path.is_dir() || path == index_path {
             continue;
         }
-        let Some(kind) = PeppySchema::from_tag(&tag).and_then(declared_item_kind) else {
-            continue;
-        };
-        let ctx = EntryContext {
-            config_path,
-            relative_path,
-            bytes: &bytes,
-        };
-        collect_item(ctx, kind, &mut claims, &mut found);
+        let relative_path = relative_to(&root, path);
+        if let Err(reason) = collect_document(path, &relative_path, &mut claims, &mut found) {
+            found.broken.push(BrokenPath {
+                path: relative_path,
+                reason,
+            });
+        }
     }
 
     found.conflicts = conflicts_from_claims(claims);
     found.uses_pairings.sort();
+    found.broken.sort_by(|a, b| a.path.cmp(&b.path));
     found
+}
+
+/// `path` relative to `root`, and `.` for the root itself.
+fn relative_to(root: &Path, path: &Path) -> String {
+    match path.strip_prefix(root) {
+        Ok(relative) if relative.as_os_str().is_empty() => ".".to_owned(),
+        Ok(relative) => relative.to_string_lossy().into_owned(),
+        Err(_) => path.to_string_lossy().into_owned(),
+    }
+}
+
+/// The directory that `error` says the walk could not read, or `None` for an
+/// error of an ignore file, which has no depth and hides no item. The walk
+/// reads the ignore files above the root too, and those belong to the machine
+/// and not to the repository.
+fn unread_directory(error: &ignore::Error, root: &Path) -> Option<BrokenPath> {
+    error.depth()?;
+    let path = match error {
+        ignore::Error::WithPath { path, .. } => path,
+        _ => root,
+    };
+    let cause = error
+        .io_error()
+        .map_or_else(|| error.to_string(), |e| e.kind().to_string());
+    Some(BrokenPath {
+        path: relative_to(root, path),
+        reason: format!("cannot be read: {cause}"),
+    })
 }
 
 /// The kind of item a document of `schema` declares, or `None` for a
@@ -957,30 +1003,21 @@ fn has_json5_extension(path: &Path) -> bool {
     path.extension().is_some_and(|ext| ext == "json5")
 }
 
-/// Cheap schema sniff over the raw bytes: the `peppy_schema` that the file
-/// declares, or `None` when it declares none.
-fn peek_schema_tag(bytes: &[u8]) -> Option<String> {
-    #[derive(Deserialize)]
-    struct SchemaPeek {
-        peppy_schema: String,
+/// The `peppy_schema` that a document declares, `None` when it declares none,
+/// or why nobody can tell.
+fn declared_schema_tag(content: &str) -> Result<Option<String>, String> {
+    let document: Value =
+        json5::from_str(content).map_err(|e| format!("is not valid JSON5: {e}"))?;
+    match document.get("peppy_schema") {
+        None => Ok(None),
+        Some(Value::String(tag)) => Ok(Some(tag.clone())),
+        Some(_) => Err("declares a `peppy_schema` that is not a string".to_owned()),
     }
-    let content = std::str::from_utf8(bytes).ok()?;
-    json5::from_str::<SchemaPeek>(content)
-        .ok()
-        .map(|p| p.peppy_schema)
 }
 
-/// The file [`collect_item`] reads: where it lies, also under the walked
-/// root, and its bytes. Bundled so the collector's signature stays on the
-/// walk's own state.
-struct EntryContext<'a> {
-    config_path: &'a Path,
-    relative_path: String,
-    bytes: &'a [u8],
-}
-
-/// Reads one discovered `.json5` and, when it declares a usable identity of
-/// `kind`, records the claim and pushes the item.
+/// Reads one discovered `.json5` and, when it declares an item, records the
+/// claim and pushes the item. `Err` completes a sentence that starts with the
+/// path, and says why nobody can tell which item the file declares.
 ///
 /// Every claimant is recorded in `claims`, including the second and later ones
 /// that are not pushed to `found.items`; the caller turns identities with several
@@ -988,65 +1025,55 @@ struct EntryContext<'a> {
 /// claimant reaches the items is walk-order dependent and deliberately not relied
 /// upon.
 ///
-/// A file that does not name a usable identity (non-UTF-8 bytes, a parse
-/// failure, a launcher with no usable stem) is skipped with a debug line
-/// rather than failing the walk: the strict parse in [`declaration_of`] catches
-/// structural problems the cheap schema peek can't, and a repository is free
-/// to hold `.json5` files that declare nothing. A node manifest with a
-/// pairing section goes to `found.uses_pairings` instead.
-fn collect_item(
-    ctx: EntryContext<'_>,
-    kind: RepoItemKind,
+/// A repository is free to hold `.json5` files that declare nothing: an empty
+/// file, a document without a schema tag, and a document whose tag names no kind
+/// of item are skipped. A document that uses pairings goes to
+/// `found.uses_pairings`.
+fn collect_document(
+    path: &Path,
+    relative_path: &str,
     claims: &mut ClaimMap,
     found: &mut WalkResult,
-) {
-    let relative_path = ctx.relative_path;
-    let mut skip = |reason: String| {
-        debug!(
-            "Skipping {} .json5 at {}: {}",
-            kind,
-            ctx.config_path.display(),
-            reason
-        );
-        found.malformed.push(MalformedDocument {
-            kind,
-            path: relative_path.clone(),
-            reason,
-        });
+) -> Result<(), String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("cannot be read: {e}"))?;
+    let content = std::str::from_utf8(&bytes).map_err(|e| format!("is not valid UTF-8: {e}"))?;
+    if content.trim().is_empty() {
+        return Ok(());
+    }
+    let Some(tag) = declared_schema_tag(content)? else {
+        return Ok(());
     };
-    let content = match std::str::from_utf8(ctx.bytes) {
-        Ok(s) => s,
-        Err(e) => {
-            skip(format!("is not UTF-8: {e}"));
-            return;
-        }
+    if tag == PAIRING_TAG {
+        found.uses_pairings.push(relative_path.to_owned());
+        return Ok(());
+    }
+    let Some(kind) = PeppySchema::from_tag(&tag).and_then(declared_item_kind) else {
+        return Ok(());
     };
     // The walk records where an identity is declared and nothing else, so
     // a node's links are not carried into the index.
-    let Declaration { name, tag, .. } = match declaration_of(kind, content, ctx.config_path) {
+    let Declaration { name, tag, .. } = match declaration_of(kind, content, path) {
         Ok(declaration) => declaration,
         Err(DeclarationError::UsesPairings(_)) => {
-            found.uses_pairings.push(relative_path);
-            return;
+            found.uses_pairings.push(relative_path.to_owned());
+            return Ok(());
         }
         Err(DeclarationError::Unusable(reason)) => {
-            skip(reason);
-            return;
+            return Err(format!("is not a valid {kind}: {reason}"));
         }
     };
 
     let claimants = claims.entry((kind, name.clone(), tag.clone())).or_default();
-    claimants.push(relative_path.clone());
-    if claimants.len() > 1 {
-        return;
+    claimants.push(relative_path.to_owned());
+    if claimants.len() == 1 {
+        found.items.push(WalkedItem {
+            kind,
+            name,
+            tag,
+            relative_path: relative_path.to_owned(),
+        });
     }
-
-    found.items.push(WalkedItem {
-        kind,
-        name,
-        tag,
-        relative_path,
-    });
+    Ok(())
 }
 
 /// Writers of the minimal valid manifest of each kind, for tests that build
@@ -1152,6 +1179,19 @@ mod tests {
     use config::consts::NODE_CONFIG_FILE;
     use config::fingerprint::fingerprint_for_bytes;
     use std::assert_matches;
+
+    /// Writes `content` at `path`, and the directories above it.
+    fn write_file(path: &Path, content: impl AsRef<[u8]>) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+
+    fn assert_declares_nothing(repo: &Path) {
+        let walked = walk_directory(repo);
+        assert_eq!(walked.items, vec![]);
+        assert_eq!(walked.broken, vec![]);
+        assert_eq!(walked.uses_pairings, Vec::<String>::new());
+    }
 
     /// The identities the walk found, of one kind, as `name:tag` labels.
     fn found(walked: &WalkResult, kind: RepoItemKind) -> Vec<String> {
@@ -1563,22 +1603,63 @@ mod tests {
     fn an_unrecognized_schema_tag_is_skipped_rather_than_refused() {
         let tmp = tempfile::tempdir().unwrap();
         let repo = tmp.path();
-        std::fs::write(
-            repo.join("later.json5"),
+        write_file(
+            &repo.join("later.json5"),
             r#"{ peppy_schema: "repository/v99" }"#,
-        )
-        .unwrap();
-        std::fs::write(repo.join("other.json5"), "{ unrelated: true }").unwrap();
-
-        let walked = walk_directory(repo);
-
-        assert!(walked.items.is_empty(), "{:?}", walked.items);
-        assert!(walked.malformed.is_empty(), "{:?}", walked.malformed);
-        assert!(
-            walked.uses_pairings.is_empty(),
-            "{:?}",
-            walked.uses_pairings
         );
+
+        assert_declares_nothing(repo);
+    }
+
+    /// A repository is free to hold `.json5` files that declare no item, and
+    /// a directory whose name ends in `.json5` is not a file.
+    #[test]
+    fn a_file_that_declares_no_item_is_skipped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        write_file(&repo.join("settings.json5"), "{ unrelated: true }");
+        write_file(
+            &repo.join("list.json5"),
+            "['node/v1', +0x1F, Infinity, 1e400]",
+        );
+        write_file(&repo.join("empty.json5"), "");
+        write_file(&repo.join("blank.json5"), " \n\t\n");
+        write_file(
+            &repo.join("fragment.json5"),
+            r#"{ peppy_schema: "launcher_fragment/v1", unknown_field: 1 }"#,
+        );
+        write_file(&repo.join("directory.json5/readme.md"), "not JSON5");
+
+        assert_declares_nothing(repo);
+    }
+
+    /// An author who keeps a broken document on purpose, such as a test
+    /// fixture, takes it out of the walk.
+    #[test]
+    fn a_broken_file_outside_the_walk_is_skipped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        write_file(&repo.join(".ignore"), "fixtures/\n");
+        write_file(&repo.join("fixtures/broken.json5"), "{ broken");
+        write_file(&repo.join(".hidden/broken.json5"), "{ broken");
+        write_file(&repo.join("target/broken.json5"), "{ broken");
+
+        assert_declares_nothing(repo);
+    }
+
+    /// The walk reads the ignore files above the root, and a mistake in one of
+    /// them is not a mistake of the repository.
+    #[test]
+    fn a_broken_ignore_file_above_the_repository_is_not_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_file(&tmp.path().join(".ignore"), "{unclosed\n");
+        let repo = tmp.path().join("hub");
+        write_node_json5(&repo.join("nodes/a"), "a", "v1");
+
+        let walked = walk_directory(&repo);
+
+        assert_eq!(walked.broken, vec![]);
+        assert_eq!(found(&walked, RepoItemKind::Node), vec!["a:v1"]);
     }
 
     /// A repository with every kind is indexed exactly once per identity,
@@ -1739,6 +1820,208 @@ mod tests {
             refusal,
             "the check refuses the repository for the same reason"
         );
+    }
+
+    /// Every path whose items the index would leave out is named with its
+    /// reason, in the write and in the check, and the committed index stays
+    /// as it is.
+    #[test]
+    fn generate_names_every_path_it_cannot_index() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        write_node_json5(&repo.join("ok"), "ok", "v1");
+        write_file(
+            &repo.join("contract.json5"),
+            r#"{
+  peppy_schema: "contract/v1",
+  manifest: { name: "rgb_camera", tag: "v1", description: ["A test contract."] },
+  interfaces: { topics: [{ name: "frames", message_format: { width: "u32" } }] },
+}"#,
+        );
+        write_file(
+            &repo.join("exposure.json5"),
+            r#"{
+  peppy_schema: "mcp_exposure/v1",
+  manifest: { name: "twice", tag: "v1" },
+  server: { title: "Twice" },
+  targets: {
+    cam: {
+      contract: { name: "rgb_camera", tag: "v1" },
+      services: [
+        { member: "info", tool: "cam.same", description: "A.", operation: "read_only", deadline_ms: 2000 },
+        { member: "info", tool: "cam.same", description: "B.", operation: "read_only", deadline_ms: 2000 },
+      ],
+    },
+  },
+}"#,
+        );
+        write_file(&repo.join("latin1.json5"), b"{ name: \"caf\xe9\" }");
+        write_file(
+            &repo.join("launcher.json5"),
+            r#"{ peppy_schema: "launcher/v1", description: ["A test launcher."], deployment: [] }"#,
+        );
+        write_file(
+            &repo.join("schema.json5"),
+            r#"{ peppy_schema: ["node/v1"] }"#,
+        );
+        write_file(
+            &repo.join("syntax/peppy.json5"),
+            "{\n  peppy_schema: \"node/v1\"\n  manifest: {},\n}",
+        );
+        write_file(
+            &repo.join("typo/peppy.json5"),
+            r#"{
+  peppy_schema: "node/v1",
+  manifest: { name: "typo", tag: "v1", descripton: ["A test node."] },
+  interfaces: {},
+  execution: { language: "rust", build_cmd: ["true"], run_cmd: ["true"] },
+}"#,
+        );
+
+        let error = publish_repository_index(&repo).unwrap_err();
+
+        let IndexError::RefusedPaths {
+            uses_pairings,
+            broken,
+        } = &error
+        else {
+            panic!("expected refused paths, got: {error}");
+        };
+        assert_eq!(*uses_pairings, Vec::<String>::new());
+        let expected = [
+            ("contract.json5", "is not a valid contract: ", "description"),
+            (
+                "exposure.json5",
+                "is not a valid mcp_exposure: ",
+                "more than once",
+            ),
+            ("latin1.json5", "is not valid UTF-8: ", "index 12"),
+            (
+                "launcher.json5",
+                "is not a valid launcher: ",
+                "`deployment`",
+            ),
+            (
+                "schema.json5",
+                "declares a `peppy_schema` that is not a string",
+                "",
+            ),
+            (
+                "syntax/peppy.json5",
+                "is not valid JSON5: ",
+                "expected comma at line 3 column 3",
+            ),
+            ("typo/peppy.json5", "is not a valid node: ", "`descripton`"),
+        ];
+        assert_eq!(broken.len(), expected.len(), "{broken:?}");
+        let refusal = error.to_string();
+        for (broken, (path, start, cause)) in broken.iter().zip(expected) {
+            assert_eq!(broken.path, path);
+            assert!(broken.reason.starts_with(start), "{broken}");
+            assert!(broken.reason.contains(cause), "{broken}");
+            assert!(refusal.contains(&format!("\n  - {broken}")), "{refusal}");
+        }
+        assert!(refusal.contains("`.ignore`"), "{refusal}");
+        let index_path = repo.join(daemon_config::consts::REPOSITORY_INDEX_FILE);
+        assert!(!index_path.exists(), "a refused index is not written");
+        assert_eq!(
+            check_repository_index(&repo).unwrap_err().to_string(),
+            refusal,
+            "the check names the paths of a repository with no index too"
+        );
+
+        let committed = r#"{ peppy_schema: "repository/v1", nodes: { ok: { v1: { path: "ok/peppy.json5" } } } } // kept"#;
+        write_file(&index_path, committed);
+        assert_eq!(
+            check_repository_index(&repo).unwrap_err().to_string(),
+            refusal
+        );
+        assert_eq!(
+            publish_repository_index(&repo).unwrap_err().to_string(),
+            refusal
+        );
+        assert_eq!(std::fs::read_to_string(&index_path).unwrap(), committed);
+    }
+
+    /// One run names everything to repair, whatever the reason.
+    #[test]
+    fn generate_names_the_pairings_and_the_broken_paths_together() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        write_file(
+            &repo.join("arm_link.json5"),
+            r#"{ peppy_schema: "pairing/v1" }"#,
+        );
+        write_file(&repo.join("syntax.json5"), "{");
+
+        let refusal = generate_repository_index(repo).unwrap_err().to_string();
+
+        assert_eq!(
+            refusal,
+            format!(
+                "Peppy has no pairings, and these documents use them:\
+                 \n  - arm_link.json5\
+                 \nFor each of them, {PAIRING_REPLACEMENT}\
+                 \n\n\
+                 Peppy cannot index these paths:\
+                 \n  - syntax.json5 is not valid JSON5: EOF parsing object at line 1 column 1\
+                 \nCorrect each of them, or exclude it with a `.ignore` file if it is broken on \
+                 purpose, such as a test fixture"
+            )
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn generate_names_a_file_and_a_directory_that_cannot_be_read() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        write_file(&repo.join(".ignore"), "ignored/\n");
+        std::os::unix::fs::symlink("missing.json5", repo.join("dangling.json5")).unwrap();
+        let closed = [repo.join("closed"), repo.join("ignored")];
+        let set_mode = |mode| {
+            for dir in &closed {
+                std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+            }
+        };
+        for dir in &closed {
+            std::fs::create_dir(dir).unwrap();
+        }
+        set_mode(0o000);
+        let reads_every_directory = std::fs::read_dir(&closed[0]).is_ok();
+        let walked = walk_directory(repo);
+        set_mode(0o755);
+
+        let mut expected = vec![
+            "closed cannot be read: permission denied",
+            "dangling.json5 cannot be read: No such file or directory (os error 2)",
+        ];
+        if reads_every_directory {
+            eprintln!("SKIPPING the closed directory: root reads every directory");
+            expected.remove(0);
+        }
+        let broken: Vec<String> = walked.broken.iter().map(ToString::to_string).collect();
+        assert_eq!(broken, expected);
+    }
+
+    /// The write repairs an index that does not parse, such as one with the
+    /// markers of a merge conflict: it is the output of the walk.
+    #[test]
+    fn a_broken_index_is_written_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        write_node_json5(&repo.join("nodes/a"), "a", "v1");
+        write_file(
+            &repo.join(daemon_config::consts::REPOSITORY_INDEX_FILE),
+            "<<<<<<< HEAD\n{}\n=======\n",
+        );
+        assert_matches!(check_repository_index(repo), Err(IndexError::Unreadable(_)));
+
+        publish_repository_index(repo).expect("the index is written again");
+
+        assert_eq!(check_repository_index(repo).expect("checks"), vec![]);
     }
 
     /// A repository that publishes nothing gets an index with no sections,

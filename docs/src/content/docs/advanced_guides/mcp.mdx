@@ -457,7 +457,7 @@ peppy repo index . --check --validate-mcp-exposures   # the index, then every ex
 peppy mcp catalog camera_and_recording:v1             # the catalog an endpoint for the exposure advertises
 ```
 
-`peppy repo index --check --validate-mcp-exposures` validates every exposure the repository's index lists against the contracts and the daemon interfaces it references and reports **every** violation of **every** exposure at once, so you fix a document in one pass. A contract the caches cannot resolve is an error naming that contract, never a pass. A file that declares the exposure schema but does not parse as one (a document claiming a public name twice, say) is listed by no index, so the check reports it by path rather than letting it pass unseen. Run the check in the repository's CI, as [mcp-hub](https://github.com/Peppy-bot/mcp-hub) does: a hub cannot then merge an exposure that a launch would refuse.
+`peppy repo index --check --validate-mcp-exposures` validates every exposure the repository's index lists against the contracts and the daemon interfaces it references and reports **every** violation of **every** exposure at once, so you fix a document in one pass. A contract the caches cannot resolve is an error naming that contract, never a pass. A file that declares the exposure schema but does not parse as one (a document claiming a public name twice, say) makes the check refuse the repository and name the file. Run the check in the repository's CI, as [mcp-hub](https://github.com/Peppy-bot/mcp-hub) does: a hub cannot then merge an exposure that a launch would refuse.
 
 ```text
 2 exposures do not validate:
