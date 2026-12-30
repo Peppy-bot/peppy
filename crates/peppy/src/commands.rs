@@ -3,6 +3,7 @@ pub mod clock;
 mod colors;
 mod confirm;
 pub mod container;
+pub mod hardware;
 pub mod info;
 pub mod mcp;
 mod menu;
@@ -18,6 +19,7 @@ pub mod update;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -415,6 +417,18 @@ where
     }
 }
 
+/// True when `input` syntactically looks like a filesystem path: it carries a path separator
+/// or a `.json5` extension. Such inputs never fall back to repository lookup so a typoed file
+/// path surfaces a precise file-not-found error instead of a confusing "not found in
+/// the cache".
+pub(crate) fn looks_like_fs_path(input: &Path) -> bool {
+    let s = input.as_os_str().to_string_lossy();
+    if s.contains('/') || s.contains('\\') {
+        return true;
+    }
+    input.extension().is_some_and(|ext| ext == "json5")
+}
+
 /// Shows a step a repository resolution reports.
 pub(crate) fn report_as_info(report: core_node::Report<'_>) {
     tracing::info!("{}", report.text());
@@ -446,6 +460,25 @@ pub(crate) fn serialized_node(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn looks_like_fs_path_detects_separators() {
+        assert!(looks_like_fs_path(Path::new("./foo")));
+        assert!(looks_like_fs_path(Path::new("../foo")));
+        assert!(looks_like_fs_path(Path::new("/abs/foo")));
+        assert!(looks_like_fs_path(Path::new("dir/foo")));
+    }
+
+    #[test]
+    fn looks_like_fs_path_detects_json5_extension() {
+        assert!(looks_like_fs_path(Path::new("foo.json5")));
+    }
+
+    #[test]
+    fn looks_like_fs_path_treats_bare_name_as_non_path() {
+        assert!(!looks_like_fs_path(Path::new("openarm01_sim_teleop")));
+        assert!(!looks_like_fs_path(Path::new("foo_bar")));
+    }
 
     /// A refusal of the daemon reads with its kind, `busy` as each kind of
     /// peppy does.

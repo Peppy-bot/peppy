@@ -1,0 +1,17 @@
+{
+  peppy_schema: "hardware/v1",
+  description: ["The devices of an OpenArm v1."],
+  devices: [
+    {
+      label: "left arm and gripper",
+      set_arguments: ["left_arm_inst.can_interface", "left_gripper_inst.can_interface"],
+      can_interface: { name: "left_arm", bitrate: 1000000, data_bitrate: 5000000 },
+    },
+    {
+      label: "right arm and gripper",
+      set_arguments: ["right_arm_inst.can_interface", "right_gripper_inst.can_interface"],
+      can_interface: { name: "right_arm", bitrate: 1000000, data_bitrate: 5000000 },
+    },
+    { label: "left wrist camera", optional: true, camera: { path: "/dev/openarm/left_wrist_cam" } },
+  ],
+}

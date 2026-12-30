@@ -1,0 +1,108 @@
+---
+title: Hardware setup
+description: Give the arms and cameras of an SO-101 or an OpenArm the names that its launcher opens, with peppy hardware setup, and check them with peppy hardware status
+sidebar:
+  order: 27
+---
+
+import { Code } from '@astrojs/starlight/components';
+import twoArmRobot from '../guides/snippets/hardware/two_arm_robot.json5?raw';
+
+Linux numbers the arms and the cameras of a robot in the order it finds them, so `can0` or `/dev/video2` can be another device after a reboot. `peppy hardware setup` asks you to connect each device, one at a time, and gives it a name that stays with it. The launchers of the robot open these names.
+
+The setup works on Linux. Run it on the computer that the robot is wired to.
+
+## Set up a robot
+
+Turn off the power of the motors. Then run the command of your robot:
+
+```sh
+peppy repo refresh
+peppy hardware setup so101
+```
+
+| Robot | Required | Optional |
+|-------|----------|----------|
+| `so101` | Follower arm, `/dev/so101_follower` | Leader arm, `/dev/so101_leader`, and wrist camera, `/dev/so101_wrist_cam` |
+| `so101_leader` | Leader arm alone, for a simulated follower | |
+| `openarm_v1` | Left and right arm, each with its gripper, `left_arm` and `right_arm` | Cameras under `/dev/openarm/` |
+| `openarm_v2` | Left and right arm, each with its gripper, `left_arm` and `right_arm` | `left_wrist_cam`, `right_wrist_cam` and `chest_cam` under `/dev/openarm/` |
+
+The setup lists the serial ports, the CAN interfaces and the cameras that are connected. Then it asks about each device of the robot:
+
+1. **Arms.** Follow the cable of the arm to its USB plug, disconnect the plug, and connect it again. The setup shows the port or the interface that appeared, and asks you to confirm it. For an adapter with more than one CAN channel, read the label of the socket that the cable is in, and choose that channel.
+2. **Cameras.** Connect the camera again in the same way, which works over SSH. Or choose it by its picture: the setup saves a picture from each camera and shows you the files. It leaves out a camera that does not offer the video that the launcher asks for. Answer no for a camera that you do not have.
+3. **Review.** The setup shows each device with its name, the rules file that it writes, and the commands that it runs as root. It changes nothing before you confirm, and then it asks for your sudo password.
+
+When the rules are installed, the setup checks that each name leads to the device that you confirmed. It starts no node and sends nothing to a motor, and it does not change a calibration.
+
+To stop, press Ctrl+C at any question. Your computer stays as it was.
+
+### What it installs
+
+The setup writes one udev rules file for each robot, `/etc/udev/rules.d/70-peppy-<robot>.rules`, and no other file. The rules give a serial port and a camera a link under `/dev`, and let the user at the computer open them. They give a CAN interface its name, and start it at each connection with the bit rates of its motors: CAN FD at 1 Mbit/s, with data at 5 Mbit/s, for the OpenArm.
+
+To undo a setup, delete the file, run `sudo udevadm control --reload`, and connect the devices again.
+
+### OpenArm v1
+
+The drivers of an OpenArm v1 open `can0` and `can1` unless the launch says otherwise. The setup ends with the arguments to add:
+
+```sh
+peppy stack join openarm:alpha --with openarm_v1 \
+  --set-arguments 'left_arm_inst.can_interface="left_arm"' \
+  --set-arguments 'left_gripper_inst.can_interface="left_arm"' \
+  --set-arguments 'right_arm_inst.can_interface="right_arm"' \
+  --set-arguments 'right_gripper_inst.can_interface="right_arm"'
+```
+
+`peppy hardware status openarm_v1` shows them again.
+
+## Check the devices
+
+```sh
+peppy hardware status so101
+```
+
+The status changes nothing. It shows each device with the hardware that its name leads to, and ends with an error when a device that the robot needs is not ready. Run it before a launch, and after you move the robot or change a cable.
+
+## When to run the setup again
+
+The setup tells you, for each device, what it recognizes the device by:
+
+- **Its serial number**, when no other connected device reports the same one. You can move the device to any socket. Run the setup again after you add another device of the same model.
+- **Its socket**, when the serial number is missing or another device has it too, as the two wrist cameras of an OpenArm v2 do. Keep the plug, and each hub between it and the computer, in the same socket.
+
+:::caution
+A socket names whatever is plugged into it. When you swap two cables that are recognized by their sockets, the left arm takes the name of the right arm. Run the setup again after you change a socket.
+:::
+
+For each device that is set up, the second run offers to keep it, to set it up again, or, for an optional device, to remove its name. It replaces the rules of the robot, so it leaves no duplicate.
+
+## Problems
+
+| Message | What to do |
+|---------|------------|
+| `… already gives the name …` | Another rules file gives a name that the setup needs. Delete the rule that the message names. |
+| `No serial port appeared`, or `CAN interface`, or `camera` | The plug was connected before the setup asked for it, or its cable carries no data. Disconnect it, and connect it when the setup asks. |
+| `… is in use by …` | A program has the device open. Stop it. `peppy stack reset` stops a running robot. |
+| `your user cannot open it` | Your user is not in the group of the device, and you work over SSH or as a service, where Linux grants no access of its own. Run the `usermod` command of the message, log out, and log in again. |
+| `… cannot get a lasting name` | The device reports no serial number of its own, and Linux gives no path for its socket. Connect it to another socket. |
+
+## Describe another robot
+
+A hardware document lists the devices of a robot. Pass its path in place of a name: `peppy hardware setup ./my_robot.json5`. The file name is the name of the robot, so a second robot on one computer is a copy of the document under another file name, with other device names.
+
+<Code code={twoArmRobot} lang="json5" title="my_robot.json5" />
+
+Each device has a `label`, the words that the setup uses for it, and one of three connections:
+
+| Connection | Fields |
+|------------|--------|
+| `serial_port` | `path`: the link that the launcher opens, under `/dev/` |
+| `can_interface` | `name`: at most 15 letters, digits, `_` and `-`. `bitrate` and `data_bitrate`: the CAN FD bit rates, in bit/s |
+| `camera` | `path`: the link that the launcher opens, under `/dev/`. `video`, optional: what the launcher asks the camera for, `mjpeg` or `yuyv`. A camera that offers a higher frame rate fits too |
+
+`optional: true` marks a device that the robot runs without. `set_arguments` names the launch arguments that take the name of the device, for a launcher that opens another name by default.
+
+To publish a hardware document, add it to a repository and run [`peppy repo index`](/advanced_guides/repositories/#index-a-repository). Its name is then the argument of `peppy hardware setup` on every computer that reads the repository.

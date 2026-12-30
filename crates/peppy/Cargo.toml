@@ -85,6 +85,10 @@ tar = "0.4"
 tempfile = "3.8"
 ureq = { version = "3.1", features = ["platform-verifier"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# `peppy hardware`, which writes udev rules.
+hardware = { workspace = true }
+
 [build-dependencies]
 build-helpers = { workspace = true }
 

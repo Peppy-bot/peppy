@@ -1,0 +1,16 @@
+{
+  peppy_schema: "hardware/v1",
+  description: ["The devices of an SO-101."],
+  devices: [
+    { label: "follower arm", serial_port: { path: "/dev/so101_follower" } },
+    { label: "leader arm", optional: true, serial_port: { path: "/dev/so101_leader" } },
+    {
+      label: "wrist camera",
+      optional: true,
+      camera: {
+        path: "/dev/so101_wrist_cam",
+        video: { frame_rate: 30, resolution: { width: 1280, height: 720 }, camera_encoding: "mjpeg" },
+      },
+    },
+  ],
+}

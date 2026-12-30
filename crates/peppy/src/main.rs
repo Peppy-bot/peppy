@@ -9,7 +9,8 @@ use tracing::{error, warn};
 use daemon_config::consts::{AppEnv, PEPPY_VERSION, PeppyDirs, RootLifetime};
 use peppy::{
     commands::{
-        Command, clock, container, info, mcp, node, platform, repo, service, stack, update,
+        Command, clock, container, hardware, info, mcp, node, platform, repo, service, stack,
+        update,
     },
     context::AppContext,
 };
@@ -69,6 +70,11 @@ enum Commands {
     Container {
         #[command(subcommand)]
         command: container::ContainerCommands,
+    },
+    /// Set up the arms and cameras of a robot on the Linux computer it is wired to
+    Hardware {
+        #[command(subcommand)]
+        command: hardware::HardwareCommands,
     },
     /// Manage node repositories
     #[command(visible_alias = "repositories")]
@@ -157,6 +163,7 @@ fn main() {
         Commands::Container { command } => {
             container::ContainerCommand { command }.execute(&app_ctx)
         }
+        Commands::Hardware { command } => hardware::HardwareCommand { command }.execute(&app_ctx),
         Commands::Repo { command } => repo::RepoCommand { command }.execute(&app_ctx),
         Commands::Platform { api_url, command } => {
             platform::PlatformCommand { api_url, command }.execute(&app_ctx)
@@ -204,6 +211,7 @@ fn clear_dev_root_of_earlier_boot() {
 mod tests {
     use super::*;
     use std::assert_matches;
+    use std::path::Path;
 
     #[test]
     fn core_node_flag_parses_after_the_subcommand() {
@@ -240,6 +248,28 @@ mod tests {
                 "{arguments:?}"
             );
         }
+    }
+
+    /// Both hardware commands name one robot.
+    #[test]
+    fn hardware_commands_take_the_name_of_a_robot() {
+        let command = |arguments: &[&str]| {
+            Cli::try_parse_from([&["peppy", "hardware"], arguments].concat()).map(|cli| cli.command)
+        };
+
+        assert_matches!(
+            command(&["setup", "so101"]),
+            Ok(Commands::Hardware {
+                command: hardware::HardwareCommands::Setup { robot }
+            }) if robot == Path::new("so101")
+        );
+        assert_matches!(
+            command(&["status", "./so101.json5"]),
+            Ok(Commands::Hardware {
+                command: hardware::HardwareCommands::Status { robot }
+            }) if robot == Path::new("./so101.json5")
+        );
+        assert_matches!(command(&["setup"]), Err(_));
     }
 
     /// `peppy service serve` runs a honezd router when no engine is given, and
@@ -707,7 +737,7 @@ mod tests {
         };
         assert_eq!(
             build.launcher.launcher_config_path,
-            std::path::Path::new("openarm_simulation")
+            Path::new("openarm_simulation")
         );
         assert_eq!(
             build.launcher.placement.places,

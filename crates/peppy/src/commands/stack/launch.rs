@@ -10,6 +10,7 @@ use tracing::info;
 
 use super::LauncherArgs;
 use super::goal::drive_stack_goal;
+use crate::commands::looks_like_fs_path;
 use crate::commands::node::caller_launch_entries;
 use crate::context::AppContext;
 use crate::error::{Error, Result};
@@ -21,17 +22,6 @@ use crate::error::{Error, Result};
 /// wrong one), and nothing may depend on clock agreement across machines.
 fn new_launch_id() -> String {
     format!("launch-{}", names_generator2::get_random(rand::rng()))
-}
-
-/// True when `input` syntactically looks like a filesystem path: it carries a path separator
-/// or a `.json5` extension. Such inputs never fall back to repository lookup so a typoed file
-/// path surfaces a precise file-not-found error instead of a confusing "launcher not in cache".
-fn looks_like_fs_path(input: &Path) -> bool {
-    let s = input.as_os_str().to_string_lossy();
-    if s.contains('/') || s.contains('\\') {
-        return true;
-    }
-    input.extension().is_some_and(|ext| ext == "json5")
 }
 
 /// Resolves a user-supplied launcher path, treating a path without the `.json5` extension as
@@ -356,25 +346,6 @@ mod tests {
         std::fs::create_dir(tmp.path().join("name.json5")).unwrap();
 
         assert_eq!(resolve_launcher_path(bare.clone()), bare);
-    }
-
-    #[test]
-    fn looks_like_fs_path_detects_separators() {
-        assert!(looks_like_fs_path(Path::new("./foo")));
-        assert!(looks_like_fs_path(Path::new("../foo")));
-        assert!(looks_like_fs_path(Path::new("/abs/foo")));
-        assert!(looks_like_fs_path(Path::new("dir/foo")));
-    }
-
-    #[test]
-    fn looks_like_fs_path_detects_json5_extension() {
-        assert!(looks_like_fs_path(Path::new("foo.json5")));
-    }
-
-    #[test]
-    fn looks_like_fs_path_treats_bare_name_as_non_path() {
-        assert!(!looks_like_fs_path(Path::new("openarm01_sim_teleop")));
-        assert!(!looks_like_fs_path(Path::new("foo_bar")));
     }
 
     #[test]

@@ -76,6 +76,7 @@ daemon = { path = "crates/daemon-internal" }
 daemon-config = { path = "crates/daemon-config-internal" }
 encoding = { path = "crates/encoding-internal" }
 generator = { path = "crates/generator-internal" }
+hardware = { path = "crates/hardware-internal" }
 mcp-test-support = { path = "crates/mcp-test-support" }
 mcp-server = { path = "crates/mcp-server-internal" }
 latency-report = { path = "crates/latency-report" }

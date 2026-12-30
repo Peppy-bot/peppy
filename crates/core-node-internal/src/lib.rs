@@ -20,7 +20,8 @@ pub use services::mcp::{
 pub use services::repo::cache::{
     ContractSlot, DeclaredLinks, EntryOrigin, ImplementsClaim, NodeCacheEntry,
     contracts_repo_cache_path, launchers_repo_cache_path, load_node_cache, lookup,
-    nodes_repo_cache_path, repositories_list_path, resolve_repo_launcher_path,
+    nodes_repo_cache_path, repo_hardware_names, repositories_list_path, resolve_repo_hardware_path,
+    resolve_repo_launcher_path,
 };
 pub use services::repo::descriptions::{CachedDescriptions, FieldDescription, MemberDescriptions};
 pub use services::repo::index::{

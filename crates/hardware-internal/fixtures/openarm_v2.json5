@@ -1,0 +1,30 @@
+{
+  peppy_schema: "hardware/v1",
+  description: ["The devices of an OpenArm v2."],
+  devices: [
+    {
+      label: "left arm and gripper",
+      can_interface: { name: "left_arm", bitrate: 1000000, data_bitrate: 5000000 },
+    },
+    {
+      label: "right arm and gripper",
+      can_interface: { name: "right_arm", bitrate: 1000000, data_bitrate: 5000000 },
+    },
+    {
+      label: "left wrist camera",
+      optional: true,
+      camera: {
+        path: "/dev/openarm/left_wrist_cam",
+        video: { frame_rate: 15, resolution: { width: 960, height: 600 }, camera_encoding: "yuyv" },
+      },
+    },
+    {
+      label: "right wrist camera",
+      optional: true,
+      camera: {
+        path: "/dev/openarm/right_wrist_cam",
+        video: { frame_rate: 15, resolution: { width: 960, height: 600 }, camera_encoding: "yuyv" },
+      },
+    },
+  ],
+}

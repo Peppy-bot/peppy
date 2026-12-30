@@ -1,16 +1,17 @@
 ---
 title: Repositories
-description: Manage where Peppy discovers nodes, launchers, contracts, and MCP exposures
+description: Manage where Peppy discovers nodes, launchers, contracts, MCP exposures, and hardware documents
 sidebar:
   order: 10
 ---
 
-Repositories tell Peppy where to look for nodes, launchers, contracts, and MCP exposures. Each repository states what it publishes through a committed [`peppy_repository.json5`](#the-repository-index) at its root; `peppy repo refresh` reads that index from every configured repository and caches the result. The index itself is written by [`peppy repo index`](#index-a-repository), which walks the tree and records:
+Repositories tell Peppy where to look for nodes, launchers, contracts, MCP exposures, and hardware documents. Each repository states what it publishes through a committed [`peppy_repository.json5`](#the-repository-index) at its root; `peppy repo refresh` reads that index from every configured repository and caches the result. The index itself is written by [`peppy repo index`](#index-a-repository), which walks the tree and records:
 
 - **Nodes**, identified by content: every `.json5` file whose body declares `peppy_schema: "node/v1"` is treated as a node config, regardless of its filename, keyed by the `name:tag` declared in its manifest.
 - **Launchers**, identified by content: every `.json5` file whose body declares `peppy_schema: "launcher/v1"` is treated as a launcher, regardless of its filename. The launcher is keyed by the file stem (e.g. `openarm01_sim_teleop.json5` becomes the launcher named `openarm01_sim_teleop`).
 - **Contracts**, identified by content: every `.json5` file whose body declares `peppy_schema: "contract/v1"` is treated as a contract, regardless of its filename. A contract is a reusable declaration of topics, services, and actions, keyed by the `name:tag` declared in its manifest; nodes claim contracts by `name:tag` in `manifest.implements`.
 - **MCP exposures**, identified by content: every `.json5` file whose body declares `peppy_schema: "mcp_exposure/v1"` is treated as an MCP exposure, regardless of its filename, keyed by the `name:tag` declared in its manifest. An exposure selects members of contracts and gives them stable public names, MCP-facing prose, and operational policies; a launcher lists exposures by `name:tag` and the server built into `peppy` serves them, and [`peppy repo index --check --validate-mcp-exposures`](#check-the-exposures-a-repository-publishes) validates each one against the contracts and the daemon interfaces it references. See [MCP exposure](/advanced_guides/mcp/).
+- **Hardware documents**, identified by content: every `.json5` file whose body declares `peppy_schema: "hardware/v1"` is treated as a hardware document, keyed by the file stem as a launcher is. It lists the arms and cameras that a robot's launcher opens, and [`peppy hardware setup`](/advanced_guides/hardware_setup/) takes its name.
 
 Out of the box, four repositories are configured:
 
@@ -39,6 +40,7 @@ Repository configuration lives in `~/.peppy/conf/`, and the indexes built by `pe
 | `cache/launchers.json5` | Index of launch files discovered across repositories, with the description of each launcher |
 | `cache/contracts.json5` | Index of contract definitions discovered across repositories, with the descriptions of each contract, of its members and of their fields |
 | `cache/mcp_exposures.json5` | Index of MCP exposure documents discovered across repositories |
+| `cache/hardware.json5` | Index of hardware documents discovered across repositories |
 | `cache/repo_status.json5` | Per-repository read status: when each one was last read successfully, and how its most recent read failed |
 
 The two `conf/` files are JSON5 arrays. Each entry has an `id` (auto-assigned if missing), a `type`, and source-specific fields:
@@ -168,7 +170,7 @@ A repository whose last refresh failed is marked `[retained, last read <date>]`,
 peppy repo search [--text] <name-regex>[:<tag-regex>][@<sha256>]
 ```
 
-Finds any indexed item: nodes, launchers, contracts, and MCP exposures. Each query part is an unanchored regular expression, matched the way `apt search` matches its patterns: `camera` finds `rgb_camera`, `^rgb_camera$` only the exact name, `cam(era)?:v[12]` any combination of the alternatives. Matching is case-sensitive; prepend `(?i)` to a part for case-insensitive matching. A missing tag part matches every tag. Launchers carry no tag, so a bare name finds them, while a tag pattern only matches them when it matches the empty string (`demo:.*` does, `demo:v1` does not). The `:` splits the query, so a POSIX class like `[[:digit:]]` cannot be written; use `[0-9]`. `@<sha256>` keeps only the copies carrying exactly those bytes, wherever they are published, so `.*@<sha256>` finds a document knowing only its fingerprint.
+Finds any indexed item: nodes, launchers, contracts, MCP exposures, and hardware documents. Each query part is an unanchored regular expression, matched the way `apt search` matches its patterns: `camera` finds `rgb_camera`, `^rgb_camera$` only the exact name, `cam(era)?:v[12]` any combination of the alternatives. Matching is case-sensitive; prepend `(?i)` to a part for case-insensitive matching. A missing tag part matches every tag. Launchers and hardware documents carry no tag, so a bare name finds them, while a tag pattern only matches them when it matches the empty string (`demo:.*` does, `demo:v1` does not). The `:` splits the query, so a POSIX class like `[[:digit:]]` cannot be written; use `[0-9]`. `@<sha256>` keeps only the copies carrying exactly those bytes, wherever they are published, so `.*@<sha256>` finds a document knowing only its fingerprint.
 
 Every matching identity is listed with the summary of its description and where it is stored, names the pattern matches outright first, then by name:
 
@@ -255,7 +257,7 @@ The show reads the same caches as the search and needs no daemon. A query nothin
 peppy repo refresh [--strict]
 ```
 
-Re-scans all configured repositories and rebuilds the node, launcher, contract, and MCP exposure indexes. `peppy repo update` is accepted as an alias. During refresh, Peppy:
+Re-scans all configured repositories and rebuilds the node, launcher, contract, MCP exposure, and hardware indexes. `peppy repo update` is accepted as an alias. During refresh, Peppy:
 
 - Reads `repositories.json5` (creates it with defaults on first run).
 - Resolves `ref: "@{peppy-release}"` to the ref this Peppy reads: the tag `peppy-release/<version>` in a release build, `main` in any other build.
@@ -263,12 +265,12 @@ Re-scans all configured repositories and rebuilds the node, launcher, contract, 
 - Reads local directories in place. Of each git repository, it fetches only the commit that its `ref` names, at depth 1: no history, no other branch, and no other tag.
 - Of each `oci` repository, lists the tags and reads the manifests of the artifacts of this Peppy version, and records the container nodes that have an artifact for the platform of this machine (see [OCI repositories](#oci-repositories)).
 - Reads up to 8 repositories at once, so a refresh takes about as long as its slowest repository.
-- Records what each `fs` and `git` repository's committed [`peppy_repository.json5`](#the-repository-index) publishes: nodes and their tags, together with the contract links each node's manifest declares, launchers (one per name, no tag), and contracts and MCP exposures (keyed by their manifest `name:tag`). A repository without that file fails its read with instructions to run `peppy repo index`.
-- Keeps the [descriptions](/reference/concepts/#descriptions) of each node, launcher and contract in the caches, so `peppy repo search` and `peppy repo show` read no document.
-- Reports each excluded repository and the progress of each read in real time, and each discovered node, launcher, contract, and MCP exposure when every repository is read, in priority order.
-- Caches results in `~/.peppy/cache/nodes.json5`, `~/.peppy/cache/launchers.json5`, `~/.peppy/cache/contracts.json5`, and `~/.peppy/cache/mcp_exposures.json5`, and records per-repository read status in `~/.peppy/cache/repo_status.json5`.
+- Records what each `fs` and `git` repository's committed [`peppy_repository.json5`](#the-repository-index) publishes: nodes and their tags, together with the contract links each node's manifest declares, launchers and hardware documents (one per name, no tag), and contracts and MCP exposures (keyed by their manifest `name:tag`). A repository without that file fails its read with instructions to run `peppy repo index`.
+- Keeps the [descriptions](/reference/concepts/#descriptions) of each node, launcher, contract and hardware document in the caches, so `peppy repo search` and `peppy repo show` read no document.
+- Reports each excluded repository and the progress of each read in real time, and each discovered node, launcher, contract, MCP exposure, and hardware document when every repository is read, in priority order.
+- Caches results in `~/.peppy/cache/nodes.json5`, `~/.peppy/cache/launchers.json5`, `~/.peppy/cache/contracts.json5`, `~/.peppy/cache/mcp_exposures.json5`, and `~/.peppy/cache/hardware.json5`, and records per-repository read status in `~/.peppy/cache/repo_status.json5`.
 
-On completion it prints a summary, for example `Repository refresh complete. 12 node(s), 3 launcher(s), 5 contract(s), 1 MCP exposure(s) found.`
+On completion it prints a summary, for example `Repository refresh complete. 12 node(s), 3 launcher(s), 5 contract(s), 1 MCP exposure(s), 3 hardware document(s) found.`
 
 A command that reads a cache that does not parse, for example a cache whose entries have no descriptions, refuses it and tells you to run `peppy repo update`, which writes the caches again.
 
@@ -287,7 +289,7 @@ A repository that fails **keeps the entries it last published**. Nothing disappe
 The run itself still succeeds. A repository that could not be read is a state to report, not a reason to stop: everything the run could do, it did. It names every repository that failed in one message, so you fix everything after one run rather than running repeatedly, and ends by pointing you back at the retry:
 
 ```text
-Repository refresh complete. 26 node(s), 4 launcher(s), 8 contract(s), 0 MCP exposure(s) found.
+Repository refresh complete. 26 node(s), 4 launcher(s), 8 contract(s), 0 MCP exposure(s), 4 hardware document(s) found.
 2 of the configured repositories could not be updated. Every other repository was updated normally.
   - repository 1000 (https://github.com/Peppy-bot/nodes-hub.git (ref: @{peppy-release}, reads peppy-release/v0.32.0)) contradicts itself [conflict]: duplicate key `v1`: already declared at uvc_camera_video_reconstruction/python/peppy.json5, declared again at uvc_camera_video_reconstruction/rust/peppy.json5. Kept 18 entries from its last successful read
   - repository 1002 (https://github.com/Peppy-bot/contracts-hub.git (ref: @{peppy-release}, reads peppy-release/v0.32.0)) could not be read [unreachable]: failed to connect to github.com. Kept 8 entries from its last successful read
@@ -407,14 +409,15 @@ state two answers to the same question.
   contracts: { rgb_camera: { v1: { path: "cameras/rgb_camera.json5" } } },
   mcp_exposures: { camera_surface: { v1: { path: "exposures/camera_surface.json5" } } },
 
-  // One level deep: a launcher is identified by its file stem and carries no tag.
+  // One level deep: a launcher and a hardware document are identified by their file stem and carry no tag.
   launchers: { openarm_v1_teleop: { path: "openarm/openarm_v1_teleop.json5" } },
+  hardware: { openarm_v1: { path: "openarm/openarm_v1.json5" } },
 }
 ```
 
 Rules worth knowing before you hand-edit one:
 
-- **`path` names the declaring file, not a directory.** One rule across all four kinds, since only
+- **`path` names the declaring file, not a directory.** One rule across all five kinds, since only
   nodes are directory-shaped.
 - **A repeated key is an error**, not a last-one-wins overwrite. The message names the identity and
   both files.

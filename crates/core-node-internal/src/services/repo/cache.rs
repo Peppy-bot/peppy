@@ -690,6 +690,27 @@ pub fn resolve_repo_launcher_path(
     resolve_untagged_path::<LauncherCacheEntry>(name, peppy_dirs, on_feedback)
 }
 
+/// [`resolve_repo_launcher_path`] for the hardware documents.
+pub fn resolve_repo_hardware_path(
+    name: &str,
+    peppy_dirs: &PeppyDirs,
+    on_feedback: &dyn Fn(Report<'_>),
+) -> std::result::Result<PathBuf, String> {
+    resolve_untagged_path::<HardwareCacheEntry>(name, peppy_dirs, on_feedback)
+}
+
+/// The names of the hardware documents that the configured repositories
+/// publish, in alphabetical order.
+pub fn repo_hardware_names(peppy_dirs: &PeppyDirs) -> std::result::Result<Vec<String>, String> {
+    let entries: Vec<HardwareCacheEntry> =
+        load_repo_cache(peppy_dirs).map_err(|e| format!("failed to load hardware cache: {e}"))?;
+    let names: std::collections::BTreeSet<String> = entries
+        .iter()
+        .map(|entry| entry.name().to_owned())
+        .collect();
+    Ok(names.into_iter().collect())
+}
+
 fn resolve_untagged_path<E: RepoCacheEntry>(
     name: &str,
     peppy_dirs: &PeppyDirs,
@@ -1707,6 +1728,38 @@ mod tests {
             .expect_err("missing launcher should error");
         assert!(err.contains("launcher `nope` not found"), "got: {err}");
         assert!(err.contains("launchers.json5"), "got: {err}");
+    }
+
+    #[test]
+    fn a_hardware_document_resolves_by_the_name_it_is_listed_under() {
+        let tmp = tempfile::tempdir().unwrap();
+        let peppy_dirs = PeppyDirs::new(tmp.path());
+        let hardware = |name: &str, path: &str| HardwareCacheEntry {
+            hardware_name: ItemName::parse(name).unwrap(),
+            sha256: fingerprint(name),
+            origin: fs_origin(path),
+            descriptions: descriptions(name),
+            repo_id: 0,
+        };
+        write_repo_cache(
+            &peppy_dirs,
+            &[
+                hardware("so101", "/hub/so101.json5"),
+                hardware("openarm_v2", "/hub/openarm_v2.json5"),
+            ],
+        )
+        .unwrap();
+
+        assert_eq!(
+            repo_hardware_names(&peppy_dirs).unwrap(),
+            ["openarm_v2", "so101"]
+        );
+        assert_eq!(
+            resolve_repo_hardware_path("so101", &peppy_dirs, &|_| {}).unwrap(),
+            Path::new("/hub/so101.json5")
+        );
+        let err = resolve_repo_hardware_path("nope", &peppy_dirs, &|_| {}).unwrap_err();
+        assert!(err.contains("hardware `nope` not found"), "got: {err}");
     }
 
     /// `lookup_repo_entry` resolves launcher name collisions by repo priority: the
