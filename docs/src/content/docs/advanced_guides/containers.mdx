@@ -859,6 +859,8 @@ Bootstrap: docker
 From: nvidia/cuda:12.4.0-devel-ubuntu24.04
 ```
 
+The base image of a Rust node needs `git`: Cargo fetches git dependencies with it, and `peppylib`, which each Rust node builds, has one. `ghcr.io/peppy-bot/rust-cargo-base` contains `git`.
+
 ### Using a pre-built base image for faster builds
 
 Every `peppy node add` runs the full `%post` section from scratch, installing system packages, toolchains, and compiling dependencies each time. For nodes with heavy dependencies this can be slow.
@@ -889,7 +891,7 @@ You can speed things up by baking those slow steps into a custom Docker image an
            && export DEBIAN_FRONTEND=noninteractive \
            && apt-get update \
            && apt-get install -y --no-install-recommends \
-               ca-certificates curl build-essential pkg-config \
+               ca-certificates curl build-essential git pkg-config \
            && rm -rf /var/lib/apt/lists/* \
            && curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
        ```
