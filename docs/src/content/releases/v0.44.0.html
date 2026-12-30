@@ -1,0 +1,51 @@
+<entry>
+  <title>v0.44.0</title>
+  <id>https://docs.peppy.bot/releases/v0-44-0/</id>
+  <updated>2026-12-30T00:00:00Z</updated>
+
+  <summary>One node can offer several named devices of a contract, and two-way contracts take the place of pairings.</summary>
+
+  <content type="html">&lt;article&gt;
+  &lt;header&gt;
+    &lt;h1&gt;v0.44.0&lt;/h1&gt;
+    &lt;p&gt;&lt;em&gt;One node can offer several named devices of a contract, and two-way contracts take the place of pairings.&lt;/em&gt;&lt;/p&gt;
+    &lt;p&gt;&lt;small&gt;
+      Released on December 30, 2026
+    &lt;/small&gt;&lt;/p&gt;
+  &lt;/header&gt;
+&lt;h3&gt;Breaking changes&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;Pairings, pairing observers and &lt;code&gt;pairing/v1&lt;/code&gt; documents are removed: move each one to a two-way contract, and run &lt;code&gt;peppy repo index&lt;/code&gt; to find the documents that still use them.&lt;/li&gt;
+&lt;li&gt;The generated &lt;code&gt;paired_topics&lt;/code&gt; modules, the pairing and observer mocks, and the standalone &lt;code&gt;with_peer_pin&lt;/code&gt; and &lt;code&gt;with_observed_source&lt;/code&gt; builders are gone: use their contract counterparts instead.&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;pairings-hub&lt;/code&gt; is no longer a default repository, and Peppy removes its entry from &lt;code&gt;repositories.json5&lt;/code&gt;: switch nodes that used its documents to two-way contracts.&lt;/li&gt;
+&lt;li&gt;Contract messages now carry their endpoint on the wire: upgrade every machine of a federation together, then sync and rebuild your nodes.&lt;/li&gt;
+&lt;li&gt;Codec API calls and standalone &lt;code&gt;with_bound_producer&lt;/code&gt; bindings must now name the endpoint of a contract producer: add its slot, as in &lt;code&gt;front_camera/camera_out&lt;/code&gt;.&lt;/li&gt;
+&lt;li&gt;In the test harness, &lt;code&gt;&amp;lt;link_id&amp;gt;_targets&lt;/code&gt; replaces &lt;code&gt;&amp;lt;link_id&amp;gt;_instance_ids&lt;/code&gt; on contract slots that take several producers: rename the option and list link targets.&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;peppy repo index&lt;/code&gt; now refuses a repository with files it cannot read or parse, also with &lt;code&gt;--check&lt;/code&gt;: fix those files or exclude them with a &lt;code&gt;.ignore&lt;/code&gt; file.&lt;/li&gt;
+&lt;li&gt;Update scripts that parse &lt;code&gt;peppy stack list&lt;/code&gt; for endpoints in bindings and the removed pairings, and &lt;code&gt;peppy stack topics --json&lt;/code&gt; for &lt;code&gt;to_device&lt;/code&gt; instead of &lt;code&gt;to_peer&lt;/code&gt;.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h3&gt;Named endpoints&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;Offer several devices of one contract from a single node, such as the cameras of a rig, by setting &lt;code&gt;cardinality&lt;/code&gt; on its &lt;code&gt;implements&lt;/code&gt; entry and opening endpoints at runtime.&lt;/li&gt;
+&lt;li&gt;Link to one device with &lt;code&gt;&amp;lt;instance&amp;gt;/&amp;lt;slot&amp;gt;/&amp;lt;endpoint&amp;gt;&lt;/code&gt; in launchers and &lt;code&gt;--link&lt;/code&gt;, and use the same target with &lt;code&gt;peppy node call&lt;/code&gt;, &lt;code&gt;echo&lt;/code&gt; and &lt;code&gt;free&lt;/code&gt;.&lt;/li&gt;
+&lt;li&gt;Implement the same contract in several &lt;code&gt;implements&lt;/code&gt; entries, each with its own &lt;code&gt;link_id&lt;/code&gt;, when devices such as two arms have separate roles.&lt;/li&gt;
+&lt;li&gt;Share one simulator between robots that join and leave: a robot's fragment links to a part by name, and Peppy adds the name of the copy.&lt;/li&gt;
+&lt;li&gt;Per-robot MCP surfaces can now reach the parts that a shared instance offers for each robot.&lt;/li&gt;
+&lt;li&gt;Use &lt;code&gt;watch_links&lt;/code&gt; to run a device, such as a camera, only while a consumer is linked to it.&lt;/li&gt;
+&lt;li&gt;Start a consumer before its named endpoint exists: the instance shows as &lt;code&gt;not_ready&lt;/code&gt;, and &lt;code&gt;peppy stack list&lt;/code&gt; says what it waits for.&lt;/li&gt;
+&lt;li&gt;Test nodes with named endpoints through fixtures that take an endpoint name, and mock several endpoints of one producer.&lt;/li&gt;
+&lt;li&gt;Read in the fleet listing at which slot each node serves each contract, so that a client can address the instances it finds.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h3&gt;Links and lifecycle&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;Peppy now refuses only links that make instances call each other in a circle, so a node can call the contract it implements on another instance.&lt;/li&gt;
+&lt;li&gt;When the daemon of a device restarts, the daemons of consumers on other machines ask for their links again automatically.&lt;/li&gt;
+&lt;li&gt;Python shutdown hooks now run on the node's event loop and can be async library methods, so move blocking cleanup to a thread.&lt;/li&gt;
+&lt;li&gt;Peppy no longer treats a node as exited when its main thread ends while its process still runs.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h3&gt;Documentation&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;A new guide explains named endpoints with a camera rig, and the two-way contracts guide now covers an arm and its controller.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;/article&gt;</content>
+</entry>
