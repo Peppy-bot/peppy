@@ -18,6 +18,7 @@ use super::super::wire::{
     ActionWireReceiver, ActionWireSender, Segment, ServiceQueryKind, ServiceWireReceiver,
     ServiceWireSender, TopicWireReceiver, TopicWireSender,
 };
+use config::namespace::LOCAL_NAMESPACE;
 use config::node::{RetentionDepth, TopicRetention};
 use config::write_access::TurnId;
 use std::collections::{HashMap, VecDeque};
@@ -144,14 +145,14 @@ impl RetainedMessages {
 /// messages, shared with its publishers.
 type MockDeclaredTopics = Arc<Mutex<DeclaredTopics<RetainedMessages>>>;
 
+/// The namespace that the proof of a signed call covers on the mock: the one
+/// of a machine that is not enrolled.
+const MOCK_NAMESPACE: &str = LOCAL_NAMESPACE;
+
 /// One in-flight query routed from a `call_service` caller to a queryable
 /// whose declared keyexpr intersects the caller's selector. `attachment`
 /// mirrors the Honez query attachment, which carries the request kind, so
 /// the in-process matcher follows the same protocol as the live transport.
-/// The namespace that the proof of a signed call covers on the mock, which
-/// has no session namespace.
-const MOCK_NAMESPACE: &str = "";
-
 pub(crate) struct MockQuery {
     selector_keyexpr: String,
     payload: Payload,
