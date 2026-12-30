@@ -10,9 +10,10 @@
 //! `repo list` shows them, through [`nodes_by_repository`].
 
 use crate::services::repo::cache::{
-    ContractCacheEntry, DeclaredLinks, LauncherCacheEntry, McpExposureCacheEntry, NodeCacheEntry,
-    RepoCacheEntry, excluded_repositories_hint, load_contract_cache, load_node_cache,
-    load_repo_cache, lookup_repo_entry, lookup_repo_entry_by_sha256,
+    ContractCacheEntry, DeclaredLinks, HardwareCacheEntry, LauncherCacheEntry,
+    McpExposureCacheEntry, NodeCacheEntry, RepoCacheEntry, excluded_repositories_hint,
+    load_contract_cache, load_node_cache, load_repo_cache, lookup_repo_entry,
+    lookup_repo_entry_by_sha256,
 };
 use crate::services::repo::descriptions::CachedDescriptions;
 use crate::services::repo::index::kind_rank;
@@ -265,7 +266,7 @@ pub struct PublishedDoc {
 pub struct MatchedItem {
     pub kind: RepoItemKind,
     pub name: String,
-    /// Empty for untagged kinds (launchers).
+    /// Empty for untagged kinds (launchers and hardware).
     pub tag: String,
     /// The name pattern matches the name. `false` for a document that a
     /// query found by one of its descriptions alone.
@@ -315,7 +316,7 @@ pub struct SearchReport {
 }
 
 /// Searches this machine's caches for every indexed item the query
-/// matches, across all four kinds.
+/// matches, across all five kinds.
 ///
 /// An unreadable cache is an error. An identity one repository publishes
 /// twice keeps its row, pointing at that repository's first copy in path
@@ -370,7 +371,7 @@ pub fn show_repo_items(peppy_dirs: &PeppyDirs, query: &SearchQuery) -> Result<Sh
     })
 }
 
-/// What one pass over the four caches finds: the ranked matches, the
+/// What one pass over the five caches finds: the ranked matches, the
 /// contested identities among them, and the caches a usage report reads.
 struct MatchedCaches {
     nodes: Vec<NodeCacheEntry>,
@@ -387,6 +388,8 @@ fn matched_caches(peppy_dirs: &PeppyDirs, query: &SearchQuery) -> Result<Matched
     let contracts = load_contract_cache(peppy_dirs).map_err(|e| e.to_string())?;
     let exposures: Vec<McpExposureCacheEntry> =
         load_repo_cache(peppy_dirs).map_err(|e| e.to_string())?;
+    let hardware: Vec<HardwareCacheEntry> =
+        load_repo_cache(peppy_dirs).map_err(|e| e.to_string())?;
     let repos = listed_repositories(peppy_dirs).map_err(|e| e.to_string())?;
 
     let mut contests = Vec::new();
@@ -394,6 +397,7 @@ fn matched_caches(peppy_dirs: &PeppyDirs, query: &SearchQuery) -> Result<Matched
     matches.extend(matched_identities(&launchers, &repos, query, &mut contests));
     matches.extend(matched_identities(&contracts, &repos, query, &mut contests));
     matches.extend(matched_identities(&exposures, &repos, query, &mut contests));
+    matches.extend(matched_identities(&hardware, &repos, query, &mut contests));
     matches.sort_by(|a, b| match_order(a).cmp(&match_order(b)));
 
     Ok(MatchedCaches {

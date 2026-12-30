@@ -16,8 +16,8 @@
 //! conflict, happens in `refresh.rs`.
 
 use crate::services::repo::cache::{
-    ContractCacheEntry, DeclaredLinks, EntryOrigin, LauncherCacheEntry, McpExposureCacheEntry,
-    NodeCacheEntry, RepoItems,
+    ContractCacheEntry, DeclaredLinks, EntryOrigin, HardwareCacheEntry, LauncherCacheEntry,
+    McpExposureCacheEntry, NodeCacheEntry, RepoItems,
 };
 use crate::services::repo::descriptions::CachedDescriptions;
 use crate::services::repo::refresh::RepoReadFailure;
@@ -26,11 +26,12 @@ use config::node::NodeConfigParser;
 use config::schema::{PAIRING_TAG, PeppySchema};
 use config::{ConfigError, ParsingError};
 use core_node_api::encoding::{ReadRef, RepoItemKind};
+use daemon_config::hardware::RobotHardwareParser;
 use daemon_config::launcher::PeppyLauncherParser;
 use daemon_config::mcp_exposure::PeppyMcpExposureParser;
 use daemon_config::repository::{
     DeclaredItem, GitCommit, ItemName, ItemTag, ManifestFingerprint, PeppyRepositoryIndexParser,
-    RepoRelativePath, RepositoryIndex,
+    RepoRelativePath, RepositoryIndex, has_tag,
 };
 use peppy_codec::contract::PeppyContractParser;
 use serde_json::Value;
@@ -109,14 +110,14 @@ impl std::fmt::Display for BrokenPath {
 pub struct RepoConflict {
     pub kind: RepoItemKind,
     pub name: String,
-    /// Empty for untagged kinds (launchers).
+    /// Empty for untagged kinds (launchers and hardware).
     pub tag: String,
     /// Every claimant's path, sorted.
     pub paths: Vec<String>,
 }
 
 /// `name:tag`, or the bare name when the tag is empty. The empty string is
-/// how the walk and caches spell an untagged identity (launchers), so this is
+/// how the walk and caches spell an untagged identity (launchers and hardware), so this is
 /// the single place that renders a `(name, tag)` pair as its label.
 pub(super) fn format_identity(name: &str, tag: &str) -> String {
     if tag.is_empty() {
@@ -183,6 +184,7 @@ pub(crate) fn kind_rank(kind: RepoItemKind) -> u8 {
         RepoItemKind::Launcher => 1,
         RepoItemKind::Contract => 2,
         RepoItemKind::McpExposure => 3,
+        RepoItemKind::Hardware => 4,
     }
 }
 
@@ -193,7 +195,7 @@ pub(crate) fn kind_rank(kind: RepoItemKind) -> u8 {
 #[derive(Debug)]
 pub(crate) struct PublishedItem {
     pub name: ItemName,
-    /// `None` for a launcher, the only kind without a tag.
+    /// `None` for a launcher and for hardware, the kinds without a tag.
     pub tag: Option<ItemTag>,
     pub sha256: ManifestFingerprint,
     pub origin: EntryOrigin,
@@ -216,6 +218,9 @@ pub(crate) enum DeclaredContent {
         descriptions: CachedDescriptions,
     },
     McpExposure,
+    Hardware {
+        descriptions: CachedDescriptions,
+    },
 }
 
 impl DeclaredContent {
@@ -226,6 +231,7 @@ impl DeclaredContent {
             Self::Launcher { .. } => RepoItemKind::Launcher,
             Self::Contract { .. } => RepoItemKind::Contract,
             Self::McpExposure => RepoItemKind::McpExposure,
+            Self::Hardware { .. } => RepoItemKind::Hardware,
         }
     }
 }
@@ -364,7 +370,7 @@ pub(crate) fn read_published_items(
     Err(contradictory(problems.join("; ")))
 }
 
-/// Turns published items into the four cache-entry vectors.
+/// Turns published items into the five cache-entry vectors.
 ///
 /// The one place an identity crosses from what a repository declares into
 /// what a machine caches, so the two cannot disagree about which field
@@ -373,7 +379,7 @@ pub(crate) fn build_cache_entries(items: Vec<PublishedItem>) -> Result<RepoItems
     let mut built = RepoItems::default();
     for item in items {
         // A tag is present for exactly the three tagged kinds, because the
-        // index nests those under one and launchers one level less deep.
+        // index nests those under one and the others one level less deep.
         // Spelling the mismatch out keeps the conversion total rather than
         // resting the invariant on a panic.
         let kind = item.content.kind();
@@ -419,6 +425,15 @@ pub(crate) fn build_cache_entries(items: Vec<PublishedItem>) -> Result<RepoItems
                 origin: item.origin,
                 repo_id: 0,
             }),
+            DeclaredContent::Hardware { descriptions } => {
+                built.hardware.push(HardwareCacheEntry {
+                    hardware_name: item.name,
+                    sha256: item.sha256,
+                    origin: item.origin,
+                    descriptions,
+                    repo_id: 0,
+                });
+            }
         }
     }
     Ok(built)
@@ -568,11 +583,9 @@ pub(crate) fn generate_repository_index(root: &Path) -> Result<RepositoryIndex, 
 /// produced into the validated identity the index is keyed on.
 fn declare_walked_item(index: &mut RepositoryIndex, item: &WalkedItem) -> Result<(), String> {
     let name = ItemName::parse(&item.name)?;
-    let tag = if item.kind == RepoItemKind::Launcher {
-        None
-    } else {
-        Some(ItemTag::parse(&item.tag)?)
-    };
+    let tag = has_tag(item.kind)
+        .then(|| ItemTag::parse(&item.tag))
+        .transpose()?;
     let path = RepoRelativePath::parse(&item.relative_path).map_err(|e| e.to_string())?;
     index.declare(item.kind, name, tag, path)
 }
@@ -665,7 +678,7 @@ pub(crate) fn resolve_declared_item(
 /// it records beyond it.
 struct Declaration {
     name: String,
-    /// Empty for a launcher.
+    /// Empty for a launcher and for hardware.
     tag: String,
     content: DeclaredContent,
 }
@@ -690,7 +703,8 @@ impl From<ConfigError> for DeclarationError {
 }
 
 /// The declaration a document makes when read as `kind`: its `(name, tag)`,
-/// with an empty tag for a launcher, plus what it records beyond them.
+/// with an empty tag for a kind that has none, plus what it records beyond
+/// them.
 ///
 /// The single place that maps a kind to its parser and pulls the declaration
 /// out. Both the walk (discovering items) and [`resolve_declared_item`]
@@ -698,7 +712,7 @@ impl From<ConfigError> for DeclarationError {
 /// through it, so the two ways of learning what a file declares cannot
 /// disagree. `Err` carries why the file is not a usable `kind`: it does not
 /// parse as one, carries a `peppy_schema` that is not this kind's, or (for a
-/// launcher) has no usable file stem to take a name from.
+/// launcher or hardware) has no usable file stem to take a name from.
 fn declaration_of(
     kind: RepoItemKind,
     content: &str,
@@ -722,17 +736,10 @@ fn declaration_of(
             if parsed.peppy_schema != PeppySchema::LauncherV1 {
                 return Err(DeclarationError::Unusable("wrong schema tag".to_owned()));
             }
-            // Launcher name = basename without `.json5` (launcher documents
-            // carry no manifest name). This matches `resolve_launcher_path`,
-            // which appends `.json5` to a bare name when looking up a launcher
-            // file.
-            let stem = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .filter(|stem| !stem.is_empty())
-                .ok_or_else(|| DeclarationError::Unusable("has no usable file stem".to_owned()))?;
+            // This matches `resolve_launcher_path`, which appends `.json5` to
+            // a bare name when looking up a launcher file.
             Ok(Declaration {
-                name: stem.to_owned(),
+                name: file_stem_name(path)?,
                 tag: String::new(),
                 content: DeclaredContent::Launcher {
                     descriptions: CachedDescriptions::of_document(&parsed.description),
@@ -759,7 +766,27 @@ fn declaration_of(
                 content: DeclaredContent::McpExposure,
             })
         }
+        RepoItemKind::Hardware => {
+            let parsed = RobotHardwareParser::from_content(content)
+                .map_err(|e| DeclarationError::Unusable(e.to_string()))?;
+            Ok(Declaration {
+                name: file_stem_name(path)?,
+                tag: String::new(),
+                content: DeclaredContent::Hardware {
+                    descriptions: CachedDescriptions::of_document(&parsed.description),
+                },
+            })
+        }
     }
+}
+
+/// The name of a document that states none: its file name without `.json5`.
+fn file_stem_name(path: &Path) -> Result<String, DeclarationError> {
+    path.file_stem()
+        .and_then(|stem| stem.to_str())
+        .filter(|stem| !stem.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| DeclarationError::Unusable("has no usable file stem".to_owned()))
 }
 
 /// Verifies the index committed at `root` against the repository itself.
@@ -987,6 +1014,7 @@ fn declared_item_kind(schema: PeppySchema) -> Option<RepoItemKind> {
         PeppySchema::LauncherV1 => Some(RepoItemKind::Launcher),
         PeppySchema::ContractV1 => Some(RepoItemKind::Contract),
         PeppySchema::McpExposureV1 => Some(RepoItemKind::McpExposure),
+        PeppySchema::HardwareV1 => Some(RepoItemKind::Hardware),
         // The repository's own index declares no item. It is the output of
         // the walk, not an input to it.
         //

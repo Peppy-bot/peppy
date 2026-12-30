@@ -12,6 +12,7 @@
 use config::node::NodeConfigParser;
 use config::schema::PeppySchema;
 use daemon_config::daemon_interface::RobotMembershipScope;
+use daemon_config::hardware::RobotHardwareParser;
 use daemon_config::launcher::{LauncherFragmentParser, PeppyLauncherParser};
 use daemon_config::mcp_exposure::PeppyMcpExposureParser;
 use daemon_config::repository::PeppyRepositoryIndexParser;
@@ -89,6 +90,10 @@ fn assert_parses_with_matching_schema(path: &Path) {
         PeppySchema::McpExposureV1 => {
             let parsed = PeppyMcpExposureParser::from_path(path);
             assert_parsed("MCP exposure", path, parsed);
+        }
+        PeppySchema::HardwareV1 => {
+            let parsed = RobotHardwareParser::from_path(path);
+            assert_parsed("hardware document", path, parsed);
         }
     }
 }

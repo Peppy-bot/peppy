@@ -21,7 +21,8 @@ pub const PAIRING_TAG: &str = "pairing/v1";
 /// schema tag. `launcher_fragment/v1` tags a fragment file: a piece
 /// of a composed launcher (deployments, adjustments, core node links) that a
 /// launcher's `components` reference by path and that never launches on its
-/// own. `repository/v1` is the odd one out: it tags a repository's
+/// own. `hardware/v1` tags the devices that a robot's launcher opens on the
+/// computer the robot is wired to. `repository/v1` is the odd one out: it tags a repository's
 /// `peppy_repository.json5` index, which declares no item of its own and
 /// instead states which identities the repository publishes and where each is
 /// declared.
@@ -38,6 +39,8 @@ pub enum PeppySchema {
     ContractV1,
     #[serde(rename = "mcp_exposure/v1")]
     McpExposureV1,
+    #[serde(rename = "hardware/v1")]
+    HardwareV1,
     #[serde(rename = "repository/v1")]
     RepositoryV1,
 }
@@ -50,6 +53,7 @@ impl fmt::Display for PeppySchema {
             Self::LauncherFragmentV1 => "launcher_fragment/v1",
             Self::ContractV1 => "contract/v1",
             Self::McpExposureV1 => "mcp_exposure/v1",
+            Self::HardwareV1 => "hardware/v1",
             Self::RepositoryV1 => "repository/v1",
         };
         f.write_str(s)
@@ -112,6 +116,7 @@ mod tests {
         PeppySchema::LauncherFragmentV1,
         PeppySchema::ContractV1,
         PeppySchema::McpExposureV1,
+        PeppySchema::HardwareV1,
         PeppySchema::RepositoryV1,
     ];
 

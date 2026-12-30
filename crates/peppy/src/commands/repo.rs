@@ -93,7 +93,7 @@ pub enum RepoCommands {
     /// List configured repositories
     List,
     /// Search the repositories for any indexed item (node, launcher,
-    /// contract, MCP exposure). Every match is listed with its kind, the
+    /// contract, MCP exposure, hardware). Every match is listed with its kind, the
     /// summary of its description, its repository, path, and fingerprint; `repo
     /// show` takes the same query and prints each match's full report instead.
     ///

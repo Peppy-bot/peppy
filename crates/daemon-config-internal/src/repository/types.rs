@@ -179,6 +179,9 @@ pub struct RepositoryIndex {
     pub contracts: TaggedSection,
     #[serde(default, skip_serializing_if = "UniqueMap::is_empty")]
     pub mcp_exposures: TaggedSection,
+    /// One level deep, for the reason `launchers` is.
+    #[serde(default, skip_serializing_if = "UniqueMap::is_empty")]
+    pub hardware: UniqueMap<ItemName, IndexedItem>,
     #[serde(default, skip_serializing)]
     pairings: PairingsSection,
 }
@@ -215,13 +218,34 @@ fn tagged_items(
     })
 }
 
+fn untagged_items(
+    kind: RepoItemKind,
+    section: &UniqueMap<ItemName, IndexedItem>,
+) -> impl Iterator<Item = DeclaredItem<'_>> {
+    section.iter().map(move |(name, item)| DeclaredItem {
+        kind,
+        name,
+        tag: None,
+        path: &item.path,
+    })
+}
+
+/// Whether the identity of a `kind` has a tag. A launcher and a hardware
+/// document take their name from their file and have none.
+pub const fn has_tag(kind: RepoItemKind) -> bool {
+    match kind {
+        RepoItemKind::Node | RepoItemKind::Contract | RepoItemKind::McpExposure => true,
+        RepoItemKind::Launcher | RepoItemKind::Hardware => false,
+    }
+}
+
 /// One identity a repository publishes, flattened out of whichever section
 /// declares it so callers iterate items rather than sections.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DeclaredItem<'a> {
     pub kind: RepoItemKind,
     pub name: &'a ItemName,
-    /// `None` for a launcher, which is the only kind without a tag.
+    /// `None` for a launcher and for hardware, the kinds without a tag.
     pub tag: Option<&'a ItemTag>,
     pub path: &'a RepoRelativePath,
 }
@@ -243,6 +267,7 @@ impl Default for RepositoryIndex {
             launchers: UniqueMap::default(),
             contracts: UniqueMap::default(),
             mcp_exposures: UniqueMap::default(),
+            hardware: UniqueMap::default(),
             pairings: PairingsSection,
         }
     }
@@ -251,7 +276,7 @@ impl Default for RepositoryIndex {
 impl RepositoryIndex {
     /// Records one published identity, refusing a second claim on it.
     ///
-    /// `tag` must be `Some` for every kind except a launcher. A mismatch is
+    /// `tag` must be `Some` for a kind that has tags ([`has_tag`]). A mismatch is
     /// a caller bug rather than something a file can express, so it is
     /// reported the same way a duplicate is instead of being silently
     /// coerced into the wrong section.
@@ -263,13 +288,12 @@ impl RepositoryIndex {
         path: RepoRelativePath,
     ) -> Result<(), String> {
         let item = IndexedItem { path };
+        if tag.is_some() && !has_tag(kind) {
+            return Err(format!("{kind} `{name}` cannot carry a tag"));
+        }
         let section = match kind {
-            RepoItemKind::Launcher => {
-                if tag.is_some() {
-                    return Err(format!("launcher `{name}` cannot carry a tag"));
-                }
-                return self.launchers.try_insert(name, item);
-            }
+            RepoItemKind::Launcher => return self.launchers.try_insert(name, item),
+            RepoItemKind::Hardware => return self.hardware.try_insert(name, item),
             RepoItemKind::Node => &mut self.nodes,
             RepoItemKind::Contract => &mut self.contracts,
             RepoItemKind::McpExposure => &mut self.mcp_exposures,
@@ -284,14 +308,10 @@ impl RepositoryIndex {
     /// never inherits the order a directory tree happened to be read in.
     pub fn declared_items(&self) -> impl Iterator<Item = DeclaredItem<'_>> {
         tagged_items(RepoItemKind::Node, &self.nodes)
-            .chain(self.launchers.iter().map(|(name, item)| DeclaredItem {
-                kind: RepoItemKind::Launcher,
-                name,
-                tag: None,
-                path: &item.path,
-            }))
+            .chain(untagged_items(RepoItemKind::Launcher, &self.launchers))
             .chain(tagged_items(RepoItemKind::Contract, &self.contracts))
             .chain(tagged_items(RepoItemKind::McpExposure, &self.mcp_exposures))
+            .chain(untagged_items(RepoItemKind::Hardware, &self.hardware))
     }
 
     pub fn declared_count(&self) -> usize {

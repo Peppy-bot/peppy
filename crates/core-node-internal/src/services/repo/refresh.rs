@@ -177,7 +177,7 @@ impl GoalHandler for RepoRefreshGoalHandler {
 }
 
 /// What one refresh reports back: the unique identities in each of the
-/// four caches, and the repositories that failed.
+/// five caches, and the repositories that failed.
 ///
 /// A repository that could not be read does not fail the run. The refresh
 /// did everything it could: it published the caches, every other
@@ -192,7 +192,8 @@ fn refresh_result(refreshed: &RefreshedRepos) -> RepoRefreshResult {
     let launchers = count_unique(&items.launchers);
     let contracts = count_unique(&items.contracts);
     let mcp_exposures = count_unique(&items.mcp_exposures);
-    let result = RepoRefreshResult::new(nodes, launchers, contracts, mcp_exposures);
+    let hardware = count_unique(&items.hardware);
+    let result = RepoRefreshResult::new(nodes, launchers, contracts, mcp_exposures, hardware);
     if refreshed.failures.is_empty() {
         return result;
     }
@@ -466,7 +467,7 @@ pub(crate) struct RepoFailure {
     pub(crate) read_failure: RepoReadFailure,
     pub(crate) detail: String,
     /// Previous entries kept in place for this repository, across all
-    /// four kinds. Zero on a machine that has never read it successfully.
+    /// five kinds. Zero on a machine that has never read it successfully.
     pub(crate) retained: usize,
 }
 
@@ -508,13 +509,13 @@ pub(crate) struct RefreshedRepos {
     pub(crate) statuses: Vec<RepoStatus>,
 }
 
-/// The four caches as they stood before this refresh. A repository that
+/// The five caches as they stood before this refresh. A repository that
 /// fails its read keeps serving what it last published, so its
 /// identities do not vanish out from under launchers that reference
 /// them, and a repository outside the scope of the refresh keeps what it
 /// holds.
 ///
-/// `None` when one of the four is missing or does not parse, as a cache
+/// `None` when one of the five is missing or does not parse, as a cache
 /// that an older peppy wrote: the caches then hold nothing that a
 /// repository can keep. That is not fatal: this runs on the recovery path,
 /// where refusing to start because the fallback is also broken helps
@@ -534,6 +535,7 @@ fn load_previous_caches(peppy_dirs: &PeppyDirs) -> Option<RepoItems> {
         launchers: read(peppy_dirs)?,
         contracts: read(peppy_dirs)?,
         mcp_exposures: read(peppy_dirs)?,
+        hardware: read(peppy_dirs)?,
     })
 }
 
@@ -560,10 +562,11 @@ fn retained_items(previous: &RepoItems, owners: &RepoOwners, repo_id: u64) -> Re
         launchers: retained_entries(&previous.launchers, owners, repo_id),
         contracts: retained_entries(&previous.contracts, owners, repo_id),
         mcp_exposures: retained_entries(&previous.mcp_exposures, owners, repo_id),
+        hardware: retained_entries(&previous.hardware, owners, repo_id),
     }
 }
 
-/// Publishes every cache file from one refresh result. The four entry
+/// Publishes every cache file from one refresh result. The five entry
 /// caches must always move together: rewriting only a subset leaves the
 /// untouched files still listing items from repositories that are no
 /// longer configured. The status file moves with them so it always
@@ -574,6 +577,7 @@ pub(crate) fn write_all_caches(peppy_dirs: &PeppyDirs, refreshed: &RefreshedRepo
     write_repo_cache(peppy_dirs, &items.launchers)?;
     write_repo_cache(peppy_dirs, &items.contracts)?;
     write_repo_cache(peppy_dirs, &items.mcp_exposures)?;
+    write_repo_cache(peppy_dirs, &items.hardware)?;
     status::write(peppy_dirs, &refreshed.statuses)?;
 
     // Pruned only once the caches that could still name a checkout have
@@ -587,7 +591,7 @@ pub(crate) fn write_all_caches(peppy_dirs: &PeppyDirs, refreshed: &RefreshedRepo
     Ok(())
 }
 
-/// Every `(repo_url, commit)` the four caches still resolve through the
+/// Every `(repo_url, commit)` the five caches still resolve through the
 /// checkout cache.
 fn live_checkouts(items: &RepoItems) -> impl Iterator<Item = (&str, &GitCommit)> {
     fn checkouts<E: RepoCacheEntry>(entries: &[E]) -> impl Iterator<Item = (&str, &GitCommit)> {
@@ -597,6 +601,7 @@ fn live_checkouts(items: &RepoItems) -> impl Iterator<Item = (&str, &GitCommit)>
         .chain(checkouts(&items.launchers))
         .chain(checkouts(&items.contracts))
         .chain(checkouts(&items.mcp_exposures))
+        .chain(checkouts(&items.hardware))
 }
 
 /// Reads the repositories.json5 config file, creating it with defaults if it
@@ -706,7 +711,7 @@ pub(crate) fn process_refresh(
         (RepoItems::default(), &RefreshScope::Every)
     };
     // Resolved once for the whole refresh: retention asks which repository
-    // owns an entry for every previous entry of all four kinds, of every
+    // owns an entry for every previous entry of all five kinds, of every
     // repository that failed.
     let owners = RepoOwners::new(&repos);
     let previous_statuses = status::read(peppy_dirs);
@@ -1000,6 +1005,12 @@ impl MergedItems {
             items.mcp_exposures,
             &mut self.seen,
             &mut self.items.mcp_exposures,
+            on_feedback,
+        );
+        merge_published(
+            items.hardware,
+            &mut self.seen,
+            &mut self.items.hardware,
             on_feedback,
         );
     }

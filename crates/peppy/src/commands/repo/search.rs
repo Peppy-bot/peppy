@@ -138,7 +138,7 @@ fn summary(item: &MatchedItem) -> Option<&str> {
     Some(descriptions.summary().as_str())
 }
 
-/// `name:tag`, or the bare name for untagged kinds (launchers).
+/// `name:tag`, or the bare name for untagged kinds (launchers and hardware).
 pub(super) fn display_id(item: &MatchedItem) -> String {
     identity_label(&item.name, &item.tag)
 }

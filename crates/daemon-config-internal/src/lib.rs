@@ -5,9 +5,9 @@
 //! This crate owns the config formats only the peppy daemon and CLI read or
 //! write: launcher documents (`peppy_schema: "launcher/v1"`) and their
 //! deployment sources, MCP exposure documents (`mcp_exposure/v1`) and the
-//! daemon interfaces they can name, the global daemon config
-//! `peppy_config.json5` with its comment-preserving completion, the
-//! owner-only file modes of [`fs_perms`], the [`local_host::is_local`] test,
+//! daemon interfaces they can name, hardware documents (`hardware/v1`), the
+//! global daemon config `peppy_config.json5` with its comment-preserving
+//! completion, the owner-only file modes of [`fs_perms`], the [`local_host::is_local`] test,
 //! and the [`consts::PeppyDirs`] filesystem-layout helper with the
 //! process-global [`consts::set_app_env`] dev/prod root switch (a set-once
 //! `OnceLock`), and the [`per_boot_root`] clears of the dev root.
@@ -35,6 +35,7 @@ mod internal {
     pub(crate) mod daemon_interface;
     pub(crate) mod env;
     pub(crate) mod fs_perms;
+    pub(crate) mod hardware;
     pub(crate) mod launcher;
     pub(crate) mod local_host;
     pub(crate) mod mcp_deployment;
@@ -126,6 +127,14 @@ pub mod launcher {
     };
 }
 
+// -- hardware --
+pub mod hardware {
+    pub use crate::internal::hardware::{
+        CameraEncoding, CanFdTiming, CanInterfaceName, Connection, DevicePath, HardwareDevice,
+        LaunchArgument, Resolution, RobotHardware, RobotHardwareParser, RobotName, VideoMode,
+    };
+}
+
 // -- daemon_interface --
 //
 // The daemon interfaces this peppy serves: each one's compiled-in document,
@@ -172,7 +181,7 @@ pub mod repository {
         GitCommitError, IndexedItem, ItemName, ItemTag, ManifestFingerprint,
         ManifestFingerprintError, OciArtifact, PeppyRepositoryIndexParser, PinKind, PinnedDocument,
         PinnedItem, RepoItemKind, RepoPathError, RepoRelativePath, RepositoryIndex, TaggedSection,
-        UniqueMap,
+        UniqueMap, has_tag,
     };
 }
 

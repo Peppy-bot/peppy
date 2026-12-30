@@ -1,11 +1,11 @@
-//! Typed loaders for the four repo caches written by `repo_refresh`:
-//! `~/.peppy/cache/nodes.json5`, `launchers.json5`, `contracts.json5` and
-//! `mcp_exposures.json5`. Each file lists every item of its kind that the
+//! Typed loaders for the five repo caches written by `repo_refresh`:
+//! `~/.peppy/cache/nodes.json5`, `launchers.json5`, `contracts.json5`,
+//! `mcp_exposures.json5` and `hardware.json5`. Each file lists every item of its kind that the
 //! configured repositories publish. This module gives
 //! the rest of the daemon a typed view over those entries so callers don't
 //! have to dig through `serde_json::Value` every time.
 //!
-//! The four caches share one pipeline: every cache concern (atomic
+//! The five caches share one pipeline: every cache concern (atomic
 //! write, load-time `repo_id` tagging, repo-priority lookup, refresh-side
 //! collection) is implemented once, generic over [`RepoCacheEntry`]. The
 //! entry structs stay distinct types because each cache file has its own
@@ -20,7 +20,7 @@
 //! A node entry also carries the contract links its manifest declares
 //! ([`DeclaredLinks`]), so "who implements or consumes `x:v1`" is answered
 //! from the cache without reading a manifest or materializing a checkout. A
-//! node, launcher and contract entry carries the descriptions of its document
+//! node, launcher, contract and hardware entry carries the descriptions of its document
 //! ([`CachedDescriptions`]), so a search and a show print them the same way.
 //!
 //! Each cache file is parsed once per text it holds: a read compares the
@@ -187,6 +187,20 @@ pub(crate) struct McpExposureCacheEntry {
     pub repo_id: u32,
 }
 
+/// One entry as it appears in `hardware.json5`. A hardware document
+/// (`peppy_schema: "hardware/v1"`) lists the devices that a robot's launcher
+/// opens on the computer the robot is wired to. It carries no tag: it is keyed
+/// by file stem, as a launcher is.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct HardwareCacheEntry {
+    pub hardware_name: ItemName,
+    pub sha256: ManifestFingerprint,
+    pub origin: EntryOrigin,
+    pub descriptions: CachedDescriptions,
+    #[serde(skip)]
+    pub repo_id: u32,
+}
+
 /// One repository's items, split by kind. Whatever read the repository
 /// hands back this shape, so the merge, retention and cache-writing below
 /// it are written once.
@@ -196,16 +210,21 @@ pub(crate) struct RepoItems {
     pub launchers: Vec<LauncherCacheEntry>,
     pub contracts: Vec<ContractCacheEntry>,
     pub mcp_exposures: Vec<McpExposureCacheEntry>,
+    pub hardware: Vec<HardwareCacheEntry>,
 }
 
 impl RepoItems {
-    /// How many entries there are, across the four kinds.
+    /// How many entries there are, across the five kinds.
     pub(crate) fn len(&self) -> usize {
-        self.nodes.len() + self.launchers.len() + self.contracts.len() + self.mcp_exposures.len()
+        self.nodes.len()
+            + self.launchers.len()
+            + self.contracts.len()
+            + self.mcp_exposures.len()
+            + self.hardware.len()
     }
 }
 
-/// Uniform view over the four cache-entry kinds, so the cache plumbing
+/// Uniform view over the five cache-entry kinds, so the cache plumbing
 /// (write/load/lookup here, collection and cross-repo merging in
 /// `refresh.rs`) exists once instead of once per kind.
 pub(crate) trait RepoCacheEntry:
@@ -219,7 +238,7 @@ pub(crate) trait RepoCacheEntry:
     const ITEM_KIND: RepoItemKind;
 
     fn name(&self) -> &str;
-    /// Empty for untagged kinds (launchers), so `(name, tag)` is the
+    /// Empty for untagged kinds (launchers and hardware), so `(name, tag)` is the
     /// identity key for every kind. Those kinds carry no tag field at all,
     /// so the default is what they use.
     #[expect(
@@ -245,11 +264,11 @@ pub(crate) trait RepoCacheEntry:
     }
 }
 
-/// Writes the [`RepoCacheEntry`] impl for one kind. The four differ only in
+/// Writes the [`RepoCacheEntry`] impl for one kind. The five differ only in
 /// their constants and in which field holds the name and the tag, so
-/// spelling the accessors out four times would be four chances to wire one
+/// spelling the accessors out five times would be five chances to wire one
 /// to the wrong field.
-/// The tag field is omitted for launchers, the one untagged kind, and the
+/// The tag field is omitted for launchers and hardware, the untagged kinds, and the
 /// descriptions field for MCP exposures.
 macro_rules! repo_cache_entry {
     ($ty:ident, $kind:literal, $file:literal, $item_kind:ident, name: $name_field:ident
@@ -318,9 +337,17 @@ repo_cache_entry!(
     name: exposure_name,
     tag: tag
 );
+repo_cache_entry!(
+    HardwareCacheEntry,
+    "hardware",
+    "hardware.json5",
+    Hardware,
+    name: hardware_name,
+    descriptions: descriptions
+);
 
-/// The kinds a coordinator can pin: every cache kind but launchers, which
-/// carry no tag and are never deployed by pin.
+/// The kinds a coordinator can pin: every cache kind but launchers and
+/// hardware, which carry no tag and are never deployed by pin.
 pub(crate) trait PinnableCacheEntry: RepoCacheEntry {
     const PIN_KIND: PinKind;
 
@@ -502,8 +529,8 @@ impl std::fmt::Display for RepoAmbiguity {
 /// `(name, tag)`, `None` when nothing matches, or an error when the
 /// winning repository claims the identity more than once.
 ///
-/// The repo-priority tiebreak lives here so all four caches resolve
-/// cross-repo name collisions identically. Untagged kinds (launchers)
+/// The repo-priority tiebreak lives here so all five caches resolve
+/// cross-repo name collisions identically. Untagged kinds (launchers and hardware)
 /// match with `tag = ""`.
 ///
 /// Only entries tied at the winning `repo_id` are ambiguous. A
@@ -596,16 +623,6 @@ pub fn lookup<'a>(
     lookup_repo_entry(entries, name, tag)
 }
 
-/// Returns the highest-priority (lowest `repo_id`) launcher entry
-/// matching `name`, `None` when no entry matches, or [`RepoAmbiguity`]
-/// when the winning repository claims it more than once.
-pub(crate) fn lookup_launcher<'a>(
-    entries: &'a [LauncherCacheEntry],
-    name: &str,
-) -> std::result::Result<Option<&'a LauncherCacheEntry>, RepoAmbiguity> {
-    lookup_repo_entry(entries, name, "")
-}
-
 /// Suffix appended to a cache-miss message when the machine excludes
 /// repositories, so an identity that is absent because its repository was
 /// excluded is attributable rather than looking like missing content.
@@ -670,21 +687,28 @@ pub fn resolve_repo_launcher_path(
     peppy_dirs: &PeppyDirs,
     on_feedback: &dyn Fn(Report<'_>),
 ) -> std::result::Result<PathBuf, String> {
-    let entries: Vec<LauncherCacheEntry> =
-        load_repo_cache(peppy_dirs).map_err(|e| format!("failed to load launcher cache: {e}"))?;
+    resolve_untagged_path::<LauncherCacheEntry>(name, peppy_dirs, on_feedback)
+}
 
-    let entry = lookup_launcher(&entries, name)
+fn resolve_untagged_path<E: RepoCacheEntry>(
+    name: &str,
+    peppy_dirs: &PeppyDirs,
+    on_feedback: &dyn Fn(Report<'_>),
+) -> std::result::Result<PathBuf, String> {
+    let kind = E::KIND;
+    let entries: Vec<E> =
+        load_repo_cache(peppy_dirs).map_err(|e| format!("failed to load {kind} cache: {e}"))?;
+    let entry = lookup_repo_entry(&entries, name, "")
         .map_err(|ambiguity| ambiguity.to_string())?
         .ok_or_else(|| {
             format!(
-                "launcher `{name}` not found in {}{}",
-                launchers_repo_cache_path(peppy_dirs).display(),
+                "{kind} `{name}` not found in {}{}",
+                repo_cache_path::<E>(peppy_dirs).display(),
                 excluded_repositories_hint(peppy_dirs)
             )
         })?;
-
-    resolve_cached_artifact_path(peppy_dirs, &entry.origin, &entry.sha256, on_feedback)
-        .map_err(|e| format!("launcher `{name}`: {e}"))
+    resolve_cached_artifact_path(peppy_dirs, entry.origin(), entry.sha256(), on_feedback)
+        .map_err(|e| format!("{kind} `{name}`: {e}"))
 }
 
 /// Materializes the declaring file of an entry, of origin `origin` and
@@ -1443,7 +1467,7 @@ mod tests {
             mk_launcher_entry("bringup", "/repo/real/bringup.json5", 3),
         ];
 
-        let err = lookup_launcher(&entries, "bringup").expect_err("should be ambiguous");
+        let err = lookup_repo_entry(&entries, "bringup", "").expect_err("should be ambiguous");
 
         assert_eq!(err.kind, "launcher");
         assert_eq!(err.id, "bringup");
@@ -1685,7 +1709,7 @@ mod tests {
         assert!(err.contains("launchers.json5"), "got: {err}");
     }
 
-    /// `lookup_launcher` resolves name collisions by repo priority: the
+    /// `lookup_repo_entry` resolves launcher name collisions by repo priority: the
     /// entry from the lowest-id repository wins among launchers that
     /// share a name. We test this at the `lookup` boundary directly
     /// because `repo_id` is derived from `repositories.json5` at read
@@ -1697,7 +1721,7 @@ mod tests {
             mk_launcher_entry("demo", "/path/to/demo_low_priority.json5", 3),
             mk_launcher_entry("demo", "/path/to/demo_high_priority.json5", 1),
         ];
-        let hit = lookup_launcher(&entries, "demo")
+        let hit = lookup_repo_entry(&entries, "demo", "")
             .expect("distinct repo ids are not ambiguous")
             .expect("should resolve");
         assert_eq!(hit.repo_id, 1);

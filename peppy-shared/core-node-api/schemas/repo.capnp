@@ -52,10 +52,11 @@ struct RepoRefreshGoalResponse {
 
 struct RepoRefreshFeedback {
     payload :union {
-        # A discovered node, launcher, contract, or MCP exposure manifest.
+        # A discovered node, launcher, contract, MCP exposure, or hardware
+        # document.
         discovered :group {
             # Kind of item being reported: "node", "launcher", "contract",
-            # or "mcp_exposure".
+            # "mcp_exposure", or "hardware".
             kind @0 :Text;
             # Name of the discovered item.
             itemName @1 :Text;
@@ -94,6 +95,7 @@ struct RepoRefreshResult {
     # the entries it last published, and why. Empty when every configured
     # repository was read.
     readFailureReport @4 :Text;
+    totalHardwareFound @5 :UInt32;
 }
 
 # ── Repo List (request-response) ────────────────────────────────

@@ -22,5 +22,5 @@ pub use pins::{DeploymentPins, DeploymentRoot, PinKind, PinnedDocument, PinnedIt
 pub use types::{
     DeclaredItem, DeclaredPaths, GitCommit, GitCommitError, IndexedItem, ItemName, ItemTag,
     ManifestFingerprint, ManifestFingerprintError, RepoPathError, RepoRelativePath,
-    RepositoryIndex, TaggedSection, UniqueMap,
+    RepositoryIndex, TaggedSection, UniqueMap, has_tag,
 };

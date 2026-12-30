@@ -57,6 +57,7 @@ pub enum RepoItemKind {
     Launcher,
     Contract,
     McpExposure,
+    Hardware,
 }
 
 impl RepoItemKind {
@@ -66,6 +67,7 @@ impl RepoItemKind {
             Self::Launcher => "launcher",
             Self::Contract => "contract",
             Self::McpExposure => "mcp_exposure",
+            Self::Hardware => "hardware",
         }
     }
 
@@ -75,6 +77,7 @@ impl RepoItemKind {
             "launcher" => Some(Self::Launcher),
             "contract" => Some(Self::Contract),
             "mcp_exposure" => Some(Self::McpExposure),
+            "hardware" => Some(Self::Hardware),
             _ => None,
         }
     }
@@ -89,12 +92,12 @@ impl std::fmt::Display for RepoItemKind {
 /// Feedback message for the `RepoRefresh` action.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RepoRefreshFeedback {
-    /// A node, launcher, contract, or MCP exposure manifest
+    /// A node, launcher, contract, MCP exposure or hardware document
     /// discovered in a repository.
     Discovered {
         kind: RepoItemKind,
         item_name: String,
-        /// Empty for launchers (which have no tag).
+        /// Empty for launchers and hardware (which have no tag).
         item_tag: String,
         source_type: RepoSourceKind,
         /// Absolute path (fs) or repo-relative path (git) to the manifest file.
@@ -196,6 +199,7 @@ pub struct RepoRefreshResult {
     pub total_launchers_found: u32,
     pub total_contracts_found: u32,
     pub total_mcp_exposures_found: u32,
+    pub total_hardware_found: u32,
     /// The repositories that could not be read this run, each still
     /// serving the entries it last published, and why. Empty when every
     /// configured repository was read.
@@ -208,12 +212,14 @@ impl RepoRefreshResult {
         total_launchers_found: u32,
         total_contracts_found: u32,
         total_mcp_exposures_found: u32,
+        total_hardware_found: u32,
     ) -> Self {
         Self {
             total_nodes_found,
             total_launchers_found,
             total_contracts_found,
             total_mcp_exposures_found,
+            total_hardware_found,
             read_failure_report: String::new(),
         }
     }
@@ -235,6 +241,7 @@ impl RepoRefreshResult {
             result.set_total_launchers_found(self.total_launchers_found);
             result.set_total_contracts_found(self.total_contracts_found);
             result.set_total_mcp_exposures_found(self.total_mcp_exposures_found);
+            result.set_total_hardware_found(self.total_hardware_found);
             result.set_read_failure_report(&self.read_failure_report);
         }
         encode_message(&builder)
@@ -248,6 +255,7 @@ impl RepoRefreshResult {
             total_launchers_found: result.get_total_launchers_found(),
             total_contracts_found: result.get_total_contracts_found(),
             total_mcp_exposures_found: result.get_total_mcp_exposures_found(),
+            total_hardware_found: result.get_total_hardware_found(),
             read_failure_report: result.get_read_failure_report()?.to_str()?.to_owned(),
         })
     }
@@ -307,6 +315,7 @@ mod tests {
             RepoItemKind::Launcher,
             RepoItemKind::Contract,
             RepoItemKind::McpExposure,
+            RepoItemKind::Hardware,
         ] {
             assert_eq!(RepoItemKind::parse(kind.as_str()), Some(kind));
         }
@@ -318,6 +327,7 @@ mod tests {
         assert_eq!(RepoItemKind::Launcher.as_str(), "launcher");
         assert_eq!(RepoItemKind::Contract.as_str(), "contract");
         assert_eq!(RepoItemKind::McpExposure.as_str(), "mcp_exposure");
+        assert_eq!(RepoItemKind::Hardware.as_str(), "hardware");
     }
 
     #[test]
@@ -427,7 +437,7 @@ mod tests {
 
     #[test]
     fn result_roundtrips() {
-        let result = RepoRefreshResult::new(3, 1, 2, 5);
+        let result = RepoRefreshResult::new(3, 1, 2, 5, 4);
         assert_eq!(result.total_nodes_found, 3);
         assert_eq!(result.total_launchers_found, 1);
         assert_eq!(result.total_contracts_found, 2);
@@ -442,7 +452,7 @@ mod tests {
     /// the problem without treating the run as a failure.
     #[test]
     fn result_with_read_failure_report_roundtrips() {
-        let result = RepoRefreshResult::new(3, 1, 2, 5)
+        let result = RepoRefreshResult::new(3, 1, 2, 5, 4)
             .with_read_failure_report("1 of the configured repositories could not be updated.");
         assert_eq!(result.total_nodes_found, 3);
         assert_eq!(

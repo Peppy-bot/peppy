@@ -1,0 +1,34 @@
+{
+  peppy_schema: "hardware/v1",
+  description: ["A robot with two arms on CAN, a leader arm on USB, and a wrist camera."],
+
+  devices: [
+    {
+      label: "left arm",
+      can_interface: { name: "left_arm", bitrate: 1000000, data_bitrate: 5000000 },
+    },
+    {
+      label: "right arm",
+      // The launcher opens another name, so the setup shows this argument.
+      set_arguments: ["right_arm_inst.can_interface"],
+      can_interface: { name: "right_arm", bitrate: 1000000, data_bitrate: 5000000 },
+    },
+    {
+      label: "leader arm",
+      optional: true,
+      serial_port: { path: "/dev/my_robot/leader" },
+    },
+    {
+      label: "wrist camera",
+      optional: true,
+      camera: {
+        path: "/dev/my_robot/wrist_cam",
+        video: {
+          frame_rate: 30,
+          resolution: { width: 1280, height: 720 },
+          camera_encoding: "mjpeg",
+        },
+      },
+    },
+  ],
+}
