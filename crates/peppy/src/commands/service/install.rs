@@ -139,11 +139,9 @@ pub fn install_peppy_daemon(service_dir_override: Option<PathBuf>) -> Result<Pat
     default_service_path(kind, manager_level, &label)
 }
 
-/// Fails when the daemon that the service starts cannot start with the files
-/// of `peppy_dirs`: its settings, the platform enrollment and the certificate
-/// of this machine ([`daemon::read_start_files`]). The service manager writes
-/// the start error of the daemon only to its log, so the install shows it to
-/// the user first.
+/// Checks the daemon's startup files with [`daemon::read_start_files`].
+/// The service manager logs startup errors, so installation reports them
+/// directly to the user.
 fn ensure_daemon_can_start(peppy_dirs: &PeppyDirs) -> Result<()> {
     daemon::read_start_files(peppy_dirs).map_err(|e| {
         Error::ExecutionFailed(format!(

@@ -122,7 +122,9 @@ impl EndpointWriter {
                         endpoint: self.endpoint().to_string(),
                         reason: "the answer names no turn of this writer".to_owned(),
                     })?;
-                self.follow.learn(state);
+                if !self.follow.learn(state) {
+                    self.follow.refresh(self.daemon.as_ref()).await?;
+                }
                 Ok(WriteGrant {
                     turn,
                     follow: self.follow.clone(),
