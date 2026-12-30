@@ -743,7 +743,6 @@ impl ServiceQueryable {
 pub struct ServiceReply {
     message: TopicMessage,
     kind: ServiceReplyKind,
-    evidence: Option<Box<ResponseEvidence>>,
 }
 
 impl ServiceReply {
@@ -758,9 +757,11 @@ impl ServiceReply {
             .zip(attachment.proof)
             .map(|(sent, proof)| Box::new(sent.evidence(&message, proof)));
         Self {
-            message,
+            message: TopicMessage {
+                evidence,
+                ..message
+            },
             kind: attachment.kind,
-            evidence,
         }
     }
 
@@ -770,12 +771,6 @@ impl ServiceReply {
 
     pub fn into_message(self) -> TopicMessage {
         self.message
-    }
-
-    /// The message, and the evidence of the daemon that gave it: `None` when
-    /// the daemon does not sign its reply to this call.
-    pub fn into_message_and_evidence(self) -> (TopicMessage, Option<ResponseEvidence>) {
-        (self.message, self.evidence.map(|evidence| *evidence))
     }
 
     pub fn kind(&self) -> ServiceReplyKind {
@@ -1106,6 +1101,7 @@ pub struct TopicMessage {
     link_id: String,
     payload: Payload,
     turn: Option<TurnId>,
+    evidence: Option<Box<ResponseEvidence>>,
 }
 
 impl TopicMessage {
@@ -1118,6 +1114,7 @@ impl TopicMessage {
             link_id: parsed.link_id,
             payload: payload.into(),
             turn: None,
+            evidence: None,
         })
     }
 
@@ -1142,6 +1139,7 @@ impl TopicMessage {
             link_id: String::new(),
             payload: payload.into(),
             turn: None,
+            evidence: None,
         }
     }
 
@@ -1183,6 +1181,12 @@ impl TopicMessage {
     /// device; `None` on every other message.
     pub fn turn(&self) -> Option<TurnId> {
         self.turn
+    }
+
+    /// The evidence of the daemon that gave the message, for a response that
+    /// its daemon signed; `None` on every other message.
+    pub fn into_evidence(self) -> Option<ResponseEvidence> {
+        self.evidence.map(|evidence| *evidence)
     }
 
     pub fn payload(&self) -> &Payload {

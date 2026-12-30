@@ -787,21 +787,6 @@ impl MessengerHandle {
         kind: ServiceQueryKind,
         response_timeout: impl Into<Option<Duration>>,
     ) -> Result<Message> {
-        let (message, _) = self
-            .poll_service_with_evidence(sender, request_payload, kind, response_timeout)
-            .await?;
-        Ok(message)
-    }
-
-    /// As [`Self::poll_service`], with the evidence of the daemon that gave
-    /// the response, when it signs it.
-    pub(crate) async fn poll_service_with_evidence(
-        &self,
-        sender: &ServiceWireSender,
-        request_payload: Payload,
-        kind: ServiceQueryKind,
-        response_timeout: impl Into<Option<Duration>>,
-    ) -> Result<(Message, Option<ResponseEvidence>)> {
         let response_timeout: Option<Duration> = response_timeout.into();
         let signed = self.signed_for_daemon(sender, kind);
         let sender = signed.as_ref().unwrap_or(sender);
@@ -873,8 +858,7 @@ impl MessengerHandle {
         };
 
         let kind = reply.kind();
-        let (message, evidence) = reply.into_message_and_evidence();
-        let message = Message::from(message);
+        let message = Message::from(reply.into_message());
         match kind {
             ServiceReplyKind::Failure => {
                 let failure = Failure::decode(message.payload_bytes().as_ref()).map_err(|err| {
@@ -889,7 +873,7 @@ impl MessengerHandle {
                     failure,
                 })
             }
-            ServiceReplyKind::Response => Ok((message, evidence)),
+            ServiceReplyKind::Response => Ok(message),
             ServiceReplyKind::Ack => unreachable!("ACK replies are skipped above"),
         }
     }

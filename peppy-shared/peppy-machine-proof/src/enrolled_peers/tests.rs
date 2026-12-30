@@ -138,8 +138,11 @@ async fn response_evidence(
         .respond_signed_response(Payload::from_bytes(Bytes::from_static(b"stack")), &signing)
         .await
         .unwrap();
-    let (_, evidence) = replies.rx.recv().await.unwrap().into_message_and_evidence();
-    evidence.expect("the response is signed")
+    let reply = replies.rx.recv().await.unwrap();
+    reply
+        .into_message()
+        .into_evidence()
+        .expect("the response is signed")
 }
 
 fn daemon(peer_id: &str, core_node: &str, instance_id: &str) -> VerifiedDaemon {
@@ -208,22 +211,29 @@ async fn the_credential_of_a_daemon_proves_no_response_of_another_key() {
 }
 
 #[tokio::test]
-async fn an_earlier_boot_proves_no_response_of_a_later_one() {
+async fn a_boot_proves_no_response_under_another_boot_or_core_node() {
     let project = Project::new();
     let arm = project.enroll(ARM);
     let peers = enrolled(&[(ARM, &arm)]);
-    let earlier = Boot::of(&arm, CORE_NODE, FIRST_BOOT);
+    let boot = Boot::of(&arm, CORE_NODE, FIRST_BOOT);
+    let signer = signer(boot.key.clone(), boot.credential.daemon_proof());
 
-    let evidence = response_evidence(
-        CORE_NODE,
-        SECOND_BOOT,
-        signer(earlier.key.clone(), earlier.credential.daemon_proof()),
-    )
-    .await;
+    let evidence = response_evidence(CORE_NODE, SECOND_BOOT, Arc::clone(&signer)).await;
     assert_matches!(
         peers.identify(&project.trust(), Some(&evidence), during_validity()),
-        Err(UnidentifiedDaemon::MachineProof(MachineProofError::NoEndorsement(boot)))
-            if boot == SECOND_BOOT
+        Err(UnidentifiedDaemon::MachineProof(MachineProofError::NoEndorsement(claimed)))
+            if claimed == SECOND_BOOT,
+        "the evidence of the first boot under the id of the second one"
+    );
+    let evidence = response_evidence("brave-otter", FIRST_BOOT, signer).await;
+    assert_matches!(
+        peers.identify(&project.trust(), Some(&evidence), during_validity()),
+        Err(UnidentifiedDaemon::MachineProof(
+            MachineProofError::NamesAnother {
+                field: "the core node",
+                ..
+            }
+        ))
     );
 }
 

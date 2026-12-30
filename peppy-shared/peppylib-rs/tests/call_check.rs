@@ -338,7 +338,7 @@ async fn evidence_for_a_caller_on(
 
     let client = MessengerHandle::from_shared(session)
         .signing_calls_with(with_machine_proof(caller, Some(b"machine of the caller")));
-    let (message, evidence) = ServiceMessenger::poll_with_evidence(
+    let message = ServiceMessenger::poll(
         &client,
         caller_core_node,
         "bridge",
@@ -351,7 +351,7 @@ async fn evidence_for_a_caller_on(
     .await
     .unwrap();
     assert_eq!(message.payload().as_ref(), b"bridge:Instance");
-    (evidence, daemon_public_key)
+    (message.into_evidence(), daemon_public_key)
 }
 
 #[tokio::test]

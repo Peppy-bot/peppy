@@ -81,11 +81,11 @@ A daemon with a machine certificate signs its response to each cross-machine cal
 - The certificate of the peer must be valid at the time of the check. A daemon presents the certificate that it read at its start, so a daemon that runs past the expiry of that certificate has no identity until it restarts, even when `peer.crt` is renewed.
 - A revoked peer keeps a certificate that verifies until it expires, so build `EnrolledPeers` again when the peers of the project change.
 
-**When the identity is unavailable**, `identify` returns the reason and no peer. Show the daemon with no peer, and never fall back to a name:
+**When the identity is unavailable**, `identify` returns the reason and no peer. Show the daemon with no peer, and never fall back to a name. A daemon that refuses the call or does not answer gives no response, so it has no identity either.
 
 | Reason | Cause |
 | --- | --- |
-| `NoEvidence` | The daemon has no machine certificate, or its Peppy version signs no response. |
+| `NoEvidence` | The Peppy version of the daemon signs no response, or the call carried no machine proof. |
 | `MachineProof` | The certificate comes from another CA or is expired, or the boot statement names another namespace, core node or boot. |
 | `NotADaemon` | A client of the daemon signed the response, not the daemon. |
 | `Signature` | The key of the daemon did not sign this response to this call. |

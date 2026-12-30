@@ -1377,9 +1377,11 @@ mod honez_tests {
             .await
             .expect("the reply arrives")
             .expect("the reply stream is open");
-        let (message, evidence) = reply.into_message_and_evidence();
-        assert_eq!(message.payload(), &Bytes::from_static(b"done"));
-        let evidence = evidence.expect("the reply carries evidence");
+        assert_eq!(reply.message().payload(), &Bytes::from_static(b"done"));
+        let evidence = reply
+            .into_message()
+            .into_evidence()
+            .expect("the reply carries evidence");
         assert_eq!(evidence.namespace(), "workspace-a");
         assert_eq!(evidence.core_node(), "cn-desk");
         assert_eq!(evidence.instance_id(), "brave-otter-1234");

@@ -25,6 +25,7 @@ use crate::error::Result;
 use crate::messaging::{
     ActionGoalHandle, FeedbackBound, ProducerRef, ResponseEvidence, SenderTarget, ServiceTarget,
 };
+use crate::types::Message;
 use crate::{ActionMessenger, MessengerHandle, ServiceMessenger};
 
 /// How many unread feedback messages a caller of a daemon action keeps. That
@@ -41,13 +42,13 @@ pub const DAEMON_GOAL_FEEDBACK_BOUND: FeedbackBound =
 ///
 /// Control-plane calls discover (no producer pin at the messenger): the
 /// daemon's services listen under a random per-boot `instance_id` that most
-/// callers do not know, and the daemon stays addressed through
-/// `to_target` (its identity rides in the service root), so discovery
-/// resolves exactly that daemon's endpoint. [`poll_with_evidence`] pins the
-/// boot that its caller read from the presence of the daemon. The other
-/// exception is `node_stop`, whose listener may be hosted by a per-instance node: user node names
-/// are not unique across daemons, so its service root cannot pin the
-/// route by itself and the discovery is additionally scoped to the core
+/// callers do not know, and the daemon stays addressed through `to_target`
+/// (its identity rides in the service root), so discovery resolves exactly
+/// that daemon's endpoint. [`poll_with_evidence`] pins the boot that its
+/// caller read from the presence of the daemon. The other exception is
+/// `node_stop`, whose listener may be hosted by a per-instance node: user
+/// node names are not unique across daemons, so its service root cannot pin
+/// the route by itself and the discovery is additionally scoped to the core
 /// node hosting the target instance (`ServiceTarget::CoreNode`).
 struct ServiceRoute<'a> {
     messenger: &'a MessengerHandle,
@@ -64,13 +65,12 @@ struct ServiceRoute<'a> {
     target: ServiceTarget<'a>,
 }
 
-async fn poll_core_node_service<Response>(
+async fn poll_core_node_service(
     route: ServiceRoute<'_>,
     request_payload: Payload,
-    decode_response: fn(&[u8]) -> core_node_api::Result<Response>,
     response_timeout: impl Into<Option<Duration>> + Send,
-) -> Result<(Response, Option<ResponseEvidence>)> {
-    let (response, evidence) = ServiceMessenger::poll_with_evidence(
+) -> Result<Message> {
+    ServiceMessenger::poll(
         route.messenger,
         route.bound_core_node,
         route.as_instance_id,
@@ -80,11 +80,7 @@ async fn poll_core_node_service<Response>(
         request_payload,
         response_timeout,
     )
-    .await?;
-    Ok((
-        decode_response(response.payload_bytes().as_ref())?,
-        evidence,
-    ))
+    .await
 }
 
 /// Polls a daemon-hosted core-node service. The request codec's
@@ -99,7 +95,7 @@ pub async fn poll<R: ServiceRequest>(
     to_core_node: &str,
     response_timeout: impl Into<Option<Duration>> + Send,
 ) -> Result<R::Response> {
-    let (response, _) = poll_core_node_service(
+    let response = poll_core_node_service(
         ServiceRoute {
             messenger,
             bound_core_node,
@@ -109,11 +105,10 @@ pub async fn poll<R: ServiceRequest>(
             target: ServiceTarget::Any,
         },
         request.encode_request()?,
-        R::decode_response,
         response_timeout,
     )
     .await?;
-    Ok(response)
+    Ok(R::decode_response(&response.payload_bytes())?)
 }
 
 /// Polls a daemon-hosted core-node service of the boot `daemon` of a daemon,
@@ -133,7 +128,7 @@ pub async fn poll_with_evidence<R: ServiceRequest>(
     daemon: &ProducerRef,
     response_timeout: impl Into<Option<Duration>> + Send,
 ) -> Result<(R::Response, Option<ResponseEvidence>)> {
-    poll_core_node_service(
+    let response = poll_core_node_service(
         ServiceRoute {
             messenger,
             bound_core_node,
@@ -143,10 +138,13 @@ pub async fn poll_with_evidence<R: ServiceRequest>(
             target: ServiceTarget::Producer(daemon),
         },
         request.encode_request()?,
-        R::decode_response,
         response_timeout,
     )
-    .await
+    .await?;
+    Ok((
+        R::decode_response(&response.payload_bytes())?,
+        response.into_evidence(),
+    ))
 }
 
 /// Sends a goal to a daemon-hosted core-node action. The goal codec's
@@ -207,7 +205,7 @@ pub async fn poll_node_stop(
     scope_core_node: &str,
     response_timeout: impl Into<Option<Duration>> + Send,
 ) -> Result<NodeStopResponse> {
-    let (response, _) = poll_core_node_service(
+    let response = poll_core_node_service(
         ServiceRoute {
             messenger,
             bound_core_node,
@@ -217,11 +215,10 @@ pub async fn poll_node_stop(
             target: ServiceTarget::CoreNode(scope_core_node),
         },
         request.encode()?,
-        NodeStopResponse::decode,
         response_timeout,
     )
     .await?;
-    Ok(response)
+    Ok(NodeStopResponse::decode(&response.payload_bytes())?)
 }
 
 // The feedback DRAIN deliberately stays with each caller: a CLI bounds it by

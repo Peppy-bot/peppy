@@ -74,8 +74,8 @@ pub struct VerifiedDaemon {
 /// Why a response is joined to no enrolled peer.
 #[derive(Debug, thiserror::Error)]
 pub enum UnidentifiedDaemon {
-    /// The daemon does not sign its responses: its machine has no certificate,
-    /// or its peppy signs none.
+    /// The peppy of the daemon signs no response, or the call carried no
+    /// machine proof.
     #[error("the response carries no evidence of the daemon that gave it")]
     NoEvidence,
     #[error("the machine proof of the response is refused: {0}")]

@@ -6,9 +6,9 @@ use crate::messaging::ProducerRef;
 use crate::runtime::{TaskHandle, spawn};
 use crate::types::{Message, Payload};
 use pmi::{
-    CallSigner, Failure, IncomingRequest, Messenger, ResponseEvidence, ResponseSigning,
-    ResponseToken, SenderTarget, ServedTarget, ServiceKind, ServiceQueryKind, ServiceQueryable,
-    ServiceWireReceiver, ServiceWireSender, TopicMessage,
+    CallSigner, Failure, IncomingRequest, Messenger, ResponseSigning, ResponseToken, SenderTarget,
+    ServedTarget, ServiceKind, ServiceQueryKind, ServiceQueryable, ServiceWireReceiver,
+    ServiceWireSender, TopicMessage,
 };
 use std::{fmt, sync::Arc};
 use tokio::{
@@ -499,37 +499,6 @@ impl ServiceMessenger {
         request_payload: Payload,
         response_timeout: impl Into<Option<Duration>>,
     ) -> Result<Message> {
-        let (message, _) = Self::poll_with_evidence(
-            messenger,
-            bound_core_node,
-            as_instance_id,
-            to_target,
-            to_service_name,
-            target,
-            request_payload,
-            response_timeout,
-        )
-        .await?;
-        Ok(message)
-    }
-
-    /// As [`Self::poll`], with the evidence of the daemon that gave the
-    /// response. `None` when the responder does not sign it: a daemon signs
-    /// its response to a call that carries a machine proof, and nothing else.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the arguments are the segments of the wire address and the options of the call"
-    )]
-    pub async fn poll_with_evidence(
-        messenger: &MessengerHandle,
-        bound_core_node: &str,
-        as_instance_id: &str,
-        to_target: SenderTarget,
-        to_service_name: &str,
-        target: ServiceTarget<'_>,
-        request_payload: Payload,
-        response_timeout: impl Into<Option<Duration>>,
-    ) -> Result<(Message, Option<ResponseEvidence>)> {
         let response_timeout: Option<Duration> = response_timeout.into();
 
         let started_at = Instant::now();
@@ -557,7 +526,7 @@ impl ServiceMessenger {
             to_service_name,
         )?;
         messenger
-            .poll_service_with_evidence(
+            .poll_service(
                 &sender,
                 request_payload,
                 ServiceQueryKind::UserRequest,
