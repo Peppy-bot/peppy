@@ -85,7 +85,7 @@ A daemon with a machine certificate signs its response to each cross-machine cal
 
 | Reason | Cause |
 | --- | --- |
-| `NoEvidence` | The Peppy version of the daemon signs no response, or the call carried no machine proof. |
+| `NoEvidence` | The Peppy version of the daemon signs no response, or signs it in a format that the version of the service does not read, or the call carried no machine proof. |
 | `MachineProof` | The certificate comes from another CA or is expired, or the boot statement names another namespace, core node or boot. |
 | `NotADaemon` | A client of the daemon signed the response, not the daemon. |
 | `Signature` | The key of the daemon did not sign this response to this call. |

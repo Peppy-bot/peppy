@@ -1390,14 +1390,18 @@ fn a_signed_reply_attachment_roundtrips() {
 }
 
 #[test]
-fn service_reply_attachment_decode_rejects_a_proof_that_does_not_decode() {
+fn a_reply_whose_proof_does_not_decode_is_a_reply_with_no_proof() {
     let whole = signed_reply_attachment().encode();
     let mut other_version = whole.to_vec();
     other_version[2] = 0xff;
     for bytes in [&whole[..3], &whole[..60], &other_version] {
-        assert_matches!(
-            ServiceReplyAttachment::decode(bytes),
-            Err(HonezWireParseError::ResponseProof(_))
+        let decoded = ServiceReplyAttachment::decode(bytes).expect("the reply is kept");
+        assert_eq!(
+            decoded,
+            ServiceReplyAttachment {
+                kind: ServiceReplyKind::Response,
+                proof: None,
+            }
         );
     }
 }

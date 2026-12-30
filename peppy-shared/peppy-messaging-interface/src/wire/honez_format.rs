@@ -848,7 +848,8 @@ impl ServiceReplyKind {
 /// - byte 0: magic + version, `0x01`.
 /// - byte 1: kind discriminator (see [`ServiceReplyKind::as_byte`]).
 /// - the bytes after it, when the daemon signs its response: its
-///   [`ResponseProof`].
+///   [`ResponseProof`]. A reply whose proof does not decode is a reply with
+///   no proof, since most callers do not read it.
 ///
 /// The failure of a [`ServiceReplyKind::Failure`] rides in the reply payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -896,9 +897,11 @@ impl ServiceReplyAttachment {
             .ok_or(HonezWireParseError::UnknownServiceReplyKind(kind_byte))?;
         let proof = match &bytes[2..] {
             [] => None,
-            proof => {
-                Some(ResponseProof::decode(proof).map_err(HonezWireParseError::ResponseProof)?)
-            }
+            proof => ResponseProof::decode(proof)
+                .inspect_err(|error| {
+                    tracing::warn!(%error, "a service reply has no readable evidence of its daemon");
+                })
+                .ok(),
         };
         Ok(Self { kind, proof })
     }
@@ -974,8 +977,6 @@ pub(crate) enum HonezWireParseError {
     },
     TruncatedServiceReplyAttachment,
     UnknownServiceReplyKind(u8),
-    /// The proof of the response after the reply kind does not decode.
-    ResponseProof(ProofDecodeError),
 }
 
 impl fmt::Display for HonezWireParseError {
@@ -1029,7 +1030,6 @@ impl fmt::Display for HonezWireParseError {
             Self::UnknownServiceReplyKind(byte) => {
                 write!(f, "unknown service reply kind discriminator: {byte:#04x}")
             }
-            Self::ResponseProof(error) => write!(f, "service reply attachment: {error}"),
         }
     }
 }
