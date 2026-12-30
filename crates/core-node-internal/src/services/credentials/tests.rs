@@ -1,5 +1,8 @@
 use super::*;
-use auth::test_support::TestMachineCa;
+use crate::services::raw_calls::RawCallGate;
+use core_node_api::ServiceId;
+use peppy_machine_proof::test_support::TestMachineCa;
+use peppy_machine_proof::{CaKind, MachineIdentity, MachineTrust};
 use pmi::{CallReceiver, ServiceQueryKind, SignedCall};
 
 const NAMESPACE: &str = "ws-a";
@@ -14,14 +17,23 @@ fn daemon_keys(
     core_node: &str,
     ca: Option<&TestMachineCa>,
 ) -> Arc<DaemonKeys> {
-    let dirs = PeppyDirs::new(root.path());
     let machine = ca.map(|ca| {
         let files = ca.write_machine(root.path(), core_node);
         MachineCertificate::of_operator(&files.certificate, &files.private_key, &files.trust_anchor)
             .unwrap()
     });
+    daemon_keys_with(root, core_node, machine)
+}
+
+/// The keys of the daemon of `core_node`, prepared in `root`, with the
+/// certificate `machine` of its machine.
+fn daemon_keys_with(
+    root: &tempfile::TempDir,
+    core_node: &str,
+    machine: Option<MachineCertificate>,
+) -> Arc<DaemonKeys> {
     let keys = Arc::new(DaemonKeys::new(
-        dirs,
+        PeppyDirs::new(root.path()),
         NAMESPACE,
         core_node,
         &format!("{core_node}-boot"),
@@ -331,5 +343,131 @@ fn a_machine_cannot_give_the_core_node_name_of_another_machine() {
     assert!(
         refused.contains("names the core node `cn-arm`"),
         "{refused}"
+    );
+}
+
+const BRIDGE: &str = "project_bridge";
+const BRIDGE_INSTANCE: &str = "bridge_inst";
+
+/// The keys of the daemon of [`ARM`], a machine enrolled in the project of
+/// the CA `project`.
+fn enrolled_daemon_keys(root: &tempfile::TempDir, project: &TestMachineCa) -> Arc<DaemonKeys> {
+    let files = project
+        .issuer("issuer of the peer")
+        .write_machine(root.path(), "my-robot");
+    let machine = MachineCertificate::new(
+        MachineIdentity::read(&[&files.certificate], &files.private_key).unwrap(),
+        MachineTrust::read(&files.trust_anchor, CaKind::Platform).unwrap(),
+    );
+    daemon_keys_with(root, ARM, Some(machine))
+}
+
+/// The key of the bridge of the project of the CA `project`, and its proof
+/// for `namespace`: the bridge runs no daemon, and signs with a leaf of the
+/// workload issuer of its project.
+fn bridge_key(project: &TestMachineCa, namespace: &str) -> (ClientKey, bytes::Bytes) {
+    let directory = tempfile::tempdir().unwrap();
+    let files = project
+        .issuer("workload issuer")
+        .write_machine(directory.path(), "mesh-bridge.project");
+    let identity = MachineIdentity::read(&[&files.certificate], &files.private_key).unwrap();
+    let boot_key = ClientKey::generate();
+    let credential =
+        identity.boot_credential(namespace, BRIDGE, "bridge_boot", &boot_key.public_key());
+    let key = ClientKey::generate();
+    let proof = credential.client_proof(BRIDGE_INSTANCE, &key.public_key(), &boot_key);
+    (key, proof)
+}
+
+/// What the check of `robot` says of the call of each service that a bridge
+/// reads a robot with, signed with `key` and carrying `machine_proof`.
+fn verify_the_reads_of_the_bridge(
+    robot: &Arc<DaemonKeys>,
+    stack: &Arc<NodeStack>,
+    (key, machine_proof): (ClientKey, bytes::Bytes),
+) -> [Result<VerifiedCaller, Failure>; 2] {
+    let signer = ClientCredential::new(key, Some(machine_proof)).into_signer();
+    [ServiceId::StackList, ServiceId::StackTopics].map(|service| {
+        let key_expr = format!(
+            "{ARM}/{BRIDGE}/*/{BRIDGE_INSTANCE}/service/node/{ARM}/core/*/{}",
+            service.name()
+        );
+        let signed = SignedCall {
+            namespace: NAMESPACE,
+            key_expr: &key_expr,
+            kind: ServiceQueryKind::UserRequest,
+            payload: b"",
+        };
+        let proof = signer.prove(&signed, CallReceiver::OtherMachine);
+        check_at(robot, stack, signed_at(&proof)).verify(&ReceivedCall {
+            caller_core_node: BRIDGE,
+            caller_instance_id: BRIDGE_INSTANCE,
+            signed,
+            proof: Some(&proof),
+        })
+    })
+}
+
+#[test]
+fn the_bridge_of_a_project_reads_the_robots_of_its_project_and_controls_none() {
+    let project = TestMachineCa::root("project CA");
+    let root = tempfile::tempdir().unwrap();
+    let robot = enrolled_daemon_keys(&root, &project);
+    let stack = empty_stack(&root);
+
+    let bridge = bridge_key(&project, NAMESPACE);
+    for verified in verify_the_reads_of_the_bridge(&robot, &stack, bridge) {
+        let caller = verified.unwrap();
+        assert_eq!(
+            caller,
+            VerifiedCaller::new(BRIDGE, BRIDGE_INSTANCE, CallerKind::Instance)
+        );
+        RawCallGate::new()
+            .refusal(ServiceId::StackReset.name(), Some(&caller))
+            .expect("the bridge may not change the stack");
+    }
+}
+
+#[test]
+fn a_bridge_of_another_project_or_namespace_or_with_a_tampered_proof_is_refused() {
+    let project = TestMachineCa::root("project CA");
+    let root = tempfile::tempdir().unwrap();
+    let robot = enrolled_daemon_keys(&root, &project);
+    let stack = empty_stack(&root);
+    let refused = |bridge, reason: &str| {
+        for verified in verify_the_reads_of_the_bridge(&robot, &stack, bridge) {
+            let message = refusal_of(verified);
+            assert!(message.contains(reason), "{message}");
+        }
+    };
+
+    let other_project = TestMachineCa::root("CA of another project");
+    refused(
+        bridge_key(&other_project, NAMESPACE),
+        "does not chain to the CA of this daemon",
+    );
+    refused(
+        bridge_key(&project, "ws-b"),
+        "names the namespace `ws-b`, but the call gives `ws-a`",
+    );
+
+    let tampered = |part: &str, field: &str, value: String| {
+        let (key, proof) = bridge_key(&project, NAMESPACE);
+        let mut proof: serde_json::Value = serde_json::from_slice(&proof).unwrap();
+        proof[part][field] = value.into();
+        (key, serde_json::to_vec(&proof).unwrap().into())
+    };
+    let another_key = || ClientKey::generate().public_key().to_string();
+    refused(
+        tampered("boot", "public_key", another_key()),
+        "the boot statement does not verify",
+    );
+    refused(
+        tampered("boot", "instance_id", "another_boot".to_owned()),
+        "the boot statement does not verify",
+    );
+    refused(
+        tampered("endorsement", "public_key", another_key()),
+        "the endorsement does not verify",
     );
 }

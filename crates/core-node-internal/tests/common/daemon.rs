@@ -2,7 +2,6 @@
 
 use super::poll::AbortOnDrop;
 use super::test_node_target;
-use auth::machine_proof::{BootCredential, MachineCertificate};
 use config::consts::DEFAULT_MESSAGING_HOST;
 use config::node::SetupTimeout;
 use core_node::test_support::{idle_topic_monitor, parked_restart_backoff};
@@ -14,6 +13,8 @@ use core_node_api::encoding::{ArtifactVersion, OciRepository};
 use daemon_config::consts::{NoArtifactVersion, PeppyDirs};
 use daemon_config::launcher::LaunchValues;
 use node_stack::NodeStack;
+use peppy_machine_proof::test_support::TestMachineCa;
+use peppy_machine_proof::{BootCredential, MachineCertificate};
 use peppylib::messaging::{MessengerHandle, ServiceAnswer, ServiceRequestContext};
 use peppylib::runtime::spawn;
 use pmi::{Messenger, MessengerAdapter, MessengerBackend, MockAdapter};
@@ -63,7 +64,7 @@ pub(crate) struct StartedCoreNode {
     pub instance_key_files: std::sync::Mutex<std::collections::HashMap<String, PathBuf>>,
     /// The CA of the federation of the daemon, which mints the certificates
     /// of the other machines that a test calls the daemon as.
-    pub machine_ca: Arc<auth::test_support::TestMachineCa>,
+    pub machine_ca: Arc<TestMachineCa>,
     /// `Some` for the default random-root starters (dropped with the test).
     /// `None` when the peppy root is a stable path the caller manages (see
     /// [`start_core_node_with_mock_messenger_outside_home`]).
@@ -142,7 +143,7 @@ impl StartedCoreNode {
         )
         .expect("the machine certificate reads");
         let boot = pmi::ClientKey::generate();
-        let credential = machine.boot_credential(
+        let credential = machine.identity().boot_credential(
             config::namespace::Namespace::local().as_str(),
             core_node,
             &boot_instance_id(core_node),
@@ -661,9 +662,7 @@ async fn start_core_node(
     let shutdown_token = tokio_util::sync::CancellationToken::new();
     // The daemon of the test belongs to a federation whose CA the test holds,
     // so a test can call it as a client of another machine of the federation.
-    let machine_ca = Arc::new(auth::test_support::TestMachineCa::root(
-        "test federation CA",
-    ));
+    let machine_ca = Arc::new(TestMachineCa::root("test federation CA"));
     let machine_directory = peppy_dirs.root().join("machine");
     std::fs::create_dir_all(&machine_directory).expect("the machine certificate directory");
     let files = machine_ca.write_machine(&machine_directory, TEST_CORE_NODE);

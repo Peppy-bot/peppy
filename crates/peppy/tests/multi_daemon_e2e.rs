@@ -12,7 +12,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use auth::machine_proof::MachineCertificate;
 use config::consts::{PEPPY_CONFIG_ENV, PEPPY_HOME_ENV};
 use config::namespace::Namespace;
 use core_node_api::encoding::{
@@ -29,6 +28,8 @@ use node_stack::action_log::restart_separator;
 use node_stack::action_log::test_support::time_of;
 use peppy::test_support::CACHED_BUILD_REUSE_PREFIX;
 use peppy_codec::consumer::{ConsumerIdentity, MemberBinding, ServiceClient};
+use peppy_machine_proof::MachineCertificate;
+use peppy_machine_proof::test_support::{MachineFiles, TestMachineCa};
 use peppylib::{MessengerHandle, SessionScope, messaging::ProducerRef};
 use pmi::{HonezAdapter, HonezNetProtocol, RouterId, render_router_config};
 use testcontainers::GenericBuildableImage;
@@ -254,14 +255,14 @@ const CONTAINER_MACHINE_CERTIFICATES: &str = "/opt/peppy-machine";
 /// runs, with the certificate and the key of that core node and the CA of the
 /// suite, `ca.crt`.
 struct MachineCertificates {
-    ca: auth::test_support::TestMachineCa,
+    ca: TestMachineCa,
     directory: tempfile::TempDir,
     /// The files of each core node, written once for the suite. Tests that
     /// run at the same time start daemons of the same core node, so a second
     /// write could leave the certificate of one write beside the key of
     /// another, and a daemon that boots then signs with a key that its
     /// certificate does not name.
-    written: Mutex<BTreeMap<String, auth::test_support::MachineFiles>>,
+    written: Mutex<BTreeMap<String, MachineFiles>>,
 }
 
 /// The machine certificates of the suite. A directory that cannot be made
@@ -274,7 +275,7 @@ fn machine_certificates() -> &'static MachineCertificates {
         std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o755))
             .expect("the containers read the machine certificates");
         MachineCertificates {
-            ca: auth::test_support::TestMachineCa::root("multi-daemon e2e CA"),
+            ca: TestMachineCa::root("multi-daemon e2e CA"),
             directory,
             written: Mutex::default(),
         }
@@ -6972,7 +6973,7 @@ async fn fleet_reader(port: u16) -> (MessengerHandle, ConsumerIdentity) {
     .unwrap();
     let namespace = Namespace::local();
     let boot = pmi::ClientKey::generate();
-    let credential = machine.boot_credential(
+    let credential = machine.identity().boot_credential(
         namespace.as_str(),
         &identity.core_node,
         "observer-boot",

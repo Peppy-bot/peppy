@@ -23,6 +23,7 @@ members = [
     "peppy-mcp-catalog",
     "peppy-mcp-runtime",
     "peppy-codec",
+    "peppy-machine-proof",
 ]
 resolver = "3"
 
