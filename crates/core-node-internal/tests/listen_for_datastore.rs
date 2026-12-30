@@ -13,13 +13,13 @@ use common::{
     CALLER_INSTANCE_ID, StartedCoreNode, TEST_NODE_TAG, WAIT, add_and_build_process_node,
     datastore_get, datastore_list, datastore_remove, datastore_store, datastore_store_exclusive_as,
     fast_health_monitor, install_kill_on_shutdown_listener, mocks, name, never, node_stop_timeout,
-    on_failure, poll_core_node_as, poll_until, run, spawn_real_stuck_instance,
+    on_failure, poll_core_node_as, poll_until, run, run_until_set_up, spawn_real_stuck_instance,
     start_core_node_with_mock_messenger, start_core_node_with_supervision, wait_for_state,
 };
 use config::node::RestartRequest;
 use core_node::RestartBackoff;
 use core_node::test_support::{
-    EXIT_CLEANLY_ON_TERM, instant_restart_backoff, parked_restart_backoff, signal_process,
+    exit_cleanly_on_term, instant_restart_backoff, parked_restart_backoff, signal_process,
 };
 use core_node_api::encoding::{
     DatastoreRemoveRequest, DatastoreStoreExclusiveResponse, DatastoreStoreRequest, NodeStopRequest,
@@ -166,7 +166,7 @@ async fn add_owner_node(started: &StartedCoreNode) -> TempDir {
         started,
         OWNER_NODE,
         TEST_NODE_TAG,
-        &["sh", "-c", EXIT_CLEANLY_ON_TERM],
+        &["sh", "-c", &exit_cleanly_on_term()],
     )
     .await
 }
@@ -399,7 +399,7 @@ async fn assert_the_owners_key_goes(
     let started = start_core_node_with_supervision(fast_health_monitor(3), backoff).await;
     let _dir = add_owner_node(&started).await;
     let _mocks = mocks(&started, OWNER_NODE, owner).await;
-    let pid = run(&started, OWNER_NODE, owner, restart).await;
+    let pid = run_until_set_up(&started, OWNER_NODE, owner, restart).await;
     assert_eq!(
         store_driver_key_exclusively(&started, owner).await,
         DatastoreStoreExclusiveResponse::Stored
