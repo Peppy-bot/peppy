@@ -72,14 +72,17 @@
 //! - **Sender.** Each call gives the core node of the credential and the
 //!   client that the proof endorses as its sender. The core node is a name
 //!   that no machine of the federation has: a daemon looks for a call that
-//!   gives its own core node among its own clients.
+//!   gives its own core node among its own clients. The client has another
+//!   name than the instance id of the credential: that id stands for the boot
+//!   key, so a daemon refuses the signature of any other key under it.
 //! - **Kind of the sender.** A daemon takes an endorsed client as an instance
 //!   of a node: it answers its reads, and refuses the raw calls that change
-//!   the stack, a node, a repository or a launch. A call signed with the boot
-//!   key itself ([`BootCredential::daemon_proof`]) comes from a daemon, and a
-//!   client named `peppy-cli` is the command line of its machine: a daemon
-//!   refuses no raw call of these two, so a service that only reads is
-//!   neither.
+//!   the stack, a node, a repository or a launch. It is not read-only: as each
+//!   instance, it can store and remove the keys of the datastore that no other
+//!   instance owns. A call signed with the boot key itself
+//!   ([`BootCredential::daemon_proof`]) comes from a daemon, and a client
+//!   named `peppy-cli` is the command line of its machine: a daemon refuses no
+//!   raw call of these two, so a service that only reads is neither.
 //! - **Boot key.** A new [`ClientKey::generate`] for each boot credential,
 //!   kept in memory alone. The credential is good while the leaf is valid: a
 //!   renewed leaf needs a new credential.
