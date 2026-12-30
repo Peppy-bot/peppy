@@ -20,7 +20,7 @@ import helloReceiverPythonTest from '../../guides/snippets/python/hello_receiver
 
 `peppy node sync` を実行すると、本番バインディングの隣に 2 つのモジュールツリーが生成され、sync のたびに再生成されます。
 
-- `peppygen.mock`（Python）/ `peppygen::mock`（Rust）は、各依存スロット、ペアリングスロット、オブザーバースロットごとに `link_id` で名付けられ名前空間別に分類されたモジュール（`mock.deps.<link_id>`、`mock.pairings.<link_id>`、`mock.observed.<link_id>`）を提供します。各モジュールは、そのスロットが持つインターフェースごとにインターフェース名の型付きサブサーフェスを備えた `Mock` を保持します。`Mock` 自身が使用する名前（`start`、`stop`、`session`、`router`、`device`、`instance_id`、`node_instance_id`、`self`、`cls`）と衝突するインターフェースは `<link_id>_<name>` で参照します（たとえば `robot_stop` スロットの `stop` サービスはモック自身の `stop()` の隣に `mocks.deps.robot_stop.robot_stop_stop` として配置されます）。
+- `peppygen.mock`（Python）/ `peppygen::mock`（Rust）は、依存スロットごとに `link_id` で名付けられたモジュール（`mock.deps.<link_id>`）を 1 つずつ提供します。各モジュールは、そのスロットが持つインターフェースごとにインターフェース名の型付きサブサーフェスを備えた `Mock` を保持します。`Mock` 自身が使用する名前（`start`、`stop`、`session`、`router`、`device`、`instance_id`、`node_instance_id`、`self`、`cls`）と衝突するインターフェースは `<link_id>_<name>` で参照します（たとえば `robot_stop` スロットの `stop` サービスはモック自身の `stop()` の隣に `mocks.deps.robot_stop.robot_stop_stop` として配置されます）。
 - `peppygen.fixtures`（Python）/ `peppygen::fixtures`（Rust）は、ハーネス（`fixtures.harness`）に加え、ノード**自身**のサーフェスを型付きで観測・駆動するモジュール（`fixtures.emitted_topics.<topic>`、`fixtures.exposed_services.<service>`、`fixtures.exposed_actions.<action>`）を提供します。
 
 どちらのツリーも本番ビルドに混入することはありません。
@@ -119,9 +119,9 @@ async fn test_something() -> peppygen::Result<()> {
 `start` が戻るまでに、次の処理がこの順序ですべて完了しています。
 
 1. **一時的な Honez ルーターの起動**：このハーネス専用の空きポートで起動します。各テストは独自のルーターを持ち、他テストとメッセージング状態を一切共有しません。1 つのテストバイナリ内のルーター起動はプロセス全体ガードで直列化されているため（複数のピアメッシュを同時に動かすとゴシップディスカバリが不安定になるため）、並列テストは競合せず `start` で順番待ちします。
-2. **リンクごとに 1 つのモックを起動**：依存スロット、ペアリングスロット、オブザーバースロットのすべてについて起動します（`zero_or_more` スロットはデフォルトでは 0 個です。[設定](#configuration)を参照）。各モックは独自のメッセージングセッションを持ち、すべてのパブリッシャー、サービスクエリ受信部、アクションエンジンを事前に宣言します。Rust では起動されたモックは `start` のタプルの第 2 要素として返り（`mocks.deps.<link_id>`、`mocks.pairings.<link_id>`、`mocks.observed.<link_id>`）、Python ではハーネスの属性 `h.mocks.deps.<link_id>` などに配置されます。
+2. **リンクごとに 1 つのモックを起動**（`zero_or_more` スロットはデフォルトでは 0 個です。[設定](#configuration)を参照）：各モックは独自のメッセージングセッションを持ち、すべてのパブリッシャー、サービスクエリ受信部、アクションエンジンを事前に宣言します。Rust では起動されたモックは `start` のタプルの第 2 要素として返り（`mocks.deps.<link_id>`）、Python ではハーネスの属性 `h.mocks.deps.<link_id>` などに配置されます。
 3. **ノードが発行する全トピックへの事前サブスクライブ**：ノード起動前にハーネスが購読を完了するため、`setup` がパブリッシュする最初の 1 通目でも確実に捕捉できます。
-4. **スタンドアロン設定のシード**：ランチャーが配線したのとまったく同じ条件（ルーターアドレス、一意なインスタンス ID、パラメータ、および各スロットについて対応するモックのワイヤー識別子を指すバインド済みプロデューサー・ピアピン・監視対象ソース）でノードが起動するよう設定を注入します。
+4. **スタンドアロン設定のシード**：ランチャーが配線したのとまったく同じ条件（ルーターアドレス、一意なインスタンス ID、パラメータ、および各スロットについて対応するモックのワイヤー識別子を指すバインド済みプロデューサー）でノードが起動するよう設定を注入します。
 5. **準備完了バリアの通過**：ノードの発行トピックに対するハーネスのサブスクリプションがノードのセッションから可視になり、すべてのモックのサービスとアクションが到達確認プローブに応答するまで待ちます。その後に初めてノードの `setup` が実行されるため、`setup` が起動直後に依存サービスを呼んでもモック宣言と競合しません。
 
 `shutdown` はライフサイクル順に終了処理を行います。まずノードをキャンセルして収束を待ち（[シャットダウンフック](/ja/advanced_guides/shutdown/)が本番と同じ期限で実行され、`setup` が返したエラーや実行中にノードを終了させた[クロックフィードの終了](/ja/advanced_guides/system_clock/#time-that-stands-still-steps-back-or-ends)などの障害があれば `shutdown` がそのエラーで失敗します）、次に観測セッションとモックを閉じ、最後にルーターを停止します。Python では `async with` 構文がこれを自動実行します。Rust では `shutdown` を呼ばずにハーネスをドロップしてもノードのキャンセルと中断は行われますが、エラー伝播とシャットダウンフックがスキップされるため、テストは必ず `harness.shutdown().await` で終えてください。
@@ -180,7 +180,7 @@ async fn a_failing_setup_fails_through_shutdown() {
 
 ## 各サーフェスを駆動する [#driving-each-surface]
 
-以下の各節では 1 つのサンプルノードを用います。このノードは `camera` スロットから `video_stream` トピックと `enable_camera` サービスを消費し、`brain` スロットから `plan_motion` アクションを消費し、`arm` ペアリングに参加し（`joint_commands` を発行、`joint_states` を消費）、`observed_arm` オブザーバースロットで同じペアリングを監視し、さらに自身で `status` 発行トピック、`ping` サービス、`move_arm` アクションを公開しています。
+以下の各節では 1 つのサンプルノードを用います。このノードは `camera` スロットから `video_stream` トピックと `enable_camera` サービスを消費し、`brain` スロットから `plan_motion` アクションを消費し、さらに自身で `status` 発行トピック、`ping` サービス、`move_arm` アクションを公開しています。
 
 以降のコード断片はいずれも、[ライフサイクル](#the-harness-lifecycle)に従ってハーネスを起動したテスト本体の一部です（Python では `async with harness.start(setup) as h:` 内の `h`、Rust では `let (mut harness, mut mocks) = Harness::start(setup).await?;` の `harness` と `mocks`）。`assert` や `?` はそのテスト本体内で機能します。
 
@@ -468,130 +468,6 @@ let other = base.device.writer_as("other", WriteAccess::OnDemand).await?;
   </TabItem>
 </Tabs>
 
-### ペアリングのピア [#pairing-peers]
-
-[ペアリング](/ja/advanced_guides/two_way_contracts/)スロットのモックは相手ピアとして振る舞います。実際のペア相手とまったく同様にノードの識別子へピン留めされた状態で、ノードが消費するトピックをパブリッシュし、ノードが発行するトピックをサブスクライブします。ハーネスがピアピンを事前に注入するため、ノードから見ると起動時点でペアリングが確立済みであり、`paired()` / `wait_paired()` はモックモジュールの `peer_info()` で公開されるモックの ID へ即座に解決します。
-
-<Tabs>
-  <TabItem label="Python">
-```python
-from peppygen.mock.pairings import arm as mock_arm
-from peppygen.paired_topics.arm import joint_states
-
-# What the node's paired() resolves to under the harness.
-assert mock_arm.peer_info().peer_link_id == mock_arm.PEER_LINK_ID
-
-# The direction the node consumes: publish as the peer.
-await h.mocks.pairings.arm.joint_states.publish(
-    joint_states.Message(positions=[0.0, 0.5, 1.0])
-)
-
-# The direction the node emits: receive as the peer.
-command = await h.mocks.pairings.arm.joint_commands.next()
-assert command.max_velocity == 0.5
-```
-  </TabItem>
-  <TabItem label="Rust">
-```rust
-use peppygen::mock::pairings::arm as mock_arm;
-use peppygen::paired_topics::arm::joint_states;
-
-// What the node's paired() resolves to under the harness.
-assert_eq!(mock_arm::peer_info().peer_link_id, mock_arm::PEER_LINK_ID);
-
-// The direction the node consumes: publish as the peer.
-mocks
-    .pairings
-    .arm
-    .joint_states
-    .publish(&joint_states::Message { positions: [0.0, 0.5, 1.0] })
-    .await?;
-
-// The direction the node emits: receive as the peer.
-let command = mocks
-    .pairings
-    .arm
-    .joint_commands
-    .next()
-    .await?
-    .expect("pairing subscription should be open");
-assert!((command.max_velocity - 0.5).abs() < f64::EPSILON);
-```
-  </TabItem>
-</Tabs>
-
-両方向ともペアリングの決定的な配送保証を備えています。消費方向の初回パブリッシュはノードのピン留め済みサブスクリプションを待機し、発行方向のサブスクリプションはノード起動前に開かれています。モックのサブスクリプションは[発行トピックのサブスクリプション](#emitted-topics)と同様に未読の最新メッセージを保持するため、テストが未読のまま放置してもモックのセッションを停滞させません。
-
-[マルチスロット](/ja/advanced_guides/two_way_contracts/)では設定で指定した順序のリストとしてメンバーごとに 1 つのモックが起動され、それぞれ独自のインスタンス ID と設定されたコピー名を持ちます。`peer_info_for(instance_id)` がノードの `peers()` に載るそのメンバーの `info` に対応し、ノードの `publish_to` は指定したモック 1 つだけに届きます。
-
-<Tabs>
-  <TabItem label="Python">
-```python
-async with harness.start(
-    setup, limbs_members={"left": "robot_a", "right": "robot_b"}
-) as h:
-    left, right = h.mocks.pairings.limbs
-    command = await left.joint_commands.next()
-```
-  </TabItem>
-  <TabItem label="Rust">
-```rust
-use peppygen::fixtures::harness::{Config, Harness, PeerMemberSpec};
-
-let config = Config {
-    limbs_members: vec![
-        PeerMemberSpec { instance_id: "left".into(), copy: Some("robot_a".into()) },
-        PeerMemberSpec { instance_id: "right".into(), copy: Some("robot_b".into()) },
-    ],
-    ..Config::default()
-};
-let (mut harness, mut mocks) = Harness::start_with(config, my_node::setup).await?;
-let command = mocks.pairings.limbs[0].joint_commands.next().await?;
-```
-  </TabItem>
-</Tabs>
-
-### 監視対象ソース [#observed-sources]
-
-[オブザーバースロット](/ja/advanced_guides/two_way_contracts/)のモックはソースとして振る舞います。ハーネスがスロットに注入した ID のもとで監視対象トピックをパブリッシュするため、ノードの `source()` / `sources()` アクセサと監視サブスクリプションから稼働中メンバーとして認識されます。
-
-<Tabs>
-  <TabItem label="Python">
-```python
-from peppygen.mock.observed import observed_arm as mock_arm
-from peppygen.paired_topics.observed_arm import joint_states
-
-# The node's source() resolves to the mock's seeded identity:
-assert joint_states.source(h.node_runner) == mock_arm.source()
-
-await h.mocks.observed.observed_arm.joint_states.publish(
-    joint_states.Message(positions=[0.0, 0.5, 1.0])
-)
-```
-  </TabItem>
-  <TabItem label="Rust">
-```rust
-use peppygen::mock::observed::observed_arm as mock_arm;
-use peppygen::paired_topics::observed_arm::joint_states;
-
-// The node's source() resolves to the mock's seeded identity:
-assert_eq!(
-    joint_states::source(harness.node_runner())?,
-    mock_arm::source()
-);
-
-mocks
-    .observed
-    .observed_arm
-    .joint_states
-    .publish(&joint_states::Message { positions: [0.0, 0.5, 1.0] })
-    .await?;
-```
-  </TabItem>
-</Tabs>
-
-マルチカーディナリティのオブザーバースロットは[設定](#configuration)で指定した数だけモックソースを起動します。それらはリスト（`h.mocks.observed.fleet_arms[0]` / `mocks.observed.fleet_arms[0]`）として渡され、それぞれ独自のインスタンス ID でパブリッシュし、ノードの `sources()` が返すのと同じ順序になります。
-
 ### 発行トピック [#emitted-topics]
 
 ハーネスは**ノード起動前に**ノードが発行するすべてのトピックをサブスクライブし、それらが可視になるまでバリア待機するため、`setup` がパブリッシュする最初のメッセージも競合なく捕捉します。各発行トピックは `harness.emitted` 上の型付きサブスクリプションとして利用できます。
@@ -698,6 +574,74 @@ assert_matches!(
 
 ゴールハンドルはデコード済みの受理応答（`accepted`、拒否時のアクション型付き `Failure` である `refusal`、型付きゴール応答 `data`）を保持し、`on_next_feedback` で型付きフィードバックを受信し、`get_result` で完了します（結果は completed、failed、cancelled、abandoned、expired のいずれかで、completed と cancelled には型付き結果ペイロード、failed には `Failure`、cancelled には理由が付きます）。`cancel_goal(timeout)` でキャンセルを要求すると、ノードのゴールハンドラー内の `cancel_signal` 経路を検証できます。
 
+### 名前付きエンドポイント [#named-endpoints]
+
+[名前付きエンドポイント](/ja/advanced_guides/named_endpoints/)を提供するノードのフィクスチャは、ハーネスの次の引数としてエンドポイントの名前を受け取ります。サブスクリプションを開くと、そのエンドポイントにモックのリーダーもリンクされるため、コンシューマーがリンクされている間だけ動作するデバイスも処理を実行します。
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.fixtures.emitted_topics.cameras import frames
+from peppygen.fixtures.exposed_services.cameras import set_exposure
+
+async with harness.start(setup) as h:
+    left = await frames.subscribe(h, "left")
+    right = await frames.subscribe(h, "right")
+    request = set_exposure.RequestData(seconds=0.02)
+    await set_exposure.poll(h, "left", request, timeout=5.0)
+
+    while (await left.next()).exposure != 0.02:
+        pass
+    assert (await right.next()).exposure == 0.01
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::fixtures::emitted_topics::cameras::frames;
+use peppygen::fixtures::exposed_services::cameras::set_exposure;
+
+let (harness, _mocks) = Harness::start(camera_rig::setup).await?;
+let mut left = frames::subscribe(&harness, "left").await?;
+let mut right = frames::subscribe(&harness, "right").await?;
+let request = set_exposure::RequestData { seconds: 0.02 };
+set_exposure::poll(&harness, "left", &request, Duration::from_secs(5)).await?;
+
+while left.next().await?.expect("a frame").exposure != 0.02 {}
+assert_eq!(right.next().await?.expect("a frame").exposure, 0.01);
+```
+  </TabItem>
+</Tabs>
+
+名前は `<endpoint>` の形式で、ロボットのパーツの場合は `<copy>.<endpoint>` です。テストは、ノードがエンドポイントを開く前でもサブスクライブできます。`harness.node_endpoint("cameras/left")` はエンドポイントの完全なアドレスを返すため、テストで比較したり、ほかの処理に渡したりできます。
+
+このようなエンドポイントのコンシューマーをテストする場合は、`<link_id>_targets` がリストの順序どおりに、ターゲットごとに 1 つのモックを起動します。複数のターゲットで同じインスタンスを指定することもできます。
+
+<Tabs>
+  <TabItem label="Python">
+```python
+targets = ["rig/cameras/left", "rig/cameras/right"]
+async with harness.start(setup, cameras_targets=targets) as h:
+    left, right = h.mocks.deps.cameras
+    request, responder = await left.set_exposure.next_request(timeout=5.0)
+    assert request.seconds == 0.02
+    await responder.respond()
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+let config = Config {
+    cameras_targets: vec!["rig/cameras/left".to_owned(), "rig/cameras/right".to_owned()],
+    ..Config::default()
+};
+let (harness, mut mocks) = Harness::start_with(config, camera_viewer::setup).await?;
+let left = &mut mocks.deps.cameras[0];
+let (request, responder) = left.set_exposure.next_request(Duration::from_secs(5)).await?;
+assert_eq!(request.seconds, 0.02);
+responder.respond().await?;
+```
+  </TabItem>
+</Tabs>
+
 ## プロデューサー喪失を決定的にテストする [#producer-loss-deterministically]
 
 各モックは 1 つのメッセージングセッションを所有しているため、`stop()` はプロデューサー全体の喪失を再現します。すべての宣言とセッションがまとめてドロップされ、ノードのサブスクリプションや呼び出しが監視している生存状態（liveliness）が解除されます。進行中のアクションゴールは先に解除処理されるため、ティアダウン時に**正常クローズが送信されることはありません**。これにより、ノードはプロデューサープロセスがゴール実行中に突然死んだ場合と完全に同じ事象を、曖昧なタイムアウト待ちなしに決定的に観測します。
@@ -769,8 +713,7 @@ async with harness.start(
     instance_id="my_test_node",       # explicit instead of generated
     clock="consumer",                 # the test supplies time; see "The clock"
     fleet_arms_instances=2,           # per multi-cardinality slot: mock count
-    # per zero_or_one dependency or observer slot: boot the slot
-    # empty, no mock started
+    # per zero_or_one slot: boot the slot empty, no mock started
     # <link_id>_vacant=True,
     node_dir="/path/to/node",         # see below
 ) as h:
@@ -788,8 +731,7 @@ let (mut harness, mut mocks) = Harness::start_with(
         // The test supplies time; see "The clock"
         clock: peppylib::testing::HarnessClock::Consumer,
         fleet_arms_instances: 2,
-        // per zero_or_one dependency or observer slot: boot the
-        // slot empty, no mock started
+        // per zero_or_one slot: boot the slot empty, no mock started
         // <link_id>_vacant: true,
         ..Config::default()
     },
@@ -803,12 +745,11 @@ let (mut harness, mut mocks) = Harness::start_with(
 - **`parameters`**：ノードの型付き `Parameters` です。未設定の場合はランチャー起動時と同様にスキーマのデフォルト値が適用されます（デフォルトのない必須パラメータがある場合は本番と同じく起動時エラーになります）。
 - **`instance_id`**：自動生成される一意な ID（`test-<pid>-<counter>`）を上書きします。ハーネス下のノードのワイヤー識別子は `("standalone-core", <instance_id>)` であり、`harness.node_producer_ref()` で取得できます。
 - **`clock`**：ノードが起動時に使用するクロックであり、デプロイメントの `framework.clock` やドメイン宣言のパブリッシャーに相当するテスト側設定です。`wall`（デフォルト）、テストが時刻を供給するシミュレーションドメインを読む `consumer`、ノード自身がドメインを供給する `publisher` のいずれかを指定します（[クロック](#the-clock)を参照）。
-- **`<link_id>_vacant`**（各 `zero_or_one` 依存・オブザーバースロット向け）：スロットを[空き指定](/ja/advanced_guides/topics/#dependency-cardinality)で起動します。モックは起動されず（モックフィールドは `None`）、ノードの `bound_producer()` / `source()` アクセサは `None` を返すため、このカーディナリティ特有の分岐をテストできます。
-- **`<link_id>_instances`**（各マルチカーディナリティ依存・オブザーバースロット向け）：起動するモックインスタンスの数を指定します。それぞれ独自のインスタンス ID を持ち、リストとして渡されます。デフォルトは `one_or_more` が 1、`zero_or_more` が 0 です。
-- **`<link_id>_instance_ids`**（同上）：各インスタンス ID を明示的に指定します（設定すると個数指定より優先されます）。`left_arm`/`right_gripper` のようにインスタンス名でプロデューサーを分類するノード（ヘルスモニターやソース名で四肢を命名するレコーダーなど）のテストで活用できます。
-- **`<link_id>_vacant`**（各 `zero_or_one` ペアリングスロット向け）：スロットを未ペアリング状態で起動します。ピアピンは注入されないため、ノードの `paired()` は `None`、`wait_paired()` は保留のままとなり、スロットへのパブリッシュはノーオペレーションになります。ピアモック自体は起動されますがそのサブスクリプションは沈黙し続ける（モックからのパブリッシュも届かない）ため、スロットの沈黙挙動を検証できます。`one` ペアリングスロットにはこの設定はありません。
-- **`<link_id>_instances`**（各マルチカーディナリティペアリングスロット向け）：スロットへペアリングするモックピアの数を指定します。それぞれ独自のインスタンス ID を持ち、コピー外としてリストで渡されます。デフォルトは `one_or_more` が 1、`zero_or_more` が 0 です。
-- **`<link_id>_members`**（同上）：各ピアのインスタンス ID と所属コピー名を明示的に指定します（設定すると個数指定より優先されます。Rust では `PeerMemberSpec` のリスト、Python ではインスタンス ID からコピー名または `None` への辞書）。コピー単位でペアをグループ化したりインスタンス名でピアを分類したりするノードのテストに使います。
+- **`<link_id>_vacant`**（各 `zero_or_one` スロット向け）：スロットを[空き指定](/ja/advanced_guides/topics/#dependency-cardinality)で起動します。モックは起動されず（モックフィールドは `None`）、ノードの `bound_producer()` アクセサは `None` を返すため、このカーディナリティ特有の分岐をテストできます。
+- **`<link_id>_instances`**（各マルチカーディナリティスロット向け）：起動するモックインスタンスの数を指定します。それぞれ独自のインスタンス ID を持ち、リストとして渡されます。デフォルトは `one_or_more` が 1、`zero_or_more` が 0 です。
+- **`<link_id>_instance_ids`**（ノードに対する各マルチカーディナリティスロット向け）：各インスタンス ID を明示的に指定します（設定すると個数指定より優先されます）。インスタンス名でプロデューサーを分類するノード（`left_arm`/`right_gripper` という ID をキーにレポートをまとめるヘルスモニターや、ソース名で四肢を命名するレコーダーなど）のテストで、ノードの分類処理が受け付ける ID をモックに持たせるために使います。
+- **`<link_id>_targets`**（各マルチカーディナリティコントラクトスロット向け）：プロデューサーがインスタンスのエンドポイントとなるコントラクトスロットで、同じ指定を行います。各要素は[リンクのターゲット](/ja/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint)として、`rig/cameras/left` のように、またはインスタンス ID だけで記述します。
+- **`<link_id>_target`**（プロデューサーを 1 つ受け取る各コントラクトスロット向け）：モックのターゲットを指定します。リンク先のエンドポイントの名前を読み取るノードのテストに使います。
 - **`node_dir`**（Python のみ）：自動探索でノードの `peppy.json5` が見つからない場合にそのディレクトリを指定します。ハーネスはまずカレント作業ディレクトリから上位へ辿って最も近い `peppy.json5` を探し、見つからなければ sync 時に埋め込まれた絶対ノードパスへフォールバックします。ノードディレクトリ内のどこから `pytest` を実行しても指定は不要ですが、移動済みのチェックアウトを別の作業ディレクトリから実行するテストランナーでは `node_dir` を明示してください。失敗時のエラーには 3 つの探索元すべてが表示されます（Rust では生成クレート自身のマニフェストディレクトリからコンパイル時に解決されるため不要です）。
 
 ## クロック [#the-clock]

@@ -26,26 +26,30 @@ peppy stack topics --json
 ## 테이블 읽기 [#reading-the-table]
 
 ```
-┌───────────────────────┬──────────┬───────────┬──────────┬────────────┬──────────┬──────┬─────────┬────────┬────────┬────────┬───────────┐
-│ TOPIC                 │ FROM     │ TO        │ DECLARED │ PUBLISHED  │ RECEIVED │ LOST │ DROPPED │ P50    │ P90    │ MEAN   │ CLOCK     │
-├───────────────────────┼──────────┼───────────┼──────────┼────────────┼──────────┼──────┼─────────┼────────┼────────┼────────┼───────────┤
-│ frames                │ camera_1 │ arm_1     │ -        │ 30 Hz      │ 29.5 Hz  │ 7    │ 3       │ 1.50ms │ 3.00ms │ 1.55ms │ corrected │
-│                       │ @core_b  │ @core_a   │          │            │          │      │         │        │        │        │ ±40µs     │
-│ joint_state           │ arm_1    │ planner_1 │ 100 Hz   │ 31.2 Hz    │ 31.2 Hz  │ 0    │ 0       │ 210µs  │ 420µs  │ 260µs  │ same-host │
-│ (contract arm:v1)     │ @core_a  │ @core_a   │          │ below rate │          │      │         │        │        │        │           │
-│ joint_state           │ arm_1    │ viewer_1  │ 100 Hz   │ 31.2 Hz    │ 31.1 Hz  │ 2    │ 0       │ -      │ -      │ -      │ flagged   │
-│ (contract arm:v1)     │ @core_a  │ @core_b   │          │ below rate │          │      │         │        │        │        │           │
-│ state                 │ arm_1    │ -         │ 250 Hz   │ -          │ -        │ -    │ -       │ -      │ -      │ -      │ -         │
-│ (pairing arm_link:v1) │ @core_a  │           │          │            │          │      │         │        │        │        │           │
-│ to leader_1@core_b    │          │           │          │            │          │      │         │        │        │        │           │
-└───────────────────────┴──────────┴───────────┴──────────┴────────────┴──────────┴──────┴─────────┴────────┴────────┴────────┴───────────┘
+┌────────────────────────┬──────────┬───────────┬──────────┬────────────┬──────────┬──────┬─────────┬────────┬────────┬────────┬───────────┐
+│ TOPIC                  │ FROM     │ TO        │ DECLARED │ PUBLISHED  │ RECEIVED │ LOST │ DROPPED │ P50    │ P90    │ MEAN   │ CLOCK     │
+├────────────────────────┼──────────┼───────────┼──────────┼────────────┼──────────┼──────┼─────────┼────────┼────────┼────────┼───────────┤
+│ frames                 │ camera_1 │ arm_1     │ -        │ 30 Hz      │ 29.5 Hz  │ 7    │ 3       │ 1.50ms │ 3.00ms │ 1.55ms │ corrected │
+│                        │ @core_b  │ @core_a   │          │            │          │      │         │        │        │        │ ±40µs     │
+│ joint_commands         │ leader_1 │ arm_1     │ 100 Hz   │ 100 Hz     │ 100 Hz   │ 0    │ 0       │ 1.20ms │ 2.10ms │ 1.30ms │ corrected │
+│ (contract arm_link:v1) │ @core_b  │ @core_a   │          │            │          │      │         │        │        │        │ ±40µs     │
+│ to arm_1/joints@core_a │          │           │          │            │          │      │         │        │        │        │           │
+│ joint_state            │ arm_1    │ planner_1 │ 100 Hz   │ 31.2 Hz    │ 31.2 Hz  │ 0    │ 0       │ 210µs  │ 420µs  │ 260µs  │ same-host │
+│ (contract arm:v1)      │ @core_a  │ @core_a   │          │ below rate │          │      │         │        │        │        │           │
+│ on state_out           │          │           │          │            │          │      │         │        │        │        │           │
+│ joint_state            │ arm_1    │ viewer_1  │ 100 Hz   │ 31.2 Hz    │ 31.1 Hz  │ 2    │ 0       │ -      │ -      │ -      │ flagged   │
+│ (contract arm:v1)      │ @core_a  │ @core_b   │          │ below rate │          │      │         │        │        │        │           │
+│ on state_out           │          │           │          │            │          │      │         │        │        │        │           │
+│ wrench                 │ arm_1    │ -         │ 500 Hz   │ 499 Hz     │ -        │ -    │ -       │ -      │ -      │ -      │ -         │
+│                        │ @core_a  │           │          │            │          │      │         │        │        │        │           │
+└────────────────────────┴──────────┴───────────┴──────────┴────────────┴──────────┴──────┴─────────┴────────┴────────┴────────┴───────────┘
 
 flagged: joint_state (contract arm:v1) from arm_1@core_a to viewer_1@core_b: some delivery times are below zero or above 5 s after the correction: the clocks of the producer and of the subscriber are too far apart; synchronize them with PTP or NTP
 ```
 
-토픽은 이를 수신하는 인스턴스마다 한 행씩 표시되며, 수신하는 인스턴스가 없으면 `TO`가 `-`인 행 하나가 표시됩니다. 행은 토픽 이름순으로 정렬됩니다. 서브스크라이버는 중지되었거나 머신과 함께 페더레이션을 떠난 프로듀서의 카운터도 보관하지만, 테이블에는 코어 노드의 데몬에서 여전히 실행 중인 프로듀서가 있는 행만 표시됩니다.
+토픽은 이를 수신하는 인스턴스마다 한 행씩 표시되며, 수신하는 인스턴스가 없으면 `TO`가 `-`인 행 하나가 표시됩니다. [이름 있는 엔드포인트](/ko/advanced_guides/named_endpoints/)의 토픽은 컨슈머가 그 엔드포인트에 연결되어 있는 동안에만 행이 표시됩니다. 행은 토픽 이름순으로 정렬됩니다. 서브스크라이버는 중지되었거나 머신과 함께 페더레이션을 떠난 프로듀서의 카운터도 보관하지만, 테이블에는 코어 노드의 데몬에서 여전히 실행 중인 프로듀서가 있는 행만 표시됩니다.
 
-- **`TOPIC`**: 토픽 이름입니다. [컨트랙트](/ko/advanced_guides/contract_implementation/)나 [페어링](/ko/advanced_guides/two_way_contracts/)의 토픽은 둘째 줄에 해당 문서를 표시하고, 페어링 토픽은 셋째 줄에 대상 피어를 표시합니다. 토픽이 선언된 발행률 미만인 동안에는 이름이 노란색으로 표시됩니다.
+- **`TOPIC`**: 토픽 이름입니다. [컨트랙트](/ko/advanced_guides/contract_implementation/)의 토픽은 둘째 줄에 컨트랙트 이름을 표시합니다. 셋째 줄에는 구현자의 토픽이면 토픽이 발행되는 엔드포인트를 `on` 뒤에, [양방향 컨트랙트](/ko/advanced_guides/two_way_contracts/)의 명령이면 명령을 받는 디바이스를 `to` 뒤에 표시합니다. 토픽이 선언된 발행률 미만인 동안에는 이름이 노란색으로 표시됩니다.
 - **`FROM`** / **`TO`**: 토픽을 발행하는 인스턴스와 수신하는 인스턴스를 각각의 코어 노드와 함께 표시합니다.
 - **`DECLARED`**: 토픽이 유지해야 하는 발행률입니다([토픽 발행률 선언](#declaring-the-rate-of-a-topic) 참고). 선언이 없으면 `-`입니다.
 - **`PUBLISHED`**: 프로듀서가 발행 중인 속도입니다. 선언된 발행률 미만인 토픽은 아래에 `below rate`가 표시됩니다.
@@ -81,12 +85,12 @@ interfaces: {
 },
 ```
 
-[컨트랙트](/ko/advanced_guides/contract_implementation/#1-the-contract-document)와 [페어링](/ko/advanced_guides/two_way_contracts/)도 동일한 방식으로 `topics` 목록의 각 토픽에 `rate_hz`를 선언할 수 있으며, 그러면 해당 토픽을 발행하는 모든 노드가 그 발행률을 따릅니다.
+[컨트랙트](/ko/advanced_guides/contract_implementation/#1-the-contract-document)도 동일한 방식으로 `topics` 목록의 토픽에 발행률을 선언하며, 그러면 해당 토픽을 발행하는 모든 노드가 그 발행률을 따릅니다.
 
-발행률이 장치나 배포 환경에 따라 달라지는 경우, 다음 세 위치가 약한 우선순위부터 강한 우선순위 순으로 문서의 발행률을 덮어쓸 수 있습니다.
+발행률이 디바이스나 배포 환경에 따라 달라지는 경우, 다음 세 곳에서 발행률을 지정할 수 있습니다. 우선순위가 낮은 것부터 높은 것 순입니다.
 
-1. **컨트랙트 또는 페어링 문서**: 토픽의 `rate_hz`.
-2. **노드**: `topics.emits` 항목의 `rate_hz`. 컨트랙트나 페어링 항목에서는 `link_id`와 `name` 옆에 적습니다(`{ link_id: "arm", name: "joint_state", rate_hz: 250 }`).
+1. **컨트랙트**: 토픽의 `rate_hz`.
+2. **노드**: `topics.emits` 항목의 `rate_hz`. 컨트랙트 항목에서는 `link_id`와 `name` 옆에 적습니다(`{ link_id: "arm", name: "joint_state", rate_hz: 250 }`).
 3. **런처**: 인스턴스의 [`framework.topic_rates`](/ko/guides/launch_files/#framework-optional).
 
 발행률을 [파라미터](/ko/reference/parameters/)로 받는 노드의 경우 `topics.emits` 항목의 `rate_hz`에 숫자 대신 노드 파라미터 참조 `"${parameters:<path>}"`를 쓸 수 있습니다.
@@ -102,7 +106,7 @@ execution: {
 },
 ```
 
-해당 파라미터는 노드의 숫자형 파라미터여야 하며 `peppy node add`가 이를 검사합니다. 그러면 각 인스턴스는 자신의 파라미터 값이 지정하는 발행률을 사용합니다. "가능한 한 빠르게"를 뜻하는 `0`처럼 유효한 발행률이 아닌 값을 가진 인스턴스의 경우 노드 항목은 발행률을 지정하지 않은 것으로 처리됩니다. 이 경우 런처가 지정한 발행률을 따르고, 그것도 없으면 컨트랙트나 페어링의 발행률을 따르며, 어느 곳에도 지정이 없으면 선언된 발행률이 없는 상태가 됩니다.
+해당 파라미터는 노드의 숫자형 파라미터여야 하며 `peppy node add`가 이를 검사합니다. 그러면 각 인스턴스는 자신의 파라미터 값이 지정하는 발행률을 사용합니다. "가능한 한 빠르게"를 뜻하는 `0`처럼 유효한 발행률이 아닌 값을 가진 인스턴스의 경우 노드 항목은 발행률을 지정하지 않은 것으로 처리됩니다. 이 경우 런처가 지정한 발행률을 따르고, 그것도 없으면 컨트랙트의 발행률을 따르며, 어느 곳에도 지정이 없으면 선언된 발행률이 없는 상태가 됩니다.
 
 런처는 인스턴스의 `framework` 안에 토픽별 발행률을 지정합니다. 각 항목에는 토픽 `name`, 해당 `topics.emits` 항목에 `link_id`가 있다면 그 `link_id`, 그리고 숫자로 된 `rate_hz`를 적습니다.
 
@@ -129,20 +133,20 @@ instances: [
 - 선언된 발행률의 **75 % 미만**이면 토픽에 플래그가 설정됩니다.
 - **85 % 이상**으로 회복되면 플래그가 해제됩니다. 두 임계값 사이의 간격은 경계 부근에서 머무는 토픽이 매 측정마다 상태를 반복 전환하지 않도록 막아줍니다.
 - **시작 시점**에는 데몬이 한 윈도우(5초 또는 선언된 발행률 기준 5개 메시지 시간 중 더 긴 값) 동안 토픽을 관찰하기 전까지 판정하지 않습니다. 아무 메시지도 발행하지 않는 토픽은 그 이후 0 Hz로 판정되어 플래그가 설정됩니다.
-- **[양방향 컨트랙트](/ko/advanced_guides/two_way_contracts/)의 명령**은 라이터(writer)의 슬롯에 연결된 장치별로 따로 판정합니다. `on_demand` 라이터의 명령은 측정만 하고 판정하지 않습니다. 이런 라이터는 턴(turn)과 턴 사이에는 아무것도 보내지 않으며, 턴 중에도 아무것도 보내지 않을 수 있기 때문입니다.
-- **페어링 토픽**은 슬롯에 피어가 연결되어 있는 동안에만 각 피어별로 따로 판정합니다. 피어가 없으면 발행할 대상이 없기 때문입니다. 플래그가 설정된 토픽의 피어가 떠나면 더 이상 판정하지 않으며 인스턴스의 플래그 토픽 목록에서도 제거됩니다.
+- **[양방향 컨트랙트](/ko/advanced_guides/two_way_contracts/)의 명령**은 라이터(writer)의 슬롯에 연결된 디바이스별로 따로 판정합니다. 슬롯에 디바이스가 없으면 라이터가 발행할 대상이 없습니다. 플래그된 명령의 디바이스가 슬롯을 떠나면 그 명령은 더 이상 판정하지 않으며 인스턴스의 플래그된 토픽 목록에서도 제거됩니다. `on_demand` 라이터의 명령은 측정만 하고 판정하지 않습니다. 이런 라이터는 턴(turn)과 턴 사이에는 아무것도 보내지 않으며, 턴 중에도 아무것도 보내지 않을 수 있기 때문입니다.
+- **[이름 있는 엔드포인트](/ko/advanced_guides/named_endpoints/)의 토픽**은 컨슈머가 해당 엔드포인트에 연결되어 있는 동안에만 엔드포인트별로 따로 관찰하고 판정합니다. 이름 있는 엔드포인트는 `cardinality`가 `one_or_more` 또는 `zero_or_more`인 `implements` 슬롯이 제공합니다. 링크가 없으면 노드가 그 엔드포인트에 발행할 필요가 없으므로 토픽에 플래그가 설정되지 않습니다. 플래그된 토픽의 마지막 컨슈머가 엔드포인트를 떠나면 그 토픽은 더 이상 판정하지 않으며 인스턴스의 플래그된 토픽 목록에서도 제거됩니다.
 - **중지 중인 인스턴스**는 중지가 시작되는 순간부터 더 이상 판정하지 않습니다. 종료 중인 노드는 더 이상 발행하지 않기 때문입니다. 실행 중인 프로세스가 없는 인스턴스에는 플래그된 토픽이 없습니다.
 
 플래그된 토픽은 다음 세 곳에 표시됩니다.
 
 - `peppy stack topics`는 토픽 이름을 노란색으로 표시하고 발행률 아래에 `below rate`를 출력합니다.
 - `peppy stack list`는 [`HEALTH`](/ko/guides/node_stack/#instance-health-and-lifecycle) 열에 해당 인스턴스를 `degraded`로 표시하고 `Flagged topics` 아래에 토픽을 나열합니다. `peppy node info`도 동일합니다. 헬스 체크에 응답하지 않는 인스턴스는 플래그된 토픽 없이 `unhealthy`로 표시됩니다.
-- 스택 로그에는 토픽이 발행률 아래로 떨어질 때 경고([OpenTelemetry 로그 내보내기](/ko/advanced_guides/opentelemetry/)에서는 warning으로 전송됨)가 한 줄 기록되고, 회복되거나 플래그된 페어링 토픽의 피어가 떠날 때 정보 로그가 한 줄 기록됩니다.
+- 스택 로그에는 토픽이 발행률 아래로 떨어질 때 경고([OpenTelemetry 로그 내보내기](/ko/advanced_guides/opentelemetry/)에서는 warning으로 전송됨)가 한 줄 기록되고, 토픽이 회복되거나 수신 대상이 떠날 때(플래그된 명령의 디바이스, 또는 플래그된 토픽의 이름 있는 엔드포인트에 연결된 마지막 컨슈머) 정보 로그가 한 줄 기록됩니다.
 
   ```
-  Instance 'arm_1' of node 'arm_driver:v1' publishes topic `joint_state (contract arm:v1)` at 31.2 Hz, below 75 % of its declared rate of 100 Hz
-  Instance 'arm_1' of node 'arm_driver:v1' publishes topic `joint_state (contract arm:v1)` at 98.7 Hz, back at 85 % or more of its declared rate of 100 Hz
-  Instance 'arm_1' of node 'arm_driver:v1' publishes topic `state (pairing arm_link:v1) to leader_1@core_b` no more: its recipient left while the topic was below its declared rate of 250 Hz
+  Instance 'arm_1' of node 'arm_driver:v1' publishes topic `joint_state (contract arm:v1) on state_out` at 31.2 Hz, below 75 % of its declared rate of 100 Hz
+  Instance 'arm_1' of node 'arm_driver:v1' publishes topic `joint_state (contract arm:v1) on state_out` at 98.7 Hz, back at 85 % or more of its declared rate of 100 Hz
+  Instance 'leader_1' of node 'arm_controller:v1' publishes topic `joint_commands (contract arm_link:v1) to arm_1/joints@core_a` no more: its recipient left while the topic was below its declared rate of 100 Hz
   ```
 
 느린 토픽은 다른 동작을 바꾸지 않습니다. 인스턴스의 헬스 체크는 별개로 유지됩니다. `degraded` 상태의 인스턴스는 살아 있으며 헬스 체크에 응답하고, 데몬은 토픽 발행률 때문에 인스턴스를 종료하거나 재시작하지 않습니다.
@@ -194,13 +198,13 @@ instances: [
     {
       "topic": "joint_state",
       "owner": { "kind": "contract", "name": "arm", "tag": "v1" },
-      "key_expr": "*/core_a/*/arm_1/topic/contract/arm/v1/_/joint_state",
-      "from": { "core_node": "core_a", "instance_id": "arm_1" },
+      "key_expr": "*/core_a/*/arm_1/topic/contract/arm/v1/state_out/joint_state",
+      "from": { "core_node": "core_a", "instance_id": "arm_1", "endpoint": "state_out" },
       "publisher": {
         "core_node": "core_a",
         "instance_id": "arm_1",
         "node": "arm_driver:v1",
-        "to_peer": null,
+        "to_device": null,
         "published": 4200,
         "rate_hz": 31.24,
         "declared_hz": 100.0,
@@ -234,7 +238,7 @@ instances: [
 }
 ```
 
-- **`topics`**: 토픽이 발행되는 각 키당 항목 하나로, `publisher`와 `subscribers` 목록을 담습니다. `owner.kind`는 `node`, `contract`, `pairing` 중 하나입니다. 프로듀서가 응답하지 않은 코어 노드에서 실행 중이거나 `--core-node` 등으로 질의하지 않은 코어 노드에 있다면 `publisher`는 `null`입니다.
+- **`topics`**: 토픽이 발행되는 각 키당 항목 하나로, `publisher`와 `subscribers` 목록을 담습니다. `owner.kind`는 `node` 또는 `contract`입니다. `from.endpoint`는 프로듀서가 컨트랙트의 토픽을 발행하는 엔드포인트로, 슬롯이거나 `cameras/left`처럼 슬롯의 [이름 있는 엔드포인트 하나](/ko/advanced_guides/named_endpoints/)입니다. 컨트랙트에 속하지 않은 토픽과 명령에서는 `null`입니다. `publisher.to_device`는 명령을 받는 디바이스이며, 다른 모든 토픽에서는 `null`입니다. 프로듀서가 응답하지 않은 코어 노드에서 실행 중이거나, `--core-node`를 지정했을 때처럼 질의 대상이 아닌 코어 노드에서 실행 중이면 `publisher`는 `null`입니다.
 - **`publisher.state`**: 선언된 발행률이 없으면 `unchecked`, 데몬이 아직 한 윈도우 동안 관찰하지 못했으면 `pending`, 그 이후에는 `on-rate` 또는 `below-rate`입니다. `below-rate`일 때 `flagged`가 `true`입니다. `published`와 `received`는 메시지 개수이며, 테이블에 `-`로 표시되는 동안 `rate_hz`는 `null`입니다.
 - **`delivery.clock`**: `CLOCK` 열에 대응하는 `no-sample`, `same-host`, `corrected`, `flagged` 중 하나입니다. 시간 값은 나노초 단위이며 지연 시간이 없으면 `null`입니다. `corrected`에는 `uncertainty_ns`가, `flagged`에는 `note`가 설정됩니다.
 - **`unmeasured`**: 측정을 제공하지 않은 인스턴스 목록으로, 각각 `reason`을 포함합니다.

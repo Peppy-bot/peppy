@@ -312,7 +312,7 @@ A topic can declare the rate it must hold, as `rate_hz`. While an instance is `r
 Flagged topics
 
   arm_inst
-    joint_state (contract arm:v1) at 31.2 Hz, declared 100 Hz
+    joint_state (contract arm:v1) on state_out at 31.2 Hz, declared 100 Hz
 ```
 
 A `degraded` instance is never killed or restarted for it: the rate of a topic and the health checks are apart, and an instance that answers no health check shows as `unhealthy` whatever its topics do. [`peppy node info`](#inspecting-a-node-with-peppy-node-info) shows the same health, with one `below rate:` line under the instance for each of these topics. `peppy stack list --json` gives each instance its `health` (`healthy`, `not_ready`, `degraded` or `unhealthy`, or `null` with no process), beside `healthy`, the result of its health checks alone, its `unready_links`, each with `link_id` and `reason`, and its `flagged_topics`, each with `topic`, `declared_hz` and `measured_hz`.

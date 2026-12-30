@@ -204,7 +204,7 @@ $ peppy stack list
 └───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-この出力から、すべてのノードが依存関係とともにスタックへ追加されたことが分かります。エンドポイントを提供するインスタンスがある場合は、バインディング表の後に `Instance endpoints` テーブルが表示され、URL ごとに `KIND` と `LABEL` が 1 行ずつ並びます。`Instance bindings` テーブルではインスタンスごとの詳細を確認でき、コンシューマー（`fake_robot_brain`、`fake_video_reconstruction`）には解決済みの `depends_on` スロットが、スロットを宣言しないプロデューサー（`fake_openarm01_controller`、`fake_uvc_camera`）とコアノードには `(none)` が表示されます。解決済みバインディングは選択されたプロデューサーをリンク ID 順に `instance_id@core_node` として表示します。複数カーディナリティのスロットはプラン順に全メンバーを列挙し、空スロット（何もバインドしていない `zero_or_more` スロット、または空宣言された `zero_or_one` スロット）は `(empty set)` と表示されます。宣言されたすべてのプロデューサースロット（`depends_on.nodes` / `depends_on.contracts`）はバインドされているか、マニフェストで `cardinality: "zero_or_one"` が宣言されている場合は [`vacant`](#links-optional) を明示する必要があります。完全に省略できるのは `zero_or_more` スロットだけであり、それ以外のスロットを省略したランチャーは検証時に拒否されます（[依存関係のカーディナリティ](/ja/advanced_guides/topics/#dependency-cardinality)を参照）。ペアリングスロットとオブザーバースロットも同様のルールに従い、参加者スロットはペアリング、オブザーバースロットはリンクを行うか、`cardinality: "zero_or_one"` の場合は vacant を宣言します（`zero_or_more` の場合は省略が空集合を意味します）。また、テーブルの上部にはこのスタックを生成した起動とそのコーディネーターを示す `Slice of launch ...` 行も表示されます。
+この出力から、すべてのノードが依存関係とともにスタックへ追加されたことが分かります。エンドポイントを提供するインスタンスがある場合は、バインディング表の後に `Instance endpoints` テーブルが表示され、URL ごとに `KIND` と `LABEL` が 1 行ずつ並びます。`Instance bindings` テーブルではインスタンスごとの詳細を確認でき、コンシューマー（`fake_robot_brain`、`fake_video_reconstruction`）には解決済みの `depends_on` スロットが、スロットを宣言しないプロデューサー（`fake_openarm01_controller`、`fake_uvc_camera`）とコアノードには `(none)` が表示されます。解決済みバインディングは選択されたプロデューサーをリンク ID 順に `instance_id@core_node` として表示します。複数カーディナリティのスロットはプラン順に全メンバーを列挙し、空スロット（何もバインドしていない `zero_or_more` スロット、または空宣言された `zero_or_one` スロット）は `(empty set)` と表示されます。宣言されたすべてのプロデューサースロット（`depends_on.nodes` / `depends_on.contracts`）はバインドされているか、マニフェストで `cardinality: "zero_or_one"` が宣言されている場合は [`vacant`](#links-optional) を明示する必要があります。完全に省略できるのは `zero_or_more` スロットだけであり、それ以外のスロットを省略したランチャーは検証時に拒否されます（[依存関係のカーディナリティ](/ja/advanced_guides/topics/#dependency-cardinality)を参照）。また、テーブルの上部にはこのスタックを生成した起動とそのコーディネーターを示す `Slice of launch ...` 行も表示されます。
 
 ## インスタンス属性 [#instance-attributes]
 
@@ -306,7 +306,7 @@ instances: [
 エントリーは稼働中のスタックに触れる前、ランチャーファイルの読み込み時に検証されます。
 
 - **名前**：シェルの識別子である必要があります（先頭は英字または `_`、以降は英字、数字、`_`）。`ESP32_DEVICE` は有効ですが、`esp32-device` は不可です。
-- **値**：英字、数字、および `` _ - . / : , = @ + % `` のみを含められます。空白、クォート、シェルメタ文字（`;`、`$`、`` ` ``、`|` など）は拒否されるため、`"--flag other"` のような値は別の方法（通常は [`arguments`](#arguments-optional)）で渡す必要があります。
+- **値**：英字、数字、および `` _ - . / : , = @ + % `` のみを含められます。空白、クォート、シェルメタ文字（`;`、`$`、`` ` ``、`|` など）は拒否されるため、`"--flag other"` のような値は別の方法（通常は[引数](#arguments-optional)）で渡す必要があります。
 - **インジェクションの恐れがある名前**：動的リンカーやシェルのフック変数（`LD_PRELOAD`、`LD_LIBRARY_PATH`、`DYLD_INSERT_LIBRARIES`、`BASH_ENV`、`IFS` および同種の変数）は無条件で拒否されます。
 
 :::note
@@ -445,7 +445,7 @@ the join needs `TOOL_KEY`, and the launch of the stack did not hold it, or held 
 
 - `clock`：このインスタンスが参照するタイムライン（`wall`、または [`framework.clocks`](#clock-domains) で宣言されたドメイン）。デフォルトは `wall` です。すでにドメインのパブリッシャーとして宣言されているインスタンスでは省略してください。[システムクロック](/ja/advanced_guides/system_clock/#clock-domains)を参照。
 - `restart`：インスタンスが終了したときやヘルスチェックに応答しなくなったときのデーモンの挙動（`"never"`、`"on_failure"`、`"always"`、または `{ policy, max_restarts }`）。ノードの `framework.restart` およびランチャールートの設定を上書きします。[再起動ポリシー](#restart-policy)を参照。
-- `topic_rates`：このインスタンスがトピックをパブリッシュする際に維持すべきレート。トピックごとに `{ name, rate_hz }` エントリーを指定し、コントラクトやペアリング由来のトピックには `topics.emits` エントリーの `link_id` を含めます。各レートはノード・コントラクト・ペアリング側の宣言を上書きし、下回った場合はデーモンがフラグを立てます。ノードが配信しないトピックへのレート指定は起動時に拒否されます。[トピックの配信レートを宣言する](/ja/advanced_guides/stack_topics/#declaring-the-rate-of-a-topic)を参照。
+- `topic_rates`：このインスタンスがトピックをパブリッシュする際に維持すべきレート。トピックごとに `{ name, rate_hz }` エントリーを指定し、コントラクト由来のトピックには `topics.emits` エントリーの `link_id` を含めます。各レートはノードまたはコントラクト側の宣言を上書きし、下回った場合はデーモンがフラグを立てます。ノードが配信しないトピックへのレート指定は起動時に拒否されます。[トピックの配信レートを宣言する](/ja/advanced_guides/stack_topics/#declaring-the-rate-of-a-topic)を参照。
 
 `framework` 内に未知のキーがあると検証が即座に失敗します。
 
@@ -457,9 +457,9 @@ the join needs `TOOL_KEY`, and the launch of the stack did not hold it, or held 
 
 ノードが宣言したすべての `depends_on` スロットを `link_id` をキーとして配線します。
 
-- **プロデューサースロット**（`depends_on.nodes` / `depends_on.contracts`）：接続先プロデューサーのインスタンス ID（`one` / `zero_or_one` ならスカラー、`one_or_more` / `zero_or_more` なら配列）。[プロデューサーへコマンドを送る](/ja/advanced_guides/two_way_contracts/)スロットも同じ方法でリンクします。1 つのプロデューサーに対して互いに両立しない 2 つのライターがある場合、起動は拒否されます。
-- **ペアリング参加者スロット**（`depends_on.pairings`）：ピアインスタンス ID を `"<peer>"` 形式で指定（ピア側に該当スロットが複数ある場合は `"<peer>/<peer_link_id>"`）。カーディナリティに応じてスカラーまたは配列にします。
-- **オブザーバースロット**（`depends_on.pairing_observers`）：観測元インスタンス ID を `"<source>"` または `"<source>/<source_link_id>"` で指定（カーディナリティに応じてスカラーまたは配列、順序は保持されます）。
+- **ターゲット**：接続先プロデューサーのインスタンス ID（`one` / `zero_or_one` ならスカラー、`one_or_more` / `zero_or_more` なら配列）。コントラクトスロットでは、複数のスロットでコントラクトを実装するインスタンス向けの `"<instance>/<slot>"` と、スロットの[複数の名前付きエンドポイントの 1 つ](/ja/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint)を指す `"<instance>/<slot>/<endpoint>"` も指定できます。
+- **順序**：複数カーディナリティのスロットでは、配列の順序が保持されます。
+- **ライター**：[プロデューサーへコマンドを送る](/ja/advanced_guides/two_way_contracts/)スロットも同じ方法でリンクします。1 つのプロデューサーに対して互いに両立しない 2 つのライターがある場合、起動は拒否されます。
 
 **意図的な空スロット（vacant）**：スロットを意図的に空のままにするには `{ vacant: "<reason>" }` と記述します。空スロットは双方の合意が必要です。
 
@@ -475,13 +475,11 @@ the join needs `TOOL_KEY`, and the launch of the stack did not hold it, or held 
     {
       instance_id: "rec_1",
       links: {
-        // Producer slots: `storage` is `one`, `cameras` is multi-cardinality.
+        // `storage` is `one`, `cameras` is multi-cardinality.
         storage: "disk_1",
         cameras: ["cam_left", "cam_right"],
-        // Participant slot: `/<peer_link_id>` disambiguates when the peer has several slots.
-        arm: "arm_1/limb",
-        // Observer slot: scalar or array matching cardinality.
-        watch: "ctrl_1",
+        // `/<slot>`: the backbone implements the contract once for each arm.
+        arm: "backbone_1/left_arm",
         // Deliberately empty `zero_or_one` slot with reason.
         gripper: { vacant: "bench rig: no gripper on this frame" },
       },
@@ -496,11 +494,11 @@ the join needs `TOOL_KEY`, and the launch of the stack did not hold it, or held 
 instances: [
   {
     instance_id: "backbone_governed",
-    links: { leader_left_arm: "commander_inst/left_arm" },
+    links: { collision_ctrl: "commander_inst" },
   },
   {
     instance_id: "backbone_monitor",
-    links: { leader_left_arm: { vacant: "monitor rig: nothing commands this backbone" } },
+    links: { collision_ctrl: { vacant: "monitor rig: nothing sets the governor of this backbone" } },
   },
 ]
 ```
@@ -587,7 +585,7 @@ interfaces: {
 
 ランチャーの宣言と、選択によって取り込まれたすべての[フラグメント](#fragments-splitting-a-launcher-across-files)の宣言はマージされます。同一の宣言は合意とみなされ、同じ名前に異なる宣言がある場合は両方のドキュメント名を示して拒否されます。選択されなかったフラグメントは何も寄与しません。[コピー](#copies)はスタックが宣言するドメインをそのままの名前でバインドします。
 
-すべてのプロデューサーバインディング、ペアリング、オブザーベーションは同じクロックを読む 2 つのインスタンス同士を接続するため、異なるドメイン上のインスタンス同士を配線するランチャーは起動開始前に拒否されます。詳細は[システムクロック](/ja/advanced_guides/system_clock/#clock-domains)を参照してください。
+すべてのリンクは同じクロックを読む 2 つのインスタンス同士を接続するため、異なるドメイン上のインスタンス同士を配線するランチャーは起動開始前に拒否されます。詳細は[システムクロック](/ja/advanced_guides/system_clock/#clock-domains)を参照してください。
 
 ランチャーの `framework` には `restart` も指定でき、インスタンスエントリーやノード側で指定がない全インスタンスのデフォルトポリシーになります。フラグメントはルートに再起動ポリシーを書けず、インスタンスエントリーまたは調整の `set_framework` で設定します。
 
@@ -627,7 +625,7 @@ peppy node run wrist_camera:v1 -i wrist_cam_inst --restart on_failure --max-rest
 **再起動の挙動：**
 
 - **初回の `running` 到達後のみ有効**：初回の起動に失敗した場合は、通常どおり `peppy stack launch` や `peppy node run` が失敗します。
-- **同一のアイデンティティと配線**：各再起動では同じ `instance_id`、同じ引数・環境変数・クロック・コアノード・スロット・ペアリング・オブザーベーションで新しいプロセスを起動します。コンシューマーは自動的に再びデータを受信し始めます。クラッシュ時にはシャットダウンフックが実行されないため、ハードウェアを有効化する前に安全な状態へリセットするよう `setup` を実装してください。
+- **同一のアイデンティティと配線**：各再起動では同じ `instance_id`、同じ引数・環境変数・クロック・コアノード・リンクで新しいプロセスを起動します。コンシューマーは自動的に再びデータを受信し始めます。クラッシュ時にはシャットダウンフックが実行されないため、ハードウェアを有効化する前に安全な状態へリセットするよう `setup` を実装してください。
 - **指数バックオフ**：待機時間は **1 秒**から始まり、連続する終了または起動失敗のたびに倍増して最大 **60 秒**になります。**2 分間以上**安定して稼働すると、バックオフは 1 秒に、試行回数は 1 にリセットされます（ヘルス監視による強制停止では、最後にヘルスチェックへ応答した時点までしか稼働時間として数えないため、ハングを繰り返すノードも確実に `max_restarts` に到達します）。
 - **ログと確認**：プロセスごとに専用の実行ログ（`<instance_id>_<timestamp>.log`）が作成され、再起動後のログには試行回数と前回のログパスが記録されます。`peppy stack list` には `restarting` と `RESTARTS` 回数が、`peppy node info` には試行回数・前回の終了理由・次回起動時刻が表示され、`peppy stack resolve` は各インスタンスの有効なポリシーと設定元を出力します。
 - **他コマンドとの相互作用**：明示的な停止・置換コマンド（`peppy node stop`、`node remove`、`node add`、`stack reset`、`stack remove`、`stack launch`、デーモン終了）は待機中の再起動をキャンセルします。再起動の起動処理が実際に進行している間（準備完了タイムアウト最大 10 分）、同じデーモン上のスタックコマンドは再起動中のインスタンス名と停止方法を示して `busy` を返します。`peppy node remove` はインスタンス停止中に待機中の再起動を一時停止します。もしインスタンスが起動処理の途中だった場合は、完了後に `peppy node remove <name>:<tag> --stop-instances` を再実行してください。`peppy stack join` は稼働中インスタンスの再起動ポリシー変更や、`restarting` 状態のインスタンスのスロットへのメンバー追加を拒否します。
@@ -645,10 +643,10 @@ peppy node run wrist_camera:v1 -i wrist_cam_inst --restart on_failure --max-rest
 終端状態の `failed` または `finished` になったインスタンスは、クリアまたは再起動するまで一覧に残ります。再起動方法は最初の起動方法によって異なります。
 
 1. **`peppy node run` または `peppy node add --run` で起動した場合**：
-   `peppy node stop <instance-id>` で古いインスタンスをクリアし、元のフラグとリンクを指定して `peppy node run <name>:<tag>` を再実行します（稼働中の別ピアが自身の `--link` でこのインスタンスにペアリングしていた場合は、`grep -l '⇌ [^ ]*/<instance-id>:' ~/.peppy/logs/run/*.log` で `~/.peppy/logs/run/*.log` からペア相手を特定し、`--link LINK_ID@PEER_INSTANCE[/PEER_LINK]` で再接続してください）。
+   `peppy node stop <instance-id>` で古いインスタンスをクリアし、元のフラグとリンクを指定して `peppy node run <name>:<tag>` を実行します。
    ```sh
-   peppy node stop arm_1
-   peppy node run --instance-id arm_1 robot_arm:v1 --link controller@ctrl_1
+   peppy node stop ctrl_1
+   peppy node run --instance-id ctrl_1 arm_controller:v1 --link arm@arm_1
    ```
 2. **後から join したコピーの一部として起動した場合**（`peppy stack list` の `Copy` 行に表示されており、`Launch copies` の下に同じ行がそのまま重複して*いない*もの）：
    まずその `Copy` 行を控えておき、コーディネーター上（または `--core-node <coordinator>` を指定して）でコピーを削除して再 join します。
@@ -749,7 +747,7 @@ Error: Launch failed (attempt_failed): failed to build node arm:v1: build_cmd `c
 
 ## 1 つのランチャーを複数マシンで実行する [#running-one-launcher-across-several-machines]
 
-ランチャーは複数台のマシンにまたがることができます。`core_nodes` に名前付きプレースホルダーを宣言し、各インスタンスで `core_node` にその配置先を指定して、起動時に `peppy stack launch --place <core-node-link>@<core-node>` でプレースホルダーを実際のハードウェアへ結び付けます。プロデューサーリンク、ペアリング、オブザーベーションはすべてマシン境界を越えて動作し、コンシューマーは引き続きプロデューサーの後に起動されます。詳細は[フェデレーション](/ja/advanced_guides/federation/)を参照してください。
+ランチャーは複数台のマシンにまたがることができます。`core_nodes` に名前付きプレースホルダーを宣言し、各インスタンスで `core_node` にその配置先を指定して、起動時に `peppy stack launch --place <core-node-link>@<core-node>` でプレースホルダーを実際のハードウェアへ結び付けます。リンクはマシン境界を越えて動作し、コンシューマーは引き続きプロデューサーの後に起動されます。詳細は[フェデレーション](/ja/advanced_guides/federation/)を参照してください。
 
 `core_nodes` に単純な文字列で書いた名前は配置指定が必須です。別マシンへ明示的に配置しない限りコーディネーター上で動かしたい場合は、`core_nodes: [{ optional: "recorder" }]` のように宣言し、インスタンスに `core_node: "recorder"` を設定します。`--place recorder@cn-storage-box` を指定すれば `cn-storage-box` デーモン上で実行され、フラグを省略すればデフォルト先であるコーディネーターとリンク名が報告されます。
 
@@ -798,7 +796,7 @@ copy alpha: robot=openarm_sim  model=openarm_v2 (from file)  robot_commander=web
 
 ## 調整（Adjustments） [#adjustments]
 
-スタックファミリーでは、デプロイメントの差し替えだけでは足りないことがよくあります。たとえばレコーダーを選んだときに稼働中のコマンダーへ接続したり、KER リーダーを選んだときにバックボーンの関節ソケットを切り替えたりするケースです。**調整**（adjustment）は 1 つの対象インスタンスとそこへの変更内容を宣言し、各変更は操作種別を明示します。フラグメントには自身がデプロイするインスタンスだけを書くため、フラグメント間の接続はランチャー側で、そのフラグメントを参照するオプションの下に記述します。
+スタックファミリーでは、デプロイメントの差し替えだけでは足りないことがよくあります。たとえば、レコーダーを選ぶと、稼働するコマンダーがどれであってもレコーダーをそこへバインドする必要があり、KER リーダーを選ぶと、バックボーンにはガバナーパネルがない状態になります。**調整**（adjustment）は 1 つの対象インスタンスとそこへの変更内容を宣言し、各変更は操作種別を明示します。フラグメントには自身がデプロイするインスタンスだけを書くため、フラグメント間の接続はランチャー側で、そのフラグメントを参照するオプションの下に記述します。
 
 ```json5
 components: [
@@ -827,7 +825,6 @@ components: [
             target: "backbone_inst",              // an instance the launcher's deployments define
             set_arguments: { upstream_mode: "joints" },
             set_links: { collision_ctrl: { vacant: "the KER never produces governor_control" } },
-            unset_links: ["leader_left_arm"],
           },
         ],
       },
@@ -977,6 +974,7 @@ options: {
 `cardinality: "zero_or_more"` または `"one_or_more"` を持つ軸は**コピー**として動作します。コピーとは、同じシミュレーションやフリートスタックを共有する複数台のロボットのように、1 つのオプションを名前付きで複数デプロイする仕組みです。
 
 - コピーのフラグメント内で定義されたすべてのインスタンスには、自動的に `<copy_name>_` のプレフィックスが付与されます（たとえばコピー `alpha` 内の `backbone_inst` は `alpha_backbone_inst` になります）。コピー内のインスタンス同士のリンクにはこのプレフィックスが追従し、共有スタックインスタンス（`simulation_inst` など）へのリンクはプレフィックスなしの ID のまま保持されます。
+- コピーから共有スタックインスタンスの[名前付きエンドポイント](/ja/advanced_guides/named_endpoints/#the-parts-of-a-robot)へのリンクでは、ロボットのパーツ名だけを指定し、Peppy がその前にコピー名を付けます。フラグメント内の `simulation_inst/rgb_cameras/wrist_left` は、コピー `alpha` では `simulation_inst/rgb_cameras/alpha.wrist_left` になります。ロボットが持たないパーツをリンクで指定した join は、そのロボットが持つパーツを示した上で拒否され、取り消されます。
 - プレフィックスなしのフラグメント ID は[ロボットごとの MCP サーフェス](/ja/advanced_guides/mcp/#per-robot-surfaces)上の公開メンバー名にもなるため、フラグメント内でリネームすると MCP クライアントが渡す名前も変わります。
 - **`zero_or_more`**：0 個以上のコピーで起動でき、起動時（`--join`）や稼働中（`peppy stack join`）にコピーを追加し、任意のコピーを削除（`peppy stack remove`）できます。
 - **`one_or_more`**：起動時に少なくとも 1 つのコピーが必要であり（`deployments` に列挙するか `--join` で指定）、最後の 1 つのコピーの削除は拒否されます。
@@ -1048,7 +1046,7 @@ peppy stack join openarm_sim:delta@jetson-1 --with lerobot_recorder@cn-storage-b
 
 ### 稼働中のスタックインスタンスへコピーを接続する [#wiring-copies-into-running-stack-instances]
 
-フリートモニターやロボットごとの MCP サーバーといったスタックレベルのインスタンスは、`one_or_more` または `zero_or_more` のプロデューサースロットやオブザーバースロットを宣言し、コピーオプション側で `add_links` を使って自身のインスタンスを追記することで、新しいコピーを動的に受け入れられます。
+フリートモニターやロボットごとの MCP サーバーといったスタックレベルのインスタンスは、`one_or_more` または `zero_or_more` のスロットを宣言し、コピーオプション側で `add_links` を使って自身のインスタンスを追記することで、新しいコピーを動的に受け入れられます。
 
 ```json5
 // In the monitor's peppy.json5
@@ -1076,14 +1074,13 @@ peppy stack remove alpha              # [bravo_backbone_inst]
 
 ファイルに列挙されたコピーおよび join で追加されたコピーとスタックインスタンスとの相互作用ルール：
 
-- **join が稼働中のスタックインスタンスに対して変更できる内容**：（1）`one_or_more` / `zero_or_more` のプロデューサースロットまたはオブザーバースロットへ自身のインスタンスを追記すること、または（2）空（vacant）宣言された `zero_or_one` ペアリングスロットへペアリングすること（`unset_links` で空宣言を解除し、`stack remove` 時に空宣言を復元します）のみです。引数や再起動ポリシーの変更など、稼働中スタックインスタンスへのその他の変更は拒否されます。
-- **空宣言の解除**：コピーが `unset_links` でスタックの空スロットを解除できるのは、そのコピー自身のインスタンスの 1 つがそこへペアリングする場合（`<instance>/<slot>` または `<instance>` のみ）に限られ、以降に同じスロットを解除するコピーも同様です。何もペアリングせずに解除だけ行う設定はコピー起動前に拒否されます。
+- **join が稼働中のスタックインスタンスに対して変更できる内容**：`one_or_more` / `zero_or_more` スロットへの追記のみです。追記できるのは、コピー自身のインスタンス、またはスタックインスタンスがそのコピー向けに提供する[名前付きエンドポイント](/ja/advanced_guides/named_endpoints/#the-parts-of-a-robot)（コピー `alpha` 向けの `simulation_inst/rgb_cameras/alpha.chest` など）です。`peppy stack remove` は、そのコピーが追加したメンバーだけを正確に取り除きます。引数や再起動ポリシーの変更など、稼働中スタックインスタンスへのその他の変更は拒否されます。
 - **コピー内のデーモンスコープ**：コピーエントリーとコピーの調整では `daemon_scopes` を宣言・変更できません。コピー内のインスタンスはそれをデプロイするフラグメント内で自身のスコープを宣言し、コピー内のノードはスコープなしでフリートを読み取ります（[`daemon_scopes`](#daemon_scopes-optional)）。
 - **スナップショットと固定ピン**：launch 時にランチャー・フラグメントファイルと解決済みノードのピンがスナップショットとして保存されます。以降の join はそのスナップショットに対して合成され、すでに稼働しているマシン上の既存ノードを再利用します（ランチャーファイルの編集を反映するには再 launch が必要です。コーディネーターが再起動した場合も、join を受け付ける前に再 launch が必要です）。
 
 ### コピーに対する `stack remove` と `stack list` の動作 [#how-stack-remove-and-stack-list-work-with-copies]
 
-- **`peppy stack remove NAME`** は、対象コピーのインスタンスを関係する全マシン上で起動の逆順に 1 つずつ停止し（各停止行を表示）、動的セットからメンバーを取り除き、占有していた空ペアリングスロットを元の空状態に戻します。
+- **`peppy stack remove NAME`** は、対象コピーのインスタンスを関係する全マシン上で起動の逆順に 1 つずつ停止し（各停止行を表示）、動的セットからそのコピーのメンバーを取り除きます。
   - **拒否されるケース**：そのコピーを削除すると `one_or_more` スロットが空になる場合、`one_or_more` 軸の最後のコピーになる場合、または他のコピーからそのコピーへのリンクが壊れる場合。
   - **オフラインまたはリセット済みのマシン**：すでにリセット済みのマシンでは停止処理は行われません。オフラインのマシンがある場合はスキップされ、復帰後に `peppy stack reset` でクリアするまで残るインスタンス名が警告表示されます。停止処理が失敗した場合、コピーは一覧に残るため `peppy stack remove` を再試行できます。
   - **失敗した join**：起動したものをすべて停止し、追加したノードを削除して、スタックの残りは稼働したまま維持します。
@@ -1097,21 +1094,23 @@ peppy stack remove alpha              # [bravo_backbone_inst]
 peppy stack resolve physical --join so101:alpha --with xr_commander,alpha.robot_commander=none,alpha.lerobot_recorder
 ```
 
+レポートには、次のような行が含まれます。
+
 ```
-components: robot_control=(off)  stack_commander=xr_commander
-copy alpha: robot=so101  robot_commander=none  recorder=lerobot_recorder  camera_rig=(off)
+components: robot_control=(off)  stack_commander=xr_commander  workflow_control=workflow_control (from file)
+copy alpha: robot=so101  robot_commander=none  recorder=lerobot_recorder  camera_rig=(off)  motion_planner=(off)
 adjustments applied:
   alpha_backbone_inst.arguments.upstream_mode: "joints" -> "pose"  (so101/fragments/so101.json5)
-  alpha_backbone_inst.links.leader_pose: {"vacant":"upstream_mode joints: arm commands arrive on the joint slot"} -> "headset_inst/right_arm"  (so101/fragments/so101.json5)
+  headset_inst.links.right_arm: + alpha_backbone_inst/leader_pose  (physical.json5, option `robot.so101`, copy `alpha`)
   headset_inst.links.recorder: + alpha_recorder_inst  (physical.json5, option `robot.so101`, copy `alpha`)
   alpha_recorder_inst.arguments.robot_type: (absent) -> "so101"  (physical.json5, option `robot.so101`)
 adjustments skipped:
-  alpha_backbone_inst: guard robot_commander=so101_leader is not met  (so101/fragments/so101.json5)
+  robot_control_inst: target is not in this selection  (physical.json5, option `robot.so101`, copy `alpha`)
   headset_inst: guard camera_rig=cameras robot_commander=none stack_commander=xr_commander is not met  (physical.json5, option `robot.so101`, copy `alpha`)
 headset_inst: clock `wall`, restart on_failure (default)
 alpha_backbone_inst: clock `wall`, restart on_failure (default)
 alpha_recorder_inst: clock `wall`, restart on_failure (default)
-link rules hold: slot keys, vacancies, pairing coverage, observation sources and clock agreement checked over 5 node manifest(s)
+link rules hold: slot keys, vacancies, bindings, writers and clock agreement checked over 8 node manifest(s)
 ```
 
 レポートで（`~/.peppy/cache/` を用いてオフラインで）確認される項目：
@@ -1120,7 +1119,7 @@ link rules hold: slot keys, vacancies, pairing coverage, observation sources and
 2. **クロックと再起動ポリシー**：インスタンスごとの有効なクロックドメインおよび再起動ポリシー（設定元を含む）。
 3. **デーモンスコープ**：エクスポージャーおよびキャッシュ済みノードの [`daemon_scopes`](#daemon_scopes-optional) を検証します（キャッシュになくスキップされたノードマニフェストも注記されます）。
 4. **起動変数**：すべての `required` [`env_from_launch`](#env_from_launch-optional) 変数（``launch variables: the launch needs `A` from the shell that launches: ...``）とすべての `optional` 変数（``launch variables: the launch takes `B` from the shell that launches when that shell holds it: ...``）を、`robot_membership` スコープから join 可能なインスタンスも含めて受け取るインスタンスとともに一覧表示します。また、コーディネーター以外に配置された起動変数付きインスタンスも指摘します。対象は、必須変数があるため起動が拒否されるものと、任意変数のうち配置先マシンのデーモンが [`launch_variables_from_environment`](/ja/advanced_guides/daemon_config/#launch_variables_from_environment-launch-variables-this-daemon-holds) で保持しているものだけを受け取って起動するものです。このコマンドは環境変数もデーモンも参照しないため、値が未設定でも失敗せず、デーモンが保持している変数の名前も表示しません。
-5. **リンクルール**：キャッシュ済みのノードマニフェストを読み込み、スロットキー、空スロット、ペアリング網羅性、オブザーベーション元、クロック一致を検証します（キャッシュにマニフェストがない場合は注記を出してスキップします。キャッシュを埋めるには `peppy repo refresh` を実行してください）。コントラクト実装の一致検証は起動時のみ行われます。
+5. **リンクルール**：キャッシュ済みのノードマニフェストを読み込み、スロットキー、空スロット、バインディング、ライター、クロック一致を検証します（キャッシュにマニフェストがない場合は注記を出してスキップします。キャッシュを埋めるには `peppy repo refresh` を実行してください）。インスタンス同士が[循環して呼び出し合う](/ja/advanced_guides/contract_implementation/#caller-driven-cycles-are-rejected)ことを可能にするリンクは、このレポートでは検査しません。そうしたリンクは起動時に拒否されます。
 
 stdout に出力されるのは有効なフラット `launcher/v1` ファイルであるため、ファイルへリダイレクトして手動編集し、そのまま起動できます（ただし `robot_membership` スコープを含むランチャーは動的なコピー軸が必要なため、そのインスタンスを削除しない限りフラット起動はできません）。`@machine` で配置されたコピーの各パーツは、フラットファイル内ではそのコピー用の `core_nodes` リンクへ展開されます。
 

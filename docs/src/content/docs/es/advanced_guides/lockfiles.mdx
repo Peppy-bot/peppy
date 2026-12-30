@@ -1,6 +1,6 @@
 ---
 title: Fijaciones de contenido
-description: Cómo fija un manifiesto el documento exacto de contrato o emparejamiento contra el cual se escribió, y cómo se combina esto con la fijación en el lanzamiento
+description: Cómo fija un manifiesto el contrato exacto contra el cual se escribió, y cómo se combina esto con la fijación en el lanzamiento
 sidebar:
   order: 9
 ---
@@ -9,7 +9,7 @@ Dos mecanismos determinan a partir de qué bytes se generan las interfaces de un
 
 ## Fijaciones de autor: lo que puede declarar un manifiesto [#author-pins-what-a-manifest-may-state]
 
-Cada lugar en el que un manifiesto hace referencia a un documento de contrato o emparejamiento mediante `name:tag` acepta un campo opcional `sha256`, la huella digital del archivo de documento exacto contra el que el autor escribió el nodo:
+Cada lugar en el que un manifiesto hace referencia a un contrato mediante `name:tag` acepta un campo opcional `sha256`, la huella digital del archivo de documento exacto contra el que el autor escribió el nodo:
 
 ```json5
 depends_on: {
@@ -20,16 +20,16 @@ depends_on: {
 }
 ```
 
-Una referencia sin fijar se resuelve hacia lo que las cachés de repositorios contengan para ese `name:tag`; una referencia fijada se resuelve únicamente hacia el contenido exacto declarado. Cuando las cachés contienen bytes diferentes, `node add` y `node sync` enumeran cada copia en caché de ese `name:tag`, junto con su huella digital y el lugar de donde se leyó, y recomiendan ejecutar `peppy repo refresh` y luego actualizar la fijación o registrar el repositorio que sirve esos bytes; un lanzamiento rechaza la resolución indicando ambas huellas digitales. Fije la referencia cuando la corrección de un nodo dependa de una revisión específica de un documento que la etiqueta por sí sola no identifica; déjela sin fijar para seguir la evolución del documento en su repositorio.
+Una referencia sin fijar se resuelve hacia lo que las cachés de repositorios contengan para ese `name:tag`; una referencia fijada se resuelve únicamente hacia el contenido exacto declarado. Cuando las cachés contienen bytes diferentes, `node add` y `node sync` enumeran cada copia en caché de ese `name:tag`, junto con su huella digital y el lugar de donde se leyó, y recomiendan ejecutar `peppy repo refresh` y luego cambiar la fijación o registrar el repositorio que sirve esos bytes; un lanzamiento rechaza la resolución indicando ambas huellas digitales. Fije la referencia cuando la corrección de un nodo dependa de una revisión específica de un documento que la etiqueta por sí sola no identifica; déjela sin fijar para seguir la evolución del documento en su repositorio.
 
 Una fijación de autor es una declaración sobre la autoría: viaja con el manifiesto, de modo que cada máquina que añade el nodo la aplica.
 
-Un nodo utiliza un único contenido para cada documento que nombra su manifiesto. Dos referencias al mismo `name:tag` de un contrato, o de un emparejamiento, con dos valores distintos de `sha256` invalidan el manifiesto, por lo que `node sync` y `node add` lo rechazan e indican ambos valores. Una referencia sin `sha256` se resuelve al añadir el nodo: si una operación de añadido resuelve referencias a dos contenidos distintos de un mismo documento, se rechaza indicando ambas huellas digitales.
+Un nodo utiliza un único contenido para cada contrato que nombra su manifiesto. Dos referencias al mismo `name:tag` con dos valores distintos de `sha256` invalidan el manifiesto, por lo que `node sync` y `node add` lo rechazan e indican ambos valores. Una referencia sin `sha256` se resuelve al añadir el nodo: si las referencias de una operación de añadido se resuelven a dos contenidos distintos de un mismo contrato, la operación se rechaza indicando ambas huellas digitales.
 
 Las referencias a contratos de una [exposición MCP](/es/advanced_guides/mcp/#contracts-are-referenced-by-identity-and-optionally-by-content) aceptan el mismo campo opcional `sha256` con el mismo significado: un lanzamiento que sirve la exposición resuelve el contrato a través de la fijación y rechaza la operación indicando ambas huellas digitales si las cachés contienen otros bytes.
 
 ## Fijaciones de lanzamiento: lo que decide un lanzamiento [#launch-pins-what-a-launch-decides]
 
-Un lanzamiento fija todo, lo hagan o no los manifiestos. La máquina a la que se envía el lanzamiento resuelve cada nodo, cada dependencia transitiva y cada documento de contrato y emparejamiento una sola vez, y cada máquina del lanzamiento ejecuta exactamente el contenido resuelto; consulte [Federación](/es/advanced_guides/federation/#what-crosses-a-daemon-boundary). Una fijación de lanzamiento existe mientras dura ese lanzamiento y se genera a partir de lo que las cachés de la máquina remitente contenían en ese momento.
+Un lanzamiento fija todo, lo hagan o no los manifiestos. La máquina a la que se envía el lanzamiento resuelve cada nodo, cada dependencia transitiva y cada contrato una sola vez, y cada máquina del lanzamiento ejecuta exactamente el contenido resuelto; consulte [Federación](/es/advanced_guides/federation/#what-crosses-a-daemon-boundary). Una fijación de lanzamiento existe mientras dura ese lanzamiento y se genera a partir de lo que las cachés de la máquina remitente contenían en ese momento.
 
 Ambos mecanismos se complementan en lugar de competir. Cuando un manifiesto lleva una fijación de autor, el lanzamiento resuelve la referencia a través de ella, de modo que la fijación de lanzamiento y la fijación de autor señalan los mismos bytes. Un lanzamiento cuyo cierre requiera un mismo documento con dos contenidos diferentes se rechaza de antemano indicando ambas huellas digitales, porque un único lanzamiento ejecuta una única respuesta para cada identidad.

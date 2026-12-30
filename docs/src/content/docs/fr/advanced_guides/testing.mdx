@@ -14,13 +14,13 @@ import helloReceiverPythonTest from '../../guides/snippets/python/hello_receiver
 
 Un nœud se teste rarement isolé : il consomme des topics, interroge des services et lance des actions auprès de nœuds de dépendance qu'un test unitaire n'a pas vocation à démarrer. `peppy node sync` génère donc une **surface de test** aux côtés des liaisons de production : des **mocks** typés qui jouent chaque emplacement de dépendance sur la véritable couche réseau, et un **harnais** qui démarre votre nœud en processus face à eux.
 
-Les tests ainsi écrits ne simulent pas la couche de messagerie. Les mocks publient de véritables charges utiles Cap'n Proto à travers un véritable routeur Honez (éphémère et propre à chaque test), le nœud exécute son vrai `setup` avec ses vraies liaisons générées, et les services comme les actions tournent sur les mêmes moteurs qu'un producteur en production. Ce que vous économisez, c'est tout le reste : aucun démon, aucune stack, aucun binaire de dépendance et aucune temporisation (`sleep`), car chaque étape du démarrage est synchronisée par une barrière de disponibilité déterministe plutôt que par un chronomètre.
+Les tests ainsi écrits ne simulent pas la couche de messagerie. Les mocks publient de véritables charges utiles Cap'n Proto à travers un véritable routeur Honez (éphémère et propre à chaque test), le nœud exécute son vrai `setup` avec ses vraies liaisons générées, et les services comme les actions tournent sur les mêmes moteurs qu'un producteur en production. Ce que vous économisez, c'est tout le reste : aucun démon, aucune stack, aucun binaire de dépendance et aucune temporisation, car chaque étape du démarrage est synchronisée par une barrière de disponibilité déterministe plutôt que par un chronomètre.
 
 ## Ce que génère sync [#what-sync-generates]
 
 Après `peppy node sync`, deux arborescences de modules sont générées à côté des liaisons de production, régénérées à chaque synchronisation :
 
-- `peppygen.mock` (Python) / `peppygen::mock` (Rust) fournit un module par emplacement de dépendance, d'appairage et d'observateur, nommé d'après son `link_id` et regroupé par espace de noms : `mock.deps.<link_id>`, `mock.pairings.<link_id>`, `mock.observed.<link_id>`. Chacun contient un `Mock` muni d'une sous-surface typée par interface portée par l'emplacement, nommée d'après l'interface. Une interface dont le nom est déjà utilisé par `Mock` lui-même (`start`, `stop`, `session`, `router`, `device`, `instance_id`, `node_instance_id`, `self`, `cls`) est accessible sous `<link_id>_<name>` : le service `stop` d'un emplacement `robot_stop` s'appelle `mocks.deps.robot_stop.robot_stop_stop`, à côté de la méthode `stop()` du mock.
+- `peppygen.mock` (Python) / `peppygen::mock` (Rust) fournit un module par emplacement de dépendance, nommé d'après son `link_id` : `mock.deps.<link_id>`. Chacun contient un `Mock` muni d'une sous-surface typée par interface portée par l'emplacement, nommée d'après l'interface. Une interface dont le nom est déjà utilisé par `Mock` lui-même (`start`, `stop`, `session`, `router`, `device`, `instance_id`, `node_instance_id`, `self`, `cls`) est accessible sous `<link_id>_<name>` : le service `stop` d'un emplacement `robot_stop` s'appelle `mocks.deps.robot_stop.robot_stop_stop`, à côté de la méthode `stop()` du mock.
 - `peppygen.fixtures` (Python) / `peppygen::fixtures` (Rust) fournit le harnais (`fixtures.harness`), ainsi que l'observation typée de la **propre** surface du nœud : `fixtures.emitted_topics.<topic>`, `fixtures.exposed_services.<service>`, `fixtures.exposed_actions.<action>`.
 
 Aucune des deux arborescences ne peut fuiter dans un build de production :
@@ -119,9 +119,9 @@ async fn test_something() -> peppygen::Result<()> {
 Au moment où `start` retourne, toutes les étapes suivantes se sont déroulées dans l'ordre :
 
 1. **Un routeur Honez éphémère a démarré** sur un port libre, privé pour ce harnais. Chaque test possède son propre routeur et ne partage aucun état de messagerie avec un autre test. Les routeurs au sein d'un même binaire de test sont sérialisés par un verrou global au processus (faire tourner plusieurs maillages de pairs en parallèle rend la découverte par commérage instable), de sorte que les tests parallèles s'alignent sur `start` au lieu d'entrer en concurrence.
-2. **Un mock a démarré par lien** (emplacements de dépendance, d'appairage et d'observateur confondus ; un emplacement `zero_or_more` n'en démarre aucun par défaut, voir [Configuration](#configuration)), chacun sur sa propre session de messagerie, avec tous ses éditeurs, gestionnaires de services et moteurs d'actions déclarés d'avance. En Rust, les mocks démarrés sont renvoyés en second élément du tuple retourné par `start` (`mocks.deps.<link_id>`, `mocks.pairings.<link_id>`, `mocks.observed.<link_id>`) ; en Python, ils sont attachés au harnais sous `h.mocks.deps.<link_id>`, etc.
+2. **Un mock a démarré par lien** (un emplacement `zero_or_more` n'en démarre aucun par défaut, voir [Configuration](#configuration)), chacun sur sa propre session de messagerie, avec tous ses éditeurs, gestionnaires de services et moteurs d'actions déclarés d'avance. En Rust, les mocks démarrés sont renvoyés en second élément du tuple retourné par `start` (`mocks.deps.<link_id>`) ; en Python, ils sont attachés au harnais sous `h.mocks.deps.<link_id>`, etc.
 3. **Le harnais s'est abonné à chaque topic émis par le nœud**, avant le démarrage du nœud, afin que même le tout premier message publié par votre `setup` soit capturé.
-4. **Une configuration autonome a été injectée** pour que le nœud démarre exactement comme si un lanceur l'avait câblé : adresse du routeur, identifiant d'instance unique, paramètres et, pour chaque emplacement, producteur lié, épinglage de pair ou source observée pointant vers l'identité réseau du mock correspondant.
+4. **Une configuration autonome a été injectée** pour que le nœud démarre exactement comme si un lanceur l'avait câblé : adresse du routeur, identifiant d'instance unique, paramètres et, pour chaque emplacement, producteur lié pointant vers l'identité réseau du mock correspondant.
 5. **Les barrières de disponibilité sont franchies** : les abonnements du harnais aux topics émis par le nœud sont visibles depuis la session du nœud, et chaque service et action de mock répond à une sonde de joignabilité. Ce n'est qu'à ce moment que le `setup` du nœud s'exécute, afin qu'un `setup` qui interroge immédiatement un service de dépendance ne puisse jamais devancer la déclaration du mock.
 
 `shutdown` démonte le tout dans l'ordre du cycle de vie : il annule le nœud et attend sa convergence (les [hooks d'arrêt](/fr/advanced_guides/shutdown/) s'exécutent dans les mêmes limites qu'en production, puis `shutdown` échoue avec l'erreur renvoyée par `setup` ou avec la défaillance qui a mis fin au nœud en cours d'exécution, comme la [fin du flux de son horloge](/fr/advanced_guides/system_clock/#time-that-stands-still-steps-back-or-ends)), ferme ensuite la session d'observation et les mocks, puis arrête le routeur. En Python, la forme `async with` l'appelle automatiquement ; en Rust, détruire le harnais sans appeler `shutdown` annule et interrompt tout de même le nœud, mais saute la propagation d'erreur et les hooks d'arrêt : les tests doivent donc se terminer par `harness.shutdown().await`.
@@ -165,7 +165,7 @@ async fn a_failing_setup_fails_through_shutdown() {
   </TabItem>
 </Tabs>
 
-Le harnais expose également le nœud actif directement : `node_runner()` (`h.node_runner`) pour appeler sa surface runtime en processus, `instance_id()` (`h.instance_id`) pour l'identifiant d'instance généré, `setup_finished()` pour savoir si `setup` a retourné, et `session()` (`h.session`), la session d'appel et d'observation utilisée par les appelants de `fixtures` pour piloter le nœud. Sous le harnais, le nœud lit le [budget de démarrage](/fr/guides/node_stack/#how-an-instance-starts) de son manifeste (`setup_timeout()` en Rust, `setup_timeout_secs()` en Python), exactement comme sous un démon appliquant ce budget ; le harnais lui-même n'interrompt pas un `setup` à l'expiration de ce budget.
+Le harnais expose également le nœud actif directement : `node_runner()` (`h.node_runner`) pour appeler sa surface runtime en processus, `instance_id()` (`h.instance_id`) pour l'identifiant d'instance généré, `setup_finished()` pour savoir si `setup` a retourné, et `session()` (`h.session`), la session par laquelle les appelants de `fixtures` pilotent le nœud. Sous le harnais, le nœud lit le [budget de démarrage](/fr/guides/node_stack/#how-an-instance-starts) de son manifeste (`setup_timeout()` en Rust, `setup_timeout_secs()` en Python), exactement comme sous un démon appliquant ce budget ; le harnais lui-même n'interrompt pas un `setup` à l'expiration de ce budget.
 
 ## Livraison des messages [#message-delivery]
 
@@ -180,7 +180,7 @@ Deux limites subsistent :
 
 ## Piloter chaque surface [#driving-each-surface]
 
-Les sections ci-dessous s'appuient sur un même nœud d'exemple : il consomme un topic `video_stream` et un service `enable_camera` depuis un emplacement `camera`, une action `plan_motion` depuis un emplacement `brain`, participe à un appairage `arm` (émet `joint_commands`, consomme `joint_states`), observe ce même appairage via un emplacement observateur `observed_arm`, et expose son propre topic émis `status`, un service `ping` et une action `move_arm`.
+Les sections ci-dessous s'appuient sur un même nœud d'exemple : il consomme un topic `video_stream` et un service `enable_camera` depuis un emplacement `camera`, ainsi qu'une action `plan_motion` depuis un emplacement `brain`, et il possède en propre un topic émis `status`, un service `ping` et une action `move_arm`.
 
 Chaque extrait du reste de cette page correspond au corps d'un test exécuté avec le harnais démarré comme dans [Cycle de vie du harnais](#the-harness-lifecycle) : `h` en Python (`async with harness.start(setup) as h:`), `harness` et `mocks` en Rust (`let (mut harness, mut mocks) = Harness::start(setup).await?;`). Les `assert` et `?` s'inscrivent à leur place naturelle dans ce test.
 
@@ -468,130 +468,6 @@ let other = base.device.writer_as("other", WriteAccess::OnDemand).await?;
   </TabItem>
 </Tabs>
 
-### Pairs d'appairage [#pairing-peers]
-
-Le mock d'un emplacement d'[appairage](/fr/advanced_guides/two_way_contracts/) joue le rôle d'un pair : il publie les topics que votre nœud consomme sur l'emplacement et s'abonne aux topics que votre nœud y émet, épinglé à l'identité de votre nœud exactement comme un vrai pair appairé. Le harnais injecte l'épinglage de pair, de sorte que du point de vue du nœud, l'appairage est établi dès le démarrage : `paired()` / `wait_paired()` se résolvent immédiatement sur l'identité du mock, exposée via `peer_info()` sur le module du mock.
-
-<Tabs>
-  <TabItem label="Python">
-```python
-from peppygen.mock.pairings import arm as mock_arm
-from peppygen.paired_topics.arm import joint_states
-
-# What the node's paired() resolves to under the harness.
-assert mock_arm.peer_info().peer_link_id == mock_arm.PEER_LINK_ID
-
-# The direction the node consumes: publish as the peer.
-await h.mocks.pairings.arm.joint_states.publish(
-    joint_states.Message(positions=[0.0, 0.5, 1.0])
-)
-
-# The direction the node emits: receive as the peer.
-command = await h.mocks.pairings.arm.joint_commands.next()
-assert command.max_velocity == 0.5
-```
-  </TabItem>
-  <TabItem label="Rust">
-```rust
-use peppygen::mock::pairings::arm as mock_arm;
-use peppygen::paired_topics::arm::joint_states;
-
-// What the node's paired() resolves to under the harness.
-assert_eq!(mock_arm::peer_info().peer_link_id, mock_arm::PEER_LINK_ID);
-
-// The direction the node consumes: publish as the peer.
-mocks
-    .pairings
-    .arm
-    .joint_states
-    .publish(&joint_states::Message { positions: [0.0, 0.5, 1.0] })
-    .await?;
-
-// The direction the node emits: receive as the peer.
-let command = mocks
-    .pairings
-    .arm
-    .joint_commands
-    .next()
-    .await?
-    .expect("pairing subscription should be open");
-assert!((command.max_velocity - 0.5).abs() < f64::EPSILON);
-```
-  </TabItem>
-</Tabs>
-
-Les deux sens bénéficient des garanties déterministes de livraison : dans le sens consommé, la première publication attend l'abonnement épinglé du nœud, et dans le sens émis, l'abonnement a été ouvert avant le démarrage du nœud. Les abonnements du mock conservent les messages les plus récents que votre test n'a pas encore lus, comme les [abonnements aux topics émis](#emitted-topics), permettant à un test de ne pas les lire sans bloquer la session du mock.
-
-Un [emplacement multiple](/fr/advanced_guides/two_way_contracts/) reçoit un mock par membre, livrés sous forme de liste dans l'ordre indiqué par la configuration, chacun avec son propre identifiant d'instance et la copie assignée par la configuration ; `peer_info_for(instance_id)` renvoie l'`info` que le `peers()` du nœud liste pour ce membre. Le `publish_to` du nœud atteint l'unique mock désigné :
-
-<Tabs>
-  <TabItem label="Python">
-```python
-async with harness.start(
-    setup, limbs_members={"left": "robot_a", "right": "robot_b"}
-) as h:
-    left, right = h.mocks.pairings.limbs
-    command = await left.joint_commands.next()
-```
-  </TabItem>
-  <TabItem label="Rust">
-```rust
-use peppygen::fixtures::harness::{Config, Harness, PeerMemberSpec};
-
-let config = Config {
-    limbs_members: vec![
-        PeerMemberSpec { instance_id: "left".into(), copy: Some("robot_a".into()) },
-        PeerMemberSpec { instance_id: "right".into(), copy: Some("robot_b".into()) },
-    ],
-    ..Config::default()
-};
-let (mut harness, mut mocks) = Harness::start_with(config, my_node::setup).await?;
-let command = mocks.pairings.limbs[0].joint_commands.next().await?;
-```
-  </TabItem>
-</Tabs>
-
-### Sources observées [#observed-sources]
-
-Le mock d'un [emplacement d'observateur](/fr/advanced_guides/two_way_contracts/) joue le rôle d'une source : il publie les topics observés sous l'identité injectée par le harnais dans l'emplacement, de sorte que l'accesseur `source()` / `sources()` et l'abonnement d'observation du nœud le voient comme un membre actif.
-
-<Tabs>
-  <TabItem label="Python">
-```python
-from peppygen.mock.observed import observed_arm as mock_arm
-from peppygen.paired_topics.observed_arm import joint_states
-
-# The node's source() resolves to the mock's seeded identity:
-assert joint_states.source(h.node_runner) == mock_arm.source()
-
-await h.mocks.observed.observed_arm.joint_states.publish(
-    joint_states.Message(positions=[0.0, 0.5, 1.0])
-)
-```
-  </TabItem>
-  <TabItem label="Rust">
-```rust
-use peppygen::mock::observed::observed_arm as mock_arm;
-use peppygen::paired_topics::observed_arm::joint_states;
-
-// The node's source() resolves to the mock's seeded identity:
-assert_eq!(
-    joint_states::source(harness.node_runner())?,
-    mock_arm::source()
-);
-
-mocks
-    .observed
-    .observed_arm
-    .joint_states
-    .publish(&joint_states::Message { positions: [0.0, 0.5, 1.0] })
-    .await?;
-```
-  </TabItem>
-</Tabs>
-
-Un emplacement observateur multi-cardinalité démarre autant de sources mock que le demande la [configuration](#configuration) ; elles sont fournies sous forme de liste (`h.mocks.observed.fleet_arms[0]` / `mocks.observed.fleet_arms[0]`), chacune publiant sous sa propre identité d'instance, dans le même ordre que celui renvoyé par `sources()` côté nœud.
-
 ### Topics émis [#emitted-topics]
 
 Le harnais s'abonne à tous les topics émis par le nœud **avant son démarrage**, et attend sur une barrière que ces abonnements soient visibles, de sorte que le tout premier message publié par votre `setup` est capturé sans aucune course critique. Chaque topic émis est un abonnement typé sur `harness.emitted` :
@@ -698,6 +574,74 @@ assert_matches!(
 
 Le handle d'objectif contient la réponse d'admission décodée (`accepted`, le `refusal` d'un objectif refusé en tant que `Failure` typé de l'action et le `data` typé de réponse à l'objectif), diffuse le feedback typé via `on_next_feedback` et se termine avec `get_result`, dont l'issue est terminée avec succès, échouée, annulée, abandonnée ou expirée : la charge utile de résultat typée sur succès et annulation, le `Failure` sur échec, et le motif sur annulation. `cancel_goal(timeout)` demande l'annulation, exerçant ainsi le chemin `cancel_signal` dans le gestionnaire d'objectifs de votre nœud.
 
+### Points de terminaison nommés [#named-endpoints]
+
+Un nœud qui offre des [points de terminaison nommés](/fr/advanced_guides/named_endpoints/) dispose de fixtures qui prennent le nom de l'un d'eux, après le harnais. Un abonnement lie aussi un lecteur simulé à ce point de terminaison, de sorte qu'un dispositif qui ne travaille que lorsqu'un consommateur est lié fait bien son travail :
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.fixtures.emitted_topics.cameras import frames
+from peppygen.fixtures.exposed_services.cameras import set_exposure
+
+async with harness.start(setup) as h:
+    left = await frames.subscribe(h, "left")
+    right = await frames.subscribe(h, "right")
+    request = set_exposure.RequestData(seconds=0.02)
+    await set_exposure.poll(h, "left", request, timeout=5.0)
+
+    while (await left.next()).exposure != 0.02:
+        pass
+    assert (await right.next()).exposure == 0.01
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::fixtures::emitted_topics::cameras::frames;
+use peppygen::fixtures::exposed_services::cameras::set_exposure;
+
+let (harness, _mocks) = Harness::start(camera_rig::setup).await?;
+let mut left = frames::subscribe(&harness, "left").await?;
+let mut right = frames::subscribe(&harness, "right").await?;
+let request = set_exposure::RequestData { seconds: 0.02 };
+set_exposure::poll(&harness, "left", &request, Duration::from_secs(5)).await?;
+
+while left.next().await?.expect("a frame").exposure != 0.02 {}
+assert_eq!(right.next().await?.expect("a frame").exposure, 0.01);
+```
+  </TabItem>
+</Tabs>
+
+Le nom est `<endpoint>`, ou `<copy>.<endpoint>` pour la partie d'un robot. Un test peut s'abonner avant que le nœud n'ouvre le point de terminaison. `harness.node_endpoint("cameras/left")` donne l'adresse complète d'un point de terminaison, qu'un test peut comparer ou transmettre.
+
+Pour un consommateur de tels points de terminaison, `<link_id>_targets` démarre un mock pour chaque cible, dans l'ordre de la liste. Plusieurs cibles peuvent désigner une même instance :
+
+<Tabs>
+  <TabItem label="Python">
+```python
+targets = ["rig/cameras/left", "rig/cameras/right"]
+async with harness.start(setup, cameras_targets=targets) as h:
+    left, right = h.mocks.deps.cameras
+    request, responder = await left.set_exposure.next_request(timeout=5.0)
+    assert request.seconds == 0.02
+    await responder.respond()
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+let config = Config {
+    cameras_targets: vec!["rig/cameras/left".to_owned(), "rig/cameras/right".to_owned()],
+    ..Config::default()
+};
+let (harness, mut mocks) = Harness::start_with(config, camera_viewer::setup).await?;
+let left = &mut mocks.deps.cameras[0];
+let (request, responder) = left.set_exposure.next_request(Duration::from_secs(5)).await?;
+assert_eq!(request.seconds, 0.02);
+responder.respond().await?;
+```
+  </TabItem>
+</Tabs>
+
 ## Perte de producteur, de manière déterministe [#producer-loss-deterministically]
 
 Chaque mock détient sa propre session de messagerie ; `stop()` provoque donc la disparition complète du producteur : toutes ses déclarations et sa session disparaissent ensemble, relâchant l'indicateur de disponibilité sur lequel reposent les abonnements et appels du nœud. Les objectifs d'actions actifs sont d'abord désarmés afin que leur arrêt n'émette **aucune fermeture propre** : le nœud observe exactement ce qu'il observerait si le processus producteur mourait en plein milieu d'un objectif, et il l'observe de manière déterministe plutôt qu'après un délai arbitraire.
@@ -769,8 +713,7 @@ async with harness.start(
     instance_id="my_test_node",       # explicit instead of generated
     clock="consumer",                 # the test supplies time; see "The clock"
     fleet_arms_instances=2,           # per multi-cardinality slot: mock count
-    # per zero_or_one dependency or observer slot: boot the slot
-    # empty, no mock started
+    # per zero_or_one slot: boot the slot empty, no mock started
     # <link_id>_vacant=True,
     node_dir="/path/to/node",         # see below
 ) as h:
@@ -788,8 +731,7 @@ let (mut harness, mut mocks) = Harness::start_with(
         // The test supplies time; see "The clock"
         clock: peppylib::testing::HarnessClock::Consumer,
         fleet_arms_instances: 2,
-        // per zero_or_one dependency or observer slot: boot the
-        // slot empty, no mock started
+        // per zero_or_one slot: boot the slot empty, no mock started
         // <link_id>_vacant: true,
         ..Config::default()
     },
@@ -803,12 +745,11 @@ let (mut harness, mut mocks) = Harness::start_with(
 - **`parameters`** représente les `Parameters` typés du nœud ; le laisser non défini applique les valeurs par défaut du schéma exactement comme lors d'un lancement (un paramètre obligatoire sans valeur par défaut provoque donc une erreur au démarrage, comme en production).
 - **`instance_id`** remplace l'identifiant unique généré (`test-<pid>-<counter>`). L'identité réseau du nœud sous le harnais est `("standalone-core", <instance_id>)`, renvoyée par `harness.node_producer_ref()`.
 - **`clock`** indique l'horloge sur laquelle démarre le nœud, équivalent côté test du `framework.clock` d'un déploiement et de l'éditeur nommé par une déclaration de domaine : `wall` (par défaut), `consumer` pour un nœud lisant un domaine simulé fourni par le test, ou `publisher` pour un nœud qui fournit lui-même le domaine. Voir [L'horloge](#the-clock).
-- **`<link_id>_vacant`** (pour chaque emplacement de dépendance ou d'observateur `zero_or_one`) démarre l'emplacement [déclaré vacant](/fr/advanced_guides/topics/#dependency-cardinality) : aucun mock n'est démarré (le champ mock vaut `None`), et l'accesseur `bound_producer()` / `source()` du nœud renvoie `None`, ce qui permet de tester précisément la branche pour laquelle cette cardinalité existe.
-- **`<link_id>_instances`** (pour chaque emplacement de dépendance ou d'observateur multi-cardinalité) fixe le nombre d'instances mock à démarrer, chacune dotée de sa propre identité d'instance et fournie dans une liste. La valeur par défaut est 1 pour `one_or_more` et 0 pour `zero_or_more`.
-- **`<link_id>_instance_ids`** (mêmes emplacements) nomme explicitement ces instances, en remplaçant le compteur lorsqu'il est défini. Utile lorsque le nœud classe les producteurs par nom d'instance (un moniteur de santé indexant ses rapports sur `left_arm`/`right_gripper`, ou un enregistreur nommant les membres d'après ses sources), afin que les mocks portent des identités reconnues par le classificateur du nœud.
-- **`<link_id>_vacant`** (pour chaque emplacement d'appairage `zero_or_one`) démarre l'emplacement non appairé : l'épinglage de pair n'est jamais injecté, de sorte que le `paired()` du nœud renvoie `None`, `wait_paired()` reste en attente et ses publications sur l'emplacement restent sans effet. Le mock pair démarre tout de même ; ses abonnements restent simplement silencieux (et publier depuis ce mock n'atteint rien), ce qui permet au test de vérifier le silence de l'emplacement. Un emplacement d'appairage `one` ne propose pas ce réglage.
-- **`<link_id>_instances`** (pour chaque emplacement d'appairage multi-cardinalité) fixe le nombre de pairs mock à appairer dans l'emplacement, chacun avec son propre identifiant d'instance et hors de toute copie, fournis sous forme de liste. La valeur par défaut est 1 pour `one_or_more` et 0 pour `zero_or_more`.
-- **`<link_id>_members`** (mêmes emplacements) nomme explicitement ces pairs avec la copie à laquelle chacun appartient, en remplaçant le compteur lorsqu'il est défini : une liste de `PeerMemberSpec` en Rust, un dictionnaire associant identifiant d'instance à une copie (ou `None`) en Python. Utile lorsque le nœud regroupe ses paires par copie ou classe ses pairs par nom d'instance.
+- **`<link_id>_vacant`** (pour chaque emplacement `zero_or_one`) démarre l'emplacement [déclaré vacant](/fr/advanced_guides/topics/#dependency-cardinality) : aucun mock n'est démarré (le champ mock vaut `None`), et l'accesseur `bound_producer()` du nœud renvoie `None`, ce qui permet de tester précisément la branche pour laquelle cette cardinalité existe.
+- **`<link_id>_instances`** (pour chaque emplacement multi-cardinalité) fixe le nombre d'instances mock à démarrer, chacune dotée de sa propre identité d'instance et fournie dans une liste. La valeur par défaut est 1 pour `one_or_more` et 0 pour `zero_or_more`.
+- **`<link_id>_instance_ids`** (pour chaque emplacement multi-cardinalité d'un nœud) nomme explicitement ces instances, en remplaçant le compteur lorsqu'il est défini. Utile lorsque le nœud classe les producteurs par nom d'instance (un moniteur de santé indexant ses rapports sur `left_arm`/`right_gripper`, ou un enregistreur nommant les membres d'après ses sources), afin que les mocks portent des identités reconnues par le classificateur du nœud.
+- **`<link_id>_targets`** (pour chaque emplacement de contrat multi-cardinalité) fait de même pour un emplacement de contrat, où un producteur est un point de terminaison d'une instance. Chaque cible s'écrit comme [la cible d'un lien](/fr/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint) : `rig/cameras/left`, ou un identifiant d'instance seul.
+- **`<link_id>_target`** (pour chaque emplacement de contrat qui prend un seul producteur) donne la cible de son mock, pour un nœud qui lit le nom du point de terminaison auquel il est lié.
 - **`node_dir`** (Python uniquement) désigne le répertoire contenant le `peppy.json5` du nœud lorsque aucune des deux résolutions automatiques ne le trouve : le harnais remonte d'abord depuis le répertoire de travail courant jusqu'au `peppy.json5` le plus proche, puis se rabat sur le chemin absolu du nœud enregistré lors de la synchronisation. Lancer `pytest` depuis n'importe quel sous-répertoire du nœud ne demande rien ; un exécuteur lancé depuis un autre répertoire de travail sur un dépôt déplacé passe `node_dir` explicitement. L'erreur en cas d'échec nomme les trois sources. (Rust n'a pas besoin d'équivalent : le chemin de configuration est résolu à la compilation depuis le répertoire manifeste de la crate générée.)
 
 ## L'horloge [#the-clock]

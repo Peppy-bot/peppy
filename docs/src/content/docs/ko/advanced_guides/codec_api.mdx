@@ -163,7 +163,7 @@ value = goal_codec.decode(data)
 
 ## 멤버 호출 [#call-a-member]
 
-각 클라이언트는 현재 노드 인스턴스의 신원으로 단일 프로듀서, 즉 `(core node, instance id)` 쌍에 대해 컨트랙트의 한 멤버를 호출합니다. 프로듀서는 컨트랙트를 구현하는 모든 노드와 마찬가지로 컨트랙트의 이름과 태그 아래에서 해당 멤버를 제공합니다.
+각 클라이언트는 현재 노드 인스턴스의 신원으로 단일 프로듀서에 대해 컨트랙트의 한 멤버를 호출합니다. 프로듀서는 컨트랙트를 구현하는 노드의 코어 노드와 인스턴스 ID, 그리고 해당 컨트랙트를 제공하는 [엔드포인트](/ko/advanced_guides/named_endpoints/)로 지정합니다. 엔드포인트는 `motion`과 같은 `implements` 항목의 `link_id`이거나, 여러 엔드포인트를 제공하는 슬롯의 경우 `limbs/alpha.left`와 같은 이름 있는 엔드포인트입니다.
 
 <Tabs>
 <TabItem label="Rust">
@@ -178,7 +178,7 @@ let caller = ConsumerIdentity {
     core_node: processor.bound_core_node().to_owned(),
     instance_id: processor.bound_instance_id().to_owned(),
 };
-let robot = ProducerRef::new("robot-7", "arm_backbone");
+let robot = ProducerRef::new("robot-7", "arm_backbone").at("motion".parse()?);
 
 // A service.
 let home = ServiceClient::of_contract(&contract, "move_to_home")?;
@@ -206,12 +206,12 @@ let outcome = goal.result(node_runner.messenger(), Duration::from_secs(5)).await
 <TabItem label="Python">
 
 ```python
-from peppylib import ProducerRef
+from peppylib import EndpointRef, ProducerRef
 
 messenger = node_runner.messenger()
 core_node = node_runner.bound_core_node()
 instance_id = node_runner.bound_instance_id()
-robot = ProducerRef("robot-7", "arm_backbone")
+robot = ProducerRef("robot-7", "arm_backbone", EndpointRef("motion"))
 
 # A service.
 home = codec.ServiceClient(contract, "move_to_home")
@@ -237,13 +237,13 @@ producer, state = await states.next_message()
 동적 클라이언트는 생성된 클라이언트와 동일한 규칙을 따릅니다.
 
 - 요청, 목표, 응답, 피드백, 결과에는 정규 JSON 값을 사용합니다. 형식이 없는 메시지는 페이로드를 싣지 않습니다. 클라이언트는 이러한 요청이나 목표에 `{}`만 허용하며, 해당 응답·피드백·결과에 대해서도 `{}`를 반환합니다.
-- 서비스의 오류 응답과 목표의 거부 또는 실패는 [실패 유형](/ko/advanced_guides/actions/#how-a-goal-ends)과 메시지를 함께 반환합니다. Peppy의 기본 유형에도 속하지 않고 해당 멤버의 컨트랙트에도 선언되지 않은 실패 유형은 프로바이더의 오류로 처리됩니다. Rust 클라이언트는 `ConsumerError::UndeclaredFailureKind`를 반환하고 Python 클라이언트는 `codec.UndeclaredFailureKindError`를 발생시킵니다.
+- 서비스의 오류 응답과 목표의 거부 또는 실패는 [실패 유형](/ko/advanced_guides/actions/#how-a-goal-ends)과 메시지를 함께 반환합니다. Peppy의 기본 유형도 아니고 해당 멤버가 나열한 컨트랙트의 유형도 아닌 실패 유형은 프로바이더의 오류로 처리됩니다. Rust 클라이언트는 `ConsumerError::UndeclaredFailureKind`를 반환하고 Python 클라이언트는 `codec.UndeclaredFailureKindError`를 발생시킵니다.
 - 목표는 `completed`, `cancelled`, `failed`, `abandoned`(프로듀서가 목표를 드롭함), 또는 `expired`(프로듀서가 더 이상 결과를 보관하지 않음) 상태로 종료됩니다. 취소 요청은 프로듀서의 응답 상태를 그대로 반환합니다(목표가 취소 신호를 수신함, 목표가 이미 종료됨, 또는 프로듀서가 해당 목표를 알지 못함).
 - 목표 핸들은 읽지 않은 피드백 메시지를 제한된 개수까지만 보관합니다. 피드백을 읽는 호출자가 이 한도 이상으로 뒤처지면 스트림을 잃게 되며, 핸들이 목표를 취소하고 다음 읽기에서 이 손실을 오류로 반환합니다. 피드백을 전혀 읽지 않는 호출자는 목표를 그대로 유지합니다.
 - 토픽 구독은 가장 최근의 미읽음 메시지를 유지합니다. 프로듀서보다 느린 수신자는 오래된 미읽음 메시지를 버리며, 프로듀서를 지연시키지 않습니다. 늦게 참여한 구독자를 위해 메시지를 유지하는 토픽(`retention`)은 보존된 메시지를 먼저 전달합니다.
 
 ## 호출할 인스턴스 찾기 [#find-the-instances-to-call]
 
-생성된 클라이언트는 런처가 노드의 슬롯에 바인딩한 인스턴스만 호출할 수 있지만, 코덱 API의 클라이언트는 임의의 프로듀서를 대상으로 호출할 수 있습니다. 코덱 API를 활성화하고 스코프에 `list`를 포함한 `robot_leases` [데몬 타겟](/ko/advanced_guides/core_node_functions/#daemon-targets)을 선언한 노드는 플리트 목록(`robot_leases.list`)을 읽어 런처의 링크 없이도 목록의 임의 인스턴스 멤버를 호출할 수 있습니다. 스코프에 `contract`가 있으면 목록에 있는 각 컨트랙트의 고정된 문서(`robot_leases.contract`)를 읽어 코덱이 각 메시지의 레이아웃을 구성합니다. 스코프에 `changes`가 있으면 목록 변화를 추적하여 나중에 합류하는 로봇도 호출할 수 있습니다.
+생성된 클라이언트는 런처가 노드의 슬롯에 바인딩한 인스턴스만 호출할 수 있지만, 코덱 API의 클라이언트는 임의의 프로듀서를 대상으로 호출할 수 있습니다. 코덱 API를 활성화하고 스코프에 `list`를 포함한 `robot_leases` [데몬 타겟](/ko/advanced_guides/core_node_functions/#daemon-targets)을 선언한 노드는 플리트 목록(`robot_leases.list`)을 읽어 런처의 링크 없이도 목록의 임의 인스턴스 멤버를 호출할 수 있습니다. 목록에 있는 각 노드의 `endpoints`는 해당 노드의 인스턴스가 각 컨트랙트를 제공하는 슬롯을 알려 줍니다. 스코프에 `contract`가 있으면 목록에 있는 각 컨트랙트의 고정된 문서(`robot_leases.contract`)를 읽어 코덱이 각 메시지의 레이아웃을 구성합니다. 스코프에 `changes`가 있으면 목록 변화를 추적하여 나중에 합류하는 로봇도 호출할 수 있습니다.
 
-플리트 목록 조회 권한만으로 로봇을 움직일 권한이 주어지지는 않습니다. `moves_robot` 마크가 붙은 멤버를 호출하기 전에 노드는 `robot_leases.check_move`에 문의하고, 데몬이 이동을 거부하면 호출을 중단해야 합니다. 하나의 로봇을 움직일 권한은 리스(lease)를 보유한 단일 클라이언트에게 부여됩니다([로봇 리스와 정지](/ko/advanced_guides/fleet/) 참고).
+플리트 목록 조회 권한만으로 로봇을 움직일 권한이 주어지지는 않습니다. `moves_robot` 마크가 붙은 멤버를 호출하기 전에 노드는 `alpha_backbone_inst/motion`과 같은 호출 [대상](/ko/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint)에 대해 `robot_leases.check_move`에 문의하고, 데몬이 이동을 거부하면 호출을 중단해야 합니다. 하나의 로봇을 움직일 권한은 리스(lease)를 보유한 단일 클라이언트에게 부여됩니다([로봇 리스와 정지](/ko/advanced_guides/fleet/) 참고).

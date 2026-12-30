@@ -25,8 +25,8 @@ Le manifeste définit l'identité d'un nœud :
 | `tag` | Un identifiant de contrat court (par exemple `v1`, `donut`). Doit commencer par une lettre ASCII ; les caractères autorisés sont les lettres, chiffres, `_`, `-`. Les points sont interdits. |
 | `description` | Ce que fait le nœud et ce dont il a besoin pour fonctionner, sous forme de liste de paragraphes. Le premier paragraphe constitue le résumé. Requis ; voir [Descriptions](#descriptions) |
 | `labels` | Étiquettes de métadonnées optionnelles |
-| `implements` | Liste optionnelle de contrats implémentés par ce nœud, le rendant éligible pour remplir des slots de contrat ; voir [Implémentation de contrats](/fr/advanced_guides/contract_implementation/) |
-| `depends_on` | Déclarations de dépendances optionnelles, réparties en cinq listes : `nodes`, `contracts`, `daemon`, `pairings` et `pairing_observers` ; voir [Implémentation de contrats](/fr/advanced_guides/contract_implementation/), [Cibles du démon](/fr/advanced_guides/core_node_functions/#daemon-targets) et [Appairage](/fr/advanced_guides/two_way_contracts/) |
+| `implements` | Liste optionnelle de contrats implémentés par ce nœud, le rendant éligible pour remplir des slots de contrat ; voir [Implémentation de contrats](/fr/advanced_guides/contract_implementation/) et [Points de terminaison nommés](/fr/advanced_guides/named_endpoints/) |
+| `depends_on` | Déclarations de dépendances optionnelles, réparties en trois listes : `nodes`, `contracts` et `daemon` ; voir [Implémentation de contrats](/fr/advanced_guides/contract_implementation/) et [Cibles du démon](/fr/advanced_guides/core_node_functions/#daemon-targets) |
 
 Un nœud est identifié de manière unique par sa combinaison `name:tag`.
 
@@ -66,23 +66,22 @@ Les nœuds communiquent à travers trois types d'interfaces :
 
 Un nœud peut **exposer** des interfaces (les rendre disponibles aux autres) et **consommer** des interfaces exposées par d'autres nœuds.
 
-Trois modèles de plus haut niveau s'appuient sur ces interfaces :
+Deux modèles de plus haut niveau s'appuient sur ces interfaces :
 
 - [**Implémentation de contrats**](/fr/advanced_guides/contract_implementation/) : un contrat autonome définit les interfaces, et n'importe quel nœud implémentant ce contrat peut remplir le slot d'un consommateur.
-- [**Appairage (Pairing)**](/fr/advanced_guides/two_way_contracts/) : une connexion bidirectionnelle exclusive 1:1 par topics entre deux instances précises.
-- [**Slots observateurs**](/fr/advanced_guides/two_way_contracts/) : des écoutes en lecture seule sur un côté d'un appairage existant.
+- [**Contrats bidirectionnels**](/fr/advanced_guides/two_way_contracts/) : un contrat dont les consommateurs émettent aussi des topics vers le nœud qui l'implémente. Un bras implémente le contrat et émet l'état de ses articulations, tandis que son contrôleur émet les commandes articulaires. Le bras n'accepte les commandes que d'un seul écrivain à la fois, et un enregistreur lit les deux topics à travers le même contrat.
 
 Consultez [Choisir un modèle de communication](/fr/advanced_guides/communication_patterns/) pour une comparaison côte à côte.
 
 ## Descriptions [#descriptions]
 
-Les contrats, les appairages, les nœuds et les lanceurs stockent des **descriptions** lisibles par les humains et par les machines directement dans leurs fichiers JSON5. Les outils de recherche CLI, les commandes d'inspection et les modèles d'IA lisent tous ces champs.
+Les contrats, les nœuds et les lanceurs stockent des **descriptions** lisibles par les humains et par les machines directement dans leurs fichiers JSON5. Les outils de recherche CLI, les commandes d'inspection et les modèles d'IA lisent tous ces champs.
 
 | Document ou élément | Clé | Règle |
 | --- | --- | --- |
-| Contrat, appairage ou nœud | `manifest.description` | Requis. Liste d'un ou plusieurs paragraphes non vides. |
+| Contrat ou nœud | `manifest.description` | Requis. Liste d'un ou plusieurs paragraphes non vides. |
 | Lanceur | `description` (à la racine, car les lanceurs n'ont pas de manifeste) | Requis. Même liste de paragraphes. |
-| Topic, service ou action dans un contrat, ou topic dans un appairage | `description` (après `name`) | Requis. Chaîne unique non vide. |
+| Topic, service ou action dans un contrat | `description` (après `name`) | Requis. Chaîne unique non vide. |
 | Membre natif déclaré directement par un nœud (`emits` ou `exposes` sans `link_id`) | `description` (après `name`) | Requis. Chaîne unique non vide. |
 | Champ de format de message | [`$description`](/fr/reference/message_format/#description-modifier) (à côté de `$type`) | Optionnel. Chaîne unique non vide. |
 
@@ -127,7 +126,7 @@ Le premier paragraphe d'un document constitue son **résumé**, affiché par `pe
 Règles de validation :
 
 - Les descriptions requises manquantes ou vides font échouer l'analyse en indiquant le chemin exact du champ (par exemple, `manifest.description[1]: the description is blank; write what it describes` ou ``Native entry `beat` in `topics.emits` has no `description` ``).
-- Les entrées comportant un `link_id` (implémentation ou consommation d'un contrat, d'un appairage ou d'un nœud producteur) ne doivent **pas** définir `description` : le document de définition est propriétaire de la description.
+- Les entrées comportant un `link_id` (implémentation d'un contrat, ou consommation d'un contrat ou d'un nœud producteur) ne doivent **pas** définir `description` : le document de définition est propriétaire de la description.
 - Les fragments de lanceur, les expositions MCP et les fichiers `peppy_repository.json5` n'ont pas de description de document (les expositions MCP portent déjà leurs propres descriptions d'outils et de ressources).
 - Les commentaires JSON5 sont destinés uniquement aux mainteneurs et ne sont jamais exposés par les outils Peppy.
 - Peppy n'extrait jamais de règles comportementales à partir du texte des descriptions. Utilisez des champs structurés à la place : [énumérations](/fr/reference/message_format/#enum-modifier), [marqueurs](/fr/advanced_guides/contract_implementation/#marks) et [types d'échec](/fr/advanced_guides/contract_implementation/#failure-kinds).
@@ -137,9 +136,9 @@ Où apparaissent les descriptions :
 | Outil ou API | Ce qui est affiché |
 | --- | --- |
 | [`peppy repo search`](/fr/advanced_guides/repositories/#search-the-repositories) | Résumé du document. Avec `--text`, recherche également dans les descriptions. |
-| [`peppy repo show`](/fr/advanced_guides/repositories/#show-what-a-query-matches) | Tous les paragraphes, ainsi que la description de chaque membre de contrat ou topic d'appairage. |
+| [`peppy repo show`](/fr/advanced_guides/repositories/#show-what-a-query-matches) | Tous les paragraphes, ainsi que la description de chaque membre de contrat. |
 | [`peppy node info`](/fr/guides/node_stack/#inspecting-a-node-with-peppy-node-info) | Tous les paragraphes de la description du nœud. |
-| [`peppy node describe`](/fr/advanced_guides/calling_instances/#peppy-node-describe) | Descriptions du nœud, de ses contrats et appairages, de chaque membre et de chaque champ. |
+| [`peppy node describe`](/fr/advanced_guides/calling_instances/#peppy-node-describe) | Descriptions du nœud, de ses contrats, de chaque membre et de chaque champ. |
 | [API Codec](/fr/advanced_guides/codec_api/#parse-a-contract) | Descriptions d'un contrat, de ses membres et de ses champs. |
 | [Serveur MCP](/fr/advanced_guides/mcp/#the-published-schemas) | Valeurs `$description` des champs exportées en tant que descriptions de propriétés JSON Schema. |
 | [Liste de la flotte](/fr/advanced_guides/fleet/#the-fleet-listing) | Documents de contrat épinglés pour chaque robot, descriptions comprises. |
@@ -165,7 +164,7 @@ Vous pouvez exécuter plusieurs instances du même nœud simultanément (par exe
 La **Node Stack** (stack de nœuds) est le graphe orienté acyclique (DAG) qui recense tous les nœuds enregistrés et leurs dépendances sur un démon :
 
 - Les **sommets** sont les nœuds enregistrés.
-- Les **arêtes** pointent d'un nœud dépendant vers ses dépendances directes déclarées dans `depends_on.nodes`. (Les slots de contrat, d'appairage et d'observateur sont liés par instance et n'ajoutent pas d'arêtes statiques au DAG.)
+- Les **arêtes** pointent d'un nœud dépendant vers ses dépendances directes déclarées dans `depends_on.nodes`. (Les slots de contrat sont liés par instance et n'ajoutent pas d'arêtes statiques au DAG.)
 
 ### Responsabilités principales [#key-responsibilities]
 

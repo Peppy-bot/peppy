@@ -214,16 +214,16 @@ referencing link_id `cam`; missing: [video_stream_info (service), set_contrast (
 
 #### `link_id` のルール [#link_id-rules]
 
-`implements` の `link_id` は `depends_on.{nodes,contracts,daemon,pairings,pairing_observers}` の `link_id` と1つのフラットな名前空間を共有しており、衝突はパース時に拒否されます。また方向も厳密に区別されます。
+`implements` の `link_id` は `depends_on.{nodes,contracts,daemon}` の `link_id` と1つのフラットな名前空間を共有しており、衝突はパース時に拒否されます。また方向も厳密に区別されます。
 
 - `services.exposes` と `actions.exposes` は `manifest.implements` スロットのみを参照できます。
-- `topics.emits` は、`manifest.implements` スロット、`depends_on.pairings` スロット（[ペアリング](/ja/advanced_guides/two_way_contracts/) のロールはドキュメントのトピックを消費するだけでなく発行もするため）、または [コントラクトのコンシューマーが発行する](/ja/advanced_guides/two_way_contracts/) トピックを指定して `depends_on.contracts` スロットを参照できます。
-- `services.consumes` と `actions.consumes` は `depends_on.{nodes,contracts}` スロットのみを参照できます（ペアリングドキュメントはトピックのみを宣言するため、消費対象のサービスやアクションは存在しません）。
-- `topics.consumes` は上記に加え、相手ロールが発行するトピックを指定して `depends_on.pairings` スロットを、監視対象ロールが発行するトピックを指定して `depends_on.pairing_observers` スロットを、またコントラクトのコンシューマーが発行するトピックを指定して `manifest.implements` スロットを参照できます。
+- `topics.emits` は、`manifest.implements` スロットを参照できるほか、[コントラクトのコンシューマーが発行する](/ja/advanced_guides/two_way_contracts/) トピックを指定して `depends_on.contracts` スロットを参照できます。
+- `services.consumes` と `actions.consumes` は `depends_on.{nodes,contracts}` スロットのみを参照できます。
+- `topics.consumes` は上記に加え、コントラクトのコンシューマーが発行するトピックを指定して `manifest.implements` スロットも参照できます。
 
 `implements` の `link_id` には、コントラクト名をそのまま繰り返すのではなく、コンシューマー側と揃えて意味を表す短い名前（`cam`、`collision`、`hw_ready`、`moves` など）を付けてください。
 
-1つのノードが複数のコントラクト（例：`depth_camera:v1` と `uvc_camera:v1`）を別々の `link_id` で実装することもでき、その場合はいずれかを要求するコンシューマースロットも満たします。同一のコントラクト `(name, tag)` を1つのノードが実装できるのは最大1回までです。1つの機能を複数インスタンスで提供する用途は `implements` の重複ではなくノードインスタンスや [ペアリング](/ja/advanced_guides/two_way_contracts/) の役割です。一方、1つのノードが同じコントラクトを実装 *しつつ* 別の `link_id` でそのコントラクトに依存すること（リレー構成）は可能です。
+1つのノードが複数のコントラクト（例：`depth_camera:v1` と `uvc_camera:v1`）を別々の `link_id` で実装することもでき、その場合はいずれかを要求するコンシューマースロットも満たします。また、1つのコントラクトを複数回実装することもできます。それぞれ固有の役割を持つデバイスには、独自の `link_id` を持つエントリを1つずつ用意します。実行中のノードだけが把握できるデバイスには、1つのエントリの `cardinality` によって、そのスロットで複数の [名前付きエンドポイント](/ja/advanced_guides/named_endpoints/) を提供できるようにします。さらに、1つのノードが同じコントラクトを実装 *しつつ* 別の `link_id` でそのコントラクトに依存すること（リレー構成）も可能です。
 
 同一プロデューサー上でネイティブエントリとコントラクト裏付けエントリが同じ名前を共有することもできます。両者は生成モジュール、スキーマキー、ワイヤキーのすべてで別名前空間に分離されます。
 
@@ -275,7 +275,7 @@ the document already fixes the length at 3
 
 スロットの網羅性エラーがある場合はそちらが先に報告され、スロットに正しいメンバーが揃った段階で絞り込みが検証されます。ブロック自身の構文（末端が厳密に `$length` のみであること、空ブロックでないこと、内部に `$type` などの形状修飾子がないこと）はパース時に検証され、ネイティブエントリに対する `refine` もパース時に拒否されます（ネイティブエントリは自身の形状を所有しているため、自分の `message_format` 内で `$length` を直接指定します）。
 
-絞り込みはコンシューマー側でも同じように機能します。バインド先のデバイスを把握しているコンシューマーでは、`topics.consumes`、`services.consumes`、`actions.consumes` 内の `depends_on.contracts` エントリに同じ `refine` ブロックを付けられます。一方、`depends_on.nodes` エントリには付けられません（ノード依存はプロデューサーのネイティブ形状をそのまま受け取るため）。ペアリング裏付けエントリも同様にペアリングドキュメントのトピックを絞り込めます（[ペアリングの汎用配列の絞り込み](/ja/advanced_guides/two_way_contracts/) を参照）。
+絞り込みはコンシューマー側でも同じように機能します。バインド先のデバイスを把握しているコンシューマーでは、`topics.consumes`、`services.consumes`、`actions.consumes` 内の `depends_on.contracts` エントリに同じ `refine` ブロックを付けられます。一方、`depends_on.nodes` エントリには付けられません（ノード依存はプロデューサーのネイティブ形状をそのまま受け取るため）。
 
 ### 3. コントラクトに依存するコンシューマー [#3-a-consumer-that-depends-on-the-contract]
 
@@ -398,9 +398,11 @@ peppy node run --instance-id=video_rec_1 --link rear_camera@depth_cam_inst1 vide
 
 仮に `depth_cam_inst1` が `implements` を持たないノードのインスタンスだった場合、ランチャーは期待するコントラクトとプロデューサーの実際の `(name, tag)` を示した `BindingContractNotImplemented` エラーでバインディングを拒否します。プロデューサー自身のノード名がコントラクト名と一致していても救済は **されません**。`depth_camera:v1` という名前のノードであっても `implements: [{ depth_camera, v1, link_id }]` を宣言していなければ、他の未実装ノードと同じように扱われます。
 
+インスタンスの `implements` スロットのうち適合するものが1つだけであれば、インスタンスIDを指定するだけで十分です。複数のスロットで同じコントラクトを実装しているインスタンスや、1つのスロットで複数の名前付きエンドポイントを提供しているインスタンスには、`backbone_inst/left_arm` や `simulation_inst/rgb_cameras/alpha.wrist_left` のような、より長いターゲット指定が必要です。[名前付きエンドポイント](/ja/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint) を参照してください。
+
 ### 実装プロデューサーごとに1スロット [#one-slot-per-implementing-producer]
 
-1つのスロットにいくつ実装プロデューサーをバインドできるかは、宣言された [カーディナリティ（cardinality）](/ja/advanced_guides/topics/#dependency-cardinality) で決まります。デフォルトは厳密に1つ、`zero_or_one` は最大1つ、`one_or_more` / `zero_or_more` はアプリケーションが選択する集合です。複数の実装プロデューサーから読み取るコンシューマーは、プロデューサーごとに1つずつコントラクトスロットを宣言する（コード上でそれぞれ異なる役割を与える）ことも、複数カーディナリティの1スロットに集合全体をバインドして単一のAPIで扱うこともできます。どちらの方法でも、メンバー構成をアプリケーション側で制御する多対一の消費（テレメトリ、監視、起動時に選んだプロデューサー群からのデータ受信など）にコントラクトスロットが自然に適合します。宣言されたすべての `one` / `one_or_more` スロットはバインド必須であり、`zero_or_one` スロットはバインドするか vacant（空）を宣言する必要があり、未充足のままの起動は拒否されます。（特定の2インスタンス間の排他的な1対1の双方向関係には、代わりに [ペアリング](/ja/advanced_guides/two_way_contracts/) を使用してください。）
+1つのスロットにいくつ実装プロデューサーをバインドできるかは、宣言された [カーディナリティ（cardinality）](/ja/advanced_guides/topics/#dependency-cardinality) で決まります。デフォルトは厳密に1つ、`zero_or_one` は最大1つ、`one_or_more` / `zero_or_more` はアプリケーションが選択する集合です。複数の実装プロデューサーから読み取るコンシューマーは、プロデューサーごとに1つずつコントラクトスロットを宣言する（コード上でそれぞれ異なる役割を与える）ことも、複数カーディナリティの1スロットに集合全体をバインドして単一のAPIで扱うこともできます。どちらの方法でも、メンバー構成をアプリケーション側で制御する多対一の消費（テレメトリ、監視、起動時に選んだプロデューサー群からのデータ受信など）にコントラクトスロットが自然に適合します。宣言されたすべての `one` / `one_or_more` スロットはバインド必須であり、`zero_or_one` スロットはバインドするか vacant（空）を宣言する必要があり、未充足のままの起動は拒否されます。（コントローラーがアームへコマンドを送る場合のように、プロデューサーへコマンドも送るコンシューマーは、同じスロットを通じて送信します。[双方向コントラクト](/ja/advanced_guides/two_way_contracts/) を参照してください。）
 
 ```json5
 manifest: {
@@ -526,7 +528,7 @@ manifest: {
 
 3つのバインディングが3つのスロットにデータを供給し、コンシューマーは `front`、`back_left`、`back_right` スロット配下に生成された `video_stream` モジュール経由で各ストリームを受け取ります。スロットに割り当てずに起動した4台目のカメラはどのコンシューマーにも届きません（バインドされたプロデューサーだけがスロットへ供給します）。
 
-コンシューマー内部では、すべての消費トピックAPIがメッセージペイロードと一緒に **プロデューサーの完全な `(core_node, instance_id)` 識別子** を返します。コンシューマーはランチャー側のインスタンスIDをハードコードせず、返された識別子を実行時のキーとしてプロデューサーごとの状態（最新フレーム、フレーム数、最終受信時刻など）を保持し、スロットを1つの集約結果へ統合します。これにより、ランチャーがスロットの接続先を別の実装インスタンスへ差し替えてもコンシューマーのコードを変更する必要がありません。
+コンシューマー内部では、すべての消費トピックAPIがメッセージペイロードと一緒に **プロデューサーの完全な識別子** である `ProducerRef` を返します。コントラクトスロットの場合、`ProducerRef` は `core_node`、`instance_id`、`endpoint` を持ちます。`endpoint` はインスタンスの `implements` スロットを表し、そのスロットが複数のエンドポイントを提供する場合は [名前付きエンドポイント](/ja/advanced_guides/named_endpoints/) も含みます。1つのインスタンスが持つ2つのエンドポイントは、2つの別々のプロデューサーです。コンシューマーはランチャー側のインスタンスIDをハードコードせず、返された識別子を実行時のキーとしてプロデューサーごとの状態（最新フレーム、フレーム数、最終受信時刻など）を保持し、スロットを1つの集約結果へ統合します。これにより、ランチャーがスロットの接続先を別の実装インスタンスへ差し替えてもコンシューマーのコードを変更する必要がありません。
 
 <Tabs>
   <TabItem label="Python">
@@ -542,8 +544,8 @@ manifest: {
 
     async def pump(subscription):
         async for producer, frame in subscription:
-            # Key by the returned ProducerRef (its full core_node/instance_id
-            # identity); do not compare against a hard-coded name.
+            # Key by the whole returned ProducerRef (core_node, instance_id and
+            # endpoint); do not compare against a hard-coded name.
             frames_by_producer[producer] = frame
             reconstruct(frames_by_producer)
 
@@ -586,7 +588,7 @@ manifest: {
   </TabItem>
 </Tabs>
 
-各プロデューサーが `depth_camera:v1` を実装している限り、異なる種類のノードが混在していてもまったく同じ仕組みが使えます。適合条件はノードIDではなく `implements` 宣言であるため、ランチャーは `front` を `realsense_d405:v1` インスタンスに、`back_left` を `zed_2i:v1` インスタンスにバインドできます。各メッセージに付随する `(core_node, instance_id)` 識別子は、どのノード実装から届いたかにかかわらず正確なプロデューサーを一意に特定します。
+各プロデューサーが `depth_camera:v1` を実装している限り、異なる種類のノードが混在していてもまったく同じ仕組みが使えます。適合条件はノードIDではなく `implements` 宣言であるため、ランチャーは `front` を `realsense_d405:v1` インスタンスに、`back_left` を `zed_2i:v1` インスタンスにバインドできます。各メッセージとともに返される `ProducerRef` は `endpoint` も持つため、どのノード実装から届いたかにかかわらず正確なプロデューサーを一意に特定します。
 
 ## sha256ピン留め [#sha256-pinning]
 
@@ -670,221 +672,75 @@ video_reconstruction:v1 (consumer)
 
 スタック起動後は、コントラクト経由で解決された依存関係も直接依存と並んで各種ツールに表示されます。`peppy stack list` は **Dependencies** セクションに `(via depth_camera:v1 contract implementation)` の注釈付きでこれらを表示し、[`peppy stack benchmark`](/ja/advanced_guides/stack_benchmark/) は解決済みエッジ越しに消費される各トピック・サービス・アクションを計測し、[`peppy stack topics`](/ja/advanced_guides/stack_topics/) は各コントラクトトピックのレート・損失・配信レイテンシを表示します。`peppy stack benchmark` はコントラクト実装エッジを直接の `depends_on.nodes` エッジ（`→`）と区別するために太い矢印 `➔` で描画します（`peppy stack list` ではすべての依存エッジに `➔` が使われ、`(via ...)` 注釈によってコントラクト解決エッジが区別されます）。
 
-## 呼び出し元駆動の循環依存は拒否される [#caller-driven-cycles-are-rejected]
+## 呼び出し元駆動の循環は拒否される [#caller-driven-cycles-are-rejected]
 
-コントラクト依存は意図的にノード依存グラフからは不可視になっており、それによって2つのノードが構造的な循環を作らずに互いのコントラクトに依存できるようになっています（[ペアリング](/ja/advanced_guides/two_way_contracts/) もこの性質に依拠しています）。**トピック** の場合、これは常に安全です。トピック依存は受動的（「パブリッシュされたものを受け取る」）であるため、2つのノードが実行時の順序依存なしに互いに受信し合えます。
+**サービス** や **アクション** を消費するということは、プロデューサーを呼び出してその応答を待つということです。互いに呼び出し合う2つのインスタンスは、永久に互いを待ち続ける可能性があります。3つのインスタンスが循環状に呼び出し合う場合も同様です。Peppyは、1台のマシン上でも複数のマシンにまたがる場合でも、このような循環を成立させるリンクを拒否します。
 
-**サービスとアクションは異なります。** サービスまたはアクションのコントラクトを消費することは「プロバイダーを能動的に呼び出して応答を待つ」ことを意味します。2つのノードが互いに相手のサービス（またはアクション）を呼び出し合うと、どちらも相手が処理を進めるまで先へ進めなくなり、リクエスト／レスポンスのデッドロックが発生します。呼び出しをコントラクト経由にしても静的グラフから循環が隠れるだけで、デッドロック自体は消えません。そのためPeppyは、`manifest.implements` を通じて各コントラクト依存を実装プロバイダーへ解決して *呼び出し元駆動（caller-driven）* のエッジを別途再構築し、サービス／アクションの循環を検出した場合は拒否します。
-
-### 拒否される例 [#an-example-that-is-rejected]
-
-それぞれのノードが1つずつ提供する2つのサービスコントラクトを考えます。
+`pose_service` を提供して `obstacle_service` を呼び出すローカライザーと、`obstacle_service` を提供して `pose_service` を呼び出すマッパーを例に考えます。
 
 ```json5
-// pose_service/peppy.json5 (contract)
+// localizer/peppy.json5
 {
-  peppy_schema: "contract/v1",
-  manifest: { name: "pose_service", tag: "v1", description: ["The pose of a robot on its map."] },
+  // ...
+  manifest: {
+    // ...
+    implements: [{ name: "pose_service", tag: "v1", link_id: "pose_out" }],
+    depends_on: {
+      contracts: [{ name: "obstacle_service", tag: "v1", link_id: "obstacles" }],
+    },
+  },
   interfaces: {
-    services: [
-      {
-        name: "current_pose",
-        description: "The current position and heading of the robot on the map.",
-        response_message_format: { x: "f64", y: "f64", theta: "f64" },
-      },
-    ],
+    services: {
+      exposes: [{ link_id: "pose_out", name: "current_pose" }],
+      consumes: [{ link_id: "obstacles", name: "nearest_obstacle" }], // calls the mapper
+    },
   },
 }
 
-// obstacle_service/peppy.json5 (contract)
+// mapper/peppy.json5
 {
-  peppy_schema: "contract/v1",
-  manifest: { name: "obstacle_service", tag: "v1", description: ["The obstacles of a map."] },
+  // ...
+  manifest: {
+    // ...
+    implements: [{ name: "obstacle_service", tag: "v1", link_id: "obstacles_out" }],
+    depends_on: {
+      contracts: [{ name: "pose_service", tag: "v1", link_id: "pose" }],
+    },
+  },
   interfaces: {
-    services: [
-      {
-        name: "nearest_obstacle",
-        description: "The distance and the bearing of the obstacle nearest to a point of the map.",
-        request_message_format: { x: "f64", y: "f64" },
-        response_message_format: { distance: "f64", bearing: "f64" },
-      },
-    ],
+    services: {
+      exposes: [{ link_id: "obstacles_out", name: "nearest_obstacle" }],
+      consumes: [{ link_id: "pose", name: "current_pose" }], // calls the localizer
+    },
   },
 }
 ```
 
-`localizer` は `pose_service` を提供して `obstacle_service` を *呼び出し*、`mapper` は `obstacle_service` を提供して `pose_service` を *呼び出し* ます。各ノードは自身が提供するコントラクトを実装し、呼び出すサービスを `link_id` 経由で消費します。相互トピック配線とそっくりですが、消費される両方のリンクが **サービス** である点が異なります。
+どちらのノードにも問題はなく、両方を1つのスタックに入れることもできます。問題になるのは、それぞれのインスタンスを互いにリンクする起動です。このような起動は、何も開始しないうちに拒否されます。
 
-<Tabs>
-  <TabItem label="Python">
-    ```json5
-    // localizer/peppy.json5
-    {
-      peppy_schema: "node/v1",
-      manifest: {
-        name: "localizer",
-        tag: "v1",
-        description: ["A localizer: it gives the pose of the robot on the map, and asks the mapper for the nearest obstacle."],
-        implements: [
-          { name: "pose_service", tag: "v1", link_id: "pose_out" }, // provides current_pose
-        ],
-        depends_on: {
-          contracts: [
-            { name: "obstacle_service", tag: "v1", link_id: "obstacles" },
-          ],
-        },
-      },
-      interfaces: {
-        services: {
-          exposes: [
-            { link_id: "pose_out", name: "current_pose" },
-          ],
-          consumes: [
-            { name: "nearest_obstacle", link_id: "obstacles" }, // calls mapper
-          ],
-        },
-      },
-      execution: {
-        language: "python",
-        build_cmd: ["uv", "sync"],
-        run_cmd: ["uv", "run", "localizer"],
-      },
-    }
-
-    // mapper/peppy.json5
-    {
-      peppy_schema: "node/v1",
-      manifest: {
-        name: "mapper",
-        tag: "v1",
-        description: ["A mapper: it gives the obstacle nearest to a point, and asks the localizer for the pose of the robot."],
-        implements: [
-          { name: "obstacle_service", tag: "v1", link_id: "obstacles_out" }, // provides nearest_obstacle
-        ],
-        depends_on: {
-          contracts: [
-            { name: "pose_service", tag: "v1", link_id: "pose" },
-          ],
-        },
-      },
-      interfaces: {
-        services: {
-          exposes: [
-            { link_id: "obstacles_out", name: "nearest_obstacle" },
-          ],
-          consumes: [
-            { name: "current_pose", link_id: "pose" }, // calls localizer
-          ],
-        },
-      },
-      execution: {
-        language: "python",
-        build_cmd: ["uv", "sync"],
-        run_cmd: ["uv", "run", "mapper"],
-      },
-    }
-    ```
-  </TabItem>
-  <TabItem label="Rust">
-    ```json5
-    // localizer/peppy.json5
-    {
-      peppy_schema: "node/v1",
-      manifest: {
-        name: "localizer",
-        tag: "v1",
-        description: ["A localizer: it gives the pose of the robot on the map, and asks the mapper for the nearest obstacle."],
-        implements: [
-          { name: "pose_service", tag: "v1", link_id: "pose_out" }, // provides current_pose
-        ],
-        depends_on: {
-          contracts: [
-            { name: "obstacle_service", tag: "v1", link_id: "obstacles" },
-          ],
-        },
-      },
-      interfaces: {
-        services: {
-          exposes: [
-            { link_id: "pose_out", name: "current_pose" },
-          ],
-          consumes: [
-            { name: "nearest_obstacle", link_id: "obstacles" }, // calls mapper
-          ],
-        },
-      },
-      execution: {
-        language: "rust",
-        build_cmd: ["cargo", "build", "--release"],
-        run_cmd: ["./target/release/localizer"],
-      },
-    }
-
-    // mapper/peppy.json5
-    {
-      peppy_schema: "node/v1",
-      manifest: {
-        name: "mapper",
-        tag: "v1",
-        description: ["A mapper: it gives the obstacle nearest to a point, and asks the localizer for the pose of the robot."],
-        implements: [
-          { name: "obstacle_service", tag: "v1", link_id: "obstacles_out" }, // provides nearest_obstacle
-        ],
-        depends_on: {
-          contracts: [
-            { name: "pose_service", tag: "v1", link_id: "pose" },
-          ],
-        },
-      },
-      interfaces: {
-        services: {
-          exposes: [
-            { link_id: "obstacles_out", name: "nearest_obstacle" },
-          ],
-          consumes: [
-            { name: "current_pose", link_id: "pose" }, // calls localizer
-          ],
-        },
-      },
-      execution: {
-        language: "rust",
-        build_cmd: ["cargo", "build", "--release"],
-        run_cmd: ["./target/release/mapper"],
-      },
-    }
-    ```
-  </TabItem>
-</Tabs>
-
-2つの呼び出し元駆動エッジが循環を形成します。
-
-```
-localizer ── calls obstacle_service (nearest_obstacle) ──▶ mapper
-    ▲                                                        │
-    └────────── calls pose_service (current_pose) ◀──────────┘
+```json5
+// peppy_launcher.json5
+deployments: [
+  { source: { name: "localizer:v1" }, instances: [{ instance_id: "localizer_1", links: { obstacles: "mapper_1" } }] },
+  { source: { name: "mapper:v1" }, instances: [{ instance_id: "mapper_1", links: { pose: "localizer_1" } }] },
+],
 ```
 
-2番目に追加された方のノードが、追加時に `ServiceActionContractCycle` エラーで拒否されます。問題のあるノードはコミット **されず**、スタックは変更されません。
-
 ```
-service dependency cycle through contracts involving localizer:v1 -> mapper:v1 (closing dependency `obstacle_service:v1`). service request/response cycles deadlock and are not allowed; only topics may be bidirectional. If these providers are not actually cross-bound, pin the binding or split the contract.
+these links let instances call each other in a circle, in which each can wait for the next one for ever: `localizer_1.links.obstacles` calls `mapper_1`, `mapper_1.links.pose` calls `localizer_1`. Remove one of these links
 ```
 
-この拒否は配線の方法にかかわらず適用されます（`depends_on.nodes` による直接依存、コントラクト経由、ランチャー（`peppy stack launch`）、あるいは別々のコマンドで段階的に追加する場合でも同様です）。ノードを1つずつ起動してもルールは緩和されません。1つ目のノードはまだプロバイダーが存在しないため追加できますが、2つ目のノードによって双方向が解決可能になった瞬間にデーモンのスタック全体のチェックが循環を検出し、2つ目のノードを拒否します。
+`peppy node run`、[参加（join）](/ja/guides/launch_files/#copies)、および実行中のインスタンスに対する新しいリンク一式の設定でも、同じチェックが行われます。別のマシン上のインスタンスは、``calls `mapper_1` on `cn-base` `` のようにデーモン名とともに示されます。
 
-### このチェックの2つの特性 [#two-properties-of-the-check]
+### 循環とみなされるもの [#what-counts-as-a-circle]
 
-- **保守的（型レベル）である**：このチェックは特定の `--link` がどのプロデューサーに解決されるかではなく、ノードIDと宣言された `implements` に基づいて判定します。あるサービス／アクションコントラクトに複数の実装プロバイダーが存在し、そのうち1つだけが循環を閉じる場合であっても、循環するスロットに *どの* 実装プロバイダーもバインドされ得るため構成は拒否されます。これに該当した場合は、循環しないプロバイダーへバインディングを固定するか、循環を引き起こす機能が共有コントラクトに載らないようコントラクトを分割してください。
-- **トピックは一切カウントしない**：呼び出し元駆動のエッジを生むのは *サービス* または *アクション* として消費されるリンクだけです。まったく同じ2つのノードが互いの `link_id` を **トピック** として消費するよう配線されている場合は、受動的なサブスクリプションはデッドロックしないため受理されます（[ペアリング](/ja/advanced_guides/two_way_contracts/) はまさにこの仕組みに依存しています）。
+- **対象はノードではなくリンクです。** このチェックはインスタンスのリンクをたどります。リレーが背後のデバイスを呼び出す場合のように、ノードは自身が実装するコントラクトを別のインスタンスに対して呼び出せます。また、1つのノードの複数のインスタンスが連鎖状に呼び出すこともできます。拒否されるのは、起点に戻る連鎖だけです。
+- **トピックは決して対象になりません。** スロットがトピックだけを消費するリンクでは待ちが発生しないため、上記の2つのノードが互いのトピックを読み取ることは可能です。
+- **コマンドは対象になりません。** [コントラクトのトピックを発行する](/ja/advanced_guides/two_way_contracts/) コンシューマーは、そのトピックへの応答を待ちません。
 
 ### 修正方法 [#how-to-fix-it]
 
-2つのノード間で本当に双方向のデータ交換が必要な場合は、呼び出し元駆動の循環なしにモデル化してください。
-
-- 少なくとも片方向をサービスやアクションではなく **トピック** ストリームにします（受動的なサブスクリプションは決してデッドロックしません）。2つのノードが排他的な1対1の関係を形成する場合は、両方向を [ペアリング](/ja/advanced_guides/two_way_contracts/) としてモデル化してください。
-- あるいは、リクエスト／レスポンスのやり取りを [アクション](/ja/advanced_guides/actions/) としてモデル化します。アクションは構造上単方向（クライアントがサーバーに依存する）であるため、逆向きのエッジを必要としません。
-
-トピック・サービス・アクションの区別に関する詳しい設計根拠は、[なぜトピックだけなのか？](/ja/advanced_guides/two_way_contracts/) を参照してください。
+2つのインスタンスが互いのデータを必要とする場合は、少なくとも片方向を **トピック** にしてください。サブスクリプションがパブリッシャーを待つことはありません。一方がもう一方へコマンドを送る場合は、両者の間に1つの [双方向コントラクト](/ja/advanced_guides/two_way_contracts/) を用意してください。コマンドはそのコンシューマーのトピックになり、計測値は実装側のトピックになります。
 
 ## コントラクト実装ではないもの [#what-contract-implementation-is-not]
 

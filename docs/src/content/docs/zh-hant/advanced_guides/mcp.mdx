@@ -186,7 +186,7 @@ import frameworkControlsLauncher from '../../guides/snippets/launchers/mcp_frame
 #### `robot_membership` 各工具的行為 [#what-the-tools-of-robot_membership-do]
 
 - **`list`**：每次呼叫都會即時讀取堆疊與聯邦在線狀態（因此新上線或離線的機器會立刻顯現）。只要範圍內選項有任何 join 或 remove 進行中，就會回傳 `change`，並以 `launch_copies` 列出初始啟動時帶起的副本（每項皆為合法的 `join` 輸入）。
-- **`join`**：驗證選項、功能、名稱唯一性與 `max_copies`，檢查目標機器存活狀態，並以預設 CLI 逾時執行 join，同時將堆疊啟動時保留的 `env_vars` 與 [`env_from_launch`](/zh-hant/guides/launch_files/#env_from_launch-optional) 值傳遞給各執行個體，行為與 `peppy stack join` 一致。本機協調器上的 join 會重用預建置成品於數秒內完成；遠端部分或以 `--no-prebuild` 啟動者則會依需求即時建置。同一時間僅允許一個 `robot_membership` `join` 執行（並行呼叫會回傳 `busy`）。失敗的 join 會自動回滾並回報日誌路徑。
+- **`join`**：驗證選項、功能、名稱唯一性與 `max_copies`，檢查目標機器存活狀態，並以預設 CLI 逾時執行 join，同時將各執行個體的 `env_vars` 以及堆疊啟動時保留的 [`env_from_launch`](/zh-hant/guides/launch_files/#env_from_launch-optional) 值傳遞給該執行個體，行為與 `peppy stack join` 一致。本機協調器上的 join 會重用預建置成品於數秒內完成；遠端部分或以 `--no-prebuild` 啟動者則會依需求即時建置。同一時間僅允許一個 `robot_membership` `join` 執行（並行呼叫會回傳 `busy`）。失敗的 join 會自動回滾並回報日誌路徑。
 - **`remove`**：拒絕不在範圍內的名稱（`rejected`），依啟動順序的反向跨機器停止執行個體；若堆疊規則禁止移除（例如觸及 `one_or_more` 下限或該副本正擔任作用中的時鐘發布者）則回傳 `precondition_failed`，若另有操作進行中則回傳 `busy`。
 - **取消與逾時**：透過 `tasks/cancel` 取消、關閉直接呼叫，或超過 `progress_timeout_ms`（此處依機器時鐘計時）皆會取消常駐程式目標（`join` 會回滾，`remove` 會中止停止其餘執行個體）。請等待 `list.change` 清空後再發起下一次變更。
 
@@ -384,7 +384,7 @@ picture: {
 
 合約會以 `moves_robot` 標記涉及實體移動或改變硬體狀態的成員（請參閱[標記](/zh-hant/advanced_guides/contract_implementation/#marks)）。針對由 `moves_robot` 成員支撐的任何工具，MCP 伺服器都會強制執行堆疊的[機群安全規則](/zh-hant/advanced_guides/fleet/)：
 
-- **呼叫前移動檢查**：轉發呼叫前，伺服器會對目標執行個體呼叫協調常駐程式的 `check_move`。若遭拒，呼叫絕不會送達提供者，直接以 `the stack refused the move: <kind>: <message>` 失敗（`<kind>` 為 `halted`、`leased` 或 `not_leased`），並在 `structuredContent`（或任務錯誤）填入 `outcome: "refused"`、`failure_kind` 與 `message`，同時在[呼叫記錄](#the-call-record)記為 `refused`。若常駐程式無回應，同樣拒絕呼叫（`"the daemon did not answer the move check of <instance>: ..."`）。
+- **呼叫前移動檢查**：轉發呼叫前，伺服器會針對該呼叫的目標（即其執行個體與端點），向協調常駐程式呼叫 `check_move`。若遭拒，呼叫絕不會送達提供者，直接以 `the stack refused the move: <kind>: <message>` 失敗（`<kind>` 為 `halted`、`leased` 或 `not_leased`），並在 `structuredContent`（或任務錯誤）填入 `outcome: "refused"`、`failure_kind` 與 `message`，同時在[呼叫記錄](#the-call-record)記為 `refused`。若常駐程式無回應，同樣拒絕呼叫（`"the daemon did not answer the move check of <instance>: ..."`）。
 - **停機追蹤**：在 `moves_robot` 目標執行期間，伺服器會訂閱機群的 `changes`。只要收到修訂版號高於該目標移動檢查的停機事件，伺服器就會立即取消目標並等待提供者的最終結果（早於移動檢查的舊停機事件會被忽略）。
 - **停機訂閱中斷時採失效安全關閉（fail-closed）**：若 `changes` 訂閱非預期中斷（常駐程式拒絕、斷線或路由器重啟），伺服器會立即取消所有進行中的 `moves_robot` 目標，並於下一次目標啟動時重新訂閱。
 - **逾時不自動取消**：若用戶端因 `deadline_ms`、`progress_timeout_ms` 或任務 TTL 停止等待，伺服器**不會**自動取消 `moves_robot` 目標，而是會繼續追蹤直到它自然結束（在提供者存活期間持續重試查詢結果），且在堆疊停機時仍會取消它。用戶端主動發起的取消（`tasks/cancel` 或關閉呼叫）則照常取消目標。
@@ -457,7 +457,7 @@ peppy repo index . --check --validate-mcp-exposures   # the index, then every ex
 peppy mcp catalog camera_and_recording:v1             # the catalog an endpoint for the exposure advertises
 ```
 
-`peppy repo index --check --validate-mcp-exposures` 會針對儲存庫索引列出的每一份公開定義，比對它參照的合約與常駐程式介面，並一次回報**每份公開定義**的**所有違規**，讓你一趟就能修完文件。快取無法解析的合約一律回報為指明該合約的錯誤，絕不放行。若某檔案宣告了公開定義結構描述卻無法成功解析（例如重複宣告同一個公開名稱），它不會出現在索引中，但此檢查仍會依路徑點名回報，避免漏網。建議像 [mcp-hub](https://github.com/Peppy-bot/mcp-hub) 一樣在儲存庫 CI 中執行此檢查，防止任何會被啟動器拒絕的公開定義被合併。
+`peppy repo index --check --validate-mcp-exposures` 會針對儲存庫索引列出的每一份公開定義，比對它參照的合約與常駐程式介面，並一次回報**每份公開定義**的**所有違規**，讓你一趟就能修完文件。快取無法解析的合約一律回報為指明該合約的錯誤，絕不放行。若某檔案宣告了公開定義結構描述卻無法解析為公開定義（例如文件重複宣告同一個公開名稱），此檢查會拒絕該儲存庫並指名該檔案。請像 [mcp-hub](https://github.com/Peppy-bot/mcp-hub) 一樣在儲存庫 CI 中執行此檢查：如此一來，hub 就無法合併啟動時會遭拒絕的公開定義。
 
 ```text
 2 exposures do not validate:
@@ -530,7 +530,7 @@ Launch completed successfully
 
 ### 逐機器人操作面 [#per-robot-surfaces]
 
-宣告了 `robots` 的公開定義即為**逐機器人操作面（per-robot surface）**：為堆疊中的所有機器人（不限型號）提供單一端點，每次呼叫皆指名目標機器人。它的目標對應機器人可能提供的合約，堆疊中的每台機器人則各自以自己的執行個體填入它所實作的目標。
+宣告了 `robots` 的公開定義即為**逐機器人操作面（per-robot surface）**：為堆疊中的所有機器人（不限型號）提供單一端點，每次呼叫皆指名目標機器人。它的目標對應機器人可能提供的合約，堆疊中的每台機器人則各自填入由自身執行個體實作的目標，或由堆疊執行個體在為該機器人提供的[具名端點](/zh-hant/advanced_guides/named_endpoints/#the-parts-of-a-robot)上實作的目標。
 
 ```json5
 {
@@ -574,9 +574,9 @@ Launch completed successfully
 **路由與接線運作方式：**
 
 - **必填 `robot` 引數**：逐機器人操作面上的每個工具都需要 `robot` 引數（對應 `robots.list` 回傳的副本名稱）。
-- **單一成員與多重成員目標**：未設定 `argument` 的目標每台機器人最多填入一個執行個體（例如 `limb_state`）。設定了 `argument`（例如 `argument: "camera"`，不可為 `"robot"`）的目標允許每台機器人填入多個執行個體，且每次呼叫都須提供該路由引數（即片段中未加前綴的執行個體 ID）。合約請求欄位不得與路由引數撞名。
+- **單一成員與多重成員目標**：未設定 `argument` 的目標每台機器人最多填入一個執行個體（例如 `limb_state`）。設定了 `argument`（例如 `argument: "camera"`，不可為 `"robot"`）的目標允許每台機器人填入多個執行個體，且每次呼叫都須提供該路由引數（即片段中未加前綴的執行個體 ID；若為具名端點，則為部件名稱）。合約請求欄位不得與路由引數撞名。
 - **清單擴充資訊（`robots.describe`）**：將每台機器人項目上的額外輸出欄位對應到單一成員目標上的無參數唯讀服務（不得覆蓋保留鍵 `robot`、`tools`、`resources`、`members`、`notes`）。
-- **動態啟動器接線**：每個目標都會成為 `zero_or_more` 合約插槽。伺服器執行個體上不必寫 `links`，而是改在每個機器人選項下使用 `add_links`，讓機器人透過[副本](/zh-hant/guides/launch_files/#copies)動態加入與離開而無須重啟伺服器。只有副本內的執行個體才能填入逐機器人目標（由 `launch`、`join` 與 `resolve` 強制檢查）。
+- **動態啟動器接線**：每個目標都會成為 `zero_or_more` 合約插槽。伺服器執行個體上不必寫 `links`，而是改在每個機器人選項下使用 `add_links`，讓機器人透過[副本](/zh-hant/guides/launch_files/#copies)動態加入與離開而無須重啟伺服器。只有副本內的執行個體，以及堆疊執行個體為副本提供的具名端點，才能填入逐機器人目標（由 `launch`、`join` 與 `resolve` 強制檢查）。這類端點在選項的 `add_links` 中寫成 `simulation_inst/limbs/arm`，對機器人 `alpha` 而言即為 `simulation_inst/limbs/alpha.arm`，成員名稱為 `arm`。
 
 ```json5
 {
@@ -639,7 +639,7 @@ options: {
 - 單一部署同時混合列出逐機器人操作面與固定操作面，或兩份操作面共用同一目標卻以不同引數命名其成員；
 - `links` 項目名稱不對應任何已列公開定義的目標，或某合約目標未獲得連結（同一般節點插槽規則）；
 - 常駐程式目標缺少範圍、範圍無法解析為對應介面型別或與啟動器不合，或範圍/連結寫在錯誤的執行個體或目標上（請參閱 [`daemon_scopes` 的檢查規則](/zh-hant/guides/launch_files/#daemon_scopes-optional)）；
-- 在[逐機器人操作面](#per-robot-surfaces)上，同一台機器人重複填入未設 `argument` 的目標，或啟動器部署於副本之外的執行個體試圖填入目標（`peppy stack join` 在副本啟動前同樣會攔截這兩種錯誤）。
+- 在[逐機器人操作面](#per-robot-surfaces)上，同一台機器人重複填入未設 `argument` 的目標，或啟動器部署於所有副本之外的執行個體，未透過它為副本提供的具名端點（例如 `simulation_inst/limbs/alpha.arm`）就填入目標。`peppy stack join` 在副本啟動前同樣會拒絕這兩種情況。
 
 單一機器上可執行任意數量的伺服器執行個體，無論各自偏好哪個連接埠。最先繫結該連接埠者會取得它，其餘會自動改用其他連接埠；因此若啟動器需要為每個伺服器保留固定 URL，請分別指定不同 `port`，新加入的副本則可搭配 `--set-arguments <instance>.port=<n>` 指定。同時啟動且偏好相同連接埠的兩個伺服器會自行協調誰取得該埠。可對該節點身分執行 [`peppy node info`](/zh-hant/guides/node_stack/#inspecting-a-node-with-peppy-node-info) 檢視伺服器的 run 日誌。
 

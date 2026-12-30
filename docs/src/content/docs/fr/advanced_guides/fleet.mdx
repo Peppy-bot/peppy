@@ -32,12 +32,12 @@ Chaque appel au démon est signé cryptographiquement par son appelant ; le dém
 
 Les contrats marquent tout membre susceptible de déplacer un robot ou de modifier l'état d'un dispositif physique avec `marks: ["moves_robot"]` ([Marques](/fr/advanced_guides/contract_implementation/#marks)). Chaque serveur MCP, `peppy node call` et détenteur de bail appelle `check_move` avant d'invoquer un membre ainsi marqué. Les nœuds de compétence ou de pilote en aval ne revérifient pas eux-mêmes les baux puisque leur appelant l'a déjà fait. Un nœud appartenant à un robot lit chaque arrêt depuis `changes`.
 
-`check_move` accepte soit `instance` (l'identifiant de l'instance cible) soit `robot` (le nom du robot, pour les clients diffusant directement), peut être appelé par tout émetteur sans portée comme tout membre qui lit la flotte, et renvoie la `revision` actuelle de la flotte accompagnée d'un `refusal` optionnel :
+`check_move` accepte soit `instance` (la cible de l'appel, écrite comme [la cible d'un lien](/fr/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint)) soit `robot` (le nom du robot, pour les clients diffusant directement), peut être appelé par tout émetteur sans portée comme tout membre qui lit la flotte, et renvoie la `revision` actuelle de la flotte accompagnée d'un `refusal` optionnel :
 
 | État de la flotte | Résultat de `check_move` |
 | --- | --- |
 | La stack est à l'arrêt (`halted`) | Refusé avec `halted` (même pour les instances hors copies). |
-| Instance hors de toute copie | Autorisé. |
+| Instance hors de toute copie, appelée sur un endpoint qui n'appartient à aucune copie | Autorisé. |
 | Le bail du robot est `open` | Autorisé pour tout client. |
 | Robot sous bail de l'appelant | Autorisé. |
 | Robot sous bail d'un autre client | Refusé avec `leased` (nomme le détenteur et le nom du bail). |
@@ -50,7 +50,7 @@ Utilisez le service `list` de `robot_leases:v1` ou l'outil MCP `fleet.list` pour
 - **Métadonnées de la stack** : `version` (tag de version Peppy ou `unknown`), `core_node` (coordinateur), `launcher`, `halted`, `halted_by`.
 - **`robots`** (triés par nom) : `name`, `option`, `core_node`, `kind` (`simulated` si toutes les instances lisent une horloge de simulation, sinon `physical`), `clock`, `software` (`running` lorsque tous les processus d'instance sur toutes les machines tournent, sinon `stopped`), `robot_commander` (l'option de la copie sur l'axe du lanceur marqué `role: "robot_commander"`, qui pilote son robot hors baux ; le backbone du robot maintient le robot pendant un arrêt de la stack), `instances` (fragment `name`, identifiant d'exécution `instance`, `core_node`, `node`, `node_tag`) et `contracts` (`name`, `tag`, `sha256`, `instances`).
 - **`leases`** (triés par robot) : `robot`, `holder` + `holder_core_node`, `name`, `open`, optionnellement `giver` + `giver_core_node` (si transféré via `offer`) et `receiver` + `receiver_core_node` (offre en attente).
-- **`options`, `documents`, `nodes`** : options et fonctionnalités `robot_membership` joignables, documents de contrats épinglés, et ensemble des nœuds et commits du lancement sur toutes les machines.
+- **`options`, `documents`, `nodes`** : options et fonctionnalités `robot_membership` joignables, documents de contrats épinglés, et ensemble des nœuds et commits du lancement sur toutes les machines. Chaque nœud liste ses `endpoints` : le `link_id` de chaque `slot` d'implémentation, avec le `contract` et le `contract_tag` qu'il sert. Un client qui trouve une instance dans la liste s'adresse à l'un de ses contrats sur ce slot, sous la forme [`<instance>/<slot>`](/fr/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint). Un slot qui propose des [endpoints nommés](/fr/advanced_guides/named_endpoints/) n'est pas listé, car ses endpoints apparaissent et disparaissent pendant que l'instance s'exécute.
 
 `contract(name, tag, sha256)` renvoie le document JSON5 brut du contrat épinglé (refusé avec `rejected` s'il est inconnu), ce qui permet aux clients d'analyser les schémas et descriptions via l'[API codec](/fr/advanced_guides/codec_api/#parse-a-contract).
 

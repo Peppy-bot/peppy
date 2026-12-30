@@ -163,7 +163,7 @@ El primer argumento da nombre al esquema del formato. Sirve de semilla para el i
 
 ## Llamar a un miembro [#call-a-member]
 
-Cada cliente llama a un miembro de un contrato en un productor, un par `(core node, instance id)`, actuando como la instancia de tu nodo. El productor sirve el miembro bajo el nombre y la etiqueta del contrato, como hace cada nodo que implementa el contrato.
+Cada cliente llama a un miembro de un contrato en un productor, actuando como la instancia de tu nodo. El productor se compone del nodo principal y el ID de instancia de un nodo que implementa el contrato, junto con el [endpoint](/es/advanced_guides/named_endpoints/) que lo sirve: el `link_id` de su entrada de `implements`, como `motion`, o un endpoint con nombre de un slot que ofrece varios, como `limbs/alpha.left`.
 
 <Tabs>
 <TabItem label="Rust">
@@ -178,7 +178,7 @@ let caller = ConsumerIdentity {
     core_node: processor.bound_core_node().to_owned(),
     instance_id: processor.bound_instance_id().to_owned(),
 };
-let robot = ProducerRef::new("robot-7", "arm_backbone");
+let robot = ProducerRef::new("robot-7", "arm_backbone").at("motion".parse()?);
 
 // A service.
 let home = ServiceClient::of_contract(&contract, "move_to_home")?;
@@ -206,12 +206,12 @@ let outcome = goal.result(node_runner.messenger(), Duration::from_secs(5)).await
 <TabItem label="Python">
 
 ```python
-from peppylib import ProducerRef
+from peppylib import EndpointRef, ProducerRef
 
 messenger = node_runner.messenger()
 core_node = node_runner.bound_core_node()
 instance_id = node_runner.bound_instance_id()
-robot = ProducerRef("robot-7", "arm_backbone")
+robot = ProducerRef("robot-7", "arm_backbone", EndpointRef("motion"))
 
 # A service.
 home = codec.ServiceClient(contract, "move_to_home")
@@ -244,6 +244,6 @@ Los clientes conservan las mismas reglas que los clientes generados:
 
 ## Encontrar las instancias a las que llamar [#find-the-instances-to-call]
 
-Un cliente generado llama únicamente a las instancias que el lanzador vincula a los slots de su nodo. Los clientes de la API de códec aceptan cualquier productor. Un nodo que solicita la API de códec y dispone de un [destino de daemon](/es/advanced_guides/core_node_functions/#daemon-targets) `robot_leases` con `list` en su alcance lee el listado de la flota (`robot_leases.list`) y llama a un miembro en cualquier instancia del listado, sin ningún enlace del lanzador. Con `contract` en su alcance, lee el documento fijado de cada contrato del listado (`robot_leases.contract`), a partir del cual el códec compone cada mensaje. Con `changes` en su alcance, sigue los cambios del listado y llama a un robot que se incorpore más tarde.
+Un cliente generado llama únicamente a las instancias que el lanzador vincula a los slots de su nodo. Los clientes de la API de códec aceptan cualquier productor. Un nodo que solicita la API de códec y dispone de un [destino de daemon](/es/advanced_guides/core_node_functions/#daemon-targets) `robot_leases` con `list` en su alcance lee el listado de la flota (`robot_leases.list`) y llama a un miembro en cualquier instancia del listado, sin ningún enlace del lanzador. Los `endpoints` de cada nodo del listado indican el slot en el que una instancia de ese nodo sirve cada contrato. Con `contract` en su alcance, lee el documento fijado de cada contrato del listado (`robot_leases.contract`), a partir del cual el códec compone cada mensaje. Con `changes` en su alcance, sigue los cambios del listado y llama a un robot que se incorpore más tarde.
 
-El listado de la flota no otorga el derecho a mover un robot. Antes de cada llamada a un miembro con la marca `moves_robot`, el nodo consulta `robot_leases.check_move` y rechaza su llamada cuando el daemon rechaza el movimiento: una concesión (*lease*) otorga a un cliente el derecho de mover un robot (consulta [Concesiones de robot y la detención](/es/advanced_guides/fleet/)).
+El listado de la flota no otorga el derecho a mover un robot. Antes de cada llamada a un miembro con la marca `moves_robot`, el nodo consulta `robot_leases.check_move` sobre [el destino](/es/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint) de la llamada, como `alpha_backbone_inst/motion`, y rechaza su llamada cuando el daemon rechaza el movimiento: una concesión (*lease*) otorga a un cliente el derecho de mover un robot (consulta [Concesiones de robot y la detención](/es/advanced_guides/fleet/)).

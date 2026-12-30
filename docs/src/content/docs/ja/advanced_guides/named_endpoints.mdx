@@ -1,0 +1,247 @@
+---
+title: 名前付きエンドポイント
+description: カメラリグの各カメラや、シミュレーター内の各ロボットのリムなど、同じコントラクトの複数のデバイスを1つのノードで提供し、それぞれにリンク先として指定できる名前を付ける方法
+sidebar:
+  order: 7
+---
+
+import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
+import rigCamera from '../../guides/snippets/contracts/rig_camera/peppy.json5?raw';
+import cameraRigPythonConfig from '../../guides/snippets/python/camera_rig/peppy.json5?raw';
+import cameraRigRustConfig from '../../guides/snippets/rust/camera_rig/peppy.json5?raw';
+import cameraRigPython from '../../guides/snippets/python/camera_rig/src/camera_rig/__main__.py?raw';
+import cameraRigRust from '../../guides/snippets/rust/camera_rig/src/main.rs?raw';
+import cameraViewerPythonConfig from '../../guides/snippets/python/camera_viewer/peppy.json5?raw';
+import cameraViewerRustConfig from '../../guides/snippets/rust/camera_viewer/peppy.json5?raw';
+import cameraViewerPython from '../../guides/snippets/python/camera_viewer/src/camera_viewer/__main__.py?raw';
+import cameraViewerRust from '../../guides/snippets/rust/camera_viewer/src/main.rs?raw';
+
+[コントラクト](/ja/advanced_guides/contract_implementation/) を実装するノードは、それを **エンドポイント** で提供します。エンドポイントとは、コンシューマーがリンクし、読み取り、呼び出し、[書き込む](/ja/advanced_guides/two_way_contracts/) 対象となる場所です。ほとんどのノードは1つのデバイスを駆動し、`implements` のエントリごとに1つのエンドポイントを提供します。一方で、同じ種類のデバイスを複数駆動するプロセスもあります。左右にカメラを備えたリグや、それぞれ独自のカメラとリムを持つ複数のロボットをホストするシミュレーターなどです。このようなノードは、**1つのスロットで複数のエンドポイントを、それぞれに名前を付けて** 提供します。
+
+名前付きエンドポイントは、それぞれが独立したデバイスです。トピック、サービス、アクション、[書き込みアクセス権](/ja/advanced_guides/two_way_contracts/) はほかのエンドポイントのものと分離されており、あるエンドポイントのコンシューマーが別のエンドポイントから何かを受け取ることはありません。
+
+## リンクでエンドポイントを指定する方法 [#how-a-link-names-an-endpoint]
+
+リンクのターゲットは、ランチャーでもコマンドラインでも、最大3つの部分で構成されます。
+
+| ターゲット | 指定するもの |
+| --- | --- |
+| `<instance>` | インスタンス。インスタンスのスロットのうち適合するものが1つであれば、Peppyがそのスロットを見つけます。 |
+| `<instance>/<slot>` | インスタンスの `implements` スロットの1つ。`link_id` で指定します。 |
+| `<instance>/<slot>/<endpoint>` | 複数のエンドポイントを提供するスロットの、名前付きエンドポイントの1つ。 |
+
+```json5
+links: {
+  rear_camera: "camera_rig_1/cameras/left",
+  cameras: ["camera_rig_1/cameras/left", "camera_rig_1/cameras/right"],
+}
+```
+
+```sh
+peppy node run --link cameras@camera_rig_1/cameras/left --link cameras@camera_rig_1/cameras/right camera_viewer:v1
+```
+
+インスタンスが2つのスロットでコントラクトを実装している場合、ターゲットにはスロットの指定が必要です。スロットが名前付きエンドポイントを提供している場合は、エンドポイントの指定も必要です。必要な指定が欠けているターゲットは拒否され、適合するスロットが示されます。
+
+```text
+link `cameras` on instance `viewer_1`: target `camera_rig_1` names no endpoint, and the contract is offered as named endpoints at: `cameras`. Write `<instance>/<slot>/<endpoint>`
+```
+
+## 複数のエンドポイントを提供する [#offer-several-endpoints]
+
+`implements` のエントリの `cardinality` は、スロットが提供するエンドポイントの数を指定します。
+
+| `cardinality` | スロットが提供するもの |
+| --- | --- |
+| `"one"`（デフォルト） | 名前のない1つのエンドポイント。インスタンスが動作している間は常に存在します。 |
+| `"one_or_more"` | 名前付きエンドポイント。ノードの動作中に少なくとも1つ必要です。 |
+| `"zero_or_more"` | 名前付きエンドポイント。最初のロボットが接続する前のシミュレーターのように、1つもない場合もあります。 |
+
+コントラクト自体は、エンドポイントの数について何も規定しません。次のコントラクトは、1台のカメラを対象としています。
+
+<Code code={rigCamera} lang="json5" title="contracts/rig_camera/peppy.json5" />
+
+`camera_rig` は、自身のカメラごとにこのコントラクトを1つずつ提供します。
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={cameraRigPythonConfig} lang="json5" title="camera_rig/peppy.json5" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={cameraRigRustConfig} lang="json5" title="camera_rig/peppy.json5" />
+  </TabItem>
+</Tabs>
+
+どのデバイスを検出したかを把握しているのはノードだけなので、ノードは実行中にエンドポイントの名前を決めます。`open_endpoints` は、エンドポイントの **グループ** を開きます。それ以降、そのスロットの生成された関数はすべて、`node_runner` に加えて対象のエンドポイントを引数に取ります。
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={cameraRigPython} lang="python" title="src/camera_rig/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={cameraRigRust} lang="rust" title="src/main.rs" />
+  </TabItem>
+</Tabs>
+
+グループには3つのステップがあります。
+
+1. 各スロットでの名前を指定して、グループを **開きます（open）**。エンドポイントが作成されるため、ノードはそこでパブリッシャーを宣言し、サービスとアクションを提供できます。この時点では、どのコンシューマーもエンドポイントに到達できません。
+2. すべての準備が整ったら、グループを **提供します（offer）**。`offer` が戻った時点で、これらのエンドポイントを待っていたリンクは準備完了になり、待機していたライターはターンを得ています。
+3. デバイスがなくなったら、グループを **取り下げます（withdraw）**。`withdraw` が戻った時点で、これらのエンドポイントのパブリッシャーとサービスは閉じられ、実行中の各ゴールにはキャンセルが届いており、ライターのコマンドはもう影響を及ぼしません。取り下げたエンドポイントでのパブリッシュは、Rustでは `Error::EndpointWithdrawn`、Pythonでは `EndpointWithdrawn` で失敗します。それ以降は、同じ名前を新しいエンドポイントとして再び開けます。以前のエンドポイントのものが、新しいエンドポイントのコンシューマーに届くことはありません。
+
+ノードがエンドポイントを提供する間は、グループを保持し続けてください。ドロップされたグループは取り下げられます。停止またはクラッシュしたプロセスのエンドポイントは、プロセスとともに終了します。
+
+### コンシューマーがリンクされている間だけ動作する [#work-only-while-a-consumer-is-linked]
+
+`watch_links` は、デバイスのエンドポイントの1つにコンシューマーがリンクされているかどうかと、その変化をデバイスに通知します。変化とは、最初のリンクが作成されたときと、最後のリンクがなくなったときです。これにより、誰も読み取らないカメラは負荷を生じさせず、最初のリーダーが現れるとすぐに最初のフレームが届きます。
+
+<Tabs>
+  <TabItem label="Python">
+```python
+links = camera.watch_links()
+while not links.is_linked():
+    await links.changed()
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+let mut links = camera.watch_links();
+while !links.is_linked() {
+    links.changed().await;
+}
+```
+  </TabItem>
+</Tabs>
+
+リンクは、コンシューマーが読み取り、呼び出し、書き込みのいずれを行うかにかかわらず、コンシューマーの開始から終了まで数えられます。1つのエンドポイントを提供するスロットでは、`node_runner.device_endpoint("<link_id>")` を通じて同じ情報を取得できます。
+
+## 名前付きエンドポイントを消費する [#consume-named-endpoints]
+
+コンシューマー側に特別な対応は必要ありません。ほかのスロットと同じようにスロットを宣言し、リンク先はランチャーが決定します。生成されたコードが各メッセージとともに返すプロデューサーは、エンドポイントを含む完全なアドレスです。そのため、1つのインスタンスの2台のカメラは2つのプロデューサーになります。
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={cameraViewerPythonConfig} lang="json5" title="camera_viewer/peppy.json5" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={cameraViewerRustConfig} lang="json5" title="camera_viewer/peppy.json5" />
+  </TabItem>
+</Tabs>
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={cameraViewerPython} lang="python" title="src/camera_viewer/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={cameraViewerRust} lang="rust" title="src/main.rs" />
+  </TabItem>
+</Tabs>
+
+```text
+camera_rig_1/cameras/left exposes 0.02 s
+camera_rig_1/cameras/right exposes 0.01 s
+```
+
+プロデューサーは全体で比較し、マップのキーとしても全体を使用してください。インスタンスIDだけでは、1つのリグにある複数のカメラを区別できません。`endpoint` からは、名前の各部分である `slot`、`part`、`copy` を取得できます。
+
+## ロボットのパーツ [#the-parts-of-a-robot]
+
+シミュレーターは、実行中に参加および離脱するロボットをホストし、各ロボットは独自のパーツを持ちます。ロボットのエンドポイントには、その [コピー](/ja/guides/launch_files/#copies) とパーツに基づく名前が付きます。`alpha.wrist_left` は、コピー `alpha` のパーツ `wrist_left` です。シミュレーターは、コピーの名前を指定して、ロボットごとに1つのグループを開きます。
+
+<Tabs>
+  <TabItem label="Python">
+```python
+robot = node_runner.open_endpoints("alpha", {"cameras": ["wrist_left", "chest"], "lidars": ["base"]})
+# ... serve each endpoint ...
+await robot.offer()
+# ... until the robot leaves ...
+await robot.withdraw()
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+let parts = BTreeMap::from([
+    ("cameras".to_owned(), vec!["wrist_left".to_owned(), "chest".to_owned()]),
+    ("lidars".to_owned(), vec!["base".to_owned()]),
+]);
+let robot = node_runner.open_endpoints(Some("alpha"), &parts)?;
+// ... serve each endpoint ...
+robot.offer().await?;
+// ... until the robot leaves ...
+robot.withdraw().await;
+```
+  </TabItem>
+</Tabs>
+
+どのコピーにも属さずに動作するノードでは、`None` はどのコピーにも属さないロボットを表し、そのエンドポイントの名前はパーツの名前だけになります。ノード自体がコピーに属する場合、`None` はそのコピーを表すため、エンドポイントの名前は `<copy>.<part>` になります。たとえばコピー `alpha` の中で、スロット `cameras` のパーツ `left` を指定して `open_endpoints(None, ...)` を呼び出すと、`cameras/alpha.left` が開きます。
+
+ロボットのフラグメントではパーツの名前を指定します。Peppyは、コピーのインスタンスIDの場合と同じように、その前にコピーの名前を付けます。
+
+```json5
+// openarm/fragments/cameras.json5: runs once in each copy of the robot
+deployments: [
+  {
+    source: { name: "sim_rgb_camera", tag: "v1" },
+    instances: [
+      // In the copy `alpha`, this is `alpha_wrist_left`, linked to
+      // `simulation_inst/rgb_cameras/alpha.wrist_left`.
+      { instance_id: "wrist_left", links: { simulation: "simulation_inst/rgb_cameras/wrist_left" } },
+    ],
+  },
+],
+```
+
+コピーの外では、ターゲットは記述したとおりに使用されます。そのため、1台のロボットを監視するスタックのノードは、`simulation_inst/rgb_cameras/alpha.wrist_left` のようにロボットを指定します。また、コピーのエンドポイントは、どのインスタンスが提供しているかにかかわらず、[フリートのリース](/ja/advanced_guides/fleet/) においてもそのロボットに属します。
+
+### リンクはエンドポイントを待機できる [#a-link-can-wait-for-its-endpoint]
+
+名前付きエンドポイントへのリンクは、エンドポイントが存在するかどうかにかかわらず、コンシューマーの起動時に作成されます。デバイスがエンドポイントを提供するとリンクは **準備完了** になり、デバイスがエンドポイントを取り下げると再び待機します。待機中のリンクが何かを止めることはありません。コンシューマーは起動し、そのスロットには何も届かず、呼び出しには応答がありません。その間、インスタンスは `not_ready` になり、`peppy stack list` が何を待っているかを示します。
+
+```text
+Links not ready
+  viewer_1
+    camera: `alpha` is not attached to `simulation_inst` yet
+```
+
+ロボットが持たないパーツを指定するのは誤りであり、待機しても解決しません。シミュレーターはロボットが接続された時点でそのロボットのすべてのパーツを提供するため、この誤りはロボットの接続後に明らかになります。
+
+- **参加するロボットの中、または起動の中にある場合** は、参加または起動の全体が拒否され、取り消されます。シミュレーターのほかのロボットは動作を続けます。
+
+  ```text
+  these links name an endpoint that their device does not offer:
+    `alpha_wrist_left.links.simulation`: `simulation_inst` offers no `wrist_lefft` at `rgb_cameras` for `alpha`: it offers `chest`, `wrist_left`
+  ```
+- **ロボットの外にあるリーダーの場合** は、そのリーダーだけに影響します。リーダーは理由とともに `not_ready` のままになり、ロボットは参加します。
+
+## 2つのスロットで1つのコントラクトを実装する [#one-contract-at-two-slots]
+
+コード内でデバイスの役割や形状が異なる場合、ノードは `implements` の複数のエントリで1つのコントラクトを実装し、それぞれに独自の `link_id` を付けることもできます。たとえば、画像サイズの異なる広角カメラと近接カメラがある場合です。各エントリはコントラクトのすべてのメンバーを列挙し、独自のモジュールと独自の [絞り込み](/ja/advanced_guides/contract_implementation/#refining-the-contracts-generic-arrays) を持ちます。
+
+```json5
+implements: [
+  { name: "limb_motion", tag: "v1", link_id: "left_arm" },
+  { name: "limb_motion", tag: "v1", link_id: "right_arm" },
+],
+```
+
+リンクでは、`backbone_inst/left_arm` のようにスロットを指定します。2つの方法の使い分けは単純です。マニフェストの時点でわかっている役割にはそれぞれスロットを宣言し、実行中のノードだけが把握できるものには名前付きエンドポイントを使用してください。
+
+## コマンドラインでの操作 [#on-the-command-line]
+
+`peppy node describe` は、スロットが現在提供しているエンドポイントを一覧表示します。`peppy node call`、`peppy node echo`、`peppy node free` は、リンクと同じ3つの部分からなるターゲットを受け取ります。
+
+```sh
+$ peppy node describe camera_rig_1
+...
+Contract rig_camera:v1 through slot `cameras` (sha256: 3409…4e14)
+  One camera: a stream of its frames, and a service that sets its exposure.
+  Endpoints: `left`, `right`
+...
+$ peppy node echo camera_rig_1/cameras/left frames
+$ peppy node call camera_rig_1/cameras/left set_exposure --set seconds=0.02
+{"outcome":"completed","response":{}}
+```
+
+## 名前付きエンドポイントを持つノードをテストする [#test-a-node-with-named-endpoints]
+
+[テストハーネス](/ja/advanced_guides/testing/#named-endpoints) は、テスト対象ノードの1つのエンドポイントにリーダーまたはライターをリンクします。また、コンシューマーのテストでは、1つのプロデューサーの複数のエンドポイントをモックします。

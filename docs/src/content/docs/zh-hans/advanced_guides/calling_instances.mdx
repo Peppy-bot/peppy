@@ -8,8 +8,10 @@ sidebar:
 有三条 CLI 命令可以让你直接在终端或脚本中检查并与任意运行中的节点实例交互，无需编写额外代码：
 
 - `peppy node describe <instance>`：打印该实例的所有接口、描述和消息格式。
-- `peppy node call <instance> <member>`：调用服务或动作，输出 JSON 结果并返回结构化退出码。
-- `peppy node echo <instance> <topic>`：按行流式输出主题的 JSON 消息，直到按下 Ctrl+C。
+- `peppy node call <target> <member>`：调用服务或动作，输出 JSON 结果并返回结构化退出码。
+- `peppy node echo <target> <topic>`：按行流式输出主题的 JSON 消息，直到按下 Ctrl+C。
+
+`<target>` 的写法与[链接目标](/zh-hans/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint)相同：可以是实例 ID，也可以是实例 ID 加上它的某个 `implements` 槽位（例如 `backbone_inst/left_arm`），或者再加上槽位中的某个命名端点（例如 `camera_rig_1/cameras/left`）。通常只写实例 ID 就够了，除非该成员存在于多个槽位，或其所在槽位提供命名端点。此时报错信息会列出可供选择的槽位和端点。
 
 传入 `--core-node <name>` 可指定远程守护进程，而非本地守护进程。
 
@@ -18,19 +20,18 @@ sidebar:
 这三条命令读取的是添加节点时守护进程保存的**锁定文档**（绝不直接读取磁盘上的源文件）：
 
 - 节点的 `peppy.json5` 清单（包含所有 `refine` 数组长度覆盖）。
-- 该清单引用的每一份契约和配对文档，严格使用代码生成时的原始字节（包含 `name`、`tag` 与 `sha256`）。修改文档后需要重新添加节点才会生效。
+- 该清单引用的每一份契约，严格使用代码生成时的原始字节（包含 `name`、`tag` 与 `sha256`）。修改文档后需要重新添加节点才会生效。
 
-由此即可访问该实例暴露的全部接口：已实现的契约成员（`manifest.implements`）、节点原生接口成员（无 `link_id`），以及通过[配对](/zh-hans/advanced_guides/two_way_contracts/)槽位发布的主题。
+由此即可访问该实例暴露的全部接口：已实现的契约成员（`manifest.implements`）和节点原生接口成员（无 `link_id`）。
 
 ## 指定成员名称 [#naming-a-member]
 
 | 成员来源 | 完整名称 | 示例 |
 | --- | --- | --- |
 | 实现的契约 | `<slot>.<member>` | `motion.move_arm` |
-| 发布的配对主题 | `<slot>.<topic>` | `controller.joint_states` |
 | 节点原生接口成员 | `<member>` | `set_depth_gain` |
 
-只要短名称在对应类别内没有歧义（`call` 在服务和动作中查找，`echo` 在主题中查找），就可以省略 `<slot>.` 前缀。如果某个服务和某个动作拥有相同的完整名称，可通过 `--kind service` 或 `--kind action` 消歧。
+只要目标中已经写明槽位，或者短名称在对应类别内没有歧义（`call` 在服务和动作中查找，`echo` 在主题中查找），就可以省略 `<slot>.` 前缀。如果某个服务和某个动作拥有相同的完整名称，可通过 `--kind service` 或 `--kind action` 消歧。
 
 ## `peppy node describe` [#peppy-node-describe]
 
@@ -79,6 +80,18 @@ Contract limb_motion:v1 through slot `motion` (sha256: d2d4…e307)
     }
     failure kind unreachable: No plan to the target
 
+Contract arm_link:v1 through slot `joints` (sha256: dbfa…d07c)
+  An arm that follows commanded joint positions: one node at a time commands the joints, and the arm gives the state of its joints to every consumer.
+
+  topic joints.joint_states (qos: SensorData)
+    The measured position of each joint of the arm.
+    message: {
+      positions: {
+        $type: "array",
+        $items: "f64"
+      }
+    }
+
 Own members of arm:v1
   service set_gain
     Set the gain of the joint controllers, and give the gain that the arm applied.
@@ -88,21 +101,9 @@ Own members of arm:v1
     response: {
       current_value: "i32"
     }
-
-Pairing arm_link:v1 through slot `controller`, role `arm` (sha256: dbfa…d07c)
-  The link between one controller and one arm: the controller commands the joints of the arm, and the arm gives back the state of its joints.
-
-  topic controller.joint_states (qos: SensorData)
-    The measured position of each joint of the arm.
-    message: {
-      positions: {
-        $type: "array",
-        $items: "f64"
-      }
-    }
 ```
 
-节点的[描述](/zh-hans/reference/concepts/#descriptions)紧跟在开头几行之后，每个契约和配对的描述则按段落依次显示在各自标题下方。每个成员都会列出供 `call` 和 `echo` 使用的完整名称、成员描述、附带字段 `$description` 的消息格式，以及其契约声明的[失败类型](/zh-hans/advanced_guides/actions/#how-a-goal-ends)。所有成员默认也都能返回 peppy 内置的失败类型，输出中不再重复列出。描述文本会根据终端宽度自动换行。传入 `--json` 会将同样内容打印为单个 JSON 文档供程序解析：节点及每个契约和配对均包含段落列表字段 `description`，每个成员也带有 `description` 字段。
+节点的[描述](/zh-hans/reference/concepts/#descriptions)紧跟在开头几行之后，每个契约的描述则按段落依次显示在各自标题下方。提供[命名端点](/zh-hans/advanced_guides/named_endpoints/)的槽位会多出一行 `Endpoints:`，列出它当前提供的端点，例如 ``Endpoints: `left`, `right` ``。每个成员都会列出供 `call` 和 `echo` 使用的完整名称、成员描述、附带字段 `$description` 的消息格式，以及该成员从其契约中列出的[失败类型](/zh-hans/advanced_guides/actions/#how-a-goal-ends)。所有成员也都可能返回 peppy 内置的失败类型，输出中不再重复列出。描述文本会根据终端宽度自动换行。传入 `--json` 会将同样内容打印为单个 JSON 文档供程序解析：节点及每个契约均包含段落列表字段 `description`，每个成员也带有 `description` 字段。
 
 ## `peppy node call` [#peppy-node-call]
 
@@ -172,10 +173,7 @@ peppy node echo arm_inst limb_states
 {"joints":[0.11,0.2,0.3]}
 ```
 
-将发布的每条主题消息打印为一行 JSON，直到按下 Ctrl+C（退出码 `0`）。该命令直接按主题键订阅，无需在启动器中配置槽位：
-
-- **契约主题或节点原生主题**：直接接收该实例的数据流（如果主题配置了 `retention`，会先回放保留的消息）。
-- **配对主题**：观察该槽位上的所有活跃配对（在实例建立配对之前不会输出任何内容）。
+将发布的每条主题消息打印为一行 JSON，直到按下 Ctrl+C（退出码 `0`）。该命令直接按主题键订阅，无需在启动器中配置槽位。如果主题使用了 `retention`，会先输出其保留的消息。
 
 未通过模式校验的消息会在 stderr 打印警告。关闭标准输出（例如 `| head -n 5`）会以退出码 `0` 正常退出。终端输出缓慢或下游管道阻塞绝不会拖慢发布者，缓冲区会丢弃最旧的未读消息以跟上实时流。
 

@@ -204,7 +204,7 @@ $ peppy stack list
 └───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-La sortie confirme que tous les nœuds ont été ajoutés à la pile avec leurs relations de dépendance. Lorsqu'une instance sert un point de terminaison, un tableau `Instance endpoints` suit les liaisons, avec une ligne par URL précisant `KIND` et `LABEL`. Le tableau `Instance bindings` détaille la situation par instance : les consommateurs (`fake_robot_brain`, `fake_video_reconstruction`) listent les emplacements `depends_on` qu'ils ont résolus, tandis que les producteurs (`fake_openarm01_controller`, `fake_uvc_camera`) et le nœud cœur ne déclarent aucun emplacement et affichent `(none)`. Une liaison résolue affiche le ou les producteurs choisis sous la forme `instance_id@core_node`, classés par identifiant de lien ; un emplacement à cardinalité multiple liste chaque membre lié dans l'ordre du plan, et un emplacement vide (qu'il s'agisse d'un emplacement `zero_or_more` lié à rien ou d'un emplacement `zero_or_one` déclaré vacant) affiche `(empty set)`. Chaque emplacement producteur déclaré (`depends_on.nodes` / `depends_on.contracts`) est soit lié, soit (lorsque son manifeste déclare `cardinality: "zero_or_one"`) déclaré [`vacant`](#links-optional) ; seul un emplacement `zero_or_more` peut être omis complètement, et tout lanceur qui omet un autre emplacement est rejeté à la validation (voir [Cardinalité des dépendances](/fr/advanced_guides/topics/#dependency-cardinality)). Les emplacements d'appairage et d'observateur obéissent à la même règle : un emplacement participant est appairé et un emplacement observateur est lié, ou déclaré vacant lorsque son manifeste déclare `cardinality: "zero_or_one"`, sauf pour la cardinalité `zero_or_more` où son omission vaut ensemble vide. Le lancement affiche aussi au-dessus des tableaux une ligne `Slice of launch ...` qui nomme le lancement à l'origine de cette pile et son coordinateur.
+La sortie confirme que tous les nœuds ont été ajoutés à la pile avec leurs relations de dépendance. Lorsqu'une instance sert un point de terminaison, un tableau `Instance endpoints` suit les liaisons, avec une ligne par URL précisant `KIND` et `LABEL`. Le tableau `Instance bindings` détaille la situation par instance : les consommateurs (`fake_robot_brain`, `fake_video_reconstruction`) listent les emplacements `depends_on` qu'ils ont résolus, tandis que les producteurs (`fake_openarm01_controller`, `fake_uvc_camera`) et le nœud cœur ne déclarent aucun emplacement et affichent `(none)`. Une liaison résolue affiche le ou les producteurs choisis sous la forme `instance_id@core_node`, classés par identifiant de lien ; un emplacement à cardinalité multiple liste chaque membre lié dans l'ordre du plan, et un emplacement vide (qu'il s'agisse d'un emplacement `zero_or_more` lié à rien ou d'un emplacement `zero_or_one` déclaré vacant) affiche `(empty set)`. Chaque emplacement producteur déclaré (`depends_on.nodes` / `depends_on.contracts`) est soit lié, soit (lorsque son manifeste déclare `cardinality: "zero_or_one"`) déclaré [`vacant`](#links-optional) ; seul un emplacement `zero_or_more` peut être omis complètement, et tout lanceur qui omet un autre emplacement est rejeté à la validation (voir [Cardinalité des dépendances](/fr/advanced_guides/topics/#dependency-cardinality)). Le lancement affiche aussi au-dessus des tableaux une ligne `Slice of launch ...` qui nomme le lancement à l'origine de cette pile et son coordinateur.
 
 ## Attributs d'instance [#instance-attributes]
 
@@ -445,7 +445,7 @@ Réglages au niveau du framework appliqués uniformément à chaque nœud :
 
 - `clock` : chronologie lue par cette instance (`wall` ou un domaine déclaré sous [`framework.clocks`](#clock-domains)). Vaut `wall` par défaut. À omettre sur une instance déjà déclarée comme producteur d'un domaine. Voir [Horloge système](/fr/advanced_guides/system_clock/#clock-domains).
 - `restart` : comportement du démon lorsque l'instance se termine ou cesse de répondre aux contrôles de santé (`"never"`, `"on_failure"`, `"always"` ou `{ policy, max_restarts }`). Remplace le `framework.restart` du nœud et celui de la racine du lanceur. Voir [Politique de redémarrage](#restart-policy).
-- `topic_rates` : fréquence à laquelle cette instance doit publier ses topics, sous forme d'entrées `{ name, rate_hz }` par topic, avec le `link_id` de son entrée `topics.emits` pour un topic de contrat ou d'appairage. Chaque fréquence remplace celle déclarée par le nœud, le contrat ou l'appairage, et le démon signale tout topic publié en dessous de sa fréquence. Le lancement refuse une fréquence portant sur un topic que le nœud n'émet pas. Voir [Déclarer la fréquence d'un topic](/fr/advanced_guides/stack_topics/#declaring-the-rate-of-a-topic).
+- `topic_rates` : fréquence à laquelle cette instance doit publier ses topics, sous forme d'entrées `{ name, rate_hz }` par topic, avec le `link_id` de son entrée `topics.emits` pour un topic de contrat. Chaque fréquence remplace celle déclarée par le nœud ou le contrat, et le démon signale tout topic publié en dessous de sa fréquence. Le lancement refuse une fréquence portant sur un topic que le nœud n'émet pas. Voir [Déclarer la fréquence d'un topic](/fr/advanced_guides/stack_topics/#declaring-the-rate-of-a-topic).
 
 Toute clé inconnue dans `framework` fait immédiatement échouer la validation.
 
@@ -457,9 +457,9 @@ Place l'instance sur l'un des liens de machine logiques déclarés sous `core_no
 
 Câble chaque emplacement `depends_on` déclaré par le nœud, indexé par `link_id` :
 
-- **Emplacements de producteurs** (`depends_on.nodes` / `depends_on.contracts`) : identifiant d'instance du producteur cible (scalaire pour `one` / `zero_or_one`, tableau pour `one_or_more` / `zero_or_more`). Un emplacement qui [commande ses producteurs](/fr/advanced_guides/two_way_contracts/) se lie de la même manière ; le lancement refuse deux écrivains d'un même producteur qui s'excluent mutuellement.
-- **Emplacements participants d'appairage** (`depends_on.pairings`) : identifiant d'instance paire sous la forme `"<peer>"`, ou `"<peer>/<peer_link_id>"` lorsque le pair dispose de plusieurs emplacements compatibles (scalaire ou tableau selon la cardinalité).
-- **Emplacements d'observateurs** (`depends_on.pairing_observers`) : identifiant d'instance source sous la forme `"<source>"` ou `"<source>/<source_link_id>"` (scalaire ou tableau selon la cardinalité, en conservant l'ordre).
+- **Cible** : l'identifiant de l'instance productrice (scalaire pour `one` / `zero_or_one`, tableau pour `one_or_more` / `zero_or_more`). Un emplacement de contrat accepte aussi `"<instance>/<slot>"` pour une instance qui implémente le contrat sur plusieurs emplacements, et `"<instance>/<slot>/<endpoint>"` pour [l'un des points de terminaison nommés](/fr/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint) d'un emplacement.
+- **Ordre** : un emplacement à cardinalité multiple conserve l'ordre de son tableau.
+- **Écrivains** : un emplacement qui [commande ses producteurs](/fr/advanced_guides/two_way_contracts/) se lie de la même manière. Le lancement refuse deux écrivains d'un même producteur qui s'excluent mutuellement.
 
 **Vacance volontaire :** pour laisser volontairement un emplacement vide, écrivez `{ vacant: "<reason>" }`. Une vacance exige l'accord des deux côtés :
 
@@ -475,13 +475,11 @@ Omettre un emplacement `zero_or_one` de `links` reste une erreur afin qu'un oubl
     {
       instance_id: "rec_1",
       links: {
-        // Producer slots: `storage` is `one`, `cameras` is multi-cardinality.
+        // `storage` is `one`, `cameras` is multi-cardinality.
         storage: "disk_1",
         cameras: ["cam_left", "cam_right"],
-        // Participant slot: `/<peer_link_id>` disambiguates when the peer has several slots.
-        arm: "arm_1/limb",
-        // Observer slot: scalar or array matching cardinality.
-        watch: "ctrl_1",
+        // `/<slot>`: the backbone implements the contract once for each arm.
+        arm: "backbone_1/left_arm",
         // Deliberately empty `zero_or_one` slot with reason.
         gripper: { vacant: "bench rig: no gripper on this frame" },
       },
@@ -496,11 +494,11 @@ Chaque `instance_id` cible doit être déclaré dans le même lanceur. Différen
 instances: [
   {
     instance_id: "backbone_governed",
-    links: { leader_left_arm: "commander_inst/left_arm" },
+    links: { collision_ctrl: "commander_inst" },
   },
   {
     instance_id: "backbone_monitor",
-    links: { leader_left_arm: { vacant: "monitor rig: nothing commands this backbone" } },
+    links: { collision_ctrl: { vacant: "monitor rig: nothing sets the governor of this backbone" } },
   },
 ]
 ```
@@ -587,7 +585,7 @@ Une déclaration prend la forme `{ publisher: "<instance_id>" }` pour une chrono
 
 Les déclarations du lanceur et celles de chaque [fragment](#fragments-splitting-a-launcher-across-files) inclus par la sélection sont fusionnées : deux déclarations identiques s'accordent, deux déclarations différentes d'un même nom sont refusées en citant les deux documents, et un fragment non sélectionné ne contribue à rien. Une [copie](#copies) se lie aux domaines déclarés par la pile en utilisant les mêmes noms.
 
-Chaque liaison de producteur, appairage et observation relie deux instances qui lisent une même horloge ; un lanceur reliant une instance d'un domaine à une instance d'un autre domaine est donc refusé avant tout démarrage. Voir [Horloge système](/fr/advanced_guides/system_clock/#clock-domains).
+Chaque lien relie deux instances qui lisent une même horloge ; un lanceur reliant une instance d'un domaine à une instance d'un autre domaine est donc refusé avant tout démarrage. Voir [Horloge système](/fr/advanced_guides/system_clock/#clock-domains).
 
 Le bloc `framework` du lanceur accepte également `restart`, la politique de toute instance dont l'entrée et le nœud n'en déclarent aucune ; un fragment écrit une politique sur ses entrées d'instance ou via `set_framework` d'un ajustement, jamais à sa racine.
 
@@ -627,7 +625,7 @@ peppy node run wrist_camera:v1 -i wrist_cam_inst --restart on_failure --max-rest
 **Comportement des redémarrages :**
 
 - **Uniquement après un premier état `running`** : un échec du démarrage initial fait toujours échouer `peppy stack launch` ou `peppy node run`.
-- **Même identité et même câblage** : chaque redémarrage lance un nouveau processus sous le même `instance_id` avec les mêmes arguments, environnement, horloge, nœud cœur, emplacements, appairages et observations. Les consommateurs reçoivent de nouveau ses messages automatiquement. Comme les hooks d'arrêt ne tournent pas lors d'un crash, écrivez `setup` de manière à remettre le matériel dans un état sûr avant de l'activer.
+- **Même identité et même câblage** : chaque redémarrage lance un nouveau processus sous le même `instance_id` avec les mêmes arguments, environnement, horloge, nœud cœur et liens. Les consommateurs reçoivent de nouveau ses messages automatiquement. Comme les hooks d'arrêt ne tournent pas lors d'un crash, écrivez `setup` de manière à remettre le matériel dans un état sûr avant de l'activer.
 - **Délai exponentiel** : l'attente commence à **1 seconde** et double à chaque sortie ou échec de démarrage consécutif jusqu'à **60 secondes**. Fonctionner proprement pendant **2 minutes ou plus** réinitialise l'attente à 1 seconde et le compteur de tentatives à 1. (Pour les arrêts sur défaut de santé, le temps de fonctionnement ne compte que jusqu'au dernier contrôle de santé répondu, de sorte que les nœuds qui se bloquent à répétition atteignent quand même `max_restarts`.)
 - **Journaux et inspection** : chaque processus obtient son propre journal d'exécution (`<instance_id>_<timestamp>.log`) ; les journaux des redémarrages indiquent le numéro de tentative et le chemin du journal précédent. `peppy stack list` affiche `restarting` et le compteur `RESTARTS` ; `peppy node info` affiche le nombre de tentatives, la dernière sortie et l'heure du prochain démarrage ; `peppy stack resolve` affiche la politique effective et l'origine pour chaque instance.
 - **Interaction avec les autres commandes** : les commandes explicites d'arrêt ou de remplacement (`peppy node stop`, `node remove`, `node add`, `stack reset`, `stack remove`, `stack launch`, arrêt du démon) annulent tout redémarrage en attente. Tant qu'un redémarrage est activement en cours de lancement (jusqu'à 10 min de délai ready), les commandes de pile sur ce démon renvoient `busy` en nommant l'instance qui redémarre et comment l'arrêter. `peppy node remove` met en pause les redémarrages en attente pendant l'arrêt des instances ; si une instance est en cours de démarrage, relancez `peppy node remove <name>:<tag> --stop-instances` une fois ce démarrage terminé. `peppy stack join` refuse de modifier la politique de redémarrage d'une instance active ou d'ajouter des membres à un emplacement d'une instance `restarting`.
@@ -645,10 +643,10 @@ Exemple de crash et de redémarrage dans `~/.peppy/stack_log.log` :
 Une instance en état terminal `failed` ou `finished` reste listée tant que vous ne l'effacez pas ou ne la relancez pas. La marche à suivre dépend de la façon dont elle avait été démarrée :
 
 1. **Démarrée via `peppy node run` ou `peppy node add --run`** :
-   Effacez l'ancienne instance avec `peppy node stop <instance-id>`, puis relancez `peppy node run <name>:<tag>` avec les options et liens d'origine. (Si un autre pair actif s'était appairé à cette instance via son propre `--link`, retrouvez la paire dans `~/.peppy/logs/run/*.log` avec `grep -l '⇌ [^ ]*/<instance-id>:' ~/.peppy/logs/run/*.log` et rétablissez-la avec `--link LINK_ID@PEER_INSTANCE[/PEER_LINK]`.)
+   Effacez l'ancienne instance avec `peppy node stop <instance-id>`, puis relancez `peppy node run <name>:<tag>` avec les options et liens d'origine.
    ```sh
-   peppy node stop arm_1
-   peppy node run --instance-id arm_1 robot_arm:v1 --link controller@ctrl_1
+   peppy node stop ctrl_1
+   peppy node run --instance-id ctrl_1 arm_controller:v1 --link arm@arm_1
    ```
 2. **Démarrée dans une copie jointe** (listée sous une ligne `Copy` dans `peppy stack list` qui n'est *pas* reprise à l'identique sous `Launch copies`) :
    Notez d'abord sa ligne `Copy`, puis supprimez et rejoignez la copie sur le coordinateur (ou avec `--core-node <coordinator>`) :
@@ -694,7 +692,7 @@ Après `peppy stack build`, les nœuds restent à l'état `Ready` avec `0` insta
 
 Lorsqu'un lanceur inclut un point de terminaison MCP doté d'une [cible démon `robot_membership`](/fr/advanced_guides/mcp/#daemon-targets), les clients peuvent ajouter dynamiquement des robots après le lancement. Pour que ces joins restent rapides, `peppy stack launch` précompile d'emblée chaque **nœud joignable** sur le coordinateur :
 
-- **Ce qui est précompilé** : chaque nœud présent dans toutes les combinaisons de fonctionnalités autorisées par la ou les portées `robot_membership` (les serveurs MCP intégrés n'ont pas besoin d'être compilés). Les nœuds déjà déployés sur le coordinateur ne sont compilés qu'une fois ; les nœuds placés ailleurs par le lancement sont aussi compilés sur le coordinateur afin que les joins locaux les aient prêts.
+- **Ce qui est précompilé** : chaque nœud présent dans l'une des combinaisons de fonctionnalités autorisées par la ou les portées `robot_membership` (les serveurs MCP intégrés n'ont pas besoin d'être compilés). Les nœuds déjà déployés sur le coordinateur ne sont compilés qu'une fois ; les nœuds placés ailleurs par le lancement sont aussi compilés sur le coordinateur afin que les joins locaux les aient prêts.
 - **Utilisation lors des joins** : les joins ultérieurs sur le coordinateur (`stack.join` ou `peppy stack join`) réutilisent ces sources épinglées et artefacts en cache en quelques secondes, même après un `peppy repo refresh`. Les joins placés sur une machine distante ou utilisant des options `--with` hors portée continuent de se compiler à la demande.
 - **Gestion des erreurs** : un nœud joignable introuvable ou une composition d'essai invalide fait refuser le lancement avant de toucher à la pile active ; un échec de compilation fait échouer et nettoie le lancement.
 - **Désactivation** : passez `--no-prebuild` à `peppy stack launch` ou `peppy stack build` pour ne compiler que les nœuds actuellement lancés ; les joins résoudront alors depuis les dépôts courants et compileront à la demande (utile lorsque vous itérez sur un nœud robot sans relancer la pile). `--rebuild` force aussi la recompilation des nœuds joignables.
@@ -752,9 +750,8 @@ Consultez [Codes de sortie des autres commandes](/fr/advanced_guides/calling_ins
 Un lanceur peut s'étendre sur plusieurs machines. Il déclare des emplacements logiques nommés sous `core_nodes`,
 chaque instance indique sur lequel elle tourne via `core_node`, et
 `peppy stack launch --place <core-node-link>@<core-node>` associe ces
-emplacements logiques au matériel réel au moment du lancement. Les liens de producteur, les appairages et
-les observations fonctionnent tous au travers de cette frontière, et les consommateurs démarrent toujours après leurs
-producteurs. Voir [Fédération](/fr/advanced_guides/federation/).
+emplacements logiques au matériel réel au moment du lancement. Les liens fonctionnent
+au travers de cette frontière, et les consommateurs démarrent toujours après leurs producteurs. Voir [Fédération](/fr/advanced_guides/federation/).
 
 Un nom simple dans `core_nodes` exige un placement. Pour exécuter une instance sur le
 coordinateur sauf si vous la placez ailleurs, déclarez son lien sous la forme
@@ -816,7 +813,7 @@ Passer `--with` à un lanceur qui ne déclare aucun `components` est refusé.
 
 ## Ajustements [#adjustments]
 
-Une famille de piles demande souvent plus que de simples échanges de déploiements : sélectionner l'enregistreur le lie au contrôleur actif quel qu'il soit, et sélectionner le bras maître KER libère les sockets d'articulations du backbone. Un **ajustement** nomme une instance et une modification à lui appliquer, chaque modification nommant son opération. Un fragment ne décrit que les instances qu'il déploie, si bien que les connexions entre fragments relèvent du lanceur, écrites sous l'option qui cite le fragment :
+Une famille de piles demande souvent plus que de simples échanges de déploiements : sélectionner l'enregistreur le lie au contrôleur actif quel qu'il soit, et sélectionner le bras maître KER laisse le backbone sans panneau de gouverneur. Un **ajustement** nomme une instance et une modification à lui appliquer, chaque modification nommant son opération. Un fragment ne décrit que les instances qu'il déploie, si bien que les connexions entre fragments relèvent du lanceur, écrites sous l'option qui cite le fragment :
 
 ```json5
 components: [
@@ -845,7 +842,6 @@ components: [
             target: "backbone_inst",              // an instance the launcher's deployments define
             set_arguments: { upstream_mode: "joints" },
             set_links: { collision_ctrl: { vacant: "the KER never produces governor_control" } },
-            unset_links: ["leader_left_arm"],
           },
         ],
       },
@@ -995,6 +991,7 @@ Un fragment d'option peut déclarer ses propres `components` imbriqués (cardina
 Un axe de cardinalité `"zero_or_more"` ou `"one_or_more"` fonctionne en **copies** : des déploiements nommés d'une option (comme plusieurs robots partageant une même simulation ou pile de flotte).
 
 - Chaque instance définie dans le fragment de la copie est automatiquement préfixée par `<copy_name>_` (par exemple, `backbone_inst` dans la copie `alpha` devient `alpha_backbone_inst`). Les liens entre les instances propres de la copie suivent ce préfixe ; les liens vers les instances partagées de la pile (comme `simulation_inst`) conservent leurs identifiants non préfixés.
+- Un lien d'une copie vers un [point de terminaison nommé](/fr/advanced_guides/named_endpoints/#the-parts-of-a-robot) d'une instance partagée de la pile nomme uniquement la partie du robot, et Peppy la fait précéder du nom de la copie : `simulation_inst/rgb_cameras/wrist_left` dans le fragment devient `simulation_inst/rgb_cameras/alpha.wrist_left` dans la copie `alpha`. Un join dont un lien nomme une partie que le robot ne possède pas est refusé et annulé, avec la liste des parties qu'il possède.
 - L'identifiant de fragment non préfixé est aussi le nom public du membre sur une [surface MCP par robot](/fr/advanced_guides/mcp/#per-robot-surfaces) (le renommer dans un fragment change donc le nom que transmettent les clients MCP).
 - **`zero_or_more`** : démarre avec 0 ou plusieurs copies ; vous pouvez ajouter des copies au lancement (`--join`) ou à chaud (`peppy stack join`) et supprimer n'importe quelle copie (`peppy stack remove`).
 - **`one_or_more`** : exige au moins 1 copie au lancement (listée dans `deployments` ou passée via `--join`) et refuse la suppression de la dernière copie.
@@ -1066,7 +1063,7 @@ Les fichiers de lancement ne codent jamais en dur les machines des copies (`core
 
 ### Connecter des copies aux instances de pile en cours d'exécution [#wiring-copies-into-running-stack-instances]
 
-Une instance de niveau pile (comme un moniteur de flotte ou un serveur MCP par robot) peut accepter dynamiquement de nouvelles copies en déclarant un emplacement producteur ou observateur `one_or_more` ou `zero_or_more`, tandis que l'option de copie y ajoute ses instances via `add_links` :
+Une instance de niveau pile (comme un moniteur de flotte ou un serveur MCP par robot) peut accepter dynamiquement de nouvelles copies en déclarant un emplacement `one_or_more` ou `zero_or_more`, tandis que l'option de copie y ajoute ses instances via `add_links` :
 
 ```json5
 // In the monitor's peppy.json5
@@ -1094,14 +1091,13 @@ peppy stack remove alpha              # [bravo_backbone_inst]
 
 Règles d'interaction entre les copies (celles listées dans le fichier et celles ajoutées par un join) et les instances de la pile :
 
-- **Ce qu'un join peut modifier sur une instance de pile active** : uniquement (1) ajouter ses propres instances à un emplacement producteur ou observateur `one_or_more` / `zero_or_more`, ou (2) s'appairer à un emplacement d'appairage `zero_or_one` déclaré vacant (en levant la vacance avec `unset_links` ; `stack remove` restaure la vacance). Toute autre modification d'une instance de pile active (comme changer un argument ou une politique de redémarrage) est refusée.
-- **Lever une vacance** : une copie ne lève la vacance d'un emplacement de pile avec `unset_links` que lorsque l'une de ses propres instances s'y appaire (`<instance>/<slot>`, ou `<instance>` seul), et il en va de même pour chaque copie suivante levant cet emplacement. Une levée de vacance qui n'appaire rien est refusée avant le démarrage de la copie.
+- **Ce qu'un join peut modifier sur une instance de pile active** : uniquement ajouter des membres à un emplacement `one_or_more` / `zero_or_more`, qu'il s'agisse de ses propres instances ou d'un [point de terminaison nommé](/fr/advanced_guides/named_endpoints/#the-parts-of-a-robot) qu'une instance de pile offre pour la copie (comme `simulation_inst/rgb_cameras/alpha.chest` pour la copie `alpha`). `peppy stack remove` retire exactement les membres que la copie a ajoutés. Toute autre modification d'une instance de pile active (comme changer un argument ou une politique de redémarrage) est refusée.
 - **Portées démon dans les copies** : les entrées de copie et les ajustements de copie ne peuvent ni déclarer ni modifier `daemon_scopes`. Une instance de copie déclare les siennes dans le fragment qui la déploie, et un nœud d'une copie lit la flotte sans portée ([`daemon_scopes`](#daemon_scopes-optional)).
 - **Instantané et épinglages** : un lancement capture un instantané de ses fichiers de lanceur/fragments et de ses épinglages de nœuds résolus. Les joins ultérieurs se composent à partir de cet instantané, en réutilisant les nœuds existants sur les machines où ils tournent déjà. (Relancez la pile pour prendre en compte des modifications aux fichiers de lanceur ; un coordinateur redémarré exige un nouveau lancement avant d'accepter des joins.)
 
 ### Fonctionnement de `stack remove` et `stack list` avec les copies [#how-stack-remove-and-stack-list-work-with-copies]
 
-- **`peppy stack remove NAME`** arrête les instances de la copie une par une dans l'ordre inverse de leur démarrage sur toutes ses machines (en affichant chaque ligne d'arrêt), retire ses membres des ensembles dynamiques et restaure les emplacements d'appairage vacants qu'elle occupait.
+- **`peppy stack remove NAME`** arrête les instances de la copie une par une dans l'ordre inverse de leur démarrage sur toutes ses machines (en affichant chaque ligne d'arrêt) et retire ses membres des ensembles dynamiques.
   - **Refusée** si retirer la copie vide un emplacement `one_or_more`, supprime la dernière copie d'un axe `one_or_more`, ou rompt le lien d'une autre copie pointant vers elle.
   - **Machines hors ligne ou réinitialisées** : si une machine a déjà été réinitialisée, rien n'y est arrêté ; si une machine est hors ligne, la suppression l'ignore et avertit quelles instances y demeurent jusqu'à ce que `peppy stack reset` nettoie cette machine à son retour. Si un arrêt échoue, la copie reste listée afin que vous puissiez relancer `peppy stack remove`.
   - **Join échoué** : arrête tout ce qu'il a démarré, supprime les nœuds ajoutés et laisse le reste de la pile actif.
@@ -1115,21 +1111,23 @@ Règles d'interaction entre les copies (celles listées dans le fichier et celle
 peppy stack resolve physical --join so101:alpha --with xr_commander,alpha.robot_commander=none,alpha.lerobot_recorder
 ```
 
+Le rapport contient notamment ces lignes :
+
 ```
-components: robot_control=(off)  stack_commander=xr_commander
-copy alpha: robot=so101  robot_commander=none  recorder=lerobot_recorder  camera_rig=(off)
+components: robot_control=(off)  stack_commander=xr_commander  workflow_control=workflow_control (from file)
+copy alpha: robot=so101  robot_commander=none  recorder=lerobot_recorder  camera_rig=(off)  motion_planner=(off)
 adjustments applied:
   alpha_backbone_inst.arguments.upstream_mode: "joints" -> "pose"  (so101/fragments/so101.json5)
-  alpha_backbone_inst.links.leader_pose: {"vacant":"upstream_mode joints: arm commands arrive on the joint slot"} -> "headset_inst/right_arm"  (so101/fragments/so101.json5)
+  headset_inst.links.right_arm: + alpha_backbone_inst/leader_pose  (physical.json5, option `robot.so101`, copy `alpha`)
   headset_inst.links.recorder: + alpha_recorder_inst  (physical.json5, option `robot.so101`, copy `alpha`)
   alpha_recorder_inst.arguments.robot_type: (absent) -> "so101"  (physical.json5, option `robot.so101`)
 adjustments skipped:
-  alpha_backbone_inst: guard robot_commander=so101_leader is not met  (so101/fragments/so101.json5)
+  robot_control_inst: target is not in this selection  (physical.json5, option `robot.so101`, copy `alpha`)
   headset_inst: guard camera_rig=cameras robot_commander=none stack_commander=xr_commander is not met  (physical.json5, option `robot.so101`, copy `alpha`)
 headset_inst: clock `wall`, restart on_failure (default)
 alpha_backbone_inst: clock `wall`, restart on_failure (default)
 alpha_recorder_inst: clock `wall`, restart on_failure (default)
-link rules hold: slot keys, vacancies, pairing coverage, observation sources and clock agreement checked over 5 node manifest(s)
+link rules hold: slot keys, vacancies, bindings, writers and clock agreement checked over 8 node manifest(s)
 ```
 
 Ce que vérifie le rapport (hors ligne, via `~/.peppy/cache/`) :
@@ -1138,7 +1136,7 @@ Ce que vérifie le rapport (hors ligne, via `~/.peppy/cache/`) :
 2. **Horloges et politiques de redémarrage** : domaine d'horloge effectif et politique de redémarrage (avec son origine) pour chaque instance.
 3. **Portées démon** : valide les [`daemon_scopes`](#daemon_scopes-optional) des expositions et des nœuds en cache (en signalant les manifestes de nœuds non mis en cache ignorés).
 4. **Variables de lancement** : liste chaque variable [`env_from_launch`](#env_from_launch-optional) `required` (``launch variables: the launch needs `A` from the shell that launches: ...``) et chaque variable `optional` (``launch variables: the launch takes `B` from the shell that launches when that shell holds it: ...``), chacune avec les instances qui la reçoivent, y compris celles qu'une portée `robot_membership` peut joindre, et signale toute instance dotée de variables de lancement placée hors du coordinateur : celles que le lancement refuse car elles requièrent une variable, et celles qui y démarrent avec, parmi leurs variables facultatives, uniquement celles que le démon de leur machine détient sous [`launch_variables_from_environment`](/fr/advanced_guides/daemon_config/#launch_variables_from_environment-launch-variables-this-daemon-holds). La commande ne lit aucun environnement et n'interroge aucun démon : elle n'échoue donc jamais sur une valeur manquante et ne nomme aucune variable détenue par un démon.
-5. **Règles de liens** : lit les manifestes de nœuds en cache pour valider les clés d'emplacement, les vacances, la couverture d'appairage, les sources d'observation et la cohérence des horloges (en passant avec une remarque si un manifeste manque dans le cache ; exécutez `peppy repo refresh` pour le remplir). La correspondance d'implémentation de contrat reste vérifiée uniquement au lancement.
+5. **Règles de liens** : lit les manifestes de nœuds en cache pour valider les clés d'emplacement, les vacances, les liaisons, les écrivains et la cohérence des horloges (en passant avec une remarque si un manifeste manque dans le cache ; exécutez `peppy repo refresh` pour le remplir). Le rapport ne recherche pas les liens par lesquels des instances [s'appellent en boucle](/fr/advanced_guides/contract_implementation/#caller-driven-cycles-are-rejected) : c'est le lancement qui les refuse.
 
 Comme stdout produit un fichier `launcher/v1` plat valide, vous pouvez le rediriger, l'éditer à la main et le lancer directement (sauf les lanceurs contenant une portée `robot_membership`, qui exigent des axes de copies dynamiques et ne peuvent pas tourner à plat à moins de retirer cette instance). Les composants de copie placés avec `@machine` s'aplatissent sur le lien `core_nodes` de leur copie dans le fichier plat.
 

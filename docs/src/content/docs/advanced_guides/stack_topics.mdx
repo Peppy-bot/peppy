@@ -47,7 +47,7 @@ The command asks every live core node of the federation and joins the answers: a
 flagged: joint_state (contract arm:v1) from arm_1@core_a to viewer_1@core_b: some delivery times are below zero or above 5 s after the correction: the clocks of the producer and of the subscriber are too far apart; synchronize them with PTP or NTP
 ```
 
-A topic has one row for each instance that receives it, and one row with `-` in `TO` when no instance does. The rows come in the order of the topic names. A subscriber keeps the counts of a producer that stopped, or that left the federation with its machine, but the table shows no row for it: a row needs a producer that the daemon of its core node still runs.
+A topic has one row for each instance that receives it, and one row with `-` in `TO` when no instance does. A topic at a [named endpoint](/advanced_guides/named_endpoints/) has a row only while a consumer is linked to that endpoint. The rows come in the order of the topic names. A subscriber keeps the counts of a producer that stopped, or that left the federation with its machine, but the table shows no row for it: a row needs a producer that the daemon of its core node still runs.
 
 - **`TOPIC`**: the name of the topic. A topic of a [contract](/advanced_guides/contract_implementation/) names its contract on a second line. On a third one, a topic of the implementer names the endpoint that it is published `on`, and a command of a [two-way contract](/advanced_guides/two_way_contracts/) names the device that it goes `to`. The name is yellow while the topic is below its declared rate.
 - **`FROM`** / **`TO`**: the instance that publishes the topic and the instance that receives it, each with its core node.
@@ -134,17 +134,18 @@ The daemon asks each instance for its counts once a second and compares the publ
 - **At 85 % or more**, a flagged topic is cleared. The gap between the two keeps a topic that hovers near one limit from changing state at each measurement.
 - **At its start**, a topic is not judged until the daemon followed it for one window: 5 seconds, or the time of 5 messages at the declared rate when that is longer. A topic that publishes nothing is then at 0 Hz and is flagged.
 - **A command of a [two-way contract](/advanced_guides/two_way_contracts/)** is judged for each device of the slot of its writer. With no device in the slot, the writer has nobody to publish to. A flagged command whose device leaves the slot is judged no more and leaves the flagged topics of its instance. The commands of an `on_demand` writer are measured and never judged: such a writer sends nothing between two turns, and may send nothing during one.
+- **A topic at a [named endpoint](/advanced_guides/named_endpoints/)**, which an `implements` slot with the `cardinality` `one_or_more` or `zero_or_more` offers, is followed and judged for each endpoint, and only while a consumer is linked to that endpoint. With no link, the node need not publish there, so the topic is never flagged. A flagged topic whose last consumer leaves the endpoint is judged no more and leaves the flagged topics of its instance.
 - **An instance that stops** is judged no more from the moment the stop starts: a node that shuts down publishes no more. An instance with no process has no flagged topic.
 
 A flagged topic shows in three places:
 
 - `peppy stack topics` paints its name yellow and writes `below rate` under its published rate.
 - `peppy stack list` shows its instance as `degraded` in the [`HEALTH`](/guides/node_stack/#instance-health-and-lifecycle) column and lists the topic under `Flagged topics`. `peppy node info` shows the same. An instance that answers no health check shows as `unhealthy`, with no flagged topic listed.
-- The stack log gets one line when the topic falls below its rate, which the [OpenTelemetry log export](/advanced_guides/opentelemetry/) sends as a warning, and one information line when it recovers, or when the device of a flagged command leaves:
+- The stack log gets one line when the topic falls below its rate, which the [OpenTelemetry log export](/advanced_guides/opentelemetry/) sends as a warning, and one information line when it recovers, or when its recipient leaves (the device of a flagged command, or the last consumer linked to the named endpoint of a flagged topic):
 
   ```
-  Instance 'arm_1' of node 'arm_driver:v1' publishes topic `joint_state (contract arm:v1)` at 31.2 Hz, below 75 % of its declared rate of 100 Hz
-  Instance 'arm_1' of node 'arm_driver:v1' publishes topic `joint_state (contract arm:v1)` at 98.7 Hz, back at 85 % or more of its declared rate of 100 Hz
+  Instance 'arm_1' of node 'arm_driver:v1' publishes topic `joint_state (contract arm:v1) on state_out` at 31.2 Hz, below 75 % of its declared rate of 100 Hz
+  Instance 'arm_1' of node 'arm_driver:v1' publishes topic `joint_state (contract arm:v1) on state_out` at 98.7 Hz, back at 85 % or more of its declared rate of 100 Hz
   Instance 'leader_1' of node 'arm_controller:v1' publishes topic `joint_commands (contract arm_link:v1) to arm_1/joints@core_a` no more: its recipient left while the topic was below its declared rate of 100 Hz
   ```
 

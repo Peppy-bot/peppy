@@ -100,7 +100,7 @@ Peppy propose trois modèles principaux de communication permettant aux nœuds d
   Utilisez-les pour des tâches telles que la navigation ou le mouvement d'un bras.
   Un nœud peut gérer simultanément plusieurs objectifs d'une même action ; son gestionnaire d'objectifs décide d'accepter un nouvel objectif ou de le refuser, par exemple si le bras ciblé est déjà en mouvement.
 
-Ces trois mécanismes ne couvrent pas tout : l'[appairage](/fr/advanced_guides/two_way_contracts/) gère les échanges bidirectionnels exclusifs entre deux instances, et l'[implémentation de contrat](/fr/advanced_guides/contract_implementation/) permet à n'importe quel producteur implémentant un contrat de remplir l'emplacement d'un consommateur. Pour un comparatif direct afin de choisir, consultez [Choisir un modèle de communication](/fr/advanced_guides/communication_patterns/).
+Ces trois mécanismes ne couvrent pas tout : l'[implémentation de contrat](/fr/advanced_guides/contract_implementation/) permet à n'importe quel producteur implémentant un contrat de remplir l'emplacement d'un consommateur, et un [contrat bidirectionnel](/fr/advanced_guides/two_way_contracts/) permet en plus à un consommateur d'envoyer des commandes à ce producteur. Pour un comparatif direct afin de choisir, consultez [Choisir un modèle de communication](/fr/advanced_guides/communication_patterns/).
 
 ## Interfaces consommées [#consumed-interfaces]
 
@@ -171,7 +171,7 @@ Vous pouvez combiner les deux étapes en une seule commande avec `peppy node add
 :::
 
 :::note
-Assurez-vous que `hello_world_param` figure déjà dans la pile de nœuds, sinon vous obtiendrez l'erreur suivante :
+Assurez-vous que `hello_world_param` figure déjà dans la pile de nœuds, sinon vous pourriez obtenir l'erreur suivante :
 ```text
 Error: `hello_receiver:v1` depends on `hello_world_param:v1`, but it does not exist in the stack
 ```
@@ -232,7 +232,7 @@ Log file: /home/ubuntu/.peppy/logs/run/vigorous-buck-8117_20260124_100243_907Z.l
 Started node instance 'vigorous-buck-8117' (pid: 77190)
 ```
 
-Un emplacement producteur laissé sans `--link` provoque une erreur : chaque emplacement producteur déclaré doit être lié (sauf si sa cardinalité est `zero_or_more`), et le démarrage est refusé avant même que le nœud ne soit lancé. Un emplacement dont le manifeste déclare `cardinality: "zero_or_one"` peut toutefois être démarré non résolu avec `--vacant-link 'SLOT=<why>'`, en expliquant pourquoi il tourne à vide. (Les emplacements d'appairage et d'observateur suivent exactement le même principe : un emplacement participant ou observateur en `zero_or_one` accepte cette même option, et un emplacement en `zero_or_more` de l'un ou l'autre type ne nécessite aucun lien.)
+Un emplacement producteur laissé sans `--link` provoque une erreur : chaque emplacement producteur déclaré doit être lié (sauf si sa cardinalité est `zero_or_more`), et le démarrage est refusé avant même que le nœud ne soit lancé. Un emplacement dont le manifeste déclare `cardinality: "zero_or_one"` peut toutefois être démarré non résolu avec `--vacant-link 'SLOT=<why>'`, en expliquant pourquoi il tourne à vide.
 
 Au démarrage du nœud, le chemin de son fichier journal s'affiche. Dans cet exemple : `/home/ubuntu/.peppy/logs/run/vigorous-buck-8117_20260124_100243_907Z.log`. Chaque processus d'une instance écrit dans son propre fichier, nommé d'après l'instance et l'heure UTC de son démarrage.
 En l'ouvrant :
@@ -258,7 +258,7 @@ Log file: /home/ubuntu/.peppy/logs/run/admiring-black-0614_20260124_100412_118Z.
 Started node instance 'admiring-black-0614' (pid: 78063)
 ```
 
-Le récepteur en cours d'exécution reste lié uniquement à `gifted-moser-9365` et ne verra donc pas le nouveau producteur : cet emplacement a la cardinalité par défaut `one`, il ne lie donc qu'un seul producteur, et seul le producteur lié lui parvient. Pour lire la nouvelle instance à la place, redémarrez le récepteur lié à celle-ci :
+Le récepteur en cours d'exécution reste lié uniquement à `gifted-moser-9365` et ne verra donc pas le nouveau producteur : cet emplacement a la cardinalité par défaut `one`, il ne lie donc qu'un seul producteur, et seul le producteur lié lui parvient. Pour lire la nouvelle instance à la place, redémarrez le récepteur en le liant à celle-ci :
 ```
 $ peppy node stop vigorous-buck-8117
 $ peppy node run hello_receiver:v1 -i vigorous-buck-8117 \

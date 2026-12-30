@@ -213,16 +213,16 @@ referencing link_id `cam`; missing: [video_stream_info (service), set_contrast (
 
 #### `link_id` 规则 [#link_id-rules]
 
-`implements` 的 `link_id` 与 `depends_on.{nodes,contracts,daemon,pairings,pairing_observers}` 的 `link_id` 共用同一个扁平命名空间，冲突会在解析时被拒绝。引用方向同样受约束：
+`implements` 的 `link_id` 与 `depends_on.{nodes,contracts,daemon}` 的 `link_id` 共用同一个扁平命名空间，冲突会在解析时被拒绝。引用方向同样受约束：
 
 - `services.exposes` 和 `actions.exposes` 只能引用 `manifest.implements` 槽位。
-- `topics.emits` 可以引用 `manifest.implements` 槽位；可以引用 `depends_on.pairings` 槽位，因为[配对](/zh-hans/advanced_guides/two_way_contracts/)角色既会发布文档中定义的话题，也会消费话题；还可以引用 `depends_on.contracts` 槽位，指定由[契约的消费者发布](/zh-hans/advanced_guides/two_way_contracts/)的话题。
-- `services.consumes` 和 `actions.consumes` 只能引用 `depends_on.{nodes,contracts}` 槽位；配对文档仅声明话题，因此不存在可消费的服务或动作。
-- `topics.consumes` 除了上述槽位外，还可以引用 `depends_on.pairings` 槽位（指定对端角色发布的话题）、`depends_on.pairing_observers` 槽位（指定被观察角色发布的话题）或 `manifest.implements` 槽位（指定由契约的消费者发布的话题）。
+- `topics.emits` 可以引用 `manifest.implements` 槽位，也可以引用 `depends_on.contracts` 槽位，指定由[契约的消费者发布](/zh-hans/advanced_guides/two_way_contracts/)的话题。
+- `services.consumes` 和 `actions.consumes` 只能引用 `depends_on.{nodes,contracts}` 槽位。
+- `topics.consumes` 除了上述槽位外，还可以引用 `manifest.implements` 槽位，指定由契约的消费者发布的话题。
 
 请为 `implements` 槽位选择简洁且语义清晰的短名称（如 `cam`、`collision`、`hw_ready`、`moves`），与消费端风格保持一致，不必照抄契约名称。
 
-单个节点可以在不同的 `link_id` 下同时实现多个契约（例如同时实现 `depth_camera:v1` 和 `uvc_camera:v1`），从而能够满足请求其中任一契约的消费者槽位。每个节点对同一个契约 `(name, tag)` 最多只能实现一次；需要提供同一种能力的多个实例时，应使用多个节点实例或[配对](/zh-hans/advanced_guides/two_way_contracts/)，而不是重复声明 `implements`。节点也可以在实现某个契约的同时，在另一个 `link_id` 下依赖同一份契约（即中继形态）。
+单个节点可以在不同的 `link_id` 下同时实现多个契约（例如同时实现 `depth_camera:v1` 和 `uvc_camera:v1`），从而能够满足请求其中任一契约的消费者槽位。节点还可以多次实现同一份契约：对于各自承担不同角色的设备，可以写成多个条目，每个条目使用各自的 `link_id`；对于只有运行中的节点才知道的设备，可以写成一个条目，通过其 `cardinality` 让该槽位提供多个[命名端点](/zh-hans/advanced_guides/named_endpoints/)。节点也可以在实现某个契约的同时，在另一个 `link_id` 下依赖同一份契约（即中继形态）。
 
 同一生产者上允许原生条目与契约支撑条目重名：两者在生成模块、模式键和线缆键中均处于独立命名空间，互不冲突。
 
@@ -274,7 +274,7 @@ the document already fixes the length at 3
 
 系统会先报告槽位覆盖完整性错误；只有槽位列出了正确的成员后，才会继续校验细化块。细化块自身的结构（叶子节点只能是 `$length`、不允许空块、内部不允许出现 `$type` 等结构修饰符）会在解析时校验；在原生条目上使用 `refine` 同样会在解析时被拒绝，因为原生条目拥有自己的结构，应直接在 `message_format` 中设置 `$length`。
 
-消费端同样支持细化：如果消费者明确知道自己将绑定的设备规格，也可以在 `topics.consumes`、`services.consumes` 或 `actions.consumes` 的 `depends_on.contracts` 条目上使用相同的 `refine` 块。但 `depends_on.nodes` 条目不支持细化，因为节点依赖直接解析为生产者的原生结构并原样使用。配对支撑的条目也支持以相同方式细化配对文档中的话题，参见[配对](/zh-hans/advanced_guides/two_way_contracts/)。
+消费端同样支持细化：如果消费者明确知道自己将绑定的设备规格，也可以在 `topics.consumes`、`services.consumes` 或 `actions.consumes` 的 `depends_on.contracts` 条目上使用相同的 `refine` 块。但 `depends_on.nodes` 条目不支持细化，因为节点依赖直接解析为生产者的原生结构并原样使用。
 
 ### 3. 依赖契约的消费者 [#3-a-consumer-that-depends-on-the-contract]
 
@@ -397,9 +397,11 @@ peppy node run --instance-id=video_rec_1 --link rear_camera@depth_cam_inst1 vide
 
 如果 `depth_cam_inst1` 对应的节点并未声明 `implements`，启动器会报 `BindingContractNotImplemented` 错误并拒绝绑定，同时指出期望的契约和生产者实际的 `(name, tag)`。节点名称本身**不会**起作用：即便节点本身就叫 `depth_camera:v1`，只要它没有显式声明 `implements: [{ depth_camera, v1, link_id }]`，就会被当作未实现该契约的普通节点处理。
 
+如果实例只有一个 `implements` 槽位符合要求，仅写实例 ID 就足够了。如果实例在多个槽位上实现了该契约，或在一个槽位上提供多个命名端点，则需要更长的目标：`backbone_inst/left_arm` 或 `simulation_inst/rgb_cameras/alpha.wrist_left`。参见[命名端点](/zh-hans/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint)。
+
 ### 每个实现生产者对应一个槽位 [#one-slot-per-implementing-producer]
 
-单个槽位可以绑定多少个实现生产者取决于其声明的[基数](/zh-hans/advanced_guides/topics/#dependency-cardinality)：默认为恰好一个，`zero_or_one` 为至多一个，`one_or_more` / `zero_or_more` 为由应用选定的一组生产者。需要从多个实现生产者读取数据的消费者，既可以为每个生产者声明一个独立契约槽位（从而在代码中赋予各自不同的角色），也可以声明一个多基数槽位，通过同一套 API 绑定整组生产者。无论哪种方式，契约槽位都非常适合成员由应用控制的多对一消费场景，例如遥测、监控或读取启动器指定的一组数据源。每个声明为 `one` / `one_or_more` 的槽位都必须绑定，`zero_or_one` 槽位必须绑定或显式声明为空置，任何遗漏都会导致启动被拒绝。（如果需要在两个特定实例之间建立独占的 1:1 双向关系，请改用[配对](/zh-hans/advanced_guides/two_way_contracts/)。）
+单个槽位可以绑定多少个实现生产者取决于其声明的[基数](/zh-hans/advanced_guides/topics/#dependency-cardinality)：默认为恰好一个，`zero_or_one` 为至多一个，`one_or_more` / `zero_or_more` 为由应用选定的一组生产者。需要从多个实现生产者读取数据的消费者，既可以为每个生产者声明一个独立契约槽位（从而在代码中赋予各自不同的角色），也可以声明一个多基数槽位，通过同一套 API 绑定整组生产者。无论哪种方式，契约槽位都非常适合成员由应用控制的多对一消费场景，例如遥测、监控或读取启动器指定的一组数据源。每个声明为 `one` / `one_or_more` 的槽位都必须绑定，`zero_or_one` 槽位必须绑定或显式声明为空置，任何遗漏都会导致启动被拒绝。（如果消费者还要向生产者发送命令，例如控制器向其机械臂发送命令，也是通过同一个槽位进行，参见[双向契约](/zh-hans/advanced_guides/two_way_contracts/)。）
 
 ```json5
 manifest: {
@@ -525,7 +527,7 @@ manifest: {
 
 三条绑定分别接入三个槽位，消费者通过 `front`、`back_left` 和 `back_right` 槽位下生成的 `video_stream` 模块接收数据流。如果额外启动第四台未绑定到任何槽位的相机，它的数据不会送达任何消费者：只有被绑定的生产者才会向槽位供数。
 
-在消费者代码中，每个消费话题的 API 都会随消息负载一并返回**生产者的完整 `(core_node, instance_id)` 标识**。消费者绝不应硬编码启动器里的实例 ID，只需将返回的标识用作运行时键来维护每个生产者的状态（例如最新帧、帧计数、最近接收时间戳等），这样启动器日后将槽位改绑到另一个实现实例时，消费者代码无需任何修改。
+在消费者代码中，每个消费话题的 API 都会随消息负载一并返回**生产者的完整标识**，即一个 `ProducerRef`。对于契约槽位，它包含 `core_node`、`instance_id` 和 `endpoint`：`endpoint` 是该实例的 `implements` 槽位，当该槽位提供多个端点时，还会附带[命名端点](/zh-hans/advanced_guides/named_endpoints/)。同一个实例的两个端点就是两个生产者。消费者绝不应硬编码启动器里的实例 ID，只需将返回的标识用作运行时键，在把各个槽位合并为一份聚合结果时维护每个生产者的状态（例如最新帧、帧计数、最近接收时间戳等），这样启动器日后将槽位改绑到另一个实现实例时，消费者代码无需任何修改。
 
 <Tabs>
   <TabItem label="Python">
@@ -541,8 +543,8 @@ manifest: {
 
     async def pump(subscription):
         async for producer, frame in subscription:
-            # Key by the returned ProducerRef (its full core_node/instance_id
-            # identity); do not compare against a hard-coded name.
+            # Key by the whole returned ProducerRef (core_node, instance_id and
+            # endpoint); do not compare against a hard-coded name.
             frames_by_producer[producer] = frame
             reconstruct(frames_by_producer)
 
@@ -585,7 +587,7 @@ manifest: {
   </TabItem>
 </Tabs>
 
-当多个生产者混合了不同节点类型时，只要它们各自实现了 `depth_camera:v1`，上述机制同样适用：启动器可以将 `front` 绑定到 `realsense_d405:v1` 实例，将 `back_left` 绑定到 `zed_2i:v1` 实例，因为匹配只看 `implements` 声明，不看节点标识。随每条消息返回的 `(core_node, instance_id)` 标识依然能精确定位具体生产者，与背后的节点实现无关。
+当多个生产者混合了不同节点类型时，只要它们各自实现了 `depth_camera:v1`，上述机制同样适用：启动器可以将 `front` 绑定到 `realsense_d405:v1` 实例，将 `back_left` 绑定到 `zed_2i:v1` 实例，因为匹配只看 `implements` 声明，不看节点标识。随每条消息返回的 `ProducerRef` 及其 `endpoint` 依然能精确定位具体生产者，与背后的节点实现无关。
 
 ## `sha256` 固定 [#sha256-pinning]
 
@@ -671,219 +673,73 @@ video_reconstruction:v1 (consumer)
 
 ## 调用方驱动的环路会被拒绝 [#caller-driven-cycles-are-rejected]
 
-契约依赖被刻意设计为对节点依赖图不可见，从而允许两个节点互相依赖对方的契约而不会构成静态结构环路（[配对](/zh-hans/advanced_guides/two_way_contracts/)依赖的正是这一特性）。对于**话题**而言这始终是安全的：话题依赖是被动的（“发布什么就接收什么”），两个节点可以互相订阅对方的话题而不存在运行时先后等待。
+消费**服务**或**动作**意味着调用生产者并等待其应答。两个互相调用的实例可能会永远等待对方，三个首尾相连、循环调用的实例也是如此。Peppy 会拒绝使这种环路闭合的链接，无论环路位于一台机器上还是跨越多台机器。
 
-**服务和动作则不同。** 消费服务或动作契约意味着“主动调用提供方并等待其回复”。如果两个节点各自调用对方提供的服务（或动作），就会形成谁都在等谁的请求/响应死锁。通过契约中转虽然把环路从静态图中隐藏了，却并没有消除死锁。因此，Peppy 会单独重建所有*调用方驱动*的边，将每条契约依赖经由 `manifest.implements` 解析到对应的实现提供方，一旦发现服务/动作环路就会直接拒绝。
-
-### 被拒绝的示例 [#an-example-that-is-rejected]
-
-两份服务契约，分别由两个节点提供：
+假设有一个定位节点，它提供 `pose_service` 并调用 `obstacle_service`；还有一个建图节点，它提供 `obstacle_service` 并调用 `pose_service`：
 
 ```json5
-// pose_service/peppy.json5 (contract)
+// localizer/peppy.json5
 {
-  peppy_schema: "contract/v1",
-  manifest: { name: "pose_service", tag: "v1", description: ["The pose of a robot on its map."] },
+  // ...
+  manifest: {
+    // ...
+    implements: [{ name: "pose_service", tag: "v1", link_id: "pose_out" }],
+    depends_on: {
+      contracts: [{ name: "obstacle_service", tag: "v1", link_id: "obstacles" }],
+    },
+  },
   interfaces: {
-    services: [
-      {
-        name: "current_pose",
-        description: "The current position and heading of the robot on the map.",
-        response_message_format: { x: "f64", y: "f64", theta: "f64" },
-      },
-    ],
+    services: {
+      exposes: [{ link_id: "pose_out", name: "current_pose" }],
+      consumes: [{ link_id: "obstacles", name: "nearest_obstacle" }], // calls the mapper
+    },
   },
 }
 
-// obstacle_service/peppy.json5 (contract)
+// mapper/peppy.json5
 {
-  peppy_schema: "contract/v1",
-  manifest: { name: "obstacle_service", tag: "v1", description: ["The obstacles of a map."] },
+  // ...
+  manifest: {
+    // ...
+    implements: [{ name: "obstacle_service", tag: "v1", link_id: "obstacles_out" }],
+    depends_on: {
+      contracts: [{ name: "pose_service", tag: "v1", link_id: "pose" }],
+    },
+  },
   interfaces: {
-    services: [
-      {
-        name: "nearest_obstacle",
-        description: "The distance and the bearing of the obstacle nearest to a point of the map.",
-        request_message_format: { x: "f64", y: "f64" },
-        response_message_format: { distance: "f64", bearing: "f64" },
-      },
-    ],
+    services: {
+      exposes: [{ link_id: "obstacles_out", name: "nearest_obstacle" }],
+      consumes: [{ link_id: "pose", name: "current_pose" }], // calls the localizer
+    },
   },
 }
 ```
 
-`localizer` 提供 `pose_service` 并*调用* `obstacle_service`；`mapper` 提供 `obstacle_service` 并*调用* `pose_service`。两个节点各自实现所提供的契约并通过 `link_id` 消费对方服务，结构与双向话题几乎一致，只是两边消费的都是**服务**：
+这两个节点本身都没有问题，也可以同时存在于一个节点栈中。但如果某次启动将两者的实例互相链接，就不允许了，系统会在启动任何实例之前拒绝：
 
-<Tabs>
-  <TabItem label="Python">
-    ```json5
-    // localizer/peppy.json5
-    {
-      peppy_schema: "node/v1",
-      manifest: {
-        name: "localizer",
-        tag: "v1",
-        description: ["A localizer: it gives the pose of the robot on the map, and asks the mapper for the nearest obstacle."],
-        implements: [
-          { name: "pose_service", tag: "v1", link_id: "pose_out" }, // provides current_pose
-        ],
-        depends_on: {
-          contracts: [
-            { name: "obstacle_service", tag: "v1", link_id: "obstacles" },
-          ],
-        },
-      },
-      interfaces: {
-        services: {
-          exposes: [
-            { link_id: "pose_out", name: "current_pose" },
-          ],
-          consumes: [
-            { name: "nearest_obstacle", link_id: "obstacles" }, // calls mapper
-          ],
-        },
-      },
-      execution: {
-        language: "python",
-        build_cmd: ["uv", "sync"],
-        run_cmd: ["uv", "run", "localizer"],
-      },
-    }
-
-    // mapper/peppy.json5
-    {
-      peppy_schema: "node/v1",
-      manifest: {
-        name: "mapper",
-        tag: "v1",
-        description: ["A mapper: it gives the obstacle nearest to a point, and asks the localizer for the pose of the robot."],
-        implements: [
-          { name: "obstacle_service", tag: "v1", link_id: "obstacles_out" }, // provides nearest_obstacle
-        ],
-        depends_on: {
-          contracts: [
-            { name: "pose_service", tag: "v1", link_id: "pose" },
-          ],
-        },
-      },
-      interfaces: {
-        services: {
-          exposes: [
-            { link_id: "obstacles_out", name: "nearest_obstacle" },
-          ],
-          consumes: [
-            { name: "current_pose", link_id: "pose" }, // calls localizer
-          ],
-        },
-      },
-      execution: {
-        language: "python",
-        build_cmd: ["uv", "sync"],
-        run_cmd: ["uv", "run", "mapper"],
-      },
-    }
-    ```
-  </TabItem>
-  <TabItem label="Rust">
-    ```json5
-    // localizer/peppy.json5
-    {
-      peppy_schema: "node/v1",
-      manifest: {
-        name: "localizer",
-        tag: "v1",
-        description: ["A localizer: it gives the pose of the robot on the map, and asks the mapper for the nearest obstacle."],
-        implements: [
-          { name: "pose_service", tag: "v1", link_id: "pose_out" }, // provides current_pose
-        ],
-        depends_on: {
-          contracts: [
-            { name: "obstacle_service", tag: "v1", link_id: "obstacles" },
-          ],
-        },
-      },
-      interfaces: {
-        services: {
-          exposes: [
-            { link_id: "pose_out", name: "current_pose" },
-          ],
-          consumes: [
-            { name: "nearest_obstacle", link_id: "obstacles" }, // calls mapper
-          ],
-        },
-      },
-      execution: {
-        language: "rust",
-        build_cmd: ["cargo", "build", "--release"],
-        run_cmd: ["./target/release/localizer"],
-      },
-    }
-
-    // mapper/peppy.json5
-    {
-      peppy_schema: "node/v1",
-      manifest: {
-        name: "mapper",
-        tag: "v1",
-        description: ["A mapper: it gives the obstacle nearest to a point, and asks the localizer for the pose of the robot."],
-        implements: [
-          { name: "obstacle_service", tag: "v1", link_id: "obstacles_out" }, // provides nearest_obstacle
-        ],
-        depends_on: {
-          contracts: [
-            { name: "pose_service", tag: "v1", link_id: "pose" },
-          ],
-        },
-      },
-      interfaces: {
-        services: {
-          exposes: [
-            { link_id: "obstacles_out", name: "nearest_obstacle" },
-          ],
-          consumes: [
-            { name: "current_pose", link_id: "pose" }, // calls localizer
-          ],
-        },
-      },
-      execution: {
-        language: "rust",
-        build_cmd: ["cargo", "build", "--release"],
-        run_cmd: ["./target/release/mapper"],
-      },
-    }
-    ```
-  </TabItem>
-</Tabs>
-
-这两条调用方驱动的边形成了一个闭环：
-
-```
-localizer ── calls obstacle_service (nearest_obstacle) ──▶ mapper
-    ▲                                                        │
-    └────────── calls pose_service (current_pose) ◀──────────┘
+```json5
+// peppy_launcher.json5
+deployments: [
+  { source: { name: "localizer:v1" }, instances: [{ instance_id: "localizer_1", links: { obstacles: "mapper_1" } }] },
+  { source: { name: "mapper:v1" }, instances: [{ instance_id: "mapper_1", links: { pose: "localizer_1" } }] },
+],
 ```
 
-无论先添加哪一个节点，添加第二个节点时都会触发 `ServiceActionContractCycle` 错误而被拒绝。违规节点**不会**被提交，节点栈保持原样：
-
 ```
-service dependency cycle through contracts involving localizer:v1 -> mapper:v1 (closing dependency `obstacle_service:v1`). service request/response cycles deadlock and are not allowed; only topics may be bidirectional. If these providers are not actually cross-bound, pin the binding or split the contract.
+these links let instances call each other in a circle, in which each can wait for the next one for ever: `localizer_1.links.obstacles` calls `mapper_1`, `mapper_1.links.pose` calls `localizer_1`. Remove one of these links
 ```
 
-无论采用哪种编排方式，这一拒绝规则都会生效：直接通过 `depends_on.nodes`、通过契约、通过启动器（`peppy stack launch`），或是分多条命令逐个添加。逐个启动节点并不能绕过该规则：添加第一个节点时因为其提供方尚未加入所以能够成功，但只要第二个节点加入使双向调用变得可解析，守护进程的全栈检查就会发现环路并拒绝该节点。
+`peppy node run`、[加入操作（join）](/zh-hans/guides/launch_files/#copies)以及为运行中的实例设置一组新链接时，都会执行同样的检查。位于另一台机器上的实例会连同其守护进程一起标明：``calls `mapper_1` on `cn-base` ``。
 
-### 检查的两项特性 [#two-properties-of-the-check]
+### 哪些情况算作环路 [#what-counts-as-a-circle]
 
-- **保守检查（类型级）。** 该检查基于节点标识及其声明的 `implements` 进行推断，而不考虑某条具体 `--link` 最终绑定到哪个生产者。如果某份服务或动作契约有多个实现提供方，即便只有其中一个构成了环路，整个配置仍会被拒绝，因为*任意*实现提供方都可能被绑定进该环路槽位。如果遇到此情况，请将绑定固定到不会成环的提供方，或拆分契约，把会成环的能力从共享契约中分离出去。
-- **话题永不计入环路。** 只有作为*服务*或*动作*消费的链接才会形成调用方驱动的边。同样的两个节点如果改成以**话题**方式互相消费对方的 `link_id`，则会被完全允许，因为被动订阅不会死锁，而[配对](/zh-hans/advanced_guides/two_way_contracts/)正是建立在这一基础之上。
+- **计入的是链接，而不是节点。** 该检查沿着实例之间的链接进行。节点可以在另一个实例上调用自身也实现的契约，就像中继调用其后方的设备那样；同一节点的多个实例也可以依次调用，形成一条链。只有最终回到起点的链才会被拒绝。
+- **话题从不计入。** 如果某条链接的槽位只消费话题，就不会让任何一方等待，因此上面的两个节点可以互相读取对方的话题。
+- **命令不计入。** [发布契约话题](/zh-hans/advanced_guides/two_way_contracts/)的消费者不会等待对该话题的应答。
 
 ### 如何修复 [#how-to-fix-it]
 
-如果两个节点确实需要双向交换数据，请以无调用方驱动环路的方式建模：
-
-- 至少将一个方向改为**话题**流而非服务或动作：被动订阅永远不会死锁。如果两个节点之间构成独占的 1:1 关系，请将双向交互建模为[配对](/zh-hans/advanced_guides/two_way_contracts/)。
-- 或者将请求/响应交互建模为[动作](/zh-hans/advanced_guides/actions/)：动作在结构上是单向依赖的（客户端依赖服务端），天然不需要反向边。
-
-关于话题、服务与动作三者差异的完整说明，请参见[为什么只支持话题？](/zh-hans/advanced_guides/two_way_contracts/)。
+如果两个实例需要彼此的数据，请至少将其中一个方向改为**话题**：订阅从不等待其发布者。如果其中一个实例向另一个发送命令，请让它们使用同一份[双向契约](/zh-hans/advanced_guides/two_way_contracts/)：命令是由契约的消费者发布的话题，测量数据则是由契约的实现方发布的话题。
 
 ## 契约实现不是什么 [#what-contract-implementation-is-not]
 

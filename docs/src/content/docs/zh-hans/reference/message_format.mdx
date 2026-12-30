@@ -6,7 +6,7 @@ sidebar:
 ---
 
 `message_format` 定义了节点之间通过[主题](/zh-hans/advanced_guides/topics/)、[服务](/zh-hans/advanced_guides/services/)和[动作](/zh-hans/advanced_guides/actions/)交换的消息结构。
-它是一个将字段名映射到模式类型的键值对。节点原生接口条目在 `peppy.json5` 中直接内联声明 `message_format`；而通过 `link_id` 关联到契约或配对文档的条目，则直接沿用目标文档中采用相同语法定义的结构，在这类条目上内联书写 `message_format` 会在解析期被拒绝。不过，这类条目可以通过 `refine` 块固定文档中保留为泛型的数组长度，详见[细化契约中的泛型数组](/zh-hans/advanced_guides/contract_implementation/#refining-the-contracts-generic-arrays)。
+它是一个将字段名映射到模式类型的键值对。节点原生接口条目在 `peppy.json5` 中直接内联声明 `message_format`；而通过 `link_id` 关联到契约的条目，则直接沿用该契约文档中采用相同语法定义的结构，在这类条目上内联书写 `message_format` 会在解析期被拒绝。不过，这类条目可以通过 `refine` 块固定文档中保留为泛型的数组长度，详见[细化契约中的泛型数组](/zh-hans/advanced_guides/contract_implementation/#refining-the-contracts-generic-arrays)。
 
 ```json5
 message_format: {
@@ -168,7 +168,7 @@ message_format: {
 
 | 字段 | 是否必填 | 说明 |
 |----------------|----------|-------------|
-| `$description` | 否 | 描述该字段的非空字符串；不使用时省略。 |
+| `$description` | 否 | 描述该字段的非空白字符串；不使用时省略。 |
 
 `$description` 不会改变传输格式或生成代码，Peppy 也不会从中解析任何规则。它会通过 [Codec API](/zh-hans/advanced_guides/codec_api/)、[`peppy node describe`](/zh-hans/advanced_guides/calling_instances/#peppy-node-describe) 以及 [MCP 服务器](/zh-hans/advanced_guides/mcp/#the-published-schemas)（映射为 JSON Schema 的属性 `description`）向外呈现。文档级和成员级描述为必填项，详见[描述](/zh-hans/reference/concepts/#descriptions)。
 

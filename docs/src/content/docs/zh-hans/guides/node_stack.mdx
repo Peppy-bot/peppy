@@ -259,7 +259,7 @@ $ peppy stack list
 - **按单台机器过滤**：`peppy stack list --core-node <name>`。
 - **查看停机状态或租约**：查看协调器或独立守护进程的面板。它会在每个副本下方显示所有活跃租约，并单独列出已移除副本上的租约。停机（halt）提示会显示在面板顶部以及整个报告末尾。
 - **读取 JSON 输出**：使用 `peppy stack list --json`。`core_nodes` 中的每一项包含守护进程标识、`launch`、`reservation`、[`copies`、`copy_change`、`launch_copies`](/zh-hans/guides/launch_files/#copies)、[`halted`、`halted_by`、`leases`](/zh-hans/advanced_guides/fleet/#the-command-line)，以及其 `stack` 拓扑图（`nodes`、`edges`）或 `error`。参与方节点的停机和租约字段为 `null`。若租约查询失败，这些字段同样为 `null`，同时会在拓扑图旁边报告 `lease_error` 并使命令以非零状态码退出。
-- **按需显示的附加面板**：`Instance endpoints`（Web 页面和 MCP URL）、`Instance pairings` 以及启动归属行（`Slice of launch ...`，或 `Reserved for launch ...` 连同用于清除它的重置命令）。
+- **按需显示的附加面板**：`Instance endpoints`（Web 页面和 MCP URL）以及启动归属行（`Slice of launch ...`，或 `Reserved for launch ...` 连同用于清除它的重置命令）。
 - **边界情况**：如果两个存活的守护进程发生名称冲突，它们会被归入同一个警告面板。如果某个核心节点在查询中途离线，其他面板仍会照常打印，缺失的节点会显示错误且命令以非零状态码退出。表格在终端中会自动换行以适配宽度，而在管道输出时不会换行。
 
 `STAGE` 列展示每个节点的构建生命周期阶段：
@@ -273,9 +273,9 @@ $ peppy stack list
 
 **`Instance bindings`** 表格为每个实例列出一行（仅包含至少有一个实例的节点），展示其已解析的 `depends_on` 绑定：
 
-- **生产者槽位**（`depends_on.nodes` / `depends_on.contracts`）：显示为 `link_id → producer`（多基数槽位按计划顺序列出所有成员；空的 `zero_or_more` 或留空的 `zero_or_one` 槽位显示为 `(empty set)`）。
+- **生产者槽位**（`depends_on.nodes` / `depends_on.contracts`）：显示为 `link_id → producer`，其中生产者会附带其核心节点，契约槽位还会附带其端点，例如 `camera → front_camera/camera_out@robot-7`（多基数槽位按计划顺序列出所有成员；空的 `zero_or_more` 或留空的 `zero_or_one` 槽位显示为 `(empty set)`）。
 - **守护进程目标**（[`depends_on.daemon`](/zh-hans/advanced_guides/core_node_functions/#daemon-targets)）：自动绑定到宿主守护进程及其本次启动的实例 ID。
-- **`(none)`**：该实例没有生产者绑定（配对和观察者槽位显示在单独的 `Instance pairings` 表格中）。
+- **`(none)`**：该实例没有生产者绑定。
 
 关于槽位规则与 `--link` 的用法，请参阅[绑定与路由](/zh-hans/advanced_guides/topics/#bindings-and-routing)。
 
@@ -288,7 +288,7 @@ $ peppy stack list
   - `running`：已启动并处于活跃状态。
   - `restarting`：已退出，正在等待其[重启策略](/zh-hans/guides/launch_files/#restart-policy)的退避计时器。重启失败会重新回到 `restarting`，直到达到 `max_restarts` 上限（或守护进程拒绝重启），届时实例进入 `failed`。
   - `finished` / `failed`：终态，分别对应正常退出（`finished`）或崩溃/被终止（`failed`）。
-- **`HEALTH`**：对 `running` 实例显示 `healthy`、`degraded` 或 `unhealthy`；无运行进程时（`restarting`、`finished`、`failed`）显示 `-`。`degraded` 表示实例仍响应健康检查，但至少有一个话题的发布速率低于其声明速率（详见[话题速率](#topic-rates)）。
+- **`HEALTH`**：对 `running` 实例显示 `healthy`、`not_ready`、`degraded` 或 `unhealthy`；无运行进程时（`restarting`、`finished`、`failed`）显示 `-`。`not_ready` 表示实例仍响应健康检查，但它链接到了[其设备未提供的端点](/zh-hans/advanced_guides/named_endpoints/#a-link-can-wait-for-its-endpoint)：表格下方的 `Links not ready` 区块会列出每个此类链接及其原因。`degraded` 表示实例仍响应健康检查，但至少有一个话题的发布速率低于其声明速率（详见[话题速率](#topic-rates)）。
 - **`RESTARTS`**：重启后的进程成功进入 `running` 状态的累计次数。
 - **`CLOCK`**：`wall`，或仿真时钟域（`name@core_node`）。详见[系统时钟](/zh-hans/advanced_guides/system_clock/)。
 
@@ -312,10 +312,10 @@ $ peppy stack list
 Flagged topics
 
   arm_inst
-    joint_state (contract arm:v1) at 31.2 Hz, declared 100 Hz
+    joint_state (contract arm:v1) on state_out at 31.2 Hz, declared 100 Hz
 ```
 
-处于 `degraded` 状态的实例绝不会因此被终止或重启：话题速率监控与健康检查相互独立，未响应健康检查的实例无论话题表现如何都会显示为 `unhealthy`。[`peppy node info`](#inspecting-a-node-with-peppy-node-info) 会显示相同的健康状态，并在实例下方为每个低于声明速率的话题输出一行 `below rate:`。`peppy stack list --json` 会为每个实例提供 `health`（`healthy`、`degraded`、`unhealthy`，无进程时为 `null`）、仅反映健康检查结果的 `healthy`，以及 `flagged_topics`（每项包含 `topic`、`declared_hz` 和 `measured_hz`）。
+处于 `degraded` 状态的实例绝不会因此被终止或重启：话题速率监控与健康检查相互独立，未响应健康检查的实例无论话题表现如何都会显示为 `unhealthy`。[`peppy node info`](#inspecting-a-node-with-peppy-node-info) 会显示相同的健康状态，并在实例下方为每个低于声明速率的话题输出一行 `below rate:`。`peppy stack list --json` 会为每个实例提供 `health`（`healthy`、`not_ready`、`degraded` 或 `unhealthy`，无进程时为 `null`）、仅反映健康检查结果的 `healthy`、`unready_links`（每项包含 `link_id` 和 `reason`），以及 `flagged_topics`（每项包含 `topic`、`declared_hz` 和 `measured_hz`）。
 
 [`peppy stack topics`](/zh-hans/advanced_guides/stack_topics/) 可查看节点栈中每个话题的速率、丢包和投递延迟，[节点栈话题](/zh-hans/advanced_guides/stack_topics/#a-topic-below-its-declared-rate)说明了触发告警的具体规则。
 
@@ -420,7 +420,7 @@ Config SHA256: 67505086f8ac099d0861cb5dfa539b1c8c3c9354ad90ed7713a5147c7cb43342
 - 处于 `failed` 状态的实例在因达到上限停止重启时会追加 ``attempt N refused: max_restarts M reached, failed starts included``；若是守护进程拒绝再次启动，则会追加 `attempt N refused`（具体原因见栈日志）。
 - 每一个曾退出过的实例都会附加最近一次退出原因，例如 `last exit: exit code 1`、`last exit: signal 9 (SIGKILL)`、`last exit: killed after 60 s without an answered health check`，或启动失败的原因。
 
-`Description` 区块紧跟在节点基本信息之后，会按终端宽度自动换行打印 `manifest.description` 的每一个段落。`Exposed Interfaces` 按 `peppy.json5` 汇总节点对外发布的话题、服务和动作；消费的接口显示在独立的 `Consumed Interfaces` 区块，而 `Dependencies` 区块列出它们经过的槽位（`link_id`）。带参数的节点还会显示 `Parameters` 区块，带标签或容器配置的节点会在 `Node Information` 下增加 `Labels:` 或 `Container:` 行；如上例所示，为空的区块和行会自动省略。在 `Emitted Topics` 下，原生话题（节点在自身 `peppy.json5` 中直接定义格式的话题）会标明其 QoS（如上例中的 `message_stream`）。如果原生话题为后加入的订阅者保留最新消息，还会标明保留策略，例如 `  - robot_mode (qos: Reliable, retention: latest 3)`。[基于契约](/zh-hans/advanced_guides/contract_implementation/)或[基于配对](/zh-hans/advanced_guides/two_way_contracts/)的话题会列出其槽位而非 QoS，例如 `  - video_stream (via implements slot: cam)`，其 QoS 继承自对应契约或配对；契约话题的保留策略取自契约，而配对话题始终仅实时传输。`Config SHA256` 是喂给 peppygen 的配置指纹，`peppy node add` 正是通过比对它来拒绝过期快照并提示你运行 `peppy node sync`。
+`Description` 区块紧跟在节点基本信息之后，会按终端宽度自动换行打印 `manifest.description` 的每一个段落。`Exposed Interfaces` 按 `peppy.json5` 汇总节点对外发布的话题、服务和动作；消费的接口显示在独立的 `Consumed Interfaces` 区块，而 `Dependencies` 区块列出它们经过的槽位（`link_id`）。带参数的节点还会显示 `Parameters` 区块，带标签或容器配置的节点会在 `Node Information` 下增加 `Labels:` 或 `Container:` 行；如上例所示，为空的区块和行会自动省略。在 `Emitted Topics` 下，原生话题（节点在自身 `peppy.json5` 中直接定义格式的话题）会标明其 QoS（如上例中的 `message_stream`）。如果原生话题为后加入的订阅者保留最新消息，还会标明保留策略，例如 `  - robot_mode (qos: Reliable, retention: latest 3)`。[基于契约](/zh-hans/advanced_guides/contract_implementation/)的话题会列出其槽位而非 QoS，例如 `  - video_stream (via implements slot: cam)`，其 QoS 和保留策略均取自契约。`Config SHA256` 是喂给 peppygen 的配置指纹，`peppy node add` 正是通过比对它来拒绝过期快照并提示你运行 `peppy node sync`。
 
 如果节点声明了 [`execution.endpoints`](/zh-hans/guides/first_node/#serving-a-page-or-an-mcp-endpoint)，其实例下方会按 `label (kind)  url` 的格式逐行显示每个端点的所有 URL：
 

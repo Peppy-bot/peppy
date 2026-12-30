@@ -213,16 +213,16 @@ C'est tout le sens de la conception par entrées explicites : le `peppy.json5` d
 
 #### Règles relatives à `link_id` [#link_id-rules]
 
-Les `link_id` de `implements` partagent un unique espace de noms plat avec ceux de `depends_on.{nodes,contracts,daemon,pairings,pairing_observers}` ; toute collision est rejetée à l'analyse. Le sens de la relation compte :
+Les `link_id` de `implements` partagent un unique espace de noms plat avec ceux de `depends_on.{nodes,contracts,daemon}` ; toute collision est rejetée à l'analyse. Le sens de la relation compte :
 
 - `services.exposes` et `actions.exposes` ne peuvent référencer qu'un emplacement `manifest.implements`.
-- `topics.emits` peut référencer un emplacement `manifest.implements`, un emplacement `depends_on.pairings`, car un rôle d'[appairage](/fr/advanced_guides/two_way_contracts/) produit les topics du document tout autant qu'il en consomme, ou un emplacement `depends_on.contracts`, en nommant un topic qu'un [consommateur du contrat émet](/fr/advanced_guides/two_way_contracts/).
-- `services.consumes` et `actions.consumes` ne peuvent référencer qu'un emplacement `depends_on.{nodes,contracts}` ; un document d'appairage ne déclare que des topics, il n'expose donc ni service ni action à consommer.
-- `topics.consumes` peut également référencer un emplacement `depends_on.pairings`, en nommant un topic émis par le rôle symétrique, un emplacement `depends_on.pairing_observers`, en nommant un topic émis par le rôle observé, ou un emplacement `manifest.implements`, en nommant un topic émis par un consommateur du contrat.
+- `topics.emits` peut référencer un emplacement `manifest.implements`, ou un emplacement `depends_on.contracts`, en nommant un topic qu'un [consommateur du contrat émet](/fr/advanced_guides/two_way_contracts/).
+- `services.consumes` et `actions.consumes` ne peuvent référencer qu'un emplacement `depends_on.{nodes,contracts}`.
+- `topics.consumes` peut également référencer un emplacement `manifest.implements`, en nommant un topic qu'un consommateur du contrat émet.
 
 Choisissez des noms courts et sémantiques pour les `link_id` de `implements` (`cam`, `collision`, `hw_ready`, `moves`), dans le même esprit que côté consommateur, plutôt que de répéter le nom du contrat.
 
-Un même nœud peut implémenter plusieurs contrats (par exemple `depth_camera:v1` et `uvc_camera:v1` sous des `link_id` distincts) et satisfait alors tout emplacement consommateur demandant l'un ou l'autre. Un nœud peut implémenter chaque contrat `(name, tag)` au plus une fois ; gérer plusieurs instances d'une même capacité relève des instances de nœuds et des [appairages](/fr/advanced_guides/two_way_contracts/), non d'entrées `implements` répétées. Un nœud peut également implémenter un contrat *et* dépendre de ce même contrat sous un autre `link_id` (le motif relais).
+Un même nœud peut implémenter plusieurs contrats (par exemple `depth_camera:v1` et `uvc_camera:v1` sous des `link_id` distincts) et satisfait alors tout emplacement consommateur demandant l'un ou l'autre. Il peut aussi implémenter plusieurs fois un même contrat : dans plusieurs entrées, chacune avec son propre `link_id`, pour des dispositifs qui ont chacun un rôle propre, ou dans une seule entrée dont la `cardinality` permet à l'emplacement d'offrir plusieurs [points de terminaison nommés](/fr/advanced_guides/named_endpoints/), pour les dispositifs que seul le nœud en cours d'exécution connaît. Un nœud peut également implémenter un contrat *et* dépendre de ce même contrat sous un autre `link_id` (le motif relais).
 
 Une entrée native et une entrée adossée à un contrat peuvent porter le même nom sur un même producteur : les deux sont séparées dans des espaces de noms distincts au niveau des modules générés, des clés de schéma et des clés réseau.
 
@@ -274,7 +274,7 @@ the document already fixes the length at 3
 
 Un défaut de couverture sur l'emplacement est signalé en premier ; les raffinements sont vérifiés une fois que l'emplacement liste les bons membres. La structure propre du bloc (feuille contenant exactement `$length`, aucun bloc vide, aucun modificateur de forme tel que `$type` à l'intérieur) est vérifiée dès l'analyse, où `refine` sur une entrée native est aussi rejeté : une entrée native possède son propre format et pose `$length` dans son propre `message_format`.
 
-Le raffinement fonctionne à l'identique côté consommateur : une entrée `depends_on.contracts` dans `topics.consumes`, `services.consumes` ou `actions.consumes` peut porter le même bloc `refine`, pour un consommateur qui connaît le matériel auquel il sera lié. Une entrée `depends_on.nodes` ne le peut pas : une dépendance de nœud se résout vers le format natif du producteur, pris tel quel. Les entrées adossées à un appairage raffinent les topics de leur document d'appairage de la même manière ; voir [Appairage](/fr/advanced_guides/two_way_contracts/).
+Le raffinement fonctionne à l'identique côté consommateur : une entrée `depends_on.contracts` dans `topics.consumes`, `services.consumes` ou `actions.consumes` peut porter le même bloc `refine`, pour un consommateur qui connaît le matériel auquel il sera lié. Une entrée `depends_on.nodes` ne le peut pas : une dépendance de nœud se résout vers le format natif du producteur, pris tel quel.
 
 ### 3. Un consommateur qui dépend du contrat [#3-a-consumer-that-depends-on-the-contract]
 
@@ -397,9 +397,11 @@ peppy node run --instance-id=video_rec_1 --link rear_camera@depth_cam_inst1 vide
 
 Si `depth_cam_inst1` était à la place une instance d'un nœud sans `implements`, le lanceur rejetterait la liaison avec une erreur `BindingContractNotImplemented` citant le contrat attendu et le `(name, tag)` réel du producteur. Le nom du nœud producteur ne le sauve **pas** : un nœud nommé `depth_camera:v1` qui omet de déclarer `implements: [{ depth_camera, v1, link_id }]` est traité comme n'importe quel autre nœud non implémentant.
 
+Un identifiant d'instance suffit lorsqu'un seul emplacement `implements` de l'instance convient. Une instance qui implémente le contrat sur plusieurs emplacements, ou qui offre plusieurs points de terminaison nommés sur un seul, exige une cible plus longue : `backbone_inst/left_arm`, ou `simulation_inst/rgb_cameras/alpha.wrist_left`. Voir [Points de terminaison nommés](/fr/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint).
+
 ### Un emplacement par producteur implémentant [#one-slot-per-implementing-producer]
 
-Le nombre de producteurs implémentants liés à un emplacement dépend de sa [cardinalité](/fr/advanced_guides/topics/#dependency-cardinality) déclarée : exactement un par défaut, au plus un pour `zero_or_one`, un ensemble choisi par l'application pour `one_or_more` / `zero_or_more`. Un consommateur lisant plusieurs producteurs implémentants peut soit déclarer un emplacement de contrat par producteur (donnant à chacun un rôle distinct dans le code), soit déclarer un unique emplacement à cardinalité multiple lié à tout l'ensemble derrière une seule API. Dans les deux cas, les emplacements de contrat constituent la forme naturelle d'une consommation plusieurs-vers-un dont l'application choisit les membres : télémétrie, supervision ou tout consommateur lisant des données d'un ensemble de producteurs déterminé au lancement. Chaque emplacement `one` / `one_or_more` déclaré doit être lié, et un emplacement `zero_or_one` doit être lié ou déclaré vacant ; un lancement qui en laisse un non satisfait est rejeté. (Pour une relation bidirectionnelle exclusive 1:1 entre deux instances précises, utilisez plutôt un [appairage](/fr/advanced_guides/two_way_contracts/).)
+Le nombre de producteurs implémentants liés à un emplacement dépend de sa [cardinalité](/fr/advanced_guides/topics/#dependency-cardinality) déclarée : exactement un par défaut, au plus un pour `zero_or_one`, un ensemble choisi par l'application pour `one_or_more` / `zero_or_more`. Un consommateur lisant plusieurs producteurs implémentants peut soit déclarer un emplacement de contrat par producteur (donnant à chacun un rôle distinct dans le code), soit déclarer un unique emplacement à cardinalité multiple lié à tout l'ensemble derrière une seule API. Dans les deux cas, les emplacements de contrat constituent la forme naturelle d'une consommation plusieurs-vers-un dont l'application choisit les membres : télémétrie, supervision ou tout consommateur lisant des données d'un ensemble de producteurs déterminé au lancement. Chaque emplacement `one` / `one_or_more` déclaré doit être lié, et un emplacement `zero_or_one` doit être lié ou déclaré vacant ; un lancement qui en laisse un non satisfait est rejeté. (Un consommateur qui commande aussi le producteur, comme un contrôleur commande son bras, le fait via ce même emplacement : voir [Contrats bidirectionnels](/fr/advanced_guides/two_way_contracts/).)
 
 ```json5
 manifest: {
@@ -525,7 +527,7 @@ Le lanceur lie ensuite chaque emplacement à son instance productrice :
 
 Les trois liaisons alimentent les trois emplacements, et le consommateur reçoit les flux via les modules `video_stream` générés sous les emplacements `front`, `back_left` et `back_right`. Une quatrième caméra lancée sans emplacement dédié n'atteindrait aucun consommateur : seuls les producteurs liés alimentent un emplacement.
 
-Dans le consommateur, chaque API de topic consommé renvoie l'**identité complète `(core_node, instance_id)` du producteur** aux côtés de la charge utile du message. Le consommateur ne code jamais en dur les identifiants d'instance du lanceur ; il utilise simplement l'identité renvoyée comme clé d'exécution pour maintenir un état par producteur (dernière image, compteur d'images, dernier horodatage, etc.) lorsqu'il fusionne ses emplacements dans un agrégat unique, permettant ainsi au lanceur de rediriger un emplacement vers une autre instance implémentante sans toucher au code du consommateur.
+Dans le consommateur, chaque API de topic consommé renvoie l'**identité complète du producteur**, une `ProducerRef`, aux côtés de la charge utile du message. Pour un emplacement de contrat, elle contient le `core_node`, l'`instance_id` et l'`endpoint` : l'emplacement `implements` de l'instance, avec le [point de terminaison nommé](/fr/advanced_guides/named_endpoints/) lorsque l'emplacement en offre plusieurs. Deux points de terminaison d'une même instance sont deux producteurs. Le consommateur ne code jamais en dur les identifiants d'instance du lanceur ; il utilise simplement l'identité renvoyée comme clé d'exécution pour maintenir un état par producteur (dernière image, compteur d'images, dernier horodatage, etc.) lorsqu'il fusionne ses emplacements dans un agrégat unique, permettant ainsi au lanceur de rediriger un emplacement vers une autre instance implémentante sans toucher au code du consommateur.
 
 <Tabs>
   <TabItem label="Python">
@@ -541,8 +543,8 @@ Dans le consommateur, chaque API de topic consommé renvoie l'**identité compl�
 
     async def pump(subscription):
         async for producer, frame in subscription:
-            # Key by the returned ProducerRef (its full core_node/instance_id
-            # identity); do not compare against a hard-coded name.
+            # Key by the whole returned ProducerRef (core_node, instance_id and
+            # endpoint); do not compare against a hard-coded name.
             frames_by_producer[producer] = frame
             reconstruct(frames_by_producer)
 
@@ -585,7 +587,7 @@ Dans le consommateur, chaque API de topic consommé renvoie l'**identité compl�
   </TabItem>
 </Tabs>
 
-Il en va de même lorsque les producteurs mélangent plusieurs identités de nœuds, dès lors que chacun implémente `depth_camera:v1` : un lanceur peut lier `front` à une instance de `realsense_d405:v1` et `back_left` à une instance de `zed_2i:v1`, car le prédicat de correspondance porte sur la déclaration `implements` et non sur l'identité du nœud. L'identité `(core_node, instance_id)` renvoyée avec chaque message désigne toujours précisément le producteur, quelle que soit l'implémentation dont il provient.
+Il en va de même lorsque les producteurs mélangent plusieurs identités de nœuds, dès lors que chacun implémente `depth_camera:v1` : un lanceur peut lier `front` à une instance de `realsense_d405:v1` et `back_left` à une instance de `zed_2i:v1`, car le prédicat de correspondance porte sur la déclaration `implements` et non sur l'identité du nœud. La `ProducerRef` renvoyée avec chaque message, avec son `endpoint`, désigne toujours précisément le producteur, quelle que soit l'implémentation de nœud dont le message provient.
 
 ## Épinglage par `sha256` [#sha256-pinning]
 
@@ -671,219 +673,73 @@ Une fois la stack lancée, ces dépendances résolues par contrat apparaissent d
 
 ## Les cycles pilotés par l'appelant sont rejetés [#caller-driven-cycles-are-rejected]
 
-Une dépendance de contrat est volontairement invisible au graphe de dépendances entre nœuds, ce qui permet à deux nœuds de dépendre des contrats l'un de l'autre sans former de cycle structurel (la même propriété sur laquelle reposent les [appairages](/fr/advanced_guides/two_way_contracts/)). Pour les **topics**, c'est toujours sûr : une dépendance de topic est passive (« je reçois tout ce qui est publié »), donc deux nœuds peuvent chacun recevoir de l'autre sans ordre d'exécution imposé entre eux.
+Consommer un **service** ou une **action**, c'est appeler le producteur et attendre sa réponse. Deux instances qui s'appellent l'une l'autre peuvent s'attendre indéfiniment, tout comme trois instances qui s'appellent en boucle. Peppy refuse les liens qui referment un tel cycle, sur une seule machine ou entre plusieurs.
 
-**Les services et les actions sont différents.** Consommer un contrat de service ou d'action signifie « je vais appeler activement le fournisseur et attendre sa réponse ». Si deux nœuds appellent chacun un service (ou une action) fourni par l'autre, aucun ne peut progresser tant que l'autre ne répond pas : c'est un interblocage requête/réponse. Faire passer les appels par des contrats masque ce cycle au graphe statique, mais ne fait pas disparaître l'interblocage. Peppy reconstruit donc séparément les arêtes *pilotées par l'appelant*, en résolvant chaque dépendance de contrat vers ses fournisseurs implémentants via `manifest.implements`, et rejette tout cycle de services ou d'actions détecté.
-
-### Un exemple rejeté [#an-example-that-is-rejected]
-
-Deux contrats de service, chacun fourni par un nœud :
+Prenons un nœud de localisation qui fournit `pose_service` et appelle `obstacle_service`, et un nœud de cartographie qui fournit `obstacle_service` et appelle `pose_service` :
 
 ```json5
-// pose_service/peppy.json5 (contract)
+// localizer/peppy.json5
 {
-  peppy_schema: "contract/v1",
-  manifest: { name: "pose_service", tag: "v1", description: ["The pose of a robot on its map."] },
+  // ...
+  manifest: {
+    // ...
+    implements: [{ name: "pose_service", tag: "v1", link_id: "pose_out" }],
+    depends_on: {
+      contracts: [{ name: "obstacle_service", tag: "v1", link_id: "obstacles" }],
+    },
+  },
   interfaces: {
-    services: [
-      {
-        name: "current_pose",
-        description: "The current position and heading of the robot on the map.",
-        response_message_format: { x: "f64", y: "f64", theta: "f64" },
-      },
-    ],
+    services: {
+      exposes: [{ link_id: "pose_out", name: "current_pose" }],
+      consumes: [{ link_id: "obstacles", name: "nearest_obstacle" }], // calls the mapper
+    },
   },
 }
 
-// obstacle_service/peppy.json5 (contract)
+// mapper/peppy.json5
 {
-  peppy_schema: "contract/v1",
-  manifest: { name: "obstacle_service", tag: "v1", description: ["The obstacles of a map."] },
+  // ...
+  manifest: {
+    // ...
+    implements: [{ name: "obstacle_service", tag: "v1", link_id: "obstacles_out" }],
+    depends_on: {
+      contracts: [{ name: "pose_service", tag: "v1", link_id: "pose" }],
+    },
+  },
   interfaces: {
-    services: [
-      {
-        name: "nearest_obstacle",
-        description: "The distance and the bearing of the obstacle nearest to a point of the map.",
-        request_message_format: { x: "f64", y: "f64" },
-        response_message_format: { distance: "f64", bearing: "f64" },
-      },
-    ],
+    services: {
+      exposes: [{ link_id: "obstacles_out", name: "nearest_obstacle" }],
+      consumes: [{ link_id: "pose", name: "current_pose" }], // calls the localizer
+    },
   },
 }
 ```
 
-`localizer` fournit `pose_service` et *appelle* `obstacle_service` ; `mapper` fournit `obstacle_service` et *appelle* `pose_service`. Chaque nœud implémente le contrat qu'il fournit et consomme le service qu'il appelle via un `link_id`, exactement comme un câblage mutuel par topics, sauf que les deux liens consommés sont des **services** :
+Les deux nœuds sont valides, et tous deux peuvent se trouver dans une même stack. Un lancement qui lie une instance de chacun à l'autre ne l'est pas, et il est refusé avant tout démarrage :
 
-<Tabs>
-  <TabItem label="Python">
-    ```json5
-    // localizer/peppy.json5
-    {
-      peppy_schema: "node/v1",
-      manifest: {
-        name: "localizer",
-        tag: "v1",
-        description: ["A localizer: it gives the pose of the robot on the map, and asks the mapper for the nearest obstacle."],
-        implements: [
-          { name: "pose_service", tag: "v1", link_id: "pose_out" }, // provides current_pose
-        ],
-        depends_on: {
-          contracts: [
-            { name: "obstacle_service", tag: "v1", link_id: "obstacles" },
-          ],
-        },
-      },
-      interfaces: {
-        services: {
-          exposes: [
-            { link_id: "pose_out", name: "current_pose" },
-          ],
-          consumes: [
-            { name: "nearest_obstacle", link_id: "obstacles" }, // calls mapper
-          ],
-        },
-      },
-      execution: {
-        language: "python",
-        build_cmd: ["uv", "sync"],
-        run_cmd: ["uv", "run", "localizer"],
-      },
-    }
-
-    // mapper/peppy.json5
-    {
-      peppy_schema: "node/v1",
-      manifest: {
-        name: "mapper",
-        tag: "v1",
-        description: ["A mapper: it gives the obstacle nearest to a point, and asks the localizer for the pose of the robot."],
-        implements: [
-          { name: "obstacle_service", tag: "v1", link_id: "obstacles_out" }, // provides nearest_obstacle
-        ],
-        depends_on: {
-          contracts: [
-            { name: "pose_service", tag: "v1", link_id: "pose" },
-          ],
-        },
-      },
-      interfaces: {
-        services: {
-          exposes: [
-            { link_id: "obstacles_out", name: "nearest_obstacle" },
-          ],
-          consumes: [
-            { name: "current_pose", link_id: "pose" }, // calls localizer
-          ],
-        },
-      },
-      execution: {
-        language: "python",
-        build_cmd: ["uv", "sync"],
-        run_cmd: ["uv", "run", "mapper"],
-      },
-    }
-    ```
-  </TabItem>
-  <TabItem label="Rust">
-    ```json5
-    // localizer/peppy.json5
-    {
-      peppy_schema: "node/v1",
-      manifest: {
-        name: "localizer",
-        tag: "v1",
-        description: ["A localizer: it gives the pose of the robot on the map, and asks the mapper for the nearest obstacle."],
-        implements: [
-          { name: "pose_service", tag: "v1", link_id: "pose_out" }, // provides current_pose
-        ],
-        depends_on: {
-          contracts: [
-            { name: "obstacle_service", tag: "v1", link_id: "obstacles" },
-          ],
-        },
-      },
-      interfaces: {
-        services: {
-          exposes: [
-            { link_id: "pose_out", name: "current_pose" },
-          ],
-          consumes: [
-            { name: "nearest_obstacle", link_id: "obstacles" }, // calls mapper
-          ],
-        },
-      },
-      execution: {
-        language: "rust",
-        build_cmd: ["cargo", "build", "--release"],
-        run_cmd: ["./target/release/localizer"],
-      },
-    }
-
-    // mapper/peppy.json5
-    {
-      peppy_schema: "node/v1",
-      manifest: {
-        name: "mapper",
-        tag: "v1",
-        description: ["A mapper: it gives the obstacle nearest to a point, and asks the localizer for the pose of the robot."],
-        implements: [
-          { name: "obstacle_service", tag: "v1", link_id: "obstacles_out" }, // provides nearest_obstacle
-        ],
-        depends_on: {
-          contracts: [
-            { name: "pose_service", tag: "v1", link_id: "pose" },
-          ],
-        },
-      },
-      interfaces: {
-        services: {
-          exposes: [
-            { link_id: "obstacles_out", name: "nearest_obstacle" },
-          ],
-          consumes: [
-            { name: "current_pose", link_id: "pose" }, // calls localizer
-          ],
-        },
-      },
-      execution: {
-        language: "rust",
-        build_cmd: ["cargo", "build", "--release"],
-        run_cmd: ["./target/release/mapper"],
-      },
-    }
-    ```
-  </TabItem>
-</Tabs>
-
-Les deux arêtes pilotées par l'appelant forment un cycle :
-
-```
-localizer ── calls obstacle_service (nearest_obstacle) ──▶ mapper
-    ▲                                                        │
-    └────────── calls pose_service (current_pose) ◀──────────┘
+```json5
+// peppy_launcher.json5
+deployments: [
+  { source: { name: "localizer:v1" }, instances: [{ instance_id: "localizer_1", links: { obstacles: "mapper_1" } }] },
+  { source: { name: "mapper:v1" }, instances: [{ instance_id: "mapper_1", links: { pose: "localizer_1" } }] },
+],
 ```
 
-Quel que soit le nœud ajouté en second, il est rejeté à l'ajout avec une erreur `ServiceActionContractCycle`. Le nœud fautif n'est **pas** enregistré et la stack reste inchangée :
-
 ```
-service dependency cycle through contracts involving localizer:v1 -> mapper:v1 (closing dependency `obstacle_service:v1`). service request/response cycles deadlock and are not allowed; only topics may be bidirectional. If these providers are not actually cross-bound, pin the binding or split the contract.
+these links let instances call each other in a circle, in which each can wait for the next one for ever: `localizer_1.links.obstacles` calls `mapper_1`, `mapper_1.links.pose` calls `localizer_1`. Remove one of these links
 ```
 
-Le même rejet s'applique quelle que soit la façon de câbler : directement via `depends_on.nodes`, via des contrats, via le lanceur (`peppy stack launch`) ou incrémentalement par commandes séparées. Ajouter les nœuds un par un n'assouplit pas la règle : le premier nœud est accepté parce que son fournisseur n'est pas encore présent, mais dès que le second rend les deux sens résolubles, la vérification globale du démon détecte le cycle et rejette ce second nœud.
+`peppy node run`, un [join](/fr/guides/launch_files/#copies) et un nouvel ensemble de liens pour une instance en cours d'exécution sont soumis à la même vérification. Une instance située sur une autre machine est nommée avec son démon : ``calls `mapper_1` on `cn-base` ``.
 
-### Deux propriétés de cette vérification [#two-properties-of-the-check]
+### Ce qui constitue un cycle [#what-counts-as-a-circle]
 
-- **Elle est conservatrice (au niveau des types).** La vérification raisonne sur les identités de nœuds et leurs `implements` déclarés, et non sur le producteur exact vers lequel pointe un `--link` précis. Si un contrat de service ou d'action compte plusieurs fournisseurs implémentants et qu'un seul d'entre eux referme un cycle, la configuration est tout de même rejetée, car *n'importe quel* fournisseur implémentant pourrait être lié à l'emplacement cyclique. Si vous rencontrez ce cas, épinglez la liaison sur un fournisseur non cyclique ou scindez le contrat afin que la capacité cyclique ne soit pas déclarée sur le contrat partagé.
-- **Les topics ne comptent jamais.** Seuls les liens consommés en tant que *service* ou *action* créent une arête pilotée par l'appelant. Les deux mêmes nœuds câblés pour consommer le `link_id` l'un de l'autre sous forme de **topic** sont acceptés, car les abonnements passifs ne peuvent pas provoquer d'interblocage, ce qui est exactement le principe de l'[appairage](/fr/advanced_guides/two_way_contracts/).
+- **Ce sont les liens qui comptent, pas les nœuds.** La vérification suit les liens des instances. Un nœud peut appeler le contrat qu'il implémente sur une autre instance, comme le fait un relais avec le dispositif situé derrière lui, et plusieurs instances d'un même nœud peuvent s'appeler en chaîne. Seule une chaîne qui revient à son point de départ est refusée.
+- **Les topics ne comptent jamais.** Un lien dont l'emplacement ne consomme que des topics ne fait attendre personne : les deux nœuds ci-dessus peuvent donc lire les topics l'un de l'autre.
+- **Les commandes ne comptent pas.** Un consommateur qui [émet un topic du contrat](/fr/advanced_guides/two_way_contracts/) n'attend aucune réponse à celui-ci.
 
 ### Comment corriger ce cas [#how-to-fix-it]
 
-Si les deux nœuds doivent réellement échanger des données, modélisez cet échange sans cycle piloté par l'appelant :
-
-- Transformez au moins un sens en flux de **topic** plutôt qu'en service ou action : les abonnements passifs ne provoquent jamais d'interblocage. Si les deux nœuds entretiennent une relation exclusive 1:1, modélisez les deux sens par un [appairage](/fr/advanced_guides/two_way_contracts/).
-- Ou modélisez l'échange requête/réponse sous forme d'[action](/fr/advanced_guides/actions/), unidirectionnelle par construction (le client dépend du serveur), qui ne requiert donc jamais d'arête de retour.
-
-Voir [Pourquoi uniquement des topics ?](/fr/advanced_guides/two_way_contracts/) pour l'explication complète de la distinction entre topics, services et actions.
+Si les deux instances ont besoin de données l'une de l'autre, faites d'au moins un des deux sens un **topic** : un abonnement n'attend jamais son éditeur. Si l'une d'elles commande l'autre, donnez-leur un unique [contrat bidirectionnel](/fr/advanced_guides/two_way_contracts/) : les commandes sont un topic de son consommateur, et les mesures un topic de son implémenteur.
 
 ## Ce que l'implémentation de contrat n'est pas [#what-contract-implementation-is-not]
 

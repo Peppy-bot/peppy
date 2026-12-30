@@ -121,16 +121,13 @@ peppy node sync
 
 ## 슬롯 시딩 [#seeding-slots]
 
-노드가 데몬 아래에서 실행될 때는 데몬이 [페어링](/ko/advanced_guides/two_way_contracts/), [프로듀서 슬롯](/ko/advanced_guides/topics/#bindings-and-routing), [옵저버 슬롯](/ko/advanced_guides/two_way_contracts/)에 대해 해석된 바인딩을 주입합니다. 스탠드얼론 모드에는 데몬이 없으므로 `StandaloneConfig`에서 이 바인딩들을 직접 지정합니다.
+노드가 데몬 아래에서 실행될 때는 데몬이 노드의 [슬롯](/ko/advanced_guides/topics/#bindings-and-routing)에 대해 해석된 바인딩을 주입합니다. 스탠드얼론 모드에는 데몬이 없으므로 `StandaloneConfig`에서 이 바인딩들을 직접 지정합니다.
 
 | 빌더 메서드 | 대응하는 런처 / CLI 연결 |
 |---|---|
-| `with_peer_pin(slot, core_node, peer_id, peer_slot)` | `depends_on.pairings` 슬롯을 피어 인스턴스와 페어링합니다. |
-| `with_peer_pin_in_copy(slot, core_node, peer_id, peer_slot, copy_name)` | `with_peer_pin`과 동일하지만, 피어가 런처 카피에 속함을 표시합니다. |
-| `with_bound_producer(slot, core_node, producer_id)` | `depends_on.nodes` 또는 `depends_on.contracts` 슬롯을 프로듀서 인스턴스에 바인딩합니다. |
-| `with_bound_producer_in_copy(slot, core_node, copy_name, fragment_id)` | 카피 내부의 프로듀서에 대해 `with_bound_producer`와 동일하게 동작합니다(카피 메타데이터와 함께 `<copy_name>_<fragment_id>`로 해석됨). |
+| `with_bound_producer(slot, core_node, producer)` | `depends_on.nodes` 슬롯을 프로듀서 인스턴스에 바인딩하거나, `depends_on.contracts` 슬롯을 프로듀서 인스턴스의 엔드포인트에 바인딩합니다. 엔드포인트는 `front_camera/camera_out`처럼 슬롯을 포함한 [링크 대상](/ko/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint) 형식으로 작성합니다. |
+| `with_bound_producer_in_copy(slot, core_node, copy_name, producer)` | 카피 내부의 프로듀서에 대해 `with_bound_producer`와 동일하게 동작합니다. 프로듀서는 카피의 프래그먼트에 적힌 그대로 작성합니다(인스턴스는 카피 메타데이터와 함께 `<copy_name>_<fragment_id>`로 해석됨). |
 | `with_vacant_producer_slot(slot)` | `zero_or_one` 프로듀서 슬롯을 의도적으로 비어 있음(`{ vacant: "..." }`)으로 표시합니다. |
-| `with_observed_source(slot, core_node, source_id, source_slot)` | `depends_on.pairing_observers` 슬롯에 소스를 추가합니다. |
 
 <Tabs>
   <TabItem label="Python">
@@ -138,10 +135,8 @@ peppy node sync
 standalone_config = (
     StandaloneConfig()
     .with_parameters(params)
-    .with_peer_pin("arm", "core_x", "arm_1", "controller")
-    .with_bound_producer("camera", "core_x", "front_camera")
+    .with_bound_producer("camera", "core_x", "front_camera/camera_out")
     .with_vacant_producer_slot("greeter")
-    .with_observed_source("watch", "core_x", "arm_1", "controller")
 )
 ```
   </TabItem>
@@ -149,10 +144,8 @@ standalone_config = (
 ```rust
 let standalone_config = StandaloneConfig::new()
     .with_parameters(&params)
-    .with_peer_pin("arm", "core_x", "arm_1", "controller")
-    .with_bound_producer("camera", "core_x", "front_camera")
-    .with_vacant_producer_slot("greeter")
-    .with_observed_source("watch", "core_x", "arm_1", "controller");
+    .with_bound_producer("camera", "core_x", "front_camera/camera_out")
+    .with_vacant_producer_slot("greeter");
 ```
   </TabItem>
 </Tabs>

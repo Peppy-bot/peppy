@@ -26,26 +26,30 @@ peppy stack topics --json
 ## 解读输出表格 [#reading-the-table]
 
 ```
-┌───────────────────────┬──────────┬───────────┬──────────┬────────────┬──────────┬──────┬─────────┬────────┬────────┬────────┬───────────┐
-│ TOPIC                 │ FROM     │ TO        │ DECLARED │ PUBLISHED  │ RECEIVED │ LOST │ DROPPED │ P50    │ P90    │ MEAN   │ CLOCK     │
-├───────────────────────┼──────────┼───────────┼──────────┼────────────┼──────────┼──────┼─────────┼────────┼────────┼────────┼───────────┤
-│ frames                │ camera_1 │ arm_1     │ -        │ 30 Hz      │ 29.5 Hz  │ 7    │ 3       │ 1.50ms │ 3.00ms │ 1.55ms │ corrected │
-│                       │ @core_b  │ @core_a   │          │            │          │      │         │        │        │        │ ±40µs     │
-│ joint_state           │ arm_1    │ planner_1 │ 100 Hz   │ 31.2 Hz    │ 31.2 Hz  │ 0    │ 0       │ 210µs  │ 420µs  │ 260µs  │ same-host │
-│ (contract arm:v1)     │ @core_a  │ @core_a   │          │ below rate │          │      │         │        │        │        │           │
-│ joint_state           │ arm_1    │ viewer_1  │ 100 Hz   │ 31.2 Hz    │ 31.1 Hz  │ 2    │ 0       │ -      │ -      │ -      │ flagged   │
-│ (contract arm:v1)     │ @core_a  │ @core_b   │          │ below rate │          │      │         │        │        │        │           │
-│ state                 │ arm_1    │ -         │ 250 Hz   │ -          │ -        │ -    │ -       │ -      │ -      │ -      │ -         │
-│ (pairing arm_link:v1) │ @core_a  │           │          │            │          │      │         │        │        │        │           │
-│ to leader_1@core_b    │          │           │          │            │          │      │         │        │        │        │           │
-└───────────────────────┴──────────┴───────────┴──────────┴────────────┴──────────┴──────┴─────────┴────────┴────────┴────────┴───────────┘
+┌────────────────────────┬──────────┬───────────┬──────────┬────────────┬──────────┬──────┬─────────┬────────┬────────┬────────┬───────────┐
+│ TOPIC                  │ FROM     │ TO        │ DECLARED │ PUBLISHED  │ RECEIVED │ LOST │ DROPPED │ P50    │ P90    │ MEAN   │ CLOCK     │
+├────────────────────────┼──────────┼───────────┼──────────┼────────────┼──────────┼──────┼─────────┼────────┼────────┼────────┼───────────┤
+│ frames                 │ camera_1 │ arm_1     │ -        │ 30 Hz      │ 29.5 Hz  │ 7    │ 3       │ 1.50ms │ 3.00ms │ 1.55ms │ corrected │
+│                        │ @core_b  │ @core_a   │          │            │          │      │         │        │        │        │ ±40µs     │
+│ joint_commands         │ leader_1 │ arm_1     │ 100 Hz   │ 100 Hz     │ 100 Hz   │ 0    │ 0       │ 1.20ms │ 2.10ms │ 1.30ms │ corrected │
+│ (contract arm_link:v1) │ @core_b  │ @core_a   │          │            │          │      │         │        │        │        │ ±40µs     │
+│ to arm_1/joints@core_a │          │           │          │            │          │      │         │        │        │        │           │
+│ joint_state            │ arm_1    │ planner_1 │ 100 Hz   │ 31.2 Hz    │ 31.2 Hz  │ 0    │ 0       │ 210µs  │ 420µs  │ 260µs  │ same-host │
+│ (contract arm:v1)      │ @core_a  │ @core_a   │          │ below rate │          │      │         │        │        │        │           │
+│ on state_out           │          │           │          │            │          │      │         │        │        │        │           │
+│ joint_state            │ arm_1    │ viewer_1  │ 100 Hz   │ 31.2 Hz    │ 31.1 Hz  │ 2    │ 0       │ -      │ -      │ -      │ flagged   │
+│ (contract arm:v1)      │ @core_a  │ @core_b   │          │ below rate │          │      │         │        │        │        │           │
+│ on state_out           │          │           │          │            │          │      │         │        │        │        │           │
+│ wrench                 │ arm_1    │ -         │ 500 Hz   │ 499 Hz     │ -        │ -    │ -       │ -      │ -      │ -      │ -         │
+│                        │ @core_a  │           │          │            │          │      │         │        │        │        │           │
+└────────────────────────┴──────────┴───────────┴──────────┴────────────┴──────────┴──────┴─────────┴────────┴────────┴────────┴───────────┘
 
 flagged: joint_state (contract arm:v1) from arm_1@core_a to viewer_1@core_b: some delivery times are below zero or above 5 s after the correction: the clocks of the producer and of the subscriber are too far apart; synchronize them with PTP or NTP
 ```
 
-每个话题会为接收它的每一个实例显示一行；如果没有任何实例订阅，则显示一行且 `TO` 列为 `-`。各行按话题名称排序。即使某个生产者已经停止，或随其所在机器离开了联邦，订阅者仍会保留针对该生产者的计数，但表格中不会再为其显示行：只有当生产者仍由其所属核心节点的守护进程运行时，才会出现在表格中。
+每个话题会为接收它的每一个实例显示一行；如果没有任何实例订阅，则显示一行且 `TO` 列为 `-`。[命名端点](/zh-hans/advanced_guides/named_endpoints/)上的话题仅在有消费者链接到该端点时才会显示。各行按话题名称排序。即使某个生产者已经停止，或随其所在机器离开了联邦，订阅者仍会保留针对该生产者的计数，但表格中不会再为其显示行：只有当生产者仍由其所属核心节点的守护进程运行时，才会出现在表格中。
 
-- **`TOPIC`**：话题名称。属于[契约](/zh-hans/advanced_guides/contract_implementation/)或[配对](/zh-hans/advanced_guides/two_way_contracts/)的话题会在第二行注明其所属文档，配对话题还会在第三行注明目标对端。当话题低于其声明频率时，名称会以黄色显示。
+- **`TOPIC`**：话题名称。属于[契约](/zh-hans/advanced_guides/contract_implementation/)的话题会在第二行注明其契约。在第三行，由实现方发布的话题会以 `on` 注明其发布所在的端点，[双向契约](/zh-hans/advanced_guides/two_way_contracts/)的命令则以 `to` 注明其发往的设备。当话题低于其声明频率时，名称会以黄色显示。
 - **`FROM`** / **`TO`**：发布该话题的实例与接收该话题的实例，均附带各自所在的核心节点名称。
 - **`DECLARED`**：话题必须维持的声明频率（参见[声明话题频率](#declaring-the-rate-of-a-topic)）；未声明时显示 `-`。
 - **`PUBLISHED`**：生产者的实际发布频率。低于声明频率时，下方会标注 `below rate`。
@@ -81,12 +85,12 @@ interfaces: {
 },
 ```
 
-[契约](/zh-hans/advanced_guides/contract_implementation/#1-the-contract-document)和[配对](/zh-hans/advanced_guides/two_way_contracts/)也可以用同样的方式在其 `topics` 列表的话题条目上声明 `rate_hz`：届时所有发布该话题的节点都会继承这一频率要求。
+[契约](/zh-hans/advanced_guides/contract_implementation/#1-the-contract-document)也以同样的方式声明频率，即写在其 `topics` 列表的话题条目上：这样，所有发布该话题的节点都会采用这一频率。
 
-当频率取决于具体设备或部署环境时，共有三个位置可以逐级覆盖文档中的频率，优先级从低到高依次为：
+当频率取决于具体设备或部署环境时，可以在三个位置声明频率，优先级从低到高依次为：
 
-1. **契约或配对文档**：话题条目上的 `rate_hz`。
-2. **节点清单**：`topics.emits` 条目上的 `rate_hz`。在契约或配对条目中，它与 `link_id` 和 `name` 并列：`{ link_id: "arm", name: "joint_state", rate_hz: 250 }`。
+1. **契约**：话题条目上的 `rate_hz`。
+2. **节点**：`topics.emits` 条目上的 `rate_hz`。在契约条目中，它与 `link_id` 和 `name` 并列：`{ link_id: "arm", name: "joint_state", rate_hz: 250 }`。
 3. **启动器**：实例配置中的 [`framework.topic_rates`](/zh-hans/guides/launch_files/#framework-optional)。
 
 在 `topics.emits` 条目中，`rate_hz` 既可以是具体数字，也可以是对节点[参数](/zh-hans/reference/parameters/)的引用 `"${parameters:<path>}"`，方便通过参数决定发布频率的节点使用：
@@ -102,7 +106,7 @@ execution: {
 },
 ```
 
-所引用的参数必须是节点的数值类型参数，这一点会在 `peppy node add` 时校验。每个实例将使用各自参数值对应的频率。如果某个实例传入的值不构成有效频率（例如用 `0` 表示“尽可能快地发布”），则视作该节点条目未声明频率：话题将采用启动器为其指定的频率，否则回退到所属契约或配对中的频率；如果三者均未声明，则该话题无声明频率。
+所引用的参数必须是节点的数值类型参数，这一点会在 `peppy node add` 时校验。每个实例将使用各自参数值对应的频率。如果某个实例传入的值不构成有效频率（例如用 `0` 表示“尽可能快地发布”），则视作该节点条目未声明频率：话题将采用启动器为其指定的频率，否则回退到所属契约中的频率；如果三者均未声明，则该话题无声明频率。
 
 启动器在单个实例的 `framework` 块中为各话题设置频率，每个话题一条记录，包含其 `name`、所属 `topics.emits` 条目的 `link_id`（若有）以及数值类型的 `rate_hz`：
 
@@ -129,20 +133,20 @@ instances: [
 - **低于声明频率的 75 %** 时，该话题被标记为异常。
 - **达到或超过 85 %** 时，已标记的话题恢复正常。两者之间的迟滞区间可以避免频率在阈值附近波动时反复切换状态。
 - **刚启动时**，在守护进程跟踪满一个统计窗口（5 秒，或按声明频率发布 5 条消息所需时间，取较大者）之前，不会对该话题做出判定。若满一个窗口后仍未发布任何消息，则频率为 0 Hz，并会被标记。
-- **[双向契约](/zh-hans/advanced_guides/two_way_contracts/)的指令**会针对写入者槽位所连接的每个设备分别判定。`on_demand` 写入者的指令只测量、不判定：这类写入者在两个轮次之间不会发送任何内容，在轮次内也可能不发送。
-- **配对话题**仅在其槽位绑定了对端时才参与判定，且针对每个对端独立判定。没有对端时，节点无发送对象。当已标记话题的对端离开后，不再对其进行判定，该话题也会从实例的已标记话题列表中移除。
+- **[双向契约](/zh-hans/advanced_guides/two_way_contracts/)的命令**会针对写入方槽位中的每个设备分别判定。槽位中没有设备时，写入方没有可发布的对象。当已标记命令的设备离开槽位后，不再对该命令进行判定，它也会从实例的已标记话题列表中移除。`on_demand` 写入方的命令只测量、不判定：这类写入方在两个轮次之间不会发送任何内容，在轮次内也可能不发送。
+- **[命名端点](/zh-hans/advanced_guides/named_endpoints/)上的话题**（端点由 `cardinality` 为 `one_or_more` 或 `zero_or_more` 的 `implements` 槽位提供）会针对每个端点分别跟踪和判定，且仅在有消费者链接到该端点时进行。没有链接时，节点无需在该端点上发布，因此该话题绝不会被标记。当已标记话题的最后一个消费者离开端点后，不再对该话题进行判定，它也会从实例的已标记话题列表中移除。
 - **正在停止的实例**从停止流程一开始便不再参与判定：关闭中的节点不会继续发布。没有运行进程的实例不存在已标记话题。
 
 被标记的话题会体现在以下三个位置：
 
 - `peppy stack topics` 将话题名称标黄，并在发布频率下方显示 `below rate`。
 - `peppy stack list` 在 [`HEALTH`](/zh-hans/guides/node_stack/#instance-health-and-lifecycle) 列中将该实例显示为 `degraded`，并在 `Flagged topics` 下方列出该话题；`peppy node info` 显示同样的信息。如果实例未响应健康检查，则会显示为 `unhealthy`，且不列出已标记话题。
-- 节点栈日志会在话题低于频率时记录一行日志（[OpenTelemetry 日志导出](/zh-hans/advanced_guides/opentelemetry/)会将其作为告警发送），并在频率恢复或已标记配对话题的对端离开时各记录一行信息日志：
+- 节点栈日志会在话题低于频率时记录一行日志（[OpenTelemetry 日志导出](/zh-hans/advanced_guides/opentelemetry/)会将其作为告警发送），并在频率恢复或其接收方离开时记录一行信息日志（接收方是指已标记命令的设备，或链接到已标记话题所在命名端点的最后一个消费者）：
 
   ```
-  Instance 'arm_1' of node 'arm_driver:v1' publishes topic `joint_state (contract arm:v1)` at 31.2 Hz, below 75 % of its declared rate of 100 Hz
-  Instance 'arm_1' of node 'arm_driver:v1' publishes topic `joint_state (contract arm:v1)` at 98.7 Hz, back at 85 % or more of its declared rate of 100 Hz
-  Instance 'arm_1' of node 'arm_driver:v1' publishes topic `state (pairing arm_link:v1) to leader_1@core_b` no more: its recipient left while the topic was below its declared rate of 250 Hz
+  Instance 'arm_1' of node 'arm_driver:v1' publishes topic `joint_state (contract arm:v1) on state_out` at 31.2 Hz, below 75 % of its declared rate of 100 Hz
+  Instance 'arm_1' of node 'arm_driver:v1' publishes topic `joint_state (contract arm:v1) on state_out` at 98.7 Hz, back at 85 % or more of its declared rate of 100 Hz
+  Instance 'leader_1' of node 'arm_controller:v1' publishes topic `joint_commands (contract arm_link:v1) to arm_1/joints@core_a` no more: its recipient left while the topic was below its declared rate of 100 Hz
   ```
 
 话题变慢不会产生其他副作用。实例的健康检查保持独立：`degraded` 状态的实例仍然存活并正常响应健康检查，守护进程绝不会因为话题频率不达标而终止或重启实例。
@@ -178,7 +182,7 @@ instances: [
 
 话题测量始终开启，并被设计为尽量不干扰正常消息传输：
 
-- 每条消息携带 34 字节的附加元数据：生产者流标识、消息序号、发布时间戳，以及[双向契约](/zh-hans/advanced_guides/two_way_contracts/)的写入者发送指令时所处的轮次（其他消息的该字段均为零）。如果某条消息的附加元数据采用其他格式（例如由不同版本的 Peppy 构建的节点写入），消息本身仍会正常投递，仅跳过测量。
+- 每条消息携带 34 字节的附加元数据：生产者流标识、消息序号、发布时间戳，以及[双向契约](/zh-hans/advanced_guides/two_way_contracts/)的写入方发送命令时所处的轮次（其他消息的该字段均为零）。如果某条消息的附加元数据采用其他格式（例如由不同版本的 Peppy 构建的节点写入），消息本身仍会正常投递，仅跳过测量。
 - 生产者为每个话题维护一个计数器，订阅者为每个发送消息的生产者保留固定大小的内存，用于存放计数器和最近 128 条投递耗时。每个订阅最多同时测量 64 个生产者；超出时保留最近活跃的 64 个，但所有生产者的消息都会照常投递。
 - 消息经过时仅递增计数器并写入一次投递耗时。百分位数和频率仅在命令或守护进程查询时才进行计算。
 
@@ -194,13 +198,13 @@ instances: [
     {
       "topic": "joint_state",
       "owner": { "kind": "contract", "name": "arm", "tag": "v1" },
-      "key_expr": "*/core_a/*/arm_1/topic/contract/arm/v1/_/joint_state",
-      "from": { "core_node": "core_a", "instance_id": "arm_1" },
+      "key_expr": "*/core_a/*/arm_1/topic/contract/arm/v1/state_out/joint_state",
+      "from": { "core_node": "core_a", "instance_id": "arm_1", "endpoint": "state_out" },
       "publisher": {
         "core_node": "core_a",
         "instance_id": "arm_1",
         "node": "arm_driver:v1",
-        "to_peer": null,
+        "to_device": null,
         "published": 4200,
         "rate_hz": 31.24,
         "declared_hz": 100.0,
@@ -234,7 +238,7 @@ instances: [
 }
 ```
 
-- **`topics`**：每个话题发布键对应一条记录，包含 `publisher` 和 `subscribers` 列表。`owner.kind` 为 `node`、`contract` 或 `pairing`。当生产者所在核心节点无响应或未被本次命令查询（例如传入 `--core-node`）时，`publisher` 为 `null`。
+- **`topics`**：每个话题发布键对应一条记录，包含 `publisher` 和 `subscribers` 列表。`owner.kind` 为 `node` 或 `contract`。`from.endpoint` 是生产者发布契约话题所在的端点：可以是一个槽位，也可以是该槽位的[某个命名端点](/zh-hans/advanced_guides/named_endpoints/)，例如 `cameras/left`。对于命令以及不属于任何契约的话题，该字段为 `null`。`publisher.to_device` 是命令发往的设备，对于其他所有话题均为 `null`。当生产者所在核心节点无响应或未被本次命令查询（例如传入 `--core-node`）时，`publisher` 为 `null`。
 - **`publisher.state`**：未声明频率的话题为 `unchecked`，尚未满一个跟踪窗口的为 `pending`，之后为 `on-rate` 或 `below-rate`。处于 `below-rate` 时 `flagged` 为 `true`。`published` 和 `received` 为消息总数；表格显示 `-` 时 `rate_hz` 为 `null`。
 - **`delivery.clock`**：取值为 `no-sample`、`same-host`、`corrected` 或 `flagged`，与 `CLOCK` 列对应。延迟时间单位为纳秒，无延迟样本时为 `null`；`corrected` 时填充 `uncertainty_ns`，`flagged` 时填充 `note`。
 - **`unmeasured`**：未提供测量数据的实例列表，每项包含 `reason`。

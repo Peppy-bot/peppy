@@ -15,6 +15,15 @@ import mobileBasePython from '../../guides/snippets/python/mobile_base/src/mobil
 import mobileBaseRust from '../../guides/snippets/rust/mobile_base/src/main.rs?raw';
 import joystickPython from '../../guides/snippets/python/joystick/src/joystick/__main__.py?raw';
 import joystickRust from '../../guides/snippets/rust/joystick/src/main.rs?raw';
+import armLink from '../../guides/snippets/contracts/arm_link/peppy.json5?raw';
+import robotArmPythonConfig from '../../guides/snippets/python/robot_arm/peppy.json5?raw';
+import robotArmRustConfig from '../../guides/snippets/rust/robot_arm/peppy.json5?raw';
+import armControllerPythonConfig from '../../guides/snippets/python/arm_controller/peppy.json5?raw';
+import armControllerRustConfig from '../../guides/snippets/rust/arm_controller/peppy.json5?raw';
+import robotArmPython from '../../guides/snippets/python/robot_arm/src/robot_arm/__main__.py?raw';
+import robotArmRust from '../../guides/snippets/rust/robot_arm/src/main.rs?raw';
+import armControllerPython from '../../guides/snippets/python/arm_controller/src/arm_controller/__main__.py?raw';
+import armControllerRust from '../../guides/snippets/rust/arm_controller/src/main.rs?raw';
 
 Un [contrat](/fr/advanced_guides/contract_implementation/) permet à tout nœud qui l'implémente de remplir l'emplacement d'un consommateur. Ses services et ses actions vont du consommateur vers l'implémenteur, et ses topics vont de l'implémenteur vers chaque consommateur. Un **contrat bidirectionnel** comporte aussi des topics dans l'autre sens : un consommateur les émet, vers l'unique implémenteur auquel il est lié. Les commandes qu'un nœud diffuse en continu, comme la vitesse d'une base ou les consignes d'une pince, ont leur place dans un tel topic.
 
@@ -146,37 +155,64 @@ Les deux ne se mélangent jamais sur un même dispositif : il a un seul écrivai
 
 L'autorisation conserve l'accès en écriture même lorsque le nœud n'envoie rien : c'est donc le dispositif qui décide lui-même de la durée d'effet d'une commande. Publier sous une autorisation terminée est une erreur. Une autorisation peut aussi se terminer sans libération, lorsque son dispositif s'arrête ou lorsqu'un opérateur [libère le dispositif](#free-a-device-from-a-writer-out-of-reach) : `grant.ended()` attend ce moment, et `grant.is_active()` indique si l'autorisation est en cours.
 
-Un écrivain `while_linked` publie en indiquant le dispositif à la place de l'autorisation. Le dispositif peut démarrer après son écrivain, `wait_linked` attend donc le tour :
+L'accès en écriture ne concerne que les topics. Chaque consommateur lié peut appeler les services et les actions du contrat à tout moment, quel que soit celui qui écrit.
+
+### Un bras et son contrôleur [#an-arm-and-its-controller]
+
+Un écrivain `while_linked` n'a rien à acquérir ni rien à libérer. Ce mode convient à un nœud qui commande un seul dispositif de son démarrage à son arrêt, comme le fait le contrôleur d'un bras. Le contrat transporte l'état des articulations dans un sens et les commandes dans l'autre :
+
+<Code code={armLink} lang="json5" title="contracts/arm_link/peppy.json5" />
+
+`robot_arm` l'implémente. Il fournit son état à chaque période de sa boucle de contrôle, avec ou sans écrivain, et il déplace ses articulations à l'intérieur du permis d'un tour :
 
 <Tabs>
   <TabItem label="Python">
-```python
-from peppygen.emitted_topics.base import velocity_commands
-from peppygen.write_access import base as base_access
-
-base = base_access.bound_producer(node_runner)
-commands = await velocity_commands.declare_publisher(node_runner)
-if await base_access.wait_linked(node_runner, base):  # False when the node stops
-    await commands.publish(base, velocity_commands.build_message(0.5))
-```
+    <Code code={robotArmPythonConfig} lang="json5" title="robot_arm/peppy.json5" />
   </TabItem>
   <TabItem label="Rust">
-```rust
-use peppygen::emitted_topics::base::velocity_commands;
-use peppygen::write_access;
-
-let base = write_access::base::bound_producer(&node_runner);
-let commands = velocity_commands::declare_publisher(&node_runner).await?;
-if write_access::base::wait_linked(&node_runner, base).await? { // false when the node stops
-    commands.publish(base, velocity_commands::build_message(0.5)?).await?;
-}
-```
+    <Code code={robotArmRustConfig} lang="json5" title="robot_arm/peppy.json5" />
   </TabItem>
 </Tabs>
 
-`wait_unlinked` attend l'inverse : le dispositif s'est terminé, ou un opérateur [l'a libéré](#free-a-device-from-a-writer-out-of-reach). À partir de là, le dispositif n'accepte plus rien de cet écrivain : mettez donc fin à ce qui le pilote.
+<Tabs>
+  <TabItem label="Python">
+    <Code code={robotArmPython} lang="python" title="src/robot_arm/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={robotArmRust} lang="rust" title="src/main.rs" />
+  </TabItem>
+</Tabs>
 
-L'accès en écriture ne concerne que les topics. Chaque consommateur lié peut appeler les services et les actions du contrat à tout moment, quel que soit celui qui écrit.
+`arm_controller` répond à chaque état par une commande. Son emplacement ne précise pas `write_access`, il est donc `while_linked` :
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={armControllerPythonConfig} lang="json5" title="arm_controller/peppy.json5" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={armControllerRustConfig} lang="json5" title="arm_controller/peppy.json5" />
+  </TabItem>
+</Tabs>
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={armControllerPython} lang="python" title="src/arm_controller/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={armControllerRust} lang="rust" title="src/main.rs" />
+  </TabItem>
+</Tabs>
+
+L'écrivain publie en indiquant le dispositif à la place d'une autorisation. Le dispositif peut démarrer après son écrivain : `wait_linked` attend donc le tour, et répond `False` en Python et `false` en Rust lorsque le nœud s'arrête avant. `wait_unlinked` attend l'inverse : le dispositif s'est terminé, ou un opérateur [l'a libéré](#free-a-device-from-a-writer-out-of-reach). À partir de là, le dispositif n'accepte plus rien de cet écrivain : mettez donc fin à ce qui le pilote.
+
+Le bras démarre en premier, et le contrôleur le désigne :
+
+```sh
+peppy node run --instance-id robot_arm_1 robot_arm:v1
+peppy node run --instance-id arm_controller_1 --link arm@robot_arm_1 arm_controller:v1
+```
+
+Un contrôleur de deux bras déclare un emplacement pour chacun, comme `left_arm` et `right_arm`, lorsque chaque bras a un rôle qui lui est propre. Chaque bras a son propre tour : un bras qui s'arrête n'enlève donc rien à l'autre.
 
 ## Lier les nœuds [#link-the-nodes]
 
@@ -196,7 +232,7 @@ Un écrivain qui commande plusieurs dispositifs déclare `cardinality: "zero_or_
 Un lancement vérifie les écrivains de chaque dispositif avant de démarrer quoi que ce soit, et nomme les deux liens lorsqu'ils s'excluent mutuellement :
 
 ```
-link `base` of instance `navigator_1` writes to `velocity_drive:v1` of `mobile_base_1` with
+link `base` of instance `navigator_1` writes to `velocity_drive:v1` at `mobile_base_1/drive` with
 `write_access: "while_linked"`, and link `base` of instance `joystick_1` writes to it with
 `write_access: "on_demand"`. An endpoint takes one `while_linked` writer or any number of
 `on_demand` writers: remove one of the two links, or give both nodes `write_access: "on_demand"`
@@ -265,7 +301,8 @@ Le démon du dispositif gère l'accès en écriture de chacun de ses dispositifs
 - **Le dispositif s'arrête ou plante.** Ses tours se terminent. Les liens attendent, et un écrivain `while_linked` obtient un nouveau tour lorsque le dispositif tourne de nouveau.
 - **La machine de l'écrivain est injoignable.** Personne ne peut dire si l'écrivain tourne encore : le dispositif lui reste donc attribué, et l'écrivain suivant est refusé avec ce motif. Une fois la machine de retour, son démon indique si l'écrivain tourne.
 - **L'écrivain redémarre pendant que la machine de son dispositif est injoignable.** Il tourne sans le dispositif, et son journal d'exécution le signale. Son démon redemande le lien une fois cette machine de retour.
-- **Le démon du dispositif redémarre, ou sa tranche de la stack est réinitialisée.** Le dispositif a disparu, ainsi que les liens vers lui. Un nouveau lancement de la stack les rétablit. Si vous ne redémarrez que le dispositif, un écrivain `on_demand` qui tourne encore sur une autre machine est lié à son prochain `acquire`, et un écrivain `while_linked` lorsqu'il redémarre.
+- **Le démon du dispositif redémarre.** Le dispositif a disparu, ainsi que les liens vers lui. Une fois le démon de retour, le démon de chaque consommateur situé sur une autre machine redemande de lui-même chaque lien. Les liens attendent, et un écrivain `while_linked` qui tourne encore obtient un nouveau tour lorsque le dispositif tourne de nouveau.
+- **La tranche de la stack sur la machine du dispositif est réinitialisée.** Le dispositif a disparu, ainsi que les liens vers lui. Un nouveau lancement de la stack les rétablit. Si vous ne redémarrez que le dispositif, un écrivain `on_demand` qui tourne encore sur une autre machine est lié à son prochain `acquire`, et un écrivain `while_linked` lorsqu'il redémarre.
 
 ### Libérer un dispositif d'un écrivain injoignable [#free-a-device-from-a-writer-out-of-reach]
 
@@ -273,10 +310,10 @@ Un opérateur qui sait que l'écrivain a disparu, ou qui veut récupérer le dis
 
 ```sh
 $ peppy node free mobile_base_1
-Freed `velocity_drive:v1` of `mobile_base_1` from `joystick_1/base` on core node `cn-tablet`: it had the write access
+Freed `mobile_base_1/drive` from `joystick_1/base` on core node `cn-tablet`: it had the write access
 ```
 
-La commande retire l'écrivain qui a l'accès en écriture, joignable ou non, ainsi que chaque écrivain lié qu'aucun démon ne confirme. `mobile_base_1/drive` désigne un emplacement `implements` précis d'un dispositif qui en a plusieurs. Un écrivain qui tourne encore de l'autre côté de la coupure n'envoie plus rien au dispositif à partir de là, et l'apprend une fois de retour. Un écrivain `on_demand` peut refaire une demande. Un écrivain `while_linked` récupère l'accès en écriture à son prochain démarrage.
+La commande retire l'écrivain qui a l'accès en écriture, joignable ou non, ainsi que chaque écrivain lié qu'aucun démon ne confirme. `mobile_base_1/drive` désigne un emplacement `implements` précis d'un dispositif qui en a plusieurs, et `simulation_inst/bases/alpha.base` un [point de terminaison nommé](/fr/advanced_guides/named_endpoints/) précis d'un emplacement qui en offre plusieurs. Un écrivain qui tourne encore de l'autre côté de la coupure n'envoie plus rien au dispositif à partir de là, et l'apprend une fois de retour. Un écrivain `on_demand` peut refaire une demande. Un écrivain `while_linked` récupère l'accès en écriture à son prochain démarrage.
 
 ## Ce contre quoi l'accès en écriture protège [#what-the-write-access-protects-against]
 

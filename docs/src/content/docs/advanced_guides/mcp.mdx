@@ -530,7 +530,7 @@ Launch completed successfully
 
 ### Per-robot surfaces
 
-An exposure that declares `robots` is a **per-robot surface**: one endpoint for every robot of the stack, whatever their models, where every call names its robot. Its targets are the contracts a robot may bring, and each robot of the stack fills the targets its own instances implement.
+An exposure that declares `robots` is a **per-robot surface**: one endpoint for every robot of the stack, whatever their models, where every call names its robot. Its targets are the contracts a robot may bring, and each robot of the stack fills the targets that its own instances implement, or that a stack instance implements at a [named endpoint](/advanced_guides/named_endpoints/#the-parts-of-a-robot) offered for the robot.
 
 ```json5
 {
@@ -574,9 +574,9 @@ An exposure that declares `robots` is a **per-robot surface**: one endpoint for 
 **How routing and wiring work:**
 
 - **Required `robot` argument**: Every tool on a per-robot surface requires `robot` (matching the copy name returned by `robots.list`).
-- **Single vs. multi-member targets**: A target without `argument` can hold at most one instance per robot (for example, `limb_state`). A target *with* `argument` (such as `argument: "camera"`, never `"robot"`) can hold multiple instances per robot, and every call requires that routing argument (the unprefixed fragment instance ID). Contract request fields cannot collide with routing arguments.
+- **Single vs. multi-member targets**: A target without `argument` can hold at most one instance per robot (for example, `limb_state`). A target *with* `argument` (such as `argument: "camera"`, never `"robot"`) can hold multiple instances per robot, and every call requires that routing argument (the unprefixed fragment instance ID, or the name of the part for a named endpoint). Contract request fields cannot collide with routing arguments.
 - **Listing enrichment (`robots.describe`)**: Maps extra output fields on each robot entry to parameter-free read services on single-member targets (cannot shadow reserved keys `robot`, `tools`, `resources`, `members`, `notes`).
-- **Dynamic launcher wiring**: Every target becomes a `zero_or_more` contract slot. Leave `links` off the server instance; instead, use `add_links` under each robot option so robots join and leave dynamically via [copies](/guides/launch_files/#copies) without restarting the server. Only copy instances may fill per-robot targets (enforced by `launch`, `join`, and `resolve`).
+- **Dynamic launcher wiring**: Every target becomes a `zero_or_more` contract slot. Leave `links` off the server instance; instead, use `add_links` under each robot option so robots join and leave dynamically via [copies](/guides/launch_files/#copies) without restarting the server. Only instances of a copy and named endpoints that a stack instance offers for a copy may fill per-robot targets (enforced by `launch`, `join`, and `resolve`). Such an endpoint is written `simulation_inst/limbs/arm` in the option's `add_links`, and is `simulation_inst/limbs/alpha.arm` for the robot `alpha`, with the member name `arm`.
 
 ```json5
 {
@@ -639,7 +639,7 @@ The launch refuses, before anything starts, when:
 - a deployment lists a per-robot surface beside a fixed one, or two surfaces sharing a target name its member by different arguments;
 - a `links` entry names no target of the listed exposures, or a contract target is left without a link, as for any node's slot;
 - a daemon target has no scope, a scope does not parse into the type of its interface or does not hold against the launcher, or a scope or a link is on the wrong instance or target. See [the checks of `daemon_scopes`](/guides/launch_files/#daemon_scopes-optional);
-- on a [per-robot surface](#per-robot-surfaces), a robot fills a target with no `argument` twice, or an instance the launcher deploys outside every copy fills a target. `peppy stack join` refuses the same two before the copy starts.
+- on a [per-robot surface](#per-robot-surfaces), a robot fills a target with no `argument` twice, or an instance the launcher deploys outside every copy fills a target other than through a named endpoint that it offers for a copy (such as `simulation_inst/limbs/alpha.arm`). `peppy stack join` refuses the same two before the copy starts.
 
 Any number of instances run on one machine, whatever port each prefers. The first to reach a port holds it and the others take another, so a launcher that needs a known URL for each server names a different `port` for each, and a joined copy gets one with `--set-arguments <instance>.port=<n>`. Two servers that start together and prefer one port settle between themselves which of them holds it. Read a server's run log with [`peppy node info`](/guides/node_stack/#inspecting-a-node-with-peppy-node-info) on the node's identity.
 

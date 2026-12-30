@@ -7,8 +7,8 @@ sidebar:
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
-服务（Service）实现了节点之间的**请求-响应（request-response）**通信模式。
-一个节点*暴露（expose）*服务以处理传入请求，其他节点*消费（consume）*该服务以发送请求并接收响应。
+服务（Service）实现了节点之间的**请求-响应**（request-response）通信模式。
+一个节点*暴露*（expose）服务以处理传入请求，其他节点*消费*（consume）该服务以发送请求并接收响应。
 
 服务适用于需要获得返回结果的操作，例如查询节点状态、切换某个功能开关，或触发一次单次计算。
 对于需要进度反馈或支持取消的长时间运行任务，请改用[动作（Action）](/zh-hans/advanced_guides/actions/)；完整的通信机制对比请见[选择通信模式](/zh-hans/advanced_guides/communication_patterns/)。
@@ -236,7 +236,7 @@ tokio::spawn(async move {
 
 ### 错误回复 [#error-replies]
 
-服务对每次请求要么返回正常的 `Response`（成功），要么返回携带强类型**失败类型（failure kind）**和人类可读消息的**错误回复**。切勿在响应模式中塞入 `success: false` 之类的错误标记字段；响应中只应保留真正的业务数据（例如某个位姿是否可达）。
+服务对每次请求要么返回正常的 `Response`（成功），要么返回携带强类型**失败类型**（failure kind）和人类可读消息的**错误回复**。切勿在响应模式中塞入 `success: false` 之类的错误标记字段；响应中只应保留真正的业务数据（例如某个位姿是否可达）。
 
 允许使用的失败类型构成一个封闭集合：包含 Peppy 的五种内置类型（`attempt_failed`、`timeout`、`precondition_failed`、`resource_unavailable`、`rejected`，详见[目标如何结束](/zh-hans/advanced_guides/actions/#how-a-goal-ends)），再加上该服务在其[契约](/zh-hans/advanced_guides/contract_implementation/#failure-kinds)中列出的自定义失败类型。原生服务仅使用 Peppy 内置失败类型。代码生成器会生成强类型的 `FailureKind` 枚举和 `Failure(kind, message)` 类型，因此使用未声明的失败类型在 Rust 中会导致编译错误，在 Python 中会抛出 `ValueError`。
 
@@ -598,7 +598,7 @@ peppy node run --link uvc_camera@my-camera-instance consumer:v1
 
 ### 为什么必须显式指定单一目标？ [#why-an-explicit-single-target]
 
-底层的 Honez 传输协议会将不指定目标的服务查询广播给所有匹配的生产者（`QueryTarget::All`），即便消费者最终只会读取最先返回的那条回复，每个生产者的用户处理函数也都会被执行。对于幂等读取操作，这会造成算力浪费；而对于会修改状态的服务，更会在消费者根本无意触碰的生产者上引发真实世界的副作用。要求每次调用都显式指定槽位已校验绑定集合中的一个成员，从设计上彻底消除了这一隐患：选定目标携带生产者的完整 `(core_node, instance_id)` 传输地址，因此请求能够精准寻址唯一生产者，既不需要探测往返，也不存在服务发现竞态，请求与响应始终锚定在同一目标上；同时任何不在集合内的目标（计划期绑定校验无法覆盖的运行期误传）也会在发出网络包之前就被拦截。
+底层的 Honez 传输协议会将不指定目标的服务查询广播给所有匹配的生产者（`QueryTarget::All`），即便消费者最终只会读取最先返回的那条回复，每个生产者的用户处理函数也都会被执行。对于幂等读取操作，这会造成算力浪费；而对于会修改状态的服务，更会在消费者根本无意触碰的生产者上引发真实世界的副作用。要求每次调用都显式指定槽位已校验绑定集合中的一个成员，从设计上彻底消除了这一隐患：选定目标携带生产者的完整传输地址（其核心节点、实例 ID，以及契约槽位上的端点），因此调用能够精准寻址唯一生产者，既不需要探测往返，也不存在服务发现竞态，请求与响应始终锚定在同一目标上；同时任何不在集合内的目标（计划期绑定校验无法覆盖的运行期误传）也会在发出网络包之前就被拦截。
 
 如果选定的生产者进程终止，调用会返回 `ServiceUnreachable`（在 Python 中为 `ConnectionError`），调用方可以在生产者恢复后重试：生产者宕机不会改变槽位的已绑定集合。但在 `one_or_more` 或 `zero_or_more` 槽位上，[副本的加入或移除](/zh-hans/guides/launch_files/#copies)会更新已绑定集合，因此请在使用点实时读取 `bound_producers()`。
 
@@ -608,9 +608,9 @@ peppy node run --link uvc_camera@my-camera-instance consumer:v1
 
 1. **每个 `KEY` 必须对应一个已声明的槽位，且每个已声明的槽位都必须完成解析。** 若某条绑定的 `KEY` 不匹配任何 `depends_on` 中的 `link_id`，将被拒绝，不存在自由形式的键。未提供 `links` 条目的 `one`、`zero_or_one` 或 `one_or_more` 槽位会在任何实例启动前直接导致启动失败；未提供条目的 `zero_or_more` 槽位解析为空集合，部署中显式声明为空置的 `zero_or_one` 槽位同样解析为空集合。
 2. **绑定值的形态必须与槽位基数匹配。** 标量槽位（`one` 或 `zero_or_one`）只接受标量字符串，多基数槽位只接受数组，空数组仅满足 `zero_or_more`，同一槽位内不允许出现重复目标。重复传入 `--link KEY@…` 选项会在多基数槽位上自动累加，在标量槽位上则会直接报错。
-3. **逐一检查每个绑定实例是否满足槽位要求。** 如果目标 `instance_id` 部署的不是槽位期望的节点（或未实现所要求的契约），校验将被拒绝。
-4. **全栈范围内 `instance_id` 必须唯一。** 每个 `instance_id` 在整个节点栈中都必须唯一，而不仅仅在某个 `(node_name, node_tag)` 分组内唯一。因为 `--link` 语法按 `instance_id` 指定生产者，重名会导致绑定产生歧义。
-5. **绑定中会写入生产者的 `core_node`。** 传输层使用完整的 `(core_node, instance_id)` 二元组寻址生产者；校验器会将每个目标生产者实例解析后的 `core_node` 固化进绑定信息中（仅在单机部署时才等于发起启动的守护进程），同时保留计划顺序，确保生成代码精确寻址选定生产者，而绝不会仅凭 `instance_id` 匹配。计划顺序依次为启动器数组中的顺序，随后按副本加入的先后顺序追加各副本新增的成员（详见[校验器规则 5](/zh-hans/advanced_guides/topics/#validator-rules)）。
+3. **每个目标都必须满足槽位要求，并按绑定实例逐一检查。** 如果目标实例部署的不是槽位期望的节点（或未实现所要求的契约），就会被拒绝；如果有多个槽位符合要求而[目标](/zh-hans/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint)未指定槽位，或者槽位提供的是命名端点而目标未指定端点，同样会被拒绝。
+4. **全栈范围内 `instance_id` 必须唯一。** 每个 `instance_id` 在整个节点栈中都必须唯一，而不仅仅在某个 `(node_name, node_tag)` 分组内唯一。由于 `--link` 语法中的目标以 `instance_id` 开头，重名会导致绑定产生歧义。
+5. **绑定中会写入生产者的 `core_node`。** 传输层寻址生产者时也会用到其核心节点；校验器会将每个目标生产者实例解析后的 `core_node` 固化进绑定信息中（仅在单机部署时才等于发起启动的守护进程），同时保留计划顺序，确保生成代码精确寻址选定生产者，而绝不会仅凭 `instance_id` 匹配。计划顺序依次为启动器数组中的顺序，随后按副本加入的先后顺序追加各副本新增的成员（详见[校验器规则 5](/zh-hans/advanced_guides/topics/#validator-rules)）。
 
 ## 错误处理 [#error-handling]
 

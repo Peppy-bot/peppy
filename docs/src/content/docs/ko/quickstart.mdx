@@ -54,7 +54,7 @@ peppy stack launch openarm_simulation --with mujoco
 
 - **MuJoCo 시뮬레이션**: 물리 연산을 수행하고 시뮬레이션 월드를 렌더링합니다.
 - **로봇 초기화 노드**: 시뮬레이션 안에 OpenArm v2 모델을 생성하고 모든 부위가 로드되면 준비 완료를 알립니다.
-- **백본**: 양팔을 조율하고 각 암과 그리퍼를 시뮬레이션과 페어링합니다.
+- **백본**: 양팔을 조율하고 시뮬레이션의 각 암 및 그리퍼에 연결되어 명령을 보내고 측정된 상태를 읽습니다.
 - **브라우저 제어 패널**: 로봇을 조작하는 웹 UI를 제공합니다.
 
 `alpha`는 이 로봇 복사본(copy)의 이름이며 인스턴스 ID의 접두사로 붙습니다(예: `alpha_backbone_inst`). 스택 준비가 끝나면 `Launch complete`가 출력되고 명령이 종료됩니다. 기존 스택을 교체하는 것이 `launch`의 기본 동작이며, 실행 중인 스택에 [복사본](/ko/guides/launch_files/#copies)을 더 추가하려면 나중에 `peppy stack join`을 사용합니다.

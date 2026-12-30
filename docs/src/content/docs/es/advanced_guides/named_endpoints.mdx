@@ -1,0 +1,247 @@
+---
+title: Endpoints con nombre
+description: Permite que un nodo ofrezca varios dispositivos del mismo contrato, como las cámaras de un soporte o las extremidades de cada robot de un simulador, cada uno con un nombre al que puede apuntar un enlace
+sidebar:
+  order: 7
+---
+
+import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
+import rigCamera from '../../guides/snippets/contracts/rig_camera/peppy.json5?raw';
+import cameraRigPythonConfig from '../../guides/snippets/python/camera_rig/peppy.json5?raw';
+import cameraRigRustConfig from '../../guides/snippets/rust/camera_rig/peppy.json5?raw';
+import cameraRigPython from '../../guides/snippets/python/camera_rig/src/camera_rig/__main__.py?raw';
+import cameraRigRust from '../../guides/snippets/rust/camera_rig/src/main.rs?raw';
+import cameraViewerPythonConfig from '../../guides/snippets/python/camera_viewer/peppy.json5?raw';
+import cameraViewerRustConfig from '../../guides/snippets/rust/camera_viewer/peppy.json5?raw';
+import cameraViewerPython from '../../guides/snippets/python/camera_viewer/src/camera_viewer/__main__.py?raw';
+import cameraViewerRust from '../../guides/snippets/rust/camera_viewer/src/main.rs?raw';
+
+Un nodo que implementa un [contrato](/es/advanced_guides/contract_implementation/) lo ofrece en un **endpoint**: el lugar al que un consumidor se enlaza, del que lee, al que llama y en el que [escribe](/es/advanced_guides/two_way_contracts/). La mayoría de los nodos controla un solo dispositivo y ofrece un endpoint por cada entrada de `implements`. Algunos procesos controlan varios dispositivos de un mismo tipo: un soporte con una cámara a cada lado, o un simulador que aloja varios robots, cada uno con sus propias cámaras y extremidades. Un nodo así ofrece **varios endpoints en una sola ranura, cada uno con un nombre**.
+
+Cada endpoint con nombre es un dispositivo por sí mismo. Sus topics, servicios, acciones y [acceso de escritura](/es/advanced_guides/two_way_contracts/) están separados de los de los demás, y un consumidor de uno no recibe nada de otro.
+
+## Cómo un enlace nombra un endpoint [#how-a-link-names-an-endpoint]
+
+El destino de un enlace, en un lanzador y en la línea de comandos, tiene hasta tres partes:
+
+| Destino | Nombra |
+| --- | --- |
+| `<instance>` | La instancia. Peppy encuentra la ranura cuando una sola ranura de la instancia encaja. |
+| `<instance>/<slot>` | Una ranura `implements` de la instancia, por su `link_id`. |
+| `<instance>/<slot>/<endpoint>` | Un endpoint con nombre de una ranura que ofrece varios. |
+
+```json5
+links: {
+  rear_camera: "camera_rig_1/cameras/left",
+  cameras: ["camera_rig_1/cameras/left", "camera_rig_1/cameras/right"],
+}
+```
+
+```sh
+peppy node run --link cameras@camera_rig_1/cameras/left --link cameras@camera_rig_1/cameras/right camera_viewer:v1
+```
+
+Un destino tiene que nombrar la ranura cuando la instancia implementa el contrato en dos ranuras, y el endpoint cuando la ranura ofrece endpoints con nombre. Un destino que omite alguno de ellos se rechaza, con las ranuras que encajan:
+
+```text
+link `cameras` on instance `viewer_1`: target `camera_rig_1` names no endpoint, and the contract is offered as named endpoints at: `cameras`. Write `<instance>/<slot>/<endpoint>`
+```
+
+## Ofrecer varios endpoints [#offer-several-endpoints]
+
+`cardinality` en una entrada de `implements` indica cuántos endpoints ofrece la ranura:
+
+| `cardinality` | La ranura ofrece |
+| --- | --- |
+| `"one"` (el valor predeterminado) | Un endpoint, sin nombre. Existe mientras la instancia esté en ejecución. |
+| `"one_or_more"` | Endpoints con nombre, al menos uno mientras el nodo esté en ejecución. |
+| `"zero_or_more"` | Endpoints con nombre, o ninguno, como un simulador antes de que se conecte el primer robot. |
+
+El contrato en sí no dice nada al respecto. Este describe una sola cámara:
+
+<Code code={rigCamera} lang="json5" title="contracts/rig_camera/peppy.json5" />
+
+`camera_rig` lo ofrece una vez por cada una de sus cámaras:
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={cameraRigPythonConfig} lang="json5" title="camera_rig/peppy.json5" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={cameraRigRustConfig} lang="json5" title="camera_rig/peppy.json5" />
+  </TabItem>
+</Tabs>
+
+El nodo da nombre a sus endpoints mientras se ejecuta, ya que solo él sabe qué ha encontrado. `open_endpoints` abre un **grupo** de ellos. A partir de ahí, cada función generada de la ranura recibe el endpoint al que se refiere, junto al `node_runner`:
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={cameraRigPython} lang="python" title="src/camera_rig/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={cameraRigRust} lang="rust" title="src/main.rs" />
+  </TabItem>
+</Tabs>
+
+Un grupo tiene tres pasos:
+
+1. **Ábrelo** con los nombres de cada ranura. Los endpoints existen, por lo que el nodo puede declarar sus publicadores y servir en ellos sus servicios y acciones. Ningún consumidor llega a ellos todavía.
+2. **Ofrécelo** cuando todo esté servido. Los enlaces que esperan a uno de estos endpoints están listos cuando `offer` retorna, y un escritor que esperaba tiene su turno.
+3. **Retíralo** cuando los dispositivos desaparezcan. Cuando `withdraw` retorna, los publicadores y los servicios de estos endpoints están cerrados, cada objetivo en curso ha recibido una cancelación y ningún comando de un escritor puede tener ya efecto. Una publicación en un endpoint retirado falla con `Error::EndpointWithdrawn` en Rust y `EndpointWithdrawn` en Python. A partir de ese momento se pueden volver a abrir los mismos nombres, como endpoints nuevos: nada de los anteriores llega a sus consumidores.
+
+Conserva el grupo mientras el nodo ofrezca los endpoints: un grupo que se descarta queda retirado. Los endpoints de un proceso que se detiene o falla terminan con él.
+
+### Trabajar solo mientras haya un consumidor enlazado [#work-only-while-a-consumer-is-linked]
+
+`watch_links` indica a un dispositivo si hay un consumidor enlazado a uno de sus endpoints, y cada cambio al respecto: el primer enlace que llega y el último que se va. Así, una cámara que nadie lee no cuesta nada, y el primer fotograma llega poco después del primer lector:
+
+<Tabs>
+  <TabItem label="Python">
+```python
+links = camera.watch_links()
+while not links.is_linked():
+    await links.changed()
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+let mut links = camera.watch_links();
+while !links.is_linked() {
+    links.changed().await;
+}
+```
+  </TabItem>
+</Tabs>
+
+Un enlace cuenta desde el arranque del consumidor hasta su final, tanto si lee como si llama o escribe. Una ranura que ofrece un solo endpoint indica lo mismo mediante `node_runner.device_endpoint("<link_id>")`.
+
+## Consumir endpoints con nombre [#consume-named-endpoints]
+
+Un consumidor no necesita nada especial. Declara la ranura como cualquier otra, y el lanzador decide a qué se enlaza. El productor que el código generado entrega con cada mensaje es la dirección completa, con el endpoint incluido, por lo que dos cámaras de una misma instancia son dos productores:
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={cameraViewerPythonConfig} lang="json5" title="camera_viewer/peppy.json5" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={cameraViewerRustConfig} lang="json5" title="camera_viewer/peppy.json5" />
+  </TabItem>
+</Tabs>
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={cameraViewerPython} lang="python" title="src/camera_viewer/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={cameraViewerRust} lang="rust" title="src/main.rs" />
+  </TabItem>
+</Tabs>
+
+```text
+camera_rig_1/cameras/left exposes 0.02 s
+camera_rig_1/cameras/right exposes 0.01 s
+```
+
+Compara los productores en su totalidad y úsalos como clave de un mapa. El ID de instancia por sí solo no distingue las cámaras de un mismo soporte. `endpoint` ofrece las partes del nombre: `slot`, `part` y `copy`.
+
+## Las partes de un robot [#the-parts-of-a-robot]
+
+Un simulador aloja robots que se incorporan y se retiran mientras se ejecuta, y cada robot tiene sus propias partes. Los endpoints de un robot toman su nombre de su [copia](/es/guides/launch_files/#copies) y de la parte: `alpha.wrist_left` es la parte `wrist_left` de la copia `alpha`. El simulador abre un grupo por cada robot, con el nombre de la copia:
+
+<Tabs>
+  <TabItem label="Python">
+```python
+robot = node_runner.open_endpoints("alpha", {"cameras": ["wrist_left", "chest"], "lidars": ["base"]})
+# ... serve each endpoint ...
+await robot.offer()
+# ... until the robot leaves ...
+await robot.withdraw()
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+let parts = BTreeMap::from([
+    ("cameras".to_owned(), vec!["wrist_left".to_owned(), "chest".to_owned()]),
+    ("lidars".to_owned(), vec!["base".to_owned()]),
+]);
+let robot = node_runner.open_endpoints(Some("alpha"), &parts)?;
+// ... serve each endpoint ...
+robot.offer().await?;
+// ... until the robot leaves ...
+robot.withdraw().await;
+```
+  </TabItem>
+</Tabs>
+
+En un nodo que se ejecuta fuera de cualquier copia, `None` representa un robot fuera de cualquier copia, cuyos endpoints llevan solo el nombre de la parte. En un nodo que pertenece él mismo a una copia, `None` representa esa copia, por lo que sus endpoints se llaman `<copy>.<part>`: en la copia `alpha`, `open_endpoints(None, ...)` con la parte `left` en la ranura `cameras` abre `cameras/alpha.left`.
+
+El fragmento del robot nombra la parte, y Peppy antepone el nombre de la copia, igual que hace con los ID de instancia de la copia:
+
+```json5
+// openarm/fragments/cameras.json5: runs once in each copy of the robot
+deployments: [
+  {
+    source: { name: "sim_rgb_camera", tag: "v1" },
+    instances: [
+      // In the copy `alpha`, this is `alpha_wrist_left`, linked to
+      // `simulation_inst/rgb_cameras/alpha.wrist_left`.
+      { instance_id: "wrist_left", links: { simulation: "simulation_inst/rgb_cameras/wrist_left" } },
+    ],
+  },
+],
+```
+
+Fuera de una copia, un destino se usa tal como está escrito, por lo que un nodo de la pila que observa un solo robot lo nombra: `simulation_inst/rgb_cameras/alpha.wrist_left`. Un endpoint de una copia también pertenece a su robot a efectos de las [concesiones de una flota](/es/advanced_guides/fleet/), sea cual sea la instancia que lo sirve.
+
+### Un enlace puede esperar a su endpoint [#a-link-can-wait-for-its-endpoint]
+
+Un enlace a un endpoint con nombre se crea cuando arranca su consumidor, exista o no el endpoint. Está **listo** en cuanto el dispositivo ofrece el endpoint, y vuelve a esperar cuando el dispositivo lo retira. Un enlace que espera no detiene a nadie: el consumidor arranca, su ranura permanece en silencio y sus llamadas no encuentran respuesta. Mientras tanto, la instancia está `not_ready`, y `peppy stack list` indica a qué espera:
+
+```text
+Links not ready
+  viewer_1
+    camera: `alpha` is not attached to `simulation_inst` yet
+```
+
+Una parte que el robot no tiene es un error que la espera no corrige. Se manifiesta una vez conectado el robot, porque el simulador ofrece entonces todas las partes de ese robot:
+
+- **En el robot que se incorpora, o en el lanzamiento**, toda la incorporación o todo el lanzamiento se rechaza y se deshace. Los demás robots del simulador siguen funcionando:
+
+  ```text
+  these links name an endpoint that their device does not offer:
+    `alpha_wrist_left.links.simulation`: `simulation_inst` offers no `wrist_lefft` at `rgb_cameras` for `alpha`: it offers `chest`, `wrist_left`
+  ```
+- **En un lector fuera del robot**, solo ese lector se ve afectado: permanece `not_ready` con el motivo, y el robot se incorpora.
+
+## Un contrato en dos ranuras [#one-contract-at-two-slots]
+
+Un nodo también puede implementar un mismo contrato en varias entradas de `implements`, cada una con su propio `link_id`, cuando los dispositivos tienen un rol o una forma diferente en su código: por ejemplo, una cámara gran angular y otra de primer plano con otro tamaño de imagen. Cada entrada enumera todos los miembros del contrato, y tiene sus propios módulos y sus propios [refinamientos](/es/advanced_guides/contract_implementation/#refining-the-contracts-generic-arrays):
+
+```json5
+implements: [
+  { name: "limb_motion", tag: "v1", link_id: "left_arm" },
+  { name: "limb_motion", tag: "v1", link_id: "right_arm" },
+],
+```
+
+Nombra la ranura en el enlace: `backbone_inst/left_arm`. La elección entre ambas opciones es sencilla: declara una ranura para cada rol que el manifiesto conoce, y endpoints con nombre para lo que solo conoce el nodo en ejecución.
+
+## En la línea de comandos [#on-the-command-line]
+
+`peppy node describe` enumera los endpoints que una ranura ofrece en este momento. `peppy node call`, `peppy node echo` y `peppy node free` aceptan el mismo destino de tres partes que un enlace:
+
+```sh
+$ peppy node describe camera_rig_1
+...
+Contract rig_camera:v1 through slot `cameras` (sha256: 3409…4e14)
+  One camera: a stream of its frames, and a service that sets its exposure.
+  Endpoints: `left`, `right`
+...
+$ peppy node echo camera_rig_1/cameras/left frames
+$ peppy node call camera_rig_1/cameras/left set_exposure --set seconds=0.02
+{"outcome":"completed","response":{}}
+```
+
+## Probar un nodo con endpoints con nombre [#test-a-node-with-named-endpoints]
+
+El [arnés de pruebas](/es/advanced_guides/testing/#named-endpoints) enlaza un lector o un escritor a un endpoint del nodo bajo prueba, y simula varios endpoints de un mismo productor para un consumidor.

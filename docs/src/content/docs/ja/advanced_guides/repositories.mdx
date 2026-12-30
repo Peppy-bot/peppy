@@ -1,29 +1,27 @@
 ---
 title: リポジトリ
-description: Peppy がノード、ランチャー、コントラクト、ペアリング、MCP エクスポージャーを探索する場所を管理します
+description: Peppy がノード、ランチャー、コントラクト、MCP エクスポージャーを探索する場所を管理します
 sidebar:
   order: 10
 ---
 
-リポジトリは、Peppy がノード、ランチャー、コントラクト、ペアリング、および MCP エクスポージャーをどこから探索するかを定義します。各リポジトリはルートにコミットされた [`peppy_repository.json5`](#the-repository-index) によって自身の公開内容を宣言し、`peppy repo refresh` が設定済み全リポジトリからそのインデックスを読み取ってキャッシュします。インデックス自体は [`peppy repo index`](#index-a-repository) によって生成され、ディレクトリツリーを走査して次を記録します。
+リポジトリは、Peppy がノード、ランチャー、コントラクト、および MCP エクスポージャーをどこから探索するかを定義します。各リポジトリはルートにコミットされた [`peppy_repository.json5`](#the-repository-index) によって自身の公開内容を宣言し、`peppy repo refresh` が設定済み全リポジトリからそのインデックスを読み取ってキャッシュします。インデックス自体は [`peppy repo index`](#index-a-repository) によって生成され、ディレクトリツリーを走査して次を記録します。
 
 - **ノード**（内容で識別）：ファイル名にかかわらず、本体で `peppy_schema: "node/v1"` を宣言するすべての `.json5` ファイルをノード設定として扱い、マニフェストで宣言された `name:tag` をキーとします。
 - **ランチャー**（内容で識別）：ファイル名にかかわらず、本体で `peppy_schema: "launcher/v1"` を宣言するすべての `.json5` ファイルをランチャーとして扱います。キーはファイルのステム名です（例：`openarm01_sim_teleop.json5` は `openarm01_sim_teleop` というランチャーになります）。
 - **コントラクト**（内容で識別）：ファイル名にかかわらず、本体で `peppy_schema: "contract/v1"` を宣言するすべての `.json5` ファイルをコントラクトとして扱います。コントラクトはトピック、サービス、アクションの再利用可能な宣言であり、マニフェストの `name:tag` をキーとします。ノードは `manifest.implements` で `name:tag` によりコントラクト実装を宣言します。
-- **ペアリング**（内容で識別）：ファイル名にかかわらず、本体で `peppy_schema: "pairing/v1"` を宣言するすべての `.json5` ファイルをペアリングとして扱います。ペアリングは 2 つのノードインスタンスが 1 対 1 でペアリングする 2 ロール・トピック専用のコントラクトであり、マニフェストの `name:tag` をキーとします（[ペアリング](/ja/advanced_guides/two_way_contracts/)を参照）。
 - **MCP エクスポージャー**（内容で識別）：ファイル名にかかわらず、本体で `peppy_schema: "mcp_exposure/v1"` を宣言するすべての `.json5` ファイルを MCP エクスポージャーとして扱います。キーはマニフェストの `name:tag` です。エクスポージャーはコントラクトのメンバーを選択し、安定した公開名、MCP 向けの説明文、および運用ポリシーを付与します。ランチャーが `name:tag` でエクスポージャーを列挙すると `peppy` 内蔵サーバーがそれらを提供し、[`peppy repo index --check --validate-mcp-exposures`](#check-the-exposures-a-repository-publishes) が参照先コントラクトおよびデーモンインターフェースとの整合性を検証します（[MCP エクスポージャー](/ja/advanced_guides/mcp/)を参照）。
 
-初期設定では次の 5 つのリポジトリが構成されています。
+初期設定では次の 4 つのリポジトリが構成されています。
 
 - **`nodes-hub`**（`https://github.com/Peppy-bot/nodes-hub.git`、`ref: "@{peppy-release}"`、id `1000`）：すぐ使えるノードを集めた公式コレクション。
 - **`launchers-hub`**（`https://github.com/Peppy-bot/launchers-hub.git`、`ref: "@{peppy-release}"`、id `1001`）：各ハブのノードを組み合わせたコミュニティ起動ファイル。
 - **`contracts-hub`**（`https://github.com/Peppy-bot/contracts-hub.git`、`ref: "@{peppy-release}"`、id `1002`）：ノードが `manifest.implements` で `name:tag` 参照する共有コントラクト定義。
 - **`mcp-hub`**（`https://github.com/Peppy-bot/mcp-hub.git`、`ref: "@{peppy-release}"`、id `1003`）：ランチャーが `name:tag` で指定し `peppy` 内蔵サーバーが提供する [MCP エクスポージャー](/ja/advanced_guides/mcp/)ドキュメント。
-- **`pairings-hub`**（`https://github.com/Peppy-bot/pairings-hub.git`、`ref: "@{peppy-release}"`、id `1004`）：ノードが `depends_on.pairings` で `name:tag` 参照してロールを担う共有ペアリング定義（[ペアリング](/ja/advanced_guides/two_way_contracts/)を参照）。
 
 Peppy のリリースビルドは、各デフォルトハブにおいて `peppy-release/<its version>` タグを読み取ります。たとえば Peppy `v0.32.0` は `peppy-release/v0.32.0` を読み取ります。Peppy のリリース処理はタグを打つ前にこれらのハブコミットをそのバージョンと組み合わせてテストしており、タグを移動したり削除したりすることはできません。そのためデフォルトハブの内容は別の Peppy バージョンをインストールしたときにのみ変わります。リリースバージョンを持たない Peppy ビルドはハブの `main` ブランチを読み取ります。
 
-Peppy は `repositories.json5` を新規作成する際にこれらのエントリを書き込みます。デーモンの起動でも `peppy repo init` でもファイル内の既存エントリは変更されないため、別の `ref` が設定されたデフォルトハブはその ref を読み取り続けます。お使いの Peppy バージョンとともにリリースされたハブ内容を読むように戻すには、`ref` を `"@{peppy-release}"` に設定するか、`~/.peppy/conf/repositories.json5` を削除して [`peppy repo init`](#initialize-the-defaults) でデフォルトエントリを書き直してから `peppy repo refresh` を実行してください。
+Peppy は `repositories.json5` を新規作成する際にこれらのエントリを書き込みます。デーモンの起動時と `peppy repo init` の実行時には、ファイルに不足しているデフォルトエントリが書き込まれ、以前のリリースでデフォルトだったハブが削除されます。ファイル内のその他のエントリは変更されないため、別の `ref` が設定されたデフォルトハブのエントリはその ref を読み取ります。お使いの Peppy バージョンとともにリリースされたハブ内容を読むように戻すには、`ref` を `"@{peppy-release}"` に設定するか、`~/.peppy/conf/repositories.json5` を削除して [`peppy repo init`](#initialize-the-defaults) でデフォルトエントリを書き直してから `peppy repo refresh` を実行してください。
 
 複数のリポジトリが同じ `name:tag` を提供している場合、`id` が優先度キーとなるため、デフォルトでは上記の順序で解決されます。
 
@@ -37,10 +35,9 @@ Peppy は `repositories.json5` を新規作成する際にこれらのエント�
 |------|---------|
 | `conf/repositories.json5` | スキャン対象のリポジトリ一覧 |
 | `conf/excluded_repositories.json5` | スキップするリポジトリ（またはサブディレクトリ）一覧 |
-| `cache/nodes.json5` | 全リポジトリから発見されたノードのインデックス（各ノードマニフェストが宣言するコントラクト・ペアリングリンクと説明を含む） |
+| `cache/nodes.json5` | 全リポジトリから発見されたノードのインデックス（各ノードマニフェストが宣言するコントラクトリンクと各ノードの説明を含む） |
 | `cache/launchers.json5` | 全リポジトリから発見された起動ファイルのインデックス（各ランチャーの説明を含む） |
 | `cache/contracts.json5` | 全リポジトリから発見されたコントラクト定義のインデックス（各コントラクト、メンバー、フィールドの説明を含む） |
-| `cache/pairings.json5` | 全リポジトリから発見されたペアリング定義のインデックス（各ペアリング、トピック、フィールドの説明を含む） |
 | `cache/mcp_exposures.json5` | 全リポジトリから発見された MCP エクスポージャードキュメントのインデックス |
 | `cache/repo_status.json5` | リポジトリごとの読み取り状態（最後に成功した日時と、直近の読み取りが失敗した理由） |
 
@@ -129,7 +126,7 @@ OCI 由来のノードにはローカルのソースツリーがないため、�
 peppy repo init
 ```
 
-同梱のデフォルトテンプレートと `repositories.json5` を同期します。ファイルがまだ存在しない場合はそのまま作成し、すでに存在する場合は既存エントリに触れずに不足しているデフォルトエントリだけを末尾に追加します。Peppy をアップグレードした後、デーモンを再起動せずに新しいデフォルトを取り込む際に使用します。ローカルの設定ファイルを直接操作するため、デーモンへの接続は不要です。
+同梱のデフォルトテンプレートと `repositories.json5` を同期します。ファイルがまだ存在しない場合はそのまま作成し、すでに存在する場合は不足しているデフォルトエントリを末尾に追加し、デフォルトではなくなったハブ（Peppy-bot の `pairings-hub` を指す id `1004` のエントリ）を削除します。その他のエントリは変更しません。Peppy をアップグレードした後、デーモンを再起動せずに新しいデフォルトを取り込む際に使用します。ローカルの設定ファイルを直接操作するため、デーモンへの接続は不要です。
 
 ### リポジトリ一覧を表示する [#list-repositories]
 
@@ -151,7 +148,7 @@ peppy repo list
 peppy repo search [--text] <name-regex>[:<tag-regex>][@<sha256>]
 ```
 
-インデックス済みのあらゆる項目（ノード、ランチャー、コントラクト、ペアリング、MCP エクスポージャー）を検索します。各クエリ部は非アンカーの正規表現であり、`apt search` のパターン一致と同じ挙動をします。`camera` は `rgb_camera` に一致し、`^rgb_camera$` は完全一致のみ、`cam(era)?:v[12]` は選択肢の任意の組み合わせに一致します。大文字・小文字は区別されます（区別しない場合は各部の先頭に `(?i)` を付けます）。タグ部を省略するとすべてのタグに一致します。ランチャーはタグを持たないため名前だけの検索で一致し、タグパターンを指定した場合は空文字に一致するパターンでのみヒットします（`demo:.*` は一致、`demo:v1` は不一致）。クエリの分割に `:` を使うため `[[:digit:]]` のような POSIX クラスは書けません。代わりに `[0-9]` を使用してください。`@<sha256>` を付けると公開場所を問わず完全に同じバイト列を持つコピーだけに絞り込めるため、`.*@<sha256>` でフィンガープリントだけからドキュメントを探せます。
+インデックス済みのあらゆる項目（ノード、ランチャー、コントラクト、MCP エクスポージャー）を検索します。各クエリ部は非アンカーの正規表現であり、`apt search` のパターン一致と同じ挙動をします。`camera` は `rgb_camera` に一致し、`^rgb_camera$` は完全一致のみ、`cam(era)?:v[12]` は選択肢の任意の組み合わせに一致します。大文字・小文字は区別されます（区別しない場合は各部の先頭に `(?i)` を付けます）。タグ部を省略するとすべてのタグに一致します。ランチャーはタグを持たないため名前だけの検索で一致し、タグパターンを指定した場合は空文字に一致するパターンでのみヒットします（`demo:.*` は一致、`demo:v1` は不一致）。クエリの分割に `:` を使うため `[[:digit:]]` のような POSIX クラスは書けません。代わりに `[0-9]` を使用してください。`@<sha256>` を付けると公開場所を問わず完全に同じバイト列を持つコピーだけに絞り込めるため、`.*@<sha256>` でフィンガープリントだけからドキュメントを探せます。
 
 一致したすべての識別子が説明の要約と格納場所付きで一覧表示され、パターンに完全一致する名前が先頭、その後は名前順で並びます。
 
@@ -170,7 +167,7 @@ camera
 
 `SUMMARY` 列には各ドキュメントの[説明](/ja/reference/concepts/#descriptions)の第 1 段落が表示されます。MCP エクスポージャーには説明がないため空欄になります。`SHA256` 列には [`peppy repo show`](#show-what-a-query-matches) の `PIN` セルと同様に各ドキュメントのフィンガープリントの先頭 8 文字が表示されます。`@<sha256>` クエリには 64 文字の完全なフィンガープリントを指定し、`--json` では完全なフィンガープリントが出力されます。
 
-`--text` を付けると、クエリの名前部が大文字・小文字を区別せずに説明文にもマッチするようになります（各コントラクト、ペアリング、ノード、ランチャーの段落、およびコントラクトやペアリングの各メンバー・トピック・フィールドの説明）。名前で一致した項目が先に並び、その後に説明で一致した項目が並びます。タグ部と `@<sha256>` による絞り込みは引き続き有効で、MCP エクスポージャーは名前でのみ一致します。
+`--text` を付けると、クエリの名前部が大文字・小文字を区別せずに説明文にもマッチするようになります（各コントラクト、ノード、ランチャーの段落、およびコントラクトの各メンバーと各フィールドの説明）。名前で一致した項目が先に並び、その後に説明で一致した項目が並びます。タグ部と `@<sha256>` による絞り込みは引き続き有効で、MCP エクスポージャーは名前でのみ一致します。
 
 ```sh
 peppy repo search --text gripper   # `gripper` in a name, then in a description
@@ -187,7 +184,7 @@ peppy repo show <name-regex>[:<tag-regex>][@<sha256>]
 
 [`peppy repo search`](#search-the-repositories) と同じクエリを受け取り、一致したすべての識別子の詳細レポートを検索順に出力します（`apt show` が指定パッケージごとに 1 レコード出力するのと同じ方式です）。`peppy repo show '^rgb_camera$:^v1$'` はその 1 つのコントラクトだけを報告し（各部は非アンカーで部分一致するため、アンカーを付けることで `sim_rgb_camera` などを除外できます）、`peppy repo show 'rgb_camera:v[12]'` は各バージョンをまだ誰が使っているかを一度に調べられます。
 
-レポートの冒頭では一致した識別子の各ドキュメントについて種別、リポジトリ、パス、sha256 が示され、続いてドキュメントの[説明](/ja/reference/concepts/#descriptions)全文（インデントされた各段落、さらにコントラクトなら `Members:`、ペアリングなら `Topics:` の下にメンバーごとに `<kind> <name>: <description>` の 1 行）が表示されます。コントラクトとペアリングは別の名前空間であるため、両方に公開されている識別子は両方とも 1 つのレポート内で報告されます。コントラクトまたはペアリングには、続いてノードの利用形態ごとに 1 セクションずつ出力されます：実装（`manifest.implements`）、消費（`depends_on.contracts`）、ロール参加（`depends_on.pairings`）、ロール監視（`depends_on.pairing_observers`）。各セクションは `peppy repo list` と同様にリポジトリごとにグループ化され、スロットごとに 1 行のテーブル（`NODE`、`TAG`、`ROLE`（ペアリングセクションのみ）、`SLOT`（`link_id` とカーディナリティ）、`PIN`、`PATH`（マニフェストのパス））で表示されます。ランチャーと MCP エクスポージャーには利用セクションがなく、ランチャーは公開行と説明のみ、MCP エクスポージャーは公開行のみが出力されます。端末幅を超えるテーブルは最も広い列から幅を詰め（見出し幅より狭くはしません）、収まらないセルは枠内で折り返して表示します。パイプ出力時は折り返しません。
+レポートの冒頭では一致した識別子の各ドキュメントについて種別、リポジトリ、パス、sha256 が示され、続いてドキュメントの[説明](/ja/reference/concepts/#descriptions)全文（インデントされた各段落、さらにコントラクトなら `Members:` の下にメンバーごとに `<kind> <name>: <description>` の 1 行）が表示されます。コントラクトには、続いてノードの利用形態ごとに 1 セクションずつ出力されます：実装（`manifest.implements`）と消費（`depends_on.contracts`）。各セクションは `peppy repo list` と同様にリポジトリごとにグループ化され、スロットごとに 1 行のテーブルで表示されます。列は `NODE`、`TAG`、`SLOT`（`link_id` とカーディナリティ。`implements` スロットでは、[複数のエンドポイント](/ja/advanced_guides/named_endpoints/#offer-several-endpoints)を提供するものだけがカーディナリティを表示します）、`PIN`、`PATH`（マニフェストのパス）です。ノード、ランチャー、MCP エクスポージャーには利用セクションがなく、ノードとランチャーは公開行と説明のみ、MCP エクスポージャーは公開行のみが出力されます。端末幅を超えるテーブルは最も広い列から幅を詰め（見出し幅より狭くはしません）、収まらないセルは枠内で折り返して表示します。パイプ出力時は折り返しません。
 
 ```text
 ^rgb_camera$:^v1$
@@ -218,32 +215,6 @@ Consumed by 1 indexed node
     └──────────────────┴─────┴──────────────────────┴──────────┴────────────────────────────────────────────┘
 ```
 
-**ノード**に対しては同じキャッシュを逆引きし、そのノードが宣言するペアリングスロット（`depends_on.pairings`）ごとにマニフェスト順で 1 セクションずつ、ペアリングの反対側ロールを担うスロットを持つノードを一覧表示します。タイトルにはスロット名、解決先ペアリング、このノードのロール、カーディナリティが示され、各行にはペアリングレポートと同じ列で相手側のスロットが並びます。件数はノード数なので、相補スロットを 2 つ提供するノードは 2 行を占めますが 1 ノードとして数えられます。ここに列挙されるのはペアリングとロールが一致していることを示すもの（ペアリングの要件でありキャッシュが記録している情報）であり、その 2 つで組んだスタックが実行に値するかどうかはランチャーの判断領域です（[起動ファイル](/ja/guides/launch_files/)を参照）。
-
-```text
-^sim_rgb_camera$:^v1$
-  node sim_rgb_camera:v1 published by https://github.com/Peppy-bot/nodes-hub.git (ref: @{peppy-release}, reads peppy-release/v0.32.0) at sim_rgb_camera/peppy.json5 (sha256 34d40c0140066c9055879c2d4bd022a7f665752ab834247a9ff69e4fd68a1899)
-
-    A color camera in the simulation. It needs a machine that runs the simulation.
-
-Slot engine (sim_rgb_camera_link:v1 as viewer, one) can pair with 2 indexed nodes
-  https://github.com/Peppy-bot/nodes-hub.git (ref: @{peppy-release}, reads peppy-release/v0.32.0):
-    ┌────────────┬─────┬────────┬────────────────────────────┬──────────┬────────────────────────┐
-    │ NODE       │ TAG │ ROLE   │ SLOT                       │ PIN      │ PATH                   │
-    ├────────────┼─────┼────────┼────────────────────────────┼──────────┼────────────────────────┤
-    │ sim_isaac  │ v1  │ camera │ rgb_cameras (zero_or_more) │ unpinned │ sim_isaac/peppy.json5  │
-    │ sim_mujoco │ v1  │ camera │ rgb_cameras (zero_or_more) │ unpinned │ sim_mujoco/peppy.json5 │
-    └────────────┴─────┴────────┴────────────────────────────┴──────────┴────────────────────────┘
-```
-
-相手が見つからないスロットもそのまま行を残してその旨を表示します。下限が 1 のカーディナリティを持つスロットでこれが出た場合、インデックス済みノードだけではこのノードの起動を成立させられないことを意味します。
-
-```text
-Slot engine (sim_rgb_camera_link:v1 as viewer, one): no indexed node plays the other role
-```
-
-ノードのその他のリンクにはこのセクションは出力されません。コントラクトスロットの候補はそのコントラクト自身の実装者であり `peppy repo show` 1 回で確認でき、オブザーバースロットはロールを担うのではなく他ノード同士が結ぶペアを監視するものだからです。ペアリングスロットを宣言していないノードにはセクション自体が付かず、公開行だけが結果となります。
-
 `PIN` 列は、宣言された `sha256` に対して sync がどう振る舞うかを示します。
 
 | `PIN` の値 | 意味 |
@@ -256,7 +227,7 @@ Slot engine (sim_rgb_camera_link:v1 as viewer, one): no indexed node plays the o
 
 `(shadowed by <repository>)` の意味は `peppy repo list` と同じです。より小さい `id` のリポジトリが同じ `name:tag` を提供しているため、起動時はそちらのノードへ解決され、この宣言を持っていない可能性があります。
 
-`show` も `search` と同じキャッシュを読むためデーモンは不要です。出力すべきレポートを作れないため、一致が 0 件のクエリはエラーとなります。また 1 つのリポジトリが同じ識別子を二重公開している場合も、起動が受け入れられる答えがないためエラーになります。`--json` は、`search` と同じ `query`、`matches`（各項目に `descriptions` を追加）、`excluded` に加え、`reports` を含む 1 つの JSON ドキュメントを出力します。`descriptions` は MCP エクスポージャーでは `null`、それ以外では `{ description, members }` となり、`description` は段落のリスト、`members` はコントラクトの各メンバーまたはペアリングの各トピックを `{ kind, name, description, fields }`（`fields` は `$description` を持つフィールドごとの `{ side, path, description }`）として列挙します（空のリストは省略されます）。`reports` には一致した識別子ごとに一致順で 1 件の使用レポートが入り、`implementers`、`consumers`、`participants`、`observers`、および `pairing_slots`（一致したノードが宣言するペアリングスロットごとに `link_id`、`pairing`、`role`、`cardinality`、およびそれを埋められる `peers`）を保持します。
+`show` も `search` と同じキャッシュを読むためデーモンは不要です。出力すべきレポートを作れないため、一致が 0 件のクエリはエラーとなります。また 1 つのリポジトリが同じ識別子を二重公開している場合も、起動が受け入れられる答えがないためエラーになります。`--json` は、`search` と同じ `query`、`matches`（各項目に `descriptions` を追加）、`excluded` に加え、`reports` を含む 1 つの JSON ドキュメントを出力します。`descriptions` は MCP エクスポージャーでは `null`、それ以外では `{ description, members }` となり、`description` は段落のリスト、`members` はコントラクトの各メンバーを `{ kind, name, description, fields }`（`fields` は `$description` を持つフィールドごとの `{ side, path, description }`）として列挙します（空のリストは省略されます）。`reports` には一致した識別子ごとに一致順で 1 件の使用レポートが入り、それぞれ `name`、`tag`、`implementers`、`consumers` を保持します。
 
 ### インデックスをリフレッシュする [#refresh-the-index]
 
@@ -264,7 +235,7 @@ Slot engine (sim_rgb_camera_link:v1 as viewer, one): no indexed node plays the o
 peppy repo refresh [--strict]
 ```
 
-設定済みの全リポジトリを再スキャンし、ノード、ランチャー、コントラクト、ペアリング、MCP エクスポージャーのインデックスを再構築します。別名として `peppy repo update` も受け付けます。リフレッシュ中に Peppy は次を実行します。
+設定済みの全リポジトリを再スキャンし、ノード、ランチャー、コントラクト、MCP エクスポージャーのインデックスを再構築します。別名として `peppy repo update` も受け付けます。リフレッシュ中に Peppy は次を実行します。
 
 - `repositories.json5` を読み込みます（初回実行時はデフォルト設定で自動作成します）。
 - `ref: "@{peppy-release}"` をこの Peppy が読み取る ref に解決します（リリースビルドでは `peppy-release/<version>` タグ、それ以外では `main`）。
@@ -272,12 +243,12 @@ peppy repo refresh [--strict]
 - ローカルディレクトリはそのまま読み取ります。各 git リポジトリについては `ref` が指す単一のコミットだけを depth 1 で取得します（履歴も他のブランチやタグも取得しません）。
 - 各 `oci` リポジトリについてはタグを一覧取得し、この Peppy バージョンのアーティファクトのマニフェストを読み取り、このマシンのプラットフォーム向けアーティファクトを持つコンテナノードを記録します（[OCI リポジトリ](#oci-repositories)を参照）。
 - 最大 8 リポジトリを同時に読み取るため、リフレッシュの所要時間はおおよそ最も遅いリポジトリ 1 つ分になります。
-- 各 `fs` および `git` リポジトリのコミット済み [`peppy_repository.json5`](#the-repository-index) が公開する内容を記録します：ノードとそのタグ（各ノードマニフェストが宣言するコントラクト・ペアリングリンク付き）、ランチャー（名前ごとに 1 件、タグなし）、およびコントラクト・ペアリング・MCP エクスポージャー（マニフェストの `name:tag` がキー）。このファイルを持たないリポジトリは `peppy repo index` の実行案内とともに読み取り失敗となります。
-- `peppy repo search` と `peppy repo show` が元ドキュメントを読まずに済むよう、各ノード・ランチャー・コントラクト・ペアリングの[説明](/ja/reference/concepts/#descriptions)をキャッシュに保持します。
-- 除外されたリポジトリと各読み取りの進捗をリアルタイムで報告し、全リポジトリの読み取り完了後に発見したノード、ランチャー、コントラクト、ペアリング、MCP エクスポージャーを優先度順に出力します。
-- 結果を `~/.peppy/cache/nodes.json5`、`~/.peppy/cache/launchers.json5`、`~/.peppy/cache/contracts.json5`、`~/.peppy/cache/pairings.json5`、`~/.peppy/cache/mcp_exposures.json5` にキャッシュし、リポジトリごとの読み取り状態を `~/.peppy/cache/repo_status.json5` に記録します。
+- 各 `fs` および `git` リポジトリのコミット済み [`peppy_repository.json5`](#the-repository-index) が公開する内容を記録します：ノードとそのタグ（各ノードマニフェストが宣言するコントラクトリンク付き）、ランチャー（名前ごとに 1 件、タグなし）、およびコントラクトと MCP エクスポージャー（マニフェストの `name:tag` がキー）。このファイルを持たないリポジトリは `peppy repo index` の実行案内とともに読み取り失敗となります。
+- `peppy repo search` と `peppy repo show` が元ドキュメントを読まずに済むよう、各ノード・ランチャー・コントラクトの[説明](/ja/reference/concepts/#descriptions)をキャッシュに保持します。
+- 除外されたリポジトリと各読み取りの進捗をリアルタイムで報告し、全リポジトリの読み取り完了後に発見したノード、ランチャー、コントラクト、MCP エクスポージャーを優先度順に出力します。
+- 結果を `~/.peppy/cache/nodes.json5`、`~/.peppy/cache/launchers.json5`、`~/.peppy/cache/contracts.json5`、`~/.peppy/cache/mcp_exposures.json5` にキャッシュし、リポジトリごとの読み取り状態を `~/.peppy/cache/repo_status.json5` に記録します。
 
-完了すると、たとえば `Repository refresh complete. 12 node(s), 3 launcher(s), 5 contract(s), 2 pairing(s), 1 MCP exposure(s) found.` のような要約を出力します。
+完了すると、たとえば `Repository refresh complete. 12 node(s), 3 launcher(s), 5 contract(s), 1 MCP exposure(s) found.` のような要約を出力します。
 
 説明を持たない古いキャッシュなどパースできないキャッシュをコマンドが読み込んだ場合、そのキャッシュを拒否し、キャッシュを書き直す `peppy repo update` の実行を案内します。
 
@@ -296,7 +267,7 @@ peppy repo refresh [--strict]
 リフレッシュ実行自体は成功扱いとなります。読み取れなかったリポジトリは実行を止める理由ではなく報告すべき状態であり、実行可能な処理はすべて完了しています。一度の実行で修正できるよう失敗したすべてのリポジトリを 1 つのメッセージにまとめて表示し、最後に再試行コマンドを案内します。
 
 ```text
-Repository refresh complete. 26 node(s), 4 launcher(s), 8 contract(s), 2 pairing(s), 0 MCP exposure(s) found.
+Repository refresh complete. 26 node(s), 4 launcher(s), 8 contract(s), 0 MCP exposure(s) found.
 2 of the configured repositories could not be updated. Every other repository was updated normally.
   - repository 1000 (https://github.com/Peppy-bot/nodes-hub.git (ref: @{peppy-release}, reads peppy-release/v0.32.0)) contradicts itself [conflict]: duplicate key `v1`: already declared at uvc_camera_video_reconstruction/python/peppy.json5, declared again at uvc_camera_video_reconstruction/rust/peppy.json5. Kept 18 entries from its last successful read
   - repository 1002 (https://github.com/Peppy-bot/contracts-hub.git (ref: @{peppy-release}, reads peppy-release/v0.32.0)) could not be read [unreachable]: failed to connect to github.com. Kept 8 entries from its last successful read
@@ -408,7 +379,6 @@ peppy repo exclude /home/user/projects/private-nodes
     },
   },
   contracts: { rgb_camera: { v1: { path: "cameras/rgb_camera.json5" } } },
-  pairings: { joint_link: { v1: { path: "robot/joint_link.json5" } } },
   mcp_exposures: { camera_surface: { v1: { path: "exposures/camera_surface.json5" } } },
 
   // One level deep: a launcher is identified by its file stem and carries no tag.
@@ -418,7 +388,7 @@ peppy repo exclude /home/user/projects/private-nodes
 
 手動で編集する前に押さえておくべきルールは次のとおりです。
 
-- **`path` はディレクトリではなく宣言元ファイルを指します。** ディレクトリ構造を持つのはノードだけなので、5 種別すべてで共通のルールです。
+- **`path` はディレクトリではなく宣言元ファイルを指します。** ディレクトリ構造を持つのはノードだけなので、4 種別すべてで共通のルールです。
 - **キーの重複は上書きではなくエラーになります。** メッセージには識別子と両方のファイル名が示されます。
 - **パスはリポジトリ内に収まる必要があります。** 絶対パス、`..`、`.`、連続する区切り文字、バックスラッシュ、末尾の区切り文字はすべて拒否され、シンボリックリンク経由でツリー外へ出るパスも拒否されます。
 - **ここに置くのはマッピングだけです。** 各項目のマニフェストから内容をコピーすると元データと乖離するため、一切コピーしません。
@@ -444,7 +414,26 @@ peppy repo index [PATH] --check --validate-mcp-exposures    # also validate ever
 2 node manifests claim `uvc_camera_video_reconstruction:v1`: uvc_camera_video_reconstruction/python/peppy.json5, uvc_camera_video_reconstruction/rust/peppy.json5
 ```
 
-`--check` はリポジトリに対して次の 4 点を検証し、見つかった問題をすべて一度に報告します。
+また、パスがどの項目を宣言しているのか判別できない場合も、Peppy はリポジトリを拒否します。そのまま生成するとそれらの項目がインデックスから漏れ、誰も見つけられなくなるためです。1 回の実行で、該当するすべてのパスが理由とともに一覧表示されます。
+
+```
+Peppy cannot index these paths:
+  - teleop.json5 is not valid JSON5: expected comma at line 3 column 3
+  - uvc_camera/peppy.json5 is not a valid node: Cannot parse configuration: manifest.descripton: unknown field `descripton`, expected one of `name`, `tag`, `description`, `labels`, `implements`, `depends_on` at line 3 column 40
+Correct each of them, or exclude it with a `.ignore` file if it is broken on purpose, such as a test fixture
+```
+
+対象となるのは次のものです。
+
+- `peppy_schema` がノード、ランチャー、コントラクト、または MCP エクスポージャーを示しているのに、その種別としてパースできないドキュメント。
+- 有効な JSON5 ではない、UTF-8 ではない、または `peppy_schema` が文字列ではない `.json5` ファイル。
+- 読み取れない `.json5` ファイルまたはディレクトリ。
+
+項目を宣言していない `.json5` ファイル（空のファイル、`peppy_schema` のないファイル、`peppy_schema` がこの Peppy にとって未知のファイル）はスキップされます。テストフィクスチャなど、壊れたファイルを意図的に残す場合は、リポジトリ内の [`.ignore` ファイル](#directory-pruning)で除外してください。
+
+書き込みと `--check` は同じ理由でリポジトリを拒否します。実行が拒否された場合、既存の `peppy_repository.json5` はそのまま残ります。
+
+続いて `--check` はリポジトリに対して次の 4 点を検証し、見つかった問題をすべて一度に報告します。
 
 - ツリー内のすべての項目が記載されていること（実際によく起きるミスは項目を追加してインデックス更新を忘れることで、放置すると黙って見えなくなってしまいます）。
 - 記載されたすべてのパスがリポジトリ内の実在ファイルであること。
@@ -453,7 +442,7 @@ peppy repo index [PATH] --check --validate-mcp-exposures    # also validate ever
 
 他者が参照するリポジトリではすべてのプルリクエストでこれを実行してください。衝突を引き起こした本人のブランチ上で検出することが本質であり、さもなければ翌朝フリート内の全マシンがエラーを報告し、しかもどのマシンも自分で直せない事態になります。
 
-いずれの失敗に対する対処も同じです。`peppy repo index` を再実行して結果をコミットしてください。
+インデックスとリポジトリの内容が食い違っている場合は、`peppy repo index` を再実行して結果をコミットしてください。
 
 ### リポジトリが公開するエクスポージャーを検証する [#check-the-exposures-a-repository-publishes]
 
@@ -463,7 +452,7 @@ peppy repo index [PATH] --check --validate-mcp-exposures
 
 上記の構造チェックはリポジトリ外を参照しません。一方 MCP エクスポージャードキュメント（`peppy_schema: "mcp_exposure/v1"`）は外部にあるコントラクトとも整合していなければなりません。すなわち、選択した各メンバーが想定種別でコントラクトに存在すること、各ポリシーがメンバーのメッセージフォーマットに適合すること、作者ピン `sha256` がコントラクトのバイト列と一致することが必要です。`--validate-mcp-exposures` を付けるとこの検証が追加されます。構造チェックの後にインデックス記載の全エクスポージャーを、このマシンのリポジトリキャッシュ経由で解決したコントラクトに対して検証し、すべてのエクスポージャーの全違反を一度に報告します。[デーモンインターフェース](/ja/advanced_guides/mcp/#daemon-targets)を指定するターゲットは実行中の `peppy` が提供するインターフェースに対して検証され、この `peppy` が提供していないインターフェースやタグを指定していると、提供中のタグを示してエラーになります。レポートは各エクスポージャーを識別子とパスで示すため、1 回の実行で修正すべき全箇所がわかります。
 
-この検証はキャッシュの鮮度に依存するため、キャッシュで解決できないコントラクトは通過させずそのコントラクト名を示すエラーとします。あらかじめコントラクトリポジトリを登録してリフレッシュしておいてください（`peppy repo add` の後に `peppy repo refresh`）。ハブの CI でもまさにこれを行っており、リフレッシュ用に一時デーモンを起動した後、デーモンなしでチェックを実行しています。エクスポージャースキーマを宣言しながらエクスポージャーとしてパースできないファイルは項目を宣言できずインデックスにも載らないため、見落とさずにパス名で報告されます。
+この検証はキャッシュの鮮度に依存するため、キャッシュで解決できないコントラクトは通過させずそのコントラクト名を示すエラーとします。あらかじめコントラクトリポジトリを登録してリフレッシュしておいてください（`peppy repo add` の後に `peppy repo refresh`）。ハブの CI でもまさにこれを行っており、リフレッシュ用に一時デーモンを起動した後、デーモンなしでチェックを実行しています。エクスポージャースキーマを宣言しながらエクスポージャーとしてパースできないファイルは、この検証には到達しません。構造チェックがリポジトリを拒否し、そのファイル名を示します。
 
 エクスポージャーの作成とデプロイについては[MCP エクスポージャー](/ja/advanced_guides/mcp/)を参照してください。同じキャッシュからエンドポイントが公開するカタログを確認するには `peppy mcp catalog <name:tag>` を実行します。
 
@@ -496,7 +485,7 @@ peppy node add uvc_camera:v1
 
 追加したいノードが `repositories.json5` に**登録されていない**リポジトリにある場合は、[ノードの共有](/ja/guides/sharing_nodes/)で説明している完全な git URL または HTTP アーカイブ形式を使用してください。git URL には HTTPS と SSH のどちらも使え、SSH URL（`git@host:owner/repo.git`）は[SSH 経由のプライベート git リポジトリ](#private-git-repositories-over-ssh)と同じ認証でプライベートリポジトリへ接続します。
 
-マニフェストは、どのリポジトリが提供するかとは独立に、参照するコントラクトやペアリングドキュメントの正確な内容を `sha256` フィンガープリントで固定することもできます。[コンテンツピン](/ja/advanced_guides/lockfiles/)を参照してください。
+マニフェストは、どのリポジトリが提供するかとは独立に、参照するコントラクトの正確な内容を `sha256` フィンガープリントで固定することもできます。[コンテンツピン](/ja/advanced_guides/lockfiles/)を参照してください。
 
 ## リポジトリに対して sync する [#syncing-against-repositories]
 

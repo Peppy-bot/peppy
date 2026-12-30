@@ -54,7 +54,7 @@ peppy stack launch openarm_simulation --with mujoco
 
 - **MuJoCo 模擬（MuJoCo simulation）**：執行物理運算並算繪模擬世界。
 - **機器人初始化節點（Robot initializer）**：在模擬環境中生成 OpenArm v2 模型，並在所有肢段載入完成後發出就緒訊號。
-- **主幹節點（Backbone）**：協調雙臂運作，並將左右手臂與夾爪與模擬環境配對。
+- **主幹節點（Backbone）**：協調雙臂運作，並連結至模擬環境中的每隻手臂與每個夾爪，以便對其下達指令並讀取量測到的狀態。
 - **瀏覽器控制面板（Browser control panel）**：提供用於操控機器人的網頁介面。
 
 `alpha` 是這台機器人副本的名稱，並會作為其各實例 ID 的前綴（例如 `alpha_backbone_inst`）。當堆疊準備就緒時，指令會印出 `Launch complete` 並返回。取代既有堆疊是 `launch` 的預設行為；後續可使用 `peppy stack join` 將更多[副本](/zh-hant/guides/launch_files/#copies)加入正在執行的堆疊。
@@ -115,7 +115,7 @@ peppy stack reset
 <details>
 <summary>**如果沒有正常啟動**</summary>
 
-**檢視器或控制面板無法載入。** 顯示 `Launch complete` 後，模擬環境仍需要片刻完成初始化。請稍候幾秒後執行 `peppy stack list`：所有實例在 `STATUS` 欄應顯示 `running`，在 `HEALTH` 欄應顯示 `healthy`。若要進一步檢查某個節點：
+**檢視器或控制面板無法載入。** 顯示 `Launch complete` 後，模擬環境仍需要片刻完成初始化。請稍候幾秒後執行 `peppy stack list`：所有實例在 `STATUS` 欄應顯示 `running`，在 `HEALTH` 欄應顯示 `healthy`。若要進一步檢查其中某個實例：
 
 ```sh
 peppy node info sim_mujoco:v1

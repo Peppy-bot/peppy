@@ -121,16 +121,13 @@ peppy node sync
 
 ## 预置槽位绑定 [#seeding-slots]
 
-当节点在守护进程管理下运行时，守护进程会自动注入其[配对](/zh-hans/advanced_guides/two_way_contracts/)、[生产者槽位](/zh-hans/advanced_guides/topics/#bindings-and-routing)和[观察者槽位](/zh-hans/advanced_guides/two_way_contracts/)的解析绑定。在独立模式下没有守护进程，因此需要通过 `StandaloneConfig` 手动提供这些绑定：
+当节点在守护进程管理下运行时，守护进程会自动注入其[槽位](/zh-hans/advanced_guides/topics/#bindings-and-routing)的已解析绑定。在独立模式下没有守护进程，因此需要通过 `StandaloneConfig` 手动提供这些绑定：
 
 | 构建方法 | 等效的启动器 / CLI 连线 |
 |---|---|
-| `with_peer_pin(slot, core_node, peer_id, peer_slot)` | 将 `depends_on.pairings` 槽位与对端实例配对。 |
-| `with_peer_pin_in_copy(slot, core_node, peer_id, peer_slot, copy_name)` | 与 `with_peer_pin` 相同，同时标记该对端属于某个启动器副本。 |
-| `with_bound_producer(slot, core_node, producer_id)` | 将 `depends_on.nodes` 或 `depends_on.contracts` 槽位绑定到生产者实例。 |
-| `with_bound_producer_in_copy(slot, core_node, copy_name, fragment_id)` | 与 `with_bound_producer` 相同，用于绑定副本内的生产者（解析为 `<copy_name>_<fragment_id>` 并附带副本元数据）。 |
+| `with_bound_producer(slot, core_node, producer)` | 将 `depends_on.nodes` 槽位绑定到生产者实例，或将 `depends_on.contracts` 槽位绑定到生产者实例的某个端点。端点按[链接目标](/zh-hans/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint)的形式书写，并且要写明槽位：`front_camera/camera_out`。 |
+| `with_bound_producer_in_copy(slot, core_node, copy_name, producer)` | 与 `with_bound_producer` 相同，用于绑定副本内的生产者，写法与该副本的片段中的写法一致（实例解析为 `<copy_name>_<fragment_id>` 并附带副本元数据）。 |
 | `with_vacant_producer_slot(slot)` | 将 `zero_or_one` 生产者槽位标记为有意留空（`{ vacant: "..." }`）。 |
-| `with_observed_source(slot, core_node, source_id, source_slot)` | 向 `depends_on.pairing_observers` 槽位添加一个被观察源。 |
 
 <Tabs>
   <TabItem label="Python">
@@ -138,10 +135,8 @@ peppy node sync
 standalone_config = (
     StandaloneConfig()
     .with_parameters(params)
-    .with_peer_pin("arm", "core_x", "arm_1", "controller")
-    .with_bound_producer("camera", "core_x", "front_camera")
+    .with_bound_producer("camera", "core_x", "front_camera/camera_out")
     .with_vacant_producer_slot("greeter")
-    .with_observed_source("watch", "core_x", "arm_1", "controller")
 )
 ```
   </TabItem>
@@ -149,10 +144,8 @@ standalone_config = (
 ```rust
 let standalone_config = StandaloneConfig::new()
     .with_parameters(&params)
-    .with_peer_pin("arm", "core_x", "arm_1", "controller")
-    .with_bound_producer("camera", "core_x", "front_camera")
-    .with_vacant_producer_slot("greeter")
-    .with_observed_source("watch", "core_x", "arm_1", "controller");
+    .with_bound_producer("camera", "core_x", "front_camera/camera_out")
+    .with_vacant_producer_slot("greeter");
 ```
   </TabItem>
 </Tabs>

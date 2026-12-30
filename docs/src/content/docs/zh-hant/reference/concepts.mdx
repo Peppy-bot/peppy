@@ -5,7 +5,7 @@ description: Peppy 的各項核心概念說明
 
 ## 節點（Node） [#node]
 
-**Node（節點）**是 Peppy 中最基本的運算單元，代表一個可執行的應用程式或服務，能夠提供介面（主題、服務、動作）並使用其他節點的介面。若程式碼是供多個節點作為函式呼叫，則屬於共用函式庫而非節點；請參閱[在節點與共用函式庫之間做選擇](/zh-hant/advanced_guides/node_or_library/)。
+**Node**（節點）是 Peppy 中最基本的運算單元，代表一個可執行的應用程式或服務，能夠提供介面（主題、服務、動作）並使用其他節點的介面。若程式碼是供多個節點作為函式呼叫，則屬於共用函式庫而非節點；請參閱[在節點與共用函式庫之間做選擇](/zh-hant/advanced_guides/node_or_library/)。
 
 節點是由其**設定檔**（`peppy.json5`）定義，內容包含：
 
@@ -25,8 +25,8 @@ description: Peppy 的各項核心概念說明
 | `tag` | 簡短的合約識別標籤（例如 `v1`、`donut`）。必須以 ASCII 字母開頭；允許使用字母、數字、`_`、`-`，禁止使用句點。 |
 | `description` | 以段落清單描述節點的功能與執行需求。第一段為摘要。必填；請參閱[說明欄位](#descriptions) |
 | `labels` | 選填的中繼資料標籤 |
-| `implements` | 選填的清單，列出此節點實作的合約，使其具備填補合約插槽的資格；請參閱[合約實作](/zh-hant/advanced_guides/contract_implementation/) |
-| `depends_on` | 選填的相依性宣告，分為五個清單：`nodes`、`contracts`、`daemon`、`pairings` 與 `pairing_observers`；請參閱[合約實作](/zh-hant/advanced_guides/contract_implementation/)、[常駐程式目標](/zh-hant/advanced_guides/core_node_functions/#daemon-targets)與[配對](/zh-hant/advanced_guides/two_way_contracts/) |
+| `implements` | 選填的清單，列出此節點實作的合約，使其具備填補合約插槽的資格；請參閱[合約實作](/zh-hant/advanced_guides/contract_implementation/)與[具名端點](/zh-hant/advanced_guides/named_endpoints/) |
+| `depends_on` | 選填的相依性宣告，分為三個清單：`nodes`、`contracts` 與 `daemon`；請參閱[合約實作](/zh-hant/advanced_guides/contract_implementation/)與[常駐程式目標](/zh-hant/advanced_guides/core_node_functions/#daemon-targets) |
 
 節點透過 `name:tag` 的組合進行唯一識別。
 
@@ -64,25 +64,24 @@ description: Peppy 的各項核心概念說明
 | **服務（Service）** | 用於同步呼叫的請求／回應通訊 |
 | **動作（Action）** | 支援進度回饋與取消機制的長時間執行任務 |
 
-節點可以**提供（expose）**介面讓其他節點使用，也可以**使用（consume）**來自其他節點的介面。
+節點可以**提供**（expose）介面讓其他節點使用，也可以**使用**（consume）來自其他節點的介面。
 
-在這三種基本類型之上，延伸出三種高階模式：
+在這三種基本類型之上，延伸出兩種高階模式：
 
 - [**合約實作**](/zh-hant/advanced_guides/contract_implementation/)：由獨立合約定義介面，任何實作該合約的節點皆可填入消費者的插槽。
-- [**配對（Pairing）**](/zh-hant/advanced_guides/two_way_contracts/)：兩個特定實例之間專屬的一對一雙向主題連線。
-- [**觀察者插槽**](/zh-hant/advanced_guides/two_way_contracts/)：針對既有配對其中一側進行唯讀監聽。
+- [**雙向合約**](/zh-hant/advanced_guides/two_way_contracts/)：此類合約的消費者也會向實作該合約的節點發出主題。例如手臂實作合約並發出自身的關節狀態，其控制器則發出關節指令。手臂同一時間只接受一個寫入端的指令，而記錄器可透過同一份合約讀取這兩個主題。
 
 各機制的並列比較請參閱[選擇通訊模式](/zh-hant/advanced_guides/communication_patterns/)。
 
 ## 說明欄位 [#descriptions]
 
-合約、配對、節點與啟動器皆將供人類與機器閱讀的**說明（descriptions）**直接儲存在 JSON5 檔案中。CLI 搜尋工具、檢視指令與 AI 模型皆會讀取這些欄位。
+合約、節點與啟動器皆將供人類與機器閱讀的**說明**（descriptions）直接儲存在 JSON5 檔案中。CLI 搜尋工具、檢視指令與 AI 模型皆會讀取這些欄位。
 
 | 文件或元素 | 鍵名 | 規則 |
 | --- | --- | --- |
-| 合約、配對或節點 | `manifest.description` | 必填。包含一個以上非空白段落的清單。 |
+| 合約或節點 | `manifest.description` | 必填。包含一個以上非空白段落的清單。 |
 | 啟動器 | `description`（位於根層級，因啟動器沒有資訊清單） | 必填。同為段落清單。 |
-| 合約中的主題、服務或動作，或配對中的主題 | `description`（置於 `name` 之後） | 必填。單一非空白字串。 |
+| 合約中的主題、服務或動作 | `description`（置於 `name` 之後） | 必填。單一非空白字串。 |
 | 節點直接宣告的原生介面成員（未設定 `link_id` 的 `emits` 或 `exposes`） | `description`（置於 `name` 之後） | 必填。單一非空白字串。 |
 | 訊息格式欄位 | [`$description`](/zh-hant/reference/message_format/#description-modifier)（與 `$type` 並列） | 選填。單一非空白字串。 |
 
@@ -127,7 +126,7 @@ description: Peppy 的各項核心概念說明
 驗證規則：
 
 - 缺少必填說明或內容為空白時，解析會直接失敗並回報精確的欄位路徑（例如 `manifest.description[1]: the description is blank; write what it describes` 或 ``Native entry `beat` in `topics.emits` has no `description` ``）。
-- 帶有 `link_id` 的項目（實作或使用合約、配對或生產者節點）**不可**設定 `description`；該說明歸定義文件所有。
+- 帶有 `link_id` 的項目（實作合約，或使用合約或生產者節點）**不可**設定 `description`；該說明歸定義文件所有。
 - 啟動器片段、MCP 公開設定檔與 `peppy_repository.json5` 檔案不包含文件說明（MCP 公開設定本身已各自帶有工具與資源說明）。
 - JSON5 註解僅供維護人員參考，Peppy 工具永遠不會對外顯示。
 - Peppy 永遠不會從說明文字中解析行為規則。請改用結構化欄位：[列舉](/zh-hant/reference/message_format/#enum-modifier)、[標記](/zh-hant/advanced_guides/contract_implementation/#marks)與[失敗類型](/zh-hant/advanced_guides/contract_implementation/#failure-kinds)。
@@ -137,16 +136,16 @@ description: Peppy 的各項核心概念說明
 | 工具或 API | 顯示內容 |
 | --- | --- |
 | [`peppy repo search`](/zh-hant/advanced_guides/repositories/#search-the-repositories) | 文件摘要。加上 `--text` 時會一併搜尋說明內文。 |
-| [`peppy repo show`](/zh-hant/advanced_guides/repositories/#show-what-a-query-matches) | 所有段落，外加每個合約成員或配對主題的說明。 |
+| [`peppy repo show`](/zh-hant/advanced_guides/repositories/#show-what-a-query-matches) | 所有段落，外加每個合約成員的說明。 |
 | [`peppy node info`](/zh-hant/guides/node_stack/#inspecting-a-node-with-peppy-node-info) | 節點說明的所有段落。 |
-| [`peppy node describe`](/zh-hant/advanced_guides/calling_instances/#peppy-node-describe) | 節點、其合約與配對、每個成員與每個欄位的說明。 |
+| [`peppy node describe`](/zh-hant/advanced_guides/calling_instances/#peppy-node-describe) | 節點、其合約、每個成員與每個欄位的說明。 |
 | [編解碼器 API（Codec API）](/zh-hant/advanced_guides/codec_api/#parse-a-contract) | 合約、其成員與欄位的說明。 |
 | [MCP 伺服器](/zh-hant/advanced_guides/mcp/#the-published-schemas) | 欄位的 `$description` 值會匯出為 JSON Schema 的屬性說明。 |
 | [機隊清單](/zh-hant/advanced_guides/fleet/#the-fleet-listing) | 每台機器人所釘選的合約文件，包含其說明內容。 |
 
 ## 節點實例（Node Instance） [#node-instance]
 
-**節點實例（Node Instance）**是節點的一次執行中部署，具備唯一的 ID。若實例重新啟動，Peppy 會在相同的實例 ID 下啟動新的作業系統程序。
+**節點實例**（Node Instance）是節點的一次執行中部署，具備唯一的 ID。若實例重新啟動，Peppy 會在相同的實例 ID 下啟動新的作業系統程序。
 
 每個實例皆追蹤下列資訊：
 
@@ -162,10 +161,10 @@ description: Peppy 的各項核心概念說明
 
 ## 節點堆疊（Node Stack） [#node-stack]
 
-**節點堆疊（Node Stack）**是一個有向無環圖（DAG），用於追蹤單一常駐程式上所有已註冊的節點及其相依性：
+**節點堆疊**（Node Stack）是一個有向無環圖（DAG），用於追蹤單一常駐程式上所有已註冊的節點及其相依性：
 
-- **頂點（Vertices）**為已註冊的節點。
-- **邊（Edges）**從相依節點指向其在 `depends_on.nodes` 中宣告的直接相依項目。（合約、配對與觀察者插槽是依實例繫結的，不會新增靜態 DAG 邊。）
+- **頂點**（Vertices）為已註冊的節點。
+- **邊**（Edges）從相依節點指向其在 `depends_on.nodes` 中宣告的直接相依項目。（合約插槽是依實例繫結的，不會新增靜態 DAG 邊。）
 
 ### 主要職責 [#key-responsibilities]
 
@@ -189,7 +188,7 @@ stack-list API 會以 JSON 格式回傳節點與相依邊，供程式化使用�
 
 ## 核心節點（The Core Node） [#the-core-node]
 
-**核心節點（Core Node）**即本機的 Peppy 常駐程式（`peppy service serve`），也是節點堆疊中永久存在的根節點。所有 `peppy` CLI 指令皆會與其通訊，由它負責：
+**核心節點**（Core Node）即本機的 Peppy 常駐程式（`peppy service serve`），也是節點堆疊中永久存在的根節點。所有 `peppy` CLI 指令皆會與其通訊，由它負責：
 
 - **相依性連結**：依據 `depends_on.nodes` 建立相依邊，並驗證介面相容性。
 - **堆疊管理**：建置、啟動、健康檢查、重啟與停止節點實例，且不遺留任何孤兒程序。
@@ -205,7 +204,7 @@ stack-list API 會以 JSON 格式回傳節點與相依邊，供程式化使用�
 
 ## 機隊（The fleet） [#the-fleet]
 
-**機隊（fleet）**是指堆疊中所有運作中的機器人集合，由該次啟動的核心節點負責協調。啟動中的每個[副本（copy）](/zh-hant/guides/launch_files/#copies)皆計為一台機器人（包含可控制的裝置，如智慧家電或治具）。
+**機隊**（fleet）是指堆疊中所有運作中的機器人集合，由該次啟動的核心節點負責協調。啟動中的每個[副本（copy）](/zh-hant/guides/launch_files/#copies)皆計為一台機器人（包含可控制的裝置，如智慧家電或治具）。
 
 核心節點透過 `robot_leases:v1` 常駐程式介面提供機隊協調功能（請參閱[機器人租約與停機機制](/zh-hant/advanced_guides/fleet/)）：
 

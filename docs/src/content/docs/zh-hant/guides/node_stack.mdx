@@ -6,14 +6,14 @@ sidebar:
 ---
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
-**節點堆疊（node stack）**是 Peppy 中管理所有節點及其相依關係的核心登錄處。您可以將它想像成一張有向圖，其中：
+**節點堆疊**（node stack）是 Peppy 中管理所有節點及其相依關係的核心登錄處。您可以將它想像成一張有向圖，其中：
 
-- **節點（Nodes）**是已註冊的組態，各自可擁有多個執行中的實例
-- **邊（Edges）**代表在節點清單中透過 `depends_on` 明確宣告的相依關係
+- **節點**（Nodes）是已註冊的組態，各自可擁有多個執行中的實例
+- **邊**（Edges）代表在節點清單中透過 `depends_on` 明確宣告的相依關係
 
 當您將節點加入堆疊時，Peppy 會驗證其必要相依節點是否已存在於堆疊中，且是否公開了該節點消費的每一個主題、服務與動作。允許零個繫結的插槽（`cardinality: "zero_or_one"` 或 `"zero_or_more"`）為例外情況：若不在堆疊中，Peppy 會從[儲存庫快取](/zh-hant/advanced_guides/repositories/#syncing-against-repositories)解析其介面以利程式碼產生（唯有兩處都缺少時才會失敗）。啟動時，`zero_or_one` 插槽需明確標示空缺繫結，而 `zero_or_more` 插槽可直接省略。預先驗證相依性可在任何實例啟動前即早攔截連線錯誤。
 
-堆疊根部永遠包含一個**核心節點（core node）**及其實例，負責協調所有其他節點的生命週期。您可以查詢堆疊以檢視節點間的相依關係並管理各節點實例。
+堆疊根部永遠包含一個**核心節點**（core node）及其實例，負責協調所有其他節點的生命週期。您可以查詢堆疊以檢視節點間的相依關係並管理各節點實例。
 **節點堆疊**在您的系統上以常駐程式形式運行，而 `peppy` 執行檔透過與其通訊來執行各項使用者操作。
 
 :::note
@@ -259,7 +259,7 @@ $ peppy stack list
 - **篩選單一機器**：`peppy stack list --core-node <name>`。
 - **檢查急停狀態或租約**：檢視協調節點或單機常駐程式的面板。面板會在各副本下方顯示作用中的租約，並另外列出已移除副本上的租約。若有急停狀態，會同時顯示於面板頂端與報告結尾。
 - **讀取 JSON**：使用 `peppy stack list --json`。`core_nodes` 中的每個項目都提供常駐程式識別資訊、`launch`、`reservation`、[`copies`、`copy_change`、`launch_copies`](/zh-hant/guides/launch_files/#copies)、[`halted`、`halted_by`、`leases`](/zh-hant/advanced_guides/fleet/#the-command-line)，以及其 `stack` 圖結構（`nodes`、`edges`）或 `error`。參與機器的急停與租約欄位會回報 `null`。若租約查詢失敗，這些欄位同樣為 `null`，並在圖資料旁附上 `lease_error` 且指令以非零狀態碼結束。
-- **有資料時額外顯示的面板**：`Instance endpoints`（網頁與 MCP 網址）、`Instance pairings`，以及啟動歸屬列（`Slice of launch ...`，或 `Reserved for launch ...` 連同可清除保留狀態的重置指令）。
+- **有資料時額外顯示的面板**：`Instance endpoints`（網頁與 MCP 網址），以及啟動歸屬列（`Slice of launch ...`，或 `Reserved for launch ...` 連同可清除保留狀態的重置指令）。
 - **邊界情況**：若兩個存活的常駐程式名稱衝突，會合併顯示於同一個警告面板。若某個核心節點在查詢中途消失，其餘面板仍會正常印出，消失的節點則顯示錯誤且指令以非零狀態碼結束。表格會依終端機寬度自動換行，管線傳遞時則不換行。
 
 `STAGE` 欄顯示每個節點的建置生命週期：
@@ -273,9 +273,9 @@ $ peppy stack list
 
 **`Instance bindings`** 表格為每個實例列出一筆資料（針對至少有一個實例的節點），並顯示其已解析的 `depends_on` 繫結：
 
-- **生產者插槽**（`depends_on.nodes` / `depends_on.contracts`）：顯示為 `link_id → producer`（多基數插槽依規劃順序列出所有成員；空的 `zero_or_more` 或空缺的 `zero_or_one` 插槽顯示 `(empty set)`）。
+- **生產者插槽**（`depends_on.nodes` / `depends_on.contracts`）：顯示為 `link_id → producer`，其中生產者會附上所屬核心節點，若為契約插槽則另附其端點，例如 `camera → front_camera/camera_out@robot-7`（多基數插槽依規劃順序列出所有成員；空的 `zero_or_more` 或空缺的 `zero_or_one` 插槽顯示 `(empty set)`）。
 - **常駐程式目標**（[`depends_on.daemon`](/zh-hant/advanced_guides/core_node_functions/#daemon-targets)）：自動繫結至所屬常駐程式每次啟動的實例 ID。
-- **`(none)`**：該實例沒有生產者繫結（配對與觀察者插槽會顯示於獨立的 `Instance pairings` 表格）。
+- **`(none)`**：該實例沒有生產者繫結。
 
 關於插槽規則與 `--link`，請參閱[繫結與路由](/zh-hant/advanced_guides/topics/#bindings-and-routing)。
 
@@ -288,7 +288,7 @@ $ peppy stack list
   - `running`：已啟動並正常運作中。
   - `restarting`：已結束並正在等待[重啟原則](/zh-hant/guides/launch_files/#restart-policy)的退避計時器。重啟失敗會回到 `restarting`，直到達到 `max_restarts`（或常駐程式拒絕重啟）為止，屆時實例停留在 `failed`。
   - `finished` / `failed`：正常退出（`finished`）或當機／被終止（`failed`）後的終止狀態。
-- **`HEALTH`**：執行中實例為 `healthy`、`degraded` 或 `unhealthy`；無執行中程序時（`restarting`、`finished`、`failed`）為 `-`。`degraded` 表示實例正常回應健康檢查，但有主題的發布頻率低於宣告值（請參閱[主題頻率](#topic-rates)）。
+- **`HEALTH`**：`running` 實例為 `healthy`、`not_ready`、`degraded` 或 `unhealthy`；無執行中程序時（`restarting`、`finished`、`failed`）為 `-`。`not_ready` 表示實例正常回應健康檢查，但連結到[其裝置未提供的端點](/zh-hant/advanced_guides/named_endpoints/#a-link-can-wait-for-its-endpoint)：表格下方的 `Links not ready` 區段會列出每個這類連結及其原因。`degraded` 表示實例正常回應健康檢查，但有主題的發布頻率低於宣告值（請參閱[主題頻率](#topic-rates)）。
 - **`RESTARTS`**：重啟程序成功進入 `running` 的次數。
 - **`CLOCK`**：`wall` 或模擬時脈網域（`name@core_node`）。請參閱[系統時脈](/zh-hant/advanced_guides/system_clock/)。
 
@@ -312,10 +312,10 @@ $ peppy stack list
 Flagged topics
 
   arm_inst
-    joint_state (contract arm:v1) at 31.2 Hz, declared 100 Hz
+    joint_state (contract arm:v1) on state_out at 31.2 Hz, declared 100 Hz
 ```
 
-實例絕不會因 `degraded` 而被終止或重啟：主題頻率與健康檢查彼此獨立，若實例不回應健康檢查，無論主題頻率為何皆會顯示為 `unhealthy`。[`peppy node info`](#inspecting-a-node-with-peppy-node-info) 會顯示相同的健康狀態，並在該實例底下為每個低於頻率的主題列出一行 `below rate:`。`peppy stack list --json` 會在每個實例中提供 `health`（`healthy`、`degraded`、`unhealthy`，無程序時為 `null`）、僅代表健康檢查結果的 `healthy`，以及 `flagged_topics`（各含 `topic`、`declared_hz` 與 `measured_hz`）。
+實例絕不會因 `degraded` 而被終止或重啟：主題頻率與健康檢查彼此獨立，若實例不回應健康檢查，無論主題頻率為何皆會顯示為 `unhealthy`。[`peppy node info`](#inspecting-a-node-with-peppy-node-info) 會顯示相同的健康狀態，並在該實例底下為每個低於頻率的主題列出一行 `below rate:`。`peppy stack list --json` 會在每個實例中提供 `health`（`healthy`、`not_ready`、`degraded` 或 `unhealthy`，無程序時為 `null`）、僅代表健康檢查結果的 `healthy`、`unready_links`（各含 `link_id` 與 `reason`），以及 `flagged_topics`（各含 `topic`、`declared_hz` 與 `measured_hz`）。
 
 [`peppy stack topics`](/zh-hant/advanced_guides/stack_topics/) 可顯示堆疊中所有主題的頻率、遺失數與傳遞延遲，而[堆疊主題](/zh-hant/advanced_guides/stack_topics/#a-topic-below-its-declared-rate)說明了標記主題的判定規則。
 
@@ -420,7 +420,7 @@ Config SHA256: 67505086f8ac099d0861cb5dfa539b1c8c3c9354ad90ed7713a5147c7cb43342
 - 處於 `failed` 的實例若因達到上限而停止重啟，會附加 ``attempt N refused: max_restarts M reached, failed starts included``；若常駐程式拒絕再次啟動則附加 `attempt N refused`（原因記錄於堆疊日誌）。
 - 所有曾退出的實例都會附上最後退出原因（例如 `last exit: exit code 1`、`last exit: signal 9 (SIGKILL)` 或 `last exit: killed after 60 s without an answered health check`），或啟動失敗的原因。
 
-`Description` 區段位於基本資訊之後，依終端機寬度自動換行印出 `manifest.description` 的每一個段落。`Exposed Interfaces` 依據 `peppy.json5` 彙整節點發布的主題、服務與動作；消費介面會列於獨立的 `Consumed Interfaces` 區段，而 `Dependencies` 區段列出它們所經由的插槽（`link_id`）。若節點宣告了參數，也會顯示 `Parameters` 區段；若設定了標籤或容器區塊，則在 `Node Information` 下加上 `Labels:` 或 `Container:` 行；空白項目會自動省略，如同上方範例。在 `Emitted Topics` 下，原生主題（由節點於自家 `peppy.json5` 宣告格式的主題）會標示其 QoS（如上方的 `message_stream`）。若原生主題會為較晚加入的訂閱者保留最新訊息，亦會標示保留設定，例如 `  - robot_mode (qos: Reliable, retention: latest 3)`。[由合約支援](/zh-hant/advanced_guides/contract_implementation/)或[由配對支援](/zh-hant/advanced_guides/two_way_contracts/)的主題則會標示其插槽而非 QoS，例如 `  - video_stream (via implements slot: cam)`。其 QoS 來自合約或配對；合約支援的主題依合約決定保留設定，而配對支援的主題一律僅限即時傳遞。`Config SHA256` 是送入 peppygen 時設定檔的指紋，`peppy node add` 便是比對這個值來拒絕過期快照並提示您執行 `peppy node sync`。
+`Description` 區段位於基本資訊之後，依終端機寬度自動換行印出 `manifest.description` 的每一個段落。`Exposed Interfaces` 依據 `peppy.json5` 彙整節點發布的主題、服務與動作；消費介面會列於獨立的 `Consumed Interfaces` 區段，而 `Dependencies` 區段列出它們所經由的插槽（`link_id`）。若節點宣告了參數，也會顯示 `Parameters` 區段；若設定了標籤或容器區塊，則在 `Node Information` 下加上 `Labels:` 或 `Container:` 行；空白項目會自動省略，如同上方範例。在 `Emitted Topics` 下，原生主題（由節點於自家 `peppy.json5` 宣告格式的主題）會標示其 QoS（如上方的 `message_stream`）。若原生主題會為較晚加入的訂閱者保留最新訊息，亦會標示保留設定，例如 `  - robot_mode (qos: Reliable, retention: latest 3)`。[由契約支援](/zh-hant/advanced_guides/contract_implementation/)的主題則會標示其插槽而非 QoS，例如 `  - video_stream (via implements slot: cam)`。其 QoS 與保留設定皆來自契約。`Config SHA256` 是送入 peppygen 時設定檔的指紋，`peppy node add` 便是比對這個值來拒絕過期快照並提示您執行 `peppy node sync`。
 
 宣告了 [`execution.endpoints`](/zh-hant/guides/first_node/#serving-a-page-or-an-mcp-endpoint) 的節點實例，會在實例列底下以 `label (kind)  url` 的格式逐行列出每一個端點網址：
 
@@ -453,7 +453,7 @@ peppy node call camera_inst camera.set_brightness --set value=12
 peppy node stop <instance-id>
 ```
 
-這只會停止 `hello_world:v1` 節點的**單一實例**，節點本身仍留在節點堆疊中。`peppy node stop` 也能清除處於 `finished`、`failed` 或 `restarting` 狀態的實例，並中止[重啟原則](/zh-hant/guides/launch_files/#restart-policy)正在重新啟動中的實例；進行中的首次啟動則會先被拒絕，直到啟動完成為止。
+這只會停止 `hello_world:v1` 節點的**單一實例**，節點本身仍留在節點堆疊中。`peppy node stop` 也能清除處於 `finished`、`failed` 或 `restarting` 狀態的實例，並中止[重啟原則](/zh-hant/guides/launch_files/#restart-policy)正在重新啟動中的實例；若實例的首次啟動仍在進行中，停止請求會被拒絕，直到啟動完成為止。
 
 停止是一個**先優雅後強制**的操作，指令會阻塞直到實例程序確實結束：
 

@@ -16,9 +16,9 @@ Cubre **ambas** formas en que un nodo puede depender de otro:
   emparejadas con el `manifest.implements` de un productor), representadas con una flecha gruesa `➔`.
   Consulta [Implementación de contratos](/es/advanced_guides/contract_implementation/).
 
-Los topics respaldados por [ranuras de emparejamiento o de observador](/es/advanced_guides/two_way_contracts/)
-(`depends_on.pairings` / `depends_on.pairing_observers`) no se someten a benchmark:
-esas aristas no producen filas.
+Cada fila es una interfaz que un nodo consume a través de una de sus ranuras
+`depends_on`. Los comandos que un nodo emite a través de una ranura de un
+[contrato bidireccional](/es/advanced_guides/two_way_contracts/) no producen filas.
 
 El informe cubre la porción de la pila de un solo demonio: el objetivo de benchmark va dirigido a un
 único demonio y enumera únicamente su propia pila de nodos. En un lanzamiento federado,
@@ -85,7 +85,7 @@ Synthetic probes: handler-free round-trips, schema-sized payloads (200 samples/i
 ```
 
 - **edge**: la dependencia, distribuida en tres líneas: el **consumidor**, luego la
-  flecha de tipo + **productor**, y por último la `/interfaz` consumida (nombre del topic, servicio o
+  flecha de tipo + **productor**, y por último la `/interface` consumida (nombre del topic, servicio o
   acción). `→` es una arista directa `depends_on.nodes`; `➔` es una resuelta
   mediante implementación de contratos (la columna `note` indica el contrato).
 - **binding**: la vinculación de dependencia (`link_id`) a través de la cual se midió esta arista.
@@ -140,7 +140,7 @@ Los servicios y las acciones se miden únicamente con sondas **por diseño**: cr
 
 ### Tamaño de la carga útil [#payload-sizing]
 
-Las filas de sonda anotan la carga útil que midieron con el formato `payload solicitud → respuesta`
+Las filas de sonda anotan la carga útil que midieron con el formato `payload request → response`
 (por ejemplo `payload 32B → 16B`), dimensionada a partir del esquema de mensaje de la
 interfaz. El lado de respuesta de una fila `node-probe` se dimensiona según el esquema de mensaje del
 **topic** (un topic no tiene tramo de solicitud, por lo que su lado de solicitud indica `0B`):

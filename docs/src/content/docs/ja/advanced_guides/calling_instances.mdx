@@ -8,8 +8,10 @@ sidebar:
 3 つの CLI コマンドを使うと、コードを書かずにターミナルやスクリプトから実行中の任意のノードインスタンスを直接検査・操作できます。
 
 - `peppy node describe <instance>`: すべてのインターフェース、説明、メッセージ形式を表示します。
-- `peppy node call <instance> <member>`: サービスまたはアクションを呼び出し、JSON 出力と構造化された終了コードを返します。
-- `peppy node echo <instance> <topic>`: Ctrl+C を押すまでトピックメッセージを JSON Lines 形式でストリーミング表示します。
+- `peppy node call <target> <member>`: サービスまたはアクションを呼び出し、JSON 出力と構造化された終了コードを返します。
+- `peppy node echo <target> <topic>`: Ctrl+C を押すまでトピックメッセージを JSON Lines 形式でストリーミング表示します。
+
+`<target>` は[リンクのターゲット](/ja/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint)と同じ書式で指定します。インスタンス ID のみ、インスタンス ID に `implements` スロットの 1 つを付けた形（例：`backbone_inst/left_arm`）、またはスロットの名前付きエンドポイントの 1 つまで付けた形（例：`camera_rig_1/cameras/left`）のいずれかです。メンバーが複数のスロットにある場合や、そのスロットが名前付きエンドポイントを提供している場合を除き、インスタンス ID だけで十分です。インスタンス ID だけでは足りない場合は、選択できるスロットとエンドポイントがエラーに表示されます。
 
 ローカルではなくリモートのデーモンを対象にする場合は `--core-node <name>` を指定してください。
 
@@ -18,19 +20,18 @@ sidebar:
 これらのコマンドは、ディスク上のソースファイルではなく、ノード追加時にデーモンが保存した**ピン留め済みドキュメント**を読み取ります。
 
 - ノードの `peppy.json5` マニフェスト（`refine` による配列長の上書きを含む）。
-- そのマニフェストが参照するすべてのコントラクトおよびペアリングドキュメント（コード生成時に使用された正確なバイト列、`name`、`tag`、`sha256` 付き）。ドキュメントの編集内容を反映するにはノードを再追加してください。
+- そのマニフェストが参照するすべてのコントラクト（コード生成時に使用された正確なバイト列、`name`、`tag`、`sha256` 付き）。ドキュメントの編集内容を反映するにはノードを再追加してください。
 
-これにより、インスタンス上で公開されているすべてのインターフェースにアクセスできます：実装したコントラクトメンバー（`manifest.implements`）、ノード固有のネイティブメンバー（`link_id` なし）、および[ペアリング](/ja/advanced_guides/two_way_contracts/)スロットを通じて送出されるトピックです。
+これにより、インスタンス上で公開されているすべてのインターフェースにアクセスできます：実装したコントラクトメンバー（`manifest.implements`）と、ノード固有のネイティブメンバー（`link_id` なし）です。
 
 ## メンバーの指定方法 [#naming-a-member]
 
 | メンバーの定義元 | 完全名 | 例 |
 | --- | --- | --- |
 | 実装されたコントラクト | `<slot>.<member>` | `motion.move_arm` |
-| 送出されるペアリングトピック | `<slot>.<topic>` | `controller.joint_states` |
 | ノード固有のネイティブメンバー | `<member>` | `set_depth_gain` |
 
-該当する種別の中で短い名前が一意に定まる場合は `<slot>.` を省略できます（`call` はサービスとアクションを検索し、`echo` はトピックを検索します）。同じ完全名を持つサービスとアクションがある場合は、`--kind service` または `--kind action` で区別してください。
+ターゲットがスロットを指定している場合、または該当する種別の中で短い名前が一意に定まる場合は `<slot>.` を省略できます（`call` はサービスとアクションを検索し、`echo` はトピックを検索します）。同じ完全名を持つサービスとアクションがある場合は、`--kind service` または `--kind action` で区別してください。
 
 ## `peppy node describe` [#peppy-node-describe]
 
@@ -79,6 +80,18 @@ Contract limb_motion:v1 through slot `motion` (sha256: d2d4…e307)
     }
     failure kind unreachable: No plan to the target
 
+Contract arm_link:v1 through slot `joints` (sha256: dbfa…d07c)
+  An arm that follows commanded joint positions: one node at a time commands the joints, and the arm gives the state of its joints to every consumer.
+
+  topic joints.joint_states (qos: SensorData)
+    The measured position of each joint of the arm.
+    message: {
+      positions: {
+        $type: "array",
+        $items: "f64"
+      }
+    }
+
 Own members of arm:v1
   service set_gain
     Set the gain of the joint controllers, and give the gain that the arm applied.
@@ -88,21 +101,9 @@ Own members of arm:v1
     response: {
       current_value: "i32"
     }
-
-Pairing arm_link:v1 through slot `controller`, role `arm` (sha256: dbfa…d07c)
-  The link between one controller and one arm: the controller commands the joints of the arm, and the arm gives back the state of its joints.
-
-  topic controller.joint_states (qos: SensorData)
-    The measured position of each joint of the arm.
-    message: {
-      positions: {
-        $type: "array",
-        $items: "f64"
-      }
-    }
 ```
 
-先頭行に続けてノードの[説明](/ja/reference/concepts/#descriptions)が表示され、各コントラクトおよびペアリングの見出しの後にそれぞれの説明が段落ごとに表示されます。各メンバーには `call` や `echo` に渡す完全名、説明、フィールドの `$description` を含むメッセージ形式、およびコントラクトに定義された[失敗種別](/ja/advanced_guides/actions/#how-a-goal-ends)が表示されます。どのメンバーも Peppy の組み込み失敗種別を返すことができますが、一覧では重複して表示されません。説明文はターミナル幅に合わせて折り返されます。`--json` を付けるとプログラム向けに同じ情報を 1 つの JSON ドキュメントとして出力し、ノード・各コントラクト・各ペアリングには段落リストの `description`、各メンバーには `description` が含まれます。
+先頭行に続けてノードの[説明](/ja/reference/concepts/#descriptions)が表示され、各コントラクトの見出しの後にそのコントラクトの説明が段落ごとに表示されます。[名前付きエンドポイント](/ja/advanced_guides/named_endpoints/)を提供するスロットには、その時点で提供しているエンドポイントを示す `Endpoints:` 行が表示されます（例：``Endpoints: `left`, `right` ``）。各メンバーには `call` や `echo` に渡す完全名、説明、フィールドの `$description` を含むメッセージ形式、およびコントラクトの[失敗種別](/ja/advanced_guides/actions/#how-a-goal-ends)のうちそのメンバーが列挙しているものが表示されます。どのメンバーも Peppy の組み込み失敗種別を返すことができますが、一覧では重複して表示されません。説明文はターミナル幅に合わせて折り返されます。`--json` を付けるとプログラム向けに同じ情報を 1 つの JSON ドキュメントとして出力し、ノードと各コントラクトには段落リストの `description`、各メンバーには `description` が含まれます。
 
 ## `peppy node call` [#peppy-node-call]
 
@@ -172,10 +173,7 @@ peppy node echo arm_inst limb_states
 {"joints":[0.11,0.2,0.3]}
 ```
 
-パブリッシュされたトピックメッセージを、Ctrl+C が押されるまで 1 メッセージ 1 行の JSON として出力します（終了コード `0`）。ランチャースロットを必要とせず、トピックキーによって直接サブスクライブします。
-
-- **コントラクトトピックまたは独自トピック**：そのインスタンスからストリーミング受信します（トピックが `retention` を使用している場合は保持されたメッセージを先に再生します）。
-- **ペアリングトピック**：そのスロット上のすべてのアクティブなペアを観測します（インスタンスがペアリングされるまでは何も出力しません）。
+パブリッシュされたトピックメッセージを、Ctrl+C が押されるまで 1 メッセージ 1 行の JSON として出力します（終了コード `0`）。ランチャースロットを必要とせず、トピックキーによって直接サブスクライブします。`retention` を使用するトピックでは、保持されたメッセージが先に出力されます。
 
 スキーマ検証に失敗したメッセージは標準エラー出力に警告を出力します。標準出力が閉じられた場合（例：`| head -n 5`）は終了コード `0` で正常終了します。ターミナルや後段パイプの処理が遅くてもパブリッシャーが詰まることはなく、未読の古いメッセージが破棄されて追従します。
 

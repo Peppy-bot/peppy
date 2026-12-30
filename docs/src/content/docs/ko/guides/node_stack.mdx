@@ -6,14 +6,14 @@ sidebar:
 ---
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
-**노드 스택(node stack)**은 Peppy에서 모든 노드와 노드 간의 관계를 관리하는 중앙 레지스트리입니다. 다음과 같은 방향성 그래프로 이해할 수 있습니다:
+**노드 스택**(node stack)은 Peppy에서 모든 노드와 노드 간의 관계를 관리하는 중앙 레지스트리입니다. 다음과 같은 방향성 그래프로 이해할 수 있습니다:
 
-- **노드(Nodes)**는 여러 실행 인스턴스를 가질 수 있는 등록된 설정입니다.
-- **간선(Edges)**은 노드 매니페스트의 `depends_on`으로 선언된 명시적 의존성을 나타냅니다.
+- **노드**(Nodes)는 여러 실행 인스턴스를 가질 수 있는 등록된 설정입니다.
+- **간선**(Edges)은 노드 매니페스트의 `depends_on`으로 선언된 명시적 의존성을 나타냅니다.
 
 스택에 노드를 추가하면 Peppy는 필수 의존성이 이미 스택에 존재하며 해당 노드가 소비하는 모든 토픽, 서비스, 액션을 공개하고 있는지 검증합니다. 바인딩 0개를 허용하는 슬롯(`cardinality: "zero_or_one"` 또는 `"zero_or_more"`)은 예외로, 스택에 없더라도 Peppy가 [리포지토리 캐시](/ko/advanced_guides/repositories/#syncing-against-repositories)에서 인터페이스를 해석해 코드 생성이 성공하도록 합니다(둘 다 없을 때만 실패합니다). 실행 시점에는 `zero_or_one` 슬롯에 명시적인 공석(vacant) 바인딩이 필요하고, `zero_or_more` 슬롯은 생략할 수 있습니다. 의존성을 사전에 검증함으로써 인스턴스가 시작되기 전에 연결 오류를 잡아낼 수 있습니다.
 
-스택의 루트에는 항상 **코어 노드(core node)**와 그 인스턴스가 자리하며, 다른 모든 노드의 생명주기를 조율합니다. 스택을 조회해 어떤 노드가 어떤 노드에 의존하는지 확인하고 노드 인스턴스를 관리할 수 있습니다.
+스택의 루트에는 항상 **코어 노드**(core node)와 그 인스턴스가 자리하며, 다른 모든 노드의 생명주기를 조율합니다. 스택을 조회해 어떤 노드가 어떤 노드에 의존하는지 확인하고 노드 인스턴스를 관리할 수 있습니다.
 **노드 스택**은 시스템에서 데몬으로 실행되며, `peppy` 바이너리가 이 데몬과 통신해 사용자 작업을 수행합니다.
 
 :::note
@@ -259,7 +259,7 @@ $ peppy stack list
 - **특정 머신만 필터링**: `peppy stack list --core-node <name>`.
 - **정지(halt) 또는 리스(lease) 확인**: 코디네이터나 단독 데몬의 패널에서 확인합니다. 활성 리스는 해당 복사본 아래에 표시되며 제거된 복사본에 남아 있는 리스는 별도로 표시됩니다. 정지 상태는 패널 상단과 보고서 끝에 표시됩니다.
 - **JSON 읽기**: `peppy stack list --json`을 사용합니다. `core_nodes`의 각 항목은 데몬의 식별 정보, `launch`, `reservation`, [`copies`, `copy_change`, `launch_copies`](/ko/guides/launch_files/#copies), [`halted`, `halted_by`, `leases`](/ko/advanced_guides/fleet/#the-command-line), 그리고 `stack` 그래프(`nodes`, `edges`) 또는 `error`를 포함합니다. 참여자 데몬은 정지 및 리스 필드에 `null`을 보고합니다. 리스 조회가 실패한 경우에도 이 필드는 `null`로 남고 그래프와 함께 `lease_error`를 보고하며 명령은 0이 아닌 코드로 종료합니다.
-- **해당 항목이 있을 때만 표시되는 추가 패널**: `Instance endpoints`(웹 페이지 및 MCP URL), `Instance pairings`, 그리고 실행 소유권 줄(`Slice of launch ...`, 또는 `Reserved for launch ...`와 이를 해제하는 reset 명령).
+- **해당 항목이 있을 때만 표시되는 추가 패널**: `Instance endpoints`(웹 페이지 및 MCP URL)와 실행 소유권 줄(`Slice of launch ...`, 또는 `Reserved for launch ...`와 이를 해제하는 reset 명령).
 - **예외 상황**: 실행 중인 두 데몬의 이름이 충돌하면 하나의 경고 패널로 묶어 표시합니다. 조회 도중 코어 노드가 사라지면 나머지 패널은 그대로 출력하고 사라진 코어 노드에는 오류를 표시한 뒤 0이 아닌 코드로 종료합니다. 표는 터미널 너비에 맞춰 자동으로 줄바꿈되며 파이프로 연결할 때는 줄바꿈하지 않습니다.
 
 `STAGE` 열은 각 노드의 빌드 생명주기를 나타냅니다:
@@ -273,9 +273,9 @@ $ peppy stack list
 
 **`Instance bindings`** 표는 인스턴스당 한 행씩(인스턴스가 하나 이상인 노드에 대해) 해석된 `depends_on` 바인딩을 보여 줍니다:
 
-- **프로듀서 슬롯**(`depends_on.nodes` / `depends_on.contracts`): `link_id → producer` 형식으로 표시됩니다(다중 카디널리티 슬롯은 계획 순서대로 모든 멤버를 나열하며, 비어 있는 `zero_or_more` 또는 공석 `zero_or_one` 슬롯은 `(empty set)`으로 표시됩니다).
+- **프로듀서 슬롯**(`depends_on.nodes` / `depends_on.contracts`): `link_id → producer` 형식으로 표시됩니다. 프로듀서에는 코어 노드가 함께 표시되고, 컨트랙트 슬롯에서는 엔드포인트도 표시됩니다(예: `camera → front_camera/camera_out@robot-7`). 다중 카디널리티 슬롯은 계획 순서대로 모든 멤버를 나열하며, 비어 있는 `zero_or_more` 또는 공석 `zero_or_one` 슬롯은 `(empty set)`으로 표시됩니다.
 - **데몬 대상**([`depends_on.daemon`](/ko/advanced_guides/core_node_functions/#daemon-targets)): 호스팅 데몬의 부팅별 인스턴스 ID에 자동으로 바인딩됩니다.
-- **`(none)`**: 프로듀서 바인딩이 없습니다(페어링 및 옵저버 슬롯은 별도의 `Instance pairings` 표에 나타납니다).
+- **`(none)`**: 인스턴스에 프로듀서 바인딩이 없습니다.
 
 슬롯 규칙과 `--link`에 대해서는 [바인딩과 라우팅](/ko/advanced_guides/topics/#bindings-and-routing)을 참고하세요.
 
@@ -288,7 +288,7 @@ $ peppy stack list
   - `running`: 시작이 완료되어 활성 상태입니다.
   - `restarting`: 프로세스가 종료되어 [재시작 정책](/ko/guides/launch_files/#restart-policy)의 백오프 타이머를 기다리는 중입니다. 재시작에 실패하면 `max_restarts`에 도달하거나 데몬이 재시작을 거부할 때까지 다시 `restarting`으로 돌아가며, 그 이후에는 `failed` 상태로 남습니다.
   - `finished` / `failed`: 정상 종료(`finished`) 또는 충돌/강제 종료(`failed`) 후의 종료 상태입니다.
-- **`HEALTH`**: `running` 인스턴스의 경우 `healthy`, `degraded`, 또는 `unhealthy`이며, 실행 중인 프로세스가 없을 때(`restarting`, `finished`, `failed`)는 `-`입니다. `degraded` 인스턴스는 헬스 체크에는 응답하지만 선언된 발행률보다 낮게 토픽을 발행하고 있음을 뜻합니다([토픽 발행률](#topic-rates) 참고).
+- **`HEALTH`**: `running` 인스턴스의 경우 `healthy`, `not_ready`, `degraded`, 또는 `unhealthy`이며, 실행 중인 프로세스가 없을 때(`restarting`, `finished`, `failed`)는 `-`입니다. `not_ready` 인스턴스는 헬스 체크에는 응답하지만 [디바이스가 제공하지 않는 엔드포인트](/ko/advanced_guides/named_endpoints/#a-link-can-wait-for-its-endpoint)에 연결되어 있음을 뜻하며, 표 아래의 `Links not ready` 섹션에 그러한 링크가 각각 사유와 함께 표시됩니다. `degraded` 인스턴스는 헬스 체크에는 응답하지만 선언된 발행률보다 낮게 토픽을 발행하고 있음을 뜻합니다([토픽 발행률](#topic-rates) 참고).
 - **`RESTARTS`**: 재시작된 프로세스가 `running` 상태에 도달한 횟수입니다.
 - **`CLOCK`**: `wall` 또는 시뮬레이션 도메인(`name@core_node`)입니다. [시스템 클록](/ko/advanced_guides/system_clock/)을 참고하세요.
 
@@ -312,10 +312,10 @@ $ peppy stack list
 Flagged topics
 
   arm_inst
-    joint_state (contract arm:v1) at 31.2 Hz, declared 100 Hz
+    joint_state (contract arm:v1) on state_out at 31.2 Hz, declared 100 Hz
 ```
 
-`degraded` 인스턴스는 이 때문에 강제 종료되거나 재시작되지 않습니다. 토픽 발행률과 헬스 체크는 별개이며, 헬스 체크에 응답하지 않는 인스턴스는 토픽 상태와 무관하게 `unhealthy`로 표시됩니다. [`peppy node info`](#inspecting-a-node-with-peppy-node-info)도 같은 헬스 상태를 보여 주며, 해당 토픽마다 인스턴스 아래에 `below rate:` 줄을 한 줄씩 출력합니다. `peppy stack list --json`은 각 인스턴스에 대해 헬스 체크 결과만 나타내는 `healthy` 옆에 `health`(`healthy`, `degraded`, `unhealthy`, 프로세스가 없으면 `null`)와 각 항목이 `topic`, `declared_hz`, `measured_hz`를 갖는 `flagged_topics`를 함께 제공합니다.
+`degraded` 인스턴스는 이 때문에 강제 종료되거나 재시작되지 않습니다. 토픽 발행률과 헬스 체크는 별개이며, 헬스 체크에 응답하지 않는 인스턴스는 토픽 상태와 무관하게 `unhealthy`로 표시됩니다. [`peppy node info`](#inspecting-a-node-with-peppy-node-info)도 같은 헬스 상태를 보여 주며, 해당 토픽마다 인스턴스 아래에 `below rate:` 줄을 한 줄씩 출력합니다. `peppy stack list --json`은 각 인스턴스에 대해 `health`(`healthy`, `not_ready`, `degraded`, `unhealthy`, 프로세스가 없으면 `null`)를 제공하며, 이와 함께 헬스 체크 결과만 나타내는 `healthy`, 각 항목이 `link_id`와 `reason`을 갖는 `unready_links`, 각 항목이 `topic`, `declared_hz`, `measured_hz`를 갖는 `flagged_topics`도 제공합니다.
 
 [`peppy stack topics`](/ko/advanced_guides/stack_topics/)는 스택의 모든 토픽에 대해 발행률, 손실, 전달 지연 시간을 보여 주며, 토픽에 플래그가 붙는 규칙은 [스택 토픽](/ko/advanced_guides/stack_topics/#a-topic-below-its-declared-rate)에서 설명합니다.
 
@@ -420,7 +420,7 @@ Config SHA256: 67505086f8ac099d0861cb5dfa539b1c8c3c9354ad90ed7713a5147c7cb43342
 - `failed` 상태인 인스턴스는 상한에 도달해 재시작이 중단된 경우 ``attempt N refused: max_restarts M reached, failed starts included``를, 데몬이 재시작을 거부한 경우 `attempt N refused`를 표시합니다(사유는 스택 로그에 기록됩니다).
 - 종료된 적이 있는 모든 인스턴스는 `last exit: exit code 1`, `last exit: signal 9 (SIGKILL)`, `last exit: killed after 60 s without an answered health check` 같은 마지막 종료 이유나 시작 실패 원인을 덧붙입니다.
 
-`Description` 섹션은 노드 기본 정보 바로 아래에 `manifest.description`의 각 단락을 터미널 너비에 맞춰 출력합니다. `Exposed Interfaces`는 `peppy.json5`에 따라 노드가 공개하는 토픽, 서비스, 액션을 요약하며, 소비하는 인터페이스는 별도의 `Consumed Interfaces` 섹션에, 이를 연결하는 슬롯(`link_id`)은 `Dependencies` 섹션에 표시됩니다. 파라미터가 있는 노드에는 `Parameters` 섹션도 추가되며, 레이블이나 컨테이너 블록이 있으면 `Node Information` 아래에 `Labels:` 또는 `Container:` 줄이 붙습니다. 위 예시처럼 비어 있는 항목은 생략됩니다. `Emitted Topics` 아래에서 네이티브 토픽(노드가 자신의 `peppy.json5`에 형식을 직접 선언한 토픽)은 위의 `message_stream`처럼 QoS를 표시합니다. 나중에 합류하는 구독자를 위해 최신 메시지를 보존하는 네이티브 토픽은 `  - robot_mode (qos: Reliable, retention: latest 3)`처럼 보존 설정도 함께 표시합니다. [컨트랙트 기반](/ko/advanced_guides/contract_implementation/) 또는 [페어링 기반](/ko/advanced_guides/two_way_contracts/) 토픽은 QoS 대신 슬롯 이름을 표시합니다(예: `  - video_stream (via implements slot: cam)`). 이 토픽들의 QoS는 컨트랙트나 페어링에서 가져오며, 컨트랙트 기반 토픽은 보존 설정도 컨트랙트를 따르고 페어링 기반 토픽은 항상 실시간 전용입니다. `Config SHA256`은 peppygen에 전달된 설정의 핑거프린트로, `peppy node add`가 오래된 스냅샷을 거부하고 `peppy node sync` 실행을 안내할 때 비교하는 값입니다.
+`Description` 섹션은 노드 기본 정보 바로 아래에 `manifest.description`의 각 단락을 터미널 너비에 맞춰 출력합니다. `Exposed Interfaces`는 `peppy.json5`에 따라 노드가 공개하는 토픽, 서비스, 액션을 요약하며, 소비하는 인터페이스는 별도의 `Consumed Interfaces` 섹션에, 이를 연결하는 슬롯(`link_id`)은 `Dependencies` 섹션에 표시됩니다. 파라미터가 있는 노드에는 `Parameters` 섹션도 추가되며, 레이블이나 컨테이너 블록이 있으면 `Node Information` 아래에 `Labels:` 또는 `Container:` 줄이 붙습니다. 위 예시처럼 비어 있는 항목은 생략됩니다. `Emitted Topics` 아래에서 네이티브 토픽(노드가 자신의 `peppy.json5`에 형식을 직접 선언한 토픽)은 위의 `message_stream`처럼 QoS를 표시합니다. 나중에 합류하는 구독자를 위해 최신 메시지를 보존하는 네이티브 토픽은 `  - robot_mode (qos: Reliable, retention: latest 3)`처럼 보존 설정도 함께 표시합니다. [컨트랙트 기반](/ko/advanced_guides/contract_implementation/) 토픽은 QoS 대신 슬롯 이름을 표시합니다(예: `  - video_stream (via implements slot: cam)`). 이 토픽의 QoS와 보존 설정은 컨트랙트에서 가져옵니다. `Config SHA256`은 peppygen에 전달된 설정의 핑거프린트로, `peppy node add`가 오래된 스냅샷을 거부하고 `peppy node sync` 실행을 안내할 때 비교하는 값입니다.
 
 [`execution.endpoints`](/ko/guides/first_node/#serving-a-page-or-an-mcp-endpoint)를 선언한 노드의 인스턴스는 해당 인스턴스 줄 아래에 URL당 한 줄씩 `label (kind)  url` 형식으로 각 엔드포인트를 나열합니다:
 

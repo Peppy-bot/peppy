@@ -6,7 +6,7 @@ sidebar:
 ---
 
 `message_format`은 [토픽](/ko/advanced_guides/topics/), [서비스](/ko/advanced_guides/services/), [액션](/ko/advanced_guides/actions/)을 통해 노드 간에 주고받는 메시지의 구조를 정의합니다.
-필드 이름과 스키마 타입의 매핑으로 구성됩니다. 고유(native) 인터페이스 항목은 `peppy.json5` 안에 인라인으로 선언하며, 컨트랙트나 페어링 문서의 `link_id`를 참조하는 항목은 해당 문서에서 동일한 문법으로 정의된 형식을 가져옵니다. 이러한 참조 항목에 인라인 `message_format`을 작성하면 파싱 시 거부됩니다. 대신 참조 항목에서는 `refine` 블록을 통해 문서에 가변 길이로 남아 있는 배열의 길이를 고정할 수 있습니다([컨트랙트의 제네릭 배열 구체화](/ko/advanced_guides/contract_implementation/#refining-the-contracts-generic-arrays) 참고).
+필드 이름과 스키마 타입의 매핑으로 구성됩니다. 고유(native) 인터페이스 항목은 `peppy.json5` 안에 인라인으로 선언하며, `link_id`로 컨트랙트를 참조하는 항목은 해당 컨트랙트 문서에서 동일한 문법으로 정의된 형식을 가져옵니다. 이러한 참조 항목에 인라인 `message_format`을 작성하면 파싱 시 거부됩니다. 대신 참조 항목에서는 `refine` 블록을 통해 문서에 가변 길이로 남아 있는 배열의 길이를 고정할 수 있습니다([컨트랙트의 제네릭 배열 구체화](/ko/advanced_guides/contract_implementation/#refining-the-contracts-generic-arrays) 참고).
 
 ```json5
 message_format: {

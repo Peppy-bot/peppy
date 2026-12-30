@@ -146,7 +146,7 @@ Because an OCI-sourced node has no local source tree:
 peppy repo init
 ```
 
-Syncs `repositories.json5` with the bundled default template. If the file does not yet exist it is created verbatim; otherwise any missing default entries are appended without touching your existing entries. Use this after upgrading Peppy to pick up new defaults without having to restart the daemon. The command operates directly on the local config file; no daemon connection is required.
+Syncs `repositories.json5` with the bundled default template. If the file does not yet exist it is created verbatim; otherwise any missing default entries are appended, and a hub that is no longer a default (the entry with id `1004` that points to the Peppy-bot `pairings-hub`) is removed. The command changes no other entry. Use this after upgrading Peppy to pick up new defaults without having to restart the daemon. The command operates directly on the local config file; no daemon connection is required.
 
 ### List repositories
 
@@ -414,7 +414,7 @@ state two answers to the same question.
 
 Rules worth knowing before you hand-edit one:
 
-- **`path` names the declaring file, not a directory.** One rule across all five kinds, since only
+- **`path` names the declaring file, not a directory.** One rule across all four kinds, since only
   nodes are directory-shaped.
 - **A repeated key is an error**, not a last-one-wins overwrite. The message names the identity and
   both files.

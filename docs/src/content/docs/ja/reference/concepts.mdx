@@ -13,7 +13,7 @@ description: Peppy における各種コンセプト
 - **マニフェスト（Manifest）**: ノードの識別情報と説明
 - **実行（Execution）**: ノードのビルドコマンドおよび実行コマンドと、受け取るパラメーター
 - **インターフェース（Interfaces）**: ノードが公開および利用するインターフェース（任意。インターフェースを持たないノードでは省略します）
-- **フレームワーク（Framework）**: 再起動ポリシーなど、Peppy がすべてのノードに対して同じ方法で解釈する設定（任意）
+- **フレームワーク（Framework）**: 再起動ポリシー。Peppy がすべてのノードに対して同じ方法で解釈する設定です（任意）
 
 ### マニフェスト [#manifest]
 
@@ -25,8 +25,8 @@ description: Peppy における各種コンセプト
 | `tag` | 短いコントラクト識別子（例：`v1`、`donut`）。先頭は ASCII 英字でなければならず、使用できる文字は英字、数字、`_`、`-` です。ドットは禁止されています。 |
 | `description` | ノードの機能および実行に必要な要件を段落のリストで記述します。最初の段落が概要になります。必須項目です。詳しくは[説明](#descriptions)を参照してください。 |
 | `labels` | 任意のメタデータラベル |
-| `implements` | このノードが実装するコントラクトの任意リスト。指定することでコントラクトスロットに割り当て可能になります。詳しくは[コントラクト実装](/ja/advanced_guides/contract_implementation/)を参照してください。 |
-| `depends_on` | 任意の依存関係宣言。`nodes`、`contracts`、`daemon`、`pairings`、`pairing_observers` の 5 つのリストで構成されます。詳しくは[コントラクト実装](/ja/advanced_guides/contract_implementation/)、[デーモンターゲット](/ja/advanced_guides/core_node_functions/#daemon-targets)、[ペアリング](/ja/advanced_guides/two_way_contracts/)を参照してください。 |
+| `implements` | このノードが実装するコントラクトの任意リスト。指定することでコントラクトスロットに割り当て可能になります。詳しくは[コントラクト実装](/ja/advanced_guides/contract_implementation/)と[名前付きエンドポイント](/ja/advanced_guides/named_endpoints/)を参照してください。 |
+| `depends_on` | 任意の依存関係宣言。`nodes`、`contracts`、`daemon` の 3 つのリストで構成されます。詳しくは[コントラクト実装](/ja/advanced_guides/contract_implementation/)と[デーモンターゲット](/ja/advanced_guides/core_node_functions/#daemon-targets)を参照してください。 |
 
 ノードは `name:tag` の組み合わせによって一意に識別されます。
 
@@ -64,29 +64,28 @@ description: Peppy における各種コンセプト
 | **サービス（Service）** | 同期的な呼び出し向けのリクエスト／レスポンス型通信 |
 | **アクション（Action）** | 進捗フィードバックとキャンセルに対応した長時間実行タスク |
 
-ノードはインターフェースを**公開（expose）**して他のノードから利用できるようにしたり、他のノードが公開するインターフェースを**利用（consume）**したりできます。
+ノードはインターフェースを**公開**（expose）して他のノードから利用できるようにしたり、他のノードが公開するインターフェースを**利用**（consume）したりできます。
 
-これらを基盤として、さらに 3 つの高レベルパターンが構築されています。
+これらを基盤として、さらに 2 つの高レベルパターンが構築されています。
 
 - [**コントラクト実装**](/ja/advanced_guides/contract_implementation/): 独立したコントラクトでインターフェースを定義し、そのコントラクトを実装する任意のノードをコンシューマーのスロットに割り当てられます。
-- [**ペアリング**](/ja/advanced_guides/two_way_contracts/): 特定の 2 つのインスタンス間で確立する排他的な 1 対 1 の双方向トピック接続です。
-- [**オブザーバースロット**](/ja/advanced_guides/two_way_contracts/): 既存のペアリングの片側を読み取り専用で監視するタップです。
+- [**双方向コントラクト**](/ja/advanced_guides/two_way_contracts/): コンシューマーの側からも、コントラクトを実装するノードへトピックを発行するコントラクトです。たとえば、アームはコントラクトを実装して関節の状態を発行し、そのコントローラーは関節へのコマンドを発行します。アームは一度に 1 つのライターからのみコマンドを受け取り、レコーダーは同じコントラクトを通じて両方のトピックを読み取ります。
 
 各パターンの比較については[通信パターンの選び方](/ja/advanced_guides/communication_patterns/)を参照してください。
 
 ## 説明 [#descriptions]
 
-コントラクト、ペアリング、ノード、ランチャーは、人間にも機械にも読み取れる**説明（description）**を JSON5 ファイル内に直接保持します。CLI の検索ツール、検査コマンド、AI モデルはいずれもこれらのフィールドを読み取ります。
+コントラクト、ノード、ランチャーは、人間にも機械にも読み取れる**説明**（description）を JSON5 ファイル内に直接保持します。CLI の検索ツール、検査コマンド、AI モデルはいずれもこれらのフィールドを読み取ります。
 
 | ドキュメントまたは要素 | キー | ルール |
 | --- | --- | --- |
-| コントラクト、ペアリング、ノード | `manifest.description` | 必須。空でない段落のリスト（1 つ以上）。 |
+| コントラクトまたはノード | `manifest.description` | 必須。空でない段落のリスト（1 つ以上）。 |
 | ランチャー | `description`（ランチャーにはマニフェストがないためルートに配置） | 必須。同様に段落のリスト。 |
-| コントラクト内のトピック、サービス、アクション、またはペアリング内のトピック | `description`（`name` の後） | 必須。空でない単一の文字列。 |
+| コントラクト内のトピック、サービス、アクション | `description`（`name` の後） | 必須。空でない単一の文字列。 |
 | ノードが直接宣言するネイティブメンバー（`link_id` を持たない `emits` または `exposes`） | `description`（`name` の後） | 必須。空でない単一の文字列。 |
 | メッセージ形式のフィールド | [`$description`](/ja/reference/message_format/#description-modifier)（`$type` と並列） | 任意。空でない単一の文字列。 |
 
-ドキュメントの最初の段落が**概要（summary）**となり、`peppy repo search` で表示されます。ノードやランチャーの場合は、実行に必要なハードウェアやランタイム（GPU、USB デバイス、シミュレーターなど）も含めてください。アクションの場合は、ゴール、フィードバック、結果を説明してください。
+ドキュメントの最初の段落が**概要**（summary）となり、`peppy repo search` で表示されます。ノードやランチャーの場合は、実行に必要なハードウェアやランタイム（GPU、USB デバイス、シミュレーターなど）も含めてください。アクションの場合は、ゴール、フィードバック、結果を説明してください。
 
 ```json5
 // gripper/peppy.json5
@@ -127,7 +126,7 @@ description: Peppy における各種コンセプト
 検証ルール：
 
 - 必須の説明が欠落している場合や空白のみの場合は、正確なフィールドパスを示してパースに失敗します（例：`manifest.description[1]: the description is blank; write what it describes` や ``Native entry `beat` in `topics.emits` has no `description` ``）。
-- `link_id` を持つエントリ（コントラクト、ペアリング、またはプロデューサーノードを実装または利用するエントリ）では `description` を設定しては**なりません**。説明の所有権は定義元のドキュメントにあります。
+- `link_id` を持つエントリ（コントラクトを実装するエントリ、またはコントラクトやプロデューサーノードを利用するエントリ）では `description` を設定しては**なりません**。説明の所有権は定義元のドキュメントにあります。
 - ランチャーフラグメント、MCP エクスポージャー、`peppy_repository.json5` ファイルにはドキュメント単位の説明はありません（MCP エクスポージャーはツールやリソースごとの説明を個別に持ちます）。
 - JSON5 のコメントは保守担当者向けであり、Peppy ツールには一切表示されません。
 - Peppy が説明テキストから動作ルールを解析することはありません。動作ルールには構造化フィールドを使用してください：[enum](/ja/reference/message_format/#enum-modifier)、[マーク](/ja/advanced_guides/contract_implementation/#marks)、[失敗種別](/ja/advanced_guides/contract_implementation/#failure-kinds)。
@@ -137,9 +136,9 @@ description: Peppy における各種コンセプト
 | ツールまたは API | 表示内容 |
 | --- | --- |
 | [`peppy repo search`](/ja/advanced_guides/repositories/#search-the-repositories) | ドキュメントの概要。`--text` を指定すると説明文の内部も検索対象になります。 |
-| [`peppy repo show`](/ja/advanced_guides/repositories/#show-what-a-query-matches) | すべての段落と、コントラクトの各メンバーやペアリングの各トピックの説明。 |
+| [`peppy repo show`](/ja/advanced_guides/repositories/#show-what-a-query-matches) | すべての段落と、コントラクトの各メンバーの説明。 |
 | [`peppy node info`](/ja/guides/node_stack/#inspecting-a-node-with-peppy-node-info) | ノード説明のすべての段落。 |
-| [`peppy node describe`](/ja/advanced_guides/calling_instances/#peppy-node-describe) | ノード、そのコントラクトやペアリング、すべてのメンバー、およびすべてのフィールドの説明。 |
+| [`peppy node describe`](/ja/advanced_guides/calling_instances/#peppy-node-describe) | ノード、そのコントラクト、すべてのメンバー、およびすべてのフィールドの説明。 |
 | [Codec API](/ja/advanced_guides/codec_api/#parse-a-contract) | コントラクト、そのメンバー、およびフィールドの説明。 |
 | [MCP サーバー](/ja/advanced_guides/mcp/#the-published-schemas) | フィールドの `$description` 値が JSON Schema のプロパティ `description` として公開されます。 |
 | [フリート一覧](/ja/advanced_guides/fleet/#the-fleet-listing) | 各ロボットにピン留めされたコントラクトドキュメントとその説明。 |
@@ -164,8 +163,8 @@ description: Peppy における各種コンセプト
 
 **ノードスタック**（Node Stack）は、デーモン上に登録されたすべてのノードとその依存関係を追跡する有向非巡回グラフ（DAG）です。
 
-- **頂点（Vertices）**は登録済みのノードです。
-- **辺（Edges）**は、依存側ノードから `depends_on.nodes` で宣言された直接の依存先ノードへ向かいます。（コントラクトスロット、ペアリングスロット、オブザーバースロットはインスタンス単位でバインドされるため、静的な DAG 辺は追加しません。）
+- **頂点**（Vertices）は登録済みのノードです。
+- **辺**（Edges）は、依存側ノードから `depends_on.nodes` で宣言された直接の依存先ノードへ向かいます。（コントラクトスロットはインスタンス単位でバインドされるため、静的な DAG 辺は追加しません。）
 
 ### 主な役割 [#key-responsibilities]
 

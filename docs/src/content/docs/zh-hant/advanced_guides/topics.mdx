@@ -13,13 +13,13 @@ import optionalReceiverRust from '../../guides/snippets/rust/optional_receiver/s
 import optionalReceiverPythonConfig from '../../guides/snippets/python/optional_receiver/peppy.json5?raw';
 import optionalReceiverPython from '../../guides/snippets/python/optional_receiver/src/optional_receiver/__main__.py?raw';
 
-主題（Topics）在節點之間實作**發佈／訂閱（publish-subscribe）**通訊模式。
-節點透過*發佈（emit）*主題來送出訊息，其他節點則*訂閱（consume）*該主題以接收訊息。
+主題（Topics）在節點之間實作**發佈／訂閱**（publish-subscribe）通訊模式。
+節點透過*發佈*（emit）主題來送出訊息，其他節點則*訂閱*（consume）該主題以接收訊息。
 
 主題適用於持續且單向的資料串流，例如感測器讀值、攝影機影格、狀態更新，或任何隨時間持續流動的資訊。
 多個消費者可以同時監聽同一個主題。
 
-主題同時也是兩種高階建構機制的基礎：[合約實作](/zh-hant/advanced_guides/contract_implementation/)（由獨立的合約文件定義主題合約，供生產者實作）以及[配對](/zh-hant/advanced_guides/two_way_contracts/)（兩個節點實例透過雙角色合約進行一對一雙向主題交換）。如需所有機制的並列決策比較，請參閱[選擇通訊模式](/zh-hant/advanced_guides/communication_patterns/)。
+主題同時也是兩種高階建構機制的基礎：[合約實作](/zh-hant/advanced_guides/contract_implementation/)（由獨立的合約文件定義主題合約，供生產者實作）以及[雙向合約](/zh-hant/advanced_guides/two_way_contracts/)（消費者也會發佈主題，例如指令，並送往它所連結的唯一一個生產者）。如需所有機制的並列決策比較，請參閱[選擇通訊模式](/zh-hant/advanced_guides/communication_patterns/)。
 
 ## 發佈主題 [#emitting-a-topic]
 
@@ -135,7 +135,7 @@ import optionalReceiverPython from '../../guides/snippets/python/optional_receiv
 }
 ```
 
-宣告頻率不會改變節點發佈訊息的方式：實際節奏仍由節點程式碼控制，而 `rate_hz` 是供常駐程式檢核的承諾。每個節點都會統計自身發佈與接收之各主題的訊息數，當某主題的實際發佈頻率低於宣告頻率的 75% 時，常駐程式會將其標示為異常，該實例在 `peppy stack list` 中將顯示為 `degraded`。[`peppy stack topics`](/zh-hant/advanced_guides/stack_topics/) 會顯示每個主題的頻率、遺失與傳遞延遲（無論是否宣告頻率）；[堆疊主題監控](/zh-hant/advanced_guides/stack_topics/#declaring-the-rate-of-a-topic)則說明其他可宣告頻率的位置：合約、配對與啟動器。
+宣告頻率不會改變節點發佈訊息的方式：實際節奏仍由節點程式碼控制，而 `rate_hz` 是供常駐程式檢核的承諾。每個節點都會統計自身發佈與接收之各主題的訊息數，當某主題的實際發佈頻率低於宣告頻率的 75% 時，常駐程式會將其標示為異常，該實例在 `peppy stack list` 中將顯示為 `degraded`。[`peppy stack topics`](/zh-hant/advanced_guides/stack_topics/) 會顯示每個主題的頻率、遺失與傳遞延遲（無論是否宣告頻率）；[堆疊主題監控](/zh-hant/advanced_guides/stack_topics/#declaring-the-rate-of-a-topic)則說明其他可宣告頻率的位置：合約與啟動器。
 
 ### 保留最新值 [#retaining-the-latest-value]
 
@@ -182,7 +182,7 @@ interfaces: {
 - **依生產者獨立且存於記憶體中**：每個生產者實例只要程序仍在運作（即使已釋放發佈者控點），就會保留自身的最新訊息。首次發佈前不會保留任何內容，跨重啟亦不會保留；需要比生產者更長壽的數值請改用[資料存放區](/zh-hant/advanced_guides/datastore/)。
 - **順序與重新連線**：較晚訂閱的消費者會依發佈順序先收到保留訊息，接著收到即時更新（若傳輸中的即時訊息搶先抵達，較舊的保留訊息會被略過；跨機器排序仰賴各機時鐘誤差在 500 ms 以內）。短暫斷線重連後，仍在保留緩衝區內的漏接訊息會自動重播，且不會重複已讀取的訊息。生產者重新進入動態插槽時會再次重播其保留訊息。
 - **QoS 與記憶體**：保留訊息沿用主題的 `qos_profile`（`reliable`／`critical` 於壅塞時阻塞；`standard`／`sensor_data` 可能丟棄）。若酬載體積龐大，請保持較小的保留筆數，因為生產者與消費者雙方都會在記憶體中緩衝至少該數量的訊息，且新訂閱會擷取兩次保留歷史（分別在啟動時與發現生產者時）。若重視訊息時效性，請在酬載內附帶時間戳記。
-- **不適用保留機制的範圍**：[配對](/zh-hant/advanced_guides/two_way_contracts/)主題、配對觀察者、[動作](/zh-hant/advanced_guides/actions/)回饋與 [MCP 資源](/zh-hant/advanced_guides/mcp/)一律為純即時。
+- **不適用保留機制的範圍**：消費者在[雙向合約](/zh-hant/advanced_guides/two_way_contracts/)中發佈的主題、[動作](/zh-hant/advanced_guides/actions/)回饋與 [MCP 資源](/zh-hant/advanced_guides/mcp/)一律為純即時。
 
 :::caution
 請僅將保留機制用於**狀態**，切勿用於**事件或指令**。保留的指令會對每個較晚加入的訂閱者或重新連線的消費者重播，導致指令重複執行。
@@ -525,9 +525,7 @@ pub fn bound_members(node_runner: &crate::NodeRunner) -> Vec<BoundMember>;
 
 Python 以對應的函式名稱與型別標註呈現相同區分：`one` 插槽產生 `bound_producer(node_runner) -> peppylib.ProducerRef`，`zero_or_one` 插槽產生 `bound_producer(node_runner) -> Optional[peppylib.ProducerRef]`，多基數插槽則產生 `bound_producers(node_runner) -> List[peppylib.ProducerRef]`（`one_or_more` 保證永不為空）以及 `bound_members(node_runner) -> List[peppylib.BoundMember]`。
 
-`one_or_more` 或 `zero_or_more` 插槽中的每個成員皆為一個 `BoundMember`：其 `producer` 即插槽訂閱用來標記訊息的 `ProducerRef`，而 `copy` 則代表該生產者實例所屬的[副本（copy）](/zh-hant/guides/launch_files/#copies)；若實例是由啟動器部署於任何副本之外，則為 `None`。`copy` 帶有副本的 `name` 與副本片段中所寫的 `instance_id`（即該實例在副本內的名稱）。同時持有來自多個副本成員的節點，可依 `copy.name` 分組並以 `copy.instance_id` 識別副本內的個別實例；需要對特定成員發起呼叫時，則將其 `producer` 傳入插槽的服務或動作呼叫。`peppy stack list` 會在每個成員旁印出所屬副本（`alpha_arm_inst@cn-robot [copy alpha]`）。
-
-[觀察者插槽](/zh-hant/advanced_guides/two_way_contracts/)亦依照自身基數，以相同的四種型別規則為其 `source()`／`sources()` 存取函式定型。
+`one_or_more` 或 `zero_or_more` 插槽中的每個成員皆為一個 `BoundMember`：其 `producer` 即插槽訂閱用來標記訊息的 `ProducerRef`，而 `copy` 則代表該生產者實例所屬的[副本（copy）](/zh-hant/guides/launch_files/#copies)；若實例是由啟動器檔案部署於任何副本之外，則為 `None`。對於為某個副本提供的[具名端點](/zh-hant/advanced_guides/named_endpoints/#the-parts-of-a-robot)（例如 `simulation_inst/rgb_cameras/alpha.wrist_left`），即使提供該端點的實例在任何副本之外執行，`copy` 仍是該副本。`copy` 帶有副本的 `name` 與副本片段中所寫的 `instance_id`（即該實例在副本內的名稱）；對於這類端點，`instance_id` 則是部件的名稱（`wrist_left`）。同時持有來自多個副本成員的節點，可依 `copy.name` 分組並以 `copy.instance_id` 識別副本內的個別實例；需要對特定成員發起呼叫時，則將其 `producer` 傳入插槽的服務或動作呼叫。`peppy stack list` 會在每個成員旁印出所屬副本（`alpha_arm_inst@cn-robot [copy alpha]`）。
 
 所有共用相同 `link_id` 的模組皆會以相同順序回傳相同集合。該集合完全由部署繫結決定：生產者斷線不會縮小集合、不會觸發探索，也不會自動重新繫結。在 `one_or_more` 或 `zero_or_more` 插槽上，當[副本加入或移除](/zh-hant/guides/launch_files/#copies)時，部署會在節點執行期間動態更新該集合，因此存取函式會回傳呼叫當下的最新集合，`subscribe` 也會同步跟進。由此，基數變更會在消費端節點的編譯時期直接顯現：存取函式的型別隨之改變，所有依賴舊保證的呼叫點都必須重新檢視。此設計乃刻意為之，因為改變基數本質上屬於對節點語意的修改。
 
@@ -696,7 +694,7 @@ fn main() -> Result<()> {
 
 ## 繫結與路由 [#bindings-and-routing]
 
-路由完全由**消費者端主導**。生產者無條件發佈訊息，且完全不感知繫結關係；唯有消費者的 `depends_on` 插槽與填入該插槽的應用程式繫結，能決定哪個生產者實例會送達哪個插槽。（[配對](/zh-hant/advanced_guides/two_way_contracts/)主題是唯一例外：配對插槽是依據實例啟動時透過 `--link` 建立的配對本身來路由，而非一般繫結。）
+路由完全由**消費者端主導**。生產者無條件發佈訊息，且完全不感知繫結關係；唯有消費者的 `depends_on` 插槽與填入該插槽的應用程式繫結，能決定哪個生產者實例會送達哪個插槽。（[雙向合約](/zh-hant/advanced_guides/two_way_contracts/)的指令是唯一例外：其發佈者會指明每則訊息要送往的那一個裝置。）
 
 繫結的形式為 `KEY: VALUE`，其中 `KEY` 是消費者在 `depends_on` 中宣告的 `link_id`，`VALUE` 則指定此插槽的目標生產者實例。每個已繫結目標都會建立一條從該生產者實例通往消費者插槽的私有單向通道：多基數插槽會展開為 N 條共用同一個 `link_id`、由應用程式明確選定的獨立繫結邊。插槽接受的目標數量由其宣告的[基數](#dependency-cardinality)決定；系統沒有萬用字元備援，也不進行探索，只有明確繫結的生產者會生效。
 
@@ -724,7 +722,7 @@ peppy node run --link uvc_camera@my-camera-instance web_video_stream:v1
 
 ### 相依基數 [#dependency-cardinality]
 
-每個 `depends_on.contracts`、`depends_on.nodes`、`depends_on.pairing_observers` 與 `depends_on.pairings` 項目皆可宣告 `cardinality`，用以限制應用程式可繫結至該插槽的來源數量：前兩者對應生產者，第三者對應[受觀察的配對](/zh-hant/advanced_guides/two_way_contracts/)，第四者則對應[配對組](/zh-hant/advanced_guides/two_way_contracts/)。
+每個 `depends_on.contracts` 與 `depends_on.nodes` 項目皆可宣告 `cardinality`，用以限制應用程式可繫結至該插槽的生產者數量。
 
 ```json5
 depends_on: {
@@ -734,14 +732,14 @@ depends_on: {
 }
 ```
 
-| 基數            | 合法的唯一目標數 | 適用的插槽種類                 | 省略繫結時                                       | 副本加入與移除時 |
-| --------------- | ---------------- | ------------------------------ | ------------------------------------------------ | ---------------- |
-| `one` / 省略    | 恰好 1 個        | 生產者、觀察者、參與者         | 錯誤                                             | 不變 |
-| `zero_or_one`   | 0 或 1 個        | 生產者、觀察者、參與者         | 錯誤：須連結目標，或明確寫為 `{ vacant: "<why>" }` | 不變（副本配對進入的參與者插槽除外） |
-| `one_or_more`   | 1 個以上         | 生產者、觀察者、參與者         | 錯誤                                             | 動態增減 |
-| `zero_or_more`  | 0 個以上         | 生產者、觀察者、參與者         | 空集合                                           | 動態增減 |
+| 基數            | 合法的唯一目標數 | 省略繫結時                                       | 副本加入與移除時 |
+| --------------- | ---------------- | ------------------------------------------------ | ---------------- |
+| `one` / 省略    | 恰好 1 個        | 錯誤                                             | 不變             |
+| `zero_or_one`   | 0 或 1 個        | 錯誤：須連結目標，或明確寫為 `{ vacant: "<why>" }` | 不變             |
+| `one_or_more`   | 1 個以上         | 錯誤                                             | 動態增減         |
+| `zero_or_more`  | 0 個以上         | 空集合                                           | 動態增減         |
 
-`zero_or_one` 是唯一允許宣告[空缺（vacancy）](/zh-hant/guides/launch_files/#links-optional)的基數，適用於生產者插槽、觀察者插槽與參與者插槽：其空狀態必須明確寫出而非省略，如此未提及的插槽依然會觸發錯誤，系統也能明確區分「這組設備刻意沒有此元件」與「撰寫啟動器的人忘了填寫」。
+`zero_or_one` 是唯一允許宣告[空缺（vacancy）](/zh-hant/guides/launch_files/#links-optional)的基數：其空狀態必須明確寫出而非省略，如此未提及的插槽依然會觸發錯誤，系統也能明確區分「這組設備刻意沒有此元件」與「撰寫啟動器的人忘了填寫」。
 
 繫結值的格式必須符合插槽的基數。純量插槽（`one` 或 `zero_or_one`）僅接受單一字串，如上所示。`one_or_more` 或 `zero_or_more` 插槽則接受實例 ID 的**陣列**；對於 `zero_or_more`，空陣列 `[]` 為合法定義，效果等同完全省略該繫結：
 
@@ -757,20 +755,18 @@ links: {
 peppy node run --link camera@front_camera --link camera@rear_camera web_video_stream:v1
 ```
 
-各類插槽在執行時期的基數行為如下：
+實例 ID 是目標的簡短形式。合約插槽的目標還可以指定該實例的某個插槽，以及該插槽的其中一個端點，例如 `camera_rig_1/cameras/left`，因此單一插槽可以連結同一個實例的兩台攝影機。請參閱[具名端點](/zh-hant/advanced_guides/named_endpoints/)。
 
-- **生產者插槽（`nodes`／`contracts`）**：基數約束的是*計畫中*的已繫結集合，而非執行時期的存活狀態。生產者當機絕不會縮小集合或觸發探索。在 `one_or_more`／`zero_or_more` 插槽上，集合僅會在[副本加入或移除](/zh-hant/guides/launch_files/#copies)時變動（移除操作會拒絕使 `one_or_more` 插槽變成空集合）。
-- **觀察者插槽**：同樣會隨副本加入／移除動態增減，並附帶常駐程式傳來的各成員即時存活狀態更新。
-- **配對參與者插槽**：以作用中的配對組數計算；隨加入而增加，並在任一端停止時減少（因此執行時期讀取到的配對數可能暫時低於啟動下限）。
+基數約束的是*計畫中*的已繫結集合，而非執行時期的存活狀態。生產者當機絕不會縮小集合或觸發探索。在 `one_or_more`／`zero_or_more` 插槽上，集合僅會在[副本加入或移除](/zh-hant/guides/launch_files/#copies)時變動（移除操作會拒絕使 `one_or_more` 插槽變成空集合）。
 
 產生的存取函式將基數直接編碼於函式名稱與回傳型別中（因此變更基數會在每個呼叫點顯現為編譯／型別變動）：
 
-| 基數 | 生產者插槽存取函式 | 觀察者插槽存取函式 |
-|---|---|---|
-| `one` | `bound_producer()` -> `ProducerRef` | `source()` -> `ObservedSource` |
-| `zero_or_one` | `bound_producer()` -> `Option<ProducerRef>` | `source()` -> `Option<ObservedSource>` |
-| `one_or_more` | `bound_producers()` -> 非空集合（`first()` 不會失敗） | `sources()` -> 非空集合 |
-| `zero_or_more` | `bound_producers()` -> 清單（可能為空） | `sources()` -> 清單（可能為空） |
+| 基數 | 存取函式 |
+|---|---|
+| `one` | `bound_producer()` -> `ProducerRef` |
+| `zero_or_one` | `bound_producer()` -> `Option<ProducerRef>` |
+| `one_or_more` | `bound_producers()` -> 非空集合（`first()` 不會失敗） |
+| `zero_or_more` | `bound_producers()` -> 清單（可能為空） |
 
 對於空插槽（宣告為空缺的 `zero_or_one` 或未繫結的 `zero_or_more`），`subscribe()` 只會靜默等待至節點停止而不產出任何訊息。針對[服務](/zh-hant/advanced_guides/services/)與[動作](/zh-hant/advanced_guides/actions/)，呼叫端一律須從插槽的已繫結集合中選定單一目標。
 
@@ -873,9 +869,9 @@ peppy node run --vacant-link 'greeter=this rig ships without a greeter' optional
 
 1. **每個 `KEY` 皆須對應已宣告的插槽，且每個已宣告插槽皆須完成解析。** 若 `--link KEY@VALUE`（或啟動器中的 `links:` 項目）的 `KEY` 不符合任何 `depends_on.{nodes,contracts}` 中的 `link_id`，系統將直接拒絕；不允許任意自訂鍵名。反向而言，若有已宣告的 `one` 或 `one_or_more` 插槽在繫結中被漏掉，啟動會針對每個未滿足的插槽回報錯誤而失敗；未設定繫結的 `zero_or_more` 插槽則解析為空集合。
 2. **數值形態必須符合插槽基數。** `one` 插槽僅接受純量（拒絕任何陣列，包含單元素與空陣列），多基數插槽僅接受陣列（拒絕純量），空陣列僅能滿足 `zero_or_more`（用於 `one_or_more` 時會回報未滿足基數的錯誤）。重複出現的 `--link KEY@…` 旗標本身不具陣列形態，改以出現次數檢核：`one` 插槽出現超過一次即遭拒絕。單一插槽內的重複目標會直接被拒絕，而非自動去重。
-3. **每個目標皆須符合插槽需求，並逐一針對已繫結實例檢查。** 對於節點插槽，每個目標生產者的 `(node_name, node_tag)` 必須等於插槽宣告的組合（否則回報 `BindingTargetMismatch`）。對於合約插槽，每個目標的 `manifest.implements` 必須包含該插槽的 `(name, tag)`（否則回報 `BindingContractNotImplemented`）；實作規則詳見[合約實作](/zh-hant/advanced_guides/contract_implementation/)。
-4. **整個堆疊範圍內的 `instance_id` 唯一性。** 每個 `instance_id` 在整個堆疊中都必須唯一，而非僅在單一 `(node_name, node_tag)` 群組內唯一。`--link` 語法以 `instance_id` 指定生產者，若在不同節點類型間重複使用相同名稱，將導致繫結產生歧義。
-5. **繫結會標記生產者所屬的 `core_node`。** `--link KEY@instance_id` 語法雖僅以 `instance_id` 指定生產者，但底層傳輸是以完整的 `(core_node, instance_id)` 配對定址，因為 `instance_id` 僅在單一堆疊內唯一。驗證器會將每個目標生產者實例解析後的 `core_node`（即啟動器配置該實例的機器；僅在單機情境下等於啟動常駐程式本身）寫入繫結中，確保執行階段絕不會只比對 `instance_id`：插槽訂閱時會同時鎖定兩個網路欄位。位於其他核心節點但恰好同名的生產者絕不會流入已繫結插槽。已繫結集合的成員順序即為計畫順序：先依啟動器的陣列順序（或 CLI 旗標順序），接著依各副本加入的先後順序納入副本新增的成員，並原樣保留於執行時期設定與常駐程式發佈的每個集合中。
+3. **每個目標皆須符合插槽需求，並逐一針對已繫結實例檢查。** 對於節點插槽，每個目標生產者的 `(node_name, node_tag)` 必須等於插槽宣告的組合（否則回報 `BindingTargetMismatch`）。對於合約插槽，每個目標的 `manifest.implements` 必須包含該插槽的 `(name, tag)`（否則回報 `BindingContractNotImplemented`）；此外，若有多個插槽符合，[目標](/zh-hant/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint)必須指定插槽，若該插槽提供具名端點，則必須指定端點。實作規則詳見[合約實作](/zh-hant/advanced_guides/contract_implementation/)。
+4. **整個堆疊範圍內的 `instance_id` 唯一性。** 每個 `instance_id` 在整個堆疊中都必須唯一，而非僅在單一 `(node_name, node_tag)` 群組內唯一。`--link` 語法以 `instance_id` 開頭，若在不同節點類型間重複使用相同名稱，將導致繫結產生歧義。
+5. **繫結會標記生產者所屬的 `core_node`。** 連結不會指明機器，但底層傳輸定址生產者時也會用到其核心節點，因為 `instance_id` 僅在單一堆疊內唯一。驗證器會將每個目標生產者實例解析後的 `core_node`（即啟動器配置該實例的機器；僅在單機情境下等於啟動常駐程式本身）寫入繫結中，確保執行階段絕不會只比對 `instance_id`：插槽訂閱時會同時使用核心節點與實例 ID，在合約插槽上還會加上端點。位於其他核心節點但恰好具有相同 `instance_id` 的生產者絕不會流入已繫結插槽。已繫結集合的成員順序即為計畫順序：先依啟動器的陣列順序（或 CLI 旗標順序），接著依各副本加入的先後順序納入副本新增的成員，並原樣保留於執行時期設定與常駐程式發佈的每個集合中。
 
 ## 訊息格式型別 [#message-format-types]
 

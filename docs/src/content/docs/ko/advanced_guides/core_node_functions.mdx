@@ -40,7 +40,7 @@ import { Tabs, TabItem } from '@astrojs/starlight/components';
 - `container_info.apptainer_version`, `container_info.lima_version`: 컨테이너 런타임 버전.
 - `messaging_port`: 메시징 계층이 수신 대기 중인 포트.
 
-두 번째 인자는 타임아웃입니다. Rust는 `Option<Duration>`으로 변환 가능한 모든 값을 받고, Python은 초 단위 `float`를 받습니다. `None`을 전달하거나(Python에서는 생략 가능) 기본값인 10초를 사용할 수 있습니다.
+두 번째 인자는 타임아웃입니다. Rust는 `Option<Duration>`으로 변환 가능한 모든 값을 받고, Python은 초 단위 `float`를 받습니다. `None`을 전달하면(Python에서는 생략해도 됩니다) 기본값인 10초가 사용됩니다.
 
 <Tabs>
   <TabItem label="Python">
@@ -105,7 +105,7 @@ import { Tabs, TabItem } from '@astrojs/starlight/components';
 
 각 노드 항목에는 `core_node`, `name`, `tag`, `config_path`, 선택적 `artifact_path`, `stage`(`Added`, `Building`, `Ready`, `Root`), `instances`가 포함됩니다.
 
-각 인스턴스에는 `instance_id`, `state`(`starting`, `running`, `restarting`, `finished`, `failed`), `healthy`, `slot_bindings`, `pairing_slots`와 함께 [재시작 상태](/ko/guides/launch_files/#restart-policy) 정보가 포함됩니다.
+각 인스턴스에는 `instance_id`, `state`(`starting`, `running`, `restarting`, `finished`, `failed`), `healthy`, `slot_bindings`와 함께 [재시작 상태](/ko/guides/launch_files/#restart-policy) 정보가 포함됩니다.
 - `restart` / `restart_origin`: 유효 재시작 정책(`"on_failure"` 또는 `{ policy, max_restarts }`)과 출처(`instance`, `flag`, `node`, `launcher_root`, `default`).
 - `restart_count`: 재시작된 프로세스가 `running` 상태에 도달한 횟수.
 - `attempt`: `max_restarts`로 제한되는 현재 연속 재시작 시도 횟수(정상 가동 시간이 2분 이상이면 1로 초기화되고, `peppy node remove` 시 0으로 초기화됨).

@@ -105,7 +105,7 @@ El segundo argumento es un tiempo de espera máximo (timeout). Rust acepta cualq
 
 Cada entrada de nodo incluye `core_node`, `name`, `tag`, `config_path`, `artifact_path` opcional, `stage` (`Added`, `Building`, `Ready` o `Root`) e `instances`.
 
-Cada instancia incluye `instance_id`, `state` (`starting`, `running`, `restarting`, `finished`, `failed`), `healthy`, `slot_bindings`, `pairing_slots` y su [estado de reinicio](/es/guides/launch_files/#restart-policy):
+Cada instancia incluye `instance_id`, `state` (`starting`, `running`, `restarting`, `finished`, `failed`), `healthy`, `slot_bindings` y su [estado de reinicio](/es/guides/launch_files/#restart-policy):
 - `restart` / `restart_origin`: política efectiva (`"on_failure"` o `{ policy, max_restarts }`) y de dónde procede (`instance`, `flag`, `node`, `launcher_root` o `default`).
 - `restart_count`: número de veces que un proceso reiniciado alcanzó el estado `running`.
 - `attempt`: contador actual de intentos consecutivos de reinicio limitado por `max_restarts` (vuelve a 1 tras 2 o más minutos de funcionamiento saludable; vuelve a 0 con `peppy node remove`).

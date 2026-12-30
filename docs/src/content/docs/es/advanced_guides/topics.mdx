@@ -19,7 +19,7 @@ Un nodo *emite* un topic para publicar mensajes, y otros nodos *consumen* ese to
 Usa topics para flujos de datos continuos y unidireccionales como lecturas de sensores, fotogramas de cámara, actualizaciones de estado o cualquier información que fluye a lo largo del tiempo.
 Varios consumidores pueden escuchar el mismo topic simultáneamente.
 
-Los topics también sirven de base a dos construcciones de mayor nivel: la [implementación de contratos](/es/advanced_guides/contract_implementation/), donde el contrato de un topic reside en un documento de contrato independiente que los productores implementan, y el [emparejamiento](/es/advanced_guides/two_way_contracts/), donde dos instancias de nodo intercambian topics 1:1 en ambas direcciones bajo un contrato de dos roles. Para una guía comparativa entre todos los mecanismos, consulta [Elegir un patrón de comunicación](/es/advanced_guides/communication_patterns/).
+Los topics también sirven de base a dos construcciones de mayor nivel: la [implementación de contratos](/es/advanced_guides/contract_implementation/), donde el contrato de un topic reside en un documento de contrato independiente que los productores implementan, y los [contratos bidireccionales](/es/advanced_guides/two_way_contracts/), donde un consumidor también emite topics, como comandos, hacia el único productor al que está enlazado. Para una guía comparativa entre todos los mecanismos, consulta [Elegir un patrón de comunicación](/es/advanced_guides/communication_patterns/).
 
 ## Emitir un topic [#emitting-a-topic]
 
@@ -135,7 +135,7 @@ Un topic que debe llegar a una frecuencia conocida la declara con `rate_hz`, un 
 }
 ```
 
-La tasa no cambia cómo publica el nodo: el ritmo lo marca el código del nodo. Es el compromiso que el daemon comprueba. Cada nodo cuenta los mensajes de cada topic que publica y recibe, y el daemon señala cualquier topic publicado por debajo del 75 % de su tasa declarada: su instancia aparece como `degraded` en `peppy stack list`. [`peppy stack topics`](/es/advanced_guides/stack_topics/) muestra la tasa, las pérdidas y la latencia de entrega de cada topic, con o sin tasa declarada, y [Topics del stack](/es/advanced_guides/stack_topics/#declaring-the-rate-of-a-topic) explica dónde más se puede declarar una tasa: en un contrato, en un emparejamiento y en un lanzador.
+La tasa no cambia cómo publica el nodo: el ritmo lo marca el código del nodo. Es el compromiso que el daemon comprueba. Cada nodo cuenta los mensajes de cada topic que publica y recibe, y el daemon señala cualquier topic publicado por debajo del 75 % de su tasa declarada: su instancia aparece como `degraded` en `peppy stack list`. [`peppy stack topics`](/es/advanced_guides/stack_topics/) muestra la tasa, las pérdidas y la latencia de entrega de cada topic, con o sin tasa declarada, y [Topics del stack](/es/advanced_guides/stack_topics/#declaring-the-rate-of-a-topic) explica dónde más se puede declarar una tasa: en un contrato y en un lanzador.
 
 ### Retener el último valor [#retaining-the-latest-value]
 
@@ -182,7 +182,7 @@ Garantías y límites de la retención:
 - **Por productor y en memoria**: cada instancia productora retiene sus propios mensajes más recientes mientras su proceso siga ejecutándose (incluso tras liberar el handle del publicador). No se retiene nada antes de la primera publicación ni tras un reinicio; usa el [almacén de datos](/es/advanced_guides/datastore/) para valores que deban sobrevivir al productor.
 - **Ordenación y reconexiones**: los suscriptores tardíos reciben los mensajes retenidos en orden de publicación seguidos de las actualizaciones en directo (si un mensaje en directo en tránsito llega primero, los mensajes retenidos anteriores se omiten; el orden entre máquinas depende de que los relojes coincidan dentro de un margen de 500 ms). Tras una breve desconexión y reconexión, los mensajes perdidos que sigan en el búfer de retención se reproducen sin duplicar los ya leídos. Un productor que vuelve a entrar en un slot dinámico reproduce de nuevo sus mensajes retenidos.
 - **QoS y memoria**: los mensajes retenidos usan el `qos_profile` del topic (`reliable`/`critical` se bloquean ante congestión; `standard`/`sensor_data` pueden descartarse). Mantén el recuento bajo para cargas útiles grandes, ya que tanto el productor como el consumidor almacenan en memoria al menos esa cantidad de mensajes y una nueva suscripción solicita el historial retenido dos veces (al iniciarse y al descubrir el productor). Incluye una marca de tiempo en la carga útil si importa la antigüedad del mensaje.
-- **Dónde no se aplica la retención**: los topics de [emparejamiento](/es/advanced_guides/two_way_contracts/), los observadores de emparejamiento, el feedback de [acciones](/es/advanced_guides/actions/) y los [recursos MCP](/es/advanced_guides/mcp/) son siempre solo en directo.
+- **Dónde no se aplica la retención**: los topics que emite un consumidor en un [contrato bidireccional](/es/advanced_guides/two_way_contracts/), el feedback de [acciones](/es/advanced_guides/actions/) y los [recursos MCP](/es/advanced_guides/mcp/) son siempre solo en directo.
 
 :::caution
 Usa retención para **estado**, no para **eventos ni comandos**. Un comando retenido se vuelve a reproducir a cada suscriptor tardío y a cada consumidor que se reconecte, provocando que se ejecute otra vez.
@@ -525,9 +525,7 @@ pub fn bound_members(node_runner: &crate::NodeRunner) -> Vec<BoundMember>;
 
 Python refleja esta distinción por nombre y anotación de tipos: un slot `one` genera `bound_producer(node_runner) -> peppylib.ProducerRef`, un slot `zero_or_one` genera `bound_producer(node_runner) -> Optional[peppylib.ProducerRef]`, y las cardinalidades múltiples generan `bound_producers(node_runner) -> List[peppylib.ProducerRef]` (documentado como nunca vacío para `one_or_more`) y `bound_members(node_runner) -> List[peppylib.BoundMember]`.
 
-Cada miembro de un slot `one_or_more` o `zero_or_more` es un `BoundMember`: su campo `producer` es el `ProducerRef` con el que la suscripción del slot etiqueta los mensajes, y su campo `copy` es la [copia](/es/guides/launch_files/#copies) a la que pertenece la instancia productora, o `None` para una instancia que el archivo lanzador despliega fuera de cualquier copia. Un objeto `copy` contiene el `name` de la copia y el `instance_id` escrito en el fragmento de la copia, que es el nombre de la instancia dentro de la copia. Un nodo que agrupa miembros de varias copias los organiza por `copy.name` e identifica a cada uno dentro de su copia por `copy.instance_id`; uno que llama a un miembro pasa su `producer` a las llamadas de servicios y acciones del slot. `peppy stack list` imprime la copia junto a cada miembro (`alpha_arm_inst@cn-robot [copy alpha]`).
-
-Un [slot observador](/es/advanced_guides/two_way_contracts/) tipa su propio descriptor de acceso `source()` / `sources()` de las mismas cuatro formas según su cardinalidad.
+Cada miembro de un slot `one_or_more` o `zero_or_more` es un `BoundMember`: su campo `producer` es el `ProducerRef` con el que la suscripción del slot etiqueta los mensajes, y su campo `copy` es la [copia](/es/guides/launch_files/#copies) a la que pertenece la instancia productora, o `None` para una instancia que el archivo lanzador despliega fuera de cualquier copia. Para un [endpoint con nombre](/es/advanced_guides/named_endpoints/#the-parts-of-a-robot) ofrecido para una copia (como `simulation_inst/rgb_cameras/alpha.wrist_left`), `copy` es esa copia, incluso cuando la instancia que sirve el endpoint se ejecuta fuera de cualquier copia. Un objeto `copy` contiene el `name` de la copia y el `instance_id` escrito en el fragmento de la copia, que es el nombre de la instancia dentro de la copia; para un endpoint de este tipo, `instance_id` es el nombre de la parte (`wrist_left`). Un nodo que agrupa miembros de varias copias los organiza por `copy.name` e identifica a cada uno dentro de su copia por `copy.instance_id`; uno que llama a un miembro pasa su `producer` a las llamadas de servicios y acciones del slot. `peppy stack list` imprime la copia junto a cada miembro (`alpha_arm_inst@cn-robot [copy alpha]`).
 
 Todos los módulos que comparten el `link_id` del slot devuelven el mismo conjunto en el mismo orden. El conjunto es el que vincula el despliegue: la desconexión de un productor no lo reduce, no activa descubrimiento ni provoca revinculación automática. En un slot `one_or_more` o `zero_or_more`, el despliegue lo modifica mientras el nodo se ejecuta cuando una [copia se incorpora o se retira](/es/guides/launch_files/#copies), así que el descriptor de acceso devuelve el conjunto tal como está al invocarlo y `subscribe` sigue esos cambios. Por tanto, un cambio de cardinalidad es visible en tiempo de compilación en el nodo consumidor: el tipo del descriptor cambia y cada punto de llamada que dependía de la garantía anterior debe revisarse. Esto es intencionado: un cambio de cardinalidad es un cambio semántico en el nodo.
 
@@ -696,7 +694,7 @@ Para seguir una sola cámara en su lugar, filtra por el productor devuelto (`bou
 
 ## Vinculaciones y enrutamiento [#bindings-and-routing]
 
-El enrutamiento es **totalmente del lado del consumidor**. Los productores publican de forma incondicional y no saben nada de las vinculaciones; solo los slots `depends_on` del consumidor y las vinculaciones de la aplicación que los rellenan deciden qué instancia productora llega a cada slot. (Los topics de [emparejamiento](/es/advanced_guides/two_way_contracts/) son la única excepción: un slot de emparejamiento se enruta mediante el propio par, establecido con `--link` al iniciar la instancia, no mediante una vinculación.)
+El enrutamiento es **totalmente del lado del consumidor**. Los productores publican de forma incondicional y no saben nada de las vinculaciones; solo los slots `depends_on` del consumidor y las vinculaciones de la aplicación que los rellenan deciden qué instancia productora llega a cada slot. (Los comandos de un [contrato bidireccional](/es/advanced_guides/two_way_contracts/) son la única excepción: su publicador nombra el único dispositivo al que va cada mensaje.)
 
 Una vinculación tiene la forma `KEY: VALUE`, donde `KEY` es un `link_id` declarado en `depends_on` del consumidor y `VALUE` selecciona la instancia o instancias productoras destino del slot. Cada destino vinculado crea un canal privado unidireccional desde esa instancia productora hacia el slot del consumidor: un slot de cardinalidad múltiple se expande en N aristas vinculadas independientes seleccionadas por la aplicación que comparten el mismo `link_id`. Cuántos destinos acepta un slot viene dado por su [cardinalidad](#dependency-cardinality) declarada; no existe alternativa comodín ni descubrimiento, solo productores vinculados explícitamente.
 
@@ -724,7 +722,7 @@ peppy node run --link uvc_camera@my-camera-instance web_video_stream:v1
 
 ### Cardinalidad de dependencias [#dependency-cardinality]
 
-Cada entrada de `depends_on.contracts`, `depends_on.nodes`, `depends_on.pairing_observers` y `depends_on.pairings` puede declarar una `cardinality`, que restringe cuántos orígenes puede vincular la aplicación al slot: productores en los dos primeros casos, [emparejamientos observados](/es/advanced_guides/two_way_contracts/) en el tercero y [pares](/es/advanced_guides/two_way_contracts/) en el cuarto.
+Cada entrada de `depends_on.contracts` y `depends_on.nodes` puede declarar una `cardinality`, que restringe cuántos productores puede vincular la aplicación al slot.
 
 ```json5
 depends_on: {
@@ -734,14 +732,14 @@ depends_on: {
 }
 ```
 
-| Cardinalidad     | Destinos únicos válidos | Tipos de slot donde es válida       | Vinculación omitida | Al incorporar y retirar copias |
-| --------------- | -------------------- | ------------------------------- | --------------- | ------------------ |
-| `one` / omitida | exactamente 1            | productor, observador, participante | error           | sin cambios |
-| `zero_or_one`   | 0 o 1               | productor, observador, participante | error: enlázalo o escríbelo como `{ vacant: "<why>" }` | sin cambios, salvo un slot participante al que se empareje una copia |
-| `one_or_more`   | 1 o más            | productor, observador, participante | error           | crece y se reduce |
-| `zero_or_more`  | 0 o más            | productor, observador, participante | conjunto vacío       | crece y se reduce |
+| Cardinalidad    | Destinos únicos válidos | Vinculación omitida | Al incorporar y retirar copias |
+| --------------- | ----------------------- | ------------------- | ------------------------------ |
+| `one` / omitida | exactamente 1           | error               | sin cambios                    |
+| `zero_or_one`   | 0 o 1                   | error: enlázalo o escríbelo como `{ vacant: "<why>" }` | sin cambios |
+| `one_or_more`   | 1 o más                 | error               | crece y se reduce              |
+| `zero_or_more`  | 0 o más                 | conjunto vacío      | crece y se reduce              |
 
-`zero_or_one` es la única cardinalidad en la que una [vacante](/es/guides/launch_files/#links-optional) es legal, tanto en un slot de productor como en un slot observador o participante: su estado vacío se escribe explícitamente en lugar de omitirse, de modo que un slot que nadie mencionó sigue siendo un error y "este equipo deliberadamente no tiene uno" se distingue de "quien escribió este lanzador lo olvidó".
+`zero_or_one` es la única cardinalidad en la que una [vacante](/es/guides/launch_files/#links-optional) es legal: su estado vacío se escribe explícitamente en lugar de omitirse, de modo que un slot que nadie mencionó sigue siendo un error y "este equipo deliberadamente no tiene uno" se distingue de "quien escribió este lanzador lo olvidó".
 
 La forma del valor de la vinculación refleja la cardinalidad del slot. Un slot escalar (`one` o `zero_or_one`) acepta únicamente una cadena escalar, igual que arriba. Un slot `one_or_more` o `zero_or_more` acepta un **array** de identificadores de instancia; para `zero_or_more`, el array vacío `[]` es una definición válida equivalente a omitir la vinculación por completo:
 
@@ -757,20 +755,18 @@ Cualquier otra combinación produce un error: un array en un slot escalar (inclu
 peppy node run --link camera@front_camera --link camera@rear_camera web_video_stream:v1
 ```
 
-Cómo se comporta la cardinalidad en tiempo de ejecución según el tipo de slot:
+Un identificador de instancia es la forma corta de un destino. El destino de un slot de contrato también puede nombrar un slot de la instancia y uno de los endpoints de ese slot, como en `camera_rig_1/cameras/left`, de modo que un mismo slot puede enlazar dos cámaras de una sola instancia. Consulta [Endpoints con nombre](/es/advanced_guides/named_endpoints/).
 
-- **Slots de productor (`nodes` / `contracts`)**: la cardinalidad restringe el conjunto vinculado *planificado*, no el estado activo en tiempo de ejecución. Un productor que falla nunca reduce el conjunto ni dispara descubrimiento. En slots `one_or_more` / `zero_or_more`, el conjunto cambia solo cuando una [copia se incorpora o se retira](/es/guides/launch_files/#copies) (la retirada rechaza dejar vacío un slot `one_or_more`).
-- **Slots observadores**: el mismo crecimiento y reducción dinámicos al incorporar o retirar copias, más actualizaciones en vivo del estado de cada miembro por parte del daemon.
-- **Slots participantes de emparejamiento**: se cuentan en pares activos; crecen al incorporarse copias y se reducen cuando cualquiera de los extremos se detiene (por lo que las lecturas en ejecución pueden mostrar temporalmente menos pares que el mínimo del lanzamiento).
+La cardinalidad restringe el conjunto vinculado *planificado*, no el estado activo en tiempo de ejecución. Un productor que falla nunca reduce el conjunto ni activa el descubrimiento. En slots `one_or_more` / `zero_or_more`, el conjunto cambia solo cuando una [copia se incorpora o se retira](/es/guides/launch_files/#copies) (la retirada se niega a dejar vacío un slot `one_or_more`).
 
 Los descriptores de acceso generados codifican la cardinalidad directamente en su nombre y tipo de retorno (de modo que cambiar la cardinalidad aparece como cambio de compilación/tipo en cada punto de llamada):
 
-| Cardinalidad | Descriptor de slot productor | Descriptor de slot observador |
-|---|---|---|
-| `one` | `bound_producer()` -> `ProducerRef` | `source()` -> `ObservedSource` |
-| `zero_or_one` | `bound_producer()` -> `Option<ProducerRef>` | `source()` -> `Option<ObservedSource>` |
-| `one_or_more` | `bound_producers()` -> conjunto no vacío (`first()` infalible) | `sources()` -> conjunto no vacío |
-| `zero_or_more` | `bound_producers()` -> lista (posiblemente vacía) | `sources()` -> lista (posiblemente vacía) |
+| Cardinalidad | Descriptor de acceso |
+|---|---|
+| `one` | `bound_producer()` -> `ProducerRef` |
+| `zero_or_one` | `bound_producer()` -> `Option<ProducerRef>` |
+| `one_or_more` | `bound_producers()` -> conjunto no vacío (`first()` infalible) |
+| `zero_or_more` | `bound_producers()` -> lista (posiblemente vacía) |
 
 Para un slot vacío (`zero_or_one` vacante o `zero_or_more` sin vincular), `subscribe()` simplemente no emite nada hasta que el nodo se detenga. Para [servicios](/es/advanced_guides/services/) y [acciones](/es/advanced_guides/actions/), los llamantes siempre eligen un destino del conjunto vinculado del slot.
 
@@ -873,13 +869,13 @@ El validador del lanzador ejecuta estas comprobaciones antes de iniciar el stack
 
 1. **Cada `KEY` debe nombrar un slot declarado, y cada slot declarado debe resolverse.** Un `--link KEY@VALUE` (o entrada `links:` del lanzador) cuya `KEY` no coincida con ningún `link_id` de `depends_on.{nodes,contracts}` se rechaza; no existen claves libres. En sentido inverso, un slot declarado `one` o `one_or_more` omitido en las vinculaciones hace fallar el lanzamiento con un error por cada slot sin satisfacer; un slot `zero_or_more` sin vinculación se resuelve en el conjunto vacío.
 2. **La forma del valor debe coincidir con la cardinalidad del slot.** Un slot `one` solo acepta un escalar (un array se rechaza, incluidos los de un solo elemento y los vacíos), un slot múltiple solo acepta un array (un escalar se rechaza) y un array vacío solo cumple con `zero_or_more` (en `one_or_more` es un error de cardinalidad no satisfecha). Los indicadores `--link KEY@…` repetidos no tienen estructura de array y se comprueban por recuento: más de una aparición en un slot `one` se rechaza. Los destinos duplicados dentro de un mismo slot se rechazan en lugar de deduplicarse.
-3. **Cada destino debe satisfacer el slot, comprobado por cada instancia vinculada.** Para slots de nodo, el par `(node_name, node_tag)` de cada productor destino debe coincidir con el par declarado en el slot (`BindingTargetMismatch` en caso contrario). Para slots de contrato, `manifest.implements` de cada destino debe incluir el `(name, tag)` del slot (`BindingContractNotImplemented` en caso contrario); consulta [Implementación de contratos](/es/advanced_guides/contract_implementation/) para ver las reglas de implementación.
-4. **Unicidad de `instance_id` en todo el stack.** Cada `instance_id` debe ser único en todo el stack, no solo dentro de un grupo `(node_name, node_tag)`. La sintaxis `--link` nombra productores por `instance_id`, así que reutilizar uno entre dos tipos de nodo distintos haría ambigua la vinculación.
-5. **Las vinculaciones quedan selladas con el `core_node` del productor.** La sintaxis `--link KEY@instance_id` nombra a los productores solo por `instance_id`, pero la red los direcciona por el par completo `(core_node, instance_id)`, ya que `instance_id` solo es único dentro de un stack. El validador sella en la vinculación el `core_node` resuelto de cada instancia productora destino (la máquina donde el lanzador ubica esa instancia, que es el daemon lanzador únicamente en el caso de una sola máquina), de modo que el entorno de ejecución nunca coincide solo por `instance_id`: un slot se suscribe con ambos campos de red fijados. Un productor en otro core node que coincida en `instance_id` nunca puede alimentar un slot vinculado. El orden de los miembros del conjunto vinculado es el orden del plan: el orden del array en el lanzador (o el orden de los indicadores en la CLI), seguido por los miembros que añade cada copia incorporada en el orden en que se incorporaron, conservado literalmente en la configuración de ejecución y en cada conjunto entregado por el daemon.
+3. **Cada destino debe satisfacer el slot, comprobado por cada instancia vinculada.** Para slots de nodo, el par `(node_name, node_tag)` de cada productor destino debe coincidir con el par declarado en el slot (`BindingTargetMismatch` en caso contrario). Para slots de contrato, `manifest.implements` de cada destino debe incluir el `(name, tag)` del slot (`BindingContractNotImplemented` en caso contrario), y [el destino](/es/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint) debe nombrar el slot cuando encajan varios, y el endpoint cuando el slot ofrece endpoints con nombre; consulta [Implementación de contratos](/es/advanced_guides/contract_implementation/) para ver las reglas de implementación.
+4. **Unicidad de `instance_id` en todo el stack.** Cada `instance_id` debe ser único en todo el stack, no solo dentro de un grupo `(node_name, node_tag)`. La sintaxis `--link` empieza por un `instance_id`, así que reutilizar uno entre dos tipos de nodo distintos haría ambigua la vinculación.
+5. **Las vinculaciones quedan selladas con el `core_node` del productor.** Un enlace no nombra ninguna máquina, pero la red direcciona a un productor también por su core node, ya que un `instance_id` solo es único dentro de un stack. El validador sella en la vinculación el `core_node` resuelto de cada instancia productora destino (la máquina donde el lanzador ubica esa instancia, que es el daemon lanzador únicamente en el caso de una sola máquina), de modo que el entorno de ejecución nunca coincide solo por `instance_id`: un slot se suscribe con el core node, el identificador de instancia y, en un slot de contrato, el endpoint. Un productor en otro core node que coincida en `instance_id` nunca puede alimentar un slot vinculado. El orden de los miembros del conjunto vinculado es el orden del plan: el orden del array en el lanzador (o el orden de los indicadores en la CLI), seguido por los miembros que añade cada copia incorporada en el orden en que se incorporaron, conservado literalmente en la configuración de ejecución y en cada conjunto entregado por el daemon.
 
 ## Tipos de formato de mensajes [#message-format-types]
 
-El campo `message_format` admite los siguientes tipos de campo (consulta la [referencia de formato de mensajes](/es/reference/message_format/) para el sistema de tipos completo, incluidos modificadores y reglas de anidación):
+El campo `message_format` admite los siguientes tipos de campo (consulta la [referencia de formato de mensajes](/es/reference/message_format/) para el sistema de tipos completo, incluidos los alias y las reglas de anidación):
 
 | Tipo       | Tipo en Rust           | Tipo en Python                   |
 |------------|------------------------|----------------------------------|

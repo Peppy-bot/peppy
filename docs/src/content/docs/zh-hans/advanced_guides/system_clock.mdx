@@ -297,7 +297,7 @@ options: {
 
 #### 控制循环示例 [#a-control-loop]
 
-[配对指南](/zh-hans/advanced_guides/two_way_contracts/)中的 `arm_controller` 是每收到一条关节状态就发一次指令。下方示例使用同一配对，但改为以 100 Hz 步进循环驱动机械臂：它先等待时钟启动，用 `monotonic()` 记录每条关节状态的到达时刻，并在状态超过 100 ms 未更新时停止发送新指令，从而在状态中断时让机械臂保持静止。
+[双向契约指南](/zh-hans/advanced_guides/two_way_contracts/#an-arm-and-its-controller)中的 `arm_controller` 每收到一条关节状态，就向其机械臂发送一次指令。下方示例基于同一契约，改为在 100 Hz 的步进循环中向机械臂发送指令：它先等待时钟启动，用 `monotonic()` 记录每条关节状态的到达时刻，并且不会依据超过 100 ms 的旧状态发送任何指令，因此当状态中断时，机械臂会停在最后一个目标位置。如果机械臂已不复存在，该循环会随发布操作返回的错误而结束；双向契约指南中的控制循环则会等待机械臂恢复。
 
 <Tabs>
   <TabItem label="Python">
@@ -305,8 +305,10 @@ options: {
     import asyncio
 
     from peppygen import NodeBuilder, NodeRunner, clock
-    from peppygen.paired_topics.arm import joint_commands, joint_states
+    from peppygen.consumed_topics.arm import joint_states
+    from peppygen.emitted_topics.arm import joint_commands
     from peppygen.parameters import Parameters
+    from peppygen.write_access import arm as arm_access
 
     # The period of the control loop: 100 steps per second of the clock.
     CONTROL_PERIOD_S = 0.01
@@ -327,9 +329,7 @@ options: {
             self.newest: tuple[list[float], float] | None = None
 
         async def follow_states(self) -> None:
-            subscription = await joint_states.subscribe(self.node_runner)
-            while (received := await subscription.next()) is not None:
-                _peer, state = received
+            async for _arm, state in await joint_states.subscribe(self.node_runner):
                 self.newest = (state.positions, self.clock.monotonic())
 
         def fresh_positions(self, now: float) -> list[float] | None:
@@ -339,18 +339,22 @@ options: {
             return positions if now - arrived_at < STATE_FRESH_FOR_S else None
 
         async def control_loop(self) -> None:
-            publisher = await joint_commands.declare_publisher(self.node_runner)
+            arm = arm_access.bound_producer(self.node_runner)
+            commands = await joint_commands.declare_publisher(self.node_runner)
+            # `False` when this node stops before the arm takes its commands.
+            if not await arm_access.wait_linked(self.node_runner, arm):
+                return
             # At once on a wall binding; at the first tick on a simulated domain.
             await self.clock.started()
             steps = self.clock.steps(CONTROL_PERIOD_S)
             while True:
                 step = await steps.next_step()
                 positions = self.fresh_positions(step.at)
-                # A stale state commands nothing, so the arm holds its last command.
+                # A stale state commands nothing, so the arm stays at the last target.
                 if positions is None:
                     continue
                 target = compute_next_target(positions)
-                await publisher.publish(joint_commands.build_message(target, 1.0))
+                await commands.publish(arm, joint_commands.build_message(target, 1.0))
 
 
     async def setup(_params: Parameters, node_runner: NodeRunner) -> list[asyncio.Task]:
@@ -375,8 +379,9 @@ options: {
     use std::time::{Duration, Instant};
 
     use peppygen::clock::PeppyClock;
-    use peppygen::paired_topics::arm::{joint_commands, joint_states};
-    use peppygen::{NodeBuilder, NodeRunner, Parameters, Result};
+    use peppygen::consumed_topics::arm::joint_states;
+    use peppygen::emitted_topics::arm::joint_commands;
+    use peppygen::{NodeBuilder, NodeRunner, Parameters, Result, write_access};
 
     /// The period of the control loop: 100 steps per second of the clock.
     const CONTROL_PERIOD: Duration = Duration::from_millis(10);
@@ -415,7 +420,12 @@ options: {
         clock: PeppyClock,
         newest: NewestState,
     ) -> Result<()> {
-        let publisher = joint_commands::declare_publisher(&node_runner).await?;
+        let arm = write_access::arm::bound_producer(&node_runner);
+        let commands = joint_commands::declare_publisher(&node_runner).await?;
+        // `false` when this node stops before the arm takes its commands.
+        if !write_access::arm::wait_linked(&node_runner, arm).await? {
+            return Ok(());
+        }
         let token = node_runner.cancellation_token();
         // At once on a wall binding; at the first tick on a simulated domain.
         tokio::select! {
@@ -428,13 +438,13 @@ options: {
                 () = token.cancelled() => return Ok(()),
                 step = steps.next_step() => step,
             };
-            // A stale state commands nothing, so the arm holds its last command.
+            // A stale state commands nothing, so the arm stays at the last target.
             let Some(positions) = fresh_positions(&newest, step.at) else {
                 continue;
             };
             let target = compute_next_target(&positions);
-            publisher
-                .publish(joint_commands::build_message(target, 1.0)?)
+            commands
+                .publish(arm, joint_commands::build_message(target, 1.0)?)
                 .await?;
         }
     }
@@ -632,7 +642,7 @@ options: {
 
 ### 所有连接的两端必须读取同一时钟 [#every-connection-reads-one-clock]
 
-生产者绑定、配对和观察关系都会传递由一侧打标、另一侧解读的时间戳，因此这些连接的两端必须绑定到同一个时钟。挂钟时间的两个别名指向同一条时间线，可以自由连接；而两个仿真时钟域无论数值多接近，都绝不视为同一时钟。
+绑定会传递由一侧打标、另一侧解读的时间戳，因此每条绑定连接的两个实例必须读取同一个时钟。挂钟时间的两个别名指向同一条时间线，可以自由连接；而两个仿真时钟域无论数值多接近，都绝不视为同一时钟。
 
 启动前就会执行此项校验，不匹配时会同时指明两端实例及其各自时钟：
 

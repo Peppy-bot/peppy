@@ -259,7 +259,7 @@ $ peppy stack list
 - **1 台のマシンに絞り込む**：`peppy stack list --core-node <name>`。
 - **停止（halt）やリースを確認する**：コーディネーターまたはスタンドアロンデーモンのパネルで確認できます。アクティブなリースはそのコピーの下に表示され、削除済みコピーに対するリースは別途表示されます。停止（halt）はパネルの先頭およびレポート末尾に表示されます。
 - **JSON で読み取る**：`peppy stack list --json` を使用します。`core_nodes` 内の各エントリーには、デーモンの識別情報、`launch`、`reservation`、[`copies`、`copy_change`、`launch_copies`](/ja/guides/launch_files/#copies)、[`halted`、`halted_by`、`leases`](/ja/advanced_guides/fleet/#the-command-line)、および `stack` グラフ（`nodes`、`edges`）または `error` が含まれます。参加者ノードでは halt と lease 関連フィールドは `null` になります。リース照会が失敗した場合もこれらのフィールドは `null` のままになり、グラフと並んで `lease_error` が報告され、コマンドは非ゼロで終了します。
-- **該当する場合に表示される追加パネル**：`Instance endpoints`（Web ページと MCP URL）、`Instance pairings`、および起動の所有権を示す行（`Slice of launch ...`、または予約を解除するリセットコマンド付きの `Reserved for launch ...`）。
+- **該当する場合に表示される追加パネル**：`Instance endpoints`（Web ページと MCP URL）、および起動の所有権を示す行（`Slice of launch ...`、または予約を解除するリセットコマンド付きの `Reserved for launch ...`）。
 - **エッジケース**：稼働中の 2 つのデーモンで名前が衝突している場合、1 つの警告パネルにまとめて表示されます。照会中にコアノードが消えた場合でも他のパネルは出力され、消えたコアノードにはエラーが表示されてコマンドは非ゼロで終了します。テーブルはターミナル幅に合わせて自動折り返しされ、パイプ接続時には折り返されません。
 
 `STAGE` 列は各ノードのビルドライフサイクルを示します。
@@ -273,9 +273,9 @@ $ peppy stack list
 
 **`Instance bindings`** テーブルには、インスタンスごとに 1 行（少なくとも 1 つのインスタンスを持つノードについて）表示され、解決済みの `depends_on` バインディングが確認できます。
 
-- **プロデューサースロット**（`depends_on.nodes` / `depends_on.contracts`）：`link_id → producer` として表示されます（複数カーディナリティのスロットはプラン順に全メンバーを表示し、空の `zero_or_more` または空（vacant）の `zero_or_one` スロットは `(empty set)` と表示されます）。
+- **プロデューサースロット**（`depends_on.nodes` / `depends_on.contracts`）：`link_id → producer` として表示されます。プロデューサーにはそのコアノードが付き、コントラクトスロットではエンドポイントも付きます。たとえば `camera → front_camera/camera_out@robot-7` のようになります（複数カーディナリティのスロットはプラン順に全メンバーを表示し、空の `zero_or_more` または空（vacant）の `zero_or_one` スロットは `(empty set)` と表示されます）。
 - **デーモンターゲット**（[`depends_on.daemon`](/ja/advanced_guides/core_node_functions/#daemon-targets)）：ホストしているデーモンの起動ごとのインスタンス ID に自動バインドされます。
-- **`(none)`**：プロデューサーバインディングを持たないインスタンスです（ペアリングスロットとオブザーバースロットは別の `Instance pairings` テーブルに表示されます）。
+- **`(none)`**：プロデューサーバインディングを持たないインスタンスです。
 
 スロットのルールと `--link` については[バインディングとルーティング](/ja/advanced_guides/topics/#bindings-and-routing)を参照してください。
 
@@ -288,7 +288,7 @@ $ peppy stack list
   - `running`：起動が完了して稼働中の状態。
   - `restarting`：終了後、[再起動ポリシー](/ja/guides/launch_files/#restart-policy)のバックオフタイマーを待っている状態。再起動が失敗した場合は `max_restarts` に達する（またはデーモンが再起動を拒否する）まで `restarting` に戻り、最終的に `failed` になります。
   - `finished` / `failed`：正常終了（`finished`）またはクラッシュ・強制終了（`failed`）後の終端状態。
-- **`HEALTH`**：`running` インスタンスの場合は `healthy`、`degraded`、`unhealthy` のいずれか。プロセスが動いていない状態（`restarting`、`finished`、`failed`）では `-`。`degraded` は、ヘルスチェックには応答しているものの、宣言されたレートを下回ってトピックをパブリッシュしている状態です（[トピックの配信レート](#topic-rates)を参照）。
+- **`HEALTH`**：`running` インスタンスの場合は `healthy`、`not_ready`、`degraded`、`unhealthy` のいずれか。プロセスが動いていない状態（`restarting`、`finished`、`failed`）では `-`。`not_ready` は、ヘルスチェックには応答しているものの、[デバイスが提供していないエンドポイント](/ja/advanced_guides/named_endpoints/#a-link-can-wait-for-its-endpoint)にリンクされている状態です。テーブルの下の `Links not ready` セクションに、該当する各リンクが理由とともに表示されます。`degraded` は、ヘルスチェックには応答しているものの、宣言されたレートを下回ってトピックをパブリッシュしている状態です（[トピックの配信レート](#topic-rates)を参照）。
 - **`RESTARTS`**：再起動されたプロセスが `running` に到達した回数。
 - **`CLOCK`**：`wall`、またはシミュレーションドメイン（`name@core_node`）。[システムクロック](/ja/advanced_guides/system_clock/)を参照。
 
@@ -312,10 +312,10 @@ $ peppy stack list
 Flagged topics
 
   arm_inst
-    joint_state (contract arm:v1) at 31.2 Hz, declared 100 Hz
+    joint_state (contract arm:v1) on state_out at 31.2 Hz, declared 100 Hz
 ```
 
-`degraded` になったことを理由にインスタンスが停止・再起動されることはありません。トピックのレートとヘルスチェックは別個に扱われ、ヘルスチェックに応答しないインスタンスはトピックの状況にかかわらず `unhealthy` になります。[`peppy node info`](#inspecting-a-node-with-peppy-node-info) でも同じヘルス状態が表示され、レート未達のトピックごとにインスタンスの下に `below rate:` 行が並びます。`peppy stack list --json` は各インスタンスについて、ヘルスチェック単独の結果である `healthy` と並べて `health`（`healthy`、`degraded`、`unhealthy`、またはプロセスがない場合は `null`）を出力し、`flagged_topics` に `topic`、`declared_hz`、`measured_hz` を含めます。
+`degraded` になったことを理由にインスタンスが停止・再起動されることはありません。トピックのレートとヘルスチェックは別個に扱われ、ヘルスチェックに応答しないインスタンスはトピックの状況にかかわらず `unhealthy` になります。[`peppy node info`](#inspecting-a-node-with-peppy-node-info) でも同じヘルス状態が表示され、レート未達のトピックごとにインスタンスの下に `below rate:` 行が並びます。`peppy stack list --json` は各インスタンスについて、ヘルスチェック単独の結果である `healthy` と並べて `health`（`healthy`、`not_ready`、`degraded`、`unhealthy`、またはプロセスがない場合は `null`）を出力します。さらに、各要素に `link_id` と `reason` を持つ `unready_links` と、各要素に `topic`、`declared_hz`、`measured_hz` を持つ `flagged_topics` も出力します。
 
 [`peppy stack topics`](/ja/advanced_guides/stack_topics/) ではスタック内の全トピックのレート、ドロップ、配送レイテンシーを確認でき、[スタックトピック](/ja/advanced_guides/stack_topics/#a-topic-below-its-declared-rate)でフラグ判定のルールを解説しています。
 
@@ -420,7 +420,7 @@ Config SHA256: 67505086f8ac099d0861cb5dfa539b1c8c3c9354ad90ed7713a5147c7cb43342
 - `failed` のインスタンスには、上限到達によって再起動が打ち切られた場合に ``attempt N refused: max_restarts M reached, failed starts included``、デーモンが再起動を拒否した場合に `attempt N refused`（理由はスタックログに記録）が追記されます。
 - 終了したことのあるインスタンスには、`last exit: exit code 1`、`last exit: signal 9 (SIGKILL)`、`last exit: killed after 60 s without an answered health check` のような前回の終了理由、あるいは起動失敗の理由が追記されます。
 
-ノードの基本情報の後に `Description` セクションが続き、`manifest.description` の各段落がターミナル幅で折り返されて表示されます。`Exposed Interfaces` は `peppy.json5` に基づいてノードが公開するトピック・サービス・アクションを要約し、コンシュームするインターフェースがある場合は `Consumed Interfaces`、経由するスロット（`link_id`）がある場合は `Dependencies` が表示されます。パラメーターを持つノードには `Parameters` セクションも追加され、ラベルやコンテナーブロックがある場合は `Node Information` の下に `Labels:` や `Container:` 行が追加されます（上記の出力のように空の場合は省略されます）。`Emitted Topics` の下では、ネイティブトピック（自身の `peppy.json5` で型を宣言しているトピック）は上の `message_stream` のように QoS を表示します。後から参加するサブスクライバー向けに最新メッセージを保持するネイティブトピックでは保持数も併記されます（例：`  - robot_mode (qos: Reliable, retention: latest 3)`）。[コントラクト実装](/ja/advanced_guides/contract_implementation/)または[ペアリング](/ja/advanced_guides/two_way_contracts/)に基づくトピックでは、QoS の代わりにスロット名が表示されます（例：`  - video_stream (via implements slot: cam)`）。これらの QoS はコントラクトやペアリング側から継承され、コントラクト由来のトピックはコントラクトから保持設定を引き継ぎ、ペアリング由来のトピックは常にライブ配信のみとなります。`Config SHA256` は peppygen に渡された設定のフィンガープリントであり、`peppy node add` が古いスナップショットを拒否して `peppy node sync` の実行を促す際の照合値です。
+ノードの基本情報の後に `Description` セクションが続き、`manifest.description` の各段落がターミナル幅で折り返されて表示されます。`Exposed Interfaces` は `peppy.json5` に基づいてノードが公開するトピック・サービス・アクションを要約し、コンシュームするインターフェースがある場合は `Consumed Interfaces`、経由するスロット（`link_id`）がある場合は `Dependencies` が表示されます。パラメーターを持つノードには `Parameters` セクションも追加され、ラベルやコンテナーブロックがある場合は `Node Information` の下に `Labels:` や `Container:` 行が追加されます（上記の出力のように空の場合は省略されます）。`Emitted Topics` の下では、ネイティブトピック（自身の `peppy.json5` で型を宣言しているトピック）は上の `message_stream` のように QoS を表示します。後から参加するサブスクライバー向けに最新メッセージを保持するネイティブトピックでは保持数も併記されます（例：`  - robot_mode (qos: Reliable, retention: latest 3)`）。[コントラクトに基づく](/ja/advanced_guides/contract_implementation/)トピックでは、QoS の代わりにスロット名が表示されます（例：`  - video_stream (via implements slot: cam)`）。その QoS と保持設定はコントラクトから引き継がれます。`Config SHA256` は peppygen に渡された設定のフィンガープリントであり、`peppy node add` が古いスナップショットを拒否して `peppy node sync` の実行を促す際の照合値です。
 
 [`execution.endpoints`](/ja/guides/first_node/#serving-a-page-or-an-mcp-endpoint) を宣言するノードのインスタンスでは、インスタンス行の下に `label (kind)  url` の形式で URL ごとに 1 行ずつ一覧表示されます。
 

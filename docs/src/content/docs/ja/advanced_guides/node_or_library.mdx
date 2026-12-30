@@ -40,7 +40,7 @@ import { Tabs, TabItem } from '@astrojs/starlight/components';
 
 - **独立したロボットサブシステム**：カメラドライバー、アームコントローラー、モーションプランナーなどは入出力が明確で独立して動作できます。`peppy.json5` で宣言するだけで、追加コードなしで検査（`peppy node describe`）や呼び出し（`peppy node call`）が可能になります。
 - **スタック間での再利用**：ランチャーは [パラメーター](/ja/guides/parameters/) とバインディングでインスタンスを設定でき、チームは [リポジトリ](/ja/advanced_guides/repositories/) から `name:tag` で取得できます（[ノードの共有](/ja/guides/sharing_nodes/)）。
-- **記録・監視・ベンチマークが必要**：レコーダーやダッシュボードは、Peppyインターフェース経由で流れるデータのみを取得できます（[コントラクト](/ja/advanced_guides/contract_implementation/)、[オブザーバー](/ja/advanced_guides/two_way_contracts/)、[`peppy stack topics`](/ja/advanced_guides/stack_topics/)、[`peppy stack benchmark`](/ja/advanced_guides/stack_benchmark/)）。プロセス内のライブラリ関数の戻り値は他のノードから見えません。
+- **記録・監視・ベンチマークが必要**：レコーダーやダッシュボードは、Peppyインターフェース経由で流れるデータのみを取得できます（[コントラクト](/ja/advanced_guides/contract_implementation/)、[双方向コントラクトのリーダー](/ja/advanced_guides/two_way_contracts/#a-node-that-only-looks)、[`peppy stack topics`](/ja/advanced_guides/stack_topics/)、[`peppy stack benchmark`](/ja/advanced_guides/stack_benchmark/)）。プロセス内のライブラリ関数の戻り値は他のノードから見えません。
 - **異言語からの呼び出し**：RustノードとPythonノードは、FFIブリッジを書くことなく、生成された `peppygen` バインディングを通じてシームレスにメッセージを交換できます。
 - **複数ロボット対応または差し替え可能**：1つの汎用ノードを、パラメーターと [コントラクト](/ja/advanced_guides/contract_implementation/) を使って複数のロボットに適用できます。
 - **障害分離や自動再起動が必要**：各インスタンスは独自の [再起動ポリシー](/ja/guides/launch_files/#restart-policy)（1秒〜60秒の指数バックオフ）とヘルスチェック（3回連続応答なしで `unhealthy`、60秒間無応答で `on_failure`/`always` の設定に従い強制終了・再起動。[インスタンスのヘルスとライフサイクル](/ja/guides/node_stack/#instance-health-and-lifecycle) を参照）を持ちます。コンシューマーは自動的に再接続します。

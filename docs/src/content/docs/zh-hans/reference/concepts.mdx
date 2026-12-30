@@ -5,7 +5,7 @@ description: Peppy 中的核心概念介绍
 
 ## 节点（Node） [#node]
 
-**节点（Node）**是 Peppy 中的基本计算单元。它表示一个可运行的应用程序或服务，可以对外暴露接口（主题、服务、动作），也可以消费来自其他节点的接口。如果一段代码只需要被多个节点作为普通函数调用，那么它应该做成共享库而不是节点，详见[在节点与共享库之间做选择](/zh-hans/advanced_guides/node_or_library/)。
+**节点**（Node）是 Peppy 中的基本计算单元。它表示一个可运行的应用程序或服务，可以对外暴露接口（主题、服务、动作），也可以消费来自其他节点的接口。如果一段代码只需要被多个节点作为普通函数调用，那么它应该做成共享库而不是节点，详见[在节点与共享库之间做选择](/zh-hans/advanced_guides/node_or_library/)。
 
 每个节点由其**配置文件**（`peppy.json5`）定义，包含以下部分：
 
@@ -25,8 +25,8 @@ description: Peppy 中的核心概念介绍
 | `tag` | 简短的契约标识符（例如 `v1`、`donut`）。必须以 ASCII 字母开头，允许使用字母、数字、`_`、`-`，禁止使用点号（`.`）。 |
 | `description` | 用段落列表说明节点的功能及运行所需条件，第一段为摘要。必填，详见[描述](#descriptions) |
 | `labels` | 可选的元数据标签 |
-| `implements` | 可选列表，声明此节点实现的契约，使其能够填充对应的契约槽位，详见[契约实现](/zh-hans/advanced_guides/contract_implementation/) |
-| `depends_on` | 可选的依赖声明，分为五个列表：`nodes`、`contracts`、`daemon`、`pairings` 和 `pairing_observers`，详见[契约实现](/zh-hans/advanced_guides/contract_implementation/)、[守护进程目标](/zh-hans/advanced_guides/core_node_functions/#daemon-targets)和[配对](/zh-hans/advanced_guides/two_way_contracts/) |
+| `implements` | 可选列表，声明此节点实现的契约，使其能够填充对应的契约槽位，详见[契约实现](/zh-hans/advanced_guides/contract_implementation/)和[命名端点](/zh-hans/advanced_guides/named_endpoints/) |
+| `depends_on` | 可选的依赖声明，分为三个列表：`nodes`、`contracts` 和 `daemon`，详见[契约实现](/zh-hans/advanced_guides/contract_implementation/)和[守护进程目标](/zh-hans/advanced_guides/core_node_functions/#daemon-targets) |
 
 节点通过 `name:tag` 组合唯一标识。
 
@@ -66,23 +66,22 @@ description: Peppy 中的核心概念介绍
 
 节点既可以**暴露**接口（供其他节点使用），也可以**消费**其他节点提供的接口。
 
-在这三种基础接口之上，Peppy 构建了三种更高层次的通信模式：
+在这些接口之上，还有两种更高层次的模式：
 
 - [**契约实现**](/zh-hans/advanced_guides/contract_implementation/)：由独立契约定义接口，任何实现该契约的节点都可以填充消费者的槽位。
-- [**配对（Pairing）**](/zh-hans/advanced_guides/two_way_contracts/)：两个特定实例之间排他性的 1:1 双向主题连接。
-- [**观察者槽位（Observer slot）**](/zh-hans/advanced_guides/two_way_contracts/)：对现有配对的其中一侧进行只读监听的旁路接口。
+- [**双向契约**](/zh-hans/advanced_guides/two_way_contracts/)：这类契约的消费者也会向实现该契约的节点发布主题。例如，机械臂实现契约并发布自身的关节状态，其控制器则发布关节命令。机械臂同一时刻只接收一个写入方的命令，而记录器可以通过同一契约读取这两个主题。
 
 有关各通信模式的横向对比，请参见[选择通信模式](/zh-hans/advanced_guides/communication_patterns/)。
 
 ## 描述 [#descriptions]
 
-契约、配对、节点和启动器都会在各自的 JSON5 文件中直接保存面向人类和机器可读的**描述**。CLI 搜索工具、检查命令以及 AI 模型都会读取这些字段。
+契约、节点和启动器都会在各自的 JSON5 文件中直接保存面向人类和机器可读的**描述**。CLI 搜索工具、检查命令以及 AI 模型都会读取这些字段。
 
 | 文档或元素 | 键名 | 规则 |
 | --- | --- | --- |
-| 契约、配对或节点 | `manifest.description` | 必填。包含一个或多个非空段落的列表。 |
+| 契约或节点 | `manifest.description` | 必填。包含一个或多个非空段落的列表。 |
 | 启动器 | `description`（位于顶层，因为启动器没有 `manifest`） | 必填。同样为段落列表。 |
-| 契约中的主题、服务或动作，或配对中的主题 | `description`（位于 `name` 之后） | 必填。单个非空字符串。 |
+| 契约中的主题、服务或动作 | `description`（位于 `name` 之后） | 必填。单个非空字符串。 |
 | 节点直接声明的原生接口成员（不含 `link_id` 的 `emits` 或 `exposes`） | `description`（位于 `name` 之后） | 必填。单个非空字符串。 |
 | 消息格式字段 | [`$description`](/zh-hans/reference/message_format/#description-modifier)（与 `$type` 并列） | 可选。单个非空字符串。 |
 
@@ -127,7 +126,7 @@ description: Peppy 中的核心概念介绍
 校验规则：
 
 - 缺失必填描述或描述内容为空白时，配置解析将报错并指出精确字段路径（例如 `manifest.description[1]: the description is blank; write what it describes` 或 ``Native entry `beat` in `topics.emits` has no `description` ``）。
-- 带有 `link_id` 的条目（实现或消费某个契约、配对或生产者节点）**不得**设置 `description`，其描述由定义该接口的文档统一维护。
+- 带有 `link_id` 的条目（实现某个契约，或消费某个契约或生产者节点）**不得**设置 `description`，其描述由定义该接口的文档统一维护。
 - 启动器片段（launcher fragment）、MCP 暴露文档以及 `peppy_repository.json5` 文件没有文档级描述（MCP 暴露文档自带工具和资源描述）。
 - JSON5 注释仅供维护者阅读，Peppy 工具不会对外展示注释。
 - Peppy 不会从描述文本中解析任何行为规则。需要声明结构化约束时，请使用[枚举](/zh-hans/reference/message_format/#enum-modifier)、[标记](/zh-hans/advanced_guides/contract_implementation/#marks)和[失败类型](/zh-hans/advanced_guides/contract_implementation/#failure-kinds)。
@@ -137,16 +136,16 @@ description: Peppy 中的核心概念介绍
 | 工具或 API | 展示内容 |
 | --- | --- |
 | [`peppy repo search`](/zh-hans/advanced_guides/repositories/#search-the-repositories) | 文档摘要。加上 `--text` 参数后也会在描述正文中搜索。 |
-| [`peppy repo show`](/zh-hans/advanced_guides/repositories/#show-what-a-query-matches) | 全部段落，以及契约成员或配对主题的每一条描述。 |
+| [`peppy repo show`](/zh-hans/advanced_guides/repositories/#show-what-a-query-matches) | 全部段落，以及每个契约成员的描述。 |
 | [`peppy node info`](/zh-hans/guides/node_stack/#inspecting-a-node-with-peppy-node-info) | 节点描述的全部段落。 |
-| [`peppy node describe`](/zh-hans/advanced_guides/calling_instances/#peppy-node-describe) | 节点、其契约与配对、所有接口成员及每个字段的描述。 |
+| [`peppy node describe`](/zh-hans/advanced_guides/calling_instances/#peppy-node-describe) | 节点、其契约、所有接口成员及每个字段的描述。 |
 | [Codec API](/zh-hans/advanced_guides/codec_api/#parse-a-contract) | 契约、契约成员及字段的描述。 |
 | [MCP 服务器](/zh-hans/advanced_guides/mcp/#the-published-schemas) | 字段的 `$description` 值会导出为 JSON Schema 属性的 `description`。 |
 | [机群列表](/zh-hans/advanced_guides/fleet/#the-fleet-listing) | 每台机器人锁定的契约文档及其描述。 |
 
 ## 节点实例 [#node-instance]
 
-**节点实例（Node Instance）**是某个节点的单个运行部署，拥有唯一的实例 ID。当实例重启时，Peppy 会在同一个实例 ID 下启动一个新的操作系统进程。
+**节点实例**（Node Instance）是某个节点的单个运行部署，拥有唯一的实例 ID。当实例重启时，Peppy 会在同一个实例 ID 下启动一个新的操作系统进程。
 
 每个实例会跟踪以下信息：
 
@@ -162,10 +161,10 @@ description: Peppy 中的核心概念介绍
 
 ## 节点栈 [#node-stack]
 
-**节点栈（Node Stack）**是一个有向无环图（DAG），用于追踪守护进程上所有已注册的节点及其依赖关系：
+**节点栈**（Node Stack）是一个有向无环图（DAG），用于追踪守护进程上所有已注册的节点及其依赖关系：
 
 - **顶点**代表已注册的节点。
-- **边**从依赖方节点指向其在 `depends_on.nodes` 中声明的直接依赖节点。（契约槽位、配对槽位和观察者槽位按实例进行绑定，不会在静态 DAG 中添加边。）
+- **边**从依赖方节点指向其在 `depends_on.nodes` 中声明的直接依赖节点。（契约槽位按实例进行绑定，不会在静态 DAG 中添加边。）
 
 ### 核心职责 [#key-responsibilities]
 
@@ -185,11 +184,11 @@ description: Peppy 中的核心概念介绍
 
 ### 查看节点栈 [#stack-inspection]
 
-`stack-list` API 以 JSON 格式返回节点与依赖边，供程序调用。`peppy stack list` 则将同一依赖图渲染为易读的表格，并为每个在线的核心节点单独展示一个面板。
+stack-list API 以 JSON 格式返回节点与依赖边，供程序调用。`peppy stack list` 则将同一依赖图渲染为易读的表格，并为每个在线的核心节点单独展示一个面板。
 
 ## 核心节点 [#the-core-node]
 
-**核心节点（Core Node）**即本地 Peppy 守护进程（`peppy service serve`），也是节点栈永久不变的根节点。每一条 `peppy` CLI 命令都会与它通信。其主要职责包括：
+**核心节点**（Core Node）即本地 Peppy 守护进程（`peppy service serve`），也是节点栈永久不变的根节点。每一条 `peppy` CLI 命令都会与它通信。其主要职责包括：
 
 - **依赖挂载**：根据 `depends_on.nodes` 建立依赖边并校验接口兼容性。
 - **栈管理**：构建、启动、健康检查、重启并停止节点实例，且不遗留孤儿进程。
@@ -205,7 +204,7 @@ description: Peppy 中的核心概念介绍
 
 ## 机群 [#the-fleet]
 
-**机群（Fleet）**是指运行在同一个栈中的机器人集合，由本次启动的核心节点统一协调。启动中的每一个[副本](/zh-hans/guides/launch_files/#copies)都计为一台机器人（包括智能家电或工装夹具等可控设备）。
+**机群**（Fleet）是指运行在同一个栈中的机器人集合，由本次启动的核心节点统一协调。启动中的每一个[副本](/zh-hans/guides/launch_files/#copies)都计为一台机器人（包括智能家电或工装夹具等可控设备）。
 
 核心节点通过 `robot_leases:v1` 守护进程接口对外提供机群协调能力（详见[机器人租约与停机控制](/zh-hans/advanced_guides/fleet/)）：
 

@@ -163,7 +163,7 @@ Le premier argument nomme le schéma du format. Il sert de graine à l'identifia
 
 ## Appeler un membre [#call-a-member]
 
-Chaque client appelle un membre d'un contrat sur un producteur, identifié par une paire `(nœud central, identifiant d'instance)`, en tant qu'instance de votre nœud. Le producteur sert le membre sous le nom et le tag du contrat, comme le fait tout nœud qui implémente le contrat.
+Chaque client appelle un membre d'un contrat sur un producteur, en tant qu'instance de votre nœud. Le producteur est désigné par le nœud central et l'identifiant d'instance d'un nœud qui implémente le contrat, accompagnés du [point de terminaison](/fr/advanced_guides/named_endpoints/) qui le sert : le `link_id` de son entrée `implements`, tel que `motion`, ou un point de terminaison nommé d'un emplacement qui en propose plusieurs, tel que `limbs/alpha.left`.
 
 <Tabs>
 <TabItem label="Rust">
@@ -178,7 +178,7 @@ let caller = ConsumerIdentity {
     core_node: processor.bound_core_node().to_owned(),
     instance_id: processor.bound_instance_id().to_owned(),
 };
-let robot = ProducerRef::new("robot-7", "arm_backbone");
+let robot = ProducerRef::new("robot-7", "arm_backbone").at("motion".parse()?);
 
 // A service.
 let home = ServiceClient::of_contract(&contract, "move_to_home")?;
@@ -206,12 +206,12 @@ let outcome = goal.result(node_runner.messenger(), Duration::from_secs(5)).await
 <TabItem label="Python">
 
 ```python
-from peppylib import ProducerRef
+from peppylib import EndpointRef, ProducerRef
 
 messenger = node_runner.messenger()
 core_node = node_runner.bound_core_node()
 instance_id = node_runner.bound_instance_id()
-robot = ProducerRef("robot-7", "arm_backbone")
+robot = ProducerRef("robot-7", "arm_backbone", EndpointRef("motion"))
 
 # A service.
 home = codec.ServiceClient(contract, "move_to_home")
@@ -244,6 +244,6 @@ Les clients respectent les mêmes règles que les clients générés :
 
 ## Trouver les instances à appeler [#find-the-instances-to-call]
 
-Un client généré n'appelle que les instances que le lanceur lie aux emplacements de son nœud. Les clients de l'API codec acceptent n'importe quel producteur. Un nœud qui demande l'API codec et possède une [cible démon](/fr/advanced_guides/core_node_functions/#daemon-targets) `robot_leases` avec `list` dans sa portée lit la liste de la flotte (`robot_leases.list`) et peut appeler un membre sur n'importe quelle instance de cette liste, sans liaison déclarée dans le lanceur. Avec `contract` dans sa portée, il lit le document épinglé de chaque contrat de la liste (`robot_leases.contract`), à partir duquel le codec construit chaque message. Avec `changes` dans sa portée, il suit les évolutions de la liste et appelle un robot qui rejoint la flotte ultérieurement.
+Un client généré n'appelle que les instances que le lanceur lie aux emplacements de son nœud. Les clients de l'API codec acceptent n'importe quel producteur. Un nœud qui demande l'API codec et possède une [cible démon](/fr/advanced_guides/core_node_functions/#daemon-targets) `robot_leases` avec `list` dans sa portée lit la liste de la flotte (`robot_leases.list`) et peut appeler un membre sur n'importe quelle instance de cette liste, sans liaison déclarée dans le lanceur. Le champ `endpoints` de chaque nœud de la liste donne l'emplacement auquel une instance de ce nœud sert chaque contrat. Avec `contract` dans sa portée, il lit le document épinglé de chaque contrat de la liste (`robot_leases.contract`), à partir duquel le codec construit chaque message. Avec `changes` dans sa portée, il suit les évolutions de la liste et appelle un robot qui rejoint la flotte ultérieurement.
 
-La liste de la flotte ne donne pas le droit de déplacer un robot. Avant chaque appel d'un membre portant la marque `moves_robot`, le nœud interroge `robot_leases.check_move` et refuse son appel lorsque le démon refuse le mouvement : un bail confère à un seul client le droit de déplacer un robot (voir [Baux de robot et arrêt](/fr/advanced_guides/fleet/)).
+La liste de la flotte ne donne pas le droit de déplacer un robot. Avant chaque appel d'un membre portant la marque `moves_robot`, le nœud interroge `robot_leases.check_move` sur [la cible](/fr/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint) de l'appel, telle que `alpha_backbone_inst/motion`, et refuse son appel lorsque le démon refuse le mouvement : un bail confère à un seul client le droit de déplacer un robot (voir [Baux de robot et arrêt](/fr/advanced_guides/fleet/)).

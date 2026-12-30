@@ -5,7 +5,7 @@ description: Peppy의 핵심 개념 정리
 
 ## 노드 [#node]
 
-**노드(Node)**는 Peppy에서 연산을 수행하는 기본 단위입니다. 인터페이스(토픽, 서비스, 액션)를 공개하고 다른 노드의 인터페이스를 소비할 수 있는 실행 가능한 애플리케이션이나 서비스를 나타냅니다. 여러 노드가 함수처럼 호출하는 코드는 노드가 아니라 공유 라이브러리입니다. 자세한 내용은 [노드와 공유 라이브러리 중 선택하기](/ko/advanced_guides/node_or_library/)를 참고하세요.
+**노드**(Node)는 Peppy에서 연산을 수행하는 기본 단위입니다. 인터페이스(토픽, 서비스, 액션)를 공개하고 다른 노드의 인터페이스를 소비할 수 있는 실행 가능한 애플리케이션이나 서비스를 나타냅니다. 여러 노드가 함수처럼 호출하는 코드는 노드가 아니라 공유 라이브러리입니다. 자세한 내용은 [노드와 공유 라이브러리 중 선택하기](/ko/advanced_guides/node_or_library/)를 참고하세요.
 
 노드는 다음 항목을 포함하는 **설정** 파일(`peppy.json5`)로 정의됩니다:
 
@@ -13,7 +13,7 @@ description: Peppy의 핵심 개념 정리
 - **매니페스트(Manifest)**: 노드의 식별 정보와 설명
 - **실행(Execution)**: 노드를 빌드하고 실행하는 명령 및 노드가 받는 파라미터
 - **인터페이스(Interfaces)**: 노드가 공개하고 소비하는 인터페이스(선택 사항이며 인터페이스가 없는 노드는 생략)
-- **프레임워크(Framework)**: 재시작 정책처럼 Peppy가 모든 노드에 동일하게 적용하는 설정(선택 사항)
+- **프레임워크(Framework)**: 재시작 정책. Peppy가 모든 노드에서 동일하게 해석하는 설정(선택 사항)
 
 ### 매니페스트 [#manifest]
 
@@ -25,8 +25,8 @@ description: Peppy의 핵심 개념 정리
 | `tag` | 짧은 컨트랙트 식별자(예: `v1`, `donut`). ASCII 영문자로 시작해야 하며 영문자, 숫자, `_`, `-`만 허용합니다. 마침표(`.`)는 사용할 수 없습니다. |
 | `description` | 노드가 수행하는 일과 실행에 필요한 환경을 단락 목록으로 작성합니다. 첫 번째 단락이 요약이 됩니다. 필수 항목입니다. [설명](#descriptions) 참고 |
 | `labels` | 선택적 메타데이터 레이블 |
-| `implements` | 이 노드가 구현하는 컨트랙트 목록(선택 사항). 이를 선언하면 해당 컨트랙트 슬롯을 채울 수 있습니다. [컨트랙트 구현](/ko/advanced_guides/contract_implementation/) 참고 |
-| `depends_on` | 선택적 의존성 선언으로 `nodes`, `contracts`, `daemon`, `pairings`, `pairing_observers` 다섯 가지 목록으로 구성됩니다. [컨트랙트 구현](/ko/advanced_guides/contract_implementation/), [데몬 대상](/ko/advanced_guides/core_node_functions/#daemon-targets), [페어링](/ko/advanced_guides/two_way_contracts/) 참고 |
+| `implements` | 이 노드가 구현하는 컨트랙트 목록(선택 사항). 이를 선언하면 해당 컨트랙트 슬롯을 채울 수 있습니다. [컨트랙트 구현](/ko/advanced_guides/contract_implementation/)과 [이름 있는 엔드포인트](/ko/advanced_guides/named_endpoints/) 참고 |
+| `depends_on` | 선택적 의존성 선언으로 `nodes`, `contracts`, `daemon` 세 가지 목록으로 구성됩니다. [컨트랙트 구현](/ko/advanced_guides/contract_implementation/)과 [데몬 대상](/ko/advanced_guides/core_node_functions/#daemon-targets) 참고 |
 
 노드는 `name:tag` 조합으로 고유하게 식별됩니다.
 
@@ -64,29 +64,28 @@ description: Peppy의 핵심 개념 정리
 | **서비스(Service)** | 동기식 호출을 위한 요청/응답(request/response) 통신 |
 | **액션(Action)** | 진행 피드백과 취소를 지원하는 장시간 실행 작업 |
 
-노드는 인터페이스를 **공개(expose)**하여 다른 노드가 사용할 수 있게 하거나, 다른 노드의 인터페이스를 **소비(consume)**할 수 있습니다.
+노드는 인터페이스를 **공개**(expose)하여 다른 노드가 사용할 수 있게 하거나, 다른 노드의 인터페이스를 **소비**(consume)할 수 있습니다.
 
-이 위에서 세 가지 상위 패턴이 동작합니다:
+이 위에서 두 가지 상위 패턴이 동작합니다:
 
 - [**컨트랙트 구현**](/ko/advanced_guides/contract_implementation/): 독립된 컨트랙트가 인터페이스를 정의하고, 이를 구현하는 모든 노드가 컨슈머의 슬롯을 채울 수 있습니다.
-- [**페어링**](/ko/advanced_guides/two_way_contracts/): 특정 두 인스턴스 간의 배타적인 1:1 양방향 토픽 연결입니다.
-- [**옵저버 슬롯**](/ko/advanced_guides/two_way_contracts/): 기존 페어링의 한쪽을 읽기 전용으로 관찰하는 탭입니다.
+- [**양방향 컨트랙트**](/ko/advanced_guides/two_way_contracts/): 컨슈머도 컨트랙트를 구현하는 노드로 토픽을 송출하는 컨트랙트입니다. 예를 들어 로봇 팔은 컨트랙트를 구현하고 자신의 관절 상태를 송출하며, 로봇 팔의 컨트롤러는 관절 명령을 송출합니다. 로봇 팔은 한 번에 하나의 라이터(writer)에게서만 명령을 받고, 레코더는 같은 컨트랙트를 통해 두 토픽을 모두 읽습니다.
 
 패턴별 비교는 [통신 패턴 선택하기](/ko/advanced_guides/communication_patterns/)를 참고하세요.
 
 ## 설명 [#descriptions]
 
-컨트랙트, 페어링, 노드, 런처는 사람과 기계 모두 읽을 수 있는 **설명(description)**을 JSON5 파일에 직접 저장합니다. CLI 검색 도구, 검사 명령, AI 모델이 모두 이 필드를 읽습니다.
+컨트랙트, 노드, 런처는 사람과 기계 모두 읽을 수 있는 **설명**(description)을 JSON5 파일에 직접 저장합니다. CLI 검색 도구, 검사 명령, AI 모델이 모두 이 필드를 읽습니다.
 
 | 문서 또는 요소 | 키 | 규칙 |
 | --- | --- | --- |
-| 컨트랙트, 페어링, 노드 | `manifest.description` | 필수. 비어 있지 않은 단락 하나 이상의 목록. |
+| 컨트랙트 또는 노드 | `manifest.description` | 필수. 비어 있지 않은 단락 하나 이상의 목록. |
 | 런처 | `description`(런처에는 매니페스트가 없으므로 루트에 위치) | 필수. 동일한 단락 목록. |
-| 컨트랙트 내 토픽/서비스/액션 또는 페어링 내 토픽 | `description`(`name` 다음) | 필수. 비어 있지 않은 단일 문자열. |
+| 컨트랙트 내 토픽, 서비스 또는 액션 | `description`(`name` 다음) | 필수. 비어 있지 않은 단일 문자열. |
 | 노드가 직접 선언한 네이티브 멤버(`link_id`가 없는 `emits` 또는 `exposes`) | `description`(`name` 다음) | 필수. 비어 있지 않은 단일 문자열. |
 | 메시지 형식 필드 | [`$description`](/ko/reference/message_format/#description-modifier)(`$type` 옆) | 선택 사항. 비어 있지 않은 단일 문자열. |
 
-문서의 첫 번째 단락은 **요약(summary)**으로 사용되며 `peppy repo search`에서 출력됩니다. 노드나 런처라면 GPU, USB 장치, 시뮬레이터 등 필요한 하드웨어나 런타임 정보를 포함하세요. 액션이라면 목표, 피드백, 결과를 함께 설명하세요.
+문서의 첫 번째 단락은 **요약**(summary)으로 사용되며 `peppy repo search`에서 출력됩니다. 노드나 런처라면 GPU, USB 장치, 시뮬레이터 등 필요한 하드웨어나 런타임 정보를 포함하세요. 액션이라면 목표, 피드백, 결과를 함께 설명하세요.
 
 ```json5
 // gripper/peppy.json5
@@ -127,7 +126,7 @@ description: Peppy의 핵심 개념 정리
 검증 규칙:
 
 - 필수 설명이 누락되거나 비어 있으면 정확한 필드 경로와 함께 파싱이 실패합니다(예: `manifest.description[1]: the description is blank; write what it describes` 또는 ``Native entry `beat` in `topics.emits` has no `description` ``).
-- `link_id`를 갖는 항목(컨트랙트, 페어링, 프로듀서 노드를 구현하거나 소비하는 항목)에는 `description`을 설정해서는 **안 되며**, 정의 문서가 설명을 소유합니다.
+- `link_id`를 갖는 항목(컨트랙트를 구현하는 항목, 또는 컨트랙트나 프로듀서 노드를 소비하는 항목)에는 `description`을 설정해서는 **안 되며**, 정의 문서가 설명을 소유합니다.
 - 런처 프래그먼트, MCP 노출(exposure), `peppy_repository.json5` 파일에는 문서 설명이 없습니다(MCP 노출은 자체 도구 및 리소스 설명을 이미 포함합니다).
 - JSON5 주석은 유지보수자 전용이며 Peppy 도구에 노출되지 않습니다.
 - Peppy는 설명 텍스트에서 동작 규칙을 파싱하지 않습니다. 대신 구조화된 필드를 사용하세요: [열거형](/ko/reference/message_format/#enum-modifier), [마크](/ko/advanced_guides/contract_implementation/#marks), [실패 유형](/ko/advanced_guides/contract_implementation/#failure-kinds).
@@ -137,16 +136,16 @@ description: Peppy의 핵심 개념 정리
 | 도구 또는 API | 표시 내용 |
 | --- | --- |
 | [`peppy repo search`](/ko/advanced_guides/repositories/#search-the-repositories) | 문서 요약. `--text`를 사용하면 설명 본문 내부도 함께 검색합니다. |
-| [`peppy repo show`](/ko/advanced_guides/repositories/#show-what-a-query-matches) | 모든 단락과 각 컨트랙트 멤버 또는 페어링 토픽의 설명. |
+| [`peppy repo show`](/ko/advanced_guides/repositories/#show-what-a-query-matches) | 모든 단락과 모든 컨트랙트 멤버의 설명. |
 | [`peppy node info`](/ko/guides/node_stack/#inspecting-a-node-with-peppy-node-info) | 노드 설명의 모든 단락. |
-| [`peppy node describe`](/ko/advanced_guides/calling_instances/#peppy-node-describe) | 노드, 컨트랙트, 페어링, 모든 멤버 및 모든 필드의 설명. |
+| [`peppy node describe`](/ko/advanced_guides/calling_instances/#peppy-node-describe) | 노드, 노드의 컨트랙트, 모든 멤버 및 모든 필드의 설명. |
 | [코덱 API](/ko/advanced_guides/codec_api/#parse-a-contract) | 컨트랙트, 멤버, 필드의 설명. |
 | [MCP 서버](/ko/advanced_guides/mcp/#the-published-schemas) | JSON Schema 속성 설명으로 내보내진 필드의 `$description` 값. |
 | [플리트 목록](/ko/advanced_guides/fleet/#the-fleet-listing) | 설명을 포함해 각 로봇에 고정된 컨트랙트 문서. |
 
 ## 노드 인스턴스 [#node-instance]
 
-**노드 인스턴스(Node Instance)**는 고유한 ID를 가진 노드의 단일 실행 배포입니다. 인스턴스가 재시작되면 Peppy는 동일한 인스턴스 ID 아래에서 새 OS 프로세스를 실행합니다.
+**노드 인스턴스**(Node Instance)는 고유한 ID를 가진 노드의 단일 실행 배포입니다. 인스턴스가 재시작되면 Peppy는 동일한 인스턴스 ID 아래에서 새 OS 프로세스를 실행합니다.
 
 각 인스턴스는 다음 정보를 추적합니다:
 
@@ -162,10 +161,10 @@ description: Peppy의 핵심 개념 정리
 
 ## 노드 스택 [#node-stack]
 
-**노드 스택(Node Stack)**은 데몬에 등록된 모든 노드와 그 의존성을 추적하는 방향성 비순환 그래프(DAG)입니다:
+**노드 스택**(Node Stack)은 데몬에 등록된 모든 노드와 그 의존성을 추적하는 방향성 비순환 그래프(DAG)입니다:
 
-- **정점(Vertex)**은 등록된 노드입니다.
-- **간선(Edge)**은 의존하는 노드에서 `depends_on.nodes`에 선언된 직접 의존성을 가리킵니다(컨트랙트, 페어링, 옵저버 슬롯은 인스턴스별로 바인딩되므로 정적 DAG 간선을 추가하지 않습니다).
+- **정점**(Vertex)은 등록된 노드입니다.
+- **간선**(Edge)은 의존하는 노드에서 `depends_on.nodes`에 선언된 직접 의존성을 가리킵니다. (컨트랙트 슬롯은 인스턴스별로 바인딩되므로 정적 DAG 간선을 추가하지 않습니다.)
 
 ### 주요 역할 [#key-responsibilities]
 
@@ -189,7 +188,7 @@ stack-list API는 프로그램에서 사용할 수 있도록 노드와 의존성
 
 ## 코어 노드 [#the-core-node]
 
-**코어 노드(Core Node)**는 로컬 Peppy 데몬(`peppy service serve`)이자 노드 스택의 영구적인 루트입니다. 모든 `peppy` CLI 명령은 코어 노드와 통신합니다. 코어 노드는 다음을 처리합니다:
+**코어 노드**(Core Node)는 로컬 Peppy 데몬(`peppy service serve`)이자 노드 스택의 영구적인 루트입니다. 모든 `peppy` CLI 명령은 코어 노드와 통신합니다. 코어 노드는 다음을 처리합니다:
 
 - **의존성 연결**: `depends_on.nodes`의 의존성 간선을 추가하고 인터페이스 호환성을 검증합니다.
 - **스택 관리**: 고아 프로세스를 남기지 않고 노드 인스턴스를 빌드, 실행, 헬스 체크, 재시작, 중지합니다.
@@ -205,7 +204,7 @@ stack-list API는 프로그램에서 사용할 수 있도록 노드와 의존성
 
 ## 플리트 [#the-fleet]
 
-**플리트(fleet)**는 스택에서 실행 중인 로봇들의 집합으로, 실행(launch)을 맡은 코어 노드가 조율합니다. 실행에 포함된 각 [복사본(copy)](/ko/guides/launch_files/#copies)은 하나의 로봇으로 계산됩니다(스마트 가전이나 고정 설비처럼 제어 가능한 장치도 포함됩니다).
+**플리트**(fleet)는 스택에서 실행 중인 로봇들의 집합으로, 실행(launch)을 맡은 코어 노드가 조율합니다. 실행에 포함된 각 [복사본(copy)](/ko/guides/launch_files/#copies)은 하나의 로봇으로 계산됩니다(스마트 가전이나 고정 설비처럼 제어 가능한 장치도 포함됩니다).
 
 코어 노드는 `robot_leases:v1` 데몬 인터페이스를 통해 플리트 조율 기능을 제공합니다([로봇 리스와 정지](/ko/advanced_guides/fleet/) 참고):
 

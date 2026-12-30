@@ -6,7 +6,7 @@ sidebar:
 ---
 
 `message_format` 定義節點之間透過[主題](/zh-hant/advanced_guides/topics/)、[服務](/zh-hant/advanced_guides/services/)與[動作](/zh-hant/advanced_guides/actions/)交換的訊息結構。
-它是將欄位名稱對應至結構描述型別的對應表。原生介面項目會在 `peppy.json5` 中直接行內宣告；帶有 `link_id` 指向合約或配對文件的項目，則改以該文件中的相同語法定義其結構，若在這類項目上額外撰寫行內 `message_format`，將在解析時期遭到拒絕。這類項目可透過 `refine` 區塊固定文件中保留為泛用的陣列長度；詳情請參閱[細化合約中的泛用陣列](/zh-hant/advanced_guides/contract_implementation/#refining-the-contracts-generic-arrays)。
+它是將欄位名稱對應至結構描述型別的對應表。原生介面項目會在 `peppy.json5` 中直接行內宣告；帶有 `link_id` 指向合約的項目，則改由該合約文件以相同語法定義其結構，若在這類項目上額外撰寫行內 `message_format`，將在解析時期遭到拒絕。這類項目可透過 `refine` 區塊固定文件中保留為泛用的陣列長度；詳情請參閱[細化合約中的泛用陣列](/zh-hant/advanced_guides/contract_implementation/#refining-the-contracts-generic-arrays)。
 
 ```json5
 message_format: {

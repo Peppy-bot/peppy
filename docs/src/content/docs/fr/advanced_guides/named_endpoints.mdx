@@ -1,0 +1,247 @@
+---
+title: Points de terminaison nommés
+description: Laissez un nœud offrir plusieurs dispositifs d'un même contrat, comme les caméras d'un banc ou les membres de chaque robot d'un simulateur, chacun sous un nom qu'un lien peut désigner
+sidebar:
+  order: 7
+---
+
+import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
+import rigCamera from '../../guides/snippets/contracts/rig_camera/peppy.json5?raw';
+import cameraRigPythonConfig from '../../guides/snippets/python/camera_rig/peppy.json5?raw';
+import cameraRigRustConfig from '../../guides/snippets/rust/camera_rig/peppy.json5?raw';
+import cameraRigPython from '../../guides/snippets/python/camera_rig/src/camera_rig/__main__.py?raw';
+import cameraRigRust from '../../guides/snippets/rust/camera_rig/src/main.rs?raw';
+import cameraViewerPythonConfig from '../../guides/snippets/python/camera_viewer/peppy.json5?raw';
+import cameraViewerRustConfig from '../../guides/snippets/rust/camera_viewer/peppy.json5?raw';
+import cameraViewerPython from '../../guides/snippets/python/camera_viewer/src/camera_viewer/__main__.py?raw';
+import cameraViewerRust from '../../guides/snippets/rust/camera_viewer/src/main.rs?raw';
+
+Un nœud qui implémente un [contrat](/fr/advanced_guides/contract_implementation/) l'offre à un **point de terminaison** : l'endroit auquel un consommateur se lie, qu'il lit, qu'il appelle et [dans lequel il écrit](/fr/advanced_guides/two_way_contracts/). La plupart des nœuds pilotent un seul dispositif et offrent un point de terminaison pour chaque entrée de `implements`. Certains processus pilotent plusieurs dispositifs d'un même type : un banc avec une caméra de chaque côté, ou un simulateur qui héberge plusieurs robots, chacun avec ses propres caméras et ses propres membres. Un tel nœud offre **plusieurs points de terminaison sur un même emplacement, chacun sous un nom**.
+
+Chaque point de terminaison nommé est un dispositif à part entière. Ses topics, ses services, ses actions et son [accès en écriture](/fr/advanced_guides/two_way_contracts/) sont séparés de ceux des autres, et un consommateur de l'un ne reçoit rien d'un autre.
+
+## Comment un lien désigne un point de terminaison [#how-a-link-names-an-endpoint]
+
+La cible d'un lien, dans un lanceur comme en ligne de commande, comporte jusqu'à trois parties :
+
+| Cible | Désigne |
+| --- | --- |
+| `<instance>` | L'instance. Peppy trouve l'emplacement lorsqu'un seul emplacement de l'instance convient. |
+| `<instance>/<slot>` | Un emplacement `implements` de l'instance, par son `link_id`. |
+| `<instance>/<slot>/<endpoint>` | Un point de terminaison nommé d'un emplacement qui en offre plusieurs. |
+
+```json5
+links: {
+  rear_camera: "camera_rig_1/cameras/left",
+  cameras: ["camera_rig_1/cameras/left", "camera_rig_1/cameras/right"],
+}
+```
+
+```sh
+peppy node run --link cameras@camera_rig_1/cameras/left --link cameras@camera_rig_1/cameras/right camera_viewer:v1
+```
+
+Une cible doit désigner l'emplacement lorsque l'instance implémente le contrat sur deux emplacements, et le point de terminaison lorsque l'emplacement en offre des nommés. Une cible qui omet l'un des deux est refusée, avec la liste des emplacements qui conviennent :
+
+```text
+link `cameras` on instance `viewer_1`: target `camera_rig_1` names no endpoint, and the contract is offered as named endpoints at: `cameras`. Write `<instance>/<slot>/<endpoint>`
+```
+
+## Offrir plusieurs points de terminaison [#offer-several-endpoints]
+
+Le champ `cardinality` d'une entrée de `implements` indique combien de points de terminaison l'emplacement offre :
+
+| `cardinality` | L'emplacement offre |
+| --- | --- |
+| `"one"` (par défaut) | Un point de terminaison, sans nom. Il existe aussi longtemps que l'instance tourne. |
+| `"one_or_more"` | Des points de terminaison nommés, au moins un pendant que le nœud tourne. |
+| `"zero_or_more"` | Des points de terminaison nommés, ou aucun, comme un simulateur avant que le premier robot ne s'y attache. |
+
+Le contrat lui-même n'en dit rien. Celui-ci décrit une seule caméra :
+
+<Code code={rigCamera} lang="json5" title="contracts/rig_camera/peppy.json5" />
+
+`camera_rig` l'offre une fois pour chacune de ses caméras :
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={cameraRigPythonConfig} lang="json5" title="camera_rig/peppy.json5" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={cameraRigRustConfig} lang="json5" title="camera_rig/peppy.json5" />
+  </TabItem>
+</Tabs>
+
+Le nœud nomme ses points de terminaison pendant qu'il tourne, puisque lui seul sait ce qu'il a trouvé. `open_endpoints` en ouvre un **groupe**. Chaque fonction générée de l'emplacement prend alors le point de terminaison qu'elle concerne, à côté du `node_runner` :
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={cameraRigPython} lang="python" title="src/camera_rig/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={cameraRigRust} lang="rust" title="src/main.rs" />
+  </TabItem>
+</Tabs>
+
+Un groupe passe par trois étapes :
+
+1. **L'ouvrir** avec les noms de chaque emplacement. Les points de terminaison existent, le nœud peut donc y déclarer ses éditeurs et y servir ses services et ses actions. Aucun consommateur ne les atteint encore.
+2. **L'offrir** une fois que tout est servi. Les liens qui attendent l'un de ces points de terminaison sont prêts lorsque `offer` retourne, et un écrivain qui attendait obtient son tour.
+3. **Le retirer** lorsque les dispositifs ont disparu. Lorsque `withdraw` retourne, les éditeurs et les services de ces points de terminaison sont fermés, chaque objectif en cours a reçu une annulation, et aucune commande d'un écrivain ne peut plus avoir d'effet. Une publication sur un point de terminaison retiré échoue avec `Error::EndpointWithdrawn` en Rust et `EndpointWithdrawn` en Python. Les mêmes noms peuvent être rouverts à partir de là, en tant que nouveaux points de terminaison : rien des précédents n'atteint leurs consommateurs.
+
+Conservez le groupe aussi longtemps que le nœud offre les points de terminaison : un groupe détruit est retiré. Les points de terminaison d'un processus qui s'arrête ou plante disparaissent avec lui.
+
+### Travailler uniquement lorsqu'un consommateur est lié [#work-only-while-a-consumer-is-linked]
+
+`watch_links` indique à un dispositif si un consommateur est lié à l'un de ses points de terminaison, ainsi que chaque changement de cet état : le premier lien qui arrive, et le dernier qui disparaît. Une caméra que personne ne lit ne coûte alors rien, et la première image arrive peu après le premier lecteur :
+
+<Tabs>
+  <TabItem label="Python">
+```python
+links = camera.watch_links()
+while not links.is_linked():
+    await links.changed()
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+let mut links = camera.watch_links();
+while !links.is_linked() {
+    links.changed().await;
+}
+```
+  </TabItem>
+</Tabs>
+
+Un lien compte du démarrage du consommateur jusqu'à sa fin, que celui-ci lise, appelle ou écrive. Un emplacement qui offre un seul point de terminaison donne la même information via `node_runner.device_endpoint("<link_id>")`.
+
+## Consommer des points de terminaison nommés [#consume-named-endpoints]
+
+Un consommateur n'a besoin de rien de particulier. Il déclare l'emplacement comme n'importe quel autre, et le lanceur décide à quoi il est lié. Le producteur que le code généré fournit avec chaque message est l'adresse complète, point de terminaison compris : deux caméras d'une même instance sont donc deux producteurs :
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={cameraViewerPythonConfig} lang="json5" title="camera_viewer/peppy.json5" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={cameraViewerRustConfig} lang="json5" title="camera_viewer/peppy.json5" />
+  </TabItem>
+</Tabs>
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={cameraViewerPython} lang="python" title="src/camera_viewer/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={cameraViewerRust} lang="rust" title="src/main.rs" />
+  </TabItem>
+</Tabs>
+
+```text
+camera_rig_1/cameras/left exposes 0.02 s
+camera_rig_1/cameras/right exposes 0.01 s
+```
+
+Comparez les producteurs dans leur intégralité, et utilisez-les comme clés d'une table associative. L'identifiant d'instance seul ne distingue pas les caméras d'un même banc. `endpoint` donne les parties du nom : `slot`, `part` et `copy`.
+
+## Les parties d'un robot [#the-parts-of-a-robot]
+
+Un simulateur héberge des robots qui arrivent et repartent pendant qu'il tourne, et chaque robot a ses propres parties. Les points de terminaison d'un robot sont nommés d'après sa [copie](/fr/guides/launch_files/#copies) et la partie : `alpha.wrist_left` est la partie `wrist_left` de la copie `alpha`. Le simulateur ouvre un groupe pour chaque robot, avec le nom de la copie :
+
+<Tabs>
+  <TabItem label="Python">
+```python
+robot = node_runner.open_endpoints("alpha", {"cameras": ["wrist_left", "chest"], "lidars": ["base"]})
+# ... serve each endpoint ...
+await robot.offer()
+# ... until the robot leaves ...
+await robot.withdraw()
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+let parts = BTreeMap::from([
+    ("cameras".to_owned(), vec!["wrist_left".to_owned(), "chest".to_owned()]),
+    ("lidars".to_owned(), vec!["base".to_owned()]),
+]);
+let robot = node_runner.open_endpoints(Some("alpha"), &parts)?;
+// ... serve each endpoint ...
+robot.offer().await?;
+// ... until the robot leaves ...
+robot.withdraw().await;
+```
+  </TabItem>
+</Tabs>
+
+Dans un nœud qui tourne hors de toute copie, `None` désigne un robot hors de toute copie, dont les points de terminaison portent le seul nom de la partie. Dans un nœud qui appartient lui-même à une copie, `None` désigne cette copie, et ses points de terminaison sont donc nommés `<copy>.<part>` : dans la copie `alpha`, `open_endpoints(None, ...)` avec la partie `left` sur l'emplacement `cameras` ouvre `cameras/alpha.left`.
+
+Le fragment du robot nomme la partie, et Peppy la fait précéder du nom de la copie, comme il le fait pour les identifiants d'instance de la copie :
+
+```json5
+// openarm/fragments/cameras.json5: runs once in each copy of the robot
+deployments: [
+  {
+    source: { name: "sim_rgb_camera", tag: "v1" },
+    instances: [
+      // In the copy `alpha`, this is `alpha_wrist_left`, linked to
+      // `simulation_inst/rgb_cameras/alpha.wrist_left`.
+      { instance_id: "wrist_left", links: { simulation: "simulation_inst/rgb_cameras/wrist_left" } },
+    ],
+  },
+],
+```
+
+Hors d'une copie, une cible est utilisée telle qu'elle est écrite : un nœud de la stack qui observe un robot précis le nomme donc, comme dans `simulation_inst/rgb_cameras/alpha.wrist_left`. Un point de terminaison d'une copie appartient aussi à son robot pour les [baux d'une flotte](/fr/advanced_guides/fleet/), quelle que soit l'instance qui le sert.
+
+### Un lien peut attendre son point de terminaison [#a-link-can-wait-for-its-endpoint]
+
+Un lien vers un point de terminaison nommé est établi au démarrage de son consommateur, que le point de terminaison soit présent ou non. Il est **prêt** dès que le dispositif offre le point de terminaison, et il attend de nouveau lorsque le dispositif le retire. Un lien en attente n'arrête personne : le consommateur démarre, son emplacement reste silencieux et ses appels ne trouvent pas de réponse. L'instance est `not_ready` pendant ce temps, et `peppy stack list` indique ce qu'elle attend :
+
+```text
+Links not ready
+  viewer_1
+    camera: `alpha` is not attached to `simulation_inst` yet
+```
+
+Une partie que le robot ne possède pas est une erreur, que l'attente ne répare pas. Elle apparaît une fois le robot attaché, car le simulateur offre alors toutes les parties de ce robot :
+
+- **Dans le robot qui rejoint la stack, ou dans le lancement**, tout le join ou tout le lancement est refusé et annulé. Les autres robots du simulateur continuent :
+
+  ```text
+  these links name an endpoint that their device does not offer:
+    `alpha_wrist_left.links.simulation`: `simulation_inst` offers no `wrist_lefft` at `rgb_cameras` for `alpha`: it offers `chest`, `wrist_left`
+  ```
+- **Dans un lecteur extérieur au robot**, seul ce lecteur est concerné : il reste `not_ready` avec le motif, et le robot rejoint la stack.
+
+## Un même contrat sur deux emplacements [#one-contract-at-two-slots]
+
+Un nœud peut aussi implémenter un même contrat dans plusieurs entrées de `implements`, chacune avec son propre `link_id`, lorsque les dispositifs ont un rôle ou une forme différents dans son code : par exemple une caméra grand angle et une caméra rapprochée dont la taille d'image diffère. Chaque entrée liste tous les membres du contrat, et possède ses propres modules et ses propres [raffinements](/fr/advanced_guides/contract_implementation/#refining-the-contracts-generic-arrays) :
+
+```json5
+implements: [
+  { name: "limb_motion", tag: "v1", link_id: "left_arm" },
+  { name: "limb_motion", tag: "v1", link_id: "right_arm" },
+],
+```
+
+Désignez l'emplacement dans le lien : `backbone_inst/left_arm`. Le choix entre les deux est simple : déclarez un emplacement pour chaque rôle que le manifeste connaît, et des points de terminaison nommés pour ce que seul le nœud en cours d'exécution connaît.
+
+## En ligne de commande [#on-the-command-line]
+
+`peppy node describe` liste les points de terminaison qu'un emplacement offre en ce moment. `peppy node call`, `peppy node echo` et `peppy node free` prennent la même cible en trois parties qu'un lien :
+
+```sh
+$ peppy node describe camera_rig_1
+...
+Contract rig_camera:v1 through slot `cameras` (sha256: 3409…4e14)
+  One camera: a stream of its frames, and a service that sets its exposure.
+  Endpoints: `left`, `right`
+...
+$ peppy node echo camera_rig_1/cameras/left frames
+$ peppy node call camera_rig_1/cameras/left set_exposure --set seconds=0.02
+{"outcome":"completed","response":{}}
+```
+
+## Tester un nœud avec des points de terminaison nommés [#test-a-node-with-named-endpoints]
+
+Le [harnais de test](/fr/advanced_guides/testing/#named-endpoints) lie un lecteur ou un écrivain à un point de terminaison du nœud testé, et simule plusieurs points de terminaison d'un même producteur pour un consommateur.

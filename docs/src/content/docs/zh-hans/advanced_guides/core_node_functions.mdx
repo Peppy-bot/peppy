@@ -105,7 +105,7 @@ import { Tabs, TabItem } from '@astrojs/starlight/components';
 
 每个节点条目包含 `core_node`、`name`、`tag`、`config_path`、可选的 `artifact_path`、`stage`（`Added`、`Building`、`Ready` 或 `Root`）以及 `instances`。
 
-每个实例包含 `instance_id`、`state`（`starting`、`running`、`restarting`、`finished`、`failed`）、`healthy`、`slot_bindings`、`pairing_slots` 以及其[重启状态](/zh-hans/guides/launch_files/#restart-policy)：
+每个实例包含 `instance_id`、`state`（`starting`、`running`、`restarting`、`finished`、`failed`）、`healthy`、`slot_bindings` 以及其[重启状态](/zh-hans/guides/launch_files/#restart-policy)：
 - `restart` / `restart_origin`：生效的重启策略（`"on_failure"` 或 `{ policy, max_restarts }`）及其来源（`instance`、`flag`、`node`、`launcher_root` 或 `default`）。
 - `restart_count`：重启后的进程成功进入 `running` 状态的总次数。
 - `attempt`：当前连续重启尝试计数，上限为 `max_restarts`（健康运行满 2 分钟后重置为 1；执行 `peppy node remove` 时重置为 0）。
@@ -221,7 +221,7 @@ Rust 与 Python 对节点图的暴露方式有所不同：
 
 ## 守护进程目标 [#daemon-targets]
 
-节点可以通过清单中的**守护进程目标（daemon target）**来调用**守护进程接口**，即由 Peppy 守护进程直接提供、无需任何普通节点实现的接口。守护进程接口是以契约格式编写并直接编译进 `peppy` 的文档，完整列表见[Peppy 提供的接口](/zh-hans/advanced_guides/mcp/#the-interfaces-peppy-serves)。例如，`robot_leases:v1` 提供了机群列表、机器人租约以及节点栈停机功能（参见[机器人租约与停机](/zh-hans/advanced_guides/fleet/)）。
+节点可以通过清单中的**守护进程目标**（daemon target）来调用**守护进程接口**，即由 Peppy 守护进程直接提供、无需任何普通节点实现的接口。守护进程接口是以契约格式编写并直接编译进 `peppy` 的文档，完整列表见[Peppy 提供的接口](/zh-hans/advanced_guides/mcp/#the-interfaces-peppy-serves)。例如，`robot_leases:v1` 提供了机群列表、机器人租约以及节点栈停机功能（参见[机器人租约与停机](/zh-hans/advanced_guides/fleet/)）。
 
 ### 声明守护进程目标 [#declaring-a-daemon-target]
 

@@ -10,7 +10,7 @@ import { Tabs, TabItem } from '@astrojs/starlight/components';
 액션은 실행 도중 피드백이 필요하고 취소를 지원해야 하는 **장시간 실행 작업**을 위한 통신 방식입니다.
 클라이언트가 액션 노드에 목표(goal)를 전송하면, 액션 노드는 작업을 수행하는 동안 주기적으로 피드백을 보내고 완료 시 최종 결과를 전달합니다.
 
-내비게이션, 암 이동 등 시간에 걸쳐 진행되며 진행 상황 업데이트가 유용한 작업에 액션을 사용하세요. (끝이 정해진 개별 작업이 아니라 내부 제어 루프처럼 종료가 정의되지 않은 *연속* 양방향 교환이라면 대신 [페어링](/ko/advanced_guides/two_way_contracts/)을 사용하세요.) 전체 메커니즘 비교는 [통신 패턴 선택하기](/ko/advanced_guides/communication_patterns/)를 참고하세요.
+내비게이션, 암 이동 등 시간에 걸쳐 진행되며 진행 상황 업데이트가 유용한 작업에 액션을 사용하세요. (끝이 정해진 개별 작업이 아니라 내부 제어 루프처럼 종료가 정의되지 않은 *연속적인* 명령 스트림이라면 대신 [양방향 컨트랙트](/ko/advanced_guides/two_way_contracts/)를 사용하세요.) 전체 메커니즘 비교는 [통신 패턴 선택하기](/ko/advanced_guides/communication_patterns/)를 참고하세요.
 
 하나의 노드는 같은 액션에 대해 **여러 목표를 동시에** 처리할 수 있습니다. 수락된 각 목표는 자체 `GoalContext`(해당 목표의 피드백 스트림, 취소 신호, 결과를 소유)를 받으므로, 단일 서버가 요청의 구분자(예: `arm_id`)로 작업을 분기해 여러 독립 리소스를 병렬로 구동할 수 있습니다. 프레임워크는 `goal_id`로 각 클라이언트의 취소 및 결과 요청을 해당 목표에 라우팅하며, 두 번째 동시 목표를 수락할지 여부는 목표 핸들러가 결정합니다.
 
@@ -48,7 +48,7 @@ Client                              Server
 | `abandoned` | 워커가 종료하지 않고 목표를 드롭하거나 프로듀서가 종료됨 | 없음. |
 | `expired` | 목표는 끝났지만 결과가 보존 기간을 초과해 만료됨 | 없음. |
 
-거부와 실패한 목표는 구조화된 **실패 유형(failure kind)**과 메시지를 함께 전달하므로, 호출자는 자유 형식 텍스트를 파싱하지 않고도 프로그래밍 방식으로 재시도, 재계획, 에스컬레이션을 결정할 수 있습니다. 허용되는 실패 유형은 Peppy의 기본 집합과 해당 액션의 [컨트랙트](/ko/advanced_guides/contract_implementation/#failure-kinds)에 선언된 사용자 정의 유형입니다:
+거부와 실패한 목표는 구조화된 **실패 유형**(failure kind)과 메시지를 함께 전달하므로, 호출자는 자유 형식 텍스트를 파싱하지 않고도 프로그래밍 방식으로 재시도, 재계획, 에스컬레이션을 결정할 수 있습니다. 허용되는 실패 유형은 Peppy의 기본 집합과 해당 액션의 [컨트랙트](/ko/advanced_guides/contract_implementation/#failure-kinds)에 선언된 사용자 정의 유형입니다:
 
 | `failure_kind` | 의미 |
 | --- | --- |
@@ -427,7 +427,7 @@ tokio::spawn(async move {
 
 ### 취소 처리하기 [#handling-cancellation]
 
-워커는 **자기** 목표의 취소에 `ctx.cancel_signal()`로 반응합니다. 이 신호는 해당 `goal_id`에 대한 호출자의 취소 요청이 도착하거나 [전송자가 사라졌을 때](#goals-that-end-with-their-sender) 완료됩니다. `ctx.cancel_cause()`로 어느 쪽인지 확인할 수 있으며, Rust에서는 `CancelCause::Caller` 또는 `CancelCause::SenderGone`(`CancelCause::reason()`으로 문자열 사유 조회), Python에서는 `"caller"` 또는 `"sender_gone"`(`ctx.cancel_reason()`으로 문자열 사유 조회)을 반환합니다. 이 신호를 목표 작업과 함께 대기하다가 취소 시 사유와 결과를 담아 `complete_cancelled`로 목표를 종료하세요:
+워커는 **자기** 목표의 취소에 `ctx.cancel_signal()`로 반응합니다. 이 호출은 목표가 취소 신호를 받을 때 완료됩니다. 해당 `goal_id`에 대한 호출자의 취소 요청이 도착하거나, [전송자가 사라지거나](#goals-that-end-with-their-sender), 노드가 목표를 서빙하는 [이름 있는 엔드포인트](/ko/advanced_guides/named_endpoints/#offer-several-endpoints)를 철회하는 경우입니다. `ctx.cancel_cause()`로 어느 경우인지 확인할 수 있으며, Rust에서는 `CancelCause::Caller`, `CancelCause::SenderGone`, `CancelCause::EndpointWithdrawn` 중 하나(`CancelCause::reason()`으로 문자열 사유 조회), Python에서는 `"caller"`, `"sender_gone"`, `"endpoint_withdrawn"` 중 하나(`ctx.cancel_reason()`으로 문자열 사유 조회)를 반환합니다. 이 신호를 목표 작업과 함께 대기하다가 취소 시 사유와 결과를 담아 `complete_cancelled`로 목표를 종료하세요:
 
 <Tabs>
   <TabItem label="Python">
@@ -476,13 +476,13 @@ tokio::spawn(async move {
   </TabItem>
 </Tabs>
 
-취소는 프레임워크가 **자동으로 수신 확인(auto-acknowledged)**합니다. 클라이언트의 `cancel_goal`은 타입화된 `CancelState`를 반환합니다. 해당 `goal_id`의 목표가 진행 중이라면 `Signalled`(신호 전달됨), 이미 끝났다면 `AlreadyTerminal`, 알 수 없으면 `Unknown`입니다. `Signalled`는 *전달되었다*는 뜻이지 *반드시 멈춘다*는 뜻은 아니며, 워커는 신호를 무시하고 계속 실행할 수도 있습니다. 목표의 최종 운명은 워커가 결정합니다. 이후 `get_result`가 반환하는 값은 워커가 호출한 `complete_cancelled`(또는 `complete`, `fail`)입니다. 먼저 실행된 종료 호출이 우선하며, 목표가 종료되면 프레임워크가 해당 목표의 피드백 스트림을 닫아 클라이언트의 `on_next_feedback_message` 루프가 깔끔하게 끝납니다. 정상 종료가 스트림이 끝나는 유일한 경우는 아닙니다. 목표 도중 프로듀서 인스턴스가 죽으면 클라이언트의 루프는 대신 프로듀서 유실 오류로 끝납니다([피드백 수신하기](#receiving-feedback) 참고). 한 목표의 취소는 동시에 실행 중인 다른 목표에 전혀 영향을 주지 않습니다.
+취소는 프레임워크가 **자동으로 수신 확인**(auto-acknowledged)합니다. 클라이언트의 `cancel_goal`은 타입화된 `CancelState`를 반환합니다. 해당 `goal_id`의 목표가 진행 중이라면 `Signalled`(신호 전달됨), 이미 끝났다면 `AlreadyTerminal`, 알 수 없으면 `Unknown`입니다. `Signalled`는 *전달되었다*는 뜻이지 *반드시 멈춘다*는 뜻은 아니며, 워커는 신호를 무시하고 계속 실행할 수도 있습니다. 목표의 최종 운명은 워커가 결정합니다. 이후 `get_result`가 반환하는 값은 워커가 호출한 `complete_cancelled`(또는 `complete`, `fail`)입니다. 먼저 실행된 종료 호출이 우선하며, 목표가 종료되면 프레임워크가 해당 목표의 피드백 스트림을 닫아 클라이언트의 `on_next_feedback_message` 루프가 깔끔하게 끝납니다. 정상 종료가 스트림이 끝나는 유일한 경우는 아닙니다. 목표 도중 프로듀서 인스턴스가 죽으면 클라이언트의 루프는 대신 프로듀서 유실 오류로 끝납니다([피드백 수신하기](#receiving-feedback) 참고). 한 목표의 취소는 동시에 실행 중인 다른 목표에 전혀 영향을 주지 않습니다.
 
 실행 중인 모든 이동을 중단시키는 `stop`처럼 다른 클라이언트의 목표를 종료시키는 멤버는 각 목표를 `"stopped by a stop request"` 같은 고유 사유와 함께 `complete_cancelled`로 종료합니다. 해당 목표의 클라이언트들은 `Cancelled` 결과와 함께 그 사유를 읽습니다.
 
 ### 전송자와 함께 종료되는 목표 [#goals-that-end-with-their-sender]
 
-목표를 전송한 클라이언트 프로세스가 죽거나 연결이 끊어지면, 사라진 호출자를 위해 로봇이 계속 움직이지 않도록 Peppy가 해당 클라이언트의 활성 목표를 자동으로 취소합니다. 각 클라이언트는 프레즌스(presence) 토큰을 알리며, 그 프레즌스가 사라지고(두 번의 프로브로 확인) 액션의 **전송자 유예 기간(sender grace)**이 경과하면 서버가 그 전송자의 모든 활성 목표에 `SenderGone`(Python에서는 `"sender_gone"`) 원인으로 취소 신호를 전달합니다.
+목표를 전송한 클라이언트 프로세스가 죽거나 연결이 끊어지면, 사라진 호출자를 위해 로봇이 계속 움직이지 않도록 Peppy가 해당 클라이언트의 활성 목표를 자동으로 취소합니다. 각 클라이언트는 프레즌스(presence) 토큰을 알리며, 그 프레즌스가 사라지고(두 번의 프로브로 확인) 액션의 **전송자 유예 기간**(sender grace)이 경과하면 서버가 그 전송자의 모든 활성 목표에 `SenderGone`(Python에서는 `"sender_gone"`) 원인으로 취소 신호를 전달합니다.
 
 전송자 유예 기간의 기본값은 `0`(즉시 취소)입니다. 로봇 초기화 노드처럼 클라이언트가 잠깐 재시작된 뒤 목표 추적을 재개할 것으로 예상되는 경우에만 이 값을 늘리세요:
 
@@ -658,7 +658,7 @@ fn main() -> Result<()> {
   </TabItem>
 </Tabs>
 
-`fire_goal`은 기본값 `one`을 포함한 모든 [카디널리티](/ko/advanced_guides/topics/#dependency-cardinality)에서 호출자가 명시적인 단일 대상을 전달하도록 요구합니다. 대상은 슬롯의 카디널리티별 접근자에서 얻습니다(`one` 슬롯에서는 실패하지 않는 단수 `bound_producer()`, `zero_or_one` 슬롯에서는 같은 이름이지만 `Option`을 반환하여 비어 있을 때 분기할 수 있게 하며, 다중 카디널리티에서는 `bound_producers()`를 반환하고 `one_or_more`에서는 비어 있지 않습니다). 전달된 대상은 해당 슬롯의 집합에 속해야 하며, 그 외 대상은 와이어로 나가기 전에 런타임 오류로 실패합니다. 다중 카디널리티 슬롯에 바인딩된 모든 프로듀서에 목표를 보내려면 `bound_producers()`를 단순히 순회하면 되며, 반환된 각 핸들은 단일 목표와 똑같이 각자의 피드백 스트림, 취소, 결과를 구동합니다.
+`fire_goal`은 기본값 `one`을 포함한 모든 [카디널리티](/ko/advanced_guides/topics/#dependency-cardinality)에서 호출자가 명시적인 단일 대상을 전달하도록 요구합니다. 대상은 슬롯의 카디널리티별 접근자에서 얻습니다(`one` 슬롯에서는 실패하지 않는 단수 `bound_producer()`, `zero_or_one` 슬롯에서는 같은 이름이지만 `Option`을 반환하여 비어 있을 때 분기할 수 있게 하며, 다중 카디널리티에서는 `bound_producers()`이며 `one_or_more`에서는 절대 비어 있지 않습니다). 전달된 대상은 해당 슬롯의 집합에 속해야 하며, 그 외 대상은 와이어로 나가기 전에 런타임 오류로 실패합니다. 다중 카디널리티 슬롯에 바인딩된 모든 프로듀서에 목표를 보내려면 `bound_producers()`를 단순히 순회하면 되며, 반환된 각 핸들은 단일 목표와 똑같이 각자의 피드백 스트림, 취소, 결과를 구동합니다.
 
 `fire_goal`은 `ActionHandle`을 반환합니다. `accepted` 플래그와 `refusal`은 프레임워크 목표 응답에서 디코딩됩니다. `refusal`은 거부된 목표의 `Failure`(액션의 [실패 유형](#how-a-goal-ends)인 `kind`와 `message`)이며 수락된 목표에서는 비어 있습니다. 액션이 `response_message_format`을 선언했다면 수락된 목표의 선언된 응답이 `data` 필드에 담기며 거부된 목표에는 없습니다. 핸들은 선택한 대상을 계속 기억합니다. 목표 제출, 피드백, 결과 조회, 취소 모두 그 프로듀서에 고정되며 어느 단계에서도 와일드카드, 대체 프로듀서, 자동 탐색, 자동 재지정을 사용하지 않습니다. 이후 피드백, 결과, 취소 호출에는 이 핸들을 사용합니다. 여러 목표를 동시에 전송할 수도 있으며 각 호출이 고유 핸들을 반환하므로 서버가 이를 병렬로 처리할 수 있습니다.
 
@@ -724,7 +724,7 @@ loop {
 
 ### 결과 가져오기 [#getting-the-result]
 
-핸들의 `get_result`로 최종 결과를 요청합니다. 이 호출은 `goal_id`로 해당 목표에 라우팅되며 **목표가 확정적인 종료 상태에 도달할 때까지 대기(park)**한 뒤 타입화된 결과를 반환합니다:
+핸들의 `get_result`로 최종 결과를 요청합니다. 이 호출은 `goal_id`로 해당 목표에 라우팅되며 **목표가 확정적인 종료 상태에 도달할 때까지 대기**(park)한 뒤 타입화된 결과를 반환합니다:
 
 <Tabs>
   <TabItem label="Python">
@@ -826,7 +826,7 @@ match cancel_response.state {
 
 액션 라우팅은 토픽 및 서비스와 동일한 컨슈머 측 모델을 사용합니다. 바인딩 `KEY: VALUE`는 프로듀서 인스턴스 `VALUE`에서 클라이언트의 선언된 슬롯 중 하나로 향하는 전용 채널을 만들며, 액션 서버 자체는 바인딩을 알지 못합니다.
 
-액션 슬롯은 바인딩을 통해 해석됩니다. 생성된 `fire_goal`은 호출자가 선택한 대상이 슬롯의 바인딩 집합에 속하는지 확인하고 목표, 취소, 결과, 피드백 채널을 해당 프로듀서의 전체 `(core_node, instance_id)` 와이어 주소에 고정합니다. 슬롯에 바인딩할 수 있는 프로듀서 수는 선언된 [카디널리티](/ko/advanced_guides/topics/#dependency-cardinality)(생략 시 `one`)로 정해집니다. 전체 목표 사이클에는 정확히 하나의 서버가 필요하므로 전송되는 모든 목표는 바인딩 집합에서 정확히 하나의 멤버를 선택하며, 바인딩이 없는 `one` / `one_or_more` 슬롯은 아무것도 실행되기 전에 런처 검증에서 거부됩니다.
+액션 슬롯은 바인딩을 통해 해석됩니다. 생성된 `fire_goal`은 호출자가 선택한 대상이 슬롯의 바인딩 집합에 속하는지 확인하고 목표, 취소, 결과, 피드백 채널을 해당 프로듀서 하나의 전체 와이어 주소(코어 노드, 인스턴스 ID, 그리고 컨트랙트 슬롯에서는 엔드포인트)에 고정합니다. 슬롯에 바인딩할 수 있는 프로듀서 수는 선언된 [카디널리티](/ko/advanced_guides/topics/#dependency-cardinality)(생략 시 `one`)로 정해집니다. 전체 목표 사이클에는 정확히 하나의 서버가 필요하므로 전송되는 모든 목표는 바인딩 집합에서 정확히 하나의 멤버를 선택하며, 바인딩이 없는 `one` / `one_or_more` 슬롯은 아무것도 실행되기 전에 런처 검증에서 거부됩니다.
 
 런처 / 스택 설정에서는 다음과 같이 적습니다:
 
@@ -895,7 +895,7 @@ peppy node run --link brain@left-arm-1 consumer:v1
 
 ### 왜 명시적인 단일 대상을 지정하나요? [#why-an-explicit-single-target]
 
-고정된 대상이 없다면 목표 요청이 일치하는 모든 프로듀서에 브로드캐스트되어 각각 동시에 목표를 실행하게 되고, 모터 명령이나 파일 쓰기, 결제 전송처럼 상태를 변경하는 액션에서는 심각한 실제 위험이 됩니다. 모든 `fire_goal`이 슬롯의 검증된 바인딩 집합 중 하나의 멤버를 명시하도록 요구하면 이 위험이 구조적으로 제거됩니다. 선택한 대상은 프로듀서의 전체 `(core_node, instance_id)` 와이어 주소를 가지므로 탐색 왕복 없이 정확히 하나의 프로듀서로 목표를 전송하고, 목표, 취소, 결과, 피드백 채널이 전체 목표 사이클 동안 그 프로듀서에 유지되며, 집합에 없는 대상(계획 시점 바인딩 검증을 거치지 않은 대상)은 와이어에 도달하기 전에 거부됩니다. 선택한 프로듀서가 사이클 도중 죽으면 단계별로 실패가 드러납니다. `fire_goal`과 `cancel_goal`은 `ServiceUnreachable`, `get_result`는 `ActionResultUnreachable`(또는 프로듀서 유실이 확인되면 `Abandoned`), 피드백 스트림은 `ActionFeedbackProducerGone`으로 끝납니다. 프로듀서가 죽더라도 바인딩 집합 자체는 바뀌지 않으므로 프로듀서가 복구되면 호출자가 다시 시도할 수 있습니다. 반면 `one_or_more`나 `zero_or_more` 슬롯에서는 [복사본의 합류나 제거](/ko/guides/launch_files/#copies)로 집합이 바뀔 수 있으므로 사용할 시점에 `bound_producers()`를 읽으세요.
+고정된 대상이 없다면 목표 요청이 일치하는 모든 프로듀서에 브로드캐스트되어 각각 동시에 목표를 실행하게 되고, 모터 명령이나 파일 쓰기, 결제 전송처럼 상태를 변경하는 액션에서는 심각한 실제 위험이 됩니다. 모든 `fire_goal`이 슬롯의 검증된 바인딩 집합 중 하나의 멤버를 명시하도록 요구하면 이 위험이 구조적으로 제거됩니다. 선택한 대상은 프로듀서의 전체 와이어 주소를 담고 있으므로 탐색 왕복 없이 정확히 하나의 프로듀서로 목표를 전송하고, 목표, 취소, 결과, 피드백 채널이 전체 목표 사이클 동안 그 프로듀서에 유지되며, 집합에 없는 대상(계획 시점 바인딩 검증을 거치지 않은 대상)은 와이어에 도달하기 전에 거부됩니다. 선택한 프로듀서가 사이클 도중 죽으면 단계별로 실패가 드러납니다. `fire_goal`과 `cancel_goal`은 `ServiceUnreachable`, `get_result`는 `ActionResultUnreachable`(또는 프로듀서 유실이 확인되면 `Abandoned`), 피드백 스트림은 `ActionFeedbackProducerGone`으로 끝납니다. 프로듀서가 죽더라도 바인딩 집합 자체는 바뀌지 않으므로 프로듀서가 복구되면 호출자가 다시 시도할 수 있습니다. 반면 `one_or_more`나 `zero_or_more` 슬롯에서는 [복사본의 합류나 제거](/ko/guides/launch_files/#copies)로 집합이 바뀔 수 있으므로 사용할 시점에 `bound_producers()`를 읽으세요.
 
 ### 검증기 규칙 [#validator-rules]
 
@@ -903,9 +903,9 @@ peppy node run --link brain@left-arm-1 consumer:v1
 
 1. **모든 `KEY`는 선언된 슬롯을 가리켜야 하며, 선언된 모든 슬롯은 해석되어야 합니다.** 어떤 `depends_on` `link_id`와도 일치하지 않는 `KEY` 바인딩은 거부되며 임의의 자유 키는 허용되지 않습니다. `links` 항목이 없는 `one` / `zero_or_one` / `one_or_more` 슬롯은 아무것도 생성되기 전에 실행을 실패시킵니다. 항목이 없는 `zero_or_more` 슬롯과 배포가 공석으로 선언한 `zero_or_one` 슬롯은 빈 집합으로 해석됩니다.
 2. **값의 형태는 슬롯의 카디널리티와 일치해야 합니다.** 스칼라 슬롯(`one` 또는 `zero_or_one`)은 스칼라 값을, 다중 슬롯은 배열을 받으며, 빈 배열은 `zero_or_more`에서만 허용되고 한 슬롯 안의 중복 대상은 거부됩니다. 반복된 `--link KEY@…` 플래그는 다중 슬롯에서는 누적되고 스칼라 슬롯에서는 오류입니다.
-3. **모든 대상은 바인딩된 인스턴스별로 슬롯 조건을 충족해야 합니다.** 슬롯이 기대하는 것과 다른 노드를 배포하는 대상 `instance_id`(또는 요청된 컨트랙트를 구현하지 않은 노드)는 거부됩니다.
-4. **스택 전체의 `instance_id` 고유성.** 모든 `instance_id`는 `(node_name, node_tag)` 그룹 내부가 아니라 스택 전체에서 고유해야 합니다. `--link` 문법이 `instance_id`로 프로듀서를 지정하므로 중복이 있으면 바인딩이 모호해집니다.
-5. **바인딩에 프로듀서의 `core_node`가 기록됩니다.** 와이어는 전체 `(core_node, instance_id)` 쌍으로 프로듀서를 지정합니다. 검증기는 각 대상 프로듀서 인스턴스의 해석된 `core_node`(단일 머신인 경우에만 실행 데몬과 동일)를 계획 순서를 보존하며 바인딩에 기록하므로, 생성된 호출이 `instance_id`만으로 매칭하지 않고 정확히 선택한 프로듀서에 도달합니다. 계획 순서는 런처의 배열 순서 뒤에 합류한 각 복사본이 추가한 멤버를 복사본이 합류한 순서대로 이어 붙인 것입니다([검증기 규칙 5](/ko/advanced_guides/topics/#validator-rules) 참고).
+3. **모든 대상은 슬롯 조건을 충족해야 하며, 바인딩된 인스턴스별로 검사합니다.** 슬롯이 기대하는 것과 다른 노드를 배포하는 대상 인스턴스(또는 요청된 컨트랙트를 구현하지 않는 인스턴스)는 거부됩니다. 들어맞는 슬롯이 여러 개인데 슬롯을 지정하지 않은 [대상](/ko/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint)이나, 슬롯이 이름 있는 엔드포인트를 제공하는데 엔드포인트를 지정하지 않은 대상도 거부됩니다.
+4. **스택 전체의 `instance_id` 고유성.** 모든 `instance_id`는 `(node_name, node_tag)` 그룹 내부가 아니라 스택 전체에서 고유해야 합니다. `--link` 문법은 `instance_id`로 시작하므로 중복이 있으면 바인딩이 모호해집니다.
+5. **바인딩에 프로듀서의 `core_node`가 기록됩니다.** 와이어는 프로듀서를 지정할 때 코어 노드도 함께 사용합니다. 검증기는 각 대상 프로듀서 인스턴스의 해석된 `core_node`(단일 머신인 경우에만 실행 데몬과 동일)를 계획 순서를 보존하며 바인딩에 기록하므로, 생성된 호출이 `instance_id`만으로 매칭하지 않고 정확히 선택한 프로듀서에 도달합니다. 계획 순서는 런처의 배열 순서 뒤에 합류한 각 복사본이 추가한 멤버를 복사본이 합류한 순서대로 이어 붙인 것입니다([검증기 규칙 5](/ko/advanced_guides/topics/#validator-rules) 참고).
 
 ## 동시 처리 [#concurrent-processing]
 

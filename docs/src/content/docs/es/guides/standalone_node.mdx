@@ -121,16 +121,13 @@ Ten en cuenta que la configuración independiente se ignora por completo cuando 
 
 ## Inicializar ranuras [#seeding-slots]
 
-Cuando un nodo se ejecuta bajo un daemon, este inyecta los enlaces resueltos para sus [emparejamientos](/es/advanced_guides/two_way_contracts/), [ranuras de productores](/es/advanced_guides/topics/#bindings-and-routing) y [ranuras de observadores](/es/advanced_guides/two_way_contracts/). En modo independiente no hay ningún daemon, así que debes suministrar esos enlaces en `StandaloneConfig`:
+Cuando un nodo se ejecuta bajo un daemon, este inyecta los enlaces resueltos de sus [ranuras](/es/advanced_guides/topics/#bindings-and-routing). En modo independiente no hay ningún daemon, así que debes suministrar esos enlaces en `StandaloneConfig`:
 
 | Constructor | Cableado equivalente en lanzador / CLI |
 |---|---|
-| `with_peer_pin(slot, core_node, peer_id, peer_slot)` | Empareja una ranura `depends_on.pairings` con una instancia par. |
-| `with_peer_pin_in_copy(slot, core_node, peer_id, peer_slot, copy_name)` | Igual que `with_peer_pin`, etiquetando el par como perteneciente a una copia del lanzador. |
-| `with_bound_producer(slot, core_node, producer_id)` | Vincula una ranura `depends_on.nodes` o `depends_on.contracts` con una instancia productora. |
-| `with_bound_producer_in_copy(slot, core_node, copy_name, fragment_id)` | Igual que `with_bound_producer` para un productor dentro de una copia (resuelto como `<copy_name>_<fragment_id>` con metadatos de copia). |
+| `with_bound_producer(slot, core_node, producer)` | Vincula una ranura `depends_on.nodes` con una instancia productora, o una ranura `depends_on.contracts` con un endpoint de una de ellas, escrito como [el destino de un enlace](/es/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint) que incluye la ranura: `front_camera/camera_out`. |
+| `with_bound_producer_in_copy(slot, core_node, copy_name, producer)` | Igual que `with_bound_producer` para un productor dentro de una copia, escrito tal como lo escribe el fragmento de la copia (la instancia se resuelve como `<copy_name>_<fragment_id>` con metadatos de copia). |
 | `with_vacant_producer_slot(slot)` | Marca una ranura de productor `zero_or_one` como intencionadamente vacante (`{ vacant: "..." }`). |
-| `with_observed_source(slot, core_node, source_id, source_slot)` | Agrega un origen a una ranura `depends_on.pairing_observers`. |
 
 <Tabs>
   <TabItem label="Python">
@@ -138,10 +135,8 @@ Cuando un nodo se ejecuta bajo un daemon, este inyecta los enlaces resueltos par
 standalone_config = (
     StandaloneConfig()
     .with_parameters(params)
-    .with_peer_pin("arm", "core_x", "arm_1", "controller")
-    .with_bound_producer("camera", "core_x", "front_camera")
+    .with_bound_producer("camera", "core_x", "front_camera/camera_out")
     .with_vacant_producer_slot("greeter")
-    .with_observed_source("watch", "core_x", "arm_1", "controller")
 )
 ```
   </TabItem>
@@ -149,10 +144,8 @@ standalone_config = (
 ```rust
 let standalone_config = StandaloneConfig::new()
     .with_parameters(&params)
-    .with_peer_pin("arm", "core_x", "arm_1", "controller")
-    .with_bound_producer("camera", "core_x", "front_camera")
-    .with_vacant_producer_slot("greeter")
-    .with_observed_source("watch", "core_x", "arm_1", "controller");
+    .with_bound_producer("camera", "core_x", "front_camera/camera_out")
+    .with_vacant_producer_slot("greeter");
 ```
   </TabItem>
 </Tabs>
