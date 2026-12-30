@@ -39,7 +39,7 @@ mod watch;
 mod writer;
 
 pub use authority::{ConsumerStanding, Freed, RefusedLink, WriteAuthority, WritePorts};
-pub use book::{EndpointGroupOffer, ProcessCounter};
+pub use book::{EndpointGroupOffer, ProcessCounter, WriteEpoch};
 pub use calls::{DeviceCalls, StateNews};
 pub use config::node::WriteAccess;
 pub use config::write_access::{

@@ -418,12 +418,16 @@ mod tests {
     ) -> TopicMonitorParams {
         let messenger = started_mock_messenger().await;
         TopicMonitorParams {
-            contract_links: Arc::new(ContractLinkCoordinator::new(
-                Arc::clone(node_stack),
-                messenger.clone(),
-                ProducerRef::new(CORE_NODE, "core_root_inst"),
-                CancellationToken::new(),
-            )),
+            contract_links: Arc::new(
+                ContractLinkCoordinator::new(
+                    Arc::clone(node_stack),
+                    messenger.clone(),
+                    ProducerRef::new(CORE_NODE, "core_root_inst"),
+                    CancellationToken::new(),
+                    &PeppyDirs::new(root.path()),
+                )
+                .unwrap(),
+            ),
             node: MeasuredNode {
                 messenger,
                 core_node_name: CORE_NODE.to_owned(),

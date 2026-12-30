@@ -488,7 +488,8 @@ impl ServeCommandEmulation {
             log_exporter: log_export::LogExporter::disabled(),
             machine_certificate: Some(emulated_machine_certificate(core_node_name, &root)),
             held_launch_values: daemon_config::launcher::LaunchValues::default(),
-        });
+        })
+        .expect("reserve the daemon's write epoch");
         let core_node_name = core_node.node_name().to_string();
         let slice_ownership = core_node.slice_ownership();
 

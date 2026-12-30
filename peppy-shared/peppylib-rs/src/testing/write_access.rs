@@ -13,8 +13,8 @@ use crate::services::refusal;
 use crate::types::{Message, Payload};
 use crate::write_access::{
     ConsumerStanding, DeviceEndpoint, DeviceEndpoints, EndpointGroupOffer, EndpointWriter, Freed,
-    ProcessCounter, RefusedLink, StateNews, Turn, WriteAuthority, WriteGate, WriteGrant, WriteHub,
-    WritePorts, WriterWatch, endpoint_of,
+    ProcessCounter, RefusedLink, StateNews, Turn, WriteAuthority, WriteEpoch, WriteGate,
+    WriteGrant, WriteHub, WritePorts, WriterWatch, endpoint_of,
 };
 use config::node::{QoSProfile, WriteAccess};
 use config::runtime::{EndpointRef, ProducerRef};
@@ -29,7 +29,7 @@ use core_node_api::encoding::{
 use core_node_api::{ServiceId, names};
 use pmi::MessengerPublisher;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 use tokio::sync::watch;
 
@@ -38,7 +38,8 @@ const MOCK_CONSUMER_CORE_NODE: &str = "mock-core";
 
 /// The processes of the mocked consumers. A mock that takes the instance id of
 /// one that ended is a new consumer, as the next start of a node is.
-static MOCK_PROCESSES: ProcessCounter = ProcessCounter::starting_at(0);
+static MOCK_PROCESSES: ProcessCounter = ProcessCounter::new(WriteEpoch(0));
+static MOCK_EPOCH: AtomicU32 = AtomicU32::new(0);
 
 /// The daemons of the harnesses of this process, by router and core node. Two
 /// mocks on one core node have one daemon, as two instances of one machine do.
@@ -181,8 +182,13 @@ impl WriteDaemon {
         daemons.retain(|_, daemon| daemon.strong_count() > 0);
         let messenger = connect_messenger(host, port).await?;
         let identity = ProducerRef::new(core_node, "harness-daemon");
+        let previous = MOCK_EPOCH
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |epoch| {
+                epoch.checked_add(1)
+            })
+            .map_err(|_| other("the harness exhausted its daemon starts".to_owned()))?;
         let authority = Arc::new(WriteAuthority::new(
-            epoch_ms()?,
+            WriteEpoch(previous + 1),
             HarnessPorts {
                 devices: Mutex::default(),
                 standings: Mutex::default(),
@@ -309,10 +315,6 @@ fn warn_refused(refused: &[RefusedLink]) {
     for link in refused {
         tracing::warn!("{} was refused: {}", link.writer, link.reason);
     }
-}
-
-fn epoch_ms() -> Result<u64> {
-    Ok(crate::clock::wall_now_ns()? / 1_000_000)
 }
 
 async fn serve(
@@ -487,7 +489,7 @@ impl HarnessNode {
         let device = ProducerRef::new(&daemon.daemon.core_node, &self.instance_id);
         let endpoint = ContractEndpoint::new(device, name, contract);
         let consumer = ConsumerRef {
-            process: MOCK_PROCESSES.next(),
+            process: MOCK_PROCESSES.next().expect("the harness has process IDs"),
             ..consumer_slot(
                 &ProducerRef::new(MOCK_CONSUMER_CORE_NODE, instance_id),
                 "mock_reader",
@@ -711,7 +713,7 @@ impl MockWriter {
             ..
         } = device;
         let writer = WriterRef {
-            process: MOCK_PROCESSES.next(),
+            process: MOCK_PROCESSES.next().expect("the harness has process IDs"),
             ..consumer_slot(identity, "mock_writer")
         };
         daemon
