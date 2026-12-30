@@ -1,0 +1,48 @@
+# The machine proof sits beside `pmi` and not in it: `pmi` carries a proof on
+# a call and does not read it, and every node builds `pmi`, while only a
+# daemon and a service that calls daemons without one of its own sign or check
+# a certificate.
+[package]
+name = "peppy-machine-proof"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Signs and verifies the proof of a key to the daemons of the other machines of a federation"
+
+[lints]
+workspace = true
+
+[dependencies]
+# The keys of the clients of a daemon. `honez` is the transport that every
+# build of pmi has; the proofs need nothing of its router.
+pmi = { path = "../peppy-messaging-interface", default-features = false, features = [
+    "honez",
+] }
+# The boot statement signed with the key of the machine certificate, and the
+# check of a certificate chain of another machine against the CA of this one.
+# All three are in the build of `pmi` already, through the TLS links of honez.
+ring = "0.17"
+rustls-pki-types = "1"
+rustls-webpki = { version = "0.103", default-features = false, features = ["ring", "std"] }
+# Reads the PEM files, and the common name of a machine certificate.
+x509-parser = "0.18"
+base64 = "0.23"
+bytes = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2.0"
+# Only for the `test-support` fixtures, which mint certificates with set dates.
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"], optional = true }
+time = { version = "0.3", optional = true }
+
+[features]
+# Test-only fixtures (`test_support` module): a CA that mints the machine
+# certificates of a test federation.
+test-support = ["dep:rcgen", "dep:time"]
+
+[dev-dependencies]
+# Self-reference so the tests of this crate see `test_support`.
+peppy-machine-proof = { path = ".", features = ["test-support"] }
+tempfile = "3"

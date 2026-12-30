@@ -10,9 +10,13 @@ use common::{
     start_core_node_with_real_messenger, wait_for_forked_grandchildren,
     wait_until_grandchildren_exit, wait_until_process_exits, write_peppy_json5,
 };
+use config::failure_kind::{FailureKindName, PeppyFailureKind};
 use config::runtime::Name;
-use core_node_api::encoding::StackResetRequest;
+use core_node_api::ServiceRequest;
+use core_node_api::encoding::{StackListRequest, StackResetRequest, StackTopicsRequest};
 use node_stack::NodeStack;
+use peppylib::PeppyResult;
+use peppylib::core_node::transport;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -266,6 +270,54 @@ async fn listen_for_node_reset_is_idempotent() {
     assert_eq!(
         root_instance_id_after, root_instance_id_before,
         "root instance id should be preserved"
+    );
+}
+
+/// A service that runs no daemon calls the daemon with a key that a boot
+/// credential of its own endorses. The daemon answers what it reads, and
+/// refuses the reset of the stack.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_without_a_daemon_reads_the_stack_and_does_not_reset_it() {
+    const BRIDGE: &str = "project_bridge";
+    const BRIDGE_INSTANCE: &str = "bridge_inst";
+
+    async fn call<R: ServiceRequest>(
+        started: &StartedCoreNode,
+        request: &R,
+    ) -> PeppyResult<R::Response> {
+        transport::poll(
+            request,
+            &started.remote_handle_as(BRIDGE, BRIDGE_INSTANCE),
+            BRIDGE,
+            BRIDGE_INSTANCE,
+            &started.core_node_name,
+            WAIT,
+        )
+        .await
+    }
+
+    let started = start_core_node_with_mock_messenger().await;
+    call(&started, &StackListRequest::new())
+        .await
+        .expect("the daemon lists its stack");
+    call(&started, &StackTopicsRequest::new())
+        .await
+        .expect("the daemon reports its topics");
+
+    let error = call(&started, &StackResetRequest::new())
+        .await
+        .expect_err("the daemon refuses the reset");
+    let failure = error.failure().expect("the daemon answers with a failure");
+    assert_eq!(
+        failure.kind(),
+        &FailureKindName::from(PeppyFailureKind::Rejected)
+    );
+    assert!(
+        failure
+            .message()
+            .contains("raw call `stack_reset` from `bridge_inst` of `project_bridge`"),
+        "{}",
+        failure.message()
     );
 }
 

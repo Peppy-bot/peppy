@@ -6,11 +6,6 @@ use std::str::FromStr;
 /// Network protocol for the Honez transport endpoint. Needed by the client
 /// session config (so it lives under the base `honez` feature, not `router`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-// Udp/Quic/Ws are constructed only by the router config parser in the
-// `router`-gated `facade` module, so a `honez`-without-`router` build sees them
-// as never-constructed. Scope the allow to that combo so the default (router)
-// build still warns if a variant genuinely goes dead.
-#[cfg_attr(not(feature = "router"), allow(dead_code))]
 pub enum HonezNetProtocol {
     #[default]
     Tcp,

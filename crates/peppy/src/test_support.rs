@@ -5,11 +5,13 @@ use core_node::{
 };
 use daemon::state::DaemonState;
 use daemon_config::consts::PeppyDirs;
+use peppy_machine_proof::MachineCertificate;
+use peppy_machine_proof::test_support::TestMachineCa;
 use peppylib::MessengerHandle;
 use pmi::{HonezAdapter, HonezdInstance, Messenger, MessengerBackend, MockAdapter, MockInstance};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::thread;
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
@@ -244,29 +246,20 @@ const DEFAULT_CORE_NODE_NAME: &str = "test-core-node";
 /// proves its machine with a certificate of this CA, so the daemons that
 /// share one router take the calls of the command line of each other, as
 /// the machines of a federation do.
-fn emulated_machines_ca() -> &'static auth::test_support::TestMachineCa {
-    static CA: std::sync::LazyLock<auth::test_support::TestMachineCa> =
-        std::sync::LazyLock::new(|| {
-            auth::test_support::TestMachineCa::root("emulated machines CA")
-        });
+fn emulated_machines_ca() -> &'static TestMachineCa {
+    static CA: LazyLock<TestMachineCa> =
+        LazyLock::new(|| TestMachineCa::root("emulated machines CA"));
     &CA
 }
 
 /// The machine certificate of the emulated daemon `core_node`, written to
 /// the `machine` directory of its data root `root`.
-fn emulated_machine_certificate(
-    core_node: &str,
-    root: &Path,
-) -> auth::machine_proof::MachineCertificate {
+fn emulated_machine_certificate(core_node: &str, root: &Path) -> MachineCertificate {
     let directory = root.join("machine");
     std::fs::create_dir_all(&directory).expect("a directory for the machine certificate");
     let files = emulated_machines_ca().write_machine(&directory, core_node);
-    auth::machine_proof::MachineCertificate::of_operator(
-        &files.certificate,
-        &files.private_key,
-        &files.trust_anchor,
-    )
-    .expect("the machine certificate reads")
+    MachineCertificate::of_operator(&files.certificate, &files.private_key, &files.trust_anchor)
+        .expect("the machine certificate reads")
 }
 
 /// The core node arguments the emulation runs with: a restart backoff that

@@ -36,7 +36,10 @@ fn operator_machine(
 /// A boot of the machine: its key and its credential.
 fn boot(machine: &MachineCertificate) -> (ClientKey, BootCredential) {
     let key = ClientKey::generate();
-    let credential = machine.boot_credential(NAMESPACE, MACHINE, BOOT, &key.public_key());
+    let credential =
+        machine
+            .identity()
+            .boot_credential(NAMESPACE, MACHINE, BOOT, &key.public_key());
     (key, credential)
 }
 
@@ -164,34 +167,38 @@ fn an_operator_certificate_names_the_core_node_of_its_machine() {
 }
 
 #[test]
-fn a_platform_certificate_chains_to_the_project_ca_through_the_issuer_of_its_peer() {
+fn a_platform_certificate_chains_to_the_project_ca_through_its_issuer() {
     let project = TestMachineCa::root("project CA");
-    let peer_issuer = project.issuer("issuer of the peer");
+    let issuer = project.issuer("issuer of the peer");
     let directory = tempfile::tempdir().unwrap();
-    let (leaf, key) = peer_issuer.leaf_pem("my robot", ISSUED_AT, EXPIRES_AT);
+    let (leaf, key) = issuer.leaf_pem("my robot", ISSUED_AT, EXPIRES_AT);
     let write = |name: &str, content: &str| {
         let path = directory.path().join(name);
         std::fs::write(&path, content).unwrap();
         path
     };
-    let enrollment = Enrollment {
-        peer_certificate: write("peer.crt", &leaf),
-        peer_key: write("peer.key", &key),
-        issuer_chain: write("chain.crt", &peer_issuer.chain_pem()),
-        trust_anchor: write("ca.crt", &project.trust_anchor_pem()),
-        ..crate::test_support::enrollment()
-    };
-    let machine = MachineCertificate::of_enrollment(&enrollment).unwrap();
-    let (boot_key, credential) = boot(&machine);
+    let leaf = write("peer.crt", &leaf);
+    let chain = write("chain.crt", &issuer.chain_pem());
+    let key = write("peer.key", &key);
+    let ca = write("ca.crt", &project.trust_anchor_pem());
+    let trust = MachineTrust::read(&ca, CaKind::Platform).unwrap();
 
-    let proven = machine
-        .trust()
+    let whole = MachineIdentity::read(&[&leaf, &chain], &key).unwrap();
+    let boot_key = ClientKey::generate().public_key();
+    let credential = whole.boot_credential(NAMESPACE, MACHINE, BOOT, &boot_key);
+    let proven = trust
         .verify(&credential.daemon_proof(), sender(BOOT), during_validity())
         .unwrap();
     assert_eq!(
-        proven.key,
-        boot_key.public_key(),
+        proven.key, boot_key,
         "the label of the leaf names no core node"
+    );
+
+    let leaf_alone = MachineIdentity::read(&[&leaf], &key).unwrap();
+    let credential = leaf_alone.boot_credential(NAMESPACE, MACHINE, BOOT, &boot_key);
+    assert_matches!(
+        trust.verify(&credential.daemon_proof(), sender(BOOT), during_validity()),
+        Err(MachineProofError::Chain(_))
     );
 }
 
@@ -241,5 +248,61 @@ fn a_key_that_is_not_a_supported_pkcs8_key_is_refused() {
     assert_matches!(
         MachineKey::read(&path).err(),
         Some(MachineProofError::UnsupportedKey)
+    );
+}
+
+#[test]
+fn a_proof_holds_public_material_alone() {
+    let ca = TestMachineCa::root("operator CA");
+    let directory = tempfile::tempdir().unwrap();
+    let machine = operator_machine(&ca, &directory, MACHINE);
+    let (boot_key, credential) = boot(&machine);
+    let client_key = ClientKey::generate().public_key();
+
+    let proof: serde_json::Value =
+        serde_json::from_slice(&credential.client_proof("arm_inst", &client_key, &boot_key))
+            .unwrap();
+    let certificates: Vec<String> = machine
+        .identity()
+        .chain
+        .iter()
+        .map(|certificate| BASE64.encode(certificate))
+        .collect();
+    assert_eq!(
+        proof,
+        serde_json::json!({
+            "boot": {
+                "namespace": NAMESPACE,
+                "core_node": MACHINE,
+                "instance_id": BOOT,
+                "public_key": BASE64.encode(boot_key.public_key().as_bytes()),
+                "algorithm": "ecdsa_p256_sha256",
+                "signature": proof["boot"]["signature"],
+                "certificates": certificates,
+            },
+            "endorsement": {
+                "client": "arm_inst",
+                "public_key": BASE64.encode(client_key.as_bytes()),
+                "signature": proof["endorsement"]["signature"],
+            },
+        })
+    );
+}
+
+#[test]
+fn the_debug_output_shows_no_key() {
+    let ca = TestMachineCa::root("operator CA");
+    let directory = tempfile::tempdir().unwrap();
+    let machine = operator_machine(&ca, &directory, MACHINE);
+    let (_, credential) = boot(&machine);
+
+    assert_eq!(
+        format!("{machine:?}"),
+        "MachineCertificate { identity: MachineIdentity { chain: 2, .. }, \
+         trust: MachineTrust { anchors: 1, kind: Operator } }"
+    );
+    assert_eq!(
+        format!("{credential:?}"),
+        "BootCredential { core_node: \"cn-arm\", instance_id: \"calm-heron-5678\", .. }"
     );
 }

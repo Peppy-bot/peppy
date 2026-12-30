@@ -68,7 +68,9 @@ zstd = "0.14"
 tempfile = "3.10"
 sha2 = "0.11"
 parking_lot = { workspace = true }
-auth = { workspace = true }
+# The proofs of the calls between the machines of a federation, which the
+# daemon signs for its clients and checks on each call of another machine.
+peppy-machine-proof = { workspace = true }
 dirs = "7"
 ignore = "0.4"
 # `getifaddrs`, for the host addresses an instance's endpoints expand to.
@@ -114,7 +116,7 @@ tracing-subscriber = "0.3"
 daemon-config = { workspace = true, features = ["test-support"] }
 # The test CA that mints the machine certificates of the tests of the calls of
 # other machines.
-auth = { workspace = true, features = ["test-support"] }
+peppy-machine-proof = { workspace = true, features = ["test-support"] }
 
 [features]
 container_e2e = []
