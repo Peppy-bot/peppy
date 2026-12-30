@@ -412,7 +412,7 @@ enum NotHostedHere {
 }
 
 impl CoreNode {
-    pub fn new(config: CoreNodeConfig) -> Self {
+    pub fn new(config: CoreNodeConfig) -> std::io::Result<Self> {
         let CoreNodeConfig {
             messenger,
             node_name,
@@ -523,9 +523,10 @@ impl CoreNode {
                 instance_id.as_str(),
             ),
             shutdown_token.clone(),
-        ));
+            &peppy_dirs,
+        )?);
 
-        Self {
+        Ok(Self {
             node_stack,
             node_config,
             instance_id,
@@ -552,7 +553,7 @@ impl CoreNode {
             started: AtomicBool::new(false),
             contract_links,
             keys,
-        }
+        })
     }
 
     pub fn node_stack(&self) -> &NodeStack {

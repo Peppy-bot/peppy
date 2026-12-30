@@ -21,6 +21,7 @@
 //! link to its devices. A consumer whose daemon cannot be reached counts for no
 //! device.
 
+mod epoch;
 mod listen;
 mod processes;
 
@@ -177,10 +178,9 @@ impl ContractLinkCoordinator {
         messenger: MessengerHandle,
         daemon: ProducerRef,
         shutdown_token: CancellationToken,
-    ) -> Self {
-        let epoch = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(1, config::duration::saturating_millis);
+        peppy_dirs: &daemon_config::consts::PeppyDirs,
+    ) -> std::io::Result<Self> {
+        let epoch = epoch::reserve(peppy_dirs)?;
         let processes = Arc::<LocalProcesses>::default();
         let ports = DaemonPorts {
             node_stack: Arc::clone(&node_stack),
@@ -190,16 +190,16 @@ impl ContractLinkCoordinator {
             processes: Arc::clone(&processes),
             news: OnceCell::new(),
         };
-        Self {
+        Ok(Self {
             messenger,
             node_stack,
             daemon,
             authority: WriteAuthority::new(epoch, ports),
             processes,
-            process_counter: ProcessCounter::starting_at(epoch),
+            process_counter: ProcessCounter::new(epoch),
             watched: Mutex::default(),
             shutdown_token,
-        }
+        })
     }
 
     /// Declares the publisher of the changes of this daemon's endpoints.
@@ -218,9 +218,9 @@ impl ContractLinkCoordinator {
 
     /// The number of the next process of an instance of `node`, which its boot
     /// config carries: uncounted for a node without a contract slot.
-    pub(crate) fn count_process(&self, node: &NodeConfig) -> ProcessId {
+    pub(crate) fn count_process(&self, node: &NodeConfig) -> Option<ProcessId> {
         if slots_of(node).is_empty() {
-            ProcessId::default()
+            Some(ProcessId::default())
         } else {
             self.process_counter.next()
         }

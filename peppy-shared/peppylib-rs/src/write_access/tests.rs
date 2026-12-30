@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
 use tokio::sync::{mpsc, watch};
 
-const EPOCH: u64 = 1_000;
+const EPOCH: WriteEpoch = WriteEpoch(1_000);
 const WHILE_LINKED: LinkAccess = LinkAccess::Write(WriteAccess::WhileLinked);
 const ON_DEMAND: LinkAccess = LinkAccess::Write(WriteAccess::OnDemand);
 
@@ -1154,22 +1154,41 @@ async fn the_followers_hear_of_each_change_with_no_writer_between_two() {
     assert!(sequences.is_sorted_by(|a, b| a < b), "{sequences:?}");
 }
 
-#[tokio::test]
-async fn the_turns_of_a_later_start_of_the_daemon_are_larger() {
-    let old = Arc::new(WriteAuthority::new(EPOCH, Ports(Arc::default())));
-    let new = Arc::new(WriteAuthority::new(EPOCH + 60_000, Ports(Arc::default())));
-    let mut turns = Vec::new();
-    for authority in [&old, &new] {
-        authority.device_up("backbone", &[base()]).await;
-        authority
-            .link(&base(), &writer("headset"), ON_DEMAND)
-            .await
-            .unwrap();
-        turns.push(granted(
-            &authority.acquire(&base(), &writer("headset"), 1).await,
-        ));
-    }
-    assert!(turns[0] < turns[1]);
+#[tokio::test(start_paused = true)]
+async fn a_restart_invalidates_delayed_commands_and_a_reader_follows_the_new_turn() {
+    let (world, old) = running_robot().await;
+    let writer = writer("headset");
+    old.link(&base(), &writer, ON_DEMAND).await.unwrap();
+    let first = granted(&old.acquire(&base(), &writer, 1).await);
+    old.release(&base(), &writer, 1).await.unwrap();
+    let second = granted(&old.acquire(&base(), &writer, 2).await);
+    let delayed = old.state(&base()).await;
+    let gate = world.gate(&base());
+    let buffered = gate.take(Some(second)).unwrap();
+    let line = Line::new(&world, &old);
+    let (news, _tell) = line.news(&base());
+    let reader = WriteFollow::start(base(), Arc::new(Daemon(Arc::clone(&line))), news);
+    assert!(reader.wait_asked().await);
+    assert!(reader.takes(second).await);
+
+    let new = Arc::new(WriteAuthority::new(
+        WriteEpoch(EPOCH.0 + 1),
+        Ports(Arc::clone(&world)),
+    ));
+    *line.authority.lock().unwrap() = Arc::clone(&new);
+    new.device_up("backbone", &[base()]).await;
+    new.link(&base(), &writer, ON_DEMAND).await.unwrap();
+    let current = granted(&new.acquire(&base(), &writer, 1).await);
+
+    assert!(first < second && second < current);
+    assert!(gate.take(Some(second)).is_none());
+    assert!(buffered.try_apply().is_none());
+    assert!(gate.take(Some(current)).unwrap().try_apply().is_some());
+    assert!(reader.takes(current).await);
+    assert!(!gate.install(delayed.clone()).await);
+    reader.learn(delayed);
+    assert!(!reader.takes(second).await);
+    assert!(reader.takes(current).await);
 }
 
 // ─── writers and readers ────────────────────────────────────────────────
@@ -1508,7 +1527,7 @@ async fn a_late_notice_of_an_earlier_daemon_does_not_replace_the_state() {
     let headset = Commander::linked(&world, &authority, "headset").await;
     let grant = headset.acquire().await;
     let stale = EndpointState {
-        epoch: EPOCH - 500,
+        epoch: EPOCH.base() - 500,
         sequence: 900,
         group: 0,
         standing: Standing::Offered,
@@ -1533,7 +1552,7 @@ async fn of_two_states_that_come_at_once_the_later_one_gives_the_turn() {
     let follow = WriteFollow::start(base(), Arc::new(Daemon(line)), news);
     assert!(follow.wait_asked().await);
     let state = |sequence, turn| EndpointState {
-        epoch: EPOCH + 1,
+        epoch: EPOCH.base() + 1,
         sequence,
         group: 0,
         standing: Standing::Offered,

@@ -6,7 +6,6 @@ use super::watch::WriterWatch;
 use crate::error::{Error, Result};
 use crate::runtime::{TaskHandle, spawn};
 use config::write_access::{ContractEndpoint, EndpointState, TurnId, WriteTurn, WriterRef};
-use std::cmp::Ordering;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 use tokio::sync::watch;
@@ -91,8 +90,7 @@ impl Known {
     }
 
     /// Takes a state that the daemon told unasked. Answers whether the daemon
-    /// has to be asked: a notice can be late, and only the live daemon can
-    /// say which of two epochs is the current one.
+    /// has to be asked to confirm a change of daemon.
     fn hear(&mut self, state: EndpointState) -> bool {
         let Some(held) = &self.state else {
             return true;
@@ -106,12 +104,12 @@ impl Known {
         false
     }
 
-    /// Takes the answer of the live daemon. Only a newer state of the same
-    /// epoch, which arrived while the answer was on its way, stays.
+    /// A delayed reply can arrive after a newer turn, even across a restart.
     fn learn(&mut self, state: EndpointState) {
-        let overtaken = self.state.as_ref().is_some_and(|held| {
-            held.epoch == state.epoch && held.sequence.cmp(&state.sequence) == Ordering::Greater
-        });
+        let overtaken = self
+            .state
+            .as_ref()
+            .is_some_and(|held| (held.epoch, held.sequence) > (state.epoch, state.sequence));
         if !overtaken {
             self.replace(state);
         }

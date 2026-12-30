@@ -586,7 +586,7 @@ pub(crate) async fn start_core_node_with_log_export(
         shared_messenger,
         manual_time_arguments(),
         data_dir,
-        peppy_dirs,
+        Machine::local(peppy_dirs),
         daemon_config::peppy_config::PeppyConfig::default(),
         log_exporter,
         LaunchValues::default(),
@@ -623,7 +623,7 @@ async fn start_core_node_with_messenger(
         shared_messenger,
         node_arguments,
         data_dir,
-        peppy_dirs,
+        Machine::local(peppy_dirs),
         peppy_config,
         log_export::LogExporter::disabled(),
         LaunchValues::default(),
@@ -640,10 +640,64 @@ pub(crate) async fn start_core_node_holding_launch_values(held: LaunchValues) ->
         create_mock_messenger().await,
         default_node_arguments(),
         data_dir,
-        peppy_dirs,
+        Machine::local(peppy_dirs),
         daemon_config::peppy_config::PeppyConfig::default(),
         log_export::LogExporter::disabled(),
         held,
+    )
+    .await
+}
+
+struct Machine {
+    name: &'static str,
+    ca: Arc<auth::test_support::TestMachineCa>,
+    dirs: PeppyDirs,
+}
+
+impl Machine {
+    fn local(dirs: PeppyDirs) -> Self {
+        Self {
+            name: TEST_CORE_NODE,
+            ca: Arc::new(auth::test_support::TestMachineCa::root(
+                "test federation CA",
+            )),
+            dirs,
+        }
+    }
+}
+
+pub(crate) async fn start_peer(
+    router: &peppylib::testing::EphemeralRouter,
+    name: &'static str,
+    ca: &Arc<auth::test_support::TestMachineCa>,
+    root: &TempDir,
+) -> StartedCoreNode {
+    let adapter = pmi::HonezAdapter::connect_to_with_discovery(
+        pmi::HonezNetProtocol::Tcp,
+        router.host(),
+        router.port(),
+        Vec::new(),
+        false,
+        pmi::SubscriberBufferSizes::default(),
+        None,
+    )
+    .expect("a router session")
+    .with_namespace(Some(pmi::Namespace::local()))
+    .with_drop_wait(pmi::DropWait::Harness);
+    let mut messenger = Messenger::new(MessengerAdapter::Honez(adapter));
+    messenger.start_session().await.expect("the peer connects");
+    start_core_node(
+        Arc::new(Mutex::new(messenger)),
+        manual_time_arguments(),
+        None,
+        Machine {
+            name,
+            ca: Arc::clone(ca),
+            dirs: PeppyDirs::new(root.path()),
+        },
+        daemon_config::peppy_config::PeppyConfig::default(),
+        log_export::LogExporter::disabled(),
+        LaunchValues::default(),
     )
     .await
 }
@@ -652,21 +706,21 @@ async fn start_core_node(
     shared_messenger: Arc<Mutex<Messenger>>,
     node_arguments: CoreNodeArguments,
     data_dir: Option<TempDir>,
-    peppy_dirs: PeppyDirs,
+    machine: Machine,
     peppy_config: daemon_config::peppy_config::PeppyConfig,
     log_exporter: log_export::LogExporter,
     held_launch_values: LaunchValues,
 ) -> StartedCoreNode {
     let root_dir = std::env::current_dir().expect("failed to get current directory");
     let shutdown_token = tokio_util::sync::CancellationToken::new();
-    // The daemon of the test belongs to a federation whose CA the test holds,
-    // so a test can call it as a client of another machine of the federation.
-    let machine_ca = Arc::new(auth::test_support::TestMachineCa::root(
-        "test federation CA",
-    ));
+    let Machine {
+        name,
+        ca: machine_ca,
+        dirs: peppy_dirs,
+    } = machine;
     let machine_directory = peppy_dirs.root().join("machine");
     std::fs::create_dir_all(&machine_directory).expect("the machine certificate directory");
-    let files = machine_ca.write_machine(&machine_directory, TEST_CORE_NODE);
+    let files = machine_ca.write_machine(&machine_directory, name);
     let machine_certificate = MachineCertificate::of_operator(
         &files.certificate,
         &files.private_key,
@@ -675,7 +729,7 @@ async fn start_core_node(
     .expect("the machine certificate of the test daemon reads");
     let core_node = CoreNode::new(CoreNodeConfig {
         messenger: Arc::clone(&shared_messenger),
-        node_name: Some(TEST_CORE_NODE.to_string()),
+        node_name: Some(name.to_string()),
         arguments: node_arguments,
         host_addresses: Some(core_node::test_host_addresses()),
         root_dir,
@@ -686,7 +740,8 @@ async fn start_core_node(
         log_exporter,
         machine_certificate: Some(machine_certificate),
         held_launch_values,
-    });
+    })
+    .expect("reserve the daemon's write epoch");
     let core_node_name = core_node.node_name().to_string();
     let core_node_tag = core_node.node_config().manifest.tag.clone();
     let node_stack = core_node.node_stack().clone();
