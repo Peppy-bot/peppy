@@ -164,7 +164,7 @@ pub(crate) const TEST_CORE_NODE: &str = "test_core_node";
 /// How long the test daemon waits for a started node's ready signal.
 pub(crate) const NODE_STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
 
-fn default_node_arguments() -> CoreNodeArguments {
+pub(crate) fn default_node_arguments() -> CoreNodeArguments {
     CoreNodeArguments {
         node_startup_timeout: NODE_STARTUP_TIMEOUT,
         default_setup_timeout: setup_budget(30),
