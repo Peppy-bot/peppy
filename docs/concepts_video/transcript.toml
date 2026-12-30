@@ -185,12 +185,12 @@ sha256 = "6dff2cd2a6d2e8459da8ed44508c2e40255ab0768cf252d0e2576872e1f134a3"
 [[segment.source]]
 page = "reference/concepts.mdx"
 section = "Interfaces"
-sha256 = "c68ee69e8b8d4bf7e07d2deb3eedd03cb97d210e7755d1412ec46f7a1bb87a86"
+sha256 = "547a21300f8b60b6ee9ca10d8ca7652f50ba32bf6ace5255ee132f216ba1a154"
 
 [[segment.source]]
 page = "advanced_guides/node_or_library.mdx"
 section = "Make it a node"
-sha256 = "830e6bce8604846df73d61497a8cc1cb1bd7d9dd99cd751279953d8e699957a2"
+sha256 = "b5d14f9577a15ea0425a9c082be4289f0eb91e0f78bb7a24a25d822805884146"
 
 [[segment.voice]]
 id = "act"
@@ -310,7 +310,7 @@ sha256 = "6dff2cd2a6d2e8459da8ed44508c2e40255ab0768cf252d0e2576872e1f134a3"
 [[segment.source]]
 page = "reference/concepts.mdx"
 section = "Interfaces"
-sha256 = "c68ee69e8b8d4bf7e07d2deb3eedd03cb97d210e7755d1412ec46f7a1bb87a86"
+sha256 = "547a21300f8b60b6ee9ca10d8ca7652f50ba32bf6ace5255ee132f216ba1a154"
 
 [[segment.source]]
 page = "guides/first_node.mdx"
@@ -555,7 +555,7 @@ sha256 = "1bc229c7d0c90d59b44666a39bed19b207b56f14fac844174f90760afa1874fe"
 [[segment.source]]
 page = "reference/concepts.mdx"
 section = "Node Stack"
-sha256 = "e4c403932b464c085b28cd64b86346533abe476fda218c9cb392db357802186e"
+sha256 = "3da311fbd1e1f1c714d3f15455da19cb0c833df62499c31d5197c4ca5949d165"
 
 [[segment.source]]
 page = "reference/concepts.mdx"
@@ -673,7 +673,7 @@ sha256 = "2e61701a2aa0b580df802b8c2d12a1cab247849fb5a362ce67cf169610dd6f37"
 [[segment.source]]
 page = "reference/concepts.mdx"
 section = "Interfaces"
-sha256 = "c68ee69e8b8d4bf7e07d2deb3eedd03cb97d210e7755d1412ec46f7a1bb87a86"
+sha256 = "547a21300f8b60b6ee9ca10d8ca7652f50ba32bf6ace5255ee132f216ba1a154"
 
 [[segment.source]]
 page = "advanced_guides/two_way_contracts.mdx"
@@ -683,7 +683,7 @@ sha256 = "7e5aca07dcc3adf015852314c5cd71ac6edb3c1deec6f4d19a61831c7c8e3893"
 [[segment.source]]
 page = "advanced_guides/two_way_contracts.mdx"
 section = "The writer"
-sha256 = "e3f07ded6ef14ee7a06bb18c001c887c6fb1975a3c239306612a63934b797a10"
+sha256 = "cd692c03ff718a2315dcaf3a40106d82f5d0c847de5f6fade8f1ab9292a4592c"
 
 [[segment.source]]
 page = "advanced_guides/two_way_contracts.mdx"
@@ -848,7 +848,7 @@ sha256 = "baa26f5d8c718d0d1d366c29e343482d47c6bf5556df536c2ff8553d56b8a92f"
 [[segment.source]]
 page = "guides/launch_files.mdx"
 section = "Launching from a repository"
-sha256 = "1b08818b717d7a9ba8c484d05bb2d6f51c44728bfb52de0f6893465a9d2549c2"
+sha256 = "8f2bc07c340db284de9a0180030aa38653e4406c0f1ce4efe25398f87e3a04d6"
 
 [[segment.source]]
 page = "quickstart.mdx"
@@ -868,7 +868,7 @@ sha256 = "f7dc7c42f60dc7e0c05afae296a08e5151b91a808b4806713ff1082a61bbfdb7"
 [[segment.source]]
 page = "advanced_guides/repositories.mdx"
 section = "Repositories"
-sha256 = "1ff84a48d5eeccf0bf4f94c99c0b4fbbce514b997d64ffff3dd1f42740110974"
+sha256 = "2d9ddea65754764b2a1aa4280da0c8e822b7f4203c9b56e168991f08ff2d4b73"
 
 [[segment.source]]
 page = "advanced_guides/repositories.mdx"
@@ -878,7 +878,7 @@ sha256 = "738c3f6b177d58f77b9b624bb2b4b2f6365ee6dc77a5b3f492710eb76edec2cb"
 [[segment.source]]
 page = "advanced_guides/repositories.mdx"
 section = "Refresh the index"
-sha256 = "712fd870c676a8c02aa9cbcc5ceadf549cdc8d0c5466f9c8dfae3b77fb347bf0"
+sha256 = "537e91b8b7f91b232c828da0163fff1691b427dfac39c57dad3d7e34951701db"
 
 [[segment.source]]
 page = "reference/coming_from_ros2.mdx"
@@ -1046,12 +1046,12 @@ chapter = "One stack on several machines"
 [[segment.source]]
 page = "guides/launch_files.mdx"
 section = "Running one launcher across several machines"
-sha256 = "3e6cb85b1968133984e2de674ccb3f31a8d4cb5d5c085ea1fe28d01583a0f69a"
+sha256 = "3dbaa2ef19a16a391f5a604bae361e3a6a6f3aa3eddb6b37fb05e5e5e789bdbb"
 
 [[segment.source]]
 page = "advanced_guides/federation.mdx"
 section = "The problem it solves"
-sha256 = "47fe73549ba9752f403a048e73faa02205ac0b41bba488794f30b5c11d097ef6"
+sha256 = "603aa70e104a11c8fa5992d6201f80bfbae29191572860a4a8d5b180226806fd"
 
 [[segment.source]]
 page = "advanced_guides/federation.mdx"
@@ -1071,7 +1071,7 @@ sha256 = "f0f046b12cc126b63b485b063469ca61b07c4d015c479a98b15a0c94cc6df953"
 [[segment.source]]
 page = "advanced_guides/federation.mdx"
 section = "Ordering, degradation, and failure"
-sha256 = "5174a82d2bbff1b05ca34dffc8a6a1dc941489c8e60f267aa126dd8d5b80c36a"
+sha256 = "528be7b3fc5e3dbce9c9df09d58c397d2bf1417f6b86b34a7152ef3d37dc359a"
 
 [[segment.source]]
 page = "advanced_guides/platform.mdx"
