@@ -54,7 +54,7 @@ peppy stack launch openarm_simulation --with mujoco
 
 - **MuJoCo 仿真**：运行物理引擎并渲染仿真世界。
 - **机器人初始化器**：在仿真中生成 OpenArm v2 模型，并在所有肢体加载完毕后发出就绪信号。
-- **主干节点（Backbone）**：协调双臂运动，并将每条机械臂和夹爪与仿真环境配对。
+- **主干节点（Backbone）**：协调双臂，并连接到仿真中的每条机械臂和每个夹爪，以便向其下发指令并读取其实测状态。
 - **浏览器控制面板**：提供用于操控机器人的 Web 界面。
 
 `alpha` 是该机器人副本的名称，会作为其各实例 ID 的前缀（例如 `alpha_backbone_inst`）。节点栈准备就绪后，命令会打印 `Launch complete` 并返回。`launch` 的默认行为是替换当前节点栈；后续若要向运行中的节点栈添加更多[副本](/zh-hans/guides/launch_files/#copies)，请使用 `peppy stack join`。
@@ -135,7 +135,7 @@ peppy node info sim_mujoco:v1
 
 ## Peppy 核心概念 [#the-concepts-of-peppy]
 
-这段十分钟的视频讲解了你刚刚启动的节点栈：什么是节点以及单个配置文件如何声明它、节点如何组成节点栈、契约和启动器的作用，以及同一个节点栈如何从仿真无缝迁移到实体机器人，无论运行在单台还是多台机器上。[核心概念](/zh-hans/reference/concepts/)以文字形式定义了相同的术语。
+这段十分钟的视频讲解了你刚刚启动的节点栈：什么是节点以及单个配置文件如何声明它、节点如何组成节点栈、契约和启动器的作用，以及同一个节点栈如何从仿真迁移到实体机器人，无论运行在单台还是多台机器上。[核心概念](/zh-hans/reference/concepts/)以文字形式定义了相同的术语。
 
 <YouTubeEmbed id={conceptsVideo.youtube_id} title="Peppy 核心概念" />
 

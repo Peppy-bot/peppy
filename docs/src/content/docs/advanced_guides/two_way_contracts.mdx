@@ -232,7 +232,7 @@ A writer that commands several devices declares `cardinality: "zero_or_more"` or
 A launch checks the writers of every device before it starts anything, and names both links when they exclude each other:
 
 ```
-link `base` of instance `navigator_1` writes to `velocity_drive:v1` of `mobile_base_1` with
+link `base` of instance `navigator_1` writes to `velocity_drive:v1` at `mobile_base_1/drive` with
 `write_access: "while_linked"`, and link `base` of instance `joystick_1` writes to it with
 `write_access: "on_demand"`. An endpoint takes one `while_linked` writer or any number of
 `on_demand` writers: remove one of the two links, or give both nodes `write_access: "on_demand"`
@@ -301,7 +301,8 @@ The daemon of the device keeps the write access of each of its devices, and the 
 - **The device stops or crashes.** Its turns end. The links wait, and a `while_linked` writer gets a new turn when the device runs again.
 - **The machine of the writer is out of reach.** Nobody can tell whether the writer still runs, so the device stays with it, and the next writer is refused with that reason. Once the machine is back, its daemon says whether the writer runs.
 - **The writer restarts while the machine of its device is out of reach.** It runs without the device, and its run log says so. Its daemon asks for the link again once that machine is back.
-- **The daemon of the device restarts, or its slice of the stack is reset.** The device is gone, and so are the links to it. A new launch of the stack makes them again. If you start only the device again, an `on_demand` writer that still runs on another machine is linked at its next `acquire`, and a `while_linked` one when it restarts.
+- **The daemon of the device restarts.** The device is gone, and so are the links to it. Once the daemon is back, the daemon of each consumer on another machine asks for every link again on its own. The links wait, and a `while_linked` writer that still runs gets a new turn when the device runs again.
+- **The slice of the stack on the machine of the device is reset.** The device is gone, and so are the links to it. A new launch of the stack makes them again. If you start only the device again, an `on_demand` writer that still runs on another machine is linked at its next `acquire`, and a `while_linked` one when it restarts.
 
 ### Free a device from a writer out of reach
 
@@ -309,7 +310,7 @@ An operator who knows that the writer is gone, or who wants the device back what
 
 ```sh
 $ peppy node free mobile_base_1
-Freed `velocity_drive:v1` of `mobile_base_1` from `joystick_1/base` on core node `cn-tablet`: it had the write access
+Freed `mobile_base_1/drive` from `joystick_1/base` on core node `cn-tablet`: it had the write access
 ```
 
 The command removes the writer that has the write access, reachable or not, and each linked writer that no daemon confirms. `mobile_base_1/drive` names one `implements` slot of a device that has several, and `simulation_inst/bases/alpha.base` one [named endpoint](/advanced_guides/named_endpoints/) of a slot that offers several. A writer that still runs behind the cut sends nothing more to the device from then on, and learns it once it is back. An `on_demand` writer can ask again. A `while_linked` one gets the write access back at its next start.

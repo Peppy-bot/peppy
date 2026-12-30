@@ -20,7 +20,7 @@ import helloReceiverPythonTest from '../../guides/snippets/python/hello_receiver
 
 执行 `peppy node sync` 后，会在生产绑定旁生成两棵模块树，并在每次同步时自动重新生成：
 
-- `peppygen.mock`（Python）或 `peppygen::mock`（Rust）为每个依赖、配对与观察者槽位提供一个模块，按 `link_id` 命名并归入对应命名空间：`mock.deps.<link_id>`、`mock.pairings.<link_id>`、`mock.observed.<link_id>`。每个模块提供一个 `Mock`，其中为槽位承载的每个接口提供按接口命名的强类型子接口。如果某个接口的名称与 `Mock` 自身方法或属性冲突（`start`、`stop`、`session`、`router`、`device`、`instance_id`、`node_instance_id`、`self`、`cls`），则以 `<link_id>_<name>` 访问：例如 `robot_stop` 槽位的 `stop` 服务位于 `mocks.deps.robot_stop.robot_stop_stop`，与模拟对象自身的 `stop()` 区分开。
+- `peppygen.mock`（Python）或 `peppygen::mock`（Rust）为每个依赖槽位提供一个模块，按 `link_id` 命名：`mock.deps.<link_id>`。每个模块提供一个 `Mock`，其中为槽位承载的每个接口提供按接口命名的强类型子接口。如果某个接口的名称与 `Mock` 自身方法或属性冲突（`start`、`stop`、`session`、`router`、`device`、`instance_id`、`node_instance_id`、`self`、`cls`），则以 `<link_id>_<name>` 访问：例如 `robot_stop` 槽位的 `stop` 服务位于 `mocks.deps.robot_stop.robot_stop_stop`，与模拟对象自身的 `stop()` 区分开。
 - `peppygen.fixtures`（Python）或 `peppygen::fixtures`（Rust）提供测试框架（`fixtures.harness`），以及用于观察和驱动节点**自身**对外接口的强类型夹具：`fixtures.emitted_topics.<topic>`、`fixtures.exposed_services.<service>`、`fixtures.exposed_actions.<action>`。
 
 两棵模块树都绝不会泄漏到生产构建中：
@@ -119,9 +119,9 @@ async fn test_something() -> peppygen::Result<()> {
 到 `start` 返回时，以下所有步骤均已按顺序完成：
 
 1. **在空闲端口启动一个临时 Honez 路由器**，仅供本次测试框架私有使用。每个测试拥有独立路由器，与其他测试不共享任何消息状态。同一测试进程内的路由器受进程级锁串行化（同时运行多个对等网格会导致 gossip 发现不稳定），因此并发测试会在 `start` 处排队，而不会互相争抢。
-2. **为每个链接启动一个模拟对象**（涵盖依赖、配对和观察者槽位；`zero_or_more` 槽位默认不启动任何模拟对象，参见[配置选项](#configuration)），每个模拟对象拥有独立消息会话，并预先声明所有发布器、服务查询端点和动作引擎。在 Rust 中，启动好的模拟对象作为 `start` 元组的第二个元素返回（`mocks.deps.<link_id>`、`mocks.pairings.<link_id>`、`mocks.observed.<link_id>`）；在 Python 中则挂载在测试框架的 `h.mocks.deps.<link_id>` 等属性下。
+2. **为每个链接启动一个模拟对象**（`zero_or_more` 槽位默认不启动任何模拟对象，参见[配置选项](#configuration)），每个模拟对象拥有独立消息会话，并预先声明所有发布器、服务查询端点和动作引擎。在 Rust 中，启动好的模拟对象作为 `start` 元组的第二个元素返回（`mocks.deps.<link_id>`）；在 Python 中则挂载在测试框架的 `h.mocks.deps.<link_id>` 等属性下。
 3. **在节点启动前订阅节点发布的所有主题**，确保即使你的 `setup` 一开始就立刻发出的第一条消息也能被完整捕获。
-4. **预置独立运行配置**，使节点像被启动器接线一样启动：包含路由器地址、唯一实例 ID、你的参数，以及每个槽位指向对应模拟对象传输身份的生产者绑定、对端固定或观察源。
+4. **预置独立运行配置**，使节点像被启动器接线一样启动：包含路由器地址、唯一实例 ID、你的参数，以及每个槽位指向对应模拟对象传输身份的生产者绑定。
 5. **通过就绪屏障**：测试框架对节点发布主题的订阅已在节点会话上可见，且每个模拟对象的服务和动作都已响应可达性探测。只有在此之后才会调用节点的 `setup`，因此即使 `setup` 立即调用依赖服务，也不会与模拟对象的声明产生竞态。
 
 `shutdown` 按生命周期顺序执行清理：先取消节点并等待其收敛（按与生产环境一致的宽限规则运行[关闭钩子](/zh-hans/advanced_guides/shutdown/)；随后若 `setup` 返回了错误或节点在运行期间因故障终止（例如[时钟节拍流终止](/zh-hans/advanced_guides/system_clock/#time-that-stands-still-steps-back-or-ends)），`shutdown` 会将该错误抛出），然后关闭观察会话与模拟对象，最后停止路由器。在 Python 中使用 `async with` 会自动调用它；在 Rust 中，未调用 `shutdown` 就直接 drop 测试框架虽然仍会取消并中止节点，但会跳过错误传播和关闭钩子，因此测试应始终以 `harness.shutdown().await` 收尾。
@@ -180,7 +180,7 @@ async fn a_failing_setup_fails_through_shutdown() {
 
 ## 驱动各类接口 [#driving-each-surface]
 
-以下各节使用同一个示例节点：它从 `camera` 槽位消费 `video_stream` 主题和 `enable_camera` 服务，从 `brain` 槽位消费 `plan_motion` 动作，参与 `arm` 配对（发布 `joint_commands`、消费 `joint_states`），通过 `observed_arm` 观察者槽位观察同一配对，并自身对外发布 `status` 主题、暴露 `ping` 服务以及 `move_arm` 动作。
+以下各节使用同一个示例节点：它从 `camera` 槽位消费 `video_stream` 主题和 `enable_camera` 服务，从 `brain` 槽位消费 `plan_motion` 动作，并自身对外发布 `status` 主题、暴露 `ping` 服务以及 `move_arm` 动作。
 
 本页余下的所有代码片段均位于已按[生命周期](#the-harness-lifecycle)启动的测试体内：Python 中为 `h`（`async with harness.start(setup) as h:`），Rust 中为 `harness` 和 `mocks`（`let (mut harness, mut mocks) = Harness::start(setup).await?;`）。片段中的 `assert` 和 `?` 直接置于该测试函数中。
 
@@ -468,130 +468,6 @@ let other = base.device.writer_as("other", WriteAccess::OnDemand).await?;
   </TabItem>
 </Tabs>
 
-### 配对对端 [#pairing-peers]
-
-[配对](/zh-hans/advanced_guides/two_way_contracts/)槽位的模拟对象扮演对端角色：它发布节点在该槽位消费的主题，并订阅节点在该槽位发布的主题，像真实配对对端一样精确锁定到你的节点身份。测试框架会预先注入对端绑定，因此在节点看来配对在启动时即已建立：`paired()` 和 `wait_paired()` 立即解析为模拟对象的身份（通过模拟模块的 `peer_info()` 获取）。
-
-<Tabs>
-  <TabItem label="Python">
-```python
-from peppygen.mock.pairings import arm as mock_arm
-from peppygen.paired_topics.arm import joint_states
-
-# What the node's paired() resolves to under the harness.
-assert mock_arm.peer_info().peer_link_id == mock_arm.PEER_LINK_ID
-
-# The direction the node consumes: publish as the peer.
-await h.mocks.pairings.arm.joint_states.publish(
-    joint_states.Message(positions=[0.0, 0.5, 1.0])
-)
-
-# The direction the node emits: receive as the peer.
-command = await h.mocks.pairings.arm.joint_commands.next()
-assert command.max_velocity == 0.5
-```
-  </TabItem>
-  <TabItem label="Rust">
-```rust
-use peppygen::mock::pairings::arm as mock_arm;
-use peppygen::paired_topics::arm::joint_states;
-
-// What the node's paired() resolves to under the harness.
-assert_eq!(mock_arm::peer_info().peer_link_id, mock_arm::PEER_LINK_ID);
-
-// The direction the node consumes: publish as the peer.
-mocks
-    .pairings
-    .arm
-    .joint_states
-    .publish(&joint_states::Message { positions: [0.0, 0.5, 1.0] })
-    .await?;
-
-// The direction the node emits: receive as the peer.
-let command = mocks
-    .pairings
-    .arm
-    .joint_commands
-    .next()
-    .await?
-    .expect("pairing subscription should be open");
-assert!((command.max_velocity - 0.5).abs() < f64::EPSILON);
-```
-  </TabItem>
-</Tabs>
-
-双向通信均具备配对的确定性投递保证：消费方向的首次发布会等待节点的绑定订阅就绪，而发布方向的订阅在节点启动前就已打开。与[发布主题订阅](#emitted-topics)一样，模拟对象的订阅会保留最新的未读消息，因此即使测试不读取它们，也不会阻塞模拟对象的会话。
-
-[多对端槽位](/zh-hans/advanced_guides/two_way_contracts/)会为配置中指定的每个成员创建一个模拟对象，按配置顺序以列表返回，每个成员拥有各自的实例 ID 与所属副本；`peer_info_for(instance_id)` 返回节点 `peers()` 中对应成员的 `info`。节点调用 `publish_to` 时消息只会送达它指定的那个模拟对象：
-
-<Tabs>
-  <TabItem label="Python">
-```python
-async with harness.start(
-    setup, limbs_members={"left": "robot_a", "right": "robot_b"}
-) as h:
-    left, right = h.mocks.pairings.limbs
-    command = await left.joint_commands.next()
-```
-  </TabItem>
-  <TabItem label="Rust">
-```rust
-use peppygen::fixtures::harness::{Config, Harness, PeerMemberSpec};
-
-let config = Config {
-    limbs_members: vec![
-        PeerMemberSpec { instance_id: "left".into(), copy: Some("robot_a".into()) },
-        PeerMemberSpec { instance_id: "right".into(), copy: Some("robot_b".into()) },
-    ],
-    ..Config::default()
-};
-let (mut harness, mut mocks) = Harness::start_with(config, my_node::setup).await?;
-let command = mocks.pairings.limbs[0].joint_commands.next().await?;
-```
-  </TabItem>
-</Tabs>
-
-### 观察源 [#observed-sources]
-
-[观察者槽位](/zh-hans/advanced_guides/two_way_contracts/)的模拟对象充当数据源：它以测试框架预置进槽位的身份发布被观察的主题，因此节点的 `source()` / `sources()` 访问器和观察订阅都会将其视为在线成员。
-
-<Tabs>
-  <TabItem label="Python">
-```python
-from peppygen.mock.observed import observed_arm as mock_arm
-from peppygen.paired_topics.observed_arm import joint_states
-
-# The node's source() resolves to the mock's seeded identity:
-assert joint_states.source(h.node_runner) == mock_arm.source()
-
-await h.mocks.observed.observed_arm.joint_states.publish(
-    joint_states.Message(positions=[0.0, 0.5, 1.0])
-)
-```
-  </TabItem>
-  <TabItem label="Rust">
-```rust
-use peppygen::mock::observed::observed_arm as mock_arm;
-use peppygen::paired_topics::observed_arm::joint_states;
-
-// The node's source() resolves to the mock's seeded identity:
-assert_eq!(
-    joint_states::source(harness.node_runner())?,
-    mock_arm::source()
-);
-
-mocks
-    .observed
-    .observed_arm
-    .joint_states
-    .publish(&joint_states::Message { positions: [0.0, 0.5, 1.0] })
-    .await?;
-```
-  </TabItem>
-</Tabs>
-
-多基数观察者槽位会根据[配置选项](#configuration)启动指定数量的模拟源；它们以列表形式提供（`h.mocks.observed.fleet_arms[0]` / `mocks.observed.fleet_arms[0]`），各自以独立实例身份发布，顺序与节点 `sources()` 返回的顺序完全一致。
-
 ### 发布的主题 [#emitted-topics]
 
 测试框架会在**节点启动前**订阅节点发布的所有主题，并通过就绪屏障确认订阅可见，因此即使 `setup` 发出的第一条消息也能可靠捕获，不存在竞态。每个发布的主题在 `harness.emitted` 上都有一个强类型订阅：
@@ -698,6 +574,74 @@ assert_matches!(
 
 目标句柄携带解码后的接纳回复（`accepted`、拒绝时作为动作强类型 `Failure` 的 `refusal`，以及强类型的目标响应 `data`），通过 `on_next_feedback` 流式读取强类型反馈，最终通过 `get_result` 获取结果。结果状态分为 completed、failed、cancelled、abandoned 或 expired：completed 和 cancelled 携带强类型结果载荷，failed 携带 `Failure`，cancelled 附带取消原因。`cancel_goal(timeout)` 发送取消请求，用于覆盖节点目标处理器中的 `cancel_signal` 分支。
 
+### 命名端点 [#named-endpoints]
+
+对于提供[命名端点](/zh-hans/advanced_guides/named_endpoints/)的节点，其夹具会在测试框架参数之后再接收一个端点名称。订阅还会将一个模拟读取方链接到该端点，因此只在有消费者链接时才工作的设备也会正常工作：
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.fixtures.emitted_topics.cameras import frames
+from peppygen.fixtures.exposed_services.cameras import set_exposure
+
+async with harness.start(setup) as h:
+    left = await frames.subscribe(h, "left")
+    right = await frames.subscribe(h, "right")
+    request = set_exposure.RequestData(seconds=0.02)
+    await set_exposure.poll(h, "left", request, timeout=5.0)
+
+    while (await left.next()).exposure != 0.02:
+        pass
+    assert (await right.next()).exposure == 0.01
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::fixtures::emitted_topics::cameras::frames;
+use peppygen::fixtures::exposed_services::cameras::set_exposure;
+
+let (harness, _mocks) = Harness::start(camera_rig::setup).await?;
+let mut left = frames::subscribe(&harness, "left").await?;
+let mut right = frames::subscribe(&harness, "right").await?;
+let request = set_exposure::RequestData { seconds: 0.02 };
+set_exposure::poll(&harness, "left", &request, Duration::from_secs(5)).await?;
+
+while left.next().await?.expect("a frame").exposure != 0.02 {}
+assert_eq!(right.next().await?.expect("a frame").exposure, 0.01);
+```
+  </TabItem>
+</Tabs>
+
+名称的形式为 `<endpoint>`，机器人的部件则为 `<copy>.<endpoint>`。测试可以在节点打开端点之前就先行订阅。`harness.node_endpoint("cameras/left")` 返回端点的完整地址，供测试比较或继续传递。
+
+对于这类端点的消费者，`<link_id>_targets` 会按列表顺序为每个目标启动一个模拟对象。多个目标可以指向同一个实例：
+
+<Tabs>
+  <TabItem label="Python">
+```python
+targets = ["rig/cameras/left", "rig/cameras/right"]
+async with harness.start(setup, cameras_targets=targets) as h:
+    left, right = h.mocks.deps.cameras
+    request, responder = await left.set_exposure.next_request(timeout=5.0)
+    assert request.seconds == 0.02
+    await responder.respond()
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+let config = Config {
+    cameras_targets: vec!["rig/cameras/left".to_owned(), "rig/cameras/right".to_owned()],
+    ..Config::default()
+};
+let (harness, mut mocks) = Harness::start_with(config, camera_viewer::setup).await?;
+let left = &mut mocks.deps.cameras[0];
+let (request, responder) = left.set_exposure.next_request(Duration::from_secs(5)).await?;
+assert_eq!(request.seconds, 0.02);
+responder.respond().await?;
+```
+  </TabItem>
+</Tabs>
+
 ## 确定性地模拟生产者离线 [#producer-loss-deterministically]
 
 每个模拟对象拥有独立的消息会话，因此调用 `stop()` 等同于整个生产者进程突然下线：其所有声明与会话同时释放，节点订阅和调用依赖的存活状态随之解除。进行中的动作目标会先解除正常关闭通知，使其销毁时**不会发送正常关闭信号**：节点看到的现象与生产者进程在目标执行中途崩溃完全一致，而且是确定性触发，无需等待任何超时。
@@ -769,8 +713,7 @@ async with harness.start(
     instance_id="my_test_node",       # explicit instead of generated
     clock="consumer",                 # the test supplies time; see "The clock"
     fleet_arms_instances=2,           # per multi-cardinality slot: mock count
-    # per zero_or_one dependency or observer slot: boot the slot
-    # empty, no mock started
+    # per zero_or_one slot: boot the slot empty, no mock started
     # <link_id>_vacant=True,
     node_dir="/path/to/node",         # see below
 ) as h:
@@ -788,8 +731,7 @@ let (mut harness, mut mocks) = Harness::start_with(
         // The test supplies time; see "The clock"
         clock: peppylib::testing::HarnessClock::Consumer,
         fleet_arms_instances: 2,
-        // per zero_or_one dependency or observer slot: boot the
-        // slot empty, no mock started
+        // per zero_or_one slot: boot the slot empty, no mock started
         // <link_id>_vacant: true,
         ..Config::default()
     },
@@ -803,13 +745,12 @@ let (mut harness, mut mocks) = Harness::start_with(
 - **`parameters`**：节点的强类型 `Parameters`；不传时像启动器一样按参数模式填充默认值（若存在无默认值的必填参数，启动时会像生产环境一样报错）。
 - **`instance_id`**：替代自动生成的唯一 ID（`test-<pid>-<counter>`）。测试框架下节点的传输身份为 `("standalone-core", <instance_id>)`，可通过 `harness.node_producer_ref()` 读取。
 - **`clock`**：节点启动时绑定的时钟，对应部署配置中的 `framework.clock` 或时钟域声明的发布者：可选 `wall`（默认）、`consumer`（节点读取由测试驱动的仿真时钟域）或 `publisher`（节点自身提供该时钟域）。参见[时钟控制](#the-clock)。
-- **`<link_id>_vacant`**（针对 `zero_or_one` 依赖或观察者槽位）：将该槽位按[空置](/zh-hans/advanced_guides/topics/#dependency-cardinality)启动，不启动模拟对象（对应字段为 `None`），节点的 `bound_producer()` / `source()` 返回 `None`，用于专门测试该基数对应的空分支。
-- **`<link_id>_instances`**（针对多基数依赖或观察者槽位）：设置要启动的模拟实例数量，每个实例拥有独立身份并以列表返回。`one_or_more` 默认为 1，`zero_or_more` 默认为 0。
-- **`<link_id>_instance_ids`**（同上槽位）：显式指定这些模拟实例的 ID，设置后覆盖数量配置。适合用于按实例名对生产者分类的节点（例如按 `left_arm`/`right_gripper` 分类上报的健康监控，或按源名称命名肢体的录制器）。
-- **`<link_id>_vacant`**（针对 `zero_or_one` 配对槽位）：以未配对状态启动该槽位：不预置对端绑定，节点的 `paired()` 返回 `None`、`wait_paired()` 持续等待、在该槽位上的发布为空操作。对端模拟对象仍会启动，只是其订阅保持静默（其发布也不会送达节点），便于测试断言槽位静默行为。`one` 配对槽位不提供此选项。
-- **`<link_id>_instances`**（针对多基数配对槽位）：设置配对进该槽位的模拟对端数量，每个对端拥有独立实例 ID 且不属于任何副本，以列表返回。`one_or_more` 默认为 1，`zero_or_more` 默认为 0。
-- **`<link_id>_members`**（同上槽位）：显式指定各模拟对端的实例 ID 与所属副本，设置后覆盖数量配置：Rust 中为 `PeerMemberSpec` 列表，Python 中为实例 ID 到副本名（或 `None`）的字典。适合需要按副本分组配对或按实例名分类对端的节点。
-- **`node_dir`**（仅 Python）：当两种自动查找方式都无法定位节点的 `peppy.json5` 时手动指定节点目录。测试框架会先从当前工作目录向上查找最近的 `peppy.json5`，再回退到 sync 时记录的绝对路径。在节点目录内任意位置运行 `pytest` 无需设置；如果在移动过的工作目录之外运行测试，则显式传入 `node_dir`。查找失败时错误消息会列出全部三个来源。（Rust 无需此项，配置路径在编译期直接从生成 crate 的清单目录解析。）
+- **`<link_id>_vacant`**（针对 `zero_or_one` 槽位）：将该槽位按[空置](/zh-hans/advanced_guides/topics/#dependency-cardinality)启动，不启动模拟对象（对应字段为 `None`），节点的 `bound_producer()` 访问器返回 `None`，用于专门测试该基数对应的空分支。
+- **`<link_id>_instances`**（针对多基数槽位）：设置要启动的模拟实例数量，每个实例拥有独立身份并以列表返回。`one_or_more` 默认为 1，`zero_or_more` 默认为 0。
+- **`<link_id>_instance_ids`**（针对依赖节点的多基数槽位）：显式指定这些模拟实例的 ID，设置后覆盖数量配置。适合用于按实例名对生产者分类的节点（例如按 `left_arm`/`right_gripper` 身份分类上报的健康监控，或按源名称命名肢体的录制器），让模拟对象使用节点分类逻辑能够识别的身份。
+- **`<link_id>_targets`**（针对依赖契约的多基数槽位）：对契约槽位起到同样的作用，此时生产者是某个实例的端点。每个目标的写法与[链接目标](/zh-hans/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint)相同：`rig/cameras/left`，或仅写实例 ID。
+- **`<link_id>_target`**（针对只接受一个生产者的契约槽位）：指定其模拟对象的目标，适用于会读取所链接端点名称的节点。
+- **`node_dir`**（仅 Python）：当两种自动查找方式都无法定位节点的 `peppy.json5` 时手动指定节点目录。测试框架会先从当前工作目录向上查找最近的 `peppy.json5`，再回退到 sync 时记录的绝对路径。在节点目录内任意位置运行 `pytest` 无需设置；如果代码检出目录被移动过，且测试运行器的工作目录不在节点目录内，则需显式传入 `node_dir`。查找失败时错误消息会列出全部三个来源。（Rust 无需此项，配置路径在编译期直接从生成 crate 的清单目录解析。）
 
 ## 时钟控制 [#the-clock]
 

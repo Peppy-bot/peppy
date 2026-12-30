@@ -15,6 +15,15 @@ import mobileBasePython from '../../guides/snippets/python/mobile_base/src/mobil
 import mobileBaseRust from '../../guides/snippets/rust/mobile_base/src/main.rs?raw';
 import joystickPython from '../../guides/snippets/python/joystick/src/joystick/__main__.py?raw';
 import joystickRust from '../../guides/snippets/rust/joystick/src/main.rs?raw';
+import armLink from '../../guides/snippets/contracts/arm_link/peppy.json5?raw';
+import robotArmPythonConfig from '../../guides/snippets/python/robot_arm/peppy.json5?raw';
+import robotArmRustConfig from '../../guides/snippets/rust/robot_arm/peppy.json5?raw';
+import armControllerPythonConfig from '../../guides/snippets/python/arm_controller/peppy.json5?raw';
+import armControllerRustConfig from '../../guides/snippets/rust/arm_controller/peppy.json5?raw';
+import robotArmPython from '../../guides/snippets/python/robot_arm/src/robot_arm/__main__.py?raw';
+import robotArmRust from '../../guides/snippets/rust/robot_arm/src/main.rs?raw';
+import armControllerPython from '../../guides/snippets/python/arm_controller/src/arm_controller/__main__.py?raw';
+import armControllerRust from '../../guides/snippets/rust/arm_controller/src/main.rs?raw';
 
 [コントラクト](/ja/advanced_guides/contract_implementation/) を使うと、それを実装する任意のノードをコンシューマーのスロットに割り当てられます。サービスとアクションはコンシューマーから実装側へ、トピックは実装側からすべてのコンシューマーへ流れます。**双方向コントラクト** には、これとは逆方向のトピックもあります。コンシューマーがそのトピックを発行し、リンク先であるただ1つの実装側へ届けます。移動ベースの速度やグリッパーの設定値など、ノードがストリームとして送り続けるコマンドは、このようなトピックに適しています。
 
@@ -146,37 +155,64 @@ drive::admit_writers(&node_runner, |_writer, _access| {
 
 ノードが何も送信しない間も、グラントは書き込みアクセス権を保持し続けます。そのため、コマンドの有効時間はデバイスが独自に決定します。終了したグラントでパブリッシュするとエラーになります。デバイスが停止したときや、オペレーターが [デバイスを解放した](#free-a-device-from-a-writer-out-of-reach) ときには、解放の操作なしでグラントが終了することもあります。`grant.ended()` はその終了を待機し、`grant.is_active()` はグラントが継続中かどうかを返します。
 
-`while_linked` ライターは、グラントの代わりにデバイスを指定してパブリッシュします。デバイスはライターより後に起動することもあるため、`wait_linked` でターンを待ちます。
+書き込みアクセス権の対象はトピックだけです。どのライターが書き込んでいるかにかかわらず、リンクされたすべてのコンシューマーは、コントラクトのサービスとアクションをいつでも呼び出せます。
+
+### アームとそのコントローラー [#an-arm-and-its-controller]
+
+`while_linked` ライターには、取得するものも解放するものもありません。アームのコントローラーのように、起動から停止まで1つのデバイスにコマンドを送り続けるノードに適しています。次のコントラクトは、一方の向きに関節の状態を、逆の向きにコマンドを運びます。
+
+<Code code={armLink} lang="json5" title="contracts/arm_link/peppy.json5" />
+
+`robot_arm` はこのコントラクトを実装します。ライターの有無にかかわらず、制御ループの周期ごとに自身の状態を提供し、関節を動かす処理はターンのパーミットの中で行います。
 
 <Tabs>
   <TabItem label="Python">
-```python
-from peppygen.emitted_topics.base import velocity_commands
-from peppygen.write_access import base as base_access
-
-base = base_access.bound_producer(node_runner)
-commands = await velocity_commands.declare_publisher(node_runner)
-if await base_access.wait_linked(node_runner, base):  # False when the node stops
-    await commands.publish(base, velocity_commands.build_message(0.5))
-```
+    <Code code={robotArmPythonConfig} lang="json5" title="robot_arm/peppy.json5" />
   </TabItem>
   <TabItem label="Rust">
-```rust
-use peppygen::emitted_topics::base::velocity_commands;
-use peppygen::write_access;
-
-let base = write_access::base::bound_producer(&node_runner);
-let commands = velocity_commands::declare_publisher(&node_runner).await?;
-if write_access::base::wait_linked(&node_runner, base).await? { // false when the node stops
-    commands.publish(base, velocity_commands::build_message(0.5)?).await?;
-}
-```
+    <Code code={robotArmRustConfig} lang="json5" title="robot_arm/peppy.json5" />
   </TabItem>
 </Tabs>
 
-`wait_unlinked` はその逆を待機します。つまり、デバイスが終了するか、オペレーターが [デバイスを解放する](#free-a-device-from-a-writer-out-of-reach) のを待ちます。それ以降、デバイスはこのライターから何も受け取らないため、デバイスを駆動している処理を終了してください。
+<Tabs>
+  <TabItem label="Python">
+    <Code code={robotArmPython} lang="python" title="src/robot_arm/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={robotArmRust} lang="rust" title="src/main.rs" />
+  </TabItem>
+</Tabs>
 
-書き込みアクセス権の対象はトピックだけです。どのライターが書き込んでいるかにかかわらず、リンクされたすべてのコンシューマーは、コントラクトのサービスとアクションをいつでも呼び出せます。
+`arm_controller` は、状態を受け取るたびにコマンドを返します。スロットに `write_access` の記述がないため、`while_linked` になります。
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={armControllerPythonConfig} lang="json5" title="arm_controller/peppy.json5" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={armControllerRustConfig} lang="json5" title="arm_controller/peppy.json5" />
+  </TabItem>
+</Tabs>
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={armControllerPython} lang="python" title="src/arm_controller/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={armControllerRust} lang="rust" title="src/main.rs" />
+  </TabItem>
+</Tabs>
+
+このライターは、グラントの代わりにデバイスを指定してパブリッシュします。デバイスはライターより後に起動することもあるため、`wait_linked` でターンを待ちます。先にノードが停止した場合の戻り値は、Pythonでは `False`、Rustでは `false` です。`wait_unlinked` はその逆を待機します。つまり、デバイスが終了するか、オペレーターが [デバイスを解放する](#free-a-device-from-a-writer-out-of-reach) のを待ちます。それ以降、デバイスはこのライターから何も受け取らないため、デバイスを駆動している処理を終了してください。
+
+アームを先に起動し、コントローラーの起動時にそのアームを指定します。
+
+```sh
+peppy node run --instance-id robot_arm_1 robot_arm:v1
+peppy node run --instance-id arm_controller_1 --link arm@robot_arm_1 arm_controller:v1
+```
+
+2本のアームを扱うコントローラーで、それぞれのアームに固有の役割がある場合は、`left_arm` と `right_arm` のようにアームごとに1つのスロットを宣言します。ターンはアームごとに独立しているため、一方のアームが停止しても、もう一方には影響しません。
 
 ## ノードをリンクする [#link-the-nodes]
 
@@ -196,7 +232,7 @@ peppy node run --instance-id joystick_1 --link base@mobile_base_1 joystick:v1
 起動時には、何かを開始する前にすべてのデバイスのライターが検証されます。互いに両立しないリンクがある場合は、両方のリンクの名前が示されます。
 
 ```
-link `base` of instance `navigator_1` writes to `velocity_drive:v1` of `mobile_base_1` with
+link `base` of instance `navigator_1` writes to `velocity_drive:v1` at `mobile_base_1/drive` with
 `write_access: "while_linked"`, and link `base` of instance `joystick_1` writes to it with
 `write_access: "on_demand"`. An endpoint takes one `while_linked` writer or any number of
 `on_demand` writers: remove one of the two links, or give both nodes `write_access: "on_demand"`
@@ -265,7 +301,8 @@ async fn name_the_writer(node_runner: &NodeRunner) -> Result<()> {
 - **デバイスが停止またはクラッシュした場合**：デバイスのターンは終了します。リンクは待機状態になり、デバイスが再び動作すると `while_linked` ライターは新しいターンを得ます。
 - **ライターのマシンに到達できない場合**：ライターがまだ動作しているかどうかを誰も判断できないため、デバイスはそのライターに割り当てられたままになり、次のライターはその理由とともに拒否されます。マシンが復帰すると、そのデーモンがライターの動作状況を通知します。
 - **デバイスのマシンに到達できない間にライターが再起動した場合**：ライターはデバイスなしで動作し、その旨が実行ログに記録されます。デバイスのマシンが復帰すると、ライターのデーモンがリンクを再度要求します。
-- **デバイスのデーモンが再起動したか、スタックのうちそのデーモンが受け持つ部分がリセットされた場合**：デバイスはなくなり、デバイスへのリンクも失われます。スタックを新たに起動すると、どちらも作り直されます。デバイスだけを再び起動した場合、別のマシンでまだ動作している `on_demand` ライターは次の `acquire` のときに、`while_linked` ライターは再起動したときにリンクされます。
+- **デバイスのデーモンが再起動した場合**：デバイスはなくなり、デバイスへのリンクも失われます。デーモンが復帰すると、別のマシンにある各コンシューマーのデーモンが、すべてのリンクを自動的に再度要求します。リンクは待機状態になり、まだ動作している `while_linked` ライターは、デバイスが再び動作すると新しいターンを得ます。
+- **スタックのうち、デバイスのマシンが受け持つ部分がリセットされた場合**：デバイスはなくなり、デバイスへのリンクも失われます。スタックを新たに起動すると、どちらも作り直されます。デバイスだけを再び起動した場合、別のマシンでまだ動作している `on_demand` ライターは次の `acquire` のときに、`while_linked` ライターは再起動したときにリンクされます。
 
 ### 到達できないライターからデバイスを解放する [#free-a-device-from-a-writer-out-of-reach]
 
@@ -273,10 +310,10 @@ async fn name_the_writer(node_runner: &NodeRunner) -> Result<()> {
 
 ```sh
 $ peppy node free mobile_base_1
-Freed `velocity_drive:v1` of `mobile_base_1` from `joystick_1/base` on core node `cn-tablet`: it had the write access
+Freed `mobile_base_1/drive` from `joystick_1/base` on core node `cn-tablet`: it had the write access
 ```
 
-このコマンドは、書き込みアクセス権を持つライターを到達可能かどうかにかかわらず削除し、リンク済みのライターのうち、どのデーモンも動作を確認できないものもすべて削除します。デバイスに複数の `implements` スロットがある場合は、`mobile_base_1/drive` のようにしてその1つを指定します。通信が途絶えた先でまだ動作しているライターは、それ以降デバイスに何も送信できず、通信が復帰した時点でそのことを知ります。`on_demand` ライターは再び要求できます。`while_linked` ライターは、次に起動したときに書き込みアクセス権を取り戻します。
+このコマンドは、書き込みアクセス権を持つライターを到達可能かどうかにかかわらず削除し、リンク済みのライターのうち、どのデーモンも動作を確認できないものもすべて削除します。`mobile_base_1/drive` は、複数の `implements` スロットを持つデバイスのスロットを1つ指定する形式です。`simulation_inst/bases/alpha.base` は、複数のエンドポイントを提供するスロットの [名前付きエンドポイント](/ja/advanced_guides/named_endpoints/) を1つ指定する形式です。通信が途絶えた先でまだ動作しているライターは、それ以降デバイスに何も送信できず、通信が復帰した時点でそのことを知ります。`on_demand` ライターは再び要求できます。`while_linked` ライターは、次に起動したときに書き込みアクセス権を取り戻します。
 
 ## 書き込みアクセス権で防げること [#what-the-write-access-protects-against]
 

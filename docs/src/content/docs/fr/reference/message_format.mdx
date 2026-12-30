@@ -6,7 +6,7 @@ sidebar:
 ---
 
 Le champ `message_format` définit la structure des messages échangés entre les nœuds via les [topics](/fr/advanced_guides/topics/), les [services](/fr/advanced_guides/services/) et les [actions](/fr/advanced_guides/actions/).
-Il s'agit d'une table associant des noms de champs à des types de schéma. Une entrée d'interface native le déclare en ligne dans `peppy.json5` ; une entrée portant un `link_id` vers un document de contrat ou d'appairage reprend sa forme depuis ce document en utilisant la même syntaxe, et un `message_format` en ligne sur une telle entrée est rejeté lors de l'analyse. Une telle entrée peut toutefois fixer la longueur des tableaux laissés génériques par le document au moyen d'un bloc `refine` ; voir [Affiner les tableaux génériques du contrat](/fr/advanced_guides/contract_implementation/#refining-the-contracts-generic-arrays).
+Il s'agit d'une table associant des noms de champs à des types de schéma. Une entrée d'interface native le déclare en ligne dans `peppy.json5` ; une entrée portant un `link_id` vers un contrat tire sa forme de ce document, qui utilise la même syntaxe, et un `message_format` en ligne sur une telle entrée est rejeté lors de l'analyse. Une telle entrée peut toutefois fixer la longueur des tableaux laissés génériques par le document au moyen d'un bloc `refine` ; voir [Affiner les tableaux génériques du contrat](/fr/advanced_guides/contract_implementation/#refining-the-contracts-generic-arrays).
 
 ```json5
 message_format: {
@@ -168,7 +168,7 @@ message_format: {
 
 | Champ          | Requis | Description |
 |----------------|--------|-------------|
-| `$description` | Non    | Chaîne non vide décrivant le champ. À omettre si inutilisée. |
+| `$description` | Non    | Chaîne décrivant le champ, ni vide ni composée uniquement d'espaces. À omettre si inutilisée. |
 
 `$description` ne modifie ni le format réseau ni le code généré, et Peppy n'en extrait aucune règle. Il est exposé par l'[API Codec](/fr/advanced_guides/codec_api/), [`peppy node describe`](/fr/advanced_guides/calling_instances/#peppy-node-describe) et le [serveur MCP](/fr/advanced_guides/mcp/#the-published-schemas) (comme propriété `description` de JSON Schema). Les descriptions au niveau des documents et des membres sont obligatoires ; voir [Descriptions](/fr/reference/concepts/#descriptions).
 

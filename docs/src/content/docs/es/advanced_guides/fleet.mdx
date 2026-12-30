@@ -32,12 +32,12 @@ Cada llamada al daemon está firmada criptográficamente por su invocador; el da
 
 Los contratos etiquetan cualquier miembro que mueva un robot o cambie el estado físico de un dispositivo con `marks: ["moves_robot"]` ([Marcas](/es/advanced_guides/contract_implementation/#marks)). Cada servidor MCP, `peppy node call` y titular de concesión llama a `check_move` antes de invocar un miembro marcado. Los nodos de habilidades o controladores aguas abajo no vuelven a comprobar concesiones por sí mismos porque quien los invoca ya lo hizo. Un nodo de un robot lee cada detención desde `changes`.
 
-`check_move` acepta `instance` (el ID de instancia destino) o `robot` (nombre del robot, para clientes que transmiten directamente), puede invocarlo cualquier remitente sin alcance, como ocurre con todos los miembros que leen la flota, y devuelve la `revision` actual de la flota más un campo `refusal` opcional:
+`check_move` acepta `instance` (el destino de la llamada, escrito como [el destino de un enlace](/es/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint)) o `robot` (nombre del robot, para clientes que transmiten directamente), puede invocarlo cualquier remitente sin alcance, como ocurre con todos los miembros que leen la flota, y devuelve la `revision` actual de la flota más un campo `refusal` opcional:
 
 | Estado de la flota | Resultado de `check_move` |
 | --- | --- |
 | La pila está detenida | Rechazado con `halted` (incluso para instancias fuera de copias). |
-| Instancia fuera de cualquier copia | Permitido. |
+| Instancia fuera de cualquier copia, llamada en un endpoint que no pertenece a ninguna copia | Permitido. |
 | La concesión del robot está `open` | Permitido para cualquier cliente. |
 | Robot en concesión del invocador | Permitido. |
 | Robot en concesión de otro cliente | Rechazado con `leased` (nombra al titular y el nombre de la concesión). |
@@ -50,7 +50,7 @@ Usa el servicio `list` de `robot_leases:v1` o la herramienta MCP `fleet.list` pa
 - **Metadatos de la pila**: `version` (etiqueta de lanzamiento de Peppy o `unknown`), `core_node` (coordinador), `launcher`, `halted`, `halted_by`.
 - **`robots`** (ordenados por nombre): `name`, `option`, `core_node`, `kind` (`simulated` si todas las instancias leen un reloj de simulación; de lo contrario `physical`), `clock`, `software` (`running` cuando todos los procesos de instancia en todas las máquinas están en ejecución; de lo contrario `stopped`), `robot_commander` (la opción de la copia en el eje del lanzador marcado con `role: "robot_commander"`, que controla su robot fuera de las concesiones; el backbone del robot mantiene quieto el robot mientras la pila está detenida), `instances` (nombre de fragmento `name`, ID de instancia en ejecución `instance`, `core_node`, `node`, `node_tag`) y `contracts` (`name`, `tag`, `sha256`, `instances`).
 - **`leases`** (ordenados por robot): `robot`, `holder` + `holder_core_node`, `name`, `open`, opcionalmente `giver` + `giver_core_node` (si se transfirió mediante `offer`), y opcionalmente `receiver` + `receiver_core_node` (oferta pendiente).
-- **`options`, `documents`, `nodes`**: opciones y características incorporables de `robot_membership`, documentos de contrato fijados y todos los nodos y commits del lanzamiento en todas las máquinas.
+- **`options`, `documents`, `nodes`**: opciones y características incorporables de `robot_membership`, documentos de contrato fijados y todos los nodos y commits del lanzamiento en todas las máquinas. Cada nodo enumera sus `endpoints`: el `link_id` de cada `slot` de implementación, con el `contract` y el `contract_tag` que sirve. Un cliente que encuentra una instancia en el listado se dirige a uno de sus contratos en ese slot, como [`<instance>/<slot>`](/es/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint). Un slot que ofrece [endpoints con nombre](/es/advanced_guides/named_endpoints/) no figura en el listado, porque sus endpoints aparecen y desaparecen mientras la instancia se ejecuta.
 
 `contract(name, tag, sha256)` devuelve el documento JSON5 de contrato fijado en bruto (rechazado con `rejected` si es desconocido), lo que permite a los clientes analizar esquemas y descripciones mediante la [API de códec](/es/advanced_guides/codec_api/#parse-a-contract).
 
@@ -81,7 +81,7 @@ Ejecuta `clear_halt` (o `peppy stack clear-halt`) para levantar la detención. D
 
 ## Cambios [#changes]
 
-`changes` es una acción de larga duración que primero emite el listado completo de la flota (`change: "listing"`) y luego emite una actualización ordenada por cada evento de la flota (`join`, `removal`, `software_stop`, `software_start`, `lease_start`, `lease_end`, `lease_open`, `lease_close`, `offer_start`, `offer_end`, `holder_change`, `halt_start`, `halt_end`) junto con un número de **`revision`** estrictamente creciente.
+`changes` es una acción de larga duración que primero emite el listado completo de la flota (`change: "listing"`) y luego emite una actualización ordenada por cada evento de la flota (`join`, `removal`, `software_stop`, `software_start`, `lease_start`, `lease_end`, `lease_open`, `lease_close`, `offer_start`, `offer_end`, `holder_change`, `halt_start`, `halt_end`) junto con un número de **`revision`** monótonamente creciente.
 
 Los clientes comparan los números de `revision` entre `check_move` y `changes` para que solo una detención con una revisión *más reciente* que la verificación de movimiento de un objetivo cancele dicho objetivo.
 

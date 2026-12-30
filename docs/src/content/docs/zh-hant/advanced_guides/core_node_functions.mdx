@@ -104,7 +104,7 @@ import { Tabs, TabItem } from '@astrojs/starlight/components';
 
 每個節點項目包含 `core_node`、`name`、`tag`、`config_path`、選用的 `artifact_path`、`stage`（`Added`、`Building`、`Ready` 或 `Root`）以及 `instances`。
 
-每個執行個體包含 `instance_id`、`state`（`starting`、`running`、`restarting`、`finished`、`failed`）、`healthy`、`slot_bindings`、`pairing_slots`，以及其[重啟狀態](/zh-hant/guides/launch_files/#restart-policy)：
+每個執行個體包含 `instance_id`、`state`（`starting`、`running`、`restarting`、`finished`、`failed`）、`healthy`、`slot_bindings`，以及其[重啟狀態](/zh-hant/guides/launch_files/#restart-policy)：
 - `restart` / `restart_origin`：實際生效的重啟原則（`"on_failure"` 或 `{ policy, max_restarts }`）與其來源（`instance`、`flag`、`node`、`launcher_root` 或 `default`）。
 - `restart_count`：重啟後的程序成功達到 `running` 狀態的次數。
 - `attempt`：目前的連續重啟嘗試計數器，上限為 `max_restarts`（健康運作滿 2 分鐘以上會重設為 1；執行 `peppy node remove` 時重設為 0）。

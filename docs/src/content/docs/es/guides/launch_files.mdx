@@ -204,7 +204,7 @@ $ peppy stack list
 └───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-La salida confirma que todos los nodos se han agregado a la pila junto con sus relaciones de dependencia. Cuando una instancia sirve un punto final, una tabla `Instance endpoints` aparece tras los enlaces, con una fila por URL indicando `KIND` y `LABEL` del punto final. La tabla `Instance bindings` detalla los enlaces por instancia: los consumidores (`fake_robot_brain`, `fake_video_reconstruction`) listan las ranuras de `depends_on` que resolvieron, mientras que los productores (`fake_openarm01_controller`, `fake_uvc_camera`) y el nodo principal no declaran ranuras y muestran `(none)`. Un enlace resuelto muestra los productores elegidos como `instance_id@core_node`, ordenados por ID de enlace; una ranura de cardinalidad múltiple lista cada miembro vinculado en el orden del plan, y una ranura vacía (ya sea una ranura `zero_or_more` sin vínculos o una ranura `zero_or_one` declarada vacante) muestra `(empty set)`. Toda ranura de productor declarada (`depends_on.nodes` / `depends_on.contracts`) está vinculada o, cuando su manifiesto declara `cardinality: "zero_or_one"`, declarada [`vacant`](#links-optional); solo una ranura `zero_or_more` puede omitirse por completo, y un lanzador que omita cualquier otra se rechaza en la validación (consulta [cardinalidad de dependencias](/es/advanced_guides/topics/#dependency-cardinality)). Las ranuras de emparejamiento y de observador siguen el mismo esquema: una ranura participante se empareja y una ranura de observador se enlaza o, cuando su manifiesto declara `cardinality: "zero_or_one"`, se declara vacante, salvo que su cardinalidad sea `zero_or_more`, donde omitirla ES su conjunto vacío. El lanzamiento también imprime una línea `Slice of launch ...` encima de las tablas indicando el lanzamiento que produjo esta pila y su coordinador.
+La salida confirma que todos los nodos se han agregado a la pila junto con sus relaciones de dependencia. Cuando una instancia sirve un punto final, una tabla `Instance endpoints` aparece tras los enlaces, con una fila por URL indicando `KIND` y `LABEL` del punto final. La tabla `Instance bindings` detalla los enlaces por instancia: los consumidores (`fake_robot_brain`, `fake_video_reconstruction`) listan las ranuras de `depends_on` que resolvieron, mientras que los productores (`fake_openarm01_controller`, `fake_uvc_camera`) y el nodo principal no declaran ranuras y muestran `(none)`. Un enlace resuelto muestra los productores elegidos como `instance_id@core_node`, ordenados por ID de enlace; una ranura de cardinalidad múltiple lista cada miembro vinculado en el orden del plan, y una ranura vacía (ya sea una ranura `zero_or_more` sin vínculos o una ranura `zero_or_one` declarada vacante) muestra `(empty set)`. Toda ranura de productor declarada (`depends_on.nodes` / `depends_on.contracts`) está vinculada o, cuando su manifiesto declara `cardinality: "zero_or_one"`, declarada [`vacant`](#links-optional); solo una ranura `zero_or_more` puede omitirse por completo, y un lanzador que omita cualquier otra se rechaza en la validación (consulta [cardinalidad de dependencias](/es/advanced_guides/topics/#dependency-cardinality)). El lanzamiento también imprime una línea `Slice of launch ...` encima de las tablas indicando el lanzamiento que produjo esta pila y su coordinador.
 
 ## Atributos de instancia [#instance-attributes]
 
@@ -445,7 +445,7 @@ Ajustes a nivel de framework aplicados de forma uniforme a cada nodo:
 
 - `clock`: línea temporal que lee esta instancia (`wall` o un dominio declarado en [`framework.clocks`](#clock-domains)). Por defecto `wall`. Omítelo en una instancia ya declarada como publicador de un dominio. Consulta [Reloj del sistema](/es/advanced_guides/system_clock/#clock-domains).
 - `restart`: qué hace el daemon cuando la instancia sale o deja de responder a las comprobaciones de salud (`"never"`, `"on_failure"`, `"always"` o `{ policy, max_restarts }`). Reemplaza `framework.restart` del nodo y de la raíz del lanzador. Consulta [Política de reinicio](#restart-policy).
-- `topic_rates`: la frecuencia a la que esta instancia debe publicar tópicos, una entrada `{ name, rate_hz }` por tópico, con el `link_id` de su entrada `topics.emits` para un tópico de contrato o de emparejamiento. Cada frecuencia reemplaza a la declarada por el nodo, el contrato o el emparejamiento, y el daemon marca todo tópico que la instancia publique por debajo de su frecuencia. El lanzamiento rechaza una frecuencia para un tópico que el nodo no emite. Consulta [Declarar la frecuencia de un tópico](/es/advanced_guides/stack_topics/#declaring-the-rate-of-a-topic).
+- `topic_rates`: la frecuencia a la que esta instancia debe publicar tópicos, una entrada `{ name, rate_hz }` por tópico, con el `link_id` de su entrada `topics.emits` para un tópico de un contrato. Cada frecuencia reemplaza a la declarada por el nodo o el contrato, y el daemon marca todo tópico que la instancia publique por debajo de su frecuencia. El lanzamiento rechaza una frecuencia para un tópico que el nodo no emite. Consulta [Declarar la frecuencia de un tópico](/es/advanced_guides/stack_topics/#declaring-the-rate-of-a-topic).
 
 Las claves desconocidas dentro de `framework` fallan la validación de inmediato.
 
@@ -457,9 +457,9 @@ Ubica la instancia en uno de los enlaces lógicos de máquina declarados bajo `c
 
 Cablea cada ranura `depends_on` declarada por el nodo, indexada por `link_id`:
 
-- **Ranuras de productor** (`depends_on.nodes` / `depends_on.contracts`): ID de instancia del productor destino (escalar para `one` / `zero_or_one`, arreglo para `one_or_more` / `zero_or_more`). Una ranura que [da órdenes a sus productores](/es/advanced_guides/two_way_contracts/) se enlaza de la misma manera; el lanzamiento rechaza dos escritores de un mismo productor que se excluyan mutuamente.
-- **Ranuras participantes de emparejamiento** (`depends_on.pairings`): ID de instancia par como `"<peer>"` o `"<peer>/<peer_link_id>"` cuando el par tiene varias ranuras coincidentes (escalar o arreglo según la cardinalidad).
-- **Ranuras de observador** (`depends_on.pairing_observers`): ID de instancia origen como `"<source>"` o `"<source>/<source_link_id>"` (escalar o arreglo según la cardinalidad, preservando el orden).
+- **Destino**: el ID de la instancia productora (escalar para `one` / `zero_or_one`, arreglo para `one_or_more` / `zero_or_more`). Una ranura de contrato también acepta `"<instance>/<slot>"` para una instancia que implementa el contrato en varias ranuras, y `"<instance>/<slot>/<endpoint>"` para [uno de varios endpoints con nombre](/es/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint) de una ranura.
+- **Orden**: una ranura de cardinalidad múltiple conserva el orden de su arreglo.
+- **Escritores**: una ranura que [da órdenes a sus productores](/es/advanced_guides/two_way_contracts/) se enlaza de la misma manera. El lanzamiento rechaza dos escritores de un mismo productor que se excluyan mutuamente.
 
 **Vacante intencional:** para dejar una ranura vacía deliberadamente, escribe `{ vacant: "<reason>" }`. La vacante requiere acuerdo de ambos lados:
 
@@ -475,13 +475,11 @@ Dejar fuera de `links` una ranura `zero_or_one` sigue siendo un error, de modo q
     {
       instance_id: "rec_1",
       links: {
-        // Producer slots: `storage` is `one`, `cameras` is multi-cardinality.
+        // `storage` is `one`, `cameras` is multi-cardinality.
         storage: "disk_1",
         cameras: ["cam_left", "cam_right"],
-        // Participant slot: `/<peer_link_id>` disambiguates when the peer has several slots.
-        arm: "arm_1/limb",
-        // Observer slot: scalar or array matching cardinality.
-        watch: "ctrl_1",
+        // `/<slot>`: the backbone implements the contract once for each arm.
+        arm: "backbone_1/left_arm",
         // Deliberately empty `zero_or_one` slot with reason.
         gripper: { vacant: "bench rig: no gripper on this frame" },
       },
@@ -496,11 +494,11 @@ Cada `instance_id` destino debe estar declarado en el mismo lanzador. Diferentes
 instances: [
   {
     instance_id: "backbone_governed",
-    links: { leader_left_arm: "commander_inst/left_arm" },
+    links: { collision_ctrl: "commander_inst" },
   },
   {
     instance_id: "backbone_monitor",
-    links: { leader_left_arm: { vacant: "monitor rig: nothing commands this backbone" } },
+    links: { collision_ctrl: { vacant: "monitor rig: nothing sets the governor of this backbone" } },
   },
 ]
 ```
@@ -587,7 +585,7 @@ Una declaración es `{ publisher: "<instance_id>" }` para una línea temporal su
 
 Las declaraciones del lanzador y las de cada [fragmento](#fragments-splitting-a-launcher-across-files) incluido por la selección se fusionan: declaraciones idénticas concuerdan, dos declaraciones distintas del mismo nombre se rechazan nombrando ambos documentos y un fragmento no seleccionado no aporta nada. Una [copia](#copies) se vincula a los dominios que declara la pila, nombrándolos igual que la pila.
 
-Cada enlace de productor, emparejamiento y observación une dos instancias que leen un mismo reloj, de modo que un lanzador que conecte una instancia en un dominio con una instancia en otro se rechaza antes de iniciar nada. Consulta [Reloj del sistema](/es/advanced_guides/system_clock/#clock-domains).
+Cada enlace une dos instancias que leen un mismo reloj, de modo que un lanzador que conecte una instancia en un dominio con una instancia en otro se rechaza antes de iniciar nada. Consulta [Reloj del sistema](/es/advanced_guides/system_clock/#clock-domains).
 
 El bloque `framework` del lanzador también acepta `restart`, la política de toda instancia cuya entrada y cuyo nodo no declaren ninguna; un fragmento escribe una política en sus entradas de instancia o mediante `set_framework` en un ajuste, nunca en su raíz.
 
@@ -627,7 +625,7 @@ peppy node run wrist_camera:v1 -i wrist_cam_inst --restart on_failure --max-rest
 **Cómo se comportan los reinicios:**
 
 - **Solo tras el primer `running`**: un inicio inicial fallido sigue haciendo fallar `peppy stack launch` o `peppy node run`.
-- **Misma identidad y cableado**: cada reinicio arranca un nuevo proceso bajo el mismo `instance_id` con los mismos argumentos, entorno, reloj, nodo principal, ranuras, emparejamientos y observaciones. Los consumidores vuelven a recibir de él automáticamente. Como los ganchos de apagado no se ejecutan en un fallo abrupto, escribe `setup` para restablecer el hardware a un estado seguro antes de habilitarlo.
+- **Misma identidad y cableado**: cada reinicio arranca un nuevo proceso bajo el mismo `instance_id` con los mismos argumentos, entorno, reloj, nodo principal y enlaces. Los consumidores vuelven a recibir de él automáticamente. Como los ganchos de apagado no se ejecutan en un fallo abrupto, escribe `setup` para restablecer el hardware a un estado seguro antes de habilitarlo.
 - **Retroceso exponencial**: la espera empieza en **1 segundo** y se duplica en cada salida consecutiva o arranque fallido hasta **60 segundos**. Funcionar correctamente durante **2 minutos o más** restablece la espera a 1 segundo y el contador de intentos a 1. (En terminaciones por salud, el tiempo activo cuenta solo hasta la última comprobación respondida, para que los nodos que se cuelgan repetidamente sigan alcanzando `max_restarts`.)
 - **Registros e inspección**: cada proceso recibe su propio registro de ejecución (`<instance_id>_<timestamp>.log`); los registros reiniciados anotan el número de intento y la ruta del registro anterior. `peppy stack list` muestra `restarting` y el contador `RESTARTS`; `peppy node info` muestra intentos, última salida y próxima hora de arranque; `peppy stack resolve` imprime la política efectiva y el origen de cada instancia.
 - **Interacción con otros comandos**: los comandos explícitos de detención o reemplazo (`peppy node stop`, `node remove`, `node add`, `stack reset`, `stack remove`, `stack launch`, apagado del daemon) cancelan cualquier reinicio pendiente. Mientras un reinicio está arrancando activamente (hasta 10 min de espera de disponibilidad), los comandos de pila en ese daemon devuelven `busy` indicando la instancia en reinicio y cómo detenerla. `peppy node remove` pausa los reinicios pendientes mientras detiene instancias; si una instancia está en pleno arranque, vuelve a ejecutar `peppy node remove <name>:<tag> --stop-instances` cuando termine. `peppy stack join` rechaza modificar la política de reinicio de una instancia en ejecución o añadir miembros a la ranura de una instancia en `restarting`.
@@ -645,10 +643,10 @@ Ejemplo de fallo y reinicio en `~/.peppy/stack_log.log`:
 Una instancia en estado terminal `failed` o `finished` permanece listada hasta que la limpies o la relances. Cómo reiniciarla depende de cómo se inició originalmente:
 
 1. **Iniciada con `peppy node run` o `peppy node add --run`**:
-   Limpia la instancia anterior con `peppy node stop <instance-id>` y luego ejecuta `peppy node run <name>:<tag>` con las banderas y enlaces originales. (Si otro par en ejecución se había emparejado con esta instancia mediante su propio `--link`, localiza el par en `~/.peppy/logs/run/*.log` con `grep -l '⇌ [^ ]*/<instance-id>:' ~/.peppy/logs/run/*.log` y restablécelo con `--link LINK_ID@PEER_INSTANCE[/PEER_LINK]`.)
+   Limpia la instancia anterior con `peppy node stop <instance-id>` y luego ejecuta `peppy node run <name>:<tag>` con las banderas y enlaces originales.
    ```sh
-   peppy node stop arm_1
-   peppy node run --instance-id arm_1 robot_arm:v1 --link controller@ctrl_1
+   peppy node stop ctrl_1
+   peppy node run --instance-id ctrl_1 arm_controller:v1 --link arm@arm_1
    ```
 2. **Iniciada como parte de una copia incorporada** (listada en una línea `Copy` de `peppy stack list` que *no* se repite literalmente bajo `Launch copies`):
    Anota primero su línea `Copy`, luego elimina y vuelve a incorporar la copia en el coordinador (o con `--core-node <coordinator>`):
@@ -749,7 +747,7 @@ Consulta [Códigos de salida de los demás comandos](/es/advanced_guides/calling
 
 ## Ejecutar un lanzador en varias máquinas [#running-one-launcher-across-several-machines]
 
-Un lanzador puede abarcar varias máquinas. Declara marcadores de posición con nombre bajo `core_nodes`, cada instancia indica en cuál corre mediante `core_node`, y `peppy stack launch --place <core-node-link>@<core-node>` vincula esos marcadores con hardware real al momento de lanzar. Los enlaces de productor, emparejamientos y observaciones funcionan todos a través de la frontera, y los consumidores siguen arrancando después de sus productores. Consulta [Federación](/es/advanced_guides/federation/).
+Un lanzador puede abarcar varias máquinas. Declara marcadores de posición con nombre bajo `core_nodes`, cada instancia indica en cuál corre mediante `core_node`, y `peppy stack launch --place <core-node-link>@<core-node>` vincula esos marcadores con hardware real al momento de lanzar. Los enlaces funcionan a través de la frontera entre máquinas, y los consumidores siguen arrancando después de sus productores. Consulta [Federación](/es/advanced_guides/federation/).
 
 Un nombre simple en `core_nodes` exige una ubicación. Para ejecutar una instancia en el coordinador salvo que la ubiques en otra parte, declara su enlace como `core_nodes: [{ optional: "recorder" }]` y fija `core_node: "recorder"` en la instancia. Con `--place recorder@cn-storage-box`, la instancia corre en el daemon llamado `cn-storage-box`. Sin esa bandera, el lanzamiento informa el enlace y el coordinador al que cae por defecto.
 
@@ -770,7 +768,7 @@ peppy stack launch ./viewer.json5              # runs the camera the file deploy
 peppy stack launch ./viewer.json5 --with=zed   # runs the ZED camera instead
 ```
 
-`components` declara qué puede ejecutarse; `deployments` indica qué se ejecuta. Una entrada de eje tiene cuatro campos:
+Los componentes declaran qué puede ejecutarse; `deployments` indica qué se ejecuta. Una entrada de eje tiene cuatro campos:
 
 | Campo | Significado |
 |---|---|
@@ -798,7 +796,7 @@ Pasar `--with` a un lanzador que no declara `components` se rechaza.
 
 ## Ajustes [#adjustments]
 
-Una familia de pilas suele necesitar más que intercambiar despliegues: seleccionar la grabadora la vincula al controlador que esté activo, y seleccionar el líder KER libera los conectores articulares del backbone. Un **ajuste** nombra una instancia y un cambio sobre ella, y cada cambio indica su operación. Un fragmento escribe solo las instancias que despliega, por lo que las conexiones entre fragmentos pertenecen al lanzador, escritas bajo la opción que nombra el fragmento:
+Una familia de pilas suele necesitar más que intercambiar despliegues: seleccionar la grabadora la vincula al controlador que esté activo, y seleccionar el líder KER deja al backbone sin panel del regulador. Un **ajuste** nombra una instancia y un cambio sobre ella, y cada cambio indica su operación. Un fragmento escribe solo las instancias que despliega, por lo que las conexiones entre fragmentos pertenecen al lanzador, escritas bajo la opción que nombra el fragmento:
 
 ```json5
 components: [
@@ -827,7 +825,6 @@ components: [
             target: "backbone_inst",              // an instance the launcher's deployments define
             set_arguments: { upstream_mode: "joints" },
             set_links: { collision_ctrl: { vacant: "the KER never produces governor_control" } },
-            unset_links: ["leader_left_arm"],
           },
         ],
       },
@@ -977,6 +974,7 @@ Un fragmento de opción puede declarar sus propios `components` anidados (solo c
 Un eje con `cardinality: "zero_or_more"` o `"one_or_more"` funciona como **copias**: despliegues con nombre de una opción (como varios robots compartiendo una misma simulación o pila de flota).
 
 - Toda instancia definida en el fragmento de la copia recibe automáticamente el prefijo `<copy_name>_` (por ejemplo, `backbone_inst` dentro de la copia `alpha` pasa a ser `alpha_backbone_inst`). Los enlaces entre las propias instancias de la copia siguen el prefijo; los enlaces hacia instancias compartidas de la pila (como `simulation_inst`) conservan sus ID sin prefijo.
+- Un enlace de una copia a un [endpoint con nombre](/es/advanced_guides/named_endpoints/#the-parts-of-a-robot) de una instancia compartida de la pila nombra solo la parte del robot, y Peppy le antepone la copia: `simulation_inst/rgb_cameras/wrist_left` en el fragmento es `simulation_inst/rgb_cameras/alpha.wrist_left` en la copia `alpha`. Una incorporación cuyo enlace nombra una parte que el robot no tiene se rechaza y se deshace, indicando las partes que sí tiene.
 - El ID sin prefijo del fragmento es también el nombre público del miembro en una [superficie MCP por robot](/es/advanced_guides/mcp/#per-robot-surfaces) (por lo que renombrarlo en un fragmento cambia el nombre que pasan los clientes MCP).
 - **`zero_or_more`**: se lanza con 0 o más copias; puedes agregar copias al lanzar (`--join`) o en vivo (`peppy stack join`) y eliminar cualquier copia (`peppy stack remove`).
 - **`one_or_more`**: exige al menos 1 copia al lanzar (listada en `deployments` o pasada con `--join`) y rechaza eliminar la última copia.
@@ -1048,7 +1046,7 @@ Los archivos lanzadores nunca codifican máquinas fijas para copias (`core_node`
 
 ### Cablear copias con instancias de pila en ejecución [#wiring-copies-into-running-stack-instances]
 
-Una instancia a nivel de pila (como un monitor de flota o un servidor MCP por robot) puede aceptar dinámicamente nuevas copias declarando una ranura de productor o de observador `one_or_more` o `zero_or_more`, y haciendo que la opción de copia añada sus instancias mediante `add_links`:
+Una instancia a nivel de pila (como un monitor de flota o un servidor MCP por robot) puede aceptar dinámicamente nuevas copias declarando una ranura `one_or_more` o `zero_or_more`, y haciendo que la opción de copia añada sus instancias mediante `add_links`:
 
 ```json5
 // In the monitor's peppy.json5
@@ -1076,14 +1074,13 @@ peppy stack remove alpha              # [bravo_backbone_inst]
 
 Reglas sobre cómo interactúan las copias con las instancias de la pila, tanto las listadas en el archivo como las añadidas por una incorporación:
 
-- **Qué puede cambiar una incorporación en una instancia de pila en ejecución**: únicamente (1) añadir sus propias instancias a una ranura de productor u observador `one_or_more` / `zero_or_more`, o (2) emparejarse en una ranura de emparejamiento `zero_or_one` declarada vacante (liberando la vacante con `unset_links`; `stack remove` restaura la vacante). Cualquier otra modificación a una instancia de pila en ejecución (como cambiar un argumento o política de reinicio) se rechaza.
-- **Liberar una vacante**: una copia libera una ranura vacante de la pila con `unset_links` únicamente cuando una de sus propias instancias se empareja en ella (`<instance>/<slot>`, o `<instance>` solo), y lo mismo para cada copia adicional que libere la ranura. Una liberación que no empareje nada se rechaza antes de iniciar la copia.
+- **Qué puede cambiar una incorporación en una instancia de pila en ejecución**: únicamente añadir a una ranura `one_or_more` / `zero_or_more`, ya sean sus propias instancias o un [endpoint con nombre](/es/advanced_guides/named_endpoints/#the-parts-of-a-robot) que una instancia de la pila ofrece para la copia (como `simulation_inst/rgb_cameras/alpha.chest` para la copia `alpha`). `peppy stack remove` retira exactamente los miembros que añadió la copia. Cualquier otra modificación a una instancia de pila en ejecución (como cambiar un argumento o la política de reinicio) se rechaza.
 - **Alcances de daemon en copias**: las entradas de copias y sus ajustes no pueden declarar ni modificar `daemon_scopes`. Una instancia de copia declara el suyo en el fragmento que la despliega, y un nodo de una copia lee la flota sin alcance ([`daemon_scopes`](#daemon_scopes-optional)).
 - **Instantánea y fijaciones**: un lanzamiento guarda una instantánea de sus archivos de lanzador/fragmento y de las fijaciones de nodos resueltas. Las incorporaciones posteriores se componen contra esa instantánea, reutilizando los nodos existentes en las máquinas donde ya se ejecutan. (Relanza para recoger ediciones en los archivos lanzadores; un coordinador reiniciado requiere un nuevo lanzamiento antes de aceptar incorporaciones.)
 
 ### Cómo funcionan `stack remove` y `stack list` con copias [#how-stack-remove-and-stack-list-work-with-copies]
 
-- **`peppy stack remove NAME`** detiene las instancias de la copia una a una en orden inverso al arranque en todas sus máquinas (imprimiendo cada línea de detención), elimina sus miembros de los conjuntos dinámicos y restaura las ranuras de emparejamiento vacantes que haya ocupado.
+- **`peppy stack remove NAME`** detiene las instancias de la copia una a una en orden inverso al arranque en todas sus máquinas (imprimiendo cada línea de detención) y elimina sus miembros de los conjuntos dinámicos.
   - **Rechazado** si eliminar la copia vaciara una ranura `one_or_more`, eliminara la última copia de un eje `one_or_more` o rompiera el enlace de otra copia hacia ella.
   - **Máquinas desconectadas o restablecidas**: si una máquina ya se restableció, no se detiene nada allí; si una máquina está desconectada, la eliminación la omite y advierte qué instancias quedan pendientes hasta que `peppy stack reset` limpie esa máquina al volver. Si falla una detención, la copia permanece listada para que puedas reintentar `peppy stack remove`.
   - **Incorporación fallida**: detiene todo lo que inició, elimina los nodos añadidos y deja el resto de la pila en ejecución.
@@ -1097,21 +1094,23 @@ Reglas sobre cómo interactúan las copias con las instancias de la pila, tanto 
 peppy stack resolve physical --join so101:alpha --with xr_commander,alpha.robot_commander=none,alpha.lerobot_recorder
 ```
 
+El informe contiene estas líneas, entre otras:
+
 ```
-components: robot_control=(off)  stack_commander=xr_commander
-copy alpha: robot=so101  robot_commander=none  recorder=lerobot_recorder  camera_rig=(off)
+components: robot_control=(off)  stack_commander=xr_commander  workflow_control=workflow_control (from file)
+copy alpha: robot=so101  robot_commander=none  recorder=lerobot_recorder  camera_rig=(off)  motion_planner=(off)
 adjustments applied:
   alpha_backbone_inst.arguments.upstream_mode: "joints" -> "pose"  (so101/fragments/so101.json5)
-  alpha_backbone_inst.links.leader_pose: {"vacant":"upstream_mode joints: arm commands arrive on the joint slot"} -> "headset_inst/right_arm"  (so101/fragments/so101.json5)
+  headset_inst.links.right_arm: + alpha_backbone_inst/leader_pose  (physical.json5, option `robot.so101`, copy `alpha`)
   headset_inst.links.recorder: + alpha_recorder_inst  (physical.json5, option `robot.so101`, copy `alpha`)
   alpha_recorder_inst.arguments.robot_type: (absent) -> "so101"  (physical.json5, option `robot.so101`)
 adjustments skipped:
-  alpha_backbone_inst: guard robot_commander=so101_leader is not met  (so101/fragments/so101.json5)
+  robot_control_inst: target is not in this selection  (physical.json5, option `robot.so101`, copy `alpha`)
   headset_inst: guard camera_rig=cameras robot_commander=none stack_commander=xr_commander is not met  (physical.json5, option `robot.so101`, copy `alpha`)
 headset_inst: clock `wall`, restart on_failure (default)
 alpha_backbone_inst: clock `wall`, restart on_failure (default)
 alpha_recorder_inst: clock `wall`, restart on_failure (default)
-link rules hold: slot keys, vacancies, pairing coverage, observation sources and clock agreement checked over 5 node manifest(s)
+link rules hold: slot keys, vacancies, bindings, writers and clock agreement checked over 8 node manifest(s)
 ```
 
 Qué comprueba el informe (sin conexión, usando `~/.peppy/cache/`):
@@ -1120,7 +1119,7 @@ Qué comprueba el informe (sin conexión, usando `~/.peppy/cache/`):
 2. **Relojes y políticas de reinicio**: dominio de reloj efectivo y política de reinicio (con origen) por instancia.
 3. **Alcances de daemon**: valida los [`daemon_scopes`](#daemon_scopes-optional) de exposiciones y de nodos en caché (anotando cualquier manifiesto de nodo no almacenado en caché que se haya omitido).
 4. **Variables de lanzamiento**: enumera cada variable [`env_from_launch`](#env_from_launch-optional) `required` (``launch variables: the launch needs `A` from the shell that launches: ...``) y cada `optional` (``launch variables: the launch takes `B` from the shell that launches when that shell holds it: ...``), cada una con las instancias que la reciben (incluidas aquellas que pueda incorporar un alcance `robot_membership`), y señala cualquier instancia con variables de lanzamiento ubicada fuera del coordinador: tanto la que el lanzamiento rechaza por requerir una variable como la que arranca allí solo con aquellas de sus variables opcionales que el daemon de su máquina tenga en [`launch_variables_from_environment`](/es/advanced_guides/daemon_config/#launch_variables_from_environment-launch-variables-this-daemon-holds). El comando no lee ningún entorno ni consulta ningún daemon, así que nunca falla por un valor ausente ni nombra ninguna variable que tenga un daemon.
-5. **Reglas de enlaces**: lee los manifiestos de nodos en caché para validar claves de ranura, vacantes, cobertura de emparejamientos, orígenes de observación y coincidencia de relojes (omitiéndolo con un aviso si falta algún manifiesto en caché; ejecuta `peppy repo refresh` para rellenarla). La comprobación de implementación de contratos permanece exclusiva del lanzamiento.
+5. **Reglas de enlaces**: lee los manifiestos de nodos en caché para validar claves de ranura, vacantes, enlaces, escritores y coincidencia de relojes (omitiéndolo con un aviso si falta algún manifiesto en caché; ejecuta `peppy repo refresh` para rellenarla). El informe no busca enlaces que permitan a las instancias [llamarse entre sí en círculo](/es/advanced_guides/contract_implementation/#caller-driven-cycles-are-rejected): el lanzamiento los rechaza.
 
 Como stdout es un archivo `launcher/v1` plano válido, puedes redirigirlo, editarlo a mano y lanzarlo directamente (salvo lanzadores que contengan un alcance `robot_membership`, que requieren ejes dinámicos de copias y no pueden ejecutarse planos a menos que quites esa instancia). Las piezas de copias ubicadas con `@machine` se aplanan sobre el enlace `core_nodes` de su copia en el archivo plano.
 

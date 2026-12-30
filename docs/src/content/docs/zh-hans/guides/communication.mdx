@@ -14,7 +14,7 @@ import helloReceiverPython from '../../guides/snippets/python/hello_receiver/src
 import helloReceiverPythonConfig from '../../guides/snippets/python/hello_receiver/peppy.json5?raw';
 
 如果无法与节点栈中的其他节点通信，单个节点本身的作用非常有限。
-每个节点只需感知其 `peppy.json5` 配置中声明的对外暴露接口和所消费接口。例如：
+每个节点只了解其 `peppy.json5` 配置中定义的、自身对外暴露的接口和所消费的接口。例如：
 
 <Tabs>
   <TabItem label="Python">
@@ -100,7 +100,7 @@ Peppy 为节点间的数据交换提供了三种主要的通信模式：
   适用于导航或机械臂运动等任务。
   一个节点可以并发处理同一动作的多个目标；由其目标处理函数决定接受还是拒绝新目标，例如当目标机械臂正在运动时拒绝新的请求。
 
-这三种模式并非全部：[配对](/zh-hans/advanced_guides/two_way_contracts/)用于两个实例之间的独占双向通信，而[契约实现](/zh-hans/advanced_guides/contract_implementation/)允许任何实现该契约的生产者填充消费者的槽位。如需并排对比以做出选型，请参阅[选择通信模式](/zh-hans/advanced_guides/communication_patterns/)。
+这三种模式并非全部：[契约实现](/zh-hans/advanced_guides/contract_implementation/)允许任何实现该契约的生产者填充消费者的槽位，而[双向契约](/zh-hans/advanced_guides/two_way_contracts/)还允许消费者向该生产者发送命令。如需并排对比以做出选型，请参阅[选择通信模式](/zh-hans/advanced_guides/communication_patterns/)。
 
 ## 消费接口 [#consumed-interfaces]
 
@@ -232,7 +232,7 @@ Log file: /home/ubuntu/.peppy/logs/run/vigorous-buck-8117_20260124_100243_907Z.l
 Started node instance 'vigorous-buck-8117' (pid: 77190)
 ```
 
-如果未通过 `--link` 绑定生产者槽位则会报错：每个声明的生产者槽位都必须绑定（除非其基数为 `zero_or_more`），否则启动请求会在生成进程前就被拒绝。如果清单中为某个槽位声明了 `cardinality: "zero_or_one"`，则可以改用 `--vacant-link 'SLOT=<why>'` 以未解析状态启动，并注明留空原因。（配对槽位和观察者槽位遵循相同规则：`zero_or_one` 的参与者或观察者槽位使用同一标志，而 `zero_or_more` 槽位则完全无需传链接。）
+如果未通过 `--link` 绑定生产者槽位则会报错：每个声明的生产者槽位都必须绑定（除非其基数为 `zero_or_more`），否则启动请求会在生成进程前就被拒绝。如果清单中为某个槽位声明了 `cardinality: "zero_or_one"`，则可以改用 `--vacant-link 'SLOT=<why>'` 以未解析状态启动，并注明留空原因。
 
 启动节点后，终端会打印日志文件路径。本例中为 `/home/ubuntu/.peppy/logs/run/vigorous-buck-8117_20260124_100243_907Z.log`。实例的每个进程都会写入独立的日志文件，以实例 ID 和启动时的 UTC 时间命名。
 打开该日志文件：

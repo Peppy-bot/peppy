@@ -26,26 +26,30 @@ El comando consulta a cada nodo principal activo de la federación y combina las
 ## Cómo leer la tabla [#reading-the-table]
 
 ```
-┌───────────────────────┬──────────┬───────────┬──────────┬────────────┬──────────┬──────┬─────────┬────────┬────────┬────────┬───────────┐
-│ TOPIC                 │ FROM     │ TO        │ DECLARED │ PUBLISHED  │ RECEIVED │ LOST │ DROPPED │ P50    │ P90    │ MEAN   │ CLOCK     │
-├───────────────────────┼──────────┼───────────┼──────────┼────────────┼──────────┼──────┼─────────┼────────┼────────┼────────┼───────────┤
-│ frames                │ camera_1 │ arm_1     │ -        │ 30 Hz      │ 29.5 Hz  │ 7    │ 3       │ 1.50ms │ 3.00ms │ 1.55ms │ corrected │
-│                       │ @core_b  │ @core_a   │          │            │          │      │         │        │        │        │ ±40µs     │
-│ joint_state           │ arm_1    │ planner_1 │ 100 Hz   │ 31.2 Hz    │ 31.2 Hz  │ 0    │ 0       │ 210µs  │ 420µs  │ 260µs  │ same-host │
-│ (contract arm:v1)     │ @core_a  │ @core_a   │          │ below rate │          │      │         │        │        │        │           │
-│ joint_state           │ arm_1    │ viewer_1  │ 100 Hz   │ 31.2 Hz    │ 31.1 Hz  │ 2    │ 0       │ -      │ -      │ -      │ flagged   │
-│ (contract arm:v1)     │ @core_a  │ @core_b   │          │ below rate │          │      │         │        │        │        │           │
-│ state                 │ arm_1    │ -         │ 250 Hz   │ -          │ -        │ -    │ -       │ -      │ -      │ -      │ -         │
-│ (pairing arm_link:v1) │ @core_a  │           │          │            │          │      │         │        │        │        │           │
-│ to leader_1@core_b    │          │           │          │            │          │      │         │        │        │        │           │
-└───────────────────────┴──────────┴───────────┴──────────┴────────────┴──────────┴──────┴─────────┴────────┴────────┴────────┴───────────┘
+┌────────────────────────┬──────────┬───────────┬──────────┬────────────┬──────────┬──────┬─────────┬────────┬────────┬────────┬───────────┐
+│ TOPIC                  │ FROM     │ TO        │ DECLARED │ PUBLISHED  │ RECEIVED │ LOST │ DROPPED │ P50    │ P90    │ MEAN   │ CLOCK     │
+├────────────────────────┼──────────┼───────────┼──────────┼────────────┼──────────┼──────┼─────────┼────────┼────────┼────────┼───────────┤
+│ frames                 │ camera_1 │ arm_1     │ -        │ 30 Hz      │ 29.5 Hz  │ 7    │ 3       │ 1.50ms │ 3.00ms │ 1.55ms │ corrected │
+│                        │ @core_b  │ @core_a   │          │            │          │      │         │        │        │        │ ±40µs     │
+│ joint_commands         │ leader_1 │ arm_1     │ 100 Hz   │ 100 Hz     │ 100 Hz   │ 0    │ 0       │ 1.20ms │ 2.10ms │ 1.30ms │ corrected │
+│ (contract arm_link:v1) │ @core_b  │ @core_a   │          │            │          │      │         │        │        │        │ ±40µs     │
+│ to arm_1/joints@core_a │          │           │          │            │          │      │         │        │        │        │           │
+│ joint_state            │ arm_1    │ planner_1 │ 100 Hz   │ 31.2 Hz    │ 31.2 Hz  │ 0    │ 0       │ 210µs  │ 420µs  │ 260µs  │ same-host │
+│ (contract arm:v1)      │ @core_a  │ @core_a   │          │ below rate │          │      │         │        │        │        │           │
+│ on state_out           │          │           │          │            │          │      │         │        │        │        │           │
+│ joint_state            │ arm_1    │ viewer_1  │ 100 Hz   │ 31.2 Hz    │ 31.1 Hz  │ 2    │ 0       │ -      │ -      │ -      │ flagged   │
+│ (contract arm:v1)      │ @core_a  │ @core_b   │          │ below rate │          │      │         │        │        │        │           │
+│ on state_out           │          │           │          │            │          │      │         │        │        │        │           │
+│ wrench                 │ arm_1    │ -         │ 500 Hz   │ 499 Hz     │ -        │ -    │ -       │ -      │ -      │ -      │ -         │
+│                        │ @core_a  │           │          │            │          │      │         │        │        │        │           │
+└────────────────────────┴──────────┴───────────┴──────────┴────────────┴──────────┴──────┴─────────┴────────┴────────┴────────┴───────────┘
 
 flagged: joint_state (contract arm:v1) from arm_1@core_a to viewer_1@core_b: some delivery times are below zero or above 5 s after the correction: the clocks of the producer and of the subscriber are too far apart; synchronize them with PTP or NTP
 ```
 
-Un tópico tiene una fila por cada instancia que lo recibe, y una fila con `-` en `TO` cuando ninguna instancia lo recibe. Las filas se muestran ordenadas por nombre de tópico. Un suscriptor conserva los contadores de un productor que se detuvo o que salió de la federación junto con su máquina, pero la tabla no muestra fila para él: una fila requiere un productor que el daemon de su nodo principal siga ejecutando.
+Un tópico tiene una fila por cada instancia que lo recibe, y una fila con `-` en `TO` cuando ninguna instancia lo recibe. Un tópico en un [endpoint con nombre](/es/advanced_guides/named_endpoints/) tiene fila solo mientras haya un consumidor enlazado a ese endpoint. Las filas se muestran ordenadas por nombre de tópico. Un suscriptor conserva los contadores de un productor que se detuvo o que salió de la federación junto con su máquina, pero la tabla no muestra fila para él: una fila requiere un productor que el daemon de su nodo principal siga ejecutando.
 
-- **`TOPIC`**: el nombre del tópico. Un tópico de un [contrato](/es/advanced_guides/contract_implementation/) o de un [emparejamiento](/es/advanced_guides/two_way_contracts/) indica su documento en una segunda línea, y un tópico de emparejamiento indica el par al que va dirigido en una tercera línea. El nombre aparece en amarillo mientras el tópico está por debajo de su frecuencia declarada.
+- **`TOPIC`**: el nombre del tópico. Un tópico de un [contrato](/es/advanced_guides/contract_implementation/) indica su contrato en una segunda línea. En una tercera, un tópico del implementador indica el endpoint en el que se publica (`on`), y un comando de un [contrato bidireccional](/es/advanced_guides/two_way_contracts/) indica el dispositivo al que va dirigido (`to`). El nombre aparece en amarillo mientras el tópico está por debajo de su frecuencia declarada.
 - **`FROM`** / **`TO`**: la instancia que publica el tópico y la instancia que lo recibe, cada una con su nodo principal.
 - **`DECLARED`**: la frecuencia que debe mantener el tópico (consulta [Declarar la frecuencia de un tópico](#declaring-the-rate-of-a-topic)); `-` para un tópico sin frecuencia declarada.
 - **`PUBLISHED`**: la frecuencia a la que publica el productor. `below rate` debajo indica que el tópico está por debajo de su frecuencia declarada.
@@ -81,12 +85,12 @@ interfaces: {
 },
 ```
 
-Un [contrato](/es/advanced_guides/contract_implementation/#1-the-contract-document) y un [emparejamiento](/es/advanced_guides/two_way_contracts/) la declaran del mismo modo, en el tópico dentro de su lista `topics`: cada nodo que emite el tópico hereda esa frecuencia.
+Un [contrato](/es/advanced_guides/contract_implementation/#1-the-contract-document) la declara del mismo modo, en el tópico dentro de su lista `topics`: cada nodo que emite el tópico tiene entonces esa frecuencia.
 
-Cuando la frecuencia depende del dispositivo o del despliegue, tres ubicaciones prevalecen sobre la frecuencia del documento, de menor a mayor prioridad:
+Cuando la frecuencia depende del dispositivo o del despliegue, se puede indicar en tres lugares, de menor a mayor prioridad:
 
-1. **El documento de contrato o de emparejamiento**: `rate_hz` en el tópico.
-2. **El nodo**: `rate_hz` en su entrada de `topics.emits`. En una entrada de contrato o emparejamiento, se coloca junto a `link_id` y `name`: `{ link_id: "arm", name: "joint_state", rate_hz: 250 }`.
+1. **El contrato**: `rate_hz` en el tópico.
+2. **El nodo**: `rate_hz` en su entrada de `topics.emits`. En una entrada de un contrato, se coloca junto a `link_id` y `name`: `{ link_id: "arm", name: "joint_state", rate_hz: 250 }`.
 3. **El lanzador**: [`framework.topic_rates`](/es/guides/launch_files/#framework-optional) en la instancia.
 
 En una entrada de `topics.emits`, `rate_hz` es un número o una referencia a un parámetro del nodo, `"${parameters:<path>}"`, para nodos que reciben su frecuencia como [parámetro](/es/reference/parameters/):
@@ -102,7 +106,7 @@ execution: {
 },
 ```
 
-El parámetro debe ser numérico en el nodo, lo cual verifica `peppy node add`. Cada instancia obtiene entonces la frecuencia indicada por su propio valor. Para una instancia cuyo valor no representa una frecuencia válida, como `0` para «tan rápido como sea posible», la entrada del nodo no fija ninguna frecuencia: el tópico toma la frecuencia que indique el lanzador, o bien la de su contrato o emparejamiento, y ninguna frecuencia declarada si ninguno de ellos especifica una.
+El parámetro debe ser numérico en el nodo, lo cual verifica `peppy node add`. Cada instancia obtiene entonces la frecuencia indicada por su propio valor. Para una instancia cuyo valor no representa una frecuencia válida, como `0` para «tan rápido como sea posible», la entrada del nodo no fija ninguna frecuencia: el tópico toma la frecuencia que indique el lanzador, o bien la de su contrato, y no tiene frecuencia declarada si ninguno de ellos especifica una.
 
 Un lanzador indica la frecuencia de los tópicos de una instancia en el bloque `framework` de esa instancia, con una entrada por tópico: su `name`, el `link_id` de su entrada `topics.emits` si tiene uno, y su `rate_hz` como número.
 
@@ -129,20 +133,20 @@ El daemon pide los contadores a cada instancia una vez por segundo y compara la 
 - **Por debajo del 75 %** de la frecuencia declarada, el tópico se marca.
 - **Al 85 % o más**, un tópico marcado se desmarca. La brecha entre ambos umbrales evita que un tópico que oscila cerca de un límite cambie de estado en cada medición.
 - **Al inicio**, un tópico no se evalúa hasta que el daemon lo haya seguido durante una ventana completa: 5 segundos, o el tiempo de 5 mensajes a la frecuencia declarada si es mayor. Un tópico que no publica nada queda entonces en 0 Hz y se marca.
-- **Un comando de un [contrato bidireccional](/es/advanced_guides/two_way_contracts/)** se evalúa por separado para cada dispositivo de la ranura de su escritor. Los comandos de un escritor `on_demand` se miden y nunca se evalúan: un escritor de este tipo no envía nada entre dos turnos, y es posible que tampoco envíe nada durante uno.
-- **Un tópico de emparejamiento** se evalúa únicamente mientras su ranura tiene un par, de forma independiente por cada par. Sin par, el nodo no tiene a quién publicar. Un tópico marcado cuyo par se desconecta deja de evaluarse y sale de la lista de tópicos marcados de su instancia.
+- **Un comando de un [contrato bidireccional](/es/advanced_guides/two_way_contracts/)** se evalúa por separado para cada dispositivo de la ranura de su escritor. Sin ningún dispositivo en la ranura, el escritor no tiene a quién publicar. Un comando marcado cuyo dispositivo sale de la ranura deja de evaluarse y sale de los tópicos marcados de su instancia. Los comandos de un escritor `on_demand` se miden y nunca se evalúan: un escritor de este tipo no envía nada entre dos turnos, y es posible que tampoco envíe nada durante uno.
+- **Un tópico en un [endpoint con nombre](/es/advanced_guides/named_endpoints/)**, que ofrece una ranura `implements` con la `cardinality` `one_or_more` o `zero_or_more`, se sigue y se evalúa por separado para cada endpoint, y solo mientras haya un consumidor enlazado a ese endpoint. Sin ningún enlace, el nodo no está obligado a publicar en él, por lo que el tópico nunca se marca. Un tópico marcado cuyo último consumidor deja el endpoint deja de evaluarse y sale de los tópicos marcados de su instancia.
 - **Una instancia que se detiene** deja de evaluarse desde que comienza la detención: un nodo que se apaga deja de publicar. Una instancia sin proceso no tiene tópicos marcados.
 
 Un tópico marcado se muestra en tres lugares:
 
 - `peppy stack topics` pinta su nombre en amarillo y escribe `below rate` debajo de su frecuencia publicada.
 - `peppy stack list` muestra su instancia como `degraded` en la columna [`HEALTH`](/es/guides/node_stack/#instance-health-and-lifecycle) y lista el tópico bajo `Flagged topics`. `peppy node info` muestra lo mismo. Una instancia que no responde a las comprobaciones de estado aparece como `unhealthy`, sin listar tópicos marcados.
-- El registro de la pila añade una línea cuando el tópico cae por debajo de su frecuencia, que la [exportación de registros de OpenTelemetry](/es/advanced_guides/opentelemetry/) envía como advertencia, y una línea informativa cuando se recupera o cuando el par de un tópico de emparejamiento marcado se desconecta:
+- El registro de la pila añade una línea cuando el tópico cae por debajo de su frecuencia, que la [exportación de registros de OpenTelemetry](/es/advanced_guides/opentelemetry/) envía como advertencia, y una línea informativa cuando se recupera o cuando su destinatario se va (el dispositivo de un comando marcado, o el último consumidor enlazado al endpoint con nombre de un tópico marcado):
 
   ```
-  Instance 'arm_1' of node 'arm_driver:v1' publishes topic `joint_state (contract arm:v1)` at 31.2 Hz, below 75 % of its declared rate of 100 Hz
-  Instance 'arm_1' of node 'arm_driver:v1' publishes topic `joint_state (contract arm:v1)` at 98.7 Hz, back at 85 % or more of its declared rate of 100 Hz
-  Instance 'arm_1' of node 'arm_driver:v1' publishes topic `state (pairing arm_link:v1) to leader_1@core_b` no more: its recipient left while the topic was below its declared rate of 250 Hz
+  Instance 'arm_1' of node 'arm_driver:v1' publishes topic `joint_state (contract arm:v1) on state_out` at 31.2 Hz, below 75 % of its declared rate of 100 Hz
+  Instance 'arm_1' of node 'arm_driver:v1' publishes topic `joint_state (contract arm:v1) on state_out` at 98.7 Hz, back at 85 % or more of its declared rate of 100 Hz
+  Instance 'leader_1' of node 'arm_controller:v1' publishes topic `joint_commands (contract arm_link:v1) to arm_1/joints@core_a` no more: its recipient left while the topic was below its declared rate of 100 Hz
   ```
 
 Un tópico lento no cambia nada más. Las comprobaciones de salud de la instancia permanecen separadas: una instancia `degraded` sigue viva y responde a ellas, y el daemon nunca mata ni reinicia una instancia debido a la frecuencia de un tópico.
@@ -194,13 +198,13 @@ La latencia sintética de cada interfaz, medida con sondas que no transportan me
     {
       "topic": "joint_state",
       "owner": { "kind": "contract", "name": "arm", "tag": "v1" },
-      "key_expr": "*/core_a/*/arm_1/topic/contract/arm/v1/_/joint_state",
-      "from": { "core_node": "core_a", "instance_id": "arm_1" },
+      "key_expr": "*/core_a/*/arm_1/topic/contract/arm/v1/state_out/joint_state",
+      "from": { "core_node": "core_a", "instance_id": "arm_1", "endpoint": "state_out" },
       "publisher": {
         "core_node": "core_a",
         "instance_id": "arm_1",
         "node": "arm_driver:v1",
-        "to_peer": null,
+        "to_device": null,
         "published": 4200,
         "rate_hz": 31.24,
         "declared_hz": 100.0,
@@ -234,7 +238,7 @@ La latencia sintética de cada interfaz, medida con sondas que no transportan me
 }
 ```
 
-- **`topics`**: una entrada por cada clave en la que se publica un tópico, con su `publisher` y la lista de sus `subscribers`. `owner.kind` es `node`, `contract` o `pairing`. `publisher` es `null` para un tópico cuyo productor corre en un nodo principal que no respondió o que el comando no consultó, como al usar `--core-node`.
+- **`topics`**: una entrada por cada clave en la que se publica un tópico, con su `publisher` y la lista de sus `subscribers`. `owner.kind` es `node` o `contract`. `from.endpoint` es el endpoint en el que el productor publica un tópico de un contrato: una ranura, o [uno de sus endpoints con nombre](/es/advanced_guides/named_endpoints/), como `cameras/left`. Es `null` para un tópico que no pertenece a ningún contrato y para un comando. `publisher.to_device` es el dispositivo al que va dirigido un comando, y `null` para cualquier otro tópico. `publisher` es `null` para un tópico cuyo productor corre en un nodo principal que no respondió o que el comando no consultó, como al usar `--core-node`.
 - **`publisher.state`**: `unchecked` para un tópico sin frecuencia declarada, `pending` para uno que el daemon aún no ha seguido durante una ventana, y después `on-rate` o `below-rate`. `flagged` es `true` para `below-rate`. `published` y `received` son recuentos de mensajes; `rate_hz` es `null` mientras la tabla muestra `-`.
 - **`delivery.clock`**: `no-sample`, `same-host`, `corrected` o `flagged`, como en la columna `CLOCK`. Los tiempos están en nanosegundos y son `null` cuando no hay latencia; `uncertainty_ns` se rellena para `corrected`, y `note` para `flagged`.
 - **`unmeasured`**: las instancias cuyo nodo no entregó mediciones, cada una con su `reason`.

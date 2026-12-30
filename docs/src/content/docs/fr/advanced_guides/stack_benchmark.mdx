@@ -16,9 +16,9 @@ Le benchmark couvre les **deux** façons dont un nœud peut dépendre d'un autre
   associées au `manifest.implements` d'un producteur), représentées par une flèche épaisse `➔`.
   Voir [Implémentation de contrat](/fr/advanced_guides/contract_implementation/).
 
-Les topics adossés à des [emplacements d'appairage ou d'observateur](/fr/advanced_guides/two_way_contracts/)
-(`depends_on.pairings` / `depends_on.pairing_observers`) ne sont pas mesurés :
-ces arêtes ne produisent aucune ligne.
+Chaque ligne correspond à une interface qu'un nœud consomme par l'un de ses
+emplacements `depends_on`. Les commandes qu'un nœud émet par un emplacement de
+[contrat bidirectionnel](/fr/advanced_guides/two_way_contracts/) ne produisent aucune ligne.
 
 Le rapport couvre la portion de la stack gérée par un seul démon : l'objectif de benchmark s'adresse à un démon unique et n'énumère que sa propre stack de nœuds. Dans un lancement fédéré, lancez le benchmark sur chaque machine séparément en ciblant un participant avec l'option globale `--core-node <name>`.
 

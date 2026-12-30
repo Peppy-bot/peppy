@@ -12,7 +12,7 @@ import helloReceiverRustTest from '../../guides/snippets/rust/hello_receiver/tes
 import helloReceiverPythonMain from '../../guides/snippets/python/hello_receiver/src/hello_receiver/__main__.py?raw';
 import helloReceiverPythonTest from '../../guides/snippets/python/hello_receiver/tests/test_hello.py?raw';
 
-노드를 단독으로 테스트할 수 있는 경우는 드뭅니다. 노드는 토픽을 소비하고, 서비스를 호출하며, 단위 테스트에서 굳이 띄울 이유가 없는 의존 노드들을 상대로 액션을 실행합니다. 따라서 `peppy node sync`는 프로덕션 바인딩과 함께 **테스트 인터페이스(test surface)**도 생성합니다. 실제 통신 경로 위에서 각 의존 슬롯 역할을 수행하는 타입 지정 **목(mock)**과, 이를 대상으로 노드를 인프로세스로 부팅하는 **하네스(harness)**입니다.
+노드를 단독으로 테스트할 수 있는 경우는 드뭅니다. 노드는 토픽을 소비하고, 서비스를 호출하며, 단위 테스트에서 굳이 띄울 이유가 없는 의존 노드들을 상대로 액션을 실행합니다. 따라서 `peppy node sync`는 프로덕션 바인딩과 함께 **테스트 인터페이스**(test surface)도 생성합니다. 실제 통신 경로 위에서 각 의존 슬롯 역할을 수행하는 타입 지정 **목**(mock)과, 이를 대상으로 노드를 인프로세스로 부팅하는 **하네스**(harness)입니다.
 
 이로써 가능한 테스트는 메시징 계층의 가짜 시뮬레이션이 아닙니다. 목은 실제 임시(테스트별) Honez 라우터를 통해 실제 Cap'n Proto 페이로드를 발행하고, 노드는 실제 생성된 바인딩을 대상으로 실제 `setup`을 실행하며, 서비스와 액션은 프로덕션 프로듀서가 사용하는 것과 동일한 엔진 위에서 동작합니다. 생략되는 것은 그 외의 모든 것입니다. 데몬도, 스택도, 의존 바이너리도, 슬립(sleep)도 필요 없습니다. 부팅의 모든 단계가 타이머가 아니라 결정적인 준비 완료 배리어(readiness barrier)로 제어되기 때문입니다.
 
@@ -20,7 +20,7 @@ import helloReceiverPythonTest from '../../guides/snippets/python/hello_receiver
 
 `peppy node sync`를 실행하면 프로덕션 바인딩 옆에 두 개의 모듈 트리가 생성되며, sync를 실행할 때마다 다시 생성됩니다.
 
-- `peppygen.mock` (Python) / `peppygen::mock` (Rust)는 각 의존성, 페어링, 옵저버 슬롯마다 `link_id`로 이름이 지정되고 네임스페이스별로 묶인 모듈(`mock.deps.<link_id>`, `mock.pairings.<link_id>`, `mock.observed.<link_id>`)을 제공합니다. 각 모듈에는 해당 슬롯이 가진 인터페이스마다 인터페이스 이름의 타입 지정 하위 인터페이스를 제공하는 `Mock`이 들어 있습니다. `Mock` 자체가 사용하는 이름(`start`, `stop`, `session`, `router`, `device`, `instance_id`, `node_instance_id`, `self`, `cls`)과 겹치는 인터페이스는 `<link_id>_<name>`으로 접근합니다. 예를 들어 `robot_stop` 슬롯의 `stop` 서비스는 목 자체의 `stop()` 옆에 `mocks.deps.robot_stop.robot_stop_stop`으로 배치됩니다.
+- `peppygen.mock` (Python) / `peppygen::mock` (Rust)는 의존 슬롯마다 `link_id`로 이름이 지정된 모듈(`mock.deps.<link_id>`)을 하나씩 제공합니다. 각 모듈에는 해당 슬롯이 가진 인터페이스마다 인터페이스 이름의 타입 지정 하위 인터페이스를 제공하는 `Mock`이 들어 있습니다. `Mock` 자체가 사용하는 이름(`start`, `stop`, `session`, `router`, `device`, `instance_id`, `node_instance_id`, `self`, `cls`)과 겹치는 인터페이스는 `<link_id>_<name>`으로 접근합니다. 예를 들어 `robot_stop` 슬롯의 `stop` 서비스는 목 자체의 `stop()` 옆에 `mocks.deps.robot_stop.robot_stop_stop`으로 배치됩니다.
 - `peppygen.fixtures` (Python) / `peppygen::fixtures` (Rust)는 하네스(`fixtures.harness`)와 함께 노드 **자신**의 인터페이스를 타입 안전하게 관찰 및 호출하는 모듈(`fixtures.emitted_topics.<topic>`, `fixtures.exposed_services.<service>`, `fixtures.exposed_actions.<action>`)을 제공합니다.
 
 어느 트리도 프로덕션 빌드로 유입될 수 없습니다.
@@ -119,9 +119,9 @@ async fn test_something() -> peppygen::Result<()> {
 `start`가 반환될 때까지 다음 작업이 순서대로 완료됩니다.
 
 1. **임시 Honez 라우터 시작**: 이 하네스 전용의 빈 포트에서 실행됩니다. 모든 테스트는 자체 라우터를 가지며 다른 테스트와 메시징 상태를 전혀 공유하지 않습니다. 하나의 테스트 바이너리 내 라우터들은 프로세스 전역 가드로 직렬화되므로(여러 피어 메시를 동시에 띄우면 가십 탐색이 불안정해집니다), 병렬 테스트는 경합하는 대신 `start`에서 차례를 기다립니다.
-2. **링크별 목 시작**: 의존성, 페어링, 옵저버 슬롯마다 목 하나씩 시작되며(`zero_or_more` 슬롯은 기본적으로 0개, [설정](#configuration) 참조), 각 목은 자체 메시징 세션에서 모든 퍼블리셔, 서비스 쿼리어블, 액션 엔진을 미리 선언합니다. Rust에서는 시작된 목들이 `start` 튜플의 두 번째 요소(`mocks.deps.<link_id>`, `mocks.pairings.<link_id>`, `mocks.observed.<link_id>`)로 반환되고, Python에서는 하네스에 `h.mocks.deps.<link_id>` 형태로 연결됩니다.
+2. **링크별 목 시작**: 링크마다 목이 하나씩 시작되며(`zero_or_more` 슬롯은 기본적으로 0개, [설정](#configuration) 참조), 각 목은 자체 메시징 세션에서 모든 퍼블리셔, 서비스 쿼리어블, 액션 엔진을 미리 선언합니다. Rust에서는 시작된 목들이 `start` 튜플의 두 번째 요소(`mocks.deps.<link_id>`)로 반환되고, Python에서는 하네스에 `h.mocks.deps.<link_id>` 형태로 연결됩니다.
 3. **노드 발행 토픽 사전 구독**: 노드가 부팅되기 전에 하네스가 노드의 모든 발행 토픽을 구독하므로, `setup`이 발행하는 아주 첫 번째 메시지까지 놓치지 않고 포착합니다.
-4. **독립 실행 설정 시드(seed)**: 런처가 연결해 준 것과 완전히 동일하게 노드가 부팅되도록 라우터 주소, 고유 인스턴스 ID, 파라미터, 그리고 각 슬롯에 해당하는 목의 통신 식별자를 가리키는 바인딩 프로듀서, 피어 핀 또는 관찰 대상 소스를 채워 넣습니다.
+4. **독립 실행 설정 시드(seed)**: 런처가 연결해 준 것과 완전히 동일하게 노드가 부팅되도록 라우터 주소, 고유 인스턴스 ID, 파라미터, 그리고 슬롯마다 해당 목의 통신 식별자를 가리키는 바인딩된 프로듀서를 채워 넣습니다.
 5. **준비 완료 배리어 통과**: 노드의 발행 토픽에 대한 하네스의 구독이 노드 세션에서 보이고, 모든 목 서비스와 액션이 도달 가능성 프로브에 응답할 때까지 기다립니다. 그 이후에야 노드의 `setup`이 실행되므로, 시작하자마자 의존 서비스를 호출하는 `setup`이라도 목의 선언과 경합하지 않습니다.
 
 `shutdown`은 수명 주기 순서대로 정리합니다. 먼저 노드를 취소하고 수렴을 기다립니다([종료 훅](/ko/advanced_guides/shutdown/)이 프로덕션과 정확히 같은 제한으로 실행되며, 그 뒤 `setup`이 반환한 오류나 실행 중 노드를 종료시킨 오류(예: [클록 피드 종료](/ko/advanced_guides/system_clock/#time-that-stands-still-steps-back-or-ends))가 있으면 `shutdown`이 해당 오류로 실패합니다). 이어서 관찰 세션과 목을 닫고 라우터를 중지합니다. Python의 `async with` 구문은 이를 자동으로 호출합니다. Rust에서는 `shutdown`을 호출하지 않고 하네스를 드롭해도 노드를 취소하고 중단하지만 오류 전파와 종료 훅이 건너뛰어지므로, 테스트는 항상 `harness.shutdown().await`로 끝내야 합니다.
@@ -165,7 +165,7 @@ async fn a_failing_setup_fails_through_shutdown() {
   </TabItem>
 </Tabs>
 
-하네스는 실행 중인 노드 자체에도 직접 접근할 수 있게 해 줍니다. 인프로세스에서 런타임 인터페이스를 호출하기 위한 `node_runner()`(`h.node_runner`), 생성된 인스턴스 ID를 위한 `instance_id()`(`h.instance_id`), `setup`이 반환되었는지 확인하는 `setup_finished()`, 그리고 `fixtures` 호출자가 노드를 구동하는 데 사용하는 픽스처 호출자/옵저버 세션인 `session()`(`h.session`)입니다. 하네스 아래에서 노드는 해당 예산을 적용하는 데몬 아래서와 마찬가지로 매니페스트의 [셋업 예산](/ko/guides/node_stack/#how-an-instance-starts)(Rust의 `setup_timeout()`, Python의 `setup_timeout_secs()`)을 읽을 수 있습니다. 다만 하네스 자체는 예산이 끝나더라도 셋업을 강제로 중지하지 않습니다.
+하네스는 실행 중인 노드 자체에도 직접 접근할 수 있게 해 줍니다. 인프로세스에서 런타임 인터페이스를 호출하기 위한 `node_runner()`(`h.node_runner`), 생성된 인스턴스 ID를 위한 `instance_id()`(`h.instance_id`), `setup`이 반환되었는지 확인하는 `setup_finished()`, 그리고 `fixtures` 호출자가 노드를 구동하는 데 사용하는 세션인 `session()`(`h.session`)입니다. 하네스 아래에서 노드는 해당 예산을 적용하는 데몬 아래서와 마찬가지로 매니페스트의 [셋업 예산](/ko/guides/node_stack/#how-an-instance-starts)(Rust의 `setup_timeout()`, Python의 `setup_timeout_secs()`)을 읽을 수 있습니다. 다만 하네스 자체는 예산이 끝나더라도 셋업을 강제로 중지하지 않습니다.
 
 ## 메시지 전달 [#message-delivery]
 
@@ -180,7 +180,7 @@ async fn a_failing_setup_fails_through_shutdown() {
 
 ## 각 인터페이스 구동하기 [#driving-each-surface]
 
-아래 섹션들은 하나의 예제 노드를 기준으로 합니다. 이 노드는 `camera` 슬롯에서 `video_stream` 토픽과 `enable_camera` 서비스를 소비하고, `brain` 슬롯에서 `plan_motion` 액션을 소비하며, `arm` 페어링에 참여하고(`joint_commands` 발행, `joint_states` 소비), `observed_arm` 옵저버 슬롯을 통해 같은 페어링을 관찰하며, 자체적으로 `status` 발행 토픽, `ping` 서비스, `move_arm` 액션을 노출합니다.
+아래 섹션들은 하나의 예제 노드를 기준으로 합니다. 이 노드는 `camera` 슬롯에서 `video_stream` 토픽과 `enable_camera` 서비스를 소비하고, `brain` 슬롯에서 `plan_motion` 액션을 소비하며, 자체적으로 `status` 발행 토픽, `ping` 서비스, `move_arm` 액션을 가지고 있습니다.
 
 이 페이지의 나머지 코드 조각들은 모두 [수명 주기](#the-harness-lifecycle)에서 시작한 하네스가 실행 중인 테스트 본문을 전제로 합니다. Python에서는 `h`(`async with harness.start(setup) as h:`), Rust에서는 `harness`와 `mocks`(`let (mut harness, mut mocks) = Harness::start(setup).await?;`)입니다. `assert`와 `?`는 해당 테스트 본문 안에 위치합니다.
 
@@ -228,7 +228,7 @@ mocks
   </TabItem>
 </Tabs>
 
-첫 번째 `publish`는 메시지를 전달하기 전에 노드의 구독이 일치하기를 지연 대기(lazy wait)하므로 첫 메시지가 구독 경합으로 유실되지 않으며, 노드가 끝내 구독하지 않으면 조용히 드롭하는 대신 준비 타임아웃(10초) 후 명확한 오류를 발생시킵니다. "노드가 구독 완료됨"과 "지금 전달"을 분리하려면 `wait_for_subscriber(timeout)`으로 일치 여부만 먼저 대기할 수 있습니다.
+첫 번째 `publish`는 메시지를 전달하기 전에 노드의 구독이 일치하기를 지연 대기(lazy wait)하므로 첫 메시지가 구독 경합으로 유실되지 않으며, 노드가 끝내 구독하지 않으면 조용히 드롭하는 대신 준비 타임아웃(10초) 후 명확한 오류를 발생시킵니다. "노드가 구독 완료됨"과 "지금 전달"을 분리하려면 `wait_for_subscriber(timeout)`을 사용하십시오. 구독이 일치하기만을 기다린 뒤 일치했는지 여부를 반환합니다.
 
 ### 소비하는 서비스 [#consumed-services]
 
@@ -468,130 +468,6 @@ let other = base.device.writer_as("other", WriteAccess::OnDemand).await?;
   </TabItem>
 </Tabs>
 
-### 페어링 피어 [#pairing-peers]
-
-[페어링](/ko/advanced_guides/two_way_contracts/) 슬롯의 목은 피어 역할을 합니다. 실제 페어링된 피어와 마찬가지로 노드의 식별자에 고정된 상태에서 노드가 해당 슬롯으로 소비하는 토픽을 발행하고 노드가 발행하는 토픽을 구독합니다. 하네스가 피어 핀을 시드하므로 노드 관점에서는 부팅 시점에 이미 페어링이 수립된 상태이며, `paired()` / `wait_paired()`는 목 모듈의 `peer_info()`로 노출되는 목의 식별자로 즉시 완료됩니다.
-
-<Tabs>
-  <TabItem label="Python">
-```python
-from peppygen.mock.pairings import arm as mock_arm
-from peppygen.paired_topics.arm import joint_states
-
-# What the node's paired() resolves to under the harness.
-assert mock_arm.peer_info().peer_link_id == mock_arm.PEER_LINK_ID
-
-# The direction the node consumes: publish as the peer.
-await h.mocks.pairings.arm.joint_states.publish(
-    joint_states.Message(positions=[0.0, 0.5, 1.0])
-)
-
-# The direction the node emits: receive as the peer.
-command = await h.mocks.pairings.arm.joint_commands.next()
-assert command.max_velocity == 0.5
-```
-  </TabItem>
-  <TabItem label="Rust">
-```rust
-use peppygen::mock::pairings::arm as mock_arm;
-use peppygen::paired_topics::arm::joint_states;
-
-// What the node's paired() resolves to under the harness.
-assert_eq!(mock_arm::peer_info().peer_link_id, mock_arm::PEER_LINK_ID);
-
-// The direction the node consumes: publish as the peer.
-mocks
-    .pairings
-    .arm
-    .joint_states
-    .publish(&joint_states::Message { positions: [0.0, 0.5, 1.0] })
-    .await?;
-
-// The direction the node emits: receive as the peer.
-let command = mocks
-    .pairings
-    .arm
-    .joint_commands
-    .next()
-    .await?
-    .expect("pairing subscription should be open");
-assert!((command.max_velocity - 0.5).abs() < f64::EPSILON);
-```
-  </TabItem>
-</Tabs>
-
-양방향 모두 페어링의 결정적 전달 보장을 갖춥니다. 소비 방향의 첫 번째 발행은 노드의 고정 구독을 기다리고, 발행 방향의 구독은 노드가 부팅되기 전에 열립니다. 목의 구독은 [발행 토픽 구독](#emitted-topics)과 마찬가지로 테스트가 아직 읽지 않은 최신 메시지를 보관하므로, 테스트가 이를 읽지 않고 두더라도 목의 세션이 막히지 않습니다.
-
-[다중 슬롯](/ko/advanced_guides/two_way_contracts/)은 구성원마다 목 하나씩을 받으며, 설정에 나열된 순서대로 리스트로 전달됩니다. 각 목은 자체 인스턴스 ID와 설정에 지정된 복사본을 가지며, `peer_info_for(instance_id)`가 노드의 `peers()`가 해당 구성원에 대해 나열하는 `info`와 일치합니다. 노드의 `publish_to`는 지정한 목 하나에 도달합니다.
-
-<Tabs>
-  <TabItem label="Python">
-```python
-async with harness.start(
-    setup, limbs_members={"left": "robot_a", "right": "robot_b"}
-) as h:
-    left, right = h.mocks.pairings.limbs
-    command = await left.joint_commands.next()
-```
-  </TabItem>
-  <TabItem label="Rust">
-```rust
-use peppygen::fixtures::harness::{Config, Harness, PeerMemberSpec};
-
-let config = Config {
-    limbs_members: vec![
-        PeerMemberSpec { instance_id: "left".into(), copy: Some("robot_a".into()) },
-        PeerMemberSpec { instance_id: "right".into(), copy: Some("robot_b".into()) },
-    ],
-    ..Config::default()
-};
-let (mut harness, mut mocks) = Harness::start_with(config, my_node::setup).await?;
-let command = mocks.pairings.limbs[0].joint_commands.next().await?;
-```
-  </TabItem>
-</Tabs>
-
-### 관찰 대상 소스 [#observed-sources]
-
-[옵저버 슬롯](/ko/advanced_guides/two_way_contracts/)의 목은 소스 역할을 합니다. 하네스가 슬롯에 시드한 식별자로 관찰 대상 토픽을 발행하므로, 노드의 `source()` / `sources()` 접근자와 옵저베이션 구독이 이를 활성 구성원으로 인식합니다.
-
-<Tabs>
-  <TabItem label="Python">
-```python
-from peppygen.mock.observed import observed_arm as mock_arm
-from peppygen.paired_topics.observed_arm import joint_states
-
-# The node's source() resolves to the mock's seeded identity:
-assert joint_states.source(h.node_runner) == mock_arm.source()
-
-await h.mocks.observed.observed_arm.joint_states.publish(
-    joint_states.Message(positions=[0.0, 0.5, 1.0])
-)
-```
-  </TabItem>
-  <TabItem label="Rust">
-```rust
-use peppygen::mock::observed::observed_arm as mock_arm;
-use peppygen::paired_topics::observed_arm::joint_states;
-
-// The node's source() resolves to the mock's seeded identity:
-assert_eq!(
-    joint_states::source(harness.node_runner())?,
-    mock_arm::source()
-);
-
-mocks
-    .observed
-    .observed_arm
-    .joint_states
-    .publish(&joint_states::Message { positions: [0.0, 0.5, 1.0] })
-    .await?;
-```
-  </TabItem>
-</Tabs>
-
-다중 카디널리티 옵저버 슬롯은 [설정](#configuration)에서 요청한 수만큼 목 소스를 시작합니다. 이들은 리스트(`h.mocks.observed.fleet_arms[0]` / `mocks.observed.fleet_arms[0]`)로 전달되며, 각각 자신의 인스턴스 식별자로 발행하고 노드의 `sources()`가 보고하는 것과 같은 순서를 따릅니다.
-
 ### 발행하는 토픽 [#emitted-topics]
 
 하네스는 **노드가 부팅되기 전에** 노드가 발행하는 모든 토픽을 구독하고 해당 구독이 가시화될 때까지 배리어로 대기하므로, `setup`이 발행하는 아주 첫 번째 메시지도 경합 없이 포착됩니다. 발행되는 각 토픽은 `harness.emitted`의 타입 지정 구독으로 제공됩니다.
@@ -618,7 +494,7 @@ assert_eq!(status.outcome, "done");
 
 `next`는 해당 토픽에서 노드의 다음 메시지를 순서대로 대기하며, 하네스 세션이 닫히면 `None`을 반환합니다.
 
-각 구독은 테스트가 아직 읽지 않은 최신 메시지를 보관합니다. 기본 128개, `sensor_data` 토픽은 1024개, 또는 토픽의 보존 깊이(retention depth)가 그보다 크면 그만큼 보관합니다. 구독 버퍼가 가득 찬 상태에서 메시지가 도착하면 가장 오래된 미읽음 메시지가 버려집니다. 따라서 테스트가 발행 토픽을 늦게 읽거나 아예 읽지 않더라도, 다른 발행 토픽의 다음 메시지나 테스트가 호출한 서비스 및 액션의 응답 같은 하네스 세션의 다른 메시지를 막지 않습니다. 특정 토픽의 모든 메시지를 반드시 확인해야 하는 테스트는 구독이 보관하는 개수 이상으로 메시지를 읽지 않고 쌓아 두지 마십시오.
+각 구독은 테스트가 아직 읽지 않은 최신 메시지를 보관합니다. 기본 128개, `sensor_data` 토픽은 1024개, 또는 토픽의 보존 깊이(retention depth)가 그보다 크면 그만큼 보관합니다. 구독 버퍼가 가득 찬 상태에서 메시지가 도착하면 가장 오래된 미읽음 메시지가 버려집니다. 따라서 테스트가 발행 토픽을 늦게 읽거나 아예 읽지 않더라도, 다른 발행 토픽의 다음 메시지나 테스트가 호출한 서비스 및 액션의 응답 같은 하네스 세션의 다른 메시지를 막지 않습니다. 특정 토픽의 모든 메시지를 반드시 확인해야 하는 테스트는 구독이 보관하는 개수보다 많은 메시지를 읽지 않은 채로 쌓아 두지 않아야 합니다.
 
 ### 노출하는 서비스 [#exposed-services]
 
@@ -698,6 +574,74 @@ assert_matches!(
 
 골 핸들은 디코딩된 수락 응답(`accepted`, 거부된 골의 경우 해당 액션의 타입 지정 `Failure`인 `refusal`, 그리고 타입 지정 골 응답 `data`)을 보유하고, `on_next_feedback`으로 타입 지정 피드백을 스트리밍하며, `get_result`로 마무리합니다. `get_result`의 결과는 completed, failed, cancelled, abandoned, expired 중 하나이며 completed와 cancelled에서는 타입 지정 결과 페이로드, failed에서는 `Failure`, cancelled에서는 취소 사유를 담습니다. `cancel_goal(timeout)`은 취소를 요청하여 노드 골 핸들러의 `cancel_signal` 경로를 실행합니다.
 
+### 이름 있는 엔드포인트 [#named-endpoints]
+
+[이름 있는 엔드포인트](/ko/advanced_guides/named_endpoints/)를 제공하는 노드의 픽스처는 하네스 다음 인자로 엔드포인트의 이름을 받습니다. 구독하면 해당 엔드포인트에 목 리더도 연결되므로, 컨슈머가 연결된 동안에만 동작하는 디바이스도 자신의 작업을 수행합니다.
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.fixtures.emitted_topics.cameras import frames
+from peppygen.fixtures.exposed_services.cameras import set_exposure
+
+async with harness.start(setup) as h:
+    left = await frames.subscribe(h, "left")
+    right = await frames.subscribe(h, "right")
+    request = set_exposure.RequestData(seconds=0.02)
+    await set_exposure.poll(h, "left", request, timeout=5.0)
+
+    while (await left.next()).exposure != 0.02:
+        pass
+    assert (await right.next()).exposure == 0.01
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::fixtures::emitted_topics::cameras::frames;
+use peppygen::fixtures::exposed_services::cameras::set_exposure;
+
+let (harness, _mocks) = Harness::start(camera_rig::setup).await?;
+let mut left = frames::subscribe(&harness, "left").await?;
+let mut right = frames::subscribe(&harness, "right").await?;
+let request = set_exposure::RequestData { seconds: 0.02 };
+set_exposure::poll(&harness, "left", &request, Duration::from_secs(5)).await?;
+
+while left.next().await?.expect("a frame").exposure != 0.02 {}
+assert_eq!(right.next().await?.expect("a frame").exposure, 0.01);
+```
+  </TabItem>
+</Tabs>
+
+이름은 `<endpoint>`이며, 로봇의 부품이라면 `<copy>.<endpoint>`입니다. 테스트는 노드가 엔드포인트를 열기 전에도 구독할 수 있습니다. `harness.node_endpoint("cameras/left")`는 엔드포인트의 전체 주소를 제공하며, 테스트는 이 주소를 비교하거나 다른 곳에 전달할 수 있습니다.
+
+이러한 엔드포인트의 컨슈머를 테스트할 때는 `<link_id>_targets`가 대상마다 목을 하나씩, 리스트의 순서대로 시작합니다. 여러 대상이 같은 인스턴스를 가리킬 수 있습니다.
+
+<Tabs>
+  <TabItem label="Python">
+```python
+targets = ["rig/cameras/left", "rig/cameras/right"]
+async with harness.start(setup, cameras_targets=targets) as h:
+    left, right = h.mocks.deps.cameras
+    request, responder = await left.set_exposure.next_request(timeout=5.0)
+    assert request.seconds == 0.02
+    await responder.respond()
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+let config = Config {
+    cameras_targets: vec!["rig/cameras/left".to_owned(), "rig/cameras/right".to_owned()],
+    ..Config::default()
+};
+let (harness, mut mocks) = Harness::start_with(config, camera_viewer::setup).await?;
+let left = &mut mocks.deps.cameras[0];
+let (request, responder) = left.set_exposure.next_request(Duration::from_secs(5)).await?;
+assert_eq!(request.seconds, 0.02);
+responder.respond().await?;
+```
+  </TabItem>
+</Tabs>
+
 ## 프로듀서 손실의 결정적 테스트 [#producer-loss-deterministically]
 
 모든 목은 하나의 메시징 세션을 소유하므로 `stop()`은 프로듀서 전체의 손실을 의미합니다. 모든 선언과 세션이 함께 드롭되어 노드의 구독과 호출이 의지하는 활성(liveliness) 상태가 해제됩니다. 진행 중인 액션 골은 먼저 해제 처리되므로 정리 시 **정상 종료 신호를 보내지 않습니다**. 따라서 노드는 프로듀서 프로세스가 골 진행 중에 갑자기 죽었을 때와 정확히 동일한 상황을 임의의 타임아웃을 기다릴 필요 없이 결정적으로 관측합니다.
@@ -769,8 +713,7 @@ async with harness.start(
     instance_id="my_test_node",       # explicit instead of generated
     clock="consumer",                 # the test supplies time; see "The clock"
     fleet_arms_instances=2,           # per multi-cardinality slot: mock count
-    # per zero_or_one dependency or observer slot: boot the slot
-    # empty, no mock started
+    # per zero_or_one slot: boot the slot empty, no mock started
     # <link_id>_vacant=True,
     node_dir="/path/to/node",         # see below
 ) as h:
@@ -788,8 +731,7 @@ let (mut harness, mut mocks) = Harness::start_with(
         // The test supplies time; see "The clock"
         clock: peppylib::testing::HarnessClock::Consumer,
         fleet_arms_instances: 2,
-        // per zero_or_one dependency or observer slot: boot the
-        // slot empty, no mock started
+        // per zero_or_one slot: boot the slot empty, no mock started
         // <link_id>_vacant: true,
         ..Config::default()
     },
@@ -800,22 +742,21 @@ let (mut harness, mut mocks) = Harness::start_with(
   </TabItem>
 </Tabs>
 
-- **`parameters`**는 노드의 타입 지정 `Parameters`입니다. 생략하면 런치와 동일하게 스키마 기본값으로 채워집니다(기본값이 없는 필수 파라미터는 프로덕션과 마찬가지로 부팅 시 오류가 됩니다).
-- **`instance_id`**는 자동 생성되는 고유 ID(`test-<pid>-<counter>`)를 대체합니다. 하네스 아래에서 노드의 통신 식별자는 `("standalone-core", <instance_id>)`이며 `harness.node_producer_ref()`로 조회합니다.
-- **`clock`**은 노드가 부팅될 때 사용할 클록으로, 배포의 `framework.clock` 및 도메인 선언이 지정하는 퍼블리셔의 테스트 측 표기입니다. `wall`(기본값), 테스트가 공급하는 시뮬레이션 도메인을 읽는 노드를 위한 `consumer`, 또는 도메인을 직접 공급하는 노드를 위한 `publisher` 중 하나를 선택합니다. [클록](#the-clock)을 참조하십시오.
-- **`<link_id>_vacant`**(`zero_or_one` 의존성 또는 옵저버 슬롯별)는 슬롯을 [비어 있는 상태](/ko/advanced_guides/topics/#dependency-cardinality)로 부팅합니다. 목이 시작되지 않으며(목 필드가 `None`), 노드의 `bound_producer()` / `source()` 접근자가 `None`을 반환하므로 이 카디널리티가 존재하는 분기를 테스트할 수 있습니다.
-- **`<link_id>_instances`**(다중 카디널리티 의존성 또는 옵저버 슬롯별)는 시작할 목 인스턴스 개수를 설정합니다. 각 목은 자체 인스턴스 식별자를 가지며 리스트로 전달됩니다. 기본값은 `one_or_more`에서 1, `zero_or_more`에서 0입니다.
-- **`<link_id>_instance_ids`**(동일한 슬롯)는 해당 인스턴스들의 이름을 명시적으로 지정하며 설정 시 개수를 덮어씁니다. 노드가 인스턴스 이름으로 프로듀서를 분류할 때(`left_arm`/`right_gripper` 식별자를 기준으로 보고서를 분류하는 헬스 모니터, 소스 이름으로 팔을 구분하는 레코더 등) 목이 노드의 분류기가 받아들이는 식별자를 쓰도록 지정할 때 사용하십시오.
-- **`<link_id>_vacant`**(`zero_or_one` 페어링 슬롯별)는 슬롯을 페어링되지 않은 상태로 부팅합니다. 피어 핀이 시드되지 않으므로 노드의 `paired()`는 `None`을 반환하고, `wait_paired()`는 대기 상태로 남으며, 해당 슬롯에서의 발행은 아무 동작도 하지 않습니다(no-op). 피어 목 자체는 시작되지만 구독이 침묵을 유지하며(피어에서의 발행도 아무 데도 도달하지 않음) 테스트가 슬롯의 침묵 상태를 단언할 수 있게 합니다. `one` 페어링 슬롯에는 이 옵션이 없습니다.
-- **`<link_id>_instances`**(다중 카디널리티 페어링 슬롯별)는 슬롯에 페어링할 목 피어 개수를 설정합니다. 각 피어는 자체 인스턴스 ID를 가지며 복사본에 속하지 않은 상태로 리스트에 담겨 전달됩니다. 기본값은 `one_or_more`에서 1, `zero_or_more`에서 0입니다.
-- **`<link_id>_members`**(동일한 슬롯)는 각 피어의 이름과 소속 복사본을 명시적으로 지정하며 설정 시 개수를 덮어씁니다. Rust에서는 `PeerMemberSpec` 리스트, Python에서는 인스턴스 ID에서 복사본(또는 `None`)으로의 딕셔너리입니다. 노드가 복사본별로 페어를 묶거나 인스턴스 이름으로 피어를 분류할 때 사용하십시오.
-- **`node_dir`**(Python 전용)는 두 가지 자동 탐색이 모두 실패할 때 노드의 `peppy.json5`가 있는 디렉터리를 직접 지정합니다. 하네스는 먼저 현재 작업 디렉터리에서 위로 올라가며 가장 가까운 `peppy.json5`를 찾고, 실패하면 sync 시점에 기록된 절대 노드 경로로 폴백합니다. 노드 디렉터리 내부 어디서든 `pytest`를 실행하면 별도 지정이 필요 없으며, 옮겨진 체크아웃을 외부 작업 디렉터리에서 실행하는 러너에서는 `node_dir`을 명시적으로 전달하십시오. 실패 시 오류 메시지에 세 출처가 모두 표시됩니다(Rust는 컴파일 시점에 생성 크레이트의 매니페스트 디렉터리에서 설정 경로를 해석하므로 이에 해당하는 옵션이 필요 없습니다).
+- **`parameters`**: 노드의 타입 지정 `Parameters`입니다. 생략하면 런치와 동일하게 스키마 기본값으로 채워집니다(기본값이 없는 필수 파라미터는 프로덕션과 마찬가지로 부팅 시 오류가 됩니다).
+- **`instance_id`**: 자동 생성되는 고유 ID(`test-<pid>-<counter>`)를 대체합니다. 하네스 아래에서 노드의 통신 식별자는 `("standalone-core", <instance_id>)`이며 `harness.node_producer_ref()`로 조회합니다.
+- **`clock`**: 노드가 부팅될 때 사용할 클록으로, 배포의 `framework.clock` 및 도메인 선언이 지정하는 퍼블리셔의 테스트 측 표기입니다. `wall`(기본값), 테스트가 공급하는 시뮬레이션 도메인을 읽는 노드를 위한 `consumer`, 또는 도메인을 직접 공급하는 노드를 위한 `publisher` 중 하나를 선택합니다. [클록](#the-clock)을 참조하십시오.
+- **`<link_id>_vacant`**(`zero_or_one` 슬롯별): 슬롯을 [비어 있는 상태](/ko/advanced_guides/topics/#dependency-cardinality)로 부팅합니다. 목이 시작되지 않으며(목 필드가 `None`), 노드의 `bound_producer()` 접근자가 `None`을 반환합니다. 이 카디널리티가 존재하는 이유가 바로 이 분기입니다.
+- **`<link_id>_instances`**(다중 카디널리티 슬롯별): 시작할 목 인스턴스 개수를 설정합니다. 각 목은 자체 인스턴스 식별자를 가지며 리스트로 전달됩니다. 기본값은 `one_or_more`에서 1, `zero_or_more`에서 0입니다.
+- **`<link_id>_instance_ids`**(노드를 대상으로 하는 다중 카디널리티 슬롯별): 해당 인스턴스들의 이름을 명시적으로 지정하며, 설정하면 개수보다 우선합니다. 노드가 인스턴스 이름으로 프로듀서를 분류하는 경우(`left_arm`/`right_gripper` 식별자를 기준으로 보고서를 분류하는 헬스 모니터, 소스 이름을 따서 사지의 이름을 붙이는 레코더 등) 노드의 분류기가 받아들이는 식별자를 목에 부여할 때 사용하십시오.
+- **`<link_id>_targets`**(다중 카디널리티 컨트랙트 슬롯별): 프로듀서가 인스턴스의 엔드포인트인 컨트랙트 슬롯에 대해 같은 역할을 합니다. 각 항목은 `rig/cameras/left`처럼 [링크의 대상](/ko/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint)과 같은 형식으로 쓰거나, 인스턴스 ID만 씁니다.
+- **`<link_id>_target`**(프로듀서 하나를 받는 컨트랙트 슬롯별): 슬롯의 목이 사용할 대상을 지정합니다. 자신이 연결된 엔드포인트의 이름을 읽는 노드에 사용합니다.
+- **`node_dir`**(Python 전용): 두 가지 자동 탐색이 모두 실패할 때 노드의 `peppy.json5`가 있는 디렉터리를 직접 지정합니다. 하네스는 먼저 현재 작업 디렉터리에서 위로 올라가며 가장 가까운 `peppy.json5`를 찾고, 실패하면 sync 시점에 기록된 절대 노드 경로로 폴백합니다. 노드 디렉터리 내부 어디서든 `pytest`를 실행하면 별도 지정이 필요 없으며, 옮겨진 체크아웃을 외부 작업 디렉터리에서 실행하는 러너에서는 `node_dir`을 명시적으로 전달하십시오. 실패 시 오류 메시지에 세 출처가 모두 표시됩니다(Rust는 컴파일 시점에 생성 크레이트의 매니페스트 디렉터리에서 설정 경로를 해석하므로 이에 해당하는 옵션이 필요 없습니다).
 
 ## 클록 [#the-clock]
 
 하네스는 데몬이 실행하는 것과 동일한 요청 핸들러를 통해 `standalone-core` 식별자로 데몬의 클록 인터페이스를 제공하므로, [시스템 클록](/ko/advanced_guides/system_clock/)의 모든 기능이 하네스 아래에서 동작합니다. `peppylib::clock::synchronize` / `peppylib.clock.synchronize`는 NTP 스타일 교환을 완료하고(`setup` 이전 준비 완료 배리어로 보호되므로 `setup` 내부에서 호출해도 탐색과 경합하지 않습니다), `subscribe`는 틱을 수신하며, `peppygen::clock::init`이 반환하는 인스턴스 클록은 부팅 시 결정된 클록을 읽습니다. 서버 측은 `harness.clock`이며, `clock` 설정 옵션으로 노드가 세 가지 모드 중 어느 클록으로 부팅할지 선택합니다. 실제 데몬이 인스턴스가 읽는 클록과 무관하게 동작하듯, `clock` 서비스는 세 모드 모두에서 OS 클록으로 응답하므로 `synchronize`는 모든 모드에서 완료됩니다.
 
-**`wall`(기본값)**은 자기 머신의 시계를 읽는 인스턴스를 그대로 반영합니다. 서비스 타임스탬프와 10 Hz 틱 스트림이 OS 클록에서 나옵니다. `set_offset_ns`는 클록이 제공하는 모든 타임스탬프에 부호 있는 오프셋을 더해 주므로, 호스트 시계를 건드리지 않고도 "데몬 시계와 내 시계가 어긋난 상황"을 스크립트로 재현해 노드의 오프셋 처리를 검증할 수 있습니다.
+**`wall`(기본값)**: 자기 머신의 시계를 읽는 인스턴스를 그대로 반영합니다. 서비스 타임스탬프와 10 Hz 틱 스트림이 OS 클록에서 나옵니다. `set_offset_ns`는 클록이 제공하는 모든 타임스탬프에 부호 있는 오프셋을 더해 주므로, 호스트 시계를 건드리지 않고도 "데몬 시계와 내 시계가 어긋난 상황"을 스크립트로 재현해 노드의 오프셋 처리를 검증할 수 있습니다.
 
 <Tabs>
   <TabItem label="Python">
@@ -834,7 +775,7 @@ assert!(sync.offset_ns > 1_800_000_000_000);
   </TabItem>
 </Tabs>
 
-**`consumer`**는 테스트가 퍼블리셔 역할을 하면서 시뮬레이션 [클록 도메인](/ko/advanced_guides/system_clock/#clock-domains)에 바인딩된 인스턴스를 반영합니다. 노드는 하네스의 도메인을 읽으며, 테스트가 진행시키기 전까지 도메인에는 시간이 존재하지 않습니다. 각 `tick`은 노드의 `peppygen::clock` 구독용 도메인 스트림에 발행되고 인스턴스 클록이 이를 읽은 뒤에 반환됩니다. 첫 번째 틱 이전에는 노드의 `now_ns`가 아직 준비되지 않음을 보고하고 `started()`가 대기합니다. 퍼블리셔가 아직 발행을 시작하지 않은 실제 도메인과 완전히 동일합니다. `setup`이 `peppygen::clock::init`을 호출하는 노드의 예시는 다음과 같습니다.
+**`consumer`**: 테스트가 퍼블리셔 역할을 하면서 시뮬레이션 [클록 도메인](/ko/advanced_guides/system_clock/#clock-domains)에 바인딩된 인스턴스를 반영합니다. 노드는 하네스의 도메인을 읽으며, 테스트가 진행시키기 전까지 도메인에는 시간이 존재하지 않습니다. 각 `tick`은 노드의 `peppygen::clock` 구독용 도메인 스트림에 발행되고 인스턴스 클록이 이를 읽은 뒤에 반환됩니다. 첫 번째 틱 이전에는 노드의 `now_ns`가 아직 준비되지 않음을 보고하고 `started()`가 대기합니다. 퍼블리셔가 아직 발행을 시작하지 않은 실제 도메인과 완전히 동일합니다. `setup`이 `peppygen::clock::init`을 호출하는 노드의 예시는 다음과 같습니다.
 
 <Tabs>
   <TabItem label="Python">
@@ -865,11 +806,11 @@ harness.clock.tick(2_500_000_000).await?; // time advances only when the test sa
   </TabItem>
 </Tabs>
 
-`tick`은 인스턴스 클록이 해당 틱을 읽은 뒤 반환되므로 테스트는 바로 다음 줄에서 단언할 수 있습니다. 노드의 `now_ns()`는 해당 틱을 읽고, `monotonic()`은 틱이 전달한 시뮬레이션 시간만큼 전진하며, 그 틱에 도달한 모든 대기와 루프 스텝이 깨어납니다. 깨어난 태스크가 수행하는 후속 동작(예: 루프 스텝에서의 메시지 발행)은 노드 자체 스케줄에 따라 실행되므로, 테스트는 다른 메시지와 마찬가지로 해당 메시지를 기다리면 됩니다. 테스트가 틱을 보낼 때만 시간이 흐르므로, 머신 시계에 대한 sleep 없이도 시뮬레이션 시간의 구간이나 한계를 정확하게 테스트할 수 있습니다.
+`tick`은 인스턴스 클록이 해당 틱을 읽은 뒤 반환되므로 테스트는 바로 다음 줄에서 단언할 수 있습니다. 노드의 `now_ns()`는 해당 틱을 읽고, `monotonic()`은 틱이 전달한 시뮬레이션 시간만큼 전진하며, 그 틱이 도달한 모든 대기와 루프 스텝이 깨어납니다. 깨어난 태스크가 수행하는 후속 동작(예: 루프 스텝에서의 메시지 발행)은 노드 자체 스케줄에 따라 실행되므로, 테스트는 다른 메시지와 마찬가지로 해당 메시지를 기다리면 됩니다. 테스트가 틱을 보낼 때만 시간이 흐르므로, 머신 시계에 대한 sleep 없이도 시뮬레이션 시간의 구간이나 한계를 정확하게 테스트할 수 있습니다.
 
 하네스는 노드를 부팅할 때 도메인에 대한 노드의 구독을 열며, 첫 번째 `tick`은 그 구독이 보일 때까지 대기하므로 탐색 단계에서 유실되지 않습니다. 인스턴스 클록이 10초 이내에 읽지 않은 틱은 명확한 오류로 실패합니다. `tick`은 이 모드 전용입니다. 스스로 틱을 생성하는 `wall` 클록이나 자체 도메인을 공급하는 `publisher` 노드에서 호출하면 하네스가 부팅된 모드를 알리는 오류가 발생합니다.
 
-**`publisher`**는 [도메인 선언](/ko/advanced_guides/system_clock/#declaring-a-domain)이 지정하는 인스턴스를 반영합니다. `ClockPublisher::for_node`가 하네스 도메인용 퍼블리셔를 노드에 건네며, 노드가 시간을 공급하므로 테스트는 `tick`을 호출하지 않습니다. 하네스 자체는 아무것도 발행하지 않으므로 노드 러너의 클록 구독은 노드가 발행한 순서대로 틱을 관찰할 수 있고, 노드의 타임스탬프를 그 틱과 대조해 검증할 수 있습니다. 구독은 노드 자체 세션 위에 열리므로 테스트는 이를 `KeepLatest`로 엽니다. 보관 한도(기본 1024개)보다 많은 미읽음 틱이 쌓이면 가장 오래된 틱이 버려지므로, 테스트가 틱을 늦게 읽거나 읽지 않아도 노드의 자체 발행을 포함해 노드가 막히지 않습니다.
+**`publisher`**: [도메인 선언](/ko/advanced_guides/system_clock/#declaring-a-domain)이 지정하는 인스턴스를 반영합니다. `ClockPublisher::for_node`가 하네스 도메인용 퍼블리셔를 노드에 건네며, 노드가 시간을 공급하므로 테스트는 `tick`을 호출하지 않습니다. 하네스 자체는 아무것도 발행하지 않으므로 노드 러너의 클록 구독은 노드가 발행한 순서대로 틱을 관찰할 수 있고, 노드의 타임스탬프를 그 틱과 대조해 검증할 수 있습니다. 구독은 노드 자체 세션 위에 열리므로 테스트는 이를 `KeepLatest`로 엽니다. 보관 한도(기본 1024개)보다 많은 미읽음 틱이 쌓이면 가장 오래된 틱이 버려지므로, 테스트가 틱을 늦게 읽거나 읽지 않아도 노드의 자체 발행을 포함해 노드가 막히지 않습니다.
 
 <Tabs>
   <TabItem label="Python">

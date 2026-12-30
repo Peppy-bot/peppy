@@ -100,7 +100,7 @@ Peppy ofrece tres patrones de comunicación principales para que los nodos inter
   Úsalas para tareas como navegación o movimiento de un brazo.
   Un nodo puede ejecutar varios objetivos de la misma acción simultáneamente; su manejador de objetivos decide si acepta un objetivo nuevo o lo rechaza, por ejemplo si el brazo al que apunta ya está en movimiento.
 
-Estos tres patrones no son toda la historia: el [emparejamiento](/es/advanced_guides/two_way_contracts/) cubre los intercambios bidireccionales exclusivos entre dos instancias, y la [implementación de contratos](/es/advanced_guides/contract_implementation/) permite que cualquier productor implementador ocupe la ranura de un consumidor. Para una guía comparativa lado a lado, consulta [Elegir un patrón de comunicación](/es/advanced_guides/communication_patterns/).
+Estos tres patrones no son toda la historia: la [implementación de contratos](/es/advanced_guides/contract_implementation/) permite que cualquier productor implementador ocupe la ranura de un consumidor, y un [contrato bidireccional](/es/advanced_guides/two_way_contracts/) permite además que un consumidor envíe comandos a ese productor. Para una guía comparativa lado a lado, consulta [Elegir un patrón de comunicación](/es/advanced_guides/communication_patterns/).
 
 ## Interfaces consumidas [#consumed-interfaces]
 
@@ -233,7 +233,7 @@ Log file: /home/ubuntu/.peppy/logs/run/vigorous-buck-8117_20260124_100243_907Z.l
 Started node instance 'vigorous-buck-8117' (pid: 77190)
 ```
 
-Dejar una ranura de productor sin `--link` produce un error: cada ranura de productor declarada debe vincularse (salvo que su cardinalidad sea `zero_or_more`), y la ejecución se rechaza antes de lanzar el nodo. Una ranura cuyo manifiesto declare `cardinality: "zero_or_one"` puede en cambio iniciarse sin resolver usando `--vacant-link 'SLOT=<why>'`, indicando por qué se ejecuta vacía. (Las ranuras de emparejamiento y de observador siguen el mismo esquema: una ranura participante u observadora `zero_or_one` acepta la misma opción, y una ranura `zero_or_more` de cualquier tipo no necesita ningún enlace.)
+Dejar una ranura de productor sin `--link` produce un error: cada ranura de productor declarada debe vincularse (salvo que su cardinalidad sea `zero_or_more`), y la ejecución se rechaza antes de lanzar el nodo. Una ranura cuyo manifiesto declare `cardinality: "zero_or_one"` puede en cambio iniciarse sin resolver usando `--vacant-link 'SLOT=<why>'`, indicando por qué se ejecuta vacía.
 
 Cuando inicias el nodo, aparece la ruta hacia sus registros. En este ejemplo: `/home/ubuntu/.peppy/logs/run/vigorous-buck-8117_20260124_100243_907Z.log`. Cada proceso de una instancia escribe en su propio archivo, nombrado con la instancia y la hora UTC de su arranque.
 Si lo abrimos:

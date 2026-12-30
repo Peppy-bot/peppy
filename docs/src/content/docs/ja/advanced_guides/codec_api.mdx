@@ -163,7 +163,7 @@ value = goal_codec.decode(data)
 
 ## メンバーを呼び出す [#call-a-member]
 
-各クライアントは、自身のノードのインスタンスとして、1つのプロデューサー（`(core node, instance id)` の組）上にあるコントラクトの1メンバーを呼び出します。プロデューサーは、コントラクトを実装するすべてのノードと同様に、コントラクトの名前とタグのもとでそのメンバーを提供しています。
+各クライアントは、自身のノードのインスタンスとして、1つのプロデューサー上にあるコントラクトの1メンバーを呼び出します。プロデューサーは、コントラクトを実装するノードのコアノードとインスタンスIDに、そのコントラクトを提供する [エンドポイント](/ja/advanced_guides/named_endpoints/) を組み合わせて指定します。エンドポイントは、そのノードの `implements` エントリの `link_id`（例：`motion`）、または複数のエンドポイントを提供するスロットの名前付きエンドポイント（例：`limbs/alpha.left`）です。
 
 <Tabs>
 <TabItem label="Rust">
@@ -178,7 +178,7 @@ let caller = ConsumerIdentity {
     core_node: processor.bound_core_node().to_owned(),
     instance_id: processor.bound_instance_id().to_owned(),
 };
-let robot = ProducerRef::new("robot-7", "arm_backbone");
+let robot = ProducerRef::new("robot-7", "arm_backbone").at("motion".parse()?);
 
 // A service.
 let home = ServiceClient::of_contract(&contract, "move_to_home")?;
@@ -206,12 +206,12 @@ let outcome = goal.result(node_runner.messenger(), Duration::from_secs(5)).await
 <TabItem label="Python">
 
 ```python
-from peppylib import ProducerRef
+from peppylib import EndpointRef, ProducerRef
 
 messenger = node_runner.messenger()
 core_node = node_runner.bound_core_node()
 instance_id = node_runner.bound_instance_id()
-robot = ProducerRef("robot-7", "arm_backbone")
+robot = ProducerRef("robot-7", "arm_backbone", EndpointRef("motion"))
 
 # A service.
 home = codec.ServiceClient(contract, "move_to_home")
@@ -244,6 +244,6 @@ producer, state = await states.next_message()
 
 ## 呼び出し対象のインスタンスを見つける [#find-the-instances-to-call]
 
-コード生成されたクライアントは、ランチャーがノードのスロットにバインドしたインスタンスしか呼び出せません。一方、コーデックAPIのクライアントは任意のプロデューサーを指定できます。コーデックAPIを有効にし、スコープに `list` を含む `robot_leases` [デーモンターゲット](/ja/advanced_guides/core_node_functions/#daemon-targets) を持つノードは、ランチャーからのリンクなしでフリート一覧（`robot_leases.list`）を読み取り、一覧内の任意のインスタンスのメンバーを呼び出せます。スコープに `contract` を含めれば、一覧に含まれる各コントラクトのピン留めドキュメント（`robot_leases.contract`）を取得して、そこからコーデックが各メッセージレイアウトを構築できます。スコープに `changes` を含めれば、一覧の変化に追従して後から参加したロボットも呼び出せます。
+コード生成されたクライアントは、ランチャーがノードのスロットにバインドしたインスタンスしか呼び出せません。一方、コーデックAPIのクライアントは任意のプロデューサーを指定できます。コーデックAPIを有効にし、スコープに `list` を含む `robot_leases` [デーモンターゲット](/ja/advanced_guides/core_node_functions/#daemon-targets) を持つノードは、ランチャーからのリンクなしでフリート一覧（`robot_leases.list`）を読み取り、一覧内の任意のインスタンスのメンバーを呼び出せます。一覧に含まれる各ノードの `endpoints` は、そのノードのインスタンスが各コントラクトをどのスロットで提供するかを示します。スコープに `contract` を含めれば、一覧に含まれる各コントラクトのピン留めドキュメント（`robot_leases.contract`）を取得して、そこからコーデックが各メッセージレイアウトを構築できます。スコープに `changes` を含めれば、一覧の変化に追従して後から参加したロボットも呼び出せます。
 
-フリート一覧を参照できるだけではロボットを動かす権限は付与されません。`moves_robot` マークが付いたメンバーを呼び出す前には毎回 `robot_leases.check_move` に問い合わせ、デーモンが動作を拒否した場合は呼び出しを中止してください。1つのクライアントに1台のロボットを動かす権利を与えるのがリースです（[ロボットのリースと停止（halt）](/ja/advanced_guides/fleet/) を参照してください）。
+フリート一覧を参照できるだけではロボットを動かす権限は付与されません。`moves_robot` マークが付いたメンバーを呼び出す前には毎回、ノードが呼び出しの [ターゲット](/ja/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint)（例：`alpha_backbone_inst/motion`）について `robot_leases.check_move` に問い合わせ、デーモンが動作を拒否した場合は呼び出しを中止します。1つのクライアントに1台のロボットを動かす権利を与えるのがリースです（[ロボットのリースと停止（halt）](/ja/advanced_guides/fleet/) を参照してください）。

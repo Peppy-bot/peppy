@@ -15,6 +15,15 @@ import mobileBasePython from '../../guides/snippets/python/mobile_base/src/mobil
 import mobileBaseRust from '../../guides/snippets/rust/mobile_base/src/main.rs?raw';
 import joystickPython from '../../guides/snippets/python/joystick/src/joystick/__main__.py?raw';
 import joystickRust from '../../guides/snippets/rust/joystick/src/main.rs?raw';
+import armLink from '../../guides/snippets/contracts/arm_link/peppy.json5?raw';
+import robotArmPythonConfig from '../../guides/snippets/python/robot_arm/peppy.json5?raw';
+import robotArmRustConfig from '../../guides/snippets/rust/robot_arm/peppy.json5?raw';
+import armControllerPythonConfig from '../../guides/snippets/python/arm_controller/peppy.json5?raw';
+import armControllerRustConfig from '../../guides/snippets/rust/arm_controller/peppy.json5?raw';
+import robotArmPython from '../../guides/snippets/python/robot_arm/src/robot_arm/__main__.py?raw';
+import robotArmRust from '../../guides/snippets/rust/robot_arm/src/main.rs?raw';
+import armControllerPython from '../../guides/snippets/python/arm_controller/src/arm_controller/__main__.py?raw';
+import armControllerRust from '../../guides/snippets/rust/arm_controller/src/main.rs?raw';
 
 Un [contrato](/es/advanced_guides/contract_implementation/) permite que cualquier nodo que lo implemente ocupe la ranura de un consumidor. Sus servicios y acciones van del consumidor al implementador, y sus topics van del implementador a todos los consumidores. Un **contrato bidireccional** también tiene topics en el sentido contrario: un consumidor los emite hacia el único implementador al que está vinculado. Los comandos que un nodo transmite de forma continua, como la velocidad de una base o las consignas de una pinza, corresponden a un topic de este tipo.
 
@@ -146,37 +155,64 @@ Los dos nunca se mezclan en un mismo dispositivo: tiene un único escritor `whil
 
 La concesión conserva el acceso de escritura aunque el nodo no envíe nada, por lo que cada dispositivo decide por su cuenta cuánto dura un comando. Publicar con una concesión que ya terminó es un error. Una concesión también puede terminar sin liberación, cuando su dispositivo se detiene o cuando un operador [libera el dispositivo](#free-a-device-from-a-writer-out-of-reach): `grant.ended()` espera a que eso ocurra, y `grant.is_active()` responde si la concesión sigue vigente.
 
-Un escritor `while_linked` publica indicando el dispositivo en lugar de la concesión. El dispositivo puede arrancar después de su escritor, por lo que `wait_linked` espera el turno:
+El acceso de escritura abarca únicamente los topics. Todo consumidor vinculado puede llamar a los servicios y las acciones del contrato en cualquier momento, sea quien sea el que escribe.
+
+### Un brazo y su controlador [#an-arm-and-its-controller]
+
+Un escritor `while_linked` no tiene nada que obtener ni nada que liberar. Es adecuado para un nodo que da órdenes a un único dispositivo desde que arranca hasta que se detiene, como hace el controlador de un brazo. El contrato transporta el estado de las articulaciones en un sentido y los comandos en el otro:
+
+<Code code={armLink} lang="json5" title="contracts/arm_link/peppy.json5" />
+
+`robot_arm` lo implementa. Entrega su estado en cada periodo de su bucle de control, con o sin escritor, y mueve sus articulaciones dentro del permiso de un turno:
 
 <Tabs>
   <TabItem label="Python">
-```python
-from peppygen.emitted_topics.base import velocity_commands
-from peppygen.write_access import base as base_access
-
-base = base_access.bound_producer(node_runner)
-commands = await velocity_commands.declare_publisher(node_runner)
-if await base_access.wait_linked(node_runner, base):  # False when the node stops
-    await commands.publish(base, velocity_commands.build_message(0.5))
-```
+    <Code code={robotArmPythonConfig} lang="json5" title="robot_arm/peppy.json5" />
   </TabItem>
   <TabItem label="Rust">
-```rust
-use peppygen::emitted_topics::base::velocity_commands;
-use peppygen::write_access;
-
-let base = write_access::base::bound_producer(&node_runner);
-let commands = velocity_commands::declare_publisher(&node_runner).await?;
-if write_access::base::wait_linked(&node_runner, base).await? { // false when the node stops
-    commands.publish(base, velocity_commands::build_message(0.5)?).await?;
-}
-```
+    <Code code={robotArmRustConfig} lang="json5" title="robot_arm/peppy.json5" />
   </TabItem>
 </Tabs>
 
-`wait_unlinked` espera lo contrario: que el dispositivo haya terminado o que un operador [lo haya liberado](#free-a-device-from-a-writer-out-of-reach). A partir de ese momento el dispositivo no acepta nada de este escritor, así que finaliza lo que lo controla.
+<Tabs>
+  <TabItem label="Python">
+    <Code code={robotArmPython} lang="python" title="src/robot_arm/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={robotArmRust} lang="rust" title="src/main.rs" />
+  </TabItem>
+</Tabs>
 
-El acceso de escritura abarca únicamente los topics. Todo consumidor vinculado puede llamar a los servicios y las acciones del contrato en cualquier momento, sea quien sea el que escribe.
+`arm_controller` responde a cada estado con un comando. Su ranura no especifica `write_access`, por lo que es `while_linked`:
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={armControllerPythonConfig} lang="json5" title="arm_controller/peppy.json5" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={armControllerRustConfig} lang="json5" title="arm_controller/peppy.json5" />
+  </TabItem>
+</Tabs>
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={armControllerPython} lang="python" title="src/arm_controller/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={armControllerRust} lang="rust" title="src/main.rs" />
+  </TabItem>
+</Tabs>
+
+El escritor publica indicando el dispositivo en lugar de una concesión. El dispositivo puede arrancar después de su escritor, por lo que `wait_linked` espera el turno, y responde `False` en Python y `false` en Rust cuando el nodo se detiene antes. `wait_unlinked` espera lo contrario: que el dispositivo haya terminado o que un operador [lo haya liberado](#free-a-device-from-a-writer-out-of-reach). A partir de ese momento el dispositivo no acepta nada de este escritor, así que finaliza lo que lo controla.
+
+El brazo se ejecuta primero, y el controlador lo nombra:
+
+```sh
+peppy node run --instance-id robot_arm_1 robot_arm:v1
+peppy node run --instance-id arm_controller_1 --link arm@robot_arm_1 arm_controller:v1
+```
+
+Un controlador de dos brazos declara una ranura para cada uno, como `left_arm` y `right_arm`, cuando cada brazo tiene una función propia. Cada brazo tiene su propio turno, de modo que un brazo que se detiene no le quita nada al otro.
 
 ## Vincular los nodos [#link-the-nodes]
 
@@ -196,7 +232,7 @@ Un escritor que da órdenes a varios dispositivos declara `cardinality: "zero_or
 Un lanzamiento comprueba los escritores de todos los dispositivos antes de iniciar nada, y nombra ambos vínculos cuando se excluyen mutuamente:
 
 ```
-link `base` of instance `navigator_1` writes to `velocity_drive:v1` of `mobile_base_1` with
+link `base` of instance `navigator_1` writes to `velocity_drive:v1` at `mobile_base_1/drive` with
 `write_access: "while_linked"`, and link `base` of instance `joystick_1` writes to it with
 `write_access: "on_demand"`. An endpoint takes one `while_linked` writer or any number of
 `on_demand` writers: remove one of the two links, or give both nodes `write_access: "on_demand"`
@@ -265,7 +301,8 @@ El daemon del dispositivo lleva el acceso de escritura de cada uno de sus dispos
 - **El dispositivo se detiene o falla.** Sus turnos terminan. Los vínculos quedan a la espera, y un escritor `while_linked` obtiene un turno nuevo cuando el dispositivo vuelve a estar en ejecución.
 - **La máquina del escritor está fuera de alcance.** Nadie puede saber si el escritor sigue en ejecución, por lo que el dispositivo permanece con él y el siguiente escritor es rechazado con ese motivo. Cuando la máquina vuelve, su daemon indica si el escritor está en ejecución.
 - **El escritor se reinicia mientras la máquina de su dispositivo está fuera de alcance.** Se ejecuta sin el dispositivo, y su registro de ejecución lo indica. Su daemon vuelve a solicitar el vínculo cuando esa máquina regresa.
-- **El daemon del dispositivo se reinicia, o se restablece su porción del stack.** El dispositivo desaparece, y con él sus vínculos. Un nuevo lanzamiento del stack los crea otra vez. Si solo vuelves a iniciar el dispositivo, un escritor `on_demand` que siga en ejecución en otra máquina se vincula en su siguiente `acquire`, y uno `while_linked` cuando se reinicia.
+- **El daemon del dispositivo se reinicia.** El dispositivo desaparece, y con él sus vínculos. Cuando el daemon vuelve, el daemon de cada consumidor en otra máquina solicita de nuevo todos los vínculos por su cuenta. Los vínculos quedan a la espera, y un escritor `while_linked` que siga en ejecución obtiene un turno nuevo cuando el dispositivo vuelve a estar en ejecución.
+- **Se restablece la porción del stack en la máquina del dispositivo.** El dispositivo desaparece, y con él sus vínculos. Un nuevo lanzamiento del stack los crea otra vez. Si solo vuelves a iniciar el dispositivo, un escritor `on_demand` que siga en ejecución en otra máquina se vincula en su siguiente `acquire`, y uno `while_linked` cuando se reinicia.
 
 ### Liberar un dispositivo de un escritor fuera de alcance [#free-a-device-from-a-writer-out-of-reach]
 
@@ -273,10 +310,10 @@ Un operador que sabe que el escritor ha desaparecido, o que quiere recuperar el 
 
 ```sh
 $ peppy node free mobile_base_1
-Freed `velocity_drive:v1` of `mobile_base_1` from `joystick_1/base` on core node `cn-tablet`: it had the write access
+Freed `mobile_base_1/drive` from `joystick_1/base` on core node `cn-tablet`: it had the write access
 ```
 
-El comando elimina al escritor que tiene el acceso de escritura, esté o no a su alcance, y a cada escritor vinculado que ningún daemon confirme. `mobile_base_1/drive` nombra una sola ranura `implements` de un dispositivo que tiene varias. Un escritor que siga en ejecución al otro lado del corte no envía nada más al dispositivo a partir de ese momento, y se entera cuando vuelve. Un escritor `on_demand` puede solicitarlo de nuevo. Uno `while_linked` recupera el acceso de escritura en su siguiente arranque.
+El comando elimina al escritor que tiene el acceso de escritura, esté o no a su alcance, y a cada escritor vinculado que ningún daemon confirme. `mobile_base_1/drive` nombra una sola ranura `implements` de un dispositivo que tiene varias, y `simulation_inst/bases/alpha.base` un solo [endpoint con nombre](/es/advanced_guides/named_endpoints/) de una ranura que ofrece varios. Un escritor que siga en ejecución al otro lado del corte no envía nada más al dispositivo a partir de ese momento, y se entera cuando vuelve. Un escritor `on_demand` puede solicitarlo de nuevo. Uno `while_linked` recupera el acceso de escritura en su siguiente arranque.
 
 ## De qué protege el acceso de escritura [#what-the-write-access-protects-against]
 

@@ -6,7 +6,7 @@ sidebar:
 ---
 
 El campo `message_format` define la estructura de los mensajes intercambiados entre nodos a través de [topics](/es/advanced_guides/topics/), [servicios](/es/advanced_guides/services/) y [acciones](/es/advanced_guides/actions/).
-Es un mapa de nombres de campo a tipos de esquema. Una entrada de interfaz nativa lo declara directamente en `peppy.json5`; una entrada que lleva un `link_id` hacia un documento de contrato o de emparejamiento toma su forma de ese documento en su lugar, usando allí la misma sintaxis, y un `message_format` inline en una entrada así se rechaza al analizar la configuración. Dicha entrada puede fijar la longitud de los arrays que el documento deja genéricos mediante un bloque `refine`; consulta [Refinar los arrays genéricos del contrato](/es/advanced_guides/contract_implementation/#refining-the-contracts-generic-arrays).
+Es un mapa de nombres de campo a tipos de esquema. Una entrada de interfaz nativa lo declara directamente en `peppy.json5`; una entrada que lleva un `link_id` hacia un contrato toma su forma de ese documento en su lugar, usando allí la misma sintaxis, y un `message_format` inline en una entrada así se rechaza al analizar la configuración. Dicha entrada puede fijar la longitud de los arrays que el documento deja genéricos mediante un bloque `refine`; consulta [Refinar los arrays genéricos del contrato](/es/advanced_guides/contract_implementation/#refining-the-contracts-generic-arrays).
 
 ```json5
 message_format: {

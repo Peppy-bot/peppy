@@ -204,7 +204,7 @@ $ peppy stack list
 └───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-输出证实所有节点及其依赖关系均已加入节点栈。当有实例提供端点时，绑定表格下方还会紧跟一张 `Instance endpoints` 表格，每个 URL 占一行，并附带端点的 `KIND` 和 `LABEL`。`Instance bindings` 表格按实例细化了依赖连接：消费者（`fake_robot_brain`、`fake_video_reconstruction`）列出了其解析好的 `depends_on` 槽位，而生产者（`fake_openarm01_controller`、`fake_uvc_camera`）与核心节点未声明任何槽位，显示为 `(none)`。已解析的绑定按 `link_id` 排序，以 `instance_id@core_node` 显示所选生产者；多基数槽位按计划顺序列出全部绑定成员；空槽位（无论是未绑定任何成员的 `zero_or_more` 槽位，还是显式留空的 `zero_or_one` 槽位）均显示为 `(empty set)`。每个声明的生产者槽位（`depends_on.nodes` / `depends_on.contracts`）都必须要么完成绑定，要么（当清单声明了 `cardinality: "zero_or_one"` 时）显式声明为 [`vacant`](#links-optional)；只有 `zero_or_more` 槽位可以完全省略，若启动器遗漏其他任何槽位，将在校验阶段被拒绝（详见[依赖基数](/zh-hans/advanced_guides/topics/#dependency-cardinality)）。配对槽位和观察者槽位遵循相同规则：参与者槽位必须配对、观察者槽位必须链接，或者在清单声明为 `cardinality: "zero_or_one"` 时声明留空，除非其基数为 `zero_or_more`（此时省略即表示空集）。表格上方还会打印一行 `Slice of launch ...`，说明生成该节点栈的启动标识及其协调器。
+输出证实所有节点及其依赖关系均已加入节点栈。当有实例提供端点时，绑定表格下方还会紧跟一张 `Instance endpoints` 表格，每个 URL 占一行，并附带端点的 `KIND` 和 `LABEL`。`Instance bindings` 表格按实例细化了依赖连接：消费者（`fake_robot_brain`、`fake_video_reconstruction`）列出了其解析好的 `depends_on` 槽位，而生产者（`fake_openarm01_controller`、`fake_uvc_camera`）与核心节点未声明任何槽位，显示为 `(none)`。已解析的绑定按 `link_id` 排序，以 `instance_id@core_node` 显示所选生产者；多基数槽位按计划顺序列出全部绑定成员；空槽位（无论是未绑定任何成员的 `zero_or_more` 槽位，还是显式留空的 `zero_or_one` 槽位）均显示为 `(empty set)`。每个声明的生产者槽位（`depends_on.nodes` / `depends_on.contracts`）都必须要么完成绑定，要么（当清单声明了 `cardinality: "zero_or_one"` 时）显式声明为 [`vacant`](#links-optional)；只有 `zero_or_more` 槽位可以完全省略，若启动器遗漏其他任何槽位，将在校验阶段被拒绝（详见[依赖基数](/zh-hans/advanced_guides/topics/#dependency-cardinality)）。表格上方还会打印一行 `Slice of launch ...`，说明生成该节点栈的启动标识及其协调器。
 
 ## 实例属性 [#instance-attributes]
 
@@ -445,7 +445,7 @@ the join needs `TOOL_KEY`, and the launch of the stack did not hold it, or held 
 
 - `clock`：该实例读取的时间线（`wall` 或在 [`framework.clocks`](#clock-domains) 下声明的时钟域），默认为 `wall`。若该实例已被声明为某个时钟域的发布者，请省略此项。详见[系统时钟](/zh-hans/advanced_guides/system_clock/#clock-domains)。
 - `restart`：当实例自行退出或停止响应健康检查时守护进程的行为（`"never"`、`"on_failure"`、`"always"`，或 `{ policy, max_restarts }`）。会覆盖节点自身的 `framework.restart` 以及启动器根层级设置。详见[重启策略](#restart-policy)。
-- `topic_rates`：该实例发布各话题必须达到的速率，每个话题对应一条 `{ name, rate_hz }` 记录（对于契约话题或配对话题，还需附带其 `topics.emits` 条目的 `link_id`）。每条速率都会覆盖节点、契约或配对中原本的声明，实际速率低于该值时守护进程会将其标记告警。若为节点并不发布的话题设置速率，启动会直接拒绝。详见[声明话题速率](/zh-hans/advanced_guides/stack_topics/#declaring-the-rate-of-a-topic)。
+- `topic_rates`：该实例发布各话题必须达到的速率，每个话题对应一条 `{ name, rate_hz }` 记录（对于契约话题，还需附带其 `topics.emits` 条目的 `link_id`）。每条速率都会覆盖节点或契约中原本的声明，实际速率低于该值时守护进程会将其标记告警。若为节点并不发布的话题设置速率，启动会直接拒绝。详见[声明话题速率](/zh-hans/advanced_guides/stack_topics/#declaring-the-rate-of-a-topic)。
 
 `framework` 内出现未知键会立即导致校验失败。
 
@@ -457,9 +457,9 @@ the join needs `TOOL_KEY`, and the launch of the stack did not hold it, or held 
 
 连接节点声明的所有 `depends_on` 槽位，以 `link_id` 为键：
 
-- **生产者槽位**（`depends_on.nodes` / `depends_on.contracts`）：目标生产者实例 ID（`one` / `zero_or_one` 为单个字符串，`one_or_more` / `zero_or_more` 为数组）。[向生产者发送命令](/zh-hans/advanced_guides/two_way_contracts/)的槽位采用相同的链接方式；如果同一个生产者的两个写入方互斥，启动会被拒绝。
-- **配对参与者槽位**（`depends_on.pairings`）：对端实例 ID，写作 `"<peer>"`，当对端存在多个匹配槽位时写作 `"<peer>/<peer_link_id>"`（单值或数组，须与基数匹配）。
-- **观察者槽位**（`depends_on.pairing_observers`）：源实例 ID，写作 `"<source>"` 或 `"<source>/<source_link_id>"`（单值或数组，须与基数匹配，保留顺序）。
+- **目标**：生产者实例的 ID（`one` / `zero_or_one` 为单个值，`one_or_more` / `zero_or_more` 为数组）。对于契约槽位，如果实例在多个槽位上实现了该契约，还可以写作 `"<instance>/<slot>"`；如果要指向某个槽位的[多个命名端点之一](/zh-hans/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint)，则写作 `"<instance>/<slot>/<endpoint>"`。
+- **顺序**：多基数槽位保留其数组中的顺序。
+- **写入方**：[向生产者发送命令](/zh-hans/advanced_guides/two_way_contracts/)的槽位采用相同的链接方式。如果同一个生产者的两个写入方互斥，启动会被拒绝。
 
 **显式留空（Intentional vacancy）：** 若要有意将某个槽位留空，请写作 `{ vacant: "<reason>" }`。留空需要两端共同确认：
 
@@ -475,13 +475,11 @@ the join needs `TOOL_KEY`, and the launch of the stack did not hold it, or held 
     {
       instance_id: "rec_1",
       links: {
-        // Producer slots: `storage` is `one`, `cameras` is multi-cardinality.
+        // `storage` is `one`, `cameras` is multi-cardinality.
         storage: "disk_1",
         cameras: ["cam_left", "cam_right"],
-        // Participant slot: `/<peer_link_id>` disambiguates when the peer has several slots.
-        arm: "arm_1/limb",
-        // Observer slot: scalar or array matching cardinality.
-        watch: "ctrl_1",
+        // `/<slot>`: the backbone implements the contract once for each arm.
+        arm: "backbone_1/left_arm",
         // Deliberately empty `zero_or_one` slot with reason.
         gripper: { vacant: "bench rig: no gripper on this frame" },
       },
@@ -496,11 +494,11 @@ the join needs `TOOL_KEY`, and the launch of the stack did not hold it, or held 
 instances: [
   {
     instance_id: "backbone_governed",
-    links: { leader_left_arm: "commander_inst/left_arm" },
+    links: { collision_ctrl: "commander_inst" },
   },
   {
     instance_id: "backbone_monitor",
-    links: { leader_left_arm: { vacant: "monitor rig: nothing commands this backbone" } },
+    links: { collision_ctrl: { vacant: "monitor rig: nothing sets the governor of this backbone" } },
   },
 ]
 ```
@@ -587,7 +585,7 @@ interfaces: {
 
 启动器自身以及所选每个[片段](#fragments-splitting-a-launcher-across-files)中的时钟域声明会自动合并：完全一致的声明视为兼容，同一名称下出现两种不同声明则会被拒绝并同时列出两份文档；未被选中的片段不会产生任何影响。[副本](#copies)直接沿用节点栈所声明的时钟域名称进行绑定。
 
-每一条生产者绑定、配对和观察连接都要求两端实例读取同一个时钟，因此将不同时钟域上的两个实例相连的启动器会在启动前即被拒绝。详见[系统时钟](/zh-hans/advanced_guides/system_clock/#clock-domains)。
+每条链接所连接的两个实例都读取同一个时钟，因此将不同时钟域上的两个实例相连的启动器会在启动前即被拒绝。详见[系统时钟](/zh-hans/advanced_guides/system_clock/#clock-domains)。
 
 启动器的 `framework` 还可以设置 `restart`，作为未单独指定策略的实例和节点的默认重启策略；片段只能在实例条目或调整项的 `set_framework` 中设置重启策略，不能在片段根层级设置。
 
@@ -627,7 +625,7 @@ peppy node run wrist_camera:v1 -i wrist_cam_inst --restart on_failure --max-rest
 **重启行为说明：**
 
 - **仅在首次进入 `running` 后生效**：如果初次启动就失败，依然会导致 `peppy stack launch` 或 `peppy node run` 失败。
-- **保留相同的身份与连线**：每次重启都会以相同的 `instance_id`、参数、环境变量、时钟、核心节点、槽位、配对和观察绑定拉起新进程，消费者会自动继续接收消息。由于崩溃时不会运行关闭钩子，请确保在 `setup` 中先将硬件复位到安全状态再启用。
+- **保留相同的身份与连线**：每次重启都会以相同的 `instance_id`、参数、环境变量、时钟、核心节点和链接拉起新进程，消费者会自动继续接收消息。由于崩溃时不会运行关闭钩子，请确保在 `setup` 中先将硬件复位到安全状态再启用。
 - **指数退避**：初始等待时间为 **1 秒**，每次连续退出或启动失败后翻倍，上限为 **60 秒**。稳定运行达到 **2 分钟或以上**后，退避重置回 1 秒，尝试计数重置回 1。（对于健康检查触发的终止，运行时间仅计算至最后一次成功应答健康检查，从而确保反复卡死的节点依然会触发 `max_restarts` 上限。）
 - **日志与检查**：每次启动的进程拥有独立的运行日志（`<instance_id>_<timestamp>.log`），重启后的日志会注明尝试次数及上一份日志路径。`peppy stack list` 显示 `restarting` 状态和 `RESTARTS` 计数；`peppy node info` 显示尝试次数、上次退出原因及下次启动时间；`peppy stack resolve` 打印每个实例生效的策略及其来源。
 - **与其他命令的交互**：显式停止或替换命令（`peppy node stop`、`node remove`、`node add`、`stack reset`、`stack remove`、`stack launch` 及守护进程关闭）会取消待执行的重启。当某个重启正处于启动过程中时（就绪超时最长 10 分钟），该守护进程上的栈命令会返回 `busy`，并列出正在重启的实例及停止方法。`peppy node remove` 在停止实例期间会暂停待执行的重启；若某实例正在启动中，待其完成后重新运行 `peppy node remove <name>:<tag> --stop-instances`。`peppy stack join` 拒绝修改运行中实例的重启策略，也拒绝向处于 `restarting` 状态实例的槽位添加成员。
@@ -645,10 +643,10 @@ peppy node run wrist_camera:v1 -i wrist_cam_inst --restart on_failure --max-rest
 进入终态 `failed` 或 `finished` 的实例会保留在列表中，直到你清理或重新启动它。重新启动的方法取决于它最初是如何启动的：
 
 1. **通过 `peppy node run` 或 `peppy node add --run` 启动**：
-   先用 `peppy node stop <instance-id>` 清理旧实例，然后带着原本的标志和链接重新运行 `peppy node run <name>:<tag>`。（如果另一个运行中的对端实例曾通过它自己的 `--link` 与该实例配对，可在 `~/.peppy/logs/run/*.log` 中使用 `grep -l '⇌ [^ ]*/<instance-id>:' ~/.peppy/logs/run/*.log` 查出对应配对，再用 `--link LINK_ID@PEER_INSTANCE[/PEER_LINK]` 重新建立。）
+   先用 `peppy node stop <instance-id>` 清理旧实例，然后带着原本的标志和链接重新运行 `peppy node run <name>:<tag>`。
    ```sh
-   peppy node stop arm_1
-   peppy node run --instance-id arm_1 robot_arm:v1 --link controller@ctrl_1
+   peppy node stop ctrl_1
+   peppy node run --instance-id ctrl_1 arm_controller:v1 --link arm@arm_1
    ```
 2. **作为动态加入的副本的一部分启动**（在 `peppy stack list` 中列在某行 `Copy` 下，且该行*未*原样出现在 `Launch copies` 下）：
    先记下它的 `Copy` 行，然后在协调器上（或加上 `--core-node <coordinator>`）移除并重新加入该副本：
@@ -749,7 +747,7 @@ Error: Launch failed (attempt_failed): failed to build node arm:v1: build_cmd `c
 
 ## 跨多台机器运行单个启动器 [#running-one-launcher-across-several-machines]
 
-单个启动器可以横跨多台机器。它在 `core_nodes` 下声明具名占位符，每个实例通过 `core_node` 指定自己运行在哪个占位符上，然后在启动时通过 `peppy stack launch --place <core-node-link>@<core-node>` 将这些占位符绑定到真实硬件。生产者链接、配对和观察者连接均可跨机器工作，且消费者依然保证在其生产者之后启动。详见[联邦部署](/zh-hans/advanced_guides/federation/)。
+单个启动器可以横跨多台机器。它在 `core_nodes` 下声明具名占位符，每个实例通过 `core_node` 指定自己运行在哪个占位符上，然后在启动时通过 `peppy stack launch --place <core-node-link>@<core-node>` 将这些占位符绑定到真实硬件。链接可以跨机器工作，且消费者依然在其生产者之后启动。详见[联邦部署](/zh-hans/advanced_guides/federation/)。
 
 `core_nodes` 中的普通名称表示必填部署位置。如果希望某个实例默认运行在协调器上，仅在显式指定时才部署到其他机器，请将其链接声明为 `core_nodes: [{ optional: "recorder" }]` 并在实例上设置 `core_node: "recorder"`。传入 `--place recorder@cn-storage-box` 时，该实例运行在名为 `cn-storage-box` 的守护进程上；不传该标志时，启动输出会注明该链接默认落在了协调器上。
 
@@ -798,7 +796,7 @@ copy alpha: robot=openarm_sim  model=openarm_v2 (from file)  robot_commander=web
 
 ## 调整项 [#adjustments]
 
-一族节点栈往往不仅需要替换部署项：选中录制器时需要将其绑定到当前运行的控制端，选中 KER 主臂控制器时需要释放主干节点的关节槽位。**调整项**（adjustment）指定一个目标实例及对其执行的一项修改，每项修改都明确标示操作动词。片段本身只定义自己部署的实例，因此片段之间的跨模块连线属于启动器的职责，写在引用该片段的选项之下：
+一族节点栈往往不仅需要替换部署项：选中录制器时需要将其绑定到当前运行的控制端，选中 KER 主臂控制器时，主干节点就没有 governor 控制面板可用。**调整项**（adjustment）指定一个目标实例及对其执行的一项修改，每项修改都明确标示操作动词。片段本身只定义自己部署的实例，因此片段之间的跨模块连线属于启动器的职责，写在引用该片段的选项之下：
 
 ```json5
 components: [
@@ -827,7 +825,6 @@ components: [
             target: "backbone_inst",              // an instance the launcher's deployments define
             set_arguments: { upstream_mode: "joints" },
             set_links: { collision_ctrl: { vacant: "the KER never produces governor_control" } },
-            unset_links: ["leader_left_arm"],
           },
         ],
       },
@@ -977,6 +974,7 @@ options: {
 基数为 `zero_or_more` 或 `one_or_more` 的轴以**副本**（copies）形式运行，即同一选项的多个具名部署（例如共享同一仿真或机群栈的多台机器人）。
 
 - 副本片段中定义的每个实例都会自动加上 `<copy_name>_` 前缀（例如副本 `alpha` 中的 `backbone_inst` 会变成 `alpha_backbone_inst`）。副本内部实例之间的链接会随之自动加前缀；指向共享栈实例（例如 `simulation_inst`）的链接则保留无前缀的原始 ID。
+- 当副本中的链接指向共享栈实例的[命名端点](/zh-hans/advanced_guides/named_endpoints/#the-parts-of-a-robot)时，只需写出机器人的部件名称，Peppy 会在其前面加上副本名称：片段中的 `simulation_inst/rgb_cameras/wrist_left` 在副本 `alpha` 中就是 `simulation_inst/rgb_cameras/alpha.wrist_left`。如果某次 join 的链接指定了机器人并不具备的部件，该 join 会被拒绝并回滚，同时列出机器人实际具备的部件。
 - 无前缀的片段实例 ID 同时也是[单机器人 MCP 接口](/zh-hans/advanced_guides/mcp/#per-robot-surfaces)上的公开成员名（因此在片段中重命名它会影响 MCP 客户端传入的名称）。
 - **`zero_or_more`**：启动时允许 0 个或多个副本；你可以在启动时（`--join`）或运行时（`peppy stack join`）添加副本，并随时用 `peppy stack remove` 移除任意副本。
 - **`one_or_more`**：启动时要求至少有 1 个副本（在 `deployments` 中列出或通过 `--join` 传入），且禁止移除最后一个副本。
@@ -1048,7 +1046,7 @@ peppy stack join openarm_sim:delta@jetson-1 --with lerobot_recorder@cn-storage-b
 
 ### 将副本接入运行中的节点栈实例 [#wiring-copies-into-running-stack-instances]
 
-栈级实例（例如机群监控器或单机器人 MCP 服务器）可以声明基数为 `one_or_more` 或 `zero_or_more` 的生产者槽位或观察者槽位，然后由副本选项通过 `add_links` 将其自身实例动态接入：
+栈级实例（例如机群监控器或单机器人 MCP 服务器）可以声明一个 `one_or_more` 或 `zero_or_more` 槽位，再由副本选项通过 `add_links` 追加自身的实例，从而动态接纳新副本：
 
 ```json5
 // In the monitor's peppy.json5
@@ -1076,14 +1074,13 @@ peppy stack remove alpha              # [bravo_backbone_inst]
 
 副本（包括文件列出的副本与动态加入的副本）与栈级实例交互的规则如下：
 
-- **join 允许对运行中栈级实例执行的变更**：仅限于（1）向 `one_or_more` / `zero_or_more` 生产者槽位或观察者槽位追加副本自身的实例；或（2）配对接入一个声明为留空的 `zero_or_one` 配对槽位（通过 `unset_links` 解除留空，`stack remove` 时自动恢复留空）。任何其他针对运行中栈级实例的修改（如更改参数或重启策略）均会被拒绝。
-- **解除留空**：副本只有在自身的某个实例实际配对接入该槽位（`<instance>/<slot>` 或 `<instance>`）时，才能用 `unset_links` 解除栈级槽位的留空状态，后续每个解除该槽位留空的副本也须如此。如果解除留空却未配对任何实例，会在副本启动前被拒绝。
+- **join 允许对运行中栈级实例执行的变更**：仅限于向 `one_or_more` / `zero_or_more` 槽位追加成员，可以是副本自身的实例，也可以是某个栈级实例为该副本提供的[命名端点](/zh-hans/advanced_guides/named_endpoints/#the-parts-of-a-robot)（例如为副本 `alpha` 提供的 `simulation_inst/rgb_cameras/alpha.chest`）。`peppy stack remove` 只会移除该副本所添加的成员。任何其他针对运行中栈级实例的修改（如更改参数或重启策略）均会被拒绝。
 - **副本中的守护进程范围**：副本条目和副本调整项均不可声明或修改 `daemon_scopes`。副本内的实例应在部署它的片段中自行声明，且副本节点无需权限范围即可读取机群信息（详见 [`daemon_scopes`](#daemon_scopes-optional)）。
 - **快照与版本固定**：一次启动会快照其启动器、片段文件以及解析后的节点版本固定信息。后续的 join 会基于该快照进行组合，在已经运行对应节点的机器上直接复用现有节点。（如需让启动器文件的修改生效，请重新启动节点栈；协调器重启后也需重新启动一次节点栈才能接受新的 join。）
 
 ### `stack remove` 和 `stack list` 如何处理副本 [#how-stack-remove-and-stack-list-work-with-copies]
 
-- **`peppy stack remove NAME`** 会跨该副本涉及的所有机器，按启动顺序的逆序逐个停止其实例（逐行打印停止信息），将其成员从动态集合中移除，并恢复它曾占用的留空配对槽位。
+- **`peppy stack remove NAME`** 会跨该副本涉及的所有机器，按启动顺序的逆序逐个停止其实例（逐行打印停止信息），并将其成员从动态集合中移除。
   - **拒绝条件**：如果移除该副本会导致某个 `one_or_more` 槽位变空、移除 `one_or_more` 轴的最后一个副本，或破坏另一个副本指向它的链接，移除操作会被拒绝。
   - **离线或已重置的机器**：如果某台机器已被重置，则跳过停止步骤；如果某台机器离线，移除会跳过该机器并发出警告，列出其上残留的实例（待该机器恢复在线后用 `peppy stack reset` 清理）。如果停止过程中发生失败，副本会保留在列表中以便你重试 `peppy stack remove`。
   - **失败的 join**：会停止本次已启动的所有实例，移除新添加的节点，保持其余节点栈继续运行。
@@ -1097,21 +1094,23 @@ peppy stack remove alpha              # [bravo_backbone_inst]
 peppy stack resolve physical --join so101:alpha --with xr_commander,alpha.robot_commander=none,alpha.lerobot_recorder
 ```
 
+报告中包含以下内容（节选）：
+
 ```
-components: robot_control=(off)  stack_commander=xr_commander
-copy alpha: robot=so101  robot_commander=none  recorder=lerobot_recorder  camera_rig=(off)
+components: robot_control=(off)  stack_commander=xr_commander  workflow_control=workflow_control (from file)
+copy alpha: robot=so101  robot_commander=none  recorder=lerobot_recorder  camera_rig=(off)  motion_planner=(off)
 adjustments applied:
   alpha_backbone_inst.arguments.upstream_mode: "joints" -> "pose"  (so101/fragments/so101.json5)
-  alpha_backbone_inst.links.leader_pose: {"vacant":"upstream_mode joints: arm commands arrive on the joint slot"} -> "headset_inst/right_arm"  (so101/fragments/so101.json5)
+  headset_inst.links.right_arm: + alpha_backbone_inst/leader_pose  (physical.json5, option `robot.so101`, copy `alpha`)
   headset_inst.links.recorder: + alpha_recorder_inst  (physical.json5, option `robot.so101`, copy `alpha`)
   alpha_recorder_inst.arguments.robot_type: (absent) -> "so101"  (physical.json5, option `robot.so101`)
 adjustments skipped:
-  alpha_backbone_inst: guard robot_commander=so101_leader is not met  (so101/fragments/so101.json5)
+  robot_control_inst: target is not in this selection  (physical.json5, option `robot.so101`, copy `alpha`)
   headset_inst: guard camera_rig=cameras robot_commander=none stack_commander=xr_commander is not met  (physical.json5, option `robot.so101`, copy `alpha`)
 headset_inst: clock `wall`, restart on_failure (default)
 alpha_backbone_inst: clock `wall`, restart on_failure (default)
 alpha_recorder_inst: clock `wall`, restart on_failure (default)
-link rules hold: slot keys, vacancies, pairing coverage, observation sources and clock agreement checked over 5 node manifest(s)
+link rules hold: slot keys, vacancies, bindings, writers and clock agreement checked over 8 node manifest(s)
 ```
 
 该报告会离线（读取 `~/.peppy/cache/`）检查以下五项内容：
@@ -1120,7 +1119,7 @@ link rules hold: slot keys, vacancies, pairing coverage, observation sources and
 2. **时钟与重启策略**：每个实例生效的时钟域和重启策略（含来源层级）。
 3. **守护进程权限范围**：校验暴露部署项及已缓存节点的 [`daemon_scopes`](#daemon_scopes-optional)（注明被跳过的未缓存节点清单）。
 4. **启动变量**：列出每一个必填的 [`env_from_launch`](#env_from_launch-optional) 变量（``launch variables: the launch needs `A` from the shell that launches: ...``）与每一个可选变量（``launch variables: the launch takes `B` from the shell that launches when that shell holds it: ...``），同时标出接收各变量的全部实例（包括 `robot_membership` 作用域允许加入的副本），并标示任何带有启动变量却被部署在非协调器机器上的实例：包含必填变量的实例会被启动拒绝；只包含可选变量的实例会在目标机器上启动，但只会收到该机器的守护进程在 [`launch_variables_from_environment`](/zh-hans/advanced_guides/daemon_config/#launch_variables_from_environment-launch-variables-this-daemon-holds) 中持有的那些可选变量。该命令既不读取环境变量，也不访问任何守护进程，因此绝不会因缺少变量值而报错，也不会列出守护进程所持有的变量。
-5. **连线规则**：读取已缓存的节点清单，校验槽位键、留空声明、配对覆盖度、观察源与时钟一致性（如果缓存中缺少某个清单会跳过并提示；运行 `peppy repo refresh` 可填充缓存）。契约实现匹配仍仅在真正启动时检查。
+5. **连线规则**：读取已缓存的节点清单，校验槽位键、留空声明、绑定、写入方与时钟一致性（如果缓存中缺少某个清单会跳过并提示；运行 `peppy repo refresh` 可填充缓存）。该报告不会检查是否存在使实例[循环调用彼此](/zh-hans/advanced_guides/contract_implementation/#caller-driven-cycles-are-rejected)的链接：这类链接由启动过程拒绝。
 
 由于 stdout 输出的是合法的扁平 `launcher/v1` 文件，你可以将其重定向保存、手动修改并直接启动（包含 `robot_membership` 作用域的启动器除外，这类启动器依赖动态副本轴，除非移除该实例，否则无法以扁平形式运行）。通过 `@machine` 部署的副本子组件会在扁平文件中展开到其副本对应的 `core_nodes` 链接上。
 

@@ -173,7 +173,7 @@ robot.withdraw().await;
   </TabItem>
 </Tabs>
 
-`None` stands for a robot outside any copy, whose endpoints have the name of the part alone.
+In a node that runs outside any copy, `None` stands for a robot outside any copy, whose endpoints have the name of the part alone. In a node that belongs to a copy itself, `None` stands for that copy, so its endpoints are named `<copy>.<part>`: in the copy `alpha`, `open_endpoints(None, ...)` with the part `left` at the slot `cameras` opens `cameras/alpha.left`.
 
 The fragment of the robot names the part, and Peppy puts the name of the copy before it, as it does for the instance ids of the copy:
 

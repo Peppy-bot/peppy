@@ -14,7 +14,7 @@ sidebar:
 - **直接**依赖（`depends_on.nodes`），用细箭头 `→` 表示；以及
 - 通过**契约实现**解析的依赖（`depends_on.contracts` 匹配生产者的 `manifest.implements`），用粗箭头 `➔` 表示。参见[契约实现](/zh-hans/advanced_guides/contract_implementation/)。
 
-由[配对或观察者槽位](/zh-hans/advanced_guides/two_way_contracts/)（`depends_on.pairings` / `depends_on.pairing_observers`）支撑的主题不会纳入基准测试，这些边不会生成表格行。
+每一行对应节点通过其某个 `depends_on` 槽位消费的一个接口。节点通过[双向契约](/zh-hans/advanced_guides/two_way_contracts/)的槽位发布的命令不会生成表格行。
 
 报告仅涵盖单个守护进程所承载的那部分栈：基准测试目标会发送给单个守护进程，并只枚举它自己的节点栈。在联邦式启动中，请通过全局 `--core-node <name>` 标志分别指定各参与节点来逐台测试。
 

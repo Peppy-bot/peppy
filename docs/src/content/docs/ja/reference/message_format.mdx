@@ -6,7 +6,7 @@ sidebar:
 ---
 
 `message_format` は、[トピック](/ja/advanced_guides/topics/)、[サービス](/ja/advanced_guides/services/)、[アクション](/ja/advanced_guides/actions/)を通じてノード間でやり取りされるメッセージの構造を定義します。
-これはフィールド名とスキーマ型のマップです。ネイティブインターフェースのエントリは `peppy.json5` 内にインラインで宣言します。一方、コントラクトやペアリングのドキュメントを指す `link_id` を持つエントリはそのドキュメントから同じ構文で定義された構造を引き継ぐため、そのようなエントリにインラインの `message_format` を記述するとパース時に拒否されます。ただし、`refine` ブロックを使ってドキュメント側で汎用長とされた配列の長さを固定することはできます。詳しくは[コントラクトの汎用配列を絞り込む](/ja/advanced_guides/contract_implementation/#refining-the-contracts-generic-arrays)を参照してください。
+これはフィールド名とスキーマ型のマップです。ネイティブインターフェースのエントリは `peppy.json5` 内にインラインで宣言します。一方、コントラクトのドキュメントを指す `link_id` を持つエントリはそのドキュメントから同じ構文で定義された構造を引き継ぐため、そのようなエントリにインラインの `message_format` を記述するとパース時に拒否されます。ただし、`refine` ブロックを使ってドキュメント側で汎用長とされた配列の長さを固定することはできます。詳しくは[コントラクトの汎用配列を絞り込む](/ja/advanced_guides/contract_implementation/#refining-the-contracts-generic-arrays)を参照してください。
 
 ```json5
 message_format: {

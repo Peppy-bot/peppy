@@ -32,12 +32,12 @@ sidebar:
 
 契约通过 `marks: ["moves_robot"]` 标记所有会移动机器人或改变物理设备状态的成员（参见[标记](/zh-hans/advanced_guides/contract_implementation/#marks)）。每个 MCP 服务器、`peppy node call` 以及租约持有者在调用带有该标记的成员之前，都会先调用 `check_move`。下游的技能节点或驱动节点本身不会重复校验租约，因为上游调用方已经完成校验；机器人自身节点则从 `changes` 中读取每次停机事件。
 
-`check_move` 接受 `instance`（目标实例 ID）或 `robot`（机器人名称，供直接流式控制的客户端使用），与所有读取机群信息的成员一样，任意发送方无需作用域均可调用。它返回当前的机群 `revision` 以及可选的 `refusal`：
+`check_move` 接受 `instance`（本次调用的目标，写法与[链接目标](/zh-hans/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint)相同）或 `robot`（机器人名称，供直接流式控制的客户端使用），与所有读取机群信息的成员一样，任意发送方无需作用域均可调用。它返回当前的机群 `revision` 以及可选的 `refusal`：
 
 | 机群状态 | `check_move` 结果 |
 | --- | --- |
 | 节点栈处于停机状态 | 以 `halted` 拒绝（即使目标实例不在任何副本内）。 |
-| 实例不在任何副本内 | 允许。 |
+| 实例不在任何副本内，且所调用的端点不属于任何副本 | 允许。 |
 | 机器人租约处于 `open` 状态 | 允许任意客户端。 |
 | 机器人正由当前调用方租用 | 允许。 |
 | 机器人正由其他客户端租用 | 以 `leased` 拒绝（列出持有者与租约名称）。 |
@@ -50,7 +50,7 @@ sidebar:
 - **节点栈元数据**：`version`（Peppy 发行标签或 `unknown`）、`core_node`（协调器）、`launcher`、`halted`、`halted_by`。
 - **`robots`**（按名称排序）：`name`、`option`、`core_node`、`kind`（全部实例读取仿真时钟时为 `simulated`，否则为 `physical`）、`clock`、`software`（跨所有机器的每个实例进程均在运行时为 `running`，否则为 `stopped`）、`robot_commander`（副本在带有 `role: "robot_commander"` 标记的启动器轴上所选的选项，它绕过租约直接驱动机器人；节点栈停机期间由机器人主干节点保持机器人静止）、`instances`（片段 `name`、运行时 `instance` ID、`core_node`、`node`、`node_tag`）以及 `contracts`（`name`、`tag`、`sha256`、`instances`）。
 - **`leases`**（按机器人排序）：`robot`、`holder` + `holder_core_node`、`name`、`open`、可选的 `giver` + `giver_core_node`（经由 `offer` 转交时存在）以及可选的 `receiver` + `receiver_core_node`（存在待接受的转交提议时存在）。
-- **`options`、`documents`、`nodes`**：可通过 `robot_membership` 加入的选项/特性、固定的契约文档，以及跨所有机器的全部启动节点与提交信息。
+- **`options`、`documents`、`nodes`**：可通过 `robot_membership` 加入的选项/特性、固定的契约文档，以及跨所有机器的全部启动节点与提交信息。每个节点都会列出自己的 `endpoints`：每个实现槽位 `slot` 的 `link_id`，以及该槽位所提供契约的 `contract` 和 `contract_tag`。客户端在列表中找到某个实例后，即可以 [`<instance>/<slot>`](/zh-hans/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint) 的形式，在对应槽位上寻址该实例的契约。提供[命名端点](/zh-hans/advanced_guides/named_endpoints/)的槽位不会列出，因为其端点会在实例运行期间动态出现和消失。
 
 `contract(name, tag, sha256)` 返回固定的原始契约 JSON5 文档（未知时以 `rejected` 拒绝），方便客户端借助[编解码器 API](/zh-hans/advanced_guides/codec_api/#parse-a-contract)解析模式和描述。
 

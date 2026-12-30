@@ -1,0 +1,247 @@
+---
+title: 命名端点
+description: 让一个节点提供同一契约的多个设备，例如相机支架上的各台相机，或仿真器中每台机器人的各个肢体，每个设备都有一个可供链接指向的名称
+sidebar:
+  order: 7
+---
+
+import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
+import rigCamera from '../../guides/snippets/contracts/rig_camera/peppy.json5?raw';
+import cameraRigPythonConfig from '../../guides/snippets/python/camera_rig/peppy.json5?raw';
+import cameraRigRustConfig from '../../guides/snippets/rust/camera_rig/peppy.json5?raw';
+import cameraRigPython from '../../guides/snippets/python/camera_rig/src/camera_rig/__main__.py?raw';
+import cameraRigRust from '../../guides/snippets/rust/camera_rig/src/main.rs?raw';
+import cameraViewerPythonConfig from '../../guides/snippets/python/camera_viewer/peppy.json5?raw';
+import cameraViewerRustConfig from '../../guides/snippets/rust/camera_viewer/peppy.json5?raw';
+import cameraViewerPython from '../../guides/snippets/python/camera_viewer/src/camera_viewer/__main__.py?raw';
+import cameraViewerRust from '../../guides/snippets/rust/camera_viewer/src/main.rs?raw';
+
+实现[契约](/zh-hans/advanced_guides/contract_implementation/)的节点会在一个**端点**上提供该契约：消费者链接到端点，从中读取数据、向它发起调用并[向它写入](/zh-hans/advanced_guides/two_way_contracts/)。大多数节点只驱动一个设备，并为 `implements` 的每个条目提供一个端点。有些进程则会驱动多个同类设备：例如两侧各有一台相机的支架，或同时承载多台机器人的仿真器，其中每台机器人都有自己的相机和肢体。这样的节点会**在一个槽位上提供多个端点，每个端点各有名称**。
+
+每个命名端点都是一个独立的设备。它的主题、服务、动作和[写入权](/zh-hans/advanced_guides/two_way_contracts/)都与其他端点相互隔离，一个端点的消费者不会收到另一个端点的任何内容。
+
+## 链接如何指定端点 [#how-a-link-names-an-endpoint]
+
+无论在启动器中还是在命令行上，链接目标最多由三部分组成：
+
+| 目标 | 指定的对象 |
+| --- | --- |
+| `<instance>` | 实例。如果该实例只有一个槽位符合要求，Peppy 会自动找到它。 |
+| `<instance>/<slot>` | 实例的一个 `implements` 槽位，以其 `link_id` 指定。 |
+| `<instance>/<slot>/<endpoint>` | 提供多个端点的槽位上的一个命名端点。 |
+
+```json5
+links: {
+  rear_camera: "camera_rig_1/cameras/left",
+  cameras: ["camera_rig_1/cameras/left", "camera_rig_1/cameras/right"],
+}
+```
+
+```sh
+peppy node run --link cameras@camera_rig_1/cameras/left --link cameras@camera_rig_1/cameras/right camera_viewer:v1
+```
+
+如果实例在两个槽位上实现了该契约，目标就必须指定槽位；如果槽位提供的是命名端点，目标还必须指定端点。缺少其中任何一部分的目标都会被拒绝，并列出符合要求的槽位：
+
+```text
+link `cameras` on instance `viewer_1`: target `camera_rig_1` names no endpoint, and the contract is offered as named endpoints at: `cameras`. Write `<instance>/<slot>/<endpoint>`
+```
+
+## 提供多个端点 [#offer-several-endpoints]
+
+`implements` 条目上的 `cardinality` 说明该槽位提供多少个端点：
+
+| `cardinality` | 槽位提供的端点 |
+| --- | --- |
+| `"one"`（默认） | 一个没有名称的端点。只要实例在运行，它就存在。 |
+| `"one_or_more"` | 命名端点，节点运行期间至少有一个。 |
+| `"zero_or_more"` | 命名端点，也可以一个都没有，例如第一台机器人接入之前的仿真器。 |
+
+契约本身对此不作任何说明。下面这份契约描述的是单台相机：
+
+<Code code={rigCamera} lang="json5" title="contracts/rig_camera/peppy.json5" />
+
+`camera_rig` 为它的每台相机各提供一次该契约：
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={cameraRigPythonConfig} lang="json5" title="camera_rig/peppy.json5" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={cameraRigRustConfig} lang="json5" title="camera_rig/peppy.json5" />
+  </TabItem>
+</Tabs>
+
+节点在运行期间为自己的端点命名，因为只有它知道自己找到了哪些设备。`open_endpoints` 会打开一**组**端点。此后，该槽位的每个生成函数除了 `node_runner` 之外，还会接收所针对的端点：
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={cameraRigPython} lang="python" title="src/camera_rig/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={cameraRigRust} lang="rust" title="src/main.rs" />
+  </TabItem>
+</Tabs>
+
+一个端点组有三个步骤：
+
+1. **打开**端点组，并给出每个槽位上的名称。此时端点已经存在，节点可以在这些端点上声明发布器，并提供服务和动作。但还没有任何消费者能访问它们。
+2. 一切就绪后**提供**端点组。`offer` 返回时，等待其中某个端点的链接均已就绪，此前等待的写入方也已获得自己的轮次。
+3. 设备离开后**撤回**端点组。`withdraw` 返回时，这些端点的发布器和服务均已关闭，每个正在运行的目标都已收到取消请求，写入方的任何命令也不会再产生效果。在已撤回的端点上发布消息会失败，在 Rust 中报 `Error::EndpointWithdrawn`，在 Python 中报 `EndpointWithdrawn`。从此刻起，可以再次打开相同的名称，它们会成为新的端点：先前端点的任何内容都不会到达新端点的消费者。
+
+只要节点仍在提供这些端点，就要一直持有该端点组：端点组一旦被丢弃（drop），就会被撤回。进程停止或崩溃时，它的端点也随之结束。
+
+### 仅在有消费者链接时工作 [#work-only-while-a-consumer-is-linked]
+
+`watch_links` 会告知设备是否有消费者链接到它的某个端点，并通报每次变化：第一条链接到来时，以及最后一条链接离开时。这样，没有人读取的相机就不会产生任何开销，而第一个读取方出现后很快就能收到第一帧：
+
+<Tabs>
+  <TabItem label="Python">
+```python
+links = camera.watch_links()
+while not links.is_linked():
+    await links.changed()
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+let mut links = camera.watch_links();
+while !links.is_linked() {
+    links.changed().await;
+}
+```
+  </TabItem>
+</Tabs>
+
+链接从消费者启动时开始计入，直到消费者结束，无论它是读取、调用还是写入。只提供一个端点的槽位可以通过 `node_runner.device_endpoint("<link_id>")` 获取同样的信息。
+
+## 消费命名端点 [#consume-named-endpoints]
+
+消费者无需任何特殊处理。它像声明其他槽位一样声明该槽位，由启动器决定它链接到什么。生成的代码随每条消息给出的生产者是完整地址，其中包含端点，因此同一个实例的两台相机就是两个生产者：
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={cameraViewerPythonConfig} lang="json5" title="camera_viewer/peppy.json5" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={cameraViewerRustConfig} lang="json5" title="camera_viewer/peppy.json5" />
+  </TabItem>
+</Tabs>
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={cameraViewerPython} lang="python" title="src/camera_viewer/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={cameraViewerRust} lang="rust" title="src/main.rs" />
+  </TabItem>
+</Tabs>
+
+```text
+camera_rig_1/cameras/left exposes 0.02 s
+camera_rig_1/cameras/right exposes 0.01 s
+```
+
+请将生产者作为一个整体进行比较，并用它作为映射的键。仅凭实例 ID 无法区分同一支架上的各台相机。`endpoint` 会给出名称的各个组成部分：`slot`、`part` 和 `copy`。
+
+## 机器人的部件 [#the-parts-of-a-robot]
+
+仿真器所承载的机器人会在它运行期间加入和离开，每台机器人都有自己的部件。机器人的端点以其[副本](/zh-hans/guides/launch_files/#copies)和部件命名：`alpha.wrist_left` 就是副本 `alpha` 的部件 `wrist_left`。仿真器为每台机器人打开一个端点组，并传入副本的名称：
+
+<Tabs>
+  <TabItem label="Python">
+```python
+robot = node_runner.open_endpoints("alpha", {"cameras": ["wrist_left", "chest"], "lidars": ["base"]})
+# ... serve each endpoint ...
+await robot.offer()
+# ... until the robot leaves ...
+await robot.withdraw()
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+let parts = BTreeMap::from([
+    ("cameras".to_owned(), vec!["wrist_left".to_owned(), "chest".to_owned()]),
+    ("lidars".to_owned(), vec!["base".to_owned()]),
+]);
+let robot = node_runner.open_endpoints(Some("alpha"), &parts)?;
+// ... serve each endpoint ...
+robot.offer().await?;
+// ... until the robot leaves ...
+robot.withdraw().await;
+```
+  </TabItem>
+</Tabs>
+
+在不属于任何副本的节点中，`None` 表示不属于任何副本的机器人，其端点只以部件名称命名。在自身属于某个副本的节点中，`None` 表示该副本，因此其端点命名为 `<copy>.<part>`：在副本 `alpha` 中，以槽位 `cameras` 上的部件 `left` 调用 `open_endpoints(None, ...)`，打开的是 `cameras/alpha.left`。
+
+机器人的片段只写部件名称，Peppy 会在其前面加上副本的名称，与它对副本中实例 ID 的处理方式相同：
+
+```json5
+// openarm/fragments/cameras.json5: runs once in each copy of the robot
+deployments: [
+  {
+    source: { name: "sim_rgb_camera", tag: "v1" },
+    instances: [
+      // In the copy `alpha`, this is `alpha_wrist_left`, linked to
+      // `simulation_inst/rgb_cameras/alpha.wrist_left`.
+      { instance_id: "wrist_left", links: { simulation: "simulation_inst/rgb_cameras/wrist_left" } },
+    ],
+  },
+],
+```
+
+在副本之外，目标会按原文使用，因此节点栈中观察某一台机器人的节点需要写明该机器人：`simulation_inst/rgb_cameras/alpha.wrist_left`。就[机群租约](/zh-hans/advanced_guides/fleet/)而言，副本的端点同样属于其机器人，无论由哪个实例提供。
+
+### 链接可以等待其端点 [#a-link-can-wait-for-its-endpoint]
+
+指向命名端点的链接在其消费者启动时建立，无论该端点是否已经存在。设备提供该端点后，链接即**就绪**；设备撤回该端点后，链接会再次等待。等待中的链接不会阻碍任何一方：消费者照常启动，只是它的槽位没有消息，它的调用也得不到应答。在此期间，该实例处于 `not_ready` 状态，`peppy stack list` 会说明它在等待什么：
+
+```text
+Links not ready
+  viewer_1
+    camera: `alpha` is not attached to `simulation_inst` yet
+```
+
+如果指定了机器人并不具备的部件，那就是一个错误，等待也无法解决。机器人接入后这一错误就会显现，因为此时仿真器会提供该机器人的所有部件：
+
+- **如果错误出现在加入的机器人或本次启动中**，整个加入或启动操作都会被拒绝并回滚。仿真器中的其他机器人继续运行：
+
+  ```text
+  these links name an endpoint that their device does not offer:
+    `alpha_wrist_left.links.simulation`: `simulation_inst` offers no `wrist_lefft` at `rgb_cameras` for `alpha`: it offers `chest`, `wrist_left`
+  ```
+- **如果错误出现在机器人之外的读取方中**，则只有该读取方受影响：它会保持 `not_ready` 状态并附带原因，机器人则正常加入。
+
+## 在两个槽位上实现同一契约 [#one-contract-at-two-slots]
+
+如果多个设备在节点代码中的角色或结构不同，例如一台广角相机和一台近景相机的画面尺寸不同，节点也可以在 `implements` 的多个条目中实现同一契约，每个条目使用各自的 `link_id`。每个条目都要列出契约的所有成员，并拥有各自的模块和各自的[细化](/zh-hans/advanced_guides/contract_implementation/#refining-the-contracts-generic-arrays)：
+
+```json5
+implements: [
+  { name: "limb_motion", tag: "v1", link_id: "left_arm" },
+  { name: "limb_motion", tag: "v1", link_id: "right_arm" },
+],
+```
+
+在链接中指定槽位：`backbone_inst/left_arm`。两种方式的选择很简单：节点清单已知的每个角色各声明一个槽位，只有运行中的节点才知道的设备则使用命名端点。
+
+## 在命令行上 [#on-the-command-line]
+
+`peppy node describe` 会列出槽位当前提供的端点。`peppy node call`、`peppy node echo` 和 `peppy node free` 接受与链接相同的三段式目标：
+
+```sh
+$ peppy node describe camera_rig_1
+...
+Contract rig_camera:v1 through slot `cameras` (sha256: 3409…4e14)
+  One camera: a stream of its frames, and a service that sets its exposure.
+  Endpoints: `left`, `right`
+...
+$ peppy node echo camera_rig_1/cameras/left frames
+$ peppy node call camera_rig_1/cameras/left set_exposure --set seconds=0.02
+{"outcome":"completed","response":{}}
+```
+
+## 测试带有命名端点的节点 [#test-a-node-with-named-endpoints]
+
+[测试框架](/zh-hans/advanced_guides/testing/#named-endpoints)可以将读取方或写入方链接到待测节点的某个端点，也可以为消费者模拟同一生产者的多个端点。

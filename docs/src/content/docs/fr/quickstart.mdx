@@ -54,7 +54,7 @@ Cette seule commande ajoute, compile et démarre quatre instances de nœuds dans
 
 - **Simulation MuJoCo** : exécute la physique et effectue le rendu du monde simulé.
 - **Initialiseur du robot** : crée le modèle OpenArm v2 dans la simulation et signale qu'il est prêt une fois tous les membres chargés.
-- **Backbone** : coordonne les deux bras et appaire chaque bras et chaque pince avec la simulation.
+- **Backbone** : coordonne les deux bras et se connecte à chaque bras et à chaque pince de la simulation, pour les commander et lire leur état mesuré.
 - **Panneau de contrôle web** : sert l'interface web permettant de piloter le robot.
 
 `alpha` est le nom de cette copie du robot et préfixe ses identifiants d'instance (par exemple `alpha_backbone_inst`). Lorsque la pile est prête, la commande affiche `Launch complete` et rend la main. Remplacer la pile est le comportement par défaut de `launch` ; utilisez ensuite `peppy stack join` pour ajouter d'autres [copies](/fr/guides/launch_files/#copies) à la pile en cours d'exécution.

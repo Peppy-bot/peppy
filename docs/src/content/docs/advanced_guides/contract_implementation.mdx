@@ -527,7 +527,7 @@ Then the launcher binds each slot to its producer instance:
 
 The three bindings feed the three slots, and the consumer receives the streams through the generated `video_stream` modules under the `front`, `back_left`, and `back_right` slots. A fourth camera launched without a slot of its own would reach no consumer at all: only bound producers feed a slot.
 
-Inside the consumer, every consumed-topic API returns the **producer's full `(core_node, instance_id)` identity** alongside the message payload. The consumer never hard-codes the launcher's instance ids; it just uses the returned identity as a runtime key to keep per-producer state (latest frame, frame count, last-seen timestamp, etc.) when merging its slots into one aggregate, so the launcher can re-point a slot at a different implementing instance with no consumer code change.
+Inside the consumer, every consumed-topic API returns the **producer's full identity**, a `ProducerRef`, alongside the message payload. For a contract slot it carries the `core_node`, the `instance_id` and the `endpoint`: the `implements` slot of the instance, with the [named endpoint](/advanced_guides/named_endpoints/) when the slot offers several. Two endpoints of one instance are two producers. The consumer never hard-codes the launcher's instance ids; it just uses the returned identity as a runtime key to keep per-producer state (latest frame, frame count, last-seen timestamp, etc.) when merging its slots into one aggregate, so the launcher can re-point a slot at a different implementing instance with no consumer code change.
 
 <Tabs>
   <TabItem label="Python">
@@ -543,8 +543,8 @@ Inside the consumer, every consumed-topic API returns the **producer's full `(co
 
     async def pump(subscription):
         async for producer, frame in subscription:
-            # Key by the returned ProducerRef (its full core_node/instance_id
-            # identity); do not compare against a hard-coded name.
+            # Key by the whole returned ProducerRef (core_node, instance_id and
+            # endpoint); do not compare against a hard-coded name.
             frames_by_producer[producer] = frame
             reconstruct(frames_by_producer)
 
@@ -587,7 +587,7 @@ Inside the consumer, every consumed-topic API returns the **producer's full `(co
   </TabItem>
 </Tabs>
 
-The same applies when the producers are a mix of node identities, as long as each implements `depth_camera:v1`: a launcher can bind `front` to a `realsense_d405:v1` instance and `back_left` to a `zed_2i:v1` instance, since the matching predicate is the implements claim, not node identity. The `(core_node, instance_id)` identity returned with each message still pinpoints the exact producer, regardless of which node implementation it came from.
+The same applies when the producers are a mix of node identities, as long as each implements `depth_camera:v1`: a launcher can bind `front` to a `realsense_d405:v1` instance and `back_left` to a `zed_2i:v1` instance, since the matching predicate is the implements claim, not node identity. The `ProducerRef` returned with each message, with its `endpoint`, still pinpoints the exact producer, regardless of which node implementation it came from.
 
 ## sha256 pinning
 

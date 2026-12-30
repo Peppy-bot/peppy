@@ -8,29 +8,30 @@ sidebar:
 세 가지 CLI 명령을 사용하면 코드를 따로 작성하지 않고도 터미널이나 스크립트에서 실행 중인 노드 인스턴스를 직접 검사하고 상호 작용할 수 있습니다.
 
 - `peppy node describe <instance>`: 모든 인터페이스, 설명, 메시지 형식을 출력합니다.
-- `peppy node call <instance> <member>`: 서비스나 액션을 호출하고 구조화된 종료 코드와 함께 JSON 출력을 반환합니다.
-- `peppy node echo <instance> <topic>`: Ctrl+C를 누를 때까지 토픽 메시지를 JSON 라인 형식으로 스트리밍합니다.
+- `peppy node call <target> <member>`: 서비스나 액션을 호출하고 구조화된 종료 코드와 함께 JSON 출력을 반환합니다.
+- `peppy node echo <target> <topic>`: Ctrl+C를 누를 때까지 토픽 메시지를 JSON 라인 형식으로 스트리밍합니다.
+
+`<target>`은 [링크 대상](/ko/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint)과 같은 형식으로 작성합니다. 인스턴스 ID만 쓰거나, `backbone_inst/left_arm`처럼 인스턴스 ID 뒤에 `implements` 슬롯 하나를 붙이거나, `camera_rig_1/cameras/left`처럼 슬롯의 이름 있는 엔드포인트(named endpoint) 하나까지 지정할 수 있습니다. 멤버가 여러 슬롯에 있거나 해당 슬롯이 이름 있는 엔드포인트를 제공하는 경우가 아니라면 인스턴스 ID만으로 충분합니다. 인스턴스 ID만으로 부족한 경우에는 선택할 수 있는 슬롯과 엔드포인트가 오류 메시지에 표시됩니다.
 
 로컬 데몬 대신 원격 데몬을 대상으로 하려면 `--core-node <name>`을 전달하세요.
 
 ## 명령어가 읽는 정보 [#what-the-commands-read]
 
-이 명령들은 디스크의 소스 파일이 아니라, 노드가 추가될 때 데몬이 저장한 **고정된 문서(pinned documents)**를 읽습니다.
+이 명령들은 디스크의 소스 파일이 아니라, 노드가 추가될 때 데몬이 저장한 **고정된 문서**(pinned documents)를 읽습니다.
 
 - 노드의 `peppy.json5` 매니페스트(`refine` 배열 길이 재정의 포함).
-- 해당 매니페스트가 참조하는 모든 컨트랙트 및 페어링 문서(코드 생성 시 사용된 것과 완전히 동일한 바이트, `name`, `tag`, `sha256` 포함). 문서 변경 사항을 반영하려면 노드를 다시 추가하세요.
+- 해당 매니페스트가 참조하는 모든 컨트랙트(코드 생성 시 사용된 것과 완전히 동일한 바이트, `name`, `tag`, `sha256` 포함). 문서 변경 사항을 반영하려면 노드를 다시 추가하세요.
 
-이를 통해 인스턴스에 노출된 모든 인터페이스, 즉 구현된 컨트랙트 멤버(`manifest.implements`), 고유 노드 멤버(`link_id` 없음), 그리고 [페어링](/ko/advanced_guides/two_way_contracts/) 슬롯으로 송출되는 토픽에 접근할 수 있습니다.
+이를 통해 인스턴스에 노출된 모든 인터페이스, 즉 구현된 컨트랙트 멤버(`manifest.implements`)와 고유 노드 멤버(`link_id` 없음)에 접근할 수 있습니다.
 
 ## 멤버 이름 지정 [#naming-a-member]
 
 | 멤버 출처 | 전체 이름 | 예시 |
 | --- | --- | --- |
 | 구현된 컨트랙트 | `<slot>.<member>` | `motion.move_arm` |
-| 송출 페어링 토픽 | `<slot>.<topic>` | `controller.joint_states` |
 | 고유 노드 멤버 | `<member>` | `set_depth_gain` |
 
-해당 종류 내에서 짧은 이름이 모호하지 않다면 `<slot>.` 접두사를 생략할 수 있습니다(`call`은 서비스와 액션을 검색하고 `echo`는 토픽을 검색합니다). 서비스와 액션이 같은 전체 이름을 공유할 때는 `--kind service` 또는 `--kind action`으로 구분하세요.
+대상에 슬롯이 지정되어 있거나 해당 종류 내에서 짧은 이름이 모호하지 않다면 `<slot>.` 접두사를 생략할 수 있습니다(`call`은 서비스와 액션을 검색하고 `echo`는 토픽을 검색합니다). 서비스와 액션이 같은 전체 이름을 공유할 때는 `--kind service` 또는 `--kind action`으로 구분하세요.
 
 ## `peppy node describe` [#peppy-node-describe]
 
@@ -79,6 +80,18 @@ Contract limb_motion:v1 through slot `motion` (sha256: d2d4…e307)
     }
     failure kind unreachable: No plan to the target
 
+Contract arm_link:v1 through slot `joints` (sha256: dbfa…d07c)
+  An arm that follows commanded joint positions: one node at a time commands the joints, and the arm gives the state of its joints to every consumer.
+
+  topic joints.joint_states (qos: SensorData)
+    The measured position of each joint of the arm.
+    message: {
+      positions: {
+        $type: "array",
+        $items: "f64"
+      }
+    }
+
 Own members of arm:v1
   service set_gain
     Set the gain of the joint controllers, and give the gain that the arm applied.
@@ -88,21 +101,9 @@ Own members of arm:v1
     response: {
       current_value: "i32"
     }
-
-Pairing arm_link:v1 through slot `controller`, role `arm` (sha256: dbfa…d07c)
-  The link between one controller and one arm: the controller commands the joints of the arm, and the arm gives back the state of its joints.
-
-  topic controller.joint_states (qos: SensorData)
-    The measured position of each joint of the arm.
-    message: {
-      positions: {
-        $type: "array",
-        $items: "f64"
-      }
-    }
 ```
 
-첫 몇 줄 아래에 노드의 [설명](/ko/reference/concepts/#descriptions)이 표시되고, 각 컨트랙트와 페어링의 제목 아래에는 해당 설명이 문단 단위로 출력됩니다. 각 멤버는 `call`과 `echo`에 전달할 전체 이름, 설명, 필드의 `$description`이 포함된 메시지 형식, 그리고 컨트랙트에 선언된 [실패 유형](/ko/advanced_guides/actions/#how-a-goal-ends)을 보여 줍니다. 모든 멤버는 Peppy의 기본 실패 유형도 반환할 수 있으며, 목록에서는 이를 중복 표시하지 않습니다. 설명 텍스트는 터미널 너비에 맞춰 줄바꿈됩니다. `--json`을 지정하면 프로그램에서 처리할 수 있도록 동일한 정보를 단일 JSON 문서로 출력합니다. 노드와 각 컨트랙트, 페어링에는 문단 목록인 `description`이 포함되며, 각 멤버에도 `description`이 포함됩니다.
+첫 몇 줄 아래에 노드의 [설명](/ko/reference/concepts/#descriptions)이 표시되고, 각 컨트랙트의 제목 아래에는 해당 설명이 문단 단위로 출력됩니다. [이름 있는 엔드포인트](/ko/advanced_guides/named_endpoints/)를 제공하는 슬롯에는 ``Endpoints: `left`, `right` ``처럼 그 시점에 제공 중인 엔드포인트를 나열하는 `Endpoints:` 줄이 표시됩니다. 각 멤버는 `call`과 `echo`에 전달할 전체 이름, 설명, 필드의 `$description`이 포함된 메시지 형식, 그리고 컨트랙트의 실패 유형 중 해당 멤버가 명시한 [실패 유형](/ko/advanced_guides/actions/#how-a-goal-ends)을 보여 줍니다. 모든 멤버는 Peppy의 기본 실패 유형도 반환할 수 있으며, 목록에서는 이를 중복 표시하지 않습니다. 설명 텍스트는 터미널 너비에 맞춰 줄바꿈됩니다. `--json`을 지정하면 프로그램에서 처리할 수 있도록 동일한 정보를 단일 JSON 문서로 출력합니다. 노드와 각 컨트랙트에는 문단 목록인 `description`이 포함되며, 각 멤버에도 `description`이 포함됩니다.
 
 ## `peppy node call` [#peppy-node-call]
 
@@ -172,10 +173,7 @@ peppy node echo arm_inst limb_states
 {"joints":[0.11,0.2,0.3]}
 ```
 
-Ctrl+C를 누를 때까지(종료 코드 `0`) 발행되는 각 토픽 메시지를 한 줄의 JSON으로 출력합니다. 런처 슬롯 없이 토픽 키로 직접 구독합니다.
-
-- **컨트랙트 또는 고유 토픽:** 해당 인스턴스의 스트림을 수신합니다(토픽에 `retention`이 설정되어 있으면 보존된 메시지를 먼저 재생합니다).
-- **페어링 토픽:** 해당 슬롯의 활성 페어를 모두 관찰합니다(인스턴스가 페어링되기 전까지는 아무것도 출력하지 않습니다).
+Ctrl+C를 누를 때까지(종료 코드 `0`) 발행되는 각 토픽 메시지를 한 줄의 JSON으로 출력합니다. 런처 슬롯 없이 토픽 키로 직접 구독합니다. `retention`을 사용하는 토픽은 보존된 메시지를 먼저 출력합니다.
 
 스키마 검증에 실패한 메시지는 stderr에 경고를 기록합니다. stdout이 닫히면(예: `| head -n 5`) 종료 코드 `0`으로 깔끔하게 종료합니다. 느린 터미널이나 하위 파이프가 퍼블리셔를 멈추게 하는 일은 없으며, 처리 속도를 따라가기 위해 읽지 못한 오래된 메시지부터 버립니다.
 

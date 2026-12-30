@@ -32,12 +32,12 @@ sidebar:
 
 契約會為任何會移動機器人或改變實體裝置狀態的成員加上 `marks: ["moves_robot"]` 標記（[標記](/zh-hant/advanced_guides/contract_implementation/#marks)）。每個 MCP 伺服器、`peppy node call` 與租約持有者在呼叫帶有此標記的成員前，都會先呼叫 `check_move`。下游的技能或驅動程式節點本身不會再次檢查租約，因為其呼叫端已經完成檢查。機器人的節點則從 `changes` 讀取每一次停機通知。
 
-`check_move` 接受 `instance`（目標執行個體 ID）或 `robot`（機器人名稱，供直接串流的用戶端使用）；如同所有讀取機隊的成員，任何發送端無需權限範圍即可呼叫它。它會回傳目前的機隊 `revision` 與選用的 `refusal`：
+`check_move` 接受 `instance`（呼叫的目標，寫法與[連結的目標](/zh-hant/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint)相同）或 `robot`（機器人名稱，供直接串流的用戶端使用）；如同所有讀取機隊的成員，任何發送端無需權限範圍即可呼叫它。它會回傳目前的機隊 `revision` 與選用的 `refusal`：
 
 | 機隊狀態 | `check_move` 結果 |
 | --- | --- |
 | 堆疊已停機 | 以 `halted` 拒絕（即使執行個體位於副本之外亦同）。 |
-| 執行個體位於任何副本之外 | 允許。 |
+| 執行個體位於任何副本之外，且呼叫的端點不屬於任何副本 | 允許。 |
 | 機器人租約處於 `open` 狀態 | 允許任何用戶端。 |
 | 機器人正由呼叫端租用 | 允許。 |
 | 機器人正由其他用戶端租用 | 以 `leased` 拒絕（並指明持有者與租約名稱）。 |
@@ -48,9 +48,9 @@ sidebar:
 使用 `robot_leases:v1` 的 `list` 服務或 `fleet.list` MCP 工具可取得完整的機隊清單。兩者皆回傳以下欄位。
 
 - **堆疊中繼資料**：`version`（Peppy 發佈標籤或 `unknown`）、`core_node`（協調器）、`launcher`、`halted`、`halted_by`。
-- **`robots`**（依名稱排序）：`name`、`option`、`core_node`、`kind`（若所有執行個體皆讀取模擬時鐘則為 `simulated`，否則為 `physical`）、`clock`、`software`（當跨所有機器的每個執行個體程序皆在執行中時為 `running`，否則為 `stopped`）、`robot_commander`（該副本在標有 `role: "robot_commander"` 的啟動器軸線上所選的選項，它可在租約之外驅動該機器人；堆疊停機期間由機器人的骨幹節點保持靜止）、`instances`（片段 `name`、執行時期 `instance` ID、`core_node`、`node`、`node_tag`），以及 `contracts`（`name`、`tag`、`sha256`、`instances`）。
+- **`robots`**（依名稱排序）：`name`、`option`、`core_node`、`kind`（若所有執行個體皆讀取模擬時鐘則為 `simulated`，否則為 `physical`）、`clock`、`software`（當跨所有機器的每個執行個體程序皆在執行中時為 `running`，否則為 `stopped`）、`robot_commander`（該副本在標有 `role: "robot_commander"` 的啟動器軸線上所選的選項，它可在租約之外驅動該機器人；堆疊停機期間由機器人的骨幹節點使機器人保持靜止）、`instances`（片段 `name`、執行時期 `instance` ID、`core_node`、`node`、`node_tag`），以及 `contracts`（`name`、`tag`、`sha256`、`instances`）。
 - **`leases`**（依機器人排序）：`robot`、`holder` + `holder_core_node`、`name`、`open`、選用的 `giver` + `giver_core_node`（若透過 `offer` 轉讓），以及選用的 `receiver` + `receiver_core_node`（待承接的轉讓邀約）。
-- **`options`、`documents`、`nodes`**：可供加入的 `robot_membership` 選項與功能、已釘選的契約文件，以及跨機器的所有啟動節點與 commit。
+- **`options`、`documents`、`nodes`**：可供加入的 `robot_membership` 選項與功能、已釘選的契約文件，以及跨機器的所有啟動節點與 commit。每個節點都會列出其 `endpoints`：每個實作 `slot` 的 `link_id`，以及該插槽所提供的 `contract` 與 `contract_tag`。用戶端在清單中找到某個執行個體後，即可在該插槽上以 [`<instance>/<slot>`](/zh-hant/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint) 的形式定址其契約。提供[具名端點](/zh-hant/advanced_guides/named_endpoints/)的插槽不會列出，因為其端點會在執行個體執行期間隨時出現或消失。
 
 `contract(name, tag, sha256)` 會回傳原始的已釘選契約 JSON5 文件（若未知則以 `rejected` 拒絕），讓用戶端可透過 [codec API](/zh-hant/advanced_guides/codec_api/#parse-a-contract) 解析結構描述與說明。
 

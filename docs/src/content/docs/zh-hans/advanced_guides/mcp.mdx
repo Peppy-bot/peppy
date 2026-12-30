@@ -384,7 +384,7 @@ MCP 服务器本身是栈中的一个实例，拥有自己的[时钟](/zh-hans/a
 
 契约通过 `moves_robot` 标记会引发物理运动或设备状态变更的成员（参见[标记](/zh-hans/advanced_guides/contract_implementation/#marks)）。对于由 `moves_robot` 成员支撑的任何工具，MCP 服务器都会强制执行栈的[车队安全规则](/zh-hans/advanced_guides/fleet/)：
 
-- **调用前运动检查**：转发调用前，服务器会针对目标实例调用协调守护进程的 `check_move`。若被拒绝，调用绝不会到达提供者，而是以 `the stack refused the move: <kind>: <message>` 失败（`<kind>` 为 `halted`、`leased` 或 `not_leased`），在 `structuredContent`（或任务错误）中写入 `outcome: "refused"`、`failure_kind` 和 `message`，并在[调用记录](#the-call-record)中记为 `refused`。若守护进程无响应，调用同样会被拒绝（`"the daemon did not answer the move check of <instance>: ..."`）。
+- **调用前运动检查**：转发调用前，服务器会针对本次调用的目标（即其实例与端点）调用协调守护进程的 `check_move`。若被拒绝，调用绝不会到达提供者，而是以 `the stack refused the move: <kind>: <message>` 失败（`<kind>` 为 `halted`、`leased` 或 `not_leased`），在 `structuredContent`（或任务错误）中写入 `outcome: "refused"`、`failure_kind` 和 `message`，并在[调用记录](#the-call-record)中记为 `refused`。若守护进程无响应，调用同样会被拒绝（`"the daemon did not answer the move check of <instance>: ..."`）。
 - **停机追踪**：`moves_robot` 目标运行期间，服务器会订阅车队的 `changes`。只要收到修订号晚于该目标 `check_move` 的停机事件，服务器就会立即取消该目标并等待提供者的终态结果（早于此次运动检查的陈旧停机事件会被忽略）。
 - **停机通道断开时默认安全拦截（Fail-closed）**：如果 `changes` 订阅意外断开（守护进程拒绝、断连或路由器重启），服务器会立即取消所有活跃的 `moves_robot` 目标，并在下一次目标启动时重新订阅。
 - **超时不自动取消**：若因 `deadline_ms`、`progress_timeout_ms` 或任务 TTL 导致客户端停止等待，服务器**不会**自动取消 `moves_robot` 目标，而是继续追踪直至结束（提供者存活期间持续重试拉取结果），并仍会在栈停机时取消它。客户端显式发起取消（`tasks/cancel` 或关闭调用）则照常取消目标。
@@ -457,7 +457,7 @@ peppy repo index . --check --validate-mcp-exposures   # the index, then every ex
 peppy mcp catalog camera_and_recording:v1             # the catalog an endpoint for the exposure advertises
 ```
 
-`peppy repo index --check --validate-mcp-exposures` 会把仓库索引中列出的每份暴露配置与其引用的契约及守护进程接口逐一核对，并一次性报告**所有**暴露配置的**全部**违规项，让你一遍修完。缓存中无法解析的契约会明确报错并指明该契约，绝不会放行。如果某个文件声明了暴露模式但无法解析（例如重复使用了公开名称），它不会被任何索引收录，校验会直接按路径报告该文件，避免漏网。建议像 [mcp-hub](https://github.com/Peppy-bot/mcp-hub) 一样在仓库 CI 中运行该检查，防止任何启动时会报错的暴露配置被合入仓库。
+`peppy repo index --check --validate-mcp-exposures` 会把仓库索引中列出的每份暴露配置与其引用的契约及守护进程接口逐一核对，并一次性报告**所有**暴露配置的**全部**违规项，让你一遍修完。缓存中无法解析的契约会明确报错并指明该契约，绝不会放行。如果某个文件声明了暴露配置的模式，却无法按该模式解析（例如文档中重复使用了同一个公开名称），校验会拒绝整个仓库并指明该文件。请像 [mcp-hub](https://github.com/Peppy-bot/mcp-hub) 一样在仓库 CI 中运行该检查：这样，启动时会被拒绝的暴露配置就无法合入仓库。
 
 ```text
 2 exposures do not validate:
@@ -530,7 +530,7 @@ Launch completed successfully
 
 ### 按机器人路由接口面 [#per-robot-surfaces]
 
-声明了 `robots` 的暴露配置是**按机器人路由接口面（per-robot surface）**：用单个端点统一暴露栈中的所有机器人（不论型号），每次调用都通过参数指明目标机器人。它的目标定义了一台机器人可能具备的契约，栈中的每台机器人各自用自己的实例填充对应目标。
+声明了 `robots` 的暴露配置是**按机器人路由接口面（per-robot surface）**：用单个端点统一暴露栈中的所有机器人（不论型号），每次调用都通过参数指明目标机器人。它的目标定义了一台机器人可能具备的契约；栈中的每台机器人会填充由其自身实例实现的目标，以及由栈实例在为该机器人提供的[命名端点](/zh-hans/advanced_guides/named_endpoints/#the-parts-of-a-robot)上实现的目标。
 
 ```json5
 {
@@ -574,9 +574,9 @@ Launch completed successfully
 **路由与接线机制：**
 
 - **必填 `robot` 参数**：按机器人路由接口面上的每个工具都要求传入 `robot`（与 `robots.list` 返回的副本名一致）。
-- **单成员目标与多成员目标**：不带 `argument` 的目标每台机器人至多填充一个实例（例如 `limb_state`）。带 `argument` 的目标（例如 `argument: "camera"`，不可为 `"robot"`）允许每台机器人填充多个实例，且每次调用必须传入该路由参数（值为未加前缀的片段实例 ID）。契约请求字段不能与路由参数重名。
+- **单成员目标与多成员目标**：不带 `argument` 的目标每台机器人至多填充一个实例（例如 `limb_state`）。带 `argument` 的目标（例如 `argument: "camera"`，不可为 `"robot"`）允许每台机器人填充多个实例，且每次调用必须传入该路由参数（值为未加前缀的片段实例 ID；对于命名端点，则为部件名称）。契约请求字段不能与路由参数重名。
 - **列表信息补充（`robots.describe`）**：将单成员目标上的无参只读服务映射为每个机器人条目的附加输出字段（不能覆盖保留键 `robot`、`tools`、`resources`、`members`、`notes`）。
-- **动态启动器接线**：每个目标都会成为 `zero_or_more` 契约槽位。服务器实例本身不写 `links`，而是在每个机器人选项下使用 `add_links`，使机器人能通过[副本](/zh-hans/guides/launch_files/#copies)动态加入或离开而无需重启服务器。只有副本实例才能填充按机器人目标（`launch`、`join` 与 `resolve` 均会强制校验）。
+- **动态启动器接线**：每个目标都会成为 `zero_or_more` 契约槽位。服务器实例本身不写 `links`，而是在每个机器人选项下使用 `add_links`，使机器人能通过[副本](/zh-hans/guides/launch_files/#copies)动态加入或离开而无需重启服务器。只有副本中的实例，以及栈实例为某个副本提供的命名端点，才能填充按机器人路由的目标（`launch`、`join` 与 `resolve` 均会强制校验）。这类端点在选项的 `add_links` 中写作 `simulation_inst/limbs/arm`，对机器人 `alpha` 而言即为 `simulation_inst/limbs/alpha.arm`，其成员名为 `arm`。
 
 ```json5
 {
@@ -639,7 +639,7 @@ options: {
 - 同一部署混用了按机器人路由接口面与固定接口面，或共享同一目标的两份接口面为成员指定了不同的路由参数；
 - `links` 中包含不属于任何目标的条目，或某个契约目标缺少链接（与普通节点槽位规则一致）；
 - 守护进程目标缺少作用域、作用域无法解析为该接口类型或不符合启动器校验，或作用域/链接写在了错误的实例或目标上（参见 [`daemon_scopes` 校验规则](/zh-hans/guides/launch_files/#daemon_scopes-optional)）；
-- 在[按机器人路由接口面](#per-robot-surfaces)上，同一台机器人对无 `argument` 的目标填充了两次，或副本之外的实例填充了按机器人目标。`peppy stack join` 在启动副本前也会拒绝这两类情况。
+- 在[按机器人路由接口面](#per-robot-surfaces)上，同一台机器人对无 `argument` 的目标填充了两次，或启动器在所有副本之外部署的实例填充了某个目标，且并非通过它为某个副本提供的命名端点（例如 `simulation_inst/limbs/alpha.arm`）来填充。`peppy stack join` 在启动副本前也会拒绝这两类情况。
 
 同一台机器上可以运行任意数量的服务器实例，不论它们各自声明了什么首选端口。先绑定端口的实例占用该端口，其余实例自动改用其他端口；因此如果启动器需要每个服务器都有可预知的固定 URL，请为各自配置不同的 `port`，新加入副本时则通过 `--set-arguments <instance>.port=<n>` 指定。同时启动且首选相同端口的两个服务器会自行协商决定谁持有该端口。使用 [`peppy node info`](/zh-hans/guides/node_stack/#inspecting-a-node-with-peppy-node-info) 加上该节点身份即可查看服务器的运行日志。
 

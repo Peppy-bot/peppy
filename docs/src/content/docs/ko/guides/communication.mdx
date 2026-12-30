@@ -87,20 +87,20 @@ import helloReceiverPythonConfig from '../../guides/snippets/python/hello_receiv
 
 Peppy는 노드가 데이터를 교환하기 위한 세 가지 기본 통신 패턴을 제공합니다:
 
-- **토픽(Topics)**은 연속적인 단방향 데이터 스트림에 사용됩니다.
-  노드가 토픽에 메시지를 *발행(publish)*하면, 원하는 수의 노드가 이를 *구독(subscribe)*해 수신할 수 있습니다.
+- **토픽**(Topics)은 연속적인 단방향 데이터 스트림에 사용됩니다.
+  노드가 토픽에 메시지를 *발행*(publish)하면, 원하는 수의 노드가 이를 *구독*(subscribe)해 수신할 수 있습니다.
   카메라 이미지나 오도메트리처럼 센서 데이터, 상태 업데이트 등 지속적으로 흐르는 정보에 적합합니다.
 
-- **서비스(Services)**는 요청-응답 패턴을 구현합니다. 노드가 다른 노드에 연결해 응답을 기다립니다.
+- **서비스**(Services)는 요청-응답 패턴을 구현합니다. 노드가 다른 노드에 연결해 응답을 기다립니다.
   노드 상태 조회나 일회성 계산 트리거처럼 결과가 필요한 빠른 작업에 사용하세요.
 
-- **액션(Actions)**은 피드백과 취소 지원이 필요한 장시간 실행 작업을 위한 패턴입니다.
+- **액션**(Actions)은 피드백과 취소 지원이 필요한 장시간 실행 작업을 위한 패턴입니다.
   클라이언트가 액션 노드에 목표(goal)를 전송하면, 액션 노드는 실행 중 주기적으로 피드백을 보내고 완료 시 최종 결과를 반환합니다.
   액션은 내부적으로 토픽과 서비스 위에 구축되어 있습니다.
   내비게이션이나 암 이동 같은 작업에 사용하세요.
   하나의 노드는 같은 액션에 대해 여러 목표를 동시에 처리할 수 있으며, 예를 들어 대상 암이 이미 움직이고 있을 때 새 목표를 수락할지 거부할지는 목표 핸들러가 결정합니다.
 
-이 세 가지가 전부는 아닙니다. 두 인스턴스 간의 배타적인 양방향 교환은 [페어링](/ko/advanced_guides/two_way_contracts/)이 담당하며, [컨트랙트 구현](/ko/advanced_guides/contract_implementation/)을 사용하면 해당 컨트랙트를 구현한 어떤 프로듀서든 컨슈머의 슬롯을 채울 수 있습니다. 패턴별 비교 가이드는 [통신 패턴 선택하기](/ko/advanced_guides/communication_patterns/)를 참고하세요.
+이 세 가지가 전부는 아닙니다. [컨트랙트 구현](/ko/advanced_guides/contract_implementation/)을 사용하면 해당 컨트랙트를 구현한 어떤 프로듀서든 컨슈머의 슬롯을 채울 수 있고, [양방향 컨트랙트](/ko/advanced_guides/two_way_contracts/)를 사용하면 컨슈머가 그 프로듀서에 명령을 보낼 수도 있습니다. 패턴별 비교 가이드는 [통신 패턴 선택하기](/ko/advanced_guides/communication_patterns/)를 참고하세요.
 
 ## 소비하는 인터페이스 [#consumed-interfaces]
 
@@ -232,7 +232,7 @@ Log file: /home/ubuntu/.peppy/logs/run/vigorous-buck-8117_20260124_100243_907Z.l
 Started node instance 'vigorous-buck-8117' (pid: 77190)
 ```
 
-`--link` 없이 프로듀서 슬롯을 비워 두면 오류가 발생합니다. 선언된 모든 프로듀서 슬롯은(카디널리티가 `zero_or_more`가 아닌 한) 반드시 바인딩해야 하며, 그렇지 않으면 노드가 생성되기 전에 실행이 거부됩니다. 매니페스트에 `cardinality: "zero_or_one"`이 선언된 슬롯은 대신 `--vacant-link 'SLOT=<why>'`로 비어 있는 이유를 명시해 미바인딩 상태로 시작할 수 있습니다. (페어링 슬롯과 옵저버 슬롯도 같은 규칙을 따릅니다. `zero_or_one` 참여자 슬롯이나 옵저버 슬롯은 같은 플래그를 받으며, 두 종류 모두 `zero_or_more` 슬롯은 링크가 전혀 필요 없습니다.)
+`--link` 없이 프로듀서 슬롯을 비워 두면 오류가 발생합니다. 선언된 모든 프로듀서 슬롯은(카디널리티가 `zero_or_more`가 아닌 한) 반드시 바인딩해야 하며, 그렇지 않으면 노드가 생성되기 전에 실행이 거부됩니다. 매니페스트에 `cardinality: "zero_or_one"`이 선언된 슬롯은 대신 `--vacant-link 'SLOT=<why>'`로 비어 있는 이유를 명시해 미바인딩 상태로 시작할 수 있습니다.
 
 노드를 시작하면 로그 파일 경로가 출력됩니다. 여기서는 `/home/ubuntu/.peppy/logs/run/vigorous-buck-8117_20260124_100243_907Z.log`입니다. 인스턴스의 각 프로세스는 인스턴스 이름과 시작된 UTC 시각을 붙인 자체 로그 파일에 기록합니다.
 로그 파일을 열어 보겠습니다:
@@ -314,5 +314,5 @@ $ peppy stack list
 `Instance bindings` 표는 라우팅 관계를 명확하게 보여 줍니다. `hello_receiver` 인스턴스의 `hello_world_param` 슬롯이 우리가 바인딩한 단일 프로듀서로 해석되어 `instance_id@core_node`(전체 와이어 주소) 형식으로 표시됩니다. 슬롯은 오직 자신에게 바인딩된 프로듀서로부터만 수신하므로, 위 로그에서 `vigorous-buck-8117`이 `admiring-black-0614`의 메시지만 출력하고 `gifted-moser-9365`의 메시지는 출력하지 않는 것입니다.
 
 ---
-고급 가이드에서는 [서비스](/ko/advanced_guides/services/)와 [액션](/ko/advanced_guides/actions/)을 살펴보겠지만, 근본적인 동작 방식은 같습니다.
+심화 가이드에서는 [서비스](/ko/advanced_guides/services/)와 [액션](/ko/advanced_guides/actions/)을 살펴보겠지만, 근본적인 동작 방식은 같습니다.
 토픽/서비스/액션 사용 예제가 더 필요하다면 [이 리포지토리](https://github.com/Peppy-bot/nodes-hub.git)의 노드들을 참고하세요.

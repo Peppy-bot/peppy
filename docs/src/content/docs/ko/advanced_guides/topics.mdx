@@ -14,12 +14,12 @@ import optionalReceiverPythonConfig from '../../guides/snippets/python/optional_
 import optionalReceiverPython from '../../guides/snippets/python/optional_receiver/src/optional_receiver/__main__.py?raw';
 
 토픽은 노드 간의 **발행-구독(publish-subscribe)** 통신 패턴을 구현합니다.
-노드는 메시지를 발행하기 위해 토픽을 *송출(emit)*하고, 다른 노드들은 메시지를 수신하기 위해 그 토픽을 *소비(consume)*합니다.
+노드는 메시지를 발행하기 위해 토픽을 *송출*(emit)하고, 다른 노드들은 메시지를 수신하기 위해 그 토픽을 *소비*(consume)합니다.
 
 센서 측정값, 카메라 프레임, 상태 업데이트 등 시간의 흐름에 따라 계속 흘러가는 단방향 데이터 스트림에 토픽을 사용하세요.
 여러 컨슈머가 동일한 토픽을 동시에 구독할 수 있습니다.
 
-토픽은 두 가지 상위 개념의 기반이기도 합니다. 프로듀서가 독립적인 컨트랙트 문서에 정의된 토픽 계약을 구현하는 [컨트랙트 구현](/ko/advanced_guides/contract_implementation/)과, 두 노드 인스턴스가 2-역할 계약을 통해 양방향 1:1로 토픽을 주고받는 [페어링](/ko/advanced_guides/two_way_contracts/)이 그것입니다. 모든 통신 메커니즘을 나란히 비교한 선택 가이드는 [통신 패턴 선택하기](/ko/advanced_guides/communication_patterns/)를 참고하세요.
+토픽은 두 가지 상위 개념의 기반이기도 합니다. 하나는 프로듀서가 독립적인 컨트랙트 문서에 정의된 토픽 계약을 구현하는 [컨트랙트 구현](/ko/advanced_guides/contract_implementation/)이고, 다른 하나는 컨슈머도 자신과 연결된 단 하나의 프로듀서에게 명령과 같은 토픽을 송출하는 [양방향 컨트랙트](/ko/advanced_guides/two_way_contracts/)입니다. 모든 통신 메커니즘을 나란히 비교한 선택 가이드는 [통신 패턴 선택하기](/ko/advanced_guides/communication_patterns/)를 참고하세요.
 
 ## 토픽 송출 [#emitting-a-topic]
 
@@ -121,9 +121,9 @@ import optionalReceiverPython from '../../guides/snippets/python/optional_receiv
 - **`reliable`**: 혼잡 시 메시지를 버리지 않고 대기하며, 대신 지연 시간이 늘어날 수 있습니다.
 - **`critical`**: `reliable`과 동일한 혼잡 시 대기 보장을 제공하면서, 안전에 중요한 데이터의 지연을 최소화하기 위해 최고 스케줄링 우선순위와 즉시 전송(express batching)으로 발송합니다.
 
-### 주기 선언 [#declaring-a-rate]
+### 발행률 선언 [#declaring-a-rate]
 
-알려진 주기로 도착해야 하는 토픽은 0보다 큰 헤르츠 값(`1e-9`에서 `1e9` 사이)을 `rate_hz`로 선언하거나, 파라미터로 주기를 받는 노드의 경우 `"${parameters:<path>}"`로 선언합니다.
+정해진 발행률로 도착해야 하는 토픽은 0보다 큰 헤르츠 값(`1e-9`에서 `1e9` 사이)을 `rate_hz`로 선언하거나, 파라미터로 발행률을 받는 노드의 경우 `"${parameters:<path>}"`로 선언합니다.
 
 ```json5
 {
@@ -135,11 +135,11 @@ import optionalReceiverPython from '../../guides/snippets/python/optional_receiv
 }
 ```
 
-이 주기는 노드가 발행하는 방식을 바꾸지 않으며, 실제 발행 속도는 노드 코드가 결정합니다. 이는 데몬이 검사하는 약속입니다. 모든 노드는 자신이 발행하고 수신하는 각 토픽의 메시지 수를 집계하며, 선언된 주기의 75% 미만으로 발행되는 토픽이 있으면 데몬이 이를 표시하여 `peppy stack list`에서 해당 인스턴스가 `degraded`로 나타납니다. [`peppy stack topics`](/ko/advanced_guides/stack_topics/)는 주기 선언 여부와 관계없이 모든 토픽의 주기, 손실, 전달 지연을 보여 주며, 컨트랙트·페어링·런처 등 다른 위치에서 주기를 선언하는 방법은 [스택 토픽](/ko/advanced_guides/stack_topics/#declaring-the-rate-of-a-topic)을 참고하세요.
+이 발행률은 노드가 발행하는 방식을 바꾸지 않으며, 실제 발행 속도는 노드 코드가 결정합니다. 이는 데몬이 검사하는 약속입니다. 모든 노드는 자신이 발행하고 수신하는 각 토픽의 메시지 수를 집계하며, 선언된 발행률의 75% 미만으로 발행되는 토픽이 있으면 데몬이 이를 표시하여 `peppy stack list`에서 해당 인스턴스가 `degraded`로 나타납니다. [`peppy stack topics`](/ko/advanced_guides/stack_topics/)는 발행률 선언 여부와 관계없이 모든 토픽의 발행률, 손실, 전달 지연을 보여 줍니다. 발행률을 선언할 수 있는 다른 위치인 컨트랙트와 런처에 대해서는 [스택 토픽](/ko/advanced_guides/stack_topics/#declaring-the-rate-of-a-topic)을 참고하세요.
 
 ### 최신 값 보존 [#retaining-the-latest-value]
 
-기본적으로 토픽은 **실시간 전용(live only)**이므로 구독자는 구독 시점 이후에 발행된 메시지만 받습니다. 로봇 모드나 배터리 잔량 같은 상태 토픽에는 송출 토픽에 `retention`을 설정하여, 늦게 합류한 구독자가 실시간 업데이트를 받기 전에 가장 최근에 캐싱된 값을 즉시 전달받도록 할 수 있습니다.
+기본적으로 토픽은 **실시간 전용**(live only)이므로 구독자는 구독 시점 이후에 발행된 메시지만 받습니다. 로봇 모드나 배터리 잔량 같은 상태 토픽에는 송출 토픽에 `retention`을 설정하여, 늦게 합류한 구독자가 실시간 업데이트를 받기 전에 가장 최근에 캐싱된 값을 즉시 전달받도록 할 수 있습니다.
 
 ```json5
 {
@@ -182,7 +182,7 @@ interfaces: {
 - **프로듀서별 메모리 내 저장**: 각 프로듀서 인스턴스는 자신의 프로세스가 살아 있는 동안(퍼블리셔 핸들을 드롭한 뒤에도) 자신의 최신 메시지를 메모리에 유지합니다. 첫 발행 전이나 재시작 이후에는 아무것도 보존되지 않으므로, 프로듀서 수명을 넘어 유지해야 하는 값은 [데이터스토어](/ko/advanced_guides/datastore/)를 사용하세요.
 - **순서 보장 및 재연결**: 늦게 합류한 구독자는 보존된 메시지를 발행 순서대로 받은 뒤 실시간 업데이트를 이어서 받습니다(전송 중이던 실시간 메시지가 먼저 도착하면 그보다 오래된 보존 메시지는 건너뛰며, 머신 간 순서 비교는 클록 오차가 500 ms 이내임에 의존합니다). 짧은 연결 끊김 후 재연결 시 보존 버퍼에 남아 있는 놓친 메시지만 이미 읽은 메시지 중복 없이 재생됩니다. 동적 슬롯에 다시 들어온 프로듀서는 보존된 메시지를 다시 재생합니다.
 - **QoS 및 메모리**: 보존 메시지는 토픽의 `qos_profile`을 따릅니다(`reliable`/`critical`은 혼잡 시 대기, `standard`/`sensor_data`는 드롭 가능). 프로듀서와 구독자 모두 최소 보존 개수만큼 메모리에 버퍼링하고 새 구독은 시작 시점과 프로듀서 탐색 시점에 보존 이력을 두 번 가져오므로, 페이로드가 큰 토픽에서는 보존 개수를 작게 유지하세요. 메시지의 신선도가 중요하다면 페이로드 안에 타임스탬프를 포함하세요.
-- **보존이 적용되지 않는 대상**: [페어링](/ko/advanced_guides/two_way_contracts/) 토픽, 페어링 옵저버, [액션](/ko/advanced_guides/actions/) 피드백, [MCP 리소스](/ko/advanced_guides/mcp/)는 항상 실시간 전용입니다.
+- **보존이 적용되지 않는 대상**: [양방향 컨트랙트](/ko/advanced_guides/two_way_contracts/)에서 컨슈머가 송출하는 토픽, [액션](/ko/advanced_guides/actions/) 피드백, [MCP 리소스](/ko/advanced_guides/mcp/)는 항상 실시간 전용입니다.
 
 :::caution
 보존 기능은 **이벤트나 명령**이 아니라 **상태**에만 사용하세요. 보존된 명령은 늦게 합류하는 모든 구독자와 다시 연결되는 컨슈머에게 재전달되어 명령이 중복 실행됩니다.
@@ -525,11 +525,9 @@ pub fn bound_members(node_runner: &crate::NodeRunner) -> Vec<BoundMember>;
 
 Python도 이름과 타입 어노테이션으로 이 구분을 그대로 따릅니다. `one` 슬롯은 `bound_producer(node_runner) -> peppylib.ProducerRef`, `zero_or_one` 슬롯은 `bound_producer(node_runner) -> Optional[peppylib.ProducerRef]`를 생성하며, 다중 카디널리티는 `bound_producers(node_runner) -> List[peppylib.ProducerRef]`(`one_or_more`에서는 비어 있지 않음이 보장됨)와 `bound_members(node_runner) -> List[peppylib.BoundMember]`를 생성합니다.
 
-`one_or_more` 또는 `zero_or_more` 슬롯의 멤버는 `BoundMember`입니다. `producer`는 슬롯 구독이 메시지에 태그로 붙이는 `ProducerRef`이며, `copy`는 프로듀서 인스턴스가 속한 [복사본](/ko/guides/launch_files/#copies)(복사본 밖에서 런처 파일이 직접 배포한 인스턴스이면 `None`)입니다. `copy`에는 복사본의 `name`과 복사본 프래그먼트에 적힌 `instance_id`(복사본 내부에서의 인스턴스 이름)가 들어 있습니다. 여러 복사본의 멤버를 다루는 노드는 `copy.name`으로 묶고 복사본 내부에서는 `copy.instance_id`로 구분하며, 특정 멤버를 호출할 때는 해당 `producer`를 슬롯의 서비스·액션 호출에 전달합니다. `peppy stack list`는 각 멤버 옆에 복사본을 함께 출력합니다(`alpha_arm_inst@cn-robot [copy alpha]`).
+`one_or_more` 또는 `zero_or_more` 슬롯의 멤버는 `BoundMember`입니다. `producer`는 슬롯 구독이 메시지에 태그로 붙이는 `ProducerRef`이며, `copy`는 프로듀서 인스턴스가 속한 [카피](/ko/guides/launch_files/#copies)(카피 밖에서 런처 파일이 직접 배포한 인스턴스이면 `None`)입니다. 카피를 위해 제공된 [이름 있는 엔드포인트](/ko/advanced_guides/named_endpoints/#the-parts-of-a-robot)(예: `simulation_inst/rgb_cameras/alpha.wrist_left`)라면, 엔드포인트를 서빙하는 인스턴스가 카피 밖에서 실행되더라도 `copy`는 그 카피입니다. `copy`에는 카피의 `name`과 카피 프래그먼트에 적힌 `instance_id`(카피 내부에서의 인스턴스 이름)가 들어 있으며, 이러한 엔드포인트에서는 `instance_id`가 부품의 이름(`wrist_left`)입니다. 여러 카피의 멤버를 다루는 노드는 `copy.name`으로 묶고 카피 내부에서는 `copy.instance_id`로 구분하며, 특정 멤버를 호출할 때는 해당 `producer`를 슬롯의 서비스·액션 호출에 전달합니다. `peppy stack list`는 각 멤버 옆에 카피를 함께 출력합니다(`alpha_arm_inst@cn-robot [copy alpha]`).
 
-[옵저버 슬롯](/ko/advanced_guides/two_way_contracts/) 역시 자신의 `source()` / `sources()` 접근자에 대해 자체 카디널리티에 따라 동일한 네 가지 타입 구분을 적용합니다.
-
-같은 `link_id`를 공유하는 모든 모듈은 같은 집합을 같은 순서로 반환합니다. 이 집합은 배포가 바인딩한 집합이므로, 프로듀서 연결이 끊겨도 집합이 줄어들거나 탐색이 일어나거나 자동 재바인딩이 발생하지 않습니다. `one_or_more` 또는 `zero_or_more` 슬롯에서는 노드 실행 중 [복사본이 합류하거나 제거될 때](/ko/guides/launch_files/#copies) 배포가 집합을 변경하므로, 접근자는 호출 시점의 현재 집합을 반환하고 `subscribe`도 그 변화를 따라갑니다. 따라서 카디널리티를 변경하면 컨슈머 노드에서 컴파일 타임에 변화가 드러납니다. 접근자의 타입이 바뀌어 기존 보장에 의존하던 모든 호출 지점을 다시 검토하게 되는데, 카디널리티 변경은 노드의 의미론적 변화이므로 이는 의도된 설계입니다.
+같은 `link_id`를 공유하는 모든 모듈은 같은 집합을 같은 순서로 반환합니다. 이 집합은 배포가 바인딩한 집합이므로, 프로듀서 연결이 끊겨도 집합이 줄어들거나 탐색이 일어나거나 자동 재바인딩이 발생하지 않습니다. `one_or_more` 또는 `zero_or_more` 슬롯에서는 노드 실행 중 [카피가 합류하거나 떠날 때](/ko/guides/launch_files/#copies) 배포가 집합을 변경하므로, 접근자는 호출 시점의 현재 집합을 반환하고 `subscribe`도 그 변화를 따라갑니다. 따라서 카디널리티를 변경하면 컨슈머 노드에서 컴파일 타임에 변화가 드러납니다. 접근자의 타입이 바뀌어 기존 보장에 의존하던 모든 호출 지점을 다시 검토하게 되는데, 카디널리티 변경은 노드의 의미론적 변화이므로 이는 의도된 설계입니다.
 
 ### 지속적인 메시지 수신 [#receiving-messages-continuously]
 
@@ -696,7 +694,7 @@ fn main() -> Result<()> {
 
 ## 바인딩과 라우팅 [#bindings-and-routing]
 
-라우팅은 **전적으로 컨슈머 측**에서 이루어집니다. 프로듀서는 무조건 발행하며 바인딩을 알지 못합니다. 어떤 프로듀서 인스턴스가 어느 슬롯에 도달할지는 오직 컨슈머의 `depends_on` 슬롯과 이를 채우는 애플리케이션 바인딩이 결정합니다([페어링](/ko/advanced_guides/two_way_contracts/) 토픽은 유일한 예외로, 바인딩이 아니라 인스턴스 시작 시 `--link`로 맺어진 페어 자체가 페어링 슬롯을 라우팅합니다).
+라우팅은 **전적으로 컨슈머 측**에서 이루어집니다. 프로듀서는 무조건 발행하며 바인딩을 알지 못합니다. 어떤 프로듀서 인스턴스가 어느 슬롯에 도달할지는 오직 컨슈머의 `depends_on` 슬롯과 이를 채우는 애플리케이션 바인딩이 결정합니다([양방향 컨트랙트](/ko/advanced_guides/two_way_contracts/)의 명령은 유일한 예외로, 명령의 퍼블리셔가 각 메시지를 받을 디바이스 하나를 지정합니다).
 
 바인딩은 `KEY: VALUE` 형식이며, 여기서 `KEY`는 컨슈머의 `depends_on`에 선언된 `link_id`이고 `VALUE`는 슬롯의 대상 프로듀서 인스턴스(들)를 선택합니다. 바인딩된 각 대상은 해당 프로듀서 인스턴스에서 컨슈머 슬롯으로 향하는 전용 단방향 채널을 만듭니다. 즉 다중 카디널리티 슬롯은 동일한 `link_id`를 공유하는 N개의 독립적인 애플리케이션 선택 바인딩 간선으로 확장됩니다. 슬롯이 받는 대상 개수는 선언된 [카디널리티](#dependency-cardinality)로 정해지며, 와일드카드 폴백이나 자동 탐색 없이 명시적으로 바인딩된 프로듀서만 연결됩니다.
 
@@ -724,7 +722,7 @@ peppy node run --link uvc_camera@my-camera-instance web_video_stream:v1
 
 ### 의존성 카디널리티 [#dependency-cardinality]
 
-모든 `depends_on.contracts`, `depends_on.nodes`, `depends_on.pairing_observers`, `depends_on.pairings` 항목은 `cardinality`를 선언하여 애플리케이션이 슬롯에 바인딩할 수 있는 소스 개수를 제한할 수 있습니다. 앞의 두 항목은 프로듀서, 세 번째는 [관찰 대상 페어링](/ko/advanced_guides/two_way_contracts/), 네 번째는 [페어](/ko/advanced_guides/two_way_contracts/) 개수를 뜻합니다.
+모든 `depends_on.contracts` 및 `depends_on.nodes` 항목은 `cardinality`를 선언하여 애플리케이션이 슬롯에 바인딩할 수 있는 프로듀서 수를 제한할 수 있습니다.
 
 ```json5
 depends_on: {
@@ -734,14 +732,14 @@ depends_on: {
 }
 ```
 
-| 카디널리티 | 유효한 고유 타겟 수 | 사용 가능한 슬롯 종류 | 바인딩 생략 시 | 합류(join) 및 제거(remove) 시 |
-| --- | --- | --- | --- | --- |
-| `one` / 생략 | 정확히 1 | 프로듀서, 옵저버, 참여자 | 오류 | 변경 없음 |
-| `zero_or_one` | 0 또는 1 | 프로듀서, 옵저버, 참여자 | 오류: 링크하거나 `{ vacant: "<why>" }`로 작성 | 변경 없음(단, 복사본이 페어링되는 참여자 슬롯은 예외) |
-| `one_or_more` | 1 이상 | 프로듀서, 옵저버, 참여자 | 오류 | 증가 및 감소 |
-| `zero_or_more` | 0 이상 | 프로듀서, 옵저버, 참여자 | 빈 집합 | 증가 및 감소 |
+| 카디널리티 | 유효한 고유 타겟 수 | 바인딩 생략 시 | 합류(join) 및 제거(remove) 시 |
+| --- | --- | --- | --- |
+| `one` / 생략 | 정확히 1 | 오류 | 변경 없음 |
+| `zero_or_one` | 0 또는 1 | 오류: 링크하거나 `{ vacant: "<why>" }`로 작성 | 변경 없음 |
+| `one_or_more` | 1 이상 | 오류 | 증가 및 감소 |
+| `zero_or_more` | 0 이상 | 빈 집합 | 증가 및 감소 |
 
-`zero_or_one`은 프로듀서, 옵저버, 참여자 슬롯 모두에서 [비어 있음(vacancy)](/ko/guides/launch_files/#links-optional) 선언이 허용되는 유일한 카디널리티입니다. 빈 상태를 생략하지 않고 명시적으로 적도록 함으로써, 언급되지 않은 슬롯은 오류로 유지하고 "이 장비에는 의도적으로 해당 장치가 없음"과 "런처 작성자가 깜빡 누락함"을 명확히 구분합니다.
+`zero_or_one`은 [비어 있음(vacancy)](/ko/guides/launch_files/#links-optional) 선언이 허용되는 유일한 카디널리티입니다. 빈 상태를 생략하지 않고 명시적으로 적도록 함으로써, 언급되지 않은 슬롯은 오류로 유지하고 "이 장비에는 의도적으로 해당 장치가 없음"과 "런처 작성자가 깜빡 누락함"을 명확히 구분합니다.
 
 바인딩 값의 형태는 슬롯의 카디널리티를 그대로 반영합니다. 스칼라 슬롯(`one` 또는 `zero_or_one`)은 위와 같이 스칼라 문자열만 받습니다. `one_or_more` 또는 `zero_or_more` 슬롯은 인스턴스 ID **배열**을 받으며, `zero_or_more`에서는 빈 배열 `[]`이 바인딩을 완전히 생략한 것과 동일한 유효한 정의입니다.
 
@@ -757,20 +755,18 @@ links: {
 peppy node run --link camera@front_camera --link camera@rear_camera web_video_stream:v1
 ```
 
-런타임에서 슬롯 종류별 카디널리티 동작은 다음과 같습니다.
+인스턴스 ID는 대상을 짧게 쓴 형태입니다. 컨트랙트 슬롯의 대상에는 `camera_rig_1/cameras/left`처럼 인스턴스의 슬롯과 그 슬롯의 엔드포인트 하나까지 지정할 수도 있으므로, 한 슬롯이 한 인스턴스의 카메라 두 대를 연결할 수 있습니다. [이름 있는 엔드포인트](/ko/advanced_guides/named_endpoints/)를 참고하세요.
 
-- **프로듀서 슬롯(`nodes` / `contracts`)**: 카디널리티는 런타임 생존 여부가 아니라 *계획된* 바인딩 집합을 제약합니다. 프로듀서가 크래시해도 집합이 줄어들거나 탐색이 시작되지 않습니다. `one_or_more` / `zero_or_more` 슬롯에서는 [복사본이 합류하거나 제거될 때만](/ko/guides/launch_files/#copies) 집합이 바뀝니다(`one_or_more` 슬롯을 비우게 되는 제거는 거부됩니다).
-- **옵저버 슬롯**: 복사본 합류/제거 시 동일하게 동적으로 증가/감소하며, 데몬으로부터 멤버별 실시간 생존 업데이트도 받습니다.
-- **페어링 참여자 슬롯**: 활성 페어 수를 기준으로 집계하며, 합류 시 늘어나고 양쪽 끝점 중 하나가 중지되면 줄어듭니다(따라서 런타임 조회 시 일시적으로 실행 시 하한보다 적은 페어가 보일 수 있습니다).
+카디널리티는 런타임 생존 여부가 아니라 *계획된* 바인딩 집합을 제약합니다. 프로듀서가 크래시해도 집합이 줄어들거나 탐색이 시작되지 않습니다. `one_or_more` / `zero_or_more` 슬롯에서는 [카피가 합류하거나 제거될 때만](/ko/guides/launch_files/#copies) 집합이 바뀝니다(`one_or_more` 슬롯을 비우게 되는 제거는 거부됩니다).
 
 생성된 접근자는 이름과 반환 타입에 카디널리티를 직접 인코딩하므로 카디널리티를 바꾸면 모든 호출부에서 컴파일/타입 변경으로 즉시 드러납니다.
 
-| 카디널리티 | 프로듀서 슬롯 접근자 | 옵저버 슬롯 접근자 |
-|---|---|---|
-| `one` | `bound_producer()` -> `ProducerRef` | `source()` -> `ObservedSource` |
-| `zero_or_one` | `bound_producer()` -> `Option<ProducerRef>` | `source()` -> `Option<ObservedSource>` |
-| `one_or_more` | `bound_producers()` -> 비어 있지 않은 집합(`first()` 실패 불가) | `sources()` -> 비어 있지 않은 집합 |
-| `zero_or_more` | `bound_producers()` -> 리스트(비어 있을 수 있음) | `sources()` -> 리스트(비어 있을 수 있음) |
+| 카디널리티 | 접근자 |
+|---|---|
+| `one` | `bound_producer()` -> `ProducerRef` |
+| `zero_or_one` | `bound_producer()` -> `Option<ProducerRef>` |
+| `one_or_more` | `bound_producers()` -> 비어 있지 않은 집합(`first()` 실패 불가) |
+| `zero_or_more` | `bound_producers()` -> 리스트(비어 있을 수 있음) |
 
 빈 슬롯(비어 있음으로 선언된 `zero_or_one` 또는 바인딩 없는 `zero_or_more`)에서 `subscribe()`는 노드가 중지될 때까지 아무 메시지도 반환하지 않습니다. [서비스](/ko/advanced_guides/services/)와 [액션](/ko/advanced_guides/actions/)에서는 호출자가 항상 슬롯의 바인딩 집합에서 대상 하나를 선택합니다.
 
@@ -873,9 +869,9 @@ peppy node run --vacant-link 'greeter=this rig ships without a greeter' optional
 
 1. **모든 `KEY`는 선언된 슬롯을 가리켜야 하며, 선언된 모든 슬롯이 해석되어야 합니다.** `depends_on.{nodes,contracts}`의 어떤 `link_id`와도 일치하지 않는 `--link KEY@VALUE`(또는 런처 `links:` 항목)는 거부되며 임의 키는 허용되지 않습니다. 반대로 바인딩이 누락된 `one` 또는 `one_or_more` 슬롯이 있으면 충족되지 않은 슬롯마다 하나씩 오류를 내며 실행이 실패합니다. 바인딩이 없는 `zero_or_more` 슬롯은 빈 집합으로 해석됩니다.
 2. **값의 형태가 슬롯의 카디널리티와 일치해야 합니다.** `one` 슬롯은 스칼라만 받으며(단일 요소 배열과 빈 배열을 포함해 배열은 거부됨), 다중 슬롯은 배열만 받고(스칼라는 거부됨), 빈 배열은 `zero_or_more`에서만 허용됩니다(`one_or_more`에서는 카디널리티 미충족 오류). 반복된 `--link KEY@…` 플래그는 형태가 없으므로 개수로 검사하며, `one` 슬롯에 2회 이상 나타나면 거부됩니다. 한 슬롯 내 중복 타겟은 중복 제거하지 않고 거부합니다.
-3. **모든 타겟은 슬롯 조건을 충족해야 하며, 바인딩된 각 인스턴스별로 검사합니다.** 노드 슬롯에서는 각 대상 프로듀서의 `(node_name, node_tag)`가 슬롯에 선언된 쌍과 일치해야 합니다(불일치 시 `BindingTargetMismatch`). 컨트랙트 슬롯에서는 각 대상의 `manifest.implements`에 슬롯의 `(name, tag)`가 포함되어야 합니다(불일치 시 `BindingContractNotImplemented`; 구현 규칙은 [컨트랙트 구현](/ko/advanced_guides/contract_implementation/) 참고).
-4. **스택 전체의 `instance_id` 고유성.** 모든 `instance_id`는 `(node_name, node_tag)` 그룹 내부뿐만 아니라 스택 전체에서 고유해야 합니다. `--link` 문법이 `instance_id`로 프로듀서를 지칭하므로 서로 다른 두 노드 종류에서 같은 이름을 재사용하면 바인딩이 모호해집니다.
-5. **바인딩에 프로듀서의 `core_node`가 각인됩니다.** `--link KEY@instance_id` 문법은 `instance_id`만으로 프로듀서를 지칭하지만, `instance_id`는 한 스택 내에서만 고유하므로 와이어에서는 전체 `(core_node, instance_id)` 쌍으로 프로듀서를 지정합니다. 검증기가 각 대상 프로듀서 인스턴스의 해석된 `core_node`(런처가 해당 인스턴스를 배치하는 머신으로, 단일 머신인 경우에만 실행 데몬과 동일)를 바인딩에 각인하므로, 런타임은 `instance_id`만으로 일치시키지 않고 두 와이어 필드를 모두 지정해 구독합니다. 따라서 다른 코어 노드에서 우연히 같은 `instance_id`를 쓰는 프로듀서가 바인딩된 슬롯에 데이터를 공급할 수 없습니다. 바인딩 집합의 멤버 순서는 계획 순서, 즉 런처 배열 순서(또는 CLI 플래그 순서) 뒤에 합류한 복사본들이 추가한 멤버가 복사본 합류 순서대로 이어지는 순서이며, 런타임 설정과 데몬이 전달하는 모든 집합에 그대로 유지됩니다.
+3. **모든 타겟은 슬롯 조건을 충족해야 하며, 바인딩된 각 인스턴스별로 검사합니다.** 노드 슬롯에서는 각 대상 프로듀서의 `(node_name, node_tag)`가 슬롯에 선언된 쌍과 일치해야 합니다(불일치 시 `BindingTargetMismatch`). 컨트랙트 슬롯에서는 각 대상의 `manifest.implements`에 슬롯의 `(name, tag)`가 포함되어야 합니다(불일치 시 `BindingContractNotImplemented`). 또한 맞는 슬롯이 여러 개이면 [대상](/ko/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint)에 슬롯을 지정해야 하고, 슬롯이 이름 있는 엔드포인트를 제공하면 엔드포인트까지 지정해야 합니다. 구현 규칙은 [컨트랙트 구현](/ko/advanced_guides/contract_implementation/)을 참고하세요.
+4. **스택 전체의 `instance_id` 고유성.** 모든 `instance_id`는 `(node_name, node_tag)` 그룹 내부뿐만 아니라 스택 전체에서 고유해야 합니다. `--link` 문법은 `instance_id`로 시작하므로 서로 다른 두 노드 종류에서 같은 이름을 재사용하면 바인딩이 모호해집니다.
+5. **바인딩에 프로듀서의 `core_node`가 각인됩니다.** 링크에는 머신을 지정하지 않지만, `instance_id`는 한 스택 내에서만 고유하므로 와이어에서는 프로듀서의 코어 노드까지 포함해 주소를 지정합니다. 검증기가 각 대상 프로듀서 인스턴스의 해석된 `core_node`(런처가 해당 인스턴스를 배치하는 머신으로, 단일 머신인 경우에만 실행 데몬과 동일)를 바인딩에 각인하므로, 런타임은 `instance_id`만으로 일치시키지 않습니다. 슬롯은 코어 노드와 인스턴스 ID를, 컨트랙트 슬롯이면 엔드포인트까지 지정해 구독합니다. 따라서 다른 코어 노드에서 우연히 같은 `instance_id`를 쓰는 프로듀서가 바인딩된 슬롯에 데이터를 공급할 수 없습니다. 바인딩 집합의 멤버 순서는 계획 순서, 즉 런처 배열 순서(또는 CLI 플래그 순서) 뒤에 합류한 카피들이 추가한 멤버가 카피 합류 순서대로 이어지는 순서이며, 런타임 설정과 데몬이 전달하는 모든 집합에 그대로 유지됩니다.
 
 ## 메시지 형식 타입 [#message-format-types]
 

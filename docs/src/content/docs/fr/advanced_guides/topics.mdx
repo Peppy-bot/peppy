@@ -19,7 +19,7 @@ Un nœud *émet* un topic pour publier des messages, et d'autres nœuds *consomm
 Utilisez les topics pour les flux de données continus et unidirectionnels tels que les relevés de capteurs, les images de caméra, les mises à jour d'état ou toute information qui circule au fil du temps.
 Plusieurs consommateurs peuvent écouter le même topic simultanément.
 
-Les topics constituent également le socle de deux mécanismes de plus haut niveau : l'[implémentation de contrats](/fr/advanced_guides/contract_implementation/), où le contrat d'un topic réside dans un document de contrat autonome que les producteurs implémentent, et l'[appairage (pairing)](/fr/advanced_guides/two_way_contracts/), où deux instances de nœud échangent des topics en 1:1 dans les deux sens selon un contrat à deux rôles. Pour un guide comparatif de tous les mécanismes, consultez [Choisir un modèle de communication](/fr/advanced_guides/communication_patterns/).
+Les topics constituent également le socle de deux mécanismes de plus haut niveau : l'[implémentation de contrats](/fr/advanced_guides/contract_implementation/), où le contrat d'un topic réside dans un document de contrat autonome que les producteurs implémentent, et les [contrats bidirectionnels](/fr/advanced_guides/two_way_contracts/), où un consommateur émet lui aussi des topics, tels que des commandes, vers l'unique producteur auquel il est lié. Pour un guide comparatif de tous les mécanismes, consultez [Choisir un modèle de communication](/fr/advanced_guides/communication_patterns/).
 
 ## Émettre un topic [#emitting-a-topic]
 
@@ -135,7 +135,7 @@ Un topic qui doit arriver à une fréquence connue la déclare via `rate_hz`, un
 }
 ```
 
-La fréquence ne change rien à la manière dont le nœud publie : c'est le code du nœud qui impose la cadence. Il s'agit de l'engagement que le démon vérifie. Chaque nœud compte les messages de chaque topic qu'il publie et reçoit, et le démon signale tout topic publié en dessous de 75 % de sa fréquence déclarée : son instance apparaît alors comme `degraded` dans `peppy stack list`. [`peppy stack topics`](/fr/advanced_guides/stack_topics/) affiche la fréquence, les pertes et la latence de livraison de chaque topic, avec ou sans fréquence déclarée, et [Topics de la stack](/fr/advanced_guides/stack_topics/#declaring-the-rate-of-a-topic) précise les autres endroits où une fréquence peut être déclarée : un contrat, un appairage et un lanceur.
+La fréquence ne change rien à la manière dont le nœud publie : c'est le code du nœud qui impose la cadence. Il s'agit de l'engagement que le démon vérifie. Chaque nœud compte les messages de chaque topic qu'il publie et reçoit, et le démon signale tout topic publié en dessous de 75 % de sa fréquence déclarée : son instance apparaît alors comme `degraded` dans `peppy stack list`. [`peppy stack topics`](/fr/advanced_guides/stack_topics/) affiche la fréquence, les pertes et la latence de livraison de chaque topic, avec ou sans fréquence déclarée, et [Topics de la stack](/fr/advanced_guides/stack_topics/#declaring-the-rate-of-a-topic) précise les autres endroits où une fréquence peut être déclarée : un contrat et un lanceur.
 
 ### Conserver la dernière valeur [#retaining-the-latest-value]
 
@@ -182,7 +182,7 @@ Garanties et limites de la rétention :
 - **Par producteur et en mémoire** : chaque instance productrice conserve ses propres messages les plus récents tant que son processus tourne (même après la libération du handle d'éditeur). Rien n'est conservé avant la première publication ni au-delà d'un redémarrage ; utilisez le [datastore](/fr/advanced_guides/datastore/) pour les valeurs qui doivent survivre au producteur.
 - **Ordre et reconnexions** : les abonnés tardifs reçoivent les messages conservés dans l'ordre de publication, suivis des mises à jour en direct (si un message en direct en transit arrive en premier, les messages conservés plus anciens sont ignorés ; l'ordonnancement inter-machines repose sur une synchronisation des horloges à moins de 500 ms). Après une brève déconnexion/reconnexion, les messages manqués encore présents dans le tampon de rétention sont rejoués sans dupliquer ceux déjà lus. Un producteur qui réintègre un slot dynamique rejoue de nouveau ses messages conservés.
 - **QoS et mémoire** : les messages conservés utilisent le `qos_profile` du topic (`reliable`/`critical` bloquent en cas de congestion ; `standard`/`sensor_data` peuvent en abandonner). Gardez un nombre faible pour les charges utiles volumineuses, car le producteur comme le consommateur mettent en mémoire tampon au moins ce nombre de messages et un nouvel abonnement récupère l'historique conservé deux fois (au démarrage puis à la découverte du producteur). Incluez un horodatage dans la charge utile si la fraîcheur des messages importe.
-- **Cas où la rétention ne s'applique pas** : les topics d'[appairage](/fr/advanced_guides/two_way_contracts/), les observateurs d'appairage, le feedback des [actions](/fr/advanced_guides/actions/) et les [ressources MCP](/fr/advanced_guides/mcp/) sont toujours uniquement en temps réel.
+- **Cas où la rétention ne s'applique pas** : les topics qu'un consommateur émet dans un [contrat bidirectionnel](/fr/advanced_guides/two_way_contracts/), le feedback des [actions](/fr/advanced_guides/actions/) et les [ressources MCP](/fr/advanced_guides/mcp/) sont toujours uniquement en temps réel.
 
 :::caution
 Utilisez la rétention pour un **état**, jamais pour des **événements ou des commandes**. Une commande conservée est rejouée à chaque abonné tardif et à chaque consommateur qui se reconnecte, ce qui entraîne son exécution répétée.
@@ -525,9 +525,7 @@ pub fn bound_members(node_runner: &crate::NodeRunner) -> Vec<BoundMember>;
 
 Python reflète cette séparation dans le nom et les annotations de type : un slot `one` génère `bound_producer(node_runner) -> peppylib.ProducerRef`, un slot `zero_or_one` génère `bound_producer(node_runner) -> Optional[peppylib.ProducerRef]`, et les cardinalités multiples génèrent `bound_producers(node_runner) -> List[peppylib.ProducerRef]` (documenté comme jamais vide pour `one_or_more`) ainsi que `bound_members(node_runner) -> List[peppylib.BoundMember]`.
 
-Un membre d'un slot `one_or_more` ou `zero_or_more` est un `BoundMember` : son champ `producer` est le `ProducerRef` dont l'abonnement du slot étiquette les messages, et son champ `copy` est la [copie](/fr/guides/launch_files/#copies) à laquelle appartient l'instance productrice (`None` pour une instance déployée par le lanceur hors de toute copie). Un objet `copy` porte le `name` de la copie et le `instance_id` défini dans le fragment de la copie, c'est-à-dire le nom de l'instance à l'intérieur de cette copie. Un nœud qui regroupe des membres issus de plusieurs copies les classe par `copy.name` et désigne chacun au sein de sa copie par `copy.instance_id` ; un nœud qui s'adresse à un membre passe son `producer` aux appels de services et d'actions du slot. `peppy stack list` affiche la copie à côté de chaque membre (`alpha_arm_inst@cn-robot [copy alpha]`).
-
-Un [slot observateur](/fr/advanced_guides/two_way_contracts/) type son propre accesseur `source()` / `sources()` selon les quatre mêmes variantes vis-à-vis de sa propre cardinalité.
+Un membre d'un slot `one_or_more` ou `zero_or_more` est un `BoundMember` : son champ `producer` est le `ProducerRef` dont l'abonnement du slot étiquette les messages, et son champ `copy` est la [copie](/fr/guides/launch_files/#copies) à laquelle appartient l'instance productrice (`None` pour une instance déployée par le lanceur hors de toute copie). Pour un [point de terminaison nommé](/fr/advanced_guides/named_endpoints/#the-parts-of-a-robot) offert pour une copie (comme `simulation_inst/rgb_cameras/alpha.wrist_left`), `copy` est cette copie, même lorsque l'instance qui sert le point de terminaison s'exécute hors de toute copie. Un objet `copy` porte le `name` de la copie et le `instance_id` défini dans le fragment de la copie, c'est-à-dire le nom de l'instance à l'intérieur de cette copie ; pour un tel point de terminaison, `instance_id` est le nom de la partie (`wrist_left`). Un nœud qui regroupe des membres issus de plusieurs copies les classe par `copy.name` et désigne chacun au sein de sa copie par `copy.instance_id` ; un nœud qui s'adresse à un membre passe son `producer` aux appels de services et d'actions du slot. `peppy stack list` affiche la copie à côté de chaque membre (`alpha_arm_inst@cn-robot [copy alpha]`).
 
 Chaque module partageant le `link_id` du slot renvoie le même ensemble dans le même ordre. Cet ensemble est celui lié par le déploiement : la déconnexion d'un producteur ne le réduit pas, ne déclenche aucune découverte et ne provoque aucun relien automatique. Sur un slot `one_or_more` ou `zero_or_more`, le déploiement le fait évoluer pendant l'exécution du nœud lorsqu'une [copie rejoint ou quitte la stack](/fr/guides/launch_files/#copies), de sorte que l'accesseur renvoie l'ensemble tel qu'il est au moment de l'appel et que `subscribe` le suit. Un changement de cardinalité est donc visible à la compilation dans le nœud consommateur : le type de l'accesseur change et chaque site d'appel qui s'appuyait sur l'ancienne garantie doit être mis à jour. Ce comportement est voulu : basculer une cardinalité constitue un changement sémantique du nœud.
 
@@ -696,7 +694,7 @@ Pour suivre une seule caméra à la place, filtrez sur le producteur produit (`b
 
 ## Liaisons et routage [#bindings-and-routing]
 
-Le routage est **entièrement côté consommateur**. Les producteurs publient sans condition et ignorent les liaisons ; seuls les slots `depends_on` du consommateur et les liaisons applicatives qui les remplissent décident quelle instance productrice atteint quel slot. (Les topics d'[appairage](/fr/advanced_guides/two_way_contracts/) sont la seule exception : un slot d'appairage est routé par la paire elle-même, établie avec `--link` au démarrage de l'instance, et non par une liaison unidirectionnelle.)
+Le routage est **entièrement côté consommateur**. Les producteurs publient sans condition et ignorent les liaisons ; seuls les slots `depends_on` du consommateur et les liaisons applicatives qui les remplissent décident quelle instance productrice atteint quel slot. (Les commandes d'un [contrat bidirectionnel](/fr/advanced_guides/two_way_contracts/) sont la seule exception : leur éditeur désigne l'unique dispositif auquel chaque message est destiné.)
 
 Une liaison prend la forme `KEY: VALUE`, où `KEY` est un `link_id` déclaré dans le `depends_on` du consommateur et `VALUE` sélectionne la ou les instances productrices cibles du slot. Chaque cible liée crée un canal unidirectionnel privé allant de cette instance productrice vers le slot du consommateur : un slot à cardinalité multiple se déploie en N arêtes liées indépendantes choisies par l'application et partageant le même `link_id`. Le nombre de cibles admises par un slot dépend de sa [cardinalité](#dependency-cardinality) déclarée ; il n'existe ni repli par joker ni découverte, uniquement des producteurs explicitement liés.
 
@@ -724,7 +722,7 @@ peppy node run --link uvc_camera@my-camera-instance web_video_stream:v1
 
 ### Cardinalité des dépendances [#dependency-cardinality]
 
-Chaque entrée de `depends_on.contracts`, `depends_on.nodes`, `depends_on.pairing_observers` et `depends_on.pairings` peut déclarer une `cardinality`, qui contraint le nombre de sources que l'application peut lier au slot : des producteurs pour les deux premiers, des [appairages observés](/fr/advanced_guides/two_way_contracts/) pour le troisième, des [paires](/fr/advanced_guides/two_way_contracts/) pour le quatrième.
+Chaque entrée de `depends_on.contracts` et `depends_on.nodes` peut déclarer une `cardinality`, qui contraint le nombre de producteurs que l'application peut lier au slot.
 
 ```json5
 depends_on: {
@@ -734,14 +732,14 @@ depends_on: {
 }
 ```
 
-| Cardinalité     | Cibles uniques valides | Types de slots compatibles      | Liaison omise | Lors d'un `join` ou `remove` |
-| --------------- | ---------------------- | ------------------------------- | ------------- | ---------------------------- |
-| `one` / omise   | exactement 1           | producteur, observateur, participant | erreur | inchangé |
-| `zero_or_one`   | 0 ou 1                 | producteur, observateur, participant | erreur : liez-le ou écrivez `{ vacant: "<why>" }` | inchangé, sauf un slot participant dans lequel une copie s'appaire |
-| `one_or_more`   | 1 ou plus              | producteur, observateur, participant | erreur | croît et décroît |
-| `zero_or_more`  | 0 ou plus              | producteur, observateur, participant | ensemble vide | croît et décroît |
+| Cardinalité     | Cibles uniques valides | Liaison omise | À l'ajout et au retrait |
+| --------------- | ---------------------- | ------------- | ----------------------- |
+| `one` / omise   | exactement 1           | erreur        | inchangé                |
+| `zero_or_one`   | 0 ou 1                 | erreur : liez-le ou écrivez `{ vacant: "<why>" }` | inchangé |
+| `one_or_more`   | 1 ou plus              | erreur        | croît et décroît        |
+| `zero_or_more`  | 0 ou plus              | ensemble vide | croît et décroît        |
 
-`zero_or_one` est la seule cardinalité sur laquelle une [vacance](/fr/guides/launch_files/#links-optional) est autorisée, qu'il s'agisse d'un slot producteur, observateur ou participant : son état vide doit être écrit plutôt qu'omis, de sorte qu'un slot oublié reste une erreur et que « ce banc n'en comporte volontairement aucun » reste distinct de « l'auteur de ce lanceur l'a oublié ».
+`zero_or_one` est la seule cardinalité sur laquelle une [vacance](/fr/guides/launch_files/#links-optional) est autorisée : son état vide doit être écrit plutôt qu'omis, de sorte qu'un slot oublié reste une erreur et que « ce banc n'en comporte volontairement aucun » reste distinct de « l'auteur de ce lanceur l'a oublié ».
 
 La forme de la valeur de liaison reflète la cardinalité du slot. Un slot scalaire (`one` ou `zero_or_one`) n'accepte qu'une chaîne scalaire, exactement comme ci-dessus. Un slot `one_or_more` ou `zero_or_more` attend un **tableau** d'identifiants d'instances ; pour `zero_or_more`, le tableau vide `[]` est valide et équivaut à omettre entièrement la liaison :
 
@@ -757,20 +755,18 @@ Toute autre combinaison est une erreur : un tableau sur un slot scalaire (y comp
 peppy node run --link camera@front_camera --link camera@rear_camera web_video_stream:v1
 ```
 
-Comportement de la cardinalité à l'exécution selon le type de slot :
+Un identifiant d'instance est la forme courte d'une cible. La cible d'un slot de contrat peut aussi désigner un slot de l'instance et l'un des points de terminaison de ce slot, comme dans `camera_rig_1/cameras/left`, de sorte qu'un seul slot peut lier deux caméras d'une même instance. Voir [Points de terminaison nommés](/fr/advanced_guides/named_endpoints/).
 
-- **Slots producteurs (`nodes` / `contracts`)** : la cardinalité contraint l'ensemble lié *planifié*, et non la vivacité à l'exécution. Un producteur qui plante ne réduit jamais l'ensemble et ne déclenche aucune découverte. Sur les slots `one_or_more` / `zero_or_more`, l'ensemble ne change que lorsqu'une [copie rejoint ou est retirée](/fr/guides/launch_files/#copies) (le retrait refuse de vider un slot `one_or_more`).
-- **Slots observateurs** : même croissance/décroissance dynamique lors de l'ajout ou du retrait de copies, accompagnée de mises à jour de vivacité par membre transmises par le démon.
-- **Slots participants d'appairage** : comptés en paires actives ; croît lors d'un ajout et décroît dès que l'une des extrémités s'arrête (les lectures à l'exécution peuvent donc compter temporairement moins de paires que le plancher du lancement).
+La cardinalité contraint l'ensemble lié *planifié*, et non la vivacité à l'exécution. Un producteur qui plante ne réduit jamais l'ensemble et ne déclenche aucune découverte. Sur les slots `one_or_more` / `zero_or_more`, l'ensemble ne change que lorsqu'une [copie rejoint la stack ou en est retirée](/fr/guides/launch_files/#copies) (le retrait refuse de vider un slot `one_or_more`).
 
 Les accesseurs générés encodent directement la cardinalité dans leur nom et leur type de retour (un changement de cardinalité se manifeste donc comme une erreur de compilation ou de typage sur chaque site d'appel) :
 
-| Cardinalité | Accesseur de slot producteur | Accesseur de slot observateur |
-|---|---|---|
-| `one` | `bound_producer()` -> `ProducerRef` | `source()` -> `ObservedSource` |
-| `zero_or_one` | `bound_producer()` -> `Option<ProducerRef>` | `source()` -> `Option<ObservedSource>` |
-| `one_or_more` | `bound_producers()` -> ensemble non vide (`first()` infaillible) | `sources()` -> ensemble non vide |
-| `zero_or_more` | `bound_producers()` -> liste (éventuellement vide) | `sources()` -> liste (éventuellement vide) |
+| Cardinalité | Accesseur |
+|---|---|
+| `one` | `bound_producer()` -> `ProducerRef` |
+| `zero_or_one` | `bound_producer()` -> `Option<ProducerRef>` |
+| `one_or_more` | `bound_producers()` -> ensemble non vide (`first()` infaillible) |
+| `zero_or_more` | `bound_producers()` -> liste (éventuellement vide) |
 
 Pour un slot vide (`zero_or_one` vacant ou `zero_or_more` non lié), `subscribe()` ne produit simplement rien jusqu'à l'arrêt du nœud. Pour les [services](/fr/advanced_guides/services/) et les [actions](/fr/advanced_guides/actions/), les appelants choisissent toujours une cible dans l'ensemble lié du slot.
 
@@ -873,9 +869,9 @@ Le validateur du lanceur effectue les vérifications suivantes avant le démarra
 
 1. **Chaque `KEY` doit nommer un slot déclaré, et chaque slot déclaré doit se résoudre.** Une option `--link KEY@VALUE` (ou une entrée `links:` du lanceur) dont `KEY` ne correspond à aucun `link_id` de `depends_on.{nodes,contracts}` est rejetée ; il n'existe pas de clés libres. À l'inverse, un slot déclaré `one` ou `one_or_more` laissé de côté par les liaisons fait échouer le lancement avec une erreur par slot non satisfait ; un slot `zero_or_more` sans liaison se résout en ensemble vide.
 2. **La forme de la valeur doit correspondre à la cardinalité du slot.** Un slot `one` n'accepte qu'un scalaire (un tableau est rejeté, y compris à un élément ou vide), un slot multiple n'accepte qu'un tableau (un scalaire est rejeté), et un tableau vide ne satisfait que `zero_or_more` (sur `one_or_more`, il provoque une erreur de cardinalité non satisfaite). Les options `--link KEY@…` répétées n'ont pas de forme et sont contrôlées par leur nombre : plus d'une occurrence sur un slot `one` est rejetée. Les cibles en double dans un même slot sont rejetées au lieu d'être dédupliquées.
-3. **Chaque cible doit satisfaire le slot, vérification faite pour chaque instance liée.** Pour les slots de nœuds, la paire `(node_name, node_tag)` de chaque producteur cible doit égaler celle déclarée par le slot (`BindingTargetMismatch` sinon). Pour les slots de contrats, le champ `manifest.implements` de chaque cible doit inclure la paire `(name, tag)` du slot (`BindingContractNotImplemented` sinon) ; voir [Implémentation de contrats](/fr/advanced_guides/contract_implementation/) pour les règles d'implémentation.
-4. **Unicité de `instance_id` sur toute la stack.** Chaque `instance_id` doit être unique à l'échelle de toute la stack, pas seulement au sein d'un groupe `(node_name, node_tag)`. La syntaxe `--link` nomme les producteurs par `instance_id` : en réutiliser un sur deux types de nœuds différents rendrait la liaison ambiguë.
-5. **Les liaisons sont estampillées avec le `core_node` du producteur.** La syntaxe `--link KEY@instance_id` nomme les producteurs par `instance_id` seul, mais le protocole réseau adresse les producteurs par la paire complète `(core_node, instance_id)`, car `instance_id` n'est unique qu'au sein d'une stack. Le validateur inscrit dans la liaison le `core_node` résolu de chaque instance productrice cible (la machine sur laquelle le lanceur place cette instance, qui ne coïncide avec le démon lanceur que dans le cas mono-machine), de sorte que le runtime ne filtre jamais sur `instance_id` seul : un slot s'abonne avec les deux champs réseau renseignés. Un producteur sur un autre Core Node qui partagerait par hasard le même `instance_id` ne peut jamais alimenter un slot lié. L'ordre des membres de l'ensemble lié est l'ordre du plan : l'ordre du tableau dans le lanceur (ou l'ordre des options CLI), puis les membres ajoutés par chaque copie rejointe dans l'ordre d'arrivée des copies, conservé à l'identique dans la configuration d'exécution et dans chaque ensemble livré par le démon.
+3. **Chaque cible doit satisfaire le slot, vérification faite pour chaque instance liée.** Pour les slots de nœuds, la paire `(node_name, node_tag)` de chaque producteur cible doit égaler celle déclarée par le slot (`BindingTargetMismatch` sinon). Pour les slots de contrats, le champ `manifest.implements` de chaque cible doit inclure la paire `(name, tag)` du slot (`BindingContractNotImplemented` sinon), et [la cible](/fr/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint) doit désigner le slot lorsque plusieurs conviennent, ainsi que le point de terminaison lorsque le slot en offre des nommés ; voir [Implémentation de contrats](/fr/advanced_guides/contract_implementation/) pour les règles d'implémentation.
+4. **Unicité de `instance_id` sur toute la stack.** Chaque `instance_id` doit être unique à l'échelle de toute la stack, pas seulement au sein d'un groupe `(node_name, node_tag)`. La syntaxe `--link` commence par un `instance_id` : en réutiliser un sur deux types de nœuds différents rendrait la liaison ambiguë.
+5. **Les liaisons sont estampillées avec le `core_node` du producteur.** Un lien ne nomme aucune machine, mais le protocole réseau adresse un producteur avec son Core Node également, car un `instance_id` n'est unique qu'au sein d'une stack. Le validateur inscrit dans la liaison le `core_node` résolu de chaque instance productrice cible (la machine sur laquelle le lanceur place cette instance, qui ne coïncide avec le démon lanceur que dans le cas mono-machine), de sorte que le runtime ne filtre jamais sur `instance_id` seul : un slot s'abonne avec le Core Node, l'identifiant d'instance et, sur un slot de contrat, le point de terminaison. Un producteur sur un autre Core Node qui partagerait par hasard le même `instance_id` ne peut jamais alimenter un slot lié. L'ordre des membres de l'ensemble lié est l'ordre du plan : l'ordre du tableau dans le lanceur (ou l'ordre des options CLI), puis les membres ajoutés par chaque copie rejointe dans l'ordre d'arrivée des copies, conservé à l'identique dans la configuration d'exécution et dans chaque ensemble livré par le démon.
 
 ## Types de format de message [#message-format-types]
 

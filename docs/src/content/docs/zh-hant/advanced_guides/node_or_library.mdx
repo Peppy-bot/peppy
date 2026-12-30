@@ -40,7 +40,7 @@ import { Tabs, TabItem } from '@astrojs/starlight/components';
 
 - **獨立的機器人子系統**：相機驅動程式、機械手臂控制器與運動規劃器具有明確的輸入與輸出，並能獨立運作。在 `peppy.json5` 中宣告它們即可不寫任何額外程式碼就支援檢視（`peppy node describe`）與呼叫（`peppy node call`）。
 - **跨堆疊重複使用**：啟動器可透過[參數](/zh-hant/guides/parameters/)與繫結設定執行個體，團隊也能透過 `name:tag` 從[版本庫](/zh-hant/advanced_guides/repositories/)拉取它們（參閱[分享節點](/zh-hant/guides/sharing_nodes/)）。
-- **需要錄製、監控或效能基準測試**：錄製器與儀表板只能擷取經由 Peppy 介面傳輸的資料（[契約](/zh-hant/advanced_guides/contract_implementation/)、[觀察者](/zh-hant/advanced_guides/two_way_contracts/)、[`peppy stack topics`](/zh-hant/advanced_guides/stack_topics/)、[`peppy stack benchmark`](/zh-hant/advanced_guides/stack_benchmark/)）。程序內函式庫的回傳值對其他節點不可見。
+- **需要錄製、監控或效能基準測試**：錄製器與儀表板只能擷取經由 Peppy 介面傳輸的資料（[契約](/zh-hant/advanced_guides/contract_implementation/)、[雙向契約的讀取者](/zh-hant/advanced_guides/two_way_contracts/#a-node-that-only-looks)、[`peppy stack topics`](/zh-hant/advanced_guides/stack_topics/)、[`peppy stack benchmark`](/zh-hant/advanced_guides/stack_benchmark/)）。程序內函式庫的回傳值對其他節點不可見。
 - **跨語言呼叫端**：Rust 與 Python 節點透過自動產生的 `peppygen` 繫結無縫交換訊息，無需撰寫 FFI 橋接層。
 - **多機器人或可替換性**：單一通用節點可透過參數與[契約](/zh-hant/advanced_guides/contract_implementation/)服務多台機器人。
 - **需要錯誤隔離或自動重啟**：每個執行個體皆有專屬的[重啟原則](/zh-hant/guides/launch_files/#restart-policy)（1 秒至 60 秒指數退避）與健康度檢查（漏答 3 次標記為 `unhealthy`，無回應滿 60 秒在 `on_failure`/`always` 原則下強制終止並重啟；詳見[執行個體健康度與生命週期](/zh-hant/guides/node_stack/#instance-health-and-lifecycle)）。消費者會自動重新連線。

@@ -105,7 +105,7 @@ Le second argument est un délai d'expiration (timeout). Rust accepte tout ce qu
 
 Chaque entrée de nœud inclut `core_node`, `name`, `tag`, `config_path`, le champ optionnel `artifact_path`, `stage` (`Added`, `Building`, `Ready` ou `Root`) et `instances`.
 
-Chaque instance inclut `instance_id`, `state` (`starting`, `running`, `restarting`, `finished`, `failed`), `healthy`, `slot_bindings`, `pairing_slots` ainsi que son [état de redémarrage](/fr/guides/launch_files/#restart-policy) :
+Chaque instance inclut `instance_id`, `state` (`starting`, `running`, `restarting`, `finished`, `failed`), `healthy`, `slot_bindings` ainsi que son [état de redémarrage](/fr/guides/launch_files/#restart-policy) :
 - `restart` / `restart_origin` : politique effective (`"on_failure"` ou `{ policy, max_restarts }`) et sa provenance (`instance`, `flag`, `node`, `launcher_root` ou `default`).
 - `restart_count` : nombre de fois qu'un processus redémarré a atteint l'état `running`.
 - `attempt` : compteur courant de tentatives de redémarrage consécutives, plafonné par `max_restarts` (revient à 1 après 2 minutes ou plus de fonctionnement sain ; revient à 0 lors d'un `peppy node remove`).

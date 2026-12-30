@@ -187,7 +187,7 @@ Peppy의 5가지 내장 실패 유형 외에 `robot_membership:v1`은 `busy`(다
 
 - **`list`**: 호출할 때마다 라이브 스택과 페더레이션 프레즌스를 직접 읽습니다(따라서 새로 온라인 또는 오프라인이 된 머신이 즉시 반영됩니다). 스코프된 옵션의 합류나 제거가 진행 중이면 `change`를 반환하고, 원래 실행 시 시작된 복사본을 `launch_copies`로 반환합니다(각 항목은 그대로 유효한 `join` 입력이 됩니다).
 - **`join`**: 옵션, 기능, 이름 고유성, `max_copies`를 검증하고 대상 머신의 생존 여부를 확인한 뒤 기본 CLI 타임아웃으로 합류를 실행하며, `peppy stack join`과 동일하게 각 인스턴스에 `env_vars`와 스택 실행 시 유지된 [`env_from_launch`](/ko/guides/launch_files/#env_from_launch-optional) 값을 전달합니다. 로컬 코디네이터 합류는 사전 빌드된 아티팩트를 재사용해 수 초 만에 완료되며, 원격 구성 요소나 `--no-prebuild` 실행에서는 필요 시 빌드합니다. 한 번에 하나의 `robot_membership` `join`만 실행됩니다(동시 호출은 `busy` 반환). 실패한 합류는 롤백되고 로그 경로를 보고합니다.
-- **`remove`**: 스코프 밖의 이름은 `rejected`로 거부하고, 여러 머신에 걸친 인스턴스를 시작 역순으로 중지하며, 스택 규칙상 제거할 수 없거나(`one_or_more` 하한이나 활성 클록 퍼블리셔 등) `precondition_failed`를, 다른 작업이 실행 중이면 `busy`를 반환합니다.
+- **`remove`**: 스코프 밖의 이름은 `rejected`로 거부하고, 여러 머신에 걸친 인스턴스를 시작 역순으로 중지하며, 스택 규칙상 제거할 수 없으면(`one_or_more` 하한이나 활성 클록 퍼블리셔 등) `precondition_failed`를, 다른 작업이 실행 중이면 `busy`를 반환합니다.
 - **취소 및 타임아웃**: `tasks/cancel`을 통한 취소, 직접 호출 닫기, 또는 `progress_timeout_ms`(여기서는 머신 클록 기준) 초과는 데몬 목표를 취소합니다(`join`은 롤백, `remove`는 추가 중지 중단). 다음 변경을 시작하기 전에 `list.change`가 비워질 때까지 기다리세요.
 
 | [호출 기록](#the-call-record)의 호출 결과 | `outcome` | `failure_kind` |
@@ -384,7 +384,7 @@ picture: {
 
 컨트랙트는 물리적 동작이나 장치 상태 변경을 일으키는 멤버에 `moves_robot` 마크를 붙입니다([마크](/ko/advanced_guides/contract_implementation/#marks) 참고). `moves_robot` 멤버에 연결된 모든 도구에 대해 MCP 서버는 스택의 [플리트 안전 규칙](/ko/advanced_guides/fleet/)을 강제합니다.
 
-- **호출 전 이동 검사:** 호출을 전달하기 전에 서버는 대상 인스턴스에 대해 코디네이터 데몬의 `check_move`를 호출합니다. 거부되면 호출은 프로바이더에 도달하지 않으며, `the stack refused the move: <kind>: <message>`(`<kind>`는 `halted`, `leased`, 또는 `not_leased`)로 실패하고 `structuredContent`(또는 태스크 오류)에 `outcome: "refused"`, `failure_kind`, `message`를 설정한 뒤 [호출 기록](#the-call-record)에 `refused`로 기록합니다. 데몬이 응답하지 않아도 호출이 거부됩니다(`"the daemon did not answer the move check of <instance>: ..."`).
+- **호출 전 이동 검사:** 호출을 전달하기 전에 서버는 호출 대상(대상 인스턴스와 그 엔드포인트)에 대해 코디네이터 데몬의 `check_move`를 호출합니다. 거부되면 호출은 프로바이더에 도달하지 않으며, `the stack refused the move: <kind>: <message>`(`<kind>`는 `halted`, `leased`, 또는 `not_leased`)로 실패하고 `structuredContent`(또는 태스크 오류)에 `outcome: "refused"`, `failure_kind`, `message`를 설정한 뒤 [호출 기록](#the-call-record)에 `refused`로 기록합니다. 데몬이 응답하지 않아도 호출이 거부됩니다(`"the daemon did not answer the move check of <instance>: ..."`).
 - **정지 추적:** `moves_robot` 목표가 실행되는 동안 서버는 플리트 `changes`를 구독합니다. 목표의 이동 검사보다 최신 리비전에서 정지(halt)가 발생하면 즉시 목표를 취소하고 프로바이더의 최종 결과를 기다립니다(이동 검사 이전의 오래된 정지는 무시합니다).
 - **정지 피드 유실 시 안전 차단(fail-closed):** 데몬 거부, 연결 끊김, 라우터 재시작 등으로 `changes` 구독이 예기치 않게 끊어지면 서버는 실행 중인 모든 `moves_robot` 목표를 즉시 취소하고 다음 목표 시 다시 구독합니다.
 - **타임아웃 자동 취소 금지:** `deadline_ms`, `progress_timeout_ms`, 또는 태스크 TTL 때문에 클라이언트가 대기를 멈추더라도 서버는 `moves_robot` 목표를 **취소하지 않습니다**. 프로바이더가 살아 있는 동안 결과 조회를 재시도하며 끝까지 추적하고, 스택 정지 시에는 여전히 취소합니다. 클라이언트의 명시적 취소(`tasks/cancel` 또는 호출 닫기)는 평소와 같이 목표를 취소합니다.
@@ -457,7 +457,7 @@ peppy repo index . --check --validate-mcp-exposures   # the index, then every ex
 peppy mcp catalog camera_and_recording:v1             # the catalog an endpoint for the exposure advertises
 ```
 
-`peppy repo index --check --validate-mcp-exposures`는 리포지토리 인덱스에 등재된 모든 익스포저를 참조 컨트랙트와 데몬 인터페이스에 대해 검증하며, 한 번에 수정할 수 있도록 **모든** 익스포저의 **모든** 위반 사항을 한꺼번에 보고합니다. 캐시에서 해석할 수 없는 컨트랙트는 통과시키지 않고 해당 컨트랙트 이름을 명시한 오류로 처리합니다. 익스포저 스키마를 선언했지만 파싱에 실패하는 파일(예: 공개 이름을 두 번 사용한 문서)은 인덱스에 등재되지 않으므로 놓치지 않도록 경로로 직접 보고합니다. [mcp-hub](https://github.com/Peppy-bot/mcp-hub)처럼 리포지토리 CI에서 이 검증을 실행하면 실행 시 거부될 익스포저가 병합되는 것을 사전에 막을 수 있습니다.
+`peppy repo index --check --validate-mcp-exposures`는 리포지토리 인덱스에 등재된 모든 익스포저를 참조 컨트랙트와 데몬 인터페이스에 대해 검증하며, 한 번에 수정할 수 있도록 **모든** 익스포저의 **모든** 위반 사항을 한꺼번에 보고합니다. 캐시에서 해석할 수 없는 컨트랙트는 통과시키지 않고 해당 컨트랙트 이름을 명시한 오류로 처리합니다. 익스포저 스키마를 선언했지만 익스포저로 파싱되지 않는 파일(예: 공개 이름을 두 번 사용한 문서)이 있으면 검증이 리포지토리를 거부하고 해당 파일을 명시합니다. [mcp-hub](https://github.com/Peppy-bot/mcp-hub)처럼 리포지토리 CI에서 이 검증을 실행하세요. 그러면 실행 시 거부될 익스포저가 허브에 병합될 수 없습니다.
 
 ```text
 2 exposures do not validate:
@@ -530,7 +530,7 @@ Launch completed successfully
 
 ### 로봇별 서피스 [#per-robot-surfaces]
 
-`robots`를 선언한 익스포저는 **로봇별 서피스(per-robot surface)**입니다. 모델이 다르더라도 스택의 모든 로봇을 하나의 엔드포인트로 통합 제공하며 모든 호출이 대상 로봇을 지정합니다. 타겟은 로봇이 제공할 수 있는 컨트랙트들이며, 스택의 각 로봇은 자신의 인스턴스가 구현하는 타겟들을 채웁니다.
+`robots`를 선언한 익스포저는 **로봇별 서피스(per-robot surface)**입니다. 모델이 다르더라도 스택의 모든 로봇을 하나의 엔드포인트로 통합 제공하며 모든 호출이 대상 로봇을 지정합니다. 타겟은 로봇이 제공할 수 있는 컨트랙트들이며, 스택의 각 로봇은 자신의 인스턴스가 구현하는 타겟, 또는 스택 인스턴스가 그 로봇을 위해 제공하는 [명명된 엔드포인트](/ko/advanced_guides/named_endpoints/#the-parts-of-a-robot)에서 구현하는 타겟을 채웁니다.
 
 ```json5
 {
@@ -574,9 +574,9 @@ Launch completed successfully
 **라우팅과 배선 방식:**
 
 - **필수 `robot` 인자**: 로봇별 서피스의 모든 도구는 `robot`(`robots.list`가 반환한 복사본 이름과 일치) 인자를 필수로 받습니다.
-- **단일 멤버 타겟 vs 다중 멤버 타겟**: `argument`가 없는 타겟(예: `limb_state`)은 로봇당 최대 하나의 인스턴스만 가질 수 있습니다. `argument`가 있는 타겟(예: `argument: "camera"`, `"robot"`은 불가)은 로봇당 여러 인스턴스를 가질 수 있으며 모든 호출에 해당 라우팅 인자(접두사가 없는 프래그먼트 인스턴스 ID)가 필요합니다. 컨트랙트 요청 필드는 라우팅 인자와 이름이 겹칠 수 없습니다.
+- **단일 멤버 타겟 vs 다중 멤버 타겟**: `argument`가 없는 타겟(예: `limb_state`)은 로봇당 최대 하나의 인스턴스만 가질 수 있습니다. `argument`가 있는 타겟(예: `argument: "camera"`, `"robot"`은 불가)은 로봇당 여러 인스턴스를 가질 수 있으며 모든 호출에 해당 라우팅 인자(접두사가 없는 프래그먼트 인스턴스 ID, 명명된 엔드포인트의 경우 부품 이름)가 필요합니다. 컨트랙트 요청 필드는 라우팅 인자와 이름이 겹칠 수 없습니다.
 - **목록 보강(`robots.describe`)**: 단일 멤버 타겟의 매개변수 없는 읽기 서비스를 각 로봇 항목의 추가 출력 필드에 매핑합니다(예약 키 `robot`, `tools`, `resources`, `members`, `notes`를 가릴 수 없음).
-- **동적 런처 배선**: 모든 타겟이 `zero_or_more` 컨트랙트 슬롯이 됩니다. 서버 인스턴스에는 `links`를 두지 말고, 각 로봇 옵션 아래에서 `add_links`를 사용해 서버를 재시작하지 않고도 [복사본](/ko/guides/launch_files/#copies)으로 로봇이 동적으로 합류하고 떠나도록 구성하세요. 로봇별 타겟은 오직 복사본 인스턴스만 채울 수 있습니다(`launch`, `join`, `resolve`에서 강제).
+- **동적 런처 배선**: 모든 타겟이 `zero_or_more` 컨트랙트 슬롯이 됩니다. 서버 인스턴스에는 `links`를 두지 말고, 각 로봇 옵션 아래에서 `add_links`를 사용해 서버를 재시작하지 않고도 [복사본](/ko/guides/launch_files/#copies)으로 로봇이 동적으로 합류하고 떠나도록 구성하세요. 로봇별 타겟은 복사본의 인스턴스와, 스택 인스턴스가 복사본을 위해 제공하는 명명된 엔드포인트만 채울 수 있습니다(`launch`, `join`, `resolve`에서 강제). 이러한 엔드포인트는 옵션의 `add_links`에 `simulation_inst/limbs/arm`으로 작성하며, 로봇 `alpha`에서는 멤버 이름이 `arm`인 `simulation_inst/limbs/alpha.arm`이 됩니다.
 
 ```json5
 {
@@ -639,7 +639,7 @@ options: {
 - 하나의 배포에 로봇별 서피스와 고정 서피스를 함께 나열하거나, 타겟을 공유하는 두 서피스가 그 멤버를 서로 다른 인자로 지칭하는 경우.
 - `links` 항목이 나열된 익스포저의 어떤 타겟과도 일치하지 않거나, 일반 노드 슬롯과 마찬가지로 컨트랙트 타겟에 링크가 누락된 경우.
 - 데몬 타겟에 스코프가 없거나, 스코프가 인터페이스 타입으로 파싱되지 않거나, 런처 검증을 통과하지 못하거나, 스코프나 링크가 잘못된 인스턴스·타겟에 놓인 경우([`daemon_scopes` 검사 규칙](/ko/guides/launch_files/#daemon_scopes-optional) 참고).
-- [로봇별 서피스](#per-robot-surfaces)에서 한 로봇이 `argument` 없는 타겟을 두 번 채우거나, 복사본 밖에서 런처가 배포한 인스턴스가 타겟을 채운 경우(`peppy stack join`도 복사본 시작 전에 이 두 가지를 거부).
+- [로봇별 서피스](#per-robot-surfaces)에서 한 로봇이 `argument` 없는 타겟을 두 번 채우거나, 런처가 모든 복사본 밖에 배포한 인스턴스가 복사본을 위해 제공하는 명명된 엔드포인트(예: `simulation_inst/limbs/alpha.arm`)를 통하지 않고 타겟을 채운 경우(`peppy stack join`도 복사본 시작 전에 이 두 가지를 거부).
 
 각 인스턴스가 어떤 포트를 선호하든 한 머신에서 원하는 수만큼 인스턴스를 실행할 수 있습니다. 포트에 먼저 도달한 인스턴스가 그 포트를 차지하고 나머지는 다른 포트를 배정받으므로, 서버마다 정해진 URL이 필요한 런처는 각 서버에 다른 `port`를 지정하고, 합류하는 복사본은 `--set-arguments <instance>.port=<n>`으로 포트를 지정합니다. 같은 포트를 선호하는 두 서버가 동시에 시작되면 둘 중 어느 쪽이 해당 포트를 가질지 자동으로 조정됩니다. 서버의 실행 로그는 해당 노드 신원에 대해 [`peppy node info`](/ko/guides/node_stack/#inspecting-a-node-with-peppy-node-info)로 확인하세요.
 

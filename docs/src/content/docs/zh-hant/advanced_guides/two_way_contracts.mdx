@@ -15,6 +15,15 @@ import mobileBasePython from '../../guides/snippets/python/mobile_base/src/mobil
 import mobileBaseRust from '../../guides/snippets/rust/mobile_base/src/main.rs?raw';
 import joystickPython from '../../guides/snippets/python/joystick/src/joystick/__main__.py?raw';
 import joystickRust from '../../guides/snippets/rust/joystick/src/main.rs?raw';
+import armLink from '../../guides/snippets/contracts/arm_link/peppy.json5?raw';
+import robotArmPythonConfig from '../../guides/snippets/python/robot_arm/peppy.json5?raw';
+import robotArmRustConfig from '../../guides/snippets/rust/robot_arm/peppy.json5?raw';
+import armControllerPythonConfig from '../../guides/snippets/python/arm_controller/peppy.json5?raw';
+import armControllerRustConfig from '../../guides/snippets/rust/arm_controller/peppy.json5?raw';
+import robotArmPython from '../../guides/snippets/python/robot_arm/src/robot_arm/__main__.py?raw';
+import robotArmRust from '../../guides/snippets/rust/robot_arm/src/main.rs?raw';
+import armControllerPython from '../../guides/snippets/python/arm_controller/src/arm_controller/__main__.py?raw';
+import armControllerRust from '../../guides/snippets/rust/arm_controller/src/main.rs?raw';
 
 [契約](/zh-hant/advanced_guides/contract_implementation/)讓任何實作它的節點都能填入消費者的插槽。契約的服務與動作由消費者發往實作者，主題則由實作者發往每個消費者。**雙向契約**還包含方向相反的主題：由消費者發出，送往它所連結的唯一一個實作者。節點以串流方式送出的命令，例如底盤的速度或夾爪的設定點，就應該放在這類主題中。
 
@@ -146,37 +155,64 @@ drive::admit_writers(&node_runner, |_writer, _access| {
 
 即使節點沒有送出任何內容，授權仍會保有寫入權，因此命令的有效時間由裝置自行決定。使用已結束的授權發布會產生錯誤。授權也可能在未經釋放的情況下結束，例如裝置停止，或維運人員[釋放裝置](#free-a-device-from-a-writer-out-of-reach)時：`grant.ended()` 會等待授權結束，`grant.is_active()` 則回傳授權是否仍在進行。
 
-`while_linked` 寫入者在發布時，會以裝置取代授權作為引數。裝置可能比寫入者更晚啟動，因此 `wait_linked` 會等待輪次開始：
+寫入權僅涵蓋主題。無論目前由誰寫入，每個已連結的消費者都能隨時呼叫契約的服務與動作。
+
+### 手臂與其控制器 [#an-arm-and-its-controller]
+
+`while_linked` 寫入者不需要取得或釋放任何東西。它適合從啟動到停止都只命令一個裝置的節點，手臂的控制器就是如此。這份契約在一個方向上傳遞關節的狀態，在另一個方向上傳遞命令：
+
+<Code code={armLink} lang="json5" title="contracts/arm_link/peppy.json5" />
+
+`robot_arm` 實作這份契約。無論有沒有寫入者，它都會在控制迴圈的每個週期提供自身狀態，並在輪次的許可範圍內移動關節：
 
 <Tabs>
   <TabItem label="Python">
-```python
-from peppygen.emitted_topics.base import velocity_commands
-from peppygen.write_access import base as base_access
-
-base = base_access.bound_producer(node_runner)
-commands = await velocity_commands.declare_publisher(node_runner)
-if await base_access.wait_linked(node_runner, base):  # False when the node stops
-    await commands.publish(base, velocity_commands.build_message(0.5))
-```
+    <Code code={robotArmPythonConfig} lang="json5" title="robot_arm/peppy.json5" />
   </TabItem>
   <TabItem label="Rust">
-```rust
-use peppygen::emitted_topics::base::velocity_commands;
-use peppygen::write_access;
-
-let base = write_access::base::bound_producer(&node_runner);
-let commands = velocity_commands::declare_publisher(&node_runner).await?;
-if write_access::base::wait_linked(&node_runner, base).await? { // false when the node stops
-    commands.publish(base, velocity_commands::build_message(0.5)?).await?;
-}
-```
+    <Code code={robotArmRustConfig} lang="json5" title="robot_arm/peppy.json5" />
   </TabItem>
 </Tabs>
 
-`wait_unlinked` 等待的情況正好相反：裝置已結束，或維運人員[釋放了裝置](#free-a-device-from-a-writer-out-of-reach)。從那時起，裝置不會再接受此寫入者的任何內容，因此請結束驅動裝置的程式碼。
+<Tabs>
+  <TabItem label="Python">
+    <Code code={robotArmPython} lang="python" title="src/robot_arm/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={robotArmRust} lang="rust" title="src/main.rs" />
+  </TabItem>
+</Tabs>
 
-寫入權僅涵蓋主題。無論目前由誰寫入，每個已連結的消費者都能隨時呼叫契約的服務與動作。
+`arm_controller` 會以一則命令回應每個狀態。它的插槽未標明 `write_access`，因此屬於 `while_linked`：
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={armControllerPythonConfig} lang="json5" title="arm_controller/peppy.json5" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={armControllerRustConfig} lang="json5" title="arm_controller/peppy.json5" />
+  </TabItem>
+</Tabs>
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={armControllerPython} lang="python" title="src/arm_controller/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={armControllerRust} lang="rust" title="src/main.rs" />
+  </TabItem>
+</Tabs>
+
+寫入者在發布時，會在原本放授權的位置改為傳入裝置。裝置可能比寫入者更晚啟動，因此 `wait_linked` 會等待輪次開始；如果節點先停止，則在 Python 中回傳 `False`，在 Rust 中回傳 `false`。`wait_unlinked` 等待的情況正好相反：裝置已結束，或維運人員[釋放了裝置](#free-a-device-from-a-writer-out-of-reach)。從那時起，裝置不會再接受此寫入者的任何內容，因此請結束驅動裝置的程式碼。
+
+手臂會先執行，再由控制器指定它：
+
+```sh
+peppy node run --instance-id robot_arm_1 robot_arm:v1
+peppy node run --instance-id arm_controller_1 --link arm@robot_arm_1 arm_controller:v1
+```
+
+如果兩隻手臂各有自己的角色，控制這兩隻手臂的控制器會為每隻手臂各宣告一個插槽，例如 `left_arm` 與 `right_arm`。每隻手臂都有自己的輪次，因此其中一隻手臂停止時，另一隻不受任何影響。
 
 ## 連結節點 [#link-the-nodes]
 
@@ -196,7 +232,7 @@ peppy node run --instance-id joystick_1 --link base@mobile_base_1 joystick:v1
 啟動作業會在啟動任何項目之前檢查每個裝置的寫入者，若有兩個連結互斥，就會同時指出這兩個連結：
 
 ```
-link `base` of instance `navigator_1` writes to `velocity_drive:v1` of `mobile_base_1` with
+link `base` of instance `navigator_1` writes to `velocity_drive:v1` at `mobile_base_1/drive` with
 `write_access: "while_linked"`, and link `base` of instance `joystick_1` writes to it with
 `write_access: "on_demand"`. An endpoint takes one `while_linked` writer or any number of
 `on_demand` writers: remove one of the two links, or give both nodes `write_access: "on_demand"`
@@ -265,7 +301,8 @@ async fn name_the_writer(node_runner: &NodeRunner) -> Result<()> {
 - **裝置停止或當機**：其輪次會結束。連結會保留等待，待裝置再次執行時，`while_linked` 寫入者會取得新的輪次。
 - **寫入者所在的機器無法連線**：沒有人能判斷寫入者是否仍在執行，因此裝置會繼續保留給它，並以此為由拒絕下一個寫入者。該機器恢復連線後，其常駐程式會通報寫入者是否仍在執行。
 - **寫入者在裝置所在機器無法連線時重新啟動**：它會在沒有裝置的情況下執行，並在執行日誌中註明。該機器恢復連線後，寫入者的常駐程式會再次請求建立連結。
-- **裝置的常駐程式重新啟動，或其堆疊切片遭到重置**：裝置會消失，通往它的連結也隨之消失。重新啟動整個堆疊會再次建立這些連結。如果只重新啟動裝置，仍在另一台機器上執行的 `on_demand` 寫入者會在下一次 `acquire` 時建立連結，`while_linked` 寫入者則會在重新啟動時建立連結。
+- **裝置的常駐程式重新啟動**：裝置會消失，通往它的連結也隨之消失。該常駐程式恢復後，其他機器上各個消費者的常駐程式會自行再次請求建立每一個連結。連結會保留等待，待裝置再次執行時，仍在執行的 `while_linked` 寫入者會取得新的輪次。
+- **裝置所在機器上的堆疊切片遭到重置**：裝置會消失，通往它的連結也隨之消失。重新啟動整個堆疊會再次建立這些連結。如果只重新啟動裝置，仍在另一台機器上執行的 `on_demand` 寫入者會在下一次 `acquire` 時建立連結，`while_linked` 寫入者則會在重新啟動時建立連結。
 
 ### 從無法連線的寫入者釋放裝置 [#free-a-device-from-a-writer-out-of-reach]
 
@@ -273,10 +310,10 @@ async fn name_the_writer(node_runner: &NodeRunner) -> Result<()> {
 
 ```sh
 $ peppy node free mobile_base_1
-Freed `velocity_drive:v1` of `mobile_base_1` from `joystick_1/base` on core node `cn-tablet`: it had the write access
+Freed `mobile_base_1/drive` from `joystick_1/base` on core node `cn-tablet`: it had the write access
 ```
 
-此指令會移除持有寫入權的寫入者（無論能否連線），以及每一個沒有常駐程式確認的已連結寫入者。若裝置有多個插槽，`mobile_base_1/drive` 可指定其中一個 `implements` 插槽。在斷線另一側仍在執行的寫入者，從那時起不會再向裝置送出任何內容，並會在恢復連線後得知此事。`on_demand` 寫入者可以再次提出請求。`while_linked` 寫入者則會在下次啟動時重新取得寫入權。
+此指令會移除持有寫入權的寫入者（無論能否連線），以及每一個沒有常駐程式確認的已連結寫入者。若裝置有多個 `implements` 插槽，`mobile_base_1/drive` 可指定其中一個；若插槽提供多個端點，`simulation_inst/bases/alpha.base` 可指定其中一個[具名端點](/zh-hant/advanced_guides/named_endpoints/)。在斷線另一側仍在執行的寫入者，從那時起不會再向裝置送出任何內容，並會在恢復連線後得知此事。`on_demand` 寫入者可以再次提出請求。`while_linked` 寫入者則會在下次啟動時重新取得寫入權。
 
 ## 寫入權能防範什麼 [#what-the-write-access-protects-against]
 

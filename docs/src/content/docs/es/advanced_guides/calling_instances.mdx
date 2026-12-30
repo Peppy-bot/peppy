@@ -8,8 +8,10 @@ sidebar:
 Tres comandos de la CLI te permiten inspeccionar e interactuar con cualquier instancia de nodo en ejecución directamente desde tu terminal o desde scripts, sin escribir código:
 
 - `peppy node describe <instance>`: muestra todas las interfaces, descripciones y formatos de mensajes.
-- `peppy node call <instance> <member>`: llama a un servicio o acción y muestra la salida en JSON con códigos de salida estructurados.
-- `peppy node echo <instance> <topic>`: transmite los mensajes de un topic como líneas JSON hasta pulsar Ctrl+C.
+- `peppy node call <target> <member>`: llama a un servicio o acción y muestra la salida en JSON con códigos de salida estructurados.
+- `peppy node echo <target> <topic>`: transmite los mensajes de un topic como líneas JSON hasta pulsar Ctrl+C.
+
+`<target>` se escribe como [el destino de un enlace](/es/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint): un id de instancia, o un id de instancia con uno de sus slots de `implements`, como `backbone_inst/left_arm`, o con un endpoint con nombre de un slot, como `camera_rig_1/cameras/left`. Basta con el id de instancia, salvo que el miembro esté en varios slots o que su slot ofrezca endpoints con nombre. En ese caso, el error indica los slots y los endpoints entre los que elegir.
 
 Pasa `--core-node <name>` para dirigirte a un daemon remoto en lugar del local.
 
@@ -18,19 +20,18 @@ Pasa `--core-node <name>` para dirigirte a un daemon remoto en lugar del local.
 Estos comandos leen los **documentos fijados** que almacenó el daemon cuando se añadió el nodo (nunca los archivos fuente en disco):
 
 - El manifiesto `peppy.json5` del nodo (incluidas las anulaciones de longitud de array en `refine`).
-- Cada documento de contrato y de emparejamiento referenciado por ese manifiesto, con los bytes exactos usados durante la generación de código (con `name`, `tag` y `sha256`). Vuelve a añadir el nodo para recoger ediciones en los documentos.
+- Cada contrato referenciado por ese manifiesto, con los bytes exactos usados durante la generación de código (con `name`, `tag` y `sha256`). Vuelve a añadir el nodo para recoger ediciones en los documentos.
 
-Esto da acceso a todas las interfaces expuestas en la instancia: miembros de contratos implementados (`manifest.implements`), miembros nativos del nodo (sin `link_id`) y topics emitidos a través de slots de [emparejamiento](/es/advanced_guides/two_way_contracts/).
+Esto da acceso a todas las interfaces expuestas en la instancia: miembros de contratos implementados (`manifest.implements`) y miembros nativos del nodo (sin `link_id`).
 
 ## Nombrar un miembro [#naming-a-member]
 
 | Origen del miembro | Nombre completo | Ejemplo |
 | --- | --- | --- |
 | Contrato implementado | `<slot>.<member>` | `motion.move_arm` |
-| Topic de emparejamiento emitido | `<slot>.<topic>` | `controller.joint_states` |
 | Miembro nativo del nodo | `<member>` | `set_depth_gain` |
 
-Puedes omitir `<slot>.` siempre que el nombre corto no sea ambiguo dentro del tipo correspondiente (`call` busca servicios y acciones; `echo` busca topics). Si un servicio y una acción comparten el mismo nombre completo, desambigua con `--kind service` o `--kind action`.
+Puedes omitir `<slot>.` siempre que el destino indique el slot, o que el nombre corto no sea ambiguo dentro del tipo correspondiente (`call` busca servicios y acciones; `echo` busca topics). Si un servicio y una acción comparten el mismo nombre completo, desambigua con `--kind service` o `--kind action`.
 
 ## `peppy node describe` [#peppy-node-describe]
 
@@ -79,6 +80,18 @@ Contract limb_motion:v1 through slot `motion` (sha256: d2d4…e307)
     }
     failure kind unreachable: No plan to the target
 
+Contract arm_link:v1 through slot `joints` (sha256: dbfa…d07c)
+  An arm that follows commanded joint positions: one node at a time commands the joints, and the arm gives the state of its joints to every consumer.
+
+  topic joints.joint_states (qos: SensorData)
+    The measured position of each joint of the arm.
+    message: {
+      positions: {
+        $type: "array",
+        $items: "f64"
+      }
+    }
+
 Own members of arm:v1
   service set_gain
     Set the gain of the joint controllers, and give the gain that the arm applied.
@@ -88,21 +101,9 @@ Own members of arm:v1
     response: {
       current_value: "i32"
     }
-
-Pairing arm_link:v1 through slot `controller`, role `arm` (sha256: dbfa…d07c)
-  The link between one controller and one arm: the controller commands the joints of the arm, and the arm gives back the state of its joints.
-
-  topic controller.joint_states (qos: SensorData)
-    The measured position of each joint of the arm.
-    message: {
-      positions: {
-        $type: "array",
-        $items: "f64"
-      }
-    }
 ```
 
-La [descripción](/es/reference/concepts/#descriptions) del nodo aparece tras las primeras líneas, y la descripción de cada contrato y emparejamiento aparece tras su encabezado, párrafo por párrafo. Cada miembro muestra el nombre completo que aceptan `call` y `echo`, su descripción, sus formatos de mensajes con el `$description` de sus campos y los [tipos de fallo](/es/advanced_guides/actions/#how-a-goal-ends) de su contrato que declara. Todos los miembros pueden devolver también los tipos de fallo propios de peppy, que el listado no repite. Las descripciones se ajustan al ancho de la terminal. `--json` imprime lo mismo como un solo documento JSON, pensado para programas: el nodo y cada contrato y emparejamiento tienen `description`, la lista de sus párrafos, y cada miembro tiene `description`.
+La [descripción](/es/reference/concepts/#descriptions) del nodo aparece tras las primeras líneas, y la descripción de cada contrato aparece tras su encabezado, párrafo por párrafo. Un slot que ofrece [endpoints con nombre](/es/advanced_guides/named_endpoints/) tiene una línea `Endpoints:` con los que ofrece en ese momento, como ``Endpoints: `left`, `right` ``. Cada miembro muestra el nombre completo que aceptan `call` y `echo`, su descripción, sus formatos de mensajes con el `$description` de sus campos y los [tipos de fallo](/es/advanced_guides/actions/#how-a-goal-ends) de su contrato que declara. Todos los miembros pueden devolver también los tipos de fallo propios de peppy, que el listado no repite. Las descripciones se ajustan al ancho de la terminal. `--json` imprime lo mismo como un solo documento JSON, pensado para programas: el nodo y cada contrato tienen `description`, la lista de sus párrafos, y cada miembro tiene `description`.
 
 ## `peppy node call` [#peppy-node-call]
 
@@ -172,10 +173,7 @@ peppy node echo arm_inst limb_states
 {"joints":[0.11,0.2,0.3]}
 ```
 
-Imprime cada mensaje publicado en el topic como una línea JSON hasta pulsar Ctrl+C (sale con `0`). Se suscribe directamente mediante la clave del topic sin requerir un slot en el lanzador:
-
-- **Topics de contrato o propios:** recibe el flujo desde esa instancia (reproduciendo primero los mensajes retenidos si el topic usa `retention`).
-- **Topics de emparejamiento:** observa todos los pares activos en ese slot (no imprime nada hasta que la instancia se empareje).
+Imprime cada mensaje publicado en el topic como una línea JSON hasta pulsar Ctrl+C (sale con `0`). Se suscribe directamente mediante la clave del topic sin requerir un slot en el lanzador. Un topic que usa `retention` entrega primero sus mensajes retenidos.
 
 Los mensajes que no superan la validación de esquema registran una advertencia en stderr. Cerrar stdout (por ejemplo, `| head -n 5`) sale limpiamente con `0`. Las terminales lentas o las tuberías aguas abajo nunca bloquean al publicador; los mensajes más antiguos sin leer se descartan para mantener el ritmo.
 

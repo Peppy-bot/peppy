@@ -7,7 +7,7 @@ sidebar:
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
-peppy 노드는 자신의 `peppy.json5`에 `topics`, `services`, `actions`를 직접 네이티브로 선언할 수도 있고, 별도로 정의된 **컨트랙트(contract)**를 구현할 수도 있습니다. 컨트랙트는 고유한 `peppy_schema: "contract/v1"`을 가진 독립 문서로, 토픽, 서비스, 액션 집합을 정의합니다. 프로듀서는 컨트랙트를 구현하고, 컨슈머는 컨트랙트에 의존합니다. 양쪽 모두 `(name, tag)`로 컨트랙트를 참조하며, 런처가 실행 시점에 구현 프로듀서를 컨슈머에 바인딩합니다.
+peppy 노드는 자신의 `peppy.json5`에 `topics`, `services`, `actions`를 직접 네이티브로 선언할 수도 있고, 별도로 정의된 **컨트랙트**(contract)를 구현할 수도 있습니다. 컨트랙트는 고유한 `peppy_schema: "contract/v1"`을 가진 독립 문서로, 토픽, 서비스, 액션 집합을 정의합니다. 프로듀서는 컨트랙트를 구현하고, 컨슈머는 컨트랙트에 의존합니다. 양쪽 모두 `(name, tag)`로 컨트랙트를 참조하며, 런처가 실행 시점에 구현 프로듀서를 컨슈머에 바인딩합니다.
 
 컨트랙트 구현은 여러 노드가 동일한 기능을 제공할 때 사용하는 추상화입니다. `realsense_d405` 드라이버, `zed_2i` 드라이버, `mujoco_depth_camera_sim`은 모두 같은 `video_stream` 토픽을 공개합니다. 컨트랙트가 없다면 모든 컨슈머가 이 프로듀서 이름 중 하나를 하드코딩해야 합니다. 컨트랙트를 사용하면 컨슈머는 `depth_camera:v1` 컨트랙트를 요청하고, 런처가 어떤 물리 드라이버(또는 시뮬레이션 대체 노드)로 그 슬롯을 채울지 결정합니다. 컨트랙트 구현을 다른 노드 연결 방식과 비교하려면 [통신 패턴 선택하기](/ko/advanced_guides/communication_patterns/)를 참고하세요.
 
@@ -59,7 +59,7 @@ peppy 노드는 자신의 `peppy.json5`에 `topics`, `services`, `actions`를 �
 
 #### 실패 유형 [#failure-kinds]
 
-서비스 오류 응답과 거부되거나 실패한 액션 목표는 항상 닫힌 집합에서 선택된 타입 안전 **실패 유형(failure kind)**을 반환합니다. 모든 프로바이더는 Peppy의 다섯 가지 기본 실패 유형을 반환할 수 있습니다:
+서비스 오류 응답과 거부되거나 실패한 액션 목표는 항상 닫힌 집합에서 선택된 타입 안전 **실패 유형**(failure kind)을 반환합니다. 모든 프로바이더는 Peppy의 다섯 가지 기본 실패 유형을 반환할 수 있습니다:
 
 | `failure_kind` | 의미 |
 | --- | --- |
@@ -95,7 +95,7 @@ peppy 노드는 자신의 `peppy.json5`에 `topics`, `services`, `actions`를 �
 
 #### 마크 [#marks]
 
-컨트랙트는 `marks` 목록을 사용해 토픽, 서비스, 액션에 의미론적 태그를 붙일 수 있습니다. Peppy는 그중 하나의 내장 마크인 **`moves_robot`**에 특별한 동작을 부여합니다. 이는 그리퍼를 포함해 로봇을 움직이거나 물리적 장치 상태를 바꿀 수 있는 모든 멤버에 붙입니다. 움직임을 멈추기만 하는 멤버(예: `robot_stop`의 `stop`)나 이동 가능 여부만 확인하는 멤버(예: `check_arm_move`)에는 붙이지 않습니다:
+컨트랙트는 `marks` 목록을 사용해 토픽, 서비스, 액션에 의미론적 태그를 붙일 수 있습니다. Peppy는 내장 마크 하나에 특별한 동작을 부여합니다. 바로 **`moves_robot`** 마크로, 그리퍼를 포함해 로봇을 움직이거나 물리적 장치 상태를 바꿀 수 있는 모든 멤버에 붙입니다. 움직임을 멈추기만 하는 멤버(예: robot_stop의 `stop`)나 이동 가능 여부만 확인하는 멤버(예: `check_arm_move`)에는 붙이지 않습니다:
 
 ```json5
 {
@@ -213,16 +213,16 @@ referencing link_id `cam`; missing: [video_stream_info (service), set_contrast (
 
 #### link_id 규칙 [#link_id-rules]
 
-implements `link_id`는 `depends_on.{nodes,contracts,daemon,pairings,pairing_observers}`의 `link_id`와 하나의 평면 네임스페이스를 공유하므로 이름 충돌은 파싱 시점에 거부됩니다. 방향도 중요합니다:
+implements `link_id`는 `depends_on.{nodes,contracts,daemon}`의 `link_id`와 하나의 평면 네임스페이스를 공유하므로 이름 충돌은 파싱 시점에 거부됩니다. 방향도 중요합니다:
 
 - `services.exposes`와 `actions.exposes`는 `manifest.implements` 슬롯만 참조할 수 있습니다.
-- `topics.emits`는 `manifest.implements` 슬롯, `depends_on.pairings` 슬롯([페어링](/ko/advanced_guides/two_way_contracts/) 역할은 문서의 토픽을 소비하는 동시에 생산하기도 하기 때문입니다), 또는 [컨트랙트의 컨슈머가 송출하는](/ko/advanced_guides/two_way_contracts/) 토픽을 가리키는 `depends_on.contracts` 슬롯을 참조할 수 있습니다.
-- `services.consumes`와 `actions.consumes`는 `depends_on.{nodes,contracts}` 슬롯만 참조할 수 있습니다. 페어링 문서는 토픽만 선언하므로 소비할 서비스나 액션이 없습니다.
-- `topics.consumes`는 추가로 상대 역할이 송출하는 토픽을 가리키는 `depends_on.pairings` 슬롯, 관측 대상 역할이 송출하는 토픽을 가리키는 `depends_on.pairing_observers` 슬롯, 또는 컨트랙트의 컨슈머가 송출하는 토픽을 가리키는 `manifest.implements` 슬롯을 참조할 수 있습니다.
+- `topics.emits`는 `manifest.implements` 슬롯, 또는 [컨트랙트의 컨슈머가 송출하는](/ko/advanced_guides/two_way_contracts/) 토픽을 가리키는 `depends_on.contracts` 슬롯을 참조할 수 있습니다.
+- `services.consumes`와 `actions.consumes`는 `depends_on.{nodes,contracts}` 슬롯만 참조할 수 있습니다.
+- `topics.consumes`는 추가로 컨트랙트의 컨슈머가 송출하는 토픽을 가리키는 `manifest.implements` 슬롯을 참조할 수 있습니다.
 
 implements `link_id`는 컨트랙트 이름을 그대로 되풀이하기보다 컨슈머 쪽 스타일에 맞춰 의미 있는 짧은 이름(`cam`, `collision`, `hw_ready`, `moves`)을 선택하세요.
 
-하나의 노드는 서로 다른 `link_id`로 여러 컨트랙트(예: `depth_camera:v1`과 `uvc_camera:v1`)를 동시에 구현할 수 있으며, 그러면 둘 중 어느 것을 요구하는 컨슈머 슬롯이든 충족할 수 있습니다. 다만 각 컨트랙트 `(name, tag)`는 노드당 최대 한 번만 구현할 수 있습니다. 같은 기능의 인스턴스를 여러 개 두는 것은 중복 `implements` 항목이 아니라 노드 인스턴스와 [페어링](/ko/advanced_guides/two_way_contracts/)의 역할입니다. 또한 노드는 어떤 컨트랙트를 구현하는 *동시에* 다른 `link_id`로 같은 컨트랙트에 의존할 수도 있습니다(릴레이 패턴).
+하나의 노드는 서로 다른 `link_id`로 여러 컨트랙트(예: `depth_camera:v1`과 `uvc_camera:v1`)를 동시에 구현할 수 있으며, 그러면 둘 중 어느 것을 요구하는 컨슈머 슬롯이든 충족할 수 있습니다. 하나의 컨트랙트를 여러 번 구현할 수도 있습니다. 저마다 고유한 역할이 있는 장치라면 각자 `link_id`를 가진 여러 항목으로 구현하고, 실행 중인 노드만 알 수 있는 장치라면 슬롯 하나가 여러 [이름 있는 엔드포인트](/ko/advanced_guides/named_endpoints/)를 제공할 수 있도록 `cardinality`를 지정한 항목 하나로 구현합니다. 또한 노드는 어떤 컨트랙트를 구현하는 *동시에* 다른 `link_id`로 같은 컨트랙트에 의존할 수도 있습니다(릴레이 패턴).
 
 같은 프로듀서에서 네이티브 항목과 컨트랙트 기반 항목이 같은 이름을 써도 됩니다. 생성된 모듈, 스키마 키, 와이어 키에서 둘은 서로 다른 네임스페이스로 분리됩니다.
 
@@ -274,7 +274,7 @@ the document already fixes the length at 3
 
 슬롯 커버리지 실패가 먼저 보고되고, 슬롯에 올바른 멤버가 나열된 뒤 구체화가 검사됩니다. 블록 자체의 구조(말단이 정확히 `$length`인지, 빈 블록이 아닌지, 내부에 `$type` 같은 형식 수정자가 없는지)는 파싱 시점에 검사되며, 네이티브 항목에 `refine`을 붙이는 것도 파싱 시점에 거부됩니다. 네이티브 항목은 형식을 직접 소유하므로 자신의 `message_format`에 `$length`를 바로 적으면 됩니다.
 
-구체화는 소비 측에서도 똑같이 동작합니다. 바인딩될 장치를 알고 있는 컨슈머라면 `topics.consumes`, `services.consumes`, `actions.consumes`의 `depends_on.contracts` 항목에 같은 `refine` 블록을 붙일 수 있습니다. 반면 `depends_on.nodes` 항목에는 붙일 수 없습니다. 노드 의존성은 프로듀서의 네이티브 형식으로 해석되어 그대로 사용되기 때문입니다. 페어링 기반 항목도 같은 방식으로 페어링 문서의 토픽을 구체화합니다([페어링](/ko/advanced_guides/two_way_contracts/) 참고).
+구체화는 소비 측에서도 똑같이 동작합니다. 바인딩될 장치를 알고 있는 컨슈머라면 `topics.consumes`, `services.consumes`, `actions.consumes`의 `depends_on.contracts` 항목에 같은 `refine` 블록을 붙일 수 있습니다. 반면 `depends_on.nodes` 항목에는 붙일 수 없습니다. 노드 의존성은 프로듀서의 네이티브 형식으로 해석되어 그대로 사용되기 때문입니다.
 
 ### 3. 컨트랙트에 의존하는 컨슈머 [#3-a-consumer-that-depends-on-the-contract]
 
@@ -397,9 +397,11 @@ peppy node run --instance-id=video_rec_1 --link rear_camera@depth_cam_inst1 vide
 
 만약 `depth_cam_inst1`이 `implements`가 없는 노드의 인스턴스였다면 런처는 기대한 컨트랙트와 프로듀서의 실제 `(name, tag)`를 명시하는 `BindingContractNotImplemented` 오류로 바인딩을 거부합니다. 프로듀서의 노드 이름이 우연히 같더라도 소용없습니다. `depth_camera:v1`이라는 이름의 노드라도 `implements: [{ depth_camera, v1, link_id }]`를 선언하지 않았다면 구현하지 않은 일반 노드와 똑같이 취급됩니다.
 
+인스턴스에서 맞는 `implements` 슬롯이 하나라면 인스턴스 ID만으로 충분합니다. 컨트랙트를 여러 슬롯에서 구현하거나 한 슬롯에서 이름 있는 엔드포인트를 여러 개 제공하는 인스턴스에는 `backbone_inst/left_arm`이나 `simulation_inst/rgb_cameras/alpha.wrist_left`처럼 더 긴 대상이 필요합니다. 자세한 내용은 [이름 있는 엔드포인트](/ko/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint)를 참고하세요.
+
 ### 구현 프로듀서당 하나의 슬롯 [#one-slot-per-implementing-producer]
 
-슬롯이 몇 개의 구현 프로듀서를 바인딩하는지는 선언된 [카디널리티](/ko/advanced_guides/topics/#dependency-cardinality)가 결정합니다. 기본값은 정확히 하나이며, `zero_or_one`은 최대 하나, `one_or_more` / `zero_or_more`는 애플리케이션이 선택한 집합입니다. 여러 구현 프로듀서로부터 데이터를 읽는 컨슈머는 프로듀서당 하나의 컨트랙트 슬롯을 선언하거나(코드에서 각자 구분되는 역할 부여), 단일 API 뒤에서 전체 집합을 바인딩하는 다중 카디널리티 슬롯 하나를 선언할 수 있습니다. 두 방식 모두 텔레메트리, 모니터링, 런처가 고른 프로듀서 집합에서 데이터를 읽는 컨슈머처럼 멤버십을 애플리케이션이 통제하는 다대일 소비에 자연스럽게 어울립니다. 선언된 모든 `one` / `one_or_more` 슬롯은 반드시 바인딩해야 하고, `zero_or_one` 슬롯은 바인딩하거나 공석으로 선언해야 하며, 충족되지 않은 슬롯이 있으면 실행이 거부됩니다. (특정 두 인스턴스 간의 배타적인 1:1 양방향 관계에는 대신 [페어링](/ko/advanced_guides/two_way_contracts/)을 사용하세요.)
+슬롯이 몇 개의 구현 프로듀서를 바인딩하는지는 선언된 [카디널리티](/ko/advanced_guides/topics/#dependency-cardinality)가 결정합니다. 기본값은 정확히 하나이며, `zero_or_one`은 최대 하나, `one_or_more` / `zero_or_more`는 애플리케이션이 선택한 집합입니다. 여러 구현 프로듀서로부터 데이터를 읽는 컨슈머는 프로듀서당 하나의 컨트랙트 슬롯을 선언하거나(코드에서 각자 구분되는 역할 부여), 단일 API 뒤에서 전체 집합을 바인딩하는 다중 카디널리티 슬롯 하나를 선언할 수 있습니다. 두 방식 모두 텔레메트리, 모니터링, 런처가 고른 프로듀서 집합에서 데이터를 읽는 컨슈머처럼 멤버십을 애플리케이션이 통제하는 다대일 소비에 자연스럽게 어울립니다. 선언된 모든 `one` / `one_or_more` 슬롯은 반드시 바인딩해야 하고, `zero_or_one` 슬롯은 바인딩하거나 공석으로 선언해야 하며, 충족되지 않은 슬롯이 있으면 실행이 거부됩니다. (컨트롤러가 암에 명령을 보내는 경우처럼 프로듀서에 명령도 보내는 컨슈머는 같은 슬롯을 통해 명령을 보냅니다. [양방향 컨트랙트](/ko/advanced_guides/two_way_contracts/)를 참고하세요.)
 
 ```json5
 manifest: {
@@ -525,7 +527,7 @@ manifest: {
 
 세 바인딩이 세 슬롯에 데이터를 공급하며, 컨슈머는 `front`, `back_left`, `back_right` 슬롯 아래 생성된 `video_stream` 모듈을 통해 스트림을 수신합니다. 슬롯 없이 네 번째 카메라를 실행하더라도 어떤 컨슈머에도 도달하지 않습니다. 오직 바인딩된 프로듀서만 슬롯에 데이터를 보냅니다.
 
-컨슈머 내부에서 모든 소비 토픽 API는 메시지 페이로드와 함께 **프로듀서의 전체 `(core_node, instance_id)` 식별자**를 반환합니다. 컨슈머는 런처의 인스턴스 ID를 하드코딩할 필요가 없으며, 반환된 식별자를 런타임 키로 사용해 여러 슬롯을 하나로 합칠 때 프로듀서별 상태(최신 프레임, 프레임 수, 마지막 수신 타임스탬프 등)를 관리하면 됩니다. 덕분에 런처가 슬롯을 다른 구현 인스턴스로 바꿔도 컨슈머 코드는 수정할 필요가 없습니다.
+컨슈머 내부에서 모든 소비 토픽 API는 메시지 페이로드와 함께 **프로듀서의 전체 식별자**인 `ProducerRef`를 반환합니다. 컨트랙트 슬롯의 경우 여기에는 `core_node`, `instance_id`, `endpoint`가 담깁니다. `endpoint`는 인스턴스의 `implements` 슬롯이며, 슬롯이 엔드포인트를 여러 개 제공하면 [이름 있는 엔드포인트](/ko/advanced_guides/named_endpoints/)도 함께 나타냅니다. 한 인스턴스의 두 엔드포인트는 서로 다른 두 프로듀서입니다. 컨슈머는 런처의 인스턴스 ID를 하드코딩할 필요가 없으며, 반환된 식별자를 런타임 키로 사용해 여러 슬롯을 하나로 합칠 때 프로듀서별 상태(최신 프레임, 프레임 수, 마지막 수신 타임스탬프 등)를 관리하면 됩니다. 덕분에 런처가 슬롯을 다른 구현 인스턴스로 바꿔도 컨슈머 코드는 수정할 필요가 없습니다.
 
 <Tabs>
   <TabItem label="Python">
@@ -541,8 +543,8 @@ manifest: {
 
     async def pump(subscription):
         async for producer, frame in subscription:
-            # Key by the returned ProducerRef (its full core_node/instance_id
-            # identity); do not compare against a hard-coded name.
+            # Key by the whole returned ProducerRef (core_node, instance_id and
+            # endpoint); do not compare against a hard-coded name.
             frames_by_producer[producer] = frame
             reconstruct(frames_by_producer)
 
@@ -585,7 +587,7 @@ manifest: {
   </TabItem>
 </Tabs>
 
-각 프로듀서가 `depth_camera:v1`을 구현하기만 한다면 서로 다른 노드 정체성이 섞여 있어도 똑같이 동작합니다. 매칭 기준이 노드 정체성이 아니라 `implements` 선언이므로 런처는 `front`에 `realsense_d405:v1` 인스턴스를, `back_left`에 `zed_2i:v1` 인스턴스를 바인딩할 수 있습니다. 각 메시지와 함께 반환되는 `(core_node, instance_id)` 식별자는 어떤 노드 구현에서 왔든 정확한 프로듀서를 가리킵니다.
+각 프로듀서가 `depth_camera:v1`을 구현하기만 한다면 서로 다른 노드 정체성이 섞여 있어도 똑같이 동작합니다. 매칭 기준이 노드 정체성이 아니라 `implements` 선언이므로 런처는 `front`에 `realsense_d405:v1` 인스턴스를, `back_left`에 `zed_2i:v1` 인스턴스를 바인딩할 수 있습니다. 각 메시지와 함께 반환되는 `ProducerRef`는 `endpoint`까지 담고 있어, 메시지가 어떤 노드 구현에서 왔든 정확한 프로듀서를 가리킵니다.
 
 ## sha256 고정 [#sha256-pinning]
 
@@ -671,219 +673,73 @@ video_reconstruction:v1 (consumer)
 
 ## 호출자 주도 순환은 거부됩니다 [#caller-driven-cycles-are-rejected]
 
-컨트랙트 의존성은 의도적으로 노드 의존성 그래프에 보이지 않으며, 덕분에 두 노드가 구조적 순환을 만들지 않고도 서로의 컨트랙트에 의존할 수 있습니다([페어링](/ko/advanced_guides/two_way_contracts/)도 같은 속성에 기반합니다). **토픽**에서는 이것이 항상 안전합니다. 토픽 의존성은 수동적("발행되는 것은 무엇이든 수신한다")이므로 두 노드가 런타임 순서 제약 없이 서로의 토픽을 수신할 수 있습니다.
+**서비스**나 **액션**을 소비한다는 것은 프로듀서를 호출하고 응답을 기다린다는 뜻입니다. 서로를 호출하는 두 인스턴스는 서로를 영원히 기다릴 수 있으며, 고리를 이루어 호출하는 세 인스턴스도 마찬가지입니다. Peppy는 한 머신 안에서든 여러 머신에 걸쳐서든 이런 순환을 닫는 링크를 거부합니다.
 
-**서비스와 액션은 다릅니다.** 서비스나 액션 컨트랙트를 소비한다는 것은 "프로바이더를 능동적으로 호출하고 응답을 기다린다"는 뜻입니다. 두 노드가 서로 상대가 제공하는 서비스(또는 액션)를 호출하면 어느 쪽도 상대가 끝날 때까지 진행할 수 없는 요청/응답 교착 상태(deadlock)가 발생합니다. 호출을 컨트랙트를 통해 우회하더라도 정적 그래프에서만 순환이 가려질 뿐 교착 상태가 사라지지는 않습니다. 따라서 Peppy는 `manifest.implements`를 통해 각 컨트랙트 의존성을 구현 프로바이더로 해석해 *호출자 주도* 엣지를 별도로 재구성하고, 발견된 모든 서비스/액션 순환을 거부합니다.
-
-### 거부되는 예시 [#an-example-that-is-rejected]
-
-각 노드가 하나씩 제공하는 두 서비스 컨트랙트를 생각해 보겠습니다:
+`pose_service`를 제공하고 `obstacle_service`를 호출하는 로컬라이저와, `obstacle_service`를 제공하고 `pose_service`를 호출하는 매퍼를 예로 들어 보겠습니다:
 
 ```json5
-// pose_service/peppy.json5 (contract)
+// localizer/peppy.json5
 {
-  peppy_schema: "contract/v1",
-  manifest: { name: "pose_service", tag: "v1", description: ["The pose of a robot on its map."] },
+  // ...
+  manifest: {
+    // ...
+    implements: [{ name: "pose_service", tag: "v1", link_id: "pose_out" }],
+    depends_on: {
+      contracts: [{ name: "obstacle_service", tag: "v1", link_id: "obstacles" }],
+    },
+  },
   interfaces: {
-    services: [
-      {
-        name: "current_pose",
-        description: "The current position and heading of the robot on the map.",
-        response_message_format: { x: "f64", y: "f64", theta: "f64" },
-      },
-    ],
+    services: {
+      exposes: [{ link_id: "pose_out", name: "current_pose" }],
+      consumes: [{ link_id: "obstacles", name: "nearest_obstacle" }], // calls the mapper
+    },
   },
 }
 
-// obstacle_service/peppy.json5 (contract)
+// mapper/peppy.json5
 {
-  peppy_schema: "contract/v1",
-  manifest: { name: "obstacle_service", tag: "v1", description: ["The obstacles of a map."] },
+  // ...
+  manifest: {
+    // ...
+    implements: [{ name: "obstacle_service", tag: "v1", link_id: "obstacles_out" }],
+    depends_on: {
+      contracts: [{ name: "pose_service", tag: "v1", link_id: "pose" }],
+    },
+  },
   interfaces: {
-    services: [
-      {
-        name: "nearest_obstacle",
-        description: "The distance and the bearing of the obstacle nearest to a point of the map.",
-        request_message_format: { x: "f64", y: "f64" },
-        response_message_format: { distance: "f64", bearing: "f64" },
-      },
-    ],
+    services: {
+      exposes: [{ link_id: "obstacles_out", name: "nearest_obstacle" }],
+      consumes: [{ link_id: "pose", name: "current_pose" }], // calls the localizer
+    },
   },
 }
 ```
 
-`localizer`는 `pose_service`를 제공하고 `obstacle_service`를 *호출*하며, `mapper`는 `obstacle_service`를 제공하고 `pose_service`를 *호출*합니다. 각 노드는 자신이 제공하는 컨트랙트를 구현하고 `link_id`를 통해 호출할 서비스를 소비하는데, 소비하는 두 링크가 모두 **서비스**라는 점만 빼면 상호 토픽 연결과 형태가 똑같습니다:
+두 노드 자체에는 문제가 없으며, 둘 다 한 스택에 있어도 됩니다. 문제는 각 노드의 인스턴스를 서로 연결하는 런치이며, 이런 런치는 아무것도 시작되기 전에 거부됩니다:
 
-<Tabs>
-  <TabItem label="Python">
-    ```json5
-    // localizer/peppy.json5
-    {
-      peppy_schema: "node/v1",
-      manifest: {
-        name: "localizer",
-        tag: "v1",
-        description: ["A localizer: it gives the pose of the robot on the map, and asks the mapper for the nearest obstacle."],
-        implements: [
-          { name: "pose_service", tag: "v1", link_id: "pose_out" }, // provides current_pose
-        ],
-        depends_on: {
-          contracts: [
-            { name: "obstacle_service", tag: "v1", link_id: "obstacles" },
-          ],
-        },
-      },
-      interfaces: {
-        services: {
-          exposes: [
-            { link_id: "pose_out", name: "current_pose" },
-          ],
-          consumes: [
-            { name: "nearest_obstacle", link_id: "obstacles" }, // calls mapper
-          ],
-        },
-      },
-      execution: {
-        language: "python",
-        build_cmd: ["uv", "sync"],
-        run_cmd: ["uv", "run", "localizer"],
-      },
-    }
-
-    // mapper/peppy.json5
-    {
-      peppy_schema: "node/v1",
-      manifest: {
-        name: "mapper",
-        tag: "v1",
-        description: ["A mapper: it gives the obstacle nearest to a point, and asks the localizer for the pose of the robot."],
-        implements: [
-          { name: "obstacle_service", tag: "v1", link_id: "obstacles_out" }, // provides nearest_obstacle
-        ],
-        depends_on: {
-          contracts: [
-            { name: "pose_service", tag: "v1", link_id: "pose" },
-          ],
-        },
-      },
-      interfaces: {
-        services: {
-          exposes: [
-            { link_id: "obstacles_out", name: "nearest_obstacle" },
-          ],
-          consumes: [
-            { name: "current_pose", link_id: "pose" }, // calls localizer
-          ],
-        },
-      },
-      execution: {
-        language: "python",
-        build_cmd: ["uv", "sync"],
-        run_cmd: ["uv", "run", "mapper"],
-      },
-    }
-    ```
-  </TabItem>
-  <TabItem label="Rust">
-    ```json5
-    // localizer/peppy.json5
-    {
-      peppy_schema: "node/v1",
-      manifest: {
-        name: "localizer",
-        tag: "v1",
-        description: ["A localizer: it gives the pose of the robot on the map, and asks the mapper for the nearest obstacle."],
-        implements: [
-          { name: "pose_service", tag: "v1", link_id: "pose_out" }, // provides current_pose
-        ],
-        depends_on: {
-          contracts: [
-            { name: "obstacle_service", tag: "v1", link_id: "obstacles" },
-          ],
-        },
-      },
-      interfaces: {
-        services: {
-          exposes: [
-            { link_id: "pose_out", name: "current_pose" },
-          ],
-          consumes: [
-            { name: "nearest_obstacle", link_id: "obstacles" }, // calls mapper
-          ],
-        },
-      },
-      execution: {
-        language: "rust",
-        build_cmd: ["cargo", "build", "--release"],
-        run_cmd: ["./target/release/localizer"],
-      },
-    }
-
-    // mapper/peppy.json5
-    {
-      peppy_schema: "node/v1",
-      manifest: {
-        name: "mapper",
-        tag: "v1",
-        description: ["A mapper: it gives the obstacle nearest to a point, and asks the localizer for the pose of the robot."],
-        implements: [
-          { name: "obstacle_service", tag: "v1", link_id: "obstacles_out" }, // provides nearest_obstacle
-        ],
-        depends_on: {
-          contracts: [
-            { name: "pose_service", tag: "v1", link_id: "pose" },
-          ],
-        },
-      },
-      interfaces: {
-        services: {
-          exposes: [
-            { link_id: "obstacles_out", name: "nearest_obstacle" },
-          ],
-          consumes: [
-            { name: "current_pose", link_id: "pose" }, // calls localizer
-          ],
-        },
-      },
-      execution: {
-        language: "rust",
-        build_cmd: ["cargo", "build", "--release"],
-        run_cmd: ["./target/release/mapper"],
-      },
-    }
-    ```
-  </TabItem>
-</Tabs>
-
-두 호출자 주도 엣지가 순환을 닫습니다:
-
-```
-localizer ── calls obstacle_service (nearest_obstacle) ──▶ mapper
-    ▲                                                        │
-    └────────── calls pose_service (current_pose) ◀──────────┘
+```json5
+// peppy_launcher.json5
+deployments: [
+  { source: { name: "localizer:v1" }, instances: [{ instance_id: "localizer_1", links: { obstacles: "mapper_1" } }] },
+  { source: { name: "mapper:v1" }, instances: [{ instance_id: "mapper_1", links: { pose: "localizer_1" } }] },
+],
 ```
 
-어느 쪽을 나중에 추가하든 두 번째 노드를 추가하는 시점에 `ServiceActionContractCycle` 오류로 거부됩니다. 문제가 된 노드는 반영되지 **않으며** 스택은 변경되지 않은 채 유지됩니다:
-
 ```
-service dependency cycle through contracts involving localizer:v1 -> mapper:v1 (closing dependency `obstacle_service:v1`). service request/response cycles deadlock and are not allowed; only topics may be bidirectional. If these providers are not actually cross-bound, pin the binding or split the contract.
+these links let instances call each other in a circle, in which each can wait for the next one for ever: `localizer_1.links.obstacles` calls `mapper_1`, `mapper_1.links.pose` calls `localizer_1`. Remove one of these links
 ```
 
-`depends_on.nodes`로 직접 연결하든, 컨트랙트를 통하든, 런처(`peppy stack launch`)로 실행하든, 별도 명령으로 순차 추가하든 동일한 거부 규칙이 적용됩니다. 노드를 하나씩 띄운다고 규칙이 느슨해지지 않습니다. 첫 번째 노드는 아직 상대 프로바이더가 없어서 추가되지만, 두 번째 노드가 양방향을 모두 해석 가능하게 만드는 순간 데몬의 스택 전역 검사가 순환을 감지해 두 번째 노드를 거부합니다.
+`peppy node run`, [합류(join)](/ko/guides/launch_files/#copies), 실행 중인 인스턴스에 지정하는 새 링크 집합에도 같은 검사가 적용됩니다. 다른 머신의 인스턴스는 해당 데몬과 함께 표시됩니다: ``calls `mapper_1` on `cn-base` ``.
 
-### 검사의 두 가지 성질 [#two-properties-of-the-check]
+### 순환으로 간주되는 경우 [#what-counts-as-a-circle]
 
-- **보수적(타입 수준) 검사입니다.** 이 검사는 특정 `--link`가 어느 프로듀서로 해석되는지가 아니라 노드 정체성과 선언된 `implements`를 기준으로 추론합니다. 서비스나 액션 컨트랙트에 구현 프로바이더가 여러 개 있고 그중 하나만 순환을 닫더라도, *임의의* 구현 프로바이더가 순환 슬롯에 바인딩될 수 있으므로 구성 전체가 거부됩니다. 이런 상황에 부딪히면 순환이 없는 프로바이더에 바인딩을 고정하거나, 순환을 유발하는 기능이 공유 컨트랙트에 함께 선언되지 않도록 컨트랙트를 분리하세요.
-- **토픽은 절대 포함되지 않습니다.** 오직 *서비스*나 *액션*으로 소비되는 링크만 호출자 주도 엣지로 계산됩니다. 똑같은 두 노드가 서로의 `link_id`를 **토픽**으로 소비하도록 연결하면 수동 구독은 교착 상태에 빠질 수 없으므로 정상 허용되며, 이것이 바로 [페어링](/ko/advanced_guides/two_way_contracts/)이 활용하는 성질입니다.
+- **노드가 아니라 링크를 기준으로 합니다.** 이 검사는 인스턴스의 링크를 따라갑니다. 릴레이가 자기 뒤에 있는 장치를 호출하는 것처럼 노드는 자신이 구현하는 컨트랙트를 다른 인스턴스에 호출할 수 있고, 한 노드의 여러 인스턴스가 사슬처럼 이어져 호출할 수도 있습니다. 시작점으로 되돌아오는 사슬만 거부됩니다.
+- **토픽은 절대 포함되지 않습니다.** 토픽만 소비하는 슬롯의 링크는 누구도 기다리게 하지 않으므로, 위의 두 노드는 서로의 토픽을 읽어도 됩니다.
+- **명령은 포함되지 않습니다.** [컨트랙트의 토픽을 송출하는](/ko/advanced_guides/two_way_contracts/) 컨슈머는 그 토픽에 대한 응답을 기다리지 않습니다.
 
 ### 해결 방법 [#how-to-fix-it]
 
-두 노드가 실제로 서로 데이터를 주고받아야 한다면 호출자 주도 순환이 없도록 모델링하세요:
-
-- 최소 한 방향을 서비스나 액션 대신 **토픽** 스트림으로 바꾸세요. 수동 구독은 교착 상태가 발생하지 않습니다. 두 노드가 배타적인 1:1 관계라면 양방향 모두를 [페어링](/ko/advanced_guides/two_way_contracts/)으로 모델링하세요.
-- 또는 요청/응답 교환을 구조상 단방향인 [액션](/ko/advanced_guides/actions/)(클라이언트가 서버에 의존)으로 모델링해 역방향 엣지가 생기지 않게 하세요.
-
-토픽/서비스/액션 구분의 전체 배경은 [왜 토픽만 허용하나요?](/ko/advanced_guides/two_way_contracts/)를 참고하세요.
+두 인스턴스가 서로의 데이터를 필요로 한다면 최소 한 방향을 **토픽**으로 만드세요. 구독은 퍼블리셔를 절대 기다리지 않습니다. 둘 중 하나가 다른 쪽에 명령을 보낸다면 둘 사이에 하나의 [양방향 컨트랙트](/ko/advanced_guides/two_way_contracts/)를 두세요. 명령은 컨슈머의 토픽이 되고, 측정값은 구현자의 토픽이 됩니다.
 
 ## 컨트랙트 구현이 아닌 것 [#what-contract-implementation-is-not]
 

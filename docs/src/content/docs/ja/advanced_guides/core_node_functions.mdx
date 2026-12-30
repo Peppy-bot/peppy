@@ -105,7 +105,7 @@ import { Tabs, TabItem } from '@astrojs/starlight/components';
 
 各ノードエントリには `core_node`、`name`、`tag`、`config_path`、オプションの `artifact_path`、`stage`（`Added`、`Building`、`Ready`、または `Root`）、および `instances` が含まれます。
 
-各インスタンスには `instance_id`、`state`（`starting`、`running`、`restarting`、`finished`、`failed`）、`healthy`、`slot_bindings`、`pairing_slots`、および [再起動ステータス](/ja/guides/launch_files/#restart-policy) が含まれます。
+各インスタンスには `instance_id`、`state`（`starting`、`running`、`restarting`、`finished`、`failed`）、`healthy`、`slot_bindings`、および [再起動ステータス](/ja/guides/launch_files/#restart-policy) が含まれます。
 
 - `restart` / `restart_origin`：有効なポリシー（`"on_failure"` または `{ policy, max_restarts }`）とその由来（`instance`、`flag`、`node`、`launcher_root`、または `default`）。
 - `restart_count`：再起動されたプロセスが `running` に到達した回数。

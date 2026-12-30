@@ -7,7 +7,7 @@ sidebar:
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
-通常情况下，节点通过编译时生成的 `peppygen` 绑定来调用 `peppy.json5` 中声明的契约。而**编解码器 API（codec API）**允许节点在运行时仅凭 JSON5 文档动态解析并调用*任意*契约，无需重新构建节点（例如，工作流调度节点调用新加载的机器人技能契约）。
+通常情况下，节点通过编译时生成的 `peppygen` 绑定来调用 `peppy.json5` 中声明的契约。而**编解码器 API**（codec API）允许节点在运行时仅凭 JSON5 文档动态解析并调用*任意*契约，无需重新构建节点（例如，工作流调度节点调用新加载的机器人技能契约）。
 
 它由三个部分组成：
 
@@ -163,7 +163,7 @@ value = goal_codec.decode(data)
 
 ## 调用成员 [#call-a-member]
 
-每个客户端都会以当前节点实例的身份，调用指定生产者（由 `(core node, instance id)` 二元组标识）上的某个契约成员。与所有实现该契约的节点一样，生产者在该契约的名称与标签下提供该成员。
+每个客户端都会以当前节点实例的身份，调用某个生产者上的某个契约成员。生产者由实现该契约的节点的核心节点和实例 ID，以及提供该契约的[端点](/zh-hans/advanced_guides/named_endpoints/)共同标识：端点可以是其 `implements` 条目的 `link_id`，例如 `motion`；如果槽位提供多个端点，则为其中的某个命名端点，例如 `limbs/alpha.left`。
 
 <Tabs>
 <TabItem label="Rust">
@@ -178,7 +178,7 @@ let caller = ConsumerIdentity {
     core_node: processor.bound_core_node().to_owned(),
     instance_id: processor.bound_instance_id().to_owned(),
 };
-let robot = ProducerRef::new("robot-7", "arm_backbone");
+let robot = ProducerRef::new("robot-7", "arm_backbone").at("motion".parse()?);
 
 // A service.
 let home = ServiceClient::of_contract(&contract, "move_to_home")?;
@@ -206,12 +206,12 @@ let outcome = goal.result(node_runner.messenger(), Duration::from_secs(5)).await
 <TabItem label="Python">
 
 ```python
-from peppylib import ProducerRef
+from peppylib import EndpointRef, ProducerRef
 
 messenger = node_runner.messenger()
 core_node = node_runner.bound_core_node()
 instance_id = node_runner.bound_instance_id()
-robot = ProducerRef("robot-7", "arm_backbone")
+robot = ProducerRef("robot-7", "arm_backbone", EndpointRef("motion"))
 
 # A service.
 home = codec.ServiceClient(contract, "move_to_home")
@@ -244,6 +244,6 @@ producer, state = await states.next_message()
 
 ## 查找待调用的实例 [#find-the-instances-to-call]
 
-代码生成的客户端只能调用启动器绑定到节点槽位上的实例，而编解码器 API 的客户端可以调用任意生产者。如果节点启用了编解码器 API，并声明了在作用域中包含 `list` 的 `robot_leases` [守护进程目标](/zh-hans/advanced_guides/core_node_functions/#daemon-targets)，就可以读取机群列表（`robot_leases.list`）并直接调用列表中任意实例的成员，无需在启动器中配置链接。作用域中包含 `contract` 时，节点还能读取列表中每个契约的固定文档（`robot_leases.contract`），供编解码器构建消息布局。作用域中包含 `changes` 时，节点可以持续跟踪机群列表变更，并调用随后新加入的机器人。
+代码生成的客户端只能调用启动器绑定到节点槽位上的实例，而编解码器 API 的客户端可以调用任意生产者。如果节点启用了编解码器 API，并声明了在作用域中包含 `list` 的 `robot_leases` [守护进程目标](/zh-hans/advanced_guides/core_node_functions/#daemon-targets)，就可以读取机群列表（`robot_leases.list`）并直接调用列表中任意实例的成员，无需在启动器中配置链接。列表中每个节点的 `endpoints` 会给出该节点的实例在哪个槽位上提供各个契约。作用域中包含 `contract` 时，节点还能读取列表中每个契约的固定文档（`robot_leases.contract`），供编解码器构建消息布局。作用域中包含 `changes` 时，节点可以持续跟踪机群列表变更，并调用随后新加入的机器人。
 
-查看机群列表并不意味着拥有移动机器人的权限。每次调用带有 `moves_robot` 标记的成员之前，节点都应先调用 `robot_leases.check_move`；若守护进程拒绝移动，节点便拒绝发起该调用，因为租约用于确保同一时刻只有一个客户端有权移动某台机器人（参见[机器人租约与停机](/zh-hans/advanced_guides/fleet/)）。
+查看机群列表并不意味着拥有移动机器人的权限。每次调用带有 `moves_robot` 标记的成员之前，节点都会先通过 `robot_leases.check_move` 查询该调用的[目标](/zh-hans/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint)（例如 `alpha_backbone_inst/motion`）；若守护进程拒绝移动，节点便拒绝发起该调用：一份租约只授予一个客户端移动一台机器人的权限（参见[机器人租约与停机](/zh-hans/advanced_guides/fleet/)）。

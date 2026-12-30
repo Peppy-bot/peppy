@@ -20,7 +20,7 @@ sidebar:
 | 組み込みMCPサーバー | `moves_robot` が付いたツールを呼び出す前に `check_move` を呼び出し、`changes` を監視して停止（halt）時に実行中のゴールをキャンセルします（[ロボットを動かすメンバー](/ja/advanced_guides/mcp/#members-that-move-a-robot)）。 |
 | `peppy node call` | MCPと同じチェックおよび停止追跡を、オペレーターに代わって直接実行します（[実行中インスタンスの呼び出し](/ja/advanced_guides/calling_instances/)）。 |
 | リース保持ノード（`depends_on.daemon`） | ランチャーのスコープ内で `lease`、`take`/`release`/`offer`/`open`/`close` を実行し、`changes` と `check_move` も利用します（[デーモンターゲット](/ja/advanced_guides/core_node_functions/#daemon-targets)）。 |
-| ロボット自身のノード（コピー内のノード、たとえばバックボーン上の `depends_on.daemon`） | ロボットのマシン上でスコープなしに `changes` を購読し、各 `halt_start` と `halt_end` を読み取ります（[`daemon_scopes`](/ja/guides/launch_files/#daemon_scopes-optional)）。Peppy自体はロボットに何も強制せず、停止中にロボットがどう振る舞うかはノード側が決定します。コーディネーターとは別のマシン上では、ノードはそれを起動した時点のブートのコーディネーターデーモンに追従します。そのデーモンが再起動した後は、`peppy stack launch LAUNCHER --join OPTION:NAME@CORE_NODE`（またはランチャーに列挙されたコピーの場合は `--place NAME@CORE_NODE`）でそのマシンのスタックを置き換えると再び追従できるようになります。 |
+| ロボット自身のノード（バックボーンなど、コピー内のノードに指定した `depends_on.daemon`） | ロボットのマシン上でスコープなしに `changes` を購読し、各 `halt_start` と `halt_end` を読み取ります（[`daemon_scopes`](/ja/guides/launch_files/#daemon_scopes-optional)）。Peppy自体はロボットに何も強制せず、停止中にロボットがどう振る舞うかはノード側が決定します。コーディネーターとは別のマシン上では、ノードはそれを起動した時点のブートのコーディネーターデーモンに追従します。そのデーモンが再起動した後は、`peppy stack launch LAUNCHER --join OPTION:NAME@CORE_NODE`（またはランチャーに列挙されたコピーの場合は `--place NAME@CORE_NODE`）でそのマシンのスタックを置き換えると再び追従できるようになります。 |
 | `peppy stack` CLI | コピーとリースの一覧表示、スタックの停止、停止の解除を行います（[コマンドライン](#the-command-line)）。 |
 
 :::caution
@@ -33,12 +33,12 @@ sidebar:
 
 コントラクトは、ロボットを動かしたり物理デバイスの状態を変更したりするすべてのメンバーに `marks: ["moves_robot"]` のタグを付けます（[マーク](/ja/advanced_guides/contract_implementation/#marks)）。すべてのMCPサーバー、`peppy node call`、およびリース保持ノードは、このマークが付いたメンバーを呼び出す前に `check_move` を呼び出します。下流のスキルノードやドライバーノードは、呼び出し元がすでに確認済みであるため、自身でリースを再チェックしません。ロボット側のノードは `changes` から各停止イベントを読み取ります。
 
-`check_move` は `instance`（対象インスタンスID）または `robot`（直接ストリーミングするクライアント向けのロボット名）のいずれかを受け取ります。フリートを読み取る他のすべてのメンバーと同様、スコープなしでどの送信者からも呼び出すことができ、現在のフリートの `revision` とオプションの `refusal` を返します。
+`check_move` は `instance`（呼び出しの対象。[リンクターゲット](/ja/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint) の形式で記述します）または `robot`（直接ストリーミングするクライアント向けのロボット名）のいずれかを受け取ります。フリートを読み取る他のすべてのメンバーと同様、スコープなしでどの送信者からも呼び出すことができ、現在のフリートの `revision` とオプションの `refusal` を返します。
 
 | フリートの状態 | `check_move` の結果 |
 | --- | --- |
 | スタックが停止（halt）中 | `halted` で拒否されます（コピー外のインスタンスに対しても同様）。 |
-| コピー外のインスタンス | 許可されます。 |
+| コピー外のインスタンスを、どのコピーにも属さないエンドポイントで呼び出す場合 | 許可されます。 |
 | ロボットのリースが `open` | どのクライアントにも許可されます。 |
 | 呼び出し元がロボットをリース中 | 許可されます。 |
 | 別のクライアントがロボットをリース中 | `leased` で拒否されます（保持者とリース名を含みます）。 |
@@ -51,7 +51,7 @@ sidebar:
 - **スタックのメタデータ**：`version`（Peppyのリリースタグまたは `unknown`）、`core_node`（コーディネーター）、`launcher`、`halted`、`halted_by`。
 - **`robots`**（名前順）：`name`、`option`、`core_node`、`kind`（全インスタンスがシミュレーションクロックを参照していれば `simulated`、そうでなければ `physical`）、`clock`、`software`（全マシン上のすべてのインスタンスプロセスが実行中なら `running`、そうでなければ `stopped`）、`robot_commander`（ランチャーの `role: "robot_commander"` マーク付き軸におけるそのコピーのオプション。リース外でロボットを駆動します。スタックが停止中の間はロボットのバックボーンがロボットを保持します）、`instances`（フラグメント `name`、ランタイム `instance` ID、`core_node`、`node`、`node_tag`）、および `contracts`（`name`、`tag`、`sha256`、`instances`）。
 - **`leases`**（ロボット順）：`robot`、`holder` + `holder_core_node`、`name`、`open`、オプションの `giver` + `giver_core_node`（`offer` で譲渡された場合）、およびオプションの `receiver` + `receiver_core_node`（保留中のオファーがある場合）。
-- **`options`、`documents`、`nodes`**：参加可能な `robot_membership` オプション／機能、ピン留めされたコントラクトドキュメント、およびマシンをまたぐ全起動ノードとコミット。
+- **`options`、`documents`、`nodes`**：参加可能な `robot_membership` オプション／機能、ピン留めされたコントラクトドキュメント、およびマシンをまたぐ全起動ノードとコミット。各ノードは自身の `endpoints` を列挙します。これは各実装 `slot` の `link_id` と、そのスロットが提供する `contract` および `contract_tag` です。一覧でインスタンスを見つけたクライアントは、そのインスタンスのコントラクトを該当スロットで [`<instance>/<slot>`](/ja/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint) として指定します。[名前付きエンドポイント](/ja/advanced_guides/named_endpoints/) を提供するスロットは、インスタンスの実行中にエンドポイントが増減するため、一覧には含まれません。
 
 `contract(name, tag, sha256)` はピン留めされた生のコントラクトJSON5ドキュメントを返します（不明な場合は `rejected` で拒否されます）。これにより、クライアントは [コーデックAPI](/ja/advanced_guides/codec_api/#parse-a-contract) を使ってスキーマや説明をパースできます。
 

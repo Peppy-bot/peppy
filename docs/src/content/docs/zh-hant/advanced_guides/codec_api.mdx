@@ -163,7 +163,7 @@ value = goal_codec.decode(data)
 
 ## 呼叫成員 [#call-a-member]
 
-每個用戶端會以你的節點執行個體身分，呼叫單一生產者（一組 `(core node, instance id)` 配對）上某個契約的單一成員。該生產者會在契約的名稱與標籤下提供該成員，與所有實作該契約的節點一致。
+每個用戶端會以你的節點執行個體身分，呼叫單一生產者上某個契約的單一成員。生產者由實作該契約之節點的核心節點與執行個體 ID，加上提供該契約的[端點](/zh-hant/advanced_guides/named_endpoints/)所組成：端點可以是該節點 `implements` 項目的 `link_id`（例如 `motion`），也可以是提供多個端點之插槽中的某個具名端點（例如 `limbs/alpha.left`）。
 
 <Tabs>
 <TabItem label="Rust">
@@ -178,7 +178,7 @@ let caller = ConsumerIdentity {
     core_node: processor.bound_core_node().to_owned(),
     instance_id: processor.bound_instance_id().to_owned(),
 };
-let robot = ProducerRef::new("robot-7", "arm_backbone");
+let robot = ProducerRef::new("robot-7", "arm_backbone").at("motion".parse()?);
 
 // A service.
 let home = ServiceClient::of_contract(&contract, "move_to_home")?;
@@ -206,12 +206,12 @@ let outcome = goal.result(node_runner.messenger(), Duration::from_secs(5)).await
 <TabItem label="Python">
 
 ```python
-from peppylib import ProducerRef
+from peppylib import EndpointRef, ProducerRef
 
 messenger = node_runner.messenger()
 core_node = node_runner.bound_core_node()
 instance_id = node_runner.bound_instance_id()
-robot = ProducerRef("robot-7", "arm_backbone")
+robot = ProducerRef("robot-7", "arm_backbone", EndpointRef("motion"))
 
 # A service.
 home = codec.ServiceClient(contract, "move_to_home")
@@ -244,6 +244,6 @@ producer, state = await states.next_message()
 
 ## 尋找可呼叫的執行個體 [#find-the-instances-to-call]
 
-自動產生的用戶端只能呼叫由啟動器繫結到節點插槽的執行個體；codec API 的用戶端則能接受任意生產者。只要節點啟用 codec API 並擁有包含 `list` 權限範圍的 `robot_leases` [守護程式目標](/zh-hant/advanced_guides/core_node_functions/#daemon-targets)，就能讀取機隊清單（`robot_leases.list`），並直接呼叫清單中任何執行個體的成員，不需要透過啟動器建立連結。若權限範圍包含 `contract`，它就能讀取清單中每份契約的已釘選文件（`robot_leases.contract`），讓編解碼器據此配置每種訊息。若包含 `changes`，它就能追蹤清單變動，並呼叫稍後新加入的機器人。
+自動產生的用戶端只能呼叫由啟動器繫結到節點插槽的執行個體；codec API 的用戶端則能接受任意生產者。只要節點啟用 codec API 並擁有包含 `list` 權限範圍的 `robot_leases` [守護程式目標](/zh-hant/advanced_guides/core_node_functions/#daemon-targets)，就能讀取機隊清單（`robot_leases.list`），並直接呼叫清單中任何執行個體的成員，不需要透過啟動器建立連結。清單中每個節點的 `endpoints` 會指出其執行個體在哪個插槽提供各個契約。若權限範圍包含 `contract`，它就能讀取清單中每份契約的已釘選文件（`robot_leases.contract`），讓編解碼器據此配置每種訊息。若包含 `changes`，它就能追蹤清單變動，並呼叫稍後新加入的機器人。
 
-取得機隊清單並不代表擁有移動機器人的權限。在每次呼叫帶有 `moves_robot` 標記的成員之前，節點必須先詢問 `robot_leases.check_move`，若守護程式拒絕移動則停止該次呼叫：租約才是賦予單一用戶端移動單一機器人權限的機制（參閱[機器人租約與停機機制](/zh-hant/advanced_guides/fleet/)）。
+取得機隊清單並不代表擁有移動機器人的權限。在每次呼叫帶有 `moves_robot` 標記的成員之前，節點必須先針對該次呼叫的[目標](/zh-hant/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint)（例如 `alpha_backbone_inst/motion`）詢問 `robot_leases.check_move`，若守護程式拒絕移動則停止該次呼叫：租約才是賦予單一用戶端移動單一機器人權限的機制（參閱[機器人租約與停機機制](/zh-hant/advanced_guides/fleet/)）。

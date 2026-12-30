@@ -87,20 +87,20 @@ import helloReceiverPythonConfig from '../../guides/snippets/python/hello_receiv
 
 Peppy 提供三種主要的節點資料交換通訊模式：
 
-- **主題（Topics）**用於持續性的單向資料串流。
+- **主題**（Topics）用於持續性的單向資料串流。
   節點向主題*發布*訊息，任意數量的節點都能*訂閱*並接收。
   非常適合感測器資料、狀態更新或任何持續流動的資訊（例如攝影機影像、里程計）。
 
-- **服務（Services）**實作請求與回應模式。節點連線至另一個節點並等待回應。
+- **服務**（Services）實作請求與回應模式。節點連線至另一個節點並等待回應。
   適用於需要回傳結果的快速操作，例如查詢節點狀態或觸發單次運算。
 
-- **動作（Actions）**用於需要進度回饋與取消支援的長時間執行任務。
+- **動作**（Actions）用於需要進度回饋與取消支援的長時間執行任務。
   用戶端將目標傳送給動作節點，節點在執行期間定期回報回饋，並在完成時傳回最終結果。
   動作在底層建立於主題與服務之上。
   適用於導航或機械手臂移動等任務。
   節點可以並行處理同一動作的多個目標；其目標處理函式會決定要接受還是拒絕新目標（例如目標手臂正在移動中時予以拒絕）。
 
-這三種模式並非全部：[配對](/zh-hant/advanced_guides/two_way_contracts/)涵蓋兩個實例之間的獨佔雙向交換，而[合約實作](/zh-hant/advanced_guides/contract_implementation/)可讓任何實作該合約的生產者填入消費者的插槽。如需對照比較以挑選合適模式，請參閱[選擇通訊模式](/zh-hant/advanced_guides/communication_patterns/)。
+這三種模式並非全部：[契約實作](/zh-hant/advanced_guides/contract_implementation/)可讓任何實作該契約的生產者填入消費者的插槽，而[雙向契約](/zh-hant/advanced_guides/two_way_contracts/)還能讓消費者向該生產者傳送命令。如需對照比較以挑選合適模式，請參閱[選擇通訊模式](/zh-hant/advanced_guides/communication_patterns/)。
 
 ## 消費介面 [#consumed-interfaces]
 
@@ -232,7 +232,7 @@ Log file: /home/ubuntu/.peppy/logs/run/vigorous-buck-8117_20260124_100243_907Z.l
 Started node instance 'vigorous-buck-8117' (pid: 77190)
 ```
 
-未提供 `--link` 的生產者插槽會導致錯誤：所有宣告的生產者插槽都必須繫結（除非其基數為 `zero_or_more`），否則在節點啟動前就會被拒絕。若插槽在清單中宣告了 `cardinality: "zero_or_one"`，則可改以 `--vacant-link 'SLOT=<why>'` 保持空缺啟動，說明其留空原因。（配對與觀察者插槽遵循相同規則：`zero_or_one` 參與者或觀察者插槽同樣接受該旗標，而 `zero_or_more` 插槽則完全不需指定連結。）
+未提供 `--link` 的生產者插槽會導致錯誤：所有宣告的生產者插槽都必須繫結（除非其基數為 `zero_or_more`），否則在節點啟動前就會被拒絕。若插槽在資訊清單中宣告了 `cardinality: "zero_or_one"`，則可改以 `--vacant-link 'SLOT=<why>'` 在未解析的狀態下啟動，並說明其留空原因。
 
 啟動節點時可以看到日誌檔路徑。在此範例中為 `/home/ubuntu/.peppy/logs/run/vigorous-buck-8117_20260124_100243_907Z.log`。實例的每次執行程序都會寫入各自的檔案，檔名包含實例名稱與啟動時的 UTC 時間。
 開啟日誌檔查看內容：

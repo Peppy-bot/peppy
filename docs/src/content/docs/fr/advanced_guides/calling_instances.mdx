@@ -8,8 +8,10 @@ sidebar:
 Trois commandes CLI vous permettent d'inspecter n'importe quelle instance de nœud active et d'interagir avec elle directement depuis votre terminal ou vos scripts, sans écrire de code :
 
 - `peppy node describe <instance>` : affiche toutes les interfaces, descriptions et formats de message.
-- `peppy node call <instance> <member>` : appelle un service ou une action et affiche une sortie JSON accompagnée de codes de sortie structurés.
-- `peppy node echo <instance> <topic>` : diffuse les messages d'un topic ligne par ligne en JSON jusqu'à Ctrl+C.
+- `peppy node call <target> <member>` : appelle un service ou une action et affiche une sortie JSON accompagnée de codes de sortie structurés.
+- `peppy node echo <target> <topic>` : diffuse les messages d'un topic ligne par ligne en JSON jusqu'à Ctrl+C.
+
+`<target>` s'écrit comme [la cible d'un lien](/fr/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint) : un identifiant d'instance, ou un identifiant d'instance suivi de l'un de ses slots `implements`, comme `backbone_inst/left_arm`, ou d'un endpoint nommé d'un slot, comme `camera_rig_1/cameras/left`. L'identifiant d'instance seul suffit, sauf si le membre est présent sur plusieurs slots ou si son slot propose des endpoints nommés. L'erreur indique alors les slots et les endpoints parmi lesquels choisir.
 
 Passez `--core-node <name>` pour cibler un démon distant au lieu du démon local.
 
@@ -18,19 +20,18 @@ Passez `--core-node <name>` pour cibler un démon distant au lieu du démon loca
 Ces commandes lisent les **documents épinglés** stockés par le démon lors de l'ajout du nœud (jamais les fichiers sources sur disque) :
 
 - Le manifeste `peppy.json5` du nœud (y compris les surcharges `refine` de longueur de tableau).
-- Chaque document de contrat et d'appairage référencé par ce manifeste, exactement aux octets utilisés lors de la génération de code (avec `name`, `tag` et `sha256`). Ajoutez à nouveau le nœud pour prendre en compte les modifications de documents.
+- Chaque contrat référencé par ce manifeste, exactement aux octets utilisés lors de la génération de code (avec `name`, `tag` et `sha256`). Ajoutez à nouveau le nœud pour prendre en compte les modifications de documents.
 
-Cela donne accès à toutes les interfaces exposées sur l'instance : les membres des contrats implémentés (`manifest.implements`), les membres natifs du nœud (sans `link_id`) et les topics émis sur les slots d'[appairage](/fr/advanced_guides/two_way_contracts/).
+Cela donne accès à toutes les interfaces exposées sur l'instance : les membres des contrats implémentés (`manifest.implements`) et les membres natifs du nœud (sans `link_id`).
 
 ## Nommer un membre [#naming-a-member]
 
 | Provenance du membre | Nom complet | Exemple |
 | --- | --- | --- |
 | Contrat implémenté | `<slot>.<member>` | `motion.move_arm` |
-| Topic d'appairage émis | `<slot>.<topic>` | `controller.joint_states` |
 | Membre natif du nœud | `<member>` | `set_depth_gain` |
 
-Vous pouvez omettre `<slot>.` dès lors que le nom court est non ambigu parmi le genre recherché (`call` cherche les services et les actions ; `echo` cherche les topics). Si un service et une action partagent le même nom complet, levez l'ambiguïté avec `--kind service` ou `--kind action`.
+Vous pouvez omettre `<slot>.` dès lors que la cible nomme le slot, ou que le nom court est non ambigu parmi le genre recherché (`call` cherche les services et les actions ; `echo` cherche les topics). Si un service et une action partagent le même nom complet, levez l'ambiguïté avec `--kind service` ou `--kind action`.
 
 ## `peppy node describe` [#peppy-node-describe]
 
@@ -79,6 +80,18 @@ Contract limb_motion:v1 through slot `motion` (sha256: d2d4…e307)
     }
     failure kind unreachable: No plan to the target
 
+Contract arm_link:v1 through slot `joints` (sha256: dbfa…d07c)
+  An arm that follows commanded joint positions: one node at a time commands the joints, and the arm gives the state of its joints to every consumer.
+
+  topic joints.joint_states (qos: SensorData)
+    The measured position of each joint of the arm.
+    message: {
+      positions: {
+        $type: "array",
+        $items: "f64"
+      }
+    }
+
 Own members of arm:v1
   service set_gain
     Set the gain of the joint controllers, and give the gain that the arm applied.
@@ -88,21 +101,9 @@ Own members of arm:v1
     response: {
       current_value: "i32"
     }
-
-Pairing arm_link:v1 through slot `controller`, role `arm` (sha256: dbfa…d07c)
-  The link between one controller and one arm: the controller commands the joints of the arm, and the arm gives back the state of its joints.
-
-  topic controller.joint_states (qos: SensorData)
-    The measured position of each joint of the arm.
-    message: {
-      positions: {
-        $type: "array",
-        $items: "f64"
-      }
-    }
 ```
 
-La [description](/fr/reference/concepts/#descriptions) du nœud suit les premières lignes, et la description de chaque contrat et appairage suit son titre, paragraphe par paragraphe. Chaque membre affiche le nom complet accepté par `call` et `echo`, sa description, ses formats de message avec le `$description` de leurs champs, ainsi que les [types d'échec](/fr/advanced_guides/actions/#how-a-goal-ends) de son contrat qu'il déclare. Tout membre peut également renvoyer les types d'échec intégrés de Peppy, que la liste ne répète pas. Les descriptions s'adaptent à la largeur du terminal. `--json` affiche les mêmes informations sous la forme d'un unique document JSON destiné aux programmes : le nœud, chaque contrat et chaque appairage disposent de `description` (liste de leurs paragraphes), et chaque membre dispose de `description`.
+La [description](/fr/reference/concepts/#descriptions) du nœud suit les premières lignes, et la description de chaque contrat suit son titre, paragraphe par paragraphe. Un slot qui propose des [endpoints nommés](/fr/advanced_guides/named_endpoints/) comporte une ligne `Endpoints:` avec ceux qu'il propose à cet instant, par exemple ``Endpoints: `left`, `right` ``. Chaque membre affiche le nom complet accepté par `call` et `echo`, sa description, ses formats de message avec le `$description` de leurs champs, ainsi que les [types d'échec](/fr/advanced_guides/actions/#how-a-goal-ends) de son contrat qu'il déclare. Tout membre peut également renvoyer les types d'échec intégrés de Peppy, que la liste ne répète pas. Les descriptions s'adaptent à la largeur du terminal. `--json` affiche les mêmes informations sous la forme d'un unique document JSON destiné aux programmes : le nœud et chaque contrat disposent de `description` (liste de leurs paragraphes), et chaque membre dispose de `description`.
 
 ## `peppy node call` [#peppy-node-call]
 
@@ -127,7 +128,7 @@ La CLI vérifie le message par rapport au manifeste épinglé avant de l'envoyer
 La commande envoie l'appel directement avec l'identité d'émetteur du processus CLI, en écrivant du JSON délimité par des retours à la ligne sur stdout et les diagnostics sur stderr :
 
 - Une ligne `{"feedback": ...}` par message de feedback d'action.
-- Une ligne finale d'issue (`outcome`) :
+- Une ligne finale d'issue :
 
 | `outcome` | Champs | Code de sortie |
 | --- | --- | --- |
@@ -172,10 +173,7 @@ peppy node echo arm_inst limb_states
 {"joints":[0.11,0.2,0.3]}
 ```
 
-Affiche chaque message publié sur le topic sous la forme d'une ligne JSON jusqu'à Ctrl+C (code de sortie `0`). La commande s'abonne directement par clé de topic sans nécessiter de slot de lanceur :
-
-- **Topics de contrat ou propres au nœud :** diffuse depuis cette instance (en rejouant d'abord les messages conservés si le topic utilise `retention`).
-- **Topics d'appairage :** observe toutes les paires actives sur ce slot (n'affiche rien tant que l'instance n'est pas appairée).
+Affiche chaque message publié sur le topic sous la forme d'une ligne JSON jusqu'à Ctrl+C (code de sortie `0`). La commande s'abonne directement par clé de topic sans nécessiter de slot de lanceur. Un topic qui utilise `retention` fournit d'abord ses messages conservés.
 
 Les messages qui échouent à la validation du schéma journalisent un avertissement sur stderr. Fermer stdout (par exemple `| head -n 5`) termine proprement avec le code `0`. Un terminal lent ou un tube en aval ne bloque jamais l'éditeur : les plus anciens messages non lus sont abandonnés pour maintenir le rythme.
 
@@ -188,7 +186,7 @@ Les commandes CLI pilotant un objectif sur le démon (`peppy stack launch`, `bui
 | 0 | Objectif terminé avec succès |
 | 1 | Erreur locale de la CLI (par exemple, expiration du délai d'attente de la commande) |
 | 2 | Arguments de ligne de commande invalides |
-| 3 | Le démon a refusé l'objectif ou renvoyé une réponse d'erreur de service (par exemple `leased` sur un `join`/`remove` bloqué) |
+| 3 | Le démon a refusé l'objectif ou renvoyé une réponse d'erreur de service (par exemple `leased` sur un join/remove bloqué) |
 | 4 | L'objectif a échoué |
 | 5 | L'objectif a été annulé |
 | 6 | Le démon a abandonné l'objectif |

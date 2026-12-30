@@ -10,7 +10,7 @@ import { Tabs, TabItem } from '@astrojs/starlight/components';
 动作（Action）适用于执行期间需要进度反馈且支持取消的**长时间运行任务**。
 客户端向动作节点发送目标（goal），节点在执行过程中持续发布阶段性反馈（feedback），并在任务结束时交付最终结果（result）。
 
-动作适合导航、机械臂运动，或任何耗时较长且需要汇报进展的操作。（如果需要没有明确终点的*持续*双向数据交换，例如底层控制闭环而非离散任务，请改用[配对（Pairing）](/zh-hans/advanced_guides/two_way_contracts/)。）完整的通信机制对比请见[选择通信模式](/zh-hans/advanced_guides/communication_patterns/)。
+动作适合导航、机械臂运动，或任何耗时较长且需要汇报进展的操作。（如果需要发送没有明确终点的*持续*命令流，即内层控制环而非离散任务，请改用[双向契约](/zh-hans/advanced_guides/two_way_contracts/)。）完整的通信机制对比请见[选择通信模式](/zh-hans/advanced_guides/communication_patterns/)。
 
 同一个节点可以针对同一动作**并发驱动多个目标**。每个被接受的目标都会获得独立的 `GoalContext`（独占该目标的反馈流、取消信号和结果通道），因此单个服务端可以根据请求中的区分字段（如 `arm_id`）进行路由，并行驱动多个相互独立的资源。框架会根据 `goal_id` 将每个客户端的取消和结果请求准确路由到对应的目标；是否接受第二个并发目标完全由你的目标准入处理函数决定。
 
@@ -427,7 +427,7 @@ tokio::spawn(async move {
 
 ### 处理取消 [#handling-cancellation]
 
-工作任务通过 `ctx.cancel_signal()` 响应针对**当前目标**的取消信号：当调用方针对该 `goal_id` 发来取消请求，或者[发送方进程消失](#goals-that-end-with-their-sender)时，该信号就会触发。`ctx.cancel_cause()` 用于区分触发原因：Rust 中为 `CancelCause::Caller` 或 `CancelCause::SenderGone`（调用 `CancelCause::reason()` 获取文字描述），Python 中为 `"caller"` 或 `"sender_gone"`（调用 `ctx.cancel_reason()` 获取文字描述）。将取消信号与业务逻辑并行等待，收到取消后收尾并调用 `complete_cancelled` 传入原因与当前结果：
+工作任务通过 `ctx.cancel_signal()` 响应针对**当前目标**的取消信号：当调用方针对该 `goal_id` 发来取消请求、[发送方进程消失](#goals-that-end-with-their-sender)，或者节点撤回了为该目标提供服务的[命名端点](/zh-hans/advanced_guides/named_endpoints/#offer-several-endpoints)时，该信号就会触发。`ctx.cancel_cause()` 用于区分触发原因：Rust 中为 `CancelCause::Caller`、`CancelCause::SenderGone` 或 `CancelCause::EndpointWithdrawn`（调用 `CancelCause::reason()` 获取文字描述），Python 中为 `"caller"`、`"sender_gone"` 或 `"endpoint_withdrawn"`（调用 `ctx.cancel_reason()` 获取文字描述）。将取消信号与业务逻辑并行等待，收到取消后收尾并调用 `complete_cancelled` 传入原因与当前结果：
 
 <Tabs>
   <TabItem label="Python">
@@ -576,7 +576,7 @@ action.set_sender_grace(std::time::Duration::from_secs(5));
 </Tabs>
 
 :::note
-默认情况下，`node add` 和 `node sync` 命令要求所有依赖节点均已存在于节点栈中，才能生成正确的接口代码。当依赖节点尚未加入节点栈时，传入 `peppy node sync --include-repositories`（`-r`）可让守护进程自动回退到[仓库缓存](/zh-hans/advanced_guides/repositories/#syncing-against-repositories)。
+默认情况下，`node add` 和 `node sync` 命令要求所有依赖节点均已存在于节点栈中，才能生成正确的接口代码。当依赖节点尚未加入节点栈时，传入 `peppy node sync --include-repositories`（`-r`）可让守护进程针对不在节点栈中的依赖项回退到[仓库缓存](/zh-hans/advanced_guides/repositories/#syncing-against-repositories)。
 :::
 
 ### 发送目标 [#firing-a-goal]
@@ -826,7 +826,7 @@ match cancel_response.state {
 
 动作的路由与主题、服务采用相同的消费者侧模型。一条绑定 `KEY: VALUE` 会在生产者实例 `VALUE` 与客户端的某个声明槽位之间建立私有通道；动作服务端本身不感知绑定关系。
 
-动作槽位通过绑定关系解析：生成的 `fire_goal` 会检查调用方选定的目标是否属于槽位的已绑定集合，然后将目标、取消、结果和反馈四条通道全部锁定到该唯一生产者的完整 `(core_node, instance_id)` 传输地址。槽位可绑定的生产者数量由其声明的[基数](/zh-hans/advanced_guides/topics/#dependency-cardinality)决定（省略时默认为 `one`）；因为整个目标周期必须由唯一服务端负责，每次发送目标都必须从已绑定集合中选定恰好一个成员，且未绑定的 `one` 或 `one_or_more` 槽位会在启动校验阶段就被拒绝，不会启动任何实例。
+动作槽位通过绑定关系解析：生成的 `fire_goal` 会检查调用方选定的目标是否属于槽位的已绑定集合，然后将目标、取消、结果和反馈四条通道全部锁定到该唯一生产者的完整传输地址：其核心节点、实例 ID，以及契约槽位上的端点。槽位可绑定的生产者数量由其声明的[基数](/zh-hans/advanced_guides/topics/#dependency-cardinality)决定（省略时默认为 `one`）；因为整个目标周期必须由唯一服务端负责，每次发送目标都必须从已绑定集合中选定恰好一个成员，且未绑定的 `one` 或 `one_or_more` 槽位会在启动校验阶段就被拒绝，不会启动任何实例。
 
 在启动器或节点栈配置中：
 
@@ -895,7 +895,7 @@ peppy node run --link brain@left-arm-1 consumer:v1
 
 ### 为什么必须显式指定单一目标？ [#why-an-explicit-single-target]
 
-如果没有锁定的单一目标，目标请求会被广播给所有匹配的生产者，导致每个生产者并发执行同一目标；对于会改变状态的动作（电机指令、文件写入、任务派发），这会造成严重的现实副作用。要求每次 `fire_goal` 都显式指定槽位已校验绑定集合中的一个成员，从机制上彻底消除了这一隐患：选定目标携带生产者的完整 `(core_node, instance_id)` 传输地址，目标请求无需探测往返即可直达唯一生产者，整个目标周期内的目标、取消、结果和反馈通道均锁定在该生产者上，且不在集合内的目标（计划期绑定校验无法拦截的运行期误传）会在发出网络包之前就被拒绝。如果选定的生产者在执行途中退出，故障会按阶段清晰暴露：`fire_goal` 和 `cancel_goal` 返回 `ServiceUnreachable`，`get_result` 返回 `ActionResultUnreachable`（或在确认生产者失联后将目标解析为 `Abandoned`），反馈流则以 `ActionFeedbackProducerGone` 终止。生产者恢复后调用方可自行重试：生产者宕机不会改变已绑定集合。而在 `one_or_more` 或 `zero_or_more` 槽位上，[副本的加入或离开](/zh-hans/guides/launch_files/#copies)会更新集合，因此请在使用点实时读取 `bound_producers()`。
+如果没有锁定的单一目标，目标请求会被广播给所有匹配的生产者，导致每个生产者并发执行同一目标；对于会改变状态的动作（电机指令、文件写入、任务派发），这会造成严重的现实副作用。要求每次 `fire_goal` 都显式指定槽位已校验绑定集合中的一个成员，从机制上彻底消除了这一隐患：选定目标携带生产者的完整传输地址，目标请求无需探测往返即可直达唯一生产者，整个目标周期内的目标、取消、结果和反馈通道均锁定在该生产者上，且不在集合内的目标（计划期绑定校验无法拦截的运行期误传）会在发出网络包之前就被拒绝。如果选定的生产者在执行途中退出，故障会按阶段清晰暴露：`fire_goal` 和 `cancel_goal` 返回 `ServiceUnreachable`，`get_result` 返回 `ActionResultUnreachable`（或在确认生产者失联后将目标解析为 `Abandoned`），反馈流则以 `ActionFeedbackProducerGone` 终止。生产者恢复后调用方可自行重试：生产者宕机不会改变已绑定集合。而在 `one_or_more` 或 `zero_or_more` 槽位上，[副本的加入或离开](/zh-hans/guides/launch_files/#copies)会更新集合，因此请在使用点实时读取 `bound_producers()`。
 
 ### 校验器规则 [#validator-rules]
 
@@ -903,9 +903,9 @@ peppy node run --link brain@left-arm-1 consumer:v1
 
 1. **每个 `KEY` 必须对应一个已声明的槽位，且每个已声明的槽位都必须完成解析。** 若某条绑定的 `KEY` 不匹配任何 `depends_on` 中的 `link_id`，将被拒绝，不存在自由形式的键。未提供 `links` 条目的 `one`、`zero_or_one` 或 `one_or_more` 槽位会在任何实例启动前直接导致启动失败；未提供条目的 `zero_or_more` 槽位解析为空集合，部署中显式声明为空置的 `zero_or_one` 槽位同样解析为空集合。
 2. **绑定值的形态必须与槽位基数匹配。** 标量槽位（`one` 或 `zero_or_one`）只接受标量，多基数槽位只接受数组，空数组仅满足 `zero_or_more`，同一槽位内不允许出现重复目标。重复传入 `--link KEY@…` 选项会在多基数槽位上自动累加，在标量槽位上则会直接报错。
-3. **逐一检查每个绑定实例是否满足槽位要求。** 如果目标 `instance_id` 部署的不是槽位期望的节点（或未实现所要求的契约），校验将被拒绝。
-4. **全栈范围内 `instance_id` 必须唯一。** 每个 `instance_id` 在整个节点栈中都必须唯一，而不仅仅在某个 `(node_name, node_tag)` 分组内唯一。因为 `--link` 语法按 `instance_id` 指定生产者，重名会导致绑定产生歧义。
-5. **绑定中会写入生产者的 `core_node`。** 传输层按完整的 `(core_node, instance_id)` 二元组寻址生产者；校验器会将每个目标生产者实例解析后的 `core_node` 固化进绑定信息中（仅在单机部署时才等于发起启动的守护进程），同时保留计划顺序，确保生成代码精确寻址选定生产者，而绝不会仅凭 `instance_id` 匹配。计划顺序依次为启动器数组中的顺序，随后按副本加入的先后顺序追加各副本新增的成员（详见[校验器规则 5](/zh-hans/advanced_guides/topics/#validator-rules)）。
+3. **逐一检查每个绑定实例是否满足槽位要求。** 如果目标实例部署的不是槽位期望的节点（或未实现所要求的契约），该绑定会被拒绝。如果有多个槽位符合而[绑定目标](/zh-hans/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint)未指明槽位，或者槽位提供命名端点而绑定目标未指明端点，同样会被拒绝。
+4. **全栈范围内 `instance_id` 必须唯一。** 每个 `instance_id` 在整个节点栈中都必须唯一，而不仅仅在某个 `(node_name, node_tag)` 分组内唯一。`--link` 语法中的目标以 `instance_id` 开头，因此重名会导致绑定产生歧义。
+5. **绑定中会写入生产者的 `core_node`。** 传输层寻址生产者时还会用到其核心节点；校验器会将每个目标生产者实例解析后的 `core_node` 固化进绑定信息中（仅在单机部署时才等于发起启动的守护进程），同时保留计划顺序，确保生成代码精确寻址选定生产者，而绝不会仅凭 `instance_id` 匹配。计划顺序依次为启动器数组中的顺序，随后按副本加入的先后顺序追加各副本新增的成员（详见[校验器规则 5](/zh-hans/advanced_guides/topics/#validator-rules)）。
 
 ## 并发处理 [#concurrent-processing]
 

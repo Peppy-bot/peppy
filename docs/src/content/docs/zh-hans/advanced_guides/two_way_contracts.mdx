@@ -15,6 +15,15 @@ import mobileBasePython from '../../guides/snippets/python/mobile_base/src/mobil
 import mobileBaseRust from '../../guides/snippets/rust/mobile_base/src/main.rs?raw';
 import joystickPython from '../../guides/snippets/python/joystick/src/joystick/__main__.py?raw';
 import joystickRust from '../../guides/snippets/rust/joystick/src/main.rs?raw';
+import armLink from '../../guides/snippets/contracts/arm_link/peppy.json5?raw';
+import robotArmPythonConfig from '../../guides/snippets/python/robot_arm/peppy.json5?raw';
+import robotArmRustConfig from '../../guides/snippets/rust/robot_arm/peppy.json5?raw';
+import armControllerPythonConfig from '../../guides/snippets/python/arm_controller/peppy.json5?raw';
+import armControllerRustConfig from '../../guides/snippets/rust/arm_controller/peppy.json5?raw';
+import robotArmPython from '../../guides/snippets/python/robot_arm/src/robot_arm/__main__.py?raw';
+import robotArmRust from '../../guides/snippets/rust/robot_arm/src/main.rs?raw';
+import armControllerPython from '../../guides/snippets/python/arm_controller/src/arm_controller/__main__.py?raw';
+import armControllerRust from '../../guides/snippets/rust/arm_controller/src/main.rs?raw';
 
 [契约](/zh-hans/advanced_guides/contract_implementation/)让任何实现了它的节点都能填入消费者的槽位。它的服务和动作从消费者发往实现方，它的主题则从实现方发往每个消费者。**双向契约**还包含反方向的主题：由消费者发布，发往它所链接的那一个实现方。节点以数据流形式持续发送的命令，例如底盘的速度或夹爪的设定点，就应放在这类主题中。
 
@@ -146,37 +155,64 @@ drive::admit_writers(&node_runner, |_writer, _access| {
 
 即使节点不发送任何内容，授权也会一直保有写入权，因此一条命令的有效时长由设备自行决定。在已结束的授权下发布消息会报错。授权也可能在未经释放的情况下结束，例如其设备停止，或运维人员[释放了该设备](#free-a-device-from-a-writer-out-of-reach)：`grant.ended()` 会等待这一情况发生，`grant.is_active()` 则返回授权是否仍然有效。
 
-`while_linked` 写入方发布消息时，在原本传入授权的位置传入设备。设备可能晚于写入方启动，因此用 `wait_linked` 等待轮次：
+写入权只涵盖主题。无论当前由谁写入，每个已链接的消费者都可以随时调用契约的服务和动作。
+
+### 机械臂及其控制器 [#an-arm-and-its-controller]
+
+`while_linked` 写入方既无需获取，也无需释放写入权。它适合从启动到停止始终向同一个设备发送命令的节点，机械臂的控制器就是如此。该契约在一个方向上传输关节状态，在另一个方向上传输命令：
+
+<Code code={armLink} lang="json5" title="contracts/arm_link/peppy.json5" />
+
+`robot_arm` 实现了该契约。无论有无写入方，它都会在控制循环的每个周期给出自身状态，并在轮次的许可范围内移动关节：
 
 <Tabs>
   <TabItem label="Python">
-```python
-from peppygen.emitted_topics.base import velocity_commands
-from peppygen.write_access import base as base_access
-
-base = base_access.bound_producer(node_runner)
-commands = await velocity_commands.declare_publisher(node_runner)
-if await base_access.wait_linked(node_runner, base):  # False when the node stops
-    await commands.publish(base, velocity_commands.build_message(0.5))
-```
+    <Code code={robotArmPythonConfig} lang="json5" title="robot_arm/peppy.json5" />
   </TabItem>
   <TabItem label="Rust">
-```rust
-use peppygen::emitted_topics::base::velocity_commands;
-use peppygen::write_access;
-
-let base = write_access::base::bound_producer(&node_runner);
-let commands = velocity_commands::declare_publisher(&node_runner).await?;
-if write_access::base::wait_linked(&node_runner, base).await? { // false when the node stops
-    commands.publish(base, velocity_commands::build_message(0.5)?).await?;
-}
-```
+    <Code code={robotArmRustConfig} lang="json5" title="robot_arm/peppy.json5" />
   </TabItem>
 </Tabs>
 
-`wait_unlinked` 等待相反的情况：设备已结束，或运维人员[释放了它](#free-a-device-from-a-writer-out-of-reach)。此后设备不再接收该写入方的任何内容，因此请结束驱动该设备的逻辑。
+<Tabs>
+  <TabItem label="Python">
+    <Code code={robotArmPython} lang="python" title="src/robot_arm/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={robotArmRust} lang="rust" title="src/main.rs" />
+  </TabItem>
+</Tabs>
 
-写入权只涵盖主题。无论当前由谁写入，每个已链接的消费者都可以随时调用契约的服务和动作。
+`arm_controller` 对每个状态都以一条命令作出响应。它的槽位没有写明 `write_access`，因此是 `while_linked`：
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={armControllerPythonConfig} lang="json5" title="arm_controller/peppy.json5" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={armControllerRustConfig} lang="json5" title="arm_controller/peppy.json5" />
+  </TabItem>
+</Tabs>
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={armControllerPython} lang="python" title="src/arm_controller/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={armControllerRust} lang="rust" title="src/main.rs" />
+  </TabItem>
+</Tabs>
+
+该写入方发布消息时，在原本传入授权的位置传入设备。设备可能晚于写入方启动，因此用 `wait_linked` 等待轮次；如果节点先停止，它在 Python 中返回 `False`，在 Rust 中返回 `false`。`wait_unlinked` 等待相反的情况：设备已结束，或运维人员[释放了它](#free-a-device-from-a-writer-out-of-reach)。此后设备不再接收该写入方的任何内容，因此请结束驱动该设备的逻辑。
+
+机械臂先运行，控制器再指定它：
+
+```sh
+peppy node run --instance-id robot_arm_1 robot_arm:v1
+peppy node run --instance-id arm_controller_1 --link arm@robot_arm_1 arm_controller:v1
+```
+
+如果两条机械臂各有各的职责，控制两者的控制器应为每条机械臂分别声明一个槽位，例如 `left_arm` 和 `right_arm`。每条机械臂都有自己的轮次，因此其中一条停止时，另一条不受任何影响。
 
 ## 链接节点 [#link-the-nodes]
 
@@ -196,7 +232,7 @@ peppy node run --instance-id joystick_1 --link base@mobile_base_1 joystick:v1
 启动流程会在启动任何实例之前检查每个设备的写入方；如果两条链接互斥，会同时指出这两条链接：
 
 ```
-link `base` of instance `navigator_1` writes to `velocity_drive:v1` of `mobile_base_1` with
+link `base` of instance `navigator_1` writes to `velocity_drive:v1` at `mobile_base_1/drive` with
 `write_access: "while_linked"`, and link `base` of instance `joystick_1` writes to it with
 `write_access: "on_demand"`. An endpoint takes one `while_linked` writer or any number of
 `on_demand` writers: remove one of the two links, or give both nodes `write_access: "on_demand"`
@@ -265,7 +301,8 @@ async fn name_the_writer(node_runner: &NodeRunner) -> Result<()> {
 - **设备停止或崩溃**：其轮次随之结束。链接会保持等待，设备再次运行时，`while_linked` 写入方会获得新的轮次。
 - **写入方所在的机器无法访问**：没有人能判断写入方是否仍在运行，因此设备仍归该写入方占用，下一个写入方会被拒绝，并附带这一原因。该机器恢复后，其守护进程会说明写入方是否仍在运行。
 - **写入方重启时，其设备所在的机器无法访问**：写入方会在没有设备的情况下运行，其运行日志会说明这一点。待该机器恢复后，写入方的守护进程会再次请求建立链接。
-- **设备所属的守护进程重启，或其节点栈分片被重置**：设备已不复存在，指向它的链接也一并消失。对节点栈执行一次新的启动会重新建立它们。如果只重新启动设备，仍在另一台机器上运行的 `on_demand` 写入方会在下次调用 `acquire` 时建立链接，`while_linked` 写入方则在重启时建立链接。
+- **设备所属的守护进程重启**：设备已不复存在，指向它的链接也一并消失。该守护进程恢复后，位于其他机器上的每个消费者所属的守护进程都会自动再次请求建立每条链接。链接会保持等待，设备再次运行时，仍在运行的 `while_linked` 写入方会获得新的轮次。
+- **设备所在机器上的节点栈分片被重置**：设备已不复存在，指向它的链接也一并消失。对节点栈执行一次新的启动会重新建立它们。如果只重新启动设备，仍在另一台机器上运行的 `on_demand` 写入方会在下次调用 `acquire` 时建立链接，`while_linked` 写入方则在重启时建立链接。
 
 ### 从无法访问的写入方手中释放设备 [#free-a-device-from-a-writer-out-of-reach]
 
@@ -273,10 +310,10 @@ async fn name_the_writer(node_runner: &NodeRunner) -> Result<()> {
 
 ```sh
 $ peppy node free mobile_base_1
-Freed `velocity_drive:v1` of `mobile_base_1` from `joystick_1/base` on core node `cn-tablet`: it had the write access
+Freed `mobile_base_1/drive` from `joystick_1/base` on core node `cn-tablet`: it had the write access
 ```
 
-该命令会移除持有写入权的写入方（无论能否访问），以及每个没有任何守护进程确认的已链接写入方。如果设备有多个 `implements` 槽位，可以用 `mobile_base_1/drive` 指定其中一个。在网络中断的另一侧仍在运行的写入方，此后不会再向设备发送任何内容，并会在恢复连接后得知这一情况。`on_demand` 写入方可以再次请求，`while_linked` 写入方则会在下次启动时重新获得写入权。
+该命令会移除持有写入权的写入方（无论能否访问），以及每个没有任何守护进程确认的已链接写入方。如果设备有多个 `implements` 槽位，可以用 `mobile_base_1/drive` 指定其中一个；如果槽位提供多个[命名端点](/zh-hans/advanced_guides/named_endpoints/)，可以用 `simulation_inst/bases/alpha.base` 指定其中一个。在网络中断的另一侧仍在运行的写入方，此后不会再向设备发送任何内容，并会在恢复连接后得知这一情况。`on_demand` 写入方可以再次请求，`while_linked` 写入方则会在下次启动时重新获得写入权。
 
 ## 写入权能防范什么 [#what-the-write-access-protects-against]
 

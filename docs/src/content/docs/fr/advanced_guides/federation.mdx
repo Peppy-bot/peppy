@@ -1,6 +1,6 @@
 ---
 title: Fédération
-description: Exécutez une seule stack Peppy sur plusieurs machines. Déclarez des liens de nœud central dans un lanceur, reliez-les avec stack launch --place et laissez les liaisons de producteurs, appairages et observations traverser les frontières de démons.
+description: Exécutez une seule stack Peppy sur plusieurs machines. Déclarez des liens de nœud central dans un lanceur, reliez-les avec stack launch --place et laissez les liaisons de producteurs et les deux sens d'un contrat traverser les frontières de démons.
 sidebar:
   order: 19
 ---
@@ -14,13 +14,13 @@ Deux machines enrôlées dans le même projet partagent un unique espace de noms
 
 Considérons un système de manipulation composé de deux éléments très différents.
 
-Un **grand modèle vision-langage-action** planifie sur des dizaines de secondes. Ses poids sont propriétaires et ne sont pas déployés sur le matériel client, il réclame un accélérateur de centre de données qu'aucune plateforme mobile n'embarque et il réfléchit autour de 1 Hz : un aller-retour WAN ne représente donc qu'une petite fraction de son cycle. La latence lui coûte presque rien.
+Un **grand modèle vision-langage-action** planifie sur des dizaines de secondes. Ses poids sont propriétaires et ne sont pas déployés sur le matériel client, il réclame un accélérateur de centre de données qu'aucune plateforme mobile n'embarque et il réfléchit autour de 1 Hz : un aller-retour WAN ne représente donc qu'une petite fraction de son cycle. La latence ne lui coûte presque rien.
 
 Une **petite politique réactive** ferme une boucle à 200 Hz sur du matériel qu'elle doit atteindre en quelques microsecondes. Une coupure de liaison doit la dégrader proprement, pas l'arrêter.
 
 Ces deux composants réclament des machines opposées. Sans fédération, il faut en choisir une et faire un compromis, ou bricoler un pont manuel entre deux stacks indépendantes en perdant les garanties de câblage, d'ordonnancement et de cycle de vie de Peppy à la couture.
 
-**Ce que fournit Peppy :** un seul lanceur décrit les deux moitiés, une seule commande les démarre, les liaisons de producteurs, appairages et observations fonctionnent tous à travers la frontière, et les consommateurs démarrent toujours après leurs producteurs, quelle que soit la machine hébergeant chacun d'eux.
+**Ce que fournit Peppy :** un seul lanceur décrit les deux moitiés, une seule commande les démarre, les contrats fonctionnent à travers la frontière dans les deux sens, et les consommateurs démarrent toujours après leurs producteurs, quelle que soit la machine hébergeant chacun d'eux.
 
 **Ce qu'il ne fait volontairement pas :** il ne rend pas invisible une partition réseau. Voir [Ordonnancement, dégradation et défaillance](#ordering-degradation-and-failure).
 
@@ -167,7 +167,7 @@ Une valeur du shell de lancement reste sur la machine où vous avez tapé la com
 └──────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-(Abrégé : la sortie réelle ouvre chaque section par une ligne d'appartenance `Slice of launch ...`, et comporte également un tableau `Node stack`, les sections `Instance pairings` et `Dependencies` ainsi qu'une colonne `BINDINGS`, retirés ici pour mettre le placement en évidence.)
+(Abrégé : la sortie réelle ouvre chaque section par une ligne d'appartenance `Slice of launch ...`, et comporte également un tableau `Node stack`, une section `Dependencies` ainsi qu'une colonne `BINDINGS`, retirés ici pour mettre le placement en évidence.)
 
 Les deux tranches rapportent le même identifiant de lancement et le même coordinateur. C'est ce lien qui les unit, et il est enregistré sur chaque tranche plutôt que dans la mémoire du coordinateur, raison pour laquelle un redémarrage du coordinateur ne fait pas perdre la trace du lancement.
 
@@ -189,15 +189,17 @@ links: { scene: "wrist_cam_inst" }
 
 Rien au point d'utilisation n'indique sur quelle machine réside le producteur. Le placement est déclaré une seule fois, sur l'instance. Voir [Stack de nœuds](/fr/guides/node_stack/).
 
-**Appairage.** `deliberation` relie la politique et le planificateur. Il s'agit d'un appairage plutôt que de deux liaisons de producteur parce que la relation est véritablement bidirectionnelle et exclusive : la politique remonte sa situation et escalade ce qu'elle ne peut résoudre, le planificateur renvoie des sous-objectifs, et chaque côté maintient une vue épinglée de l'autre. Déclarer la paire d'un côté couvre les emplacements des deux extrémités. Voir [Appairage](/fr/advanced_guides/two_way_contracts/).
+**Contrat bidirectionnel.** `deliberation` relie la politique et le planificateur. La politique l'implémente : elle fournit sa situation à chaque consommateur et y indique ce qu'elle ne peut pas résoudre. Le planificateur est l'écrivain du contrat : c'est le seul nœud qui renvoie des sous-objectifs. La politique démarre en premier et fonctionne sans planificateur ; seul le planificateur nomme donc le lien :
 
-Une paire est enregistrée sur les deux machines, car seul le démon hébergeant un nœud peut lui transmettre son pair. Le côté démarrant en second établit la paire et demande à l'autre démon d'enregistrer sa moitié ; si cela est refusé, le premier côté annule la sienne, de sorte qu'une paire n'est jamais établie sur une machine et absente sur l'autre.
+```json5 title="planner_inst (in the cloud)"
+links: { deliberation: "reflex_inst" }
+```
 
-**Observation.** L'enregistreur écoute le côté exécuteur de cet appairage sans le rejoindre. Un observateur ne revendique aucun emplacement et ne détient aucun pair ; il ne peut donc pas perturber la commande quel que soit son comportement.
+Le démon de la politique gère l'accès en écriture de celle-ci, où que s'exécute l'écrivain. Il donne l'accès en écriture au planificateur lorsque les deux sont liés, et y met fin une fois que le démon du planificateur signale l'arrêt de ce dernier ; entre-temps, un second écrivain est donc refusé, quelle que soit sa machine. Voir [Contrats bidirectionnels](/fr/advanced_guides/two_way_contracts/).
 
-Comme la source n'est pas informée de l'existence de ses observateurs, elle ne peut pas les prévenir d'elle-même. Le lancement détermine quelles machines observent chaque instance et en informe le démon de cette instance, ce qui permet à un redémarrage de la source d'interrompre puis de redéclarer l'abonnement d'un observateur distant exactement comme pour un observateur local.
+**Lecteur.** L'enregistreur consomme le même contrat et n'y envoie rien. Un lecteur n'a besoin d'aucun accès en écriture et ne bloque aucun écrivain ; l'enregistreur ne peut donc pas perturber la commande, quel que soit son comportement, et il enregistre les situations de la politique avant même que le planificateur ne s'exécute.
 
-**Les octets eux-mêmes.** Le coordinateur résout chaque nœud du lancement, y compris ceux placés ailleurs : le nœud nommé, chaque dépendance transitive et chaque document de contrat et d'appairage référencé par leurs manifestes. Ce qui traverse la frontière, c'est cette décision, épinglée : le contenu exact qu'il a lu, identifié par son empreinte, accompagné du dépôt, du commit et du chemin publié d'où il provient. Une machine disposant déjà d'un contenu portant la même empreinte réutilise sa propre copie, quel que soit le dépôt d'origine ; celle qui ne l'a pas récupère le commit épinglé. Aucune machine autre que le coordinateur ne résout de nom, de sorte que la fraîcheur du cache, les priorités de dépôts et les exclusions d'un pair ne déterminent jamais ce qu'un lancement exécute. Ici, `cn-atlas-h100` exécute le planificateur décrit par les caches du robot, même si les siens ont été rafraîchis à une semaine d'écart. Un [déploiement `exposures`](/fr/advanced_guides/mcp/#placement) traverse de la même façon : les documents d'exposition épinglés et les contrats qu'ils référencent, à partir desquels la machine hébergeant l'instance construit le même serveur MCP que celui planifié par le coordinateur.
+**Les octets eux-mêmes.** Le coordinateur résout chaque nœud du lancement, y compris ceux placés ailleurs : le nœud nommé, chaque dépendance transitive et chaque contrat référencé par l'un de leurs manifestes. Ce qui traverse la frontière, c'est cette décision, épinglée : le contenu exact qu'il a lu, identifié par son empreinte, accompagné du dépôt, du commit et du chemin publié d'où il provient. Une machine disposant déjà d'un contenu portant la même empreinte réutilise sa propre copie, quel que soit le dépôt d'origine ; celle qui ne l'a pas récupère le commit épinglé. Aucune machine autre que le coordinateur ne résout de nom, de sorte que la fraîcheur du cache, les priorités de dépôts et les exclusions d'un pair ne déterminent jamais ce qu'un lancement exécute. Ici, `cn-atlas-h100` exécute le planificateur décrit par les caches du robot, même si les siens ont été rafraîchis à une semaine d'écart. Un [déploiement `exposures`](/fr/advanced_guides/mcp/#placement) traverse de la même façon : les documents d'exposition épinglés et les contrats qu'ils référencent, à partir desquels la machine hébergeant l'instance construit le même serveur MCP que celui planifié par le coordinateur.
 
 **Un domaine d'horloge.** Un [domaine d'horloge](/fr/advanced_guides/system_clock/#clock-domains) est fourni par une instance et lu par un nombre quelconque d'instances, qui peuvent résider sur différentes machines. Les tops du domaine circulent sur le topic `clock` de la machine hébergeant son éditeur, sous une clé portant le nom et l'incarnation du domaine, et chaque consommateur s'adresse à cette identité complète où qu'il tourne. Un démon héberge simultanément l'horloge système et autant de domaines simulés que nécessaire ; un lancement répartit donc un domaine entre ses machines comme n'importe quelle autre ressource. Ce que décide le placement, c'est l'identité du domaine, qui nomme la machine sur laquelle tourne son éditeur.
 
@@ -213,7 +215,7 @@ La récupération et la compilation s'exécutent en revanche en parallèle entre
 
 **Peppy garantit que la boucle d'asservissement ne traverse jamais le WAN.** Le placement regroupe la caméra, le bras et la politique sur un seul démon, si bien que la boucle à 200 Hz est entièrement locale par construction.
 
-**Peppy ne garantit pas la notification instantanée d'une partition.** Une instance pair arrêtée proprement ou morte produit une notification de dissolution inter-démons, mais un démon injoignable ne peut rien envoyer. Un nœud dont le comportement dépend de la fraîcheur des données gère donc son propre chien de garde d'obsolescence. Dans l'exemple, il s'agit de `subgoal_ttl_ms` : un sous-objectif fait autorité pendant deux secondes après son adoption par la politique, après quoi celle-ci se rabat sur son comportement local. La liaison montante est un *chemin d'amélioration*, pas une dépendance critique.
+**Peppy ne garantit pas la notification instantanée d'une partition.** Lorsque le planificateur s'arrête ou plante, son démon le signale au démon de la politique, et le tour du planificateur se termine. Un démon injoignable ne peut pas le signaler : l'accès en écriture reste donc au planificateur jusqu'au retour de sa machine. Un nœud dont le bon fonctionnement dépend de la fraîcheur des données gère donc son propre chien de garde d'obsolescence. Dans l'exemple, il s'agit de `subgoal_ttl_ms` : un sous-objectif fait autorité pendant deux secondes après son adoption par la politique, après quoi celle-ci se rabat sur son comportement local. La liaison montante est un *chemin d'amélioration*, pas une dépendance critique.
 
 **Un lancement réserve chaque participant avant de toucher quoi que ce soit.** La vérification préalable réserve chaque machine du lancement selon un principe tout ou rien : si une machine refuse, toutes les réservations tout juste acquises sont libérées et aucune stack n'est arrêtée nulle part. Une réservation couvre l'ensemble de la machine tant qu'elle dure. Un démon réservé refuse aussi les commandes locales `peppy node add`, `peppy node run`, `peppy node remove` et `peppy node stop`, en nommant le lancement et le coordinateur qui le détiennent, et `peppy stack list` affiche une ligne `Reserved for launch ...` précisant la commande exacte de réinitialisation permettant de la lever. Ces refus, ainsi que le refus d'une réservation alors qu'une autre opération occupe la stack de la machine, portent le type d'échec `busy` : la même commande peut réussir une fois ce lancement ou cette opération terminé. Un lancement échoue également avec `busy` lorsque chaque machine refusant sa réservation la refuse pour cause de `busy`.
 
@@ -223,7 +225,7 @@ Un participant redémarre ses propres instances selon leur [politique de redéma
 
 **Un épinglage impossible à honorer entraîne un refus, jamais un repli.** Un pair qui ne possède pas un contenu épinglé et ne peut pas joindre le dépôt épinglé refuse sa part du lancement et nomme l'emplacement injoignable. Un pair qui récupère le commit épinglé mais lit des octets différents de l'empreinte de l'épinglage refuse en nommant les deux empreintes, car cela indique que le dépôt distant a changé sous l'épinglage ou que l'emplacement s'est résolu autrement. Dans aucun des deux cas le pair ne se rabat sur une résolution de nom dans son propre cache : cela réintroduirait une résolution par machine au moment précis où personne ne regarde.
 
-**En cas d'échec, le lancement arrête et vide chaque tranche qu'il a démarrée.** Il n'y a pas de retour arrière (`rollback`), car un lancement REMPLACE la stack précédente : au moment où un échec peut survenir, il n'existe plus d'état antérieur vers lequel revenir. Peppy laisse à la place une tranche vide sur chaque machine touchée et nomme chacune d'elles. Si une machine est injoignable pour être nettoyée, elle est également nommée avec la marche à suivre : la nettoyer via `peppy stack reset` depuis cette machine, ou la cibler à distance via `peppy stack reset --core-node <name>`.
+**En cas d'échec, le lancement arrête et vide chaque tranche qu'il a démarrée.** Il n'y a pas de retour arrière, car un lancement REMPLACE la stack précédente : au moment où un échec peut survenir, il n'existe plus d'état antérieur vers lequel revenir. Peppy laisse à la place une tranche vide sur chaque machine touchée et nomme chacune d'elles. Si une machine est injoignable pour être nettoyée, elle est également nommée avec la marche à suivre : la nettoyer via `peppy stack reset` depuis cette machine, ou la cibler à distance via `peppy stack reset --core-node <name>`.
 
 ```bash
 peppy stack reset --federated

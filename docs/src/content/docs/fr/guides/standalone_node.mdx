@@ -121,16 +121,13 @@ Notez que la configuration autonome est totalement ignorée lorsqu'un nœud est 
 
 ## Initialiser les emplacements [#seeding-slots]
 
-Lorsqu'un nœud s'exécute sous un démon, ce dernier injecte les liaisons résolues pour ses [appairages](/fr/advanced_guides/two_way_contracts/), ses [emplacements de producteurs](/fr/advanced_guides/topics/#bindings-and-routing) et ses [emplacements d'observateurs](/fr/advanced_guides/two_way_contracts/). En mode autonome il n'y a pas de démon : vous fournissez donc ces liaisons sur `StandaloneConfig` :
+Lorsqu'un nœud s'exécute sous un démon, ce dernier injecte les liaisons résolues de ses [emplacements](/fr/advanced_guides/topics/#bindings-and-routing). En mode autonome, il n'y a pas de démon : vous fournissez donc ces liaisons sur `StandaloneConfig` :
 
 | Méthode | Câblage équivalent lanceur / CLI |
 |---|---|
-| `with_peer_pin(slot, core_node, peer_id, peer_slot)` | Appaire un emplacement `depends_on.pairings` avec une instance paire. |
-| `with_peer_pin_in_copy(slot, core_node, peer_id, peer_slot, copy_name)` | Identique à `with_peer_pin`, en marquant le pair comme appartenant à une copie de lanceur. |
-| `with_bound_producer(slot, core_node, producer_id)` | Lie un emplacement `depends_on.nodes` ou `depends_on.contracts` à une instance productrice. |
-| `with_bound_producer_in_copy(slot, core_node, copy_name, fragment_id)` | Identique à `with_bound_producer` pour un producteur dans une copie (résolu en `<copy_name>_<fragment_id>` avec les métadonnées de copie). |
+| `with_bound_producer(slot, core_node, producer)` | Lie un emplacement `depends_on.nodes` à une instance productrice, ou un emplacement `depends_on.contracts` à un point de terminaison d'une telle instance, écrit comme [la cible d'un lien](/fr/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint) qui comprend l'emplacement : `front_camera/camera_out`. |
+| `with_bound_producer_in_copy(slot, core_node, copy_name, producer)` | Identique à `with_bound_producer` pour un producteur situé dans une copie, écrit tel que le fragment de la copie l'écrit (l'instance est résolue en `<copy_name>_<fragment_id>` avec les métadonnées de copie). |
 | `with_vacant_producer_slot(slot)` | Marque un emplacement producteur `zero_or_one` comme volontairement vacant (`{ vacant: "..." }`). |
-| `with_observed_source(slot, core_node, source_id, source_slot)` | Ajoute une source à un emplacement `depends_on.pairing_observers`. |
 
 <Tabs>
   <TabItem label="Python">
@@ -138,10 +135,8 @@ Lorsqu'un nœud s'exécute sous un démon, ce dernier injecte les liaisons réso
 standalone_config = (
     StandaloneConfig()
     .with_parameters(params)
-    .with_peer_pin("arm", "core_x", "arm_1", "controller")
-    .with_bound_producer("camera", "core_x", "front_camera")
+    .with_bound_producer("camera", "core_x", "front_camera/camera_out")
     .with_vacant_producer_slot("greeter")
-    .with_observed_source("watch", "core_x", "arm_1", "controller")
 )
 ```
   </TabItem>
@@ -149,10 +144,8 @@ standalone_config = (
 ```rust
 let standalone_config = StandaloneConfig::new()
     .with_parameters(&params)
-    .with_peer_pin("arm", "core_x", "arm_1", "controller")
-    .with_bound_producer("camera", "core_x", "front_camera")
-    .with_vacant_producer_slot("greeter")
-    .with_observed_source("watch", "core_x", "arm_1", "controller");
+    .with_bound_producer("camera", "core_x", "front_camera/camera_out")
+    .with_vacant_producer_slot("greeter");
 ```
   </TabItem>
 </Tabs>

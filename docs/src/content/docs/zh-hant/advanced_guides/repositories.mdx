@@ -1,29 +1,27 @@
 ---
 title: 儲存庫
-description: 管理 Peppy 探索節點、啟動器、合約、配對與 MCP 公開定義的來源位置
+description: 管理 Peppy 探索節點、啟動器、合約與 MCP 公開定義的來源位置
 sidebar:
   order: 10
 ---
 
-儲存庫告訴 Peppy 應該去哪裡尋找節點、啟動器、合約、配對與 MCP 公開定義。每個儲存庫都會透過根目錄下已提交的 [`peppy_repository.json5`](#the-repository-index) 宣告其發佈的內容；`peppy repo refresh` 會從每個已設定的儲存庫讀取該索引並快取結果。索引本身則由 [`peppy repo index`](#index-a-repository) 產生，該指令會走訪目錄樹並記錄以下五類項目：
+儲存庫告訴 Peppy 應該去哪裡尋找節點、啟動器、合約與 MCP 公開定義。每個儲存庫都會透過根目錄下已提交的 [`peppy_repository.json5`](#the-repository-index) 宣告其發佈的內容；`peppy repo refresh` 會從每個已設定的儲存庫讀取該索引並快取結果。索引本身則由 [`peppy repo index`](#index-a-repository) 產生，該指令會走訪目錄樹並記錄以下項目：
 
 - **節點（Nodes）**，依內容識別：凡內容宣告了 `peppy_schema: "node/v1"` 的 `.json5` 檔案皆視為節點設定，不限檔名，並以其資訊清單中宣告的 `name:tag` 作為鍵值。
 - **啟動器（Launchers）**，依內容識別：凡內容宣告了 `peppy_schema: "launcher/v1"` 的 `.json5` 檔案皆視為啟動器，不限檔名，並以檔名主體（不含副檔名）作為鍵值（例如 `openarm01_sim_teleop.json5` 對應名為 `openarm01_sim_teleop` 的啟動器）。
 - **合約（Contracts）**，依內容識別：凡內容宣告了 `peppy_schema: "contract/v1"` 的 `.json5` 檔案皆視為合約，不限檔名。合約是可重複使用的主題、服務與動作宣告，以其資訊清單的 `name:tag` 作為鍵值；節點透過 `manifest.implements` 以 `name:tag` 宣告實作合約。
-- **配對（Pairings）**，依內容識別：凡內容宣告了 `peppy_schema: "pairing/v1"` 的 `.json5` 檔案皆視為配對，不限檔名。配對是一種雙角色、僅含主題的合約，讓兩個節點執行個體進行 1:1 配對，以其資訊清單的 `name:tag` 作為鍵值；請參閱[配對](/zh-hant/advanced_guides/two_way_contracts/)。
 - **MCP 公開定義（MCP exposures）**，依內容識別：凡內容宣告了 `peppy_schema: "mcp_exposure/v1"` 的 `.json5` 檔案皆視為 MCP 公開定義，不限檔名，以其資訊清單的 `name:tag` 作為鍵值。公開定義從合約中挑選成員，賦予穩定的公開名稱、面向 MCP 的描述與維運政策；啟動器以 `name:tag` 列出公開定義並由 `peppy` 內建的伺服器提供服務，且 [`peppy repo index --check --validate-mcp-exposures`](#check-the-exposures-a-repository-publishes) 會針對其參照的合約與常駐程式介面驗證每一份定義。請參閱 [MCP 公開定義](/zh-hant/advanced_guides/mcp/)。
 
-開箱即用時，系統預設已設定五個儲存庫：
+開箱即用時，系統預設已設定四個儲存庫：
 
 - **`nodes-hub`**（`https://github.com/Peppy-bot/nodes-hub.git`，`ref: "@{peppy-release}"`，id `1000`）：精選且開箱即可使用的節點集合。
 - **`launchers-hub`**（`https://github.com/Peppy-bot/launchers-hub.git`，`ref: "@{peppy-release}"`，id `1001`）：組合各 hub 節點的社群啟動檔。
 - **`contracts-hub`**（`https://github.com/Peppy-bot/contracts-hub.git`，`ref: "@{peppy-release}"`，id `1002`）：供節點於 `manifest.implements` 以 `name:tag` 宣告實作的共享合約定義。
 - **`mcp-hub`**（`https://github.com/Peppy-bot/mcp-hub.git`，`ref: "@{peppy-release}"`，id `1003`）：供啟動器以 `name:tag` 列出並由 `peppy` 內建伺服器提供的 [MCP 公開定義](/zh-hant/advanced_guides/mcp/)文件。
-- **`pairings-hub`**（`https://github.com/Peppy-bot/pairings-hub.git`，`ref: "@{peppy-release}"`，id `1004`）：供節點於 `depends_on.pairings` 以 `name:tag` 扮演角色的共享配對定義；請參閱[配對](/zh-hant/advanced_guides/two_way_contracts/)。
 
 Peppy 的發行版建置在每個預設 hub 中都會讀取對應的 `peppy-release/<its version>` 標籤：例如 Peppy `v0.32.0` 會讀取 `peppy-release/v0.32.0`。每次 Peppy 發佈前都會先將這些 hub 提交與該版本一起通過測試再打上標籤，且任何人都無法移動或刪除這些標籤。因此，預設 hub 的內容只會在你安裝不同版本的 Peppy 時改變。未具發行版本的 Peppy 建置則會讀取各 hub 的 `main` 分支。
 
-Peppy 會在建立 `repositories.json5` 時寫入這些項目。無論常駐程式啟動或執行 `peppy repo init`，都不會修改檔案中已存在的項目，因此若某預設 hub 設定了其他 `ref`，就會持續讀取該 ref。若想恢復讀取隨目前 Peppy 版本發佈的 hub 內容，請將其 `ref` 設回 `"@{peppy-release}"`，或刪除 `~/.peppy/conf/repositories.json5` 後執行 [`peppy repo init`](#initialize-the-defaults) 重新產生預設項目，再執行 `peppy repo refresh`。
+Peppy 會在建立 `repositories.json5` 時寫入這些項目。常駐程式啟動時以及執行 `peppy repo init` 時，都會寫入檔案中缺少的預設項目，並移除曾是較早發行版預設值的 hub。除此之外不會更動檔案中的任何其他項目，因此若某預設 hub 的項目設定了其他 `ref`，就會讀取該 ref。若想讀取隨目前 Peppy 版本發佈的 hub 內容，請將其 `ref` 設回 `"@{peppy-release}"`，或刪除 `~/.peppy/conf/repositories.json5` 後執行 [`peppy repo init`](#initialize-the-defaults) 重新產生預設項目，再執行 `peppy repo refresh`。
 
 當多個儲存庫同時提供相同的 `name:tag` 時，`id` 即為優先權排序依據，因此預設值會按上述順序解析。
 
@@ -37,10 +35,9 @@ Peppy 會在建立 `repositories.json5` 時寫入這些項目。無論常駐程�
 |------|---------|
 | `conf/repositories.json5` | 要掃描的儲存庫清單 |
 | `conf/excluded_repositories.json5` | 要略過的儲存庫（或子目錄） |
-| `cache/nodes.json5` | 跨儲存庫探索到的節點索引，包含各節點資訊清單宣告的合約與配對連結以及節點描述 |
+| `cache/nodes.json5` | 跨儲存庫探索到的節點索引，包含各節點資訊清單宣告的合約連結以及節點描述 |
 | `cache/launchers.json5` | 跨儲存庫探索到的啟動檔索引，包含各啟動器描述 |
 | `cache/contracts.json5` | 跨儲存庫探索到的合約定義索引，包含各合約、其成員與欄位的描述 |
-| `cache/pairings.json5` | 跨儲存庫探索到的配對定義索引，包含各配對、其主題與欄位的描述 |
 | `cache/mcp_exposures.json5` | 跨儲存庫探索到的 MCP 公開定義文件索引 |
 | `cache/repo_status.json5` | 各儲存庫的讀取狀態：最後一次成功讀取的時間，以及最近一次讀取失敗的原因 |
 
@@ -129,7 +126,7 @@ peppy repo refresh
 peppy repo init
 ```
 
-將 `repositories.json5` 與內建預設範本同步。若檔案尚未存在則原樣建立；若已存在則僅附加缺漏的預設項目，不會更動你現有的項目。升級 Peppy 後可用此指令補上新的預設儲存庫而無須重啟常駐程式。此指令直接操作本機設定檔，不需要連線至常駐程式。
+將 `repositories.json5` 與內建預設範本同步。若檔案尚未存在則原樣建立；若已存在則附加缺漏的預設項目，並移除已不再是預設值的 hub（id 為 `1004`、指向 Peppy-bot `pairings-hub` 的項目）。此指令不會更動任何其他項目。升級 Peppy 後可用此指令補上新的預設儲存庫而無須重啟常駐程式。此指令直接操作本機設定檔，不需要連線至常駐程式。
 
 ### 列出儲存庫 [#list-repositories]
 
@@ -151,7 +148,7 @@ peppy repo list
 peppy repo search [--text] <name-regex>[:<tag-regex>][@<sha256>]
 ```
 
-搜尋所有已索引項目：節點、啟動器、合約、配對與 MCP 公開定義。查詢的每個部分都是非錨定正規表示式，比對方式類似 `apt search`：`camera` 可找到 `rgb_camera`，`^rgb_camera$` 只比對完全相同的名稱，`cam(era)?:v[12]` 則比對所有可能組合。比對預設區分大小寫；在該部分開頭加上 `(?i)` 可切換為不分大小寫。省略標籤部分會比對所有標籤。啟動器不帶標籤，因此單純輸入名稱就能找到它，而帶有標籤樣式的查詢只有在該樣式能比對空字串時才會匹配啟動器（`demo:.*` 可以，`demo:v1` 則否）。由於 `:` 用於分隔查詢，無法使用 `[[:digit:]]` 這類 POSIX 字元類別，請改寫 `[0-9]`。`@<sha256>` 則會篩選出位元組完全符合該指紋的複本（無論由哪個儲存庫發佈），因此只知道指紋時可用 `.*@<sha256>` 找到該文件。
+搜尋所有已索引項目：節點、啟動器、合約與 MCP 公開定義。查詢的每個部分都是非錨定正規表示式，比對方式類似 `apt search`：`camera` 可找到 `rgb_camera`，`^rgb_camera$` 只比對完全相同的名稱，`cam(era)?:v[12]` 則比對所有可能組合。比對預設區分大小寫；在該部分開頭加上 `(?i)` 可切換為不分大小寫。省略標籤部分會比對所有標籤。啟動器不帶標籤，因此單純輸入名稱就能找到它，而帶有標籤樣式的查詢只有在該樣式能比對空字串時才會匹配啟動器（`demo:.*` 可以，`demo:v1` 則否）。由於 `:` 用於分隔查詢，無法使用 `[[:digit:]]` 這類 POSIX 字元類別，請改寫 `[0-9]`。`@<sha256>` 則會篩選出位元組完全符合該指紋的複本（無論由哪個儲存庫發佈），因此只知道指紋時可用 `.*@<sha256>` 找到該文件。
 
 所有符合條件的身分都會連同描述摘要與儲存位置列出，名稱完全吻合樣式者排在最前，其餘依名稱排序：
 
@@ -170,7 +167,7 @@ camera
 
 `SUMMARY` 欄顯示每份文件[描述](/zh-hant/reference/concepts/#descriptions)的第一段。MCP 公開定義沒有描述欄位，因此該格為空。`SHA256` 欄顯示每份文件指紋的前 8 個字元，與 [`peppy repo show`](#show-what-a-query-matches) 的 `PIN` 欄一致。`@<sha256>` 查詢須提供完整的 64 字元指紋；`--json` 輸出亦包含完整指紋。
 
-加上 `--text` 後，查詢的名稱部分也會以不分大小寫的方式比對描述文字：包含每個合約、配對、節點與啟動器的段落，以及合約或配對中每個成員/主題與欄位的描述。依名稱命中的項目排在前面，依描述命中的排在後面。標籤部分與 `@<sha256>` 仍會照常過濾結果，而 MCP 公開定義僅比對名稱：
+加上 `--text` 後，查詢的名稱部分也會以不分大小寫的方式比對描述文字：包含每個合約、節點與啟動器的段落，以及合約中每個成員與每個欄位的描述。依名稱命中的項目排在前面，依描述命中的排在後面。標籤部分與 `@<sha256>` 仍會照常過濾結果，而 MCP 公開定義僅比對名稱：
 
 ```sh
 peppy repo search --text gripper   # `gripper` in a name, then in a description
@@ -187,7 +184,7 @@ peppy repo show <name-regex>[:<tag-regex>][@<sha256>]
 
 接受與 [`peppy repo search`](#search-the-repositories) 相同的查詢語法，並依搜尋順序印出每一個符合身分的完整報告，風格近似 `apt show` 逐一印出套件資訊：例如 `peppy repo show '^rgb_camera$:^v1$'` 只報告該單一合約（錨點可排除 `sim_rgb_camera` 等名稱，因為未錨定的部分會在名稱或標籤任意位置比對），而 `peppy repo show 'rgb_camera:v[12]'` 一次就能查出有哪些節點還在使用各個版本。
 
-報告開頭列出每個符合文件的種類、儲存庫、路徑與 sha256，緊接著是該文件的完整[描述](/zh-hant/reference/concepts/#descriptions)：逐段縮排顯示，若是合約則接著顯示 `Members:`、若是配對則顯示 `Topics:`，每個成員佔一行（`<kind> <name>: <description>`）。合約與配對分屬不同命名空間，因此同時以兩者發佈的身分會一併完整回報。針對合約或配對，接著會依節點使用方式分段列出：實作該合約（`manifest.implements`）、消費該合約（`depends_on.contracts`）、扮演配對角色（`depends_on.pairings`），或觀察配對角色（`depends_on.pairing_observers`）。各段如同 `peppy repo list` 依儲存庫分組，每組為一張表格，每個插槽佔一列，包含 `NODE`、`TAG`、`ROLE`（僅配對段落）、`SLOT`（`link_id` 與其基數）、`PIN` 以及 `PATH`（資訊清單路徑）。啟動器與 MCP 公開定義沒有使用情況段落：啟動器僅顯示發佈資訊與描述，MCP 公開定義僅顯示發佈資訊。當表格寬度超出終端機時，系統會優先縮減最寬的欄位（絕不窄於標題寬度），並將過長的儲存格內容在框線內折行顯示；若輸出經由管線導出則不折行。
+報告開頭列出每個符合文件的種類、儲存庫、路徑與 sha256，緊接著是該文件的完整[描述](/zh-hant/reference/concepts/#descriptions)：逐段縮排顯示，若是合約則接著顯示 `Members:`，每個成員佔一行（`<kind> <name>: <description>`）。針對合約，接著會依節點使用方式分段列出：實作該合約（`manifest.implements`）或消費該合約（`depends_on.contracts`）。各段如同 `peppy repo list` 依儲存庫分組，每組為一張表格，每個插槽佔一列，包含 `NODE` 與 `TAG`、`SLOT`（`link_id` 與其基數；`implements` 插槽只有在提供[多個端點](/zh-hant/advanced_guides/named_endpoints/#offer-several-endpoints)時才會顯示基數）、`PIN` 以及 `PATH`（資訊清單路徑）。節點、啟動器與 MCP 公開定義沒有使用情況段落：節點或啟動器僅顯示發佈資訊與描述，MCP 公開定義僅顯示發佈資訊。當表格寬度超出終端機時，系統會優先縮減最寬的欄位（絕不窄於標題寬度），並將過長的儲存格內容在框線內折行顯示；若輸出經由管線導出則不折行。
 
 ```text
 ^rgb_camera$:^v1$
@@ -218,32 +215,6 @@ Consumed by 1 indexed node
     └──────────────────┴─────┴──────────────────────┴──────────┴────────────────────────────────────────────┘
 ```
 
-針對**節點**，報告則反向解讀同一份快取：依資訊清單順序列出該節點宣告的每個配對插槽（`depends_on.pairings`），並列出所有扮演該配對另一角色的節點。標題會註明插槽名稱、對應配對、本節點扮演的角色與基數；表格各列則顯示對等節點的插槽（沿用配對報告的欄位），而計數以節點為單位，因此提供兩個互補插槽的對等節點會佔兩列但只計一次。出現在此清單代表配對與角色吻合（這也是配對要求及快取記錄的資訊）；至於將兩者組成堆疊是否合理，則屬於啟動器的考量（請參閱[啟動檔](/zh-hant/guides/launch_files/)）。
-
-```text
-^sim_rgb_camera$:^v1$
-  node sim_rgb_camera:v1 published by https://github.com/Peppy-bot/nodes-hub.git (ref: @{peppy-release}, reads peppy-release/v0.32.0) at sim_rgb_camera/peppy.json5 (sha256 34d40c0140066c9055879c2d4bd022a7f665752ab834247a9ff69e4fd68a1899)
-
-    A color camera in the simulation. It needs a machine that runs the simulation.
-
-Slot engine (sim_rgb_camera_link:v1 as viewer, one) can pair with 2 indexed nodes
-  https://github.com/Peppy-bot/nodes-hub.git (ref: @{peppy-release}, reads peppy-release/v0.32.0):
-    ┌────────────┬─────┬────────┬────────────────────────────┬──────────┬────────────────────────┐
-    │ NODE       │ TAG │ ROLE   │ SLOT                       │ PIN      │ PATH                   │
-    ├────────────┼─────┼────────┼────────────────────────────┼──────────┼────────────────────────┤
-    │ sim_isaac  │ v1  │ camera │ rgb_cameras (zero_or_more) │ unpinned │ sim_isaac/peppy.json5  │
-    │ sim_mujoco │ v1  │ camera │ rgb_cameras (zero_or_more) │ unpinned │ sim_mujoco/peppy.json5 │
-    └────────────┴─────┴────────┴────────────────────────────┴──────────┴────────────────────────┘
-```
-
-找不到任何互補對象的插槽仍會保留標題並明確說明；對於下限為 1 的插槽而言，這代表目前沒有任何已索引節點能與它配對完成啟動：
-
-```text
-Slot engine (sim_rgb_camera_link:v1 as viewer, one): no indexed node plays the other role
-```
-
-節點的其他類型連結不會出現此類段落：合約插槽的候選對象就是該合約的實作者（只需對合約執行一次 `peppy repo show`），而觀察者插槽是旁觀其他兩個節點組成的配對，本身不扮演角色。未宣告任何配對插槽的節點就沒有這些段落，僅輸出其發佈資訊與描述。
-
 `PIN` 欄說明同步時如何處理宣告中的 `sha256` 釘選：
 
 | `PIN` 數值 | 意義 |
@@ -256,7 +227,7 @@ Slot engine (sim_rgb_camera_link:v1 as viewer, one): no indexed node plays the o
 
 `(shadowed by <repository>)` 的意義與 `peppy repo list` 相同：另一個 `id` 較低的儲存庫提供了相同的 `name:tag`，因此啟動時會解析為那個節點，而該節點可能根本沒有做這項宣告。
 
-`show` 讀取與 `search` 相同的快取，不需要常駐程式。查無結果會視為錯誤（因為指令無法印出要求的報告），單一儲存庫重複發佈同一身分時亦同（因為該報告無法給出啟動器會接受的答案）。`--json` 會印出單一 JSON 文件，包含與搜尋相同的 `query`、`matches` 與 `excluded`，並在每筆符合項附上 `descriptions`，外加 `reports`。MCP 公開定義的 `descriptions` 為 `null`，其餘為 `{ description, members }`：`description` 是段落清單，`members` 列出合約的每個成員或配對的每個主題，格式為 `{ kind, name, description, fields }`，其中 `fields` 列出帶有 `$description` 的欄位 `{ side, path, description }`；空清單會被省略。`reports` 依符合順序為每個身分提供一份使用報告，內含 `implementers`、`consumers`、`participants`、`observers` 與 `pairing_slots`（針對每個符合節點宣告的配對插槽，列出其 `link_id`、`pairing`、`role`、`cardinality` 以及可與之配對的 `peers`）。
+`show` 讀取與 `search` 相同的快取，不需要常駐程式。查無結果會視為錯誤（因為指令無法印出要求的報告），單一儲存庫重複發佈同一身分時亦同（因為該報告無法給出啟動器會接受的答案）。`--json` 會印出單一 JSON 文件，包含與搜尋相同的 `query`、`matches` 與 `excluded`，並在每筆符合項附上 `descriptions`，外加 `reports`。MCP 公開定義的 `descriptions` 為 `null`，其餘為 `{ description, members }`：`description` 是段落清單，`members` 列出合約的每個成員，格式為 `{ kind, name, description, fields }`，其中 `fields` 列出帶有 `$description` 的欄位 `{ side, path, description }`；空清單會被省略。`reports` 依符合順序為每個身分提供一份使用報告，內含其 `name`、`tag`、`implementers` 與 `consumers`。
 
 ### 重新整理索引 [#refresh-the-index]
 
@@ -264,7 +235,7 @@ Slot engine (sim_rgb_camera_link:v1 as viewer, one): no indexed node plays the o
 peppy repo refresh [--strict]
 ```
 
-重新掃描所有已設定的儲存庫並重建節點、啟動器、合約、配對與 MCP 公開定義的索引。`peppy repo update` 可作為別名使用。重新整理期間，Peppy 會執行以下步驟：
+重新掃描所有已設定的儲存庫並重建節點、啟動器、合約與 MCP 公開定義的索引。`peppy repo update` 可作為別名使用。重新整理期間，Peppy 會執行以下步驟：
 
 - 讀取 `repositories.json5`（首次執行時以預設值建立）。
 - 將 `ref: "@{peppy-release}"` 解析為目前 Peppy 應讀取的 ref：發行版建置為 `peppy-release/<version>` 標籤，其他建置為 `main`。
@@ -272,12 +243,12 @@ peppy repo refresh [--strict]
 - 就地讀取本機目錄。針對每個 git 儲存庫，僅以 depth 1 抓取 `ref` 指定的單一提交：不抓歷史紀錄、不抓其他分支也不抓其他標籤。
 - 針對每個 `oci` 儲存庫，列出標籤並讀取符合目前 Peppy 版本的成品清單，記錄具備本機平台成品的容器節點（請參閱 [OCI 儲存庫](#oci-repositories)）。
 - 同時平行讀取最多 8 個儲存庫，因此整體耗時大約等同於最慢的那個儲存庫。
-- 記錄每個 `fs` 與 `git` 儲存庫已提交之 [`peppy_repository.json5`](#the-repository-index) 所發佈的項目：節點與其標籤（含資訊清單宣告的合約與配對連結）、啟動器（每個名稱對應一筆，無標籤），以及合約、配對與 MCP 公開定義（以資訊清單 `name:tag` 為鍵值）。缺少該索引檔的儲存庫會讀取失敗，並提示執行 `peppy repo index`。
-- 將每個節點、啟動器、合約與配對的[描述](/zh-hant/reference/concepts/#descriptions)一併存入快取，讓 `peppy repo search` 與 `peppy repo show` 無須再讀取原始文件。
-- 即時回報被排除的儲存庫與各項讀取進度，並在全部讀取完成後依優先權順序列出探索到的每個節點、啟動器、合約、配對與 MCP 公開定義。
-- 將結果快取於 `~/.peppy/cache/nodes.json5`、`~/.peppy/cache/launchers.json5`、`~/.peppy/cache/contracts.json5`、`~/.peppy/cache/pairings.json5` 與 `~/.peppy/cache/mcp_exposures.json5`，並在 `~/.peppy/cache/repo_status.json5` 記錄各儲存庫的讀取狀態。
+- 記錄每個 `fs` 與 `git` 儲存庫已提交之 [`peppy_repository.json5`](#the-repository-index) 所發佈的項目：節點與其標籤（含資訊清單宣告的合約連結）、啟動器（每個名稱對應一筆，無標籤），以及合約與 MCP 公開定義（以資訊清單 `name:tag` 為鍵值）。缺少該索引檔的儲存庫會讀取失敗，並提示執行 `peppy repo index`。
+- 將每個節點、啟動器與合約的[描述](/zh-hant/reference/concepts/#descriptions)一併存入快取，讓 `peppy repo search` 與 `peppy repo show` 無須再讀取原始文件。
+- 即時回報被排除的儲存庫與各項讀取進度，並在全部讀取完成後依優先權順序列出探索到的每個節點、啟動器、合約與 MCP 公開定義。
+- 將結果快取於 `~/.peppy/cache/nodes.json5`、`~/.peppy/cache/launchers.json5`、`~/.peppy/cache/contracts.json5` 與 `~/.peppy/cache/mcp_exposures.json5`，並在 `~/.peppy/cache/repo_status.json5` 記錄各儲存庫的讀取狀態。
 
-完成後會印出摘要，例如 `Repository refresh complete. 12 node(s), 3 launcher(s), 5 contract(s), 2 pairing(s), 1 MCP exposure(s) found.`
+完成後會印出摘要，例如 `Repository refresh complete. 12 node(s), 3 launcher(s), 5 contract(s), 1 MCP exposure(s) found.`
 
 如果某條指令讀到無法解析的快取（例如缺少描述欄位的快取），指令會拒絕並提示執行 `peppy repo update` 重新寫入快取。
 
@@ -296,7 +267,7 @@ peppy repo refresh [--strict]
 重新整理指令本身仍會成功完成。某個儲存庫無法讀取是需要回報的狀態，而非中止全部作業的理由：凡是能完成的部分都會完成。指令會在單一訊息中列出所有失敗的儲存庫，讓你一次修完而不必反覆重跑，並在結尾提示重試指令：
 
 ```text
-Repository refresh complete. 26 node(s), 4 launcher(s), 8 contract(s), 2 pairing(s), 0 MCP exposure(s) found.
+Repository refresh complete. 26 node(s), 4 launcher(s), 8 contract(s), 0 MCP exposure(s) found.
 2 of the configured repositories could not be updated. Every other repository was updated normally.
   - repository 1000 (https://github.com/Peppy-bot/nodes-hub.git (ref: @{peppy-release}, reads peppy-release/v0.32.0)) contradicts itself [conflict]: duplicate key `v1`: already declared at uvc_camera_video_reconstruction/python/peppy.json5, declared again at uvc_camera_video_reconstruction/rust/peppy.json5. Kept 18 entries from its last successful read
   - repository 1002 (https://github.com/Peppy-bot/contracts-hub.git (ref: @{peppy-release}, reads peppy-release/v0.32.0)) could not be read [unreachable]: failed to connect to github.com. Kept 8 entries from its last successful read
@@ -408,7 +379,6 @@ peppy repo exclude /home/user/projects/private-nodes
     },
   },
   contracts: { rgb_camera: { v1: { path: "cameras/rgb_camera.json5" } } },
-  pairings: { joint_link: { v1: { path: "robot/joint_link.json5" } } },
   mcp_exposures: { camera_surface: { v1: { path: "exposures/camera_surface.json5" } } },
 
   // One level deep: a launcher is identified by its file stem and carries no tag.
@@ -418,13 +388,13 @@ peppy repo exclude /home/user/projects/private-nodes
 
 若要手動編輯此檔案，請先留意以下規則：
 
-- **`path` 指向宣告檔案本身，而非目錄。**五種項目一體適用此規則，因為只有節點是以目錄形式組織的。
+- **`path` 指向宣告檔案本身，而非目錄**。四種項目一體適用此規則，因為只有節點是以目錄形式組織的。
 - **重複鍵一律視為錯誤**，絕非後蓋前。錯誤訊息會指出衝突身分與兩個檔案路徑。
-- **路徑必須留在儲存庫內。**絕對路徑、`..`、`.`、重複分隔符、反斜線、結尾分隔符，以及透過符號連結連到目錄樹外的路徑都會遭到拒絕。
-- **此檔只存放對應關係。**不從各項目本身的資訊清單複製任何內容，以免複本與原檔產生偏移。
+- **路徑必須留在儲存庫內**。絕對路徑、`..`、`.`、重複分隔符、反斜線、結尾分隔符，以及透過符號連結連到目錄樹外的路徑都會遭到拒絕。
+- **此檔只存放對應關係**。不從各項目本身的資訊清單複製任何內容，以免複本與原檔產生偏移。
 - **未知欄位與未知版本皆會遭拒**，而非默默忽略，避免 Peppy 在未完全理解索引的情況下遺漏部分內容。
-- **空索引有效，缺少索引則無效。**未發佈任何項目的儲存庫會有不含任何區段的索引檔；完全沒有索引檔的儲存庫則會在 `--check` 失敗。「未發佈任何項目」與「沒有索引」是兩回事，處理結果也不同。
-- **此檔案由工具產生。**註解可通過 `--check`，但下一次執行 `peppy repo index` 時會被覆蓋移除。
+- **空索引有效，缺少索引則無效**。未發佈任何項目的儲存庫會有不含任何區段的索引檔；完全沒有索引檔的儲存庫則會在 `--check` 失敗。「未發佈任何項目」與「沒有索引」是兩回事，處理結果也不同。
+- **此檔案由工具產生**。註解可通過 `--check`，但下一次執行 `peppy repo index` 時會被覆蓋移除。
 
 啟動器片段檔（`peppy_schema: "launcher_fragment/v1"`）本身不宣告獨立項目：它是組合式啟動器的一部分，由需要它的選項參照（請參閱[啟動檔：將啟動器拆分為多個片段檔](/zh-hant/guides/launch_files/#fragments-splitting-a-launcher-across-files)），因此不會出現在索引中、不佔用啟動器名稱，也不會列為可啟動的堆疊。索引工具能辨識這種類型，且 `peppy repo index --check` 會驗證啟動器參照的每個片段並展平所有合法的元件軸線組合，讓有問題的組合在引入它的分支上即遭拒絕，而非等到第一次選到該組合啟動時才出錯。
 
@@ -444,7 +414,26 @@ peppy repo index [PATH] --check --validate-mcp-exposures    # also validate ever
 2 node manifests claim `uvc_camera_video_reconstruction:v1`: uvc_camera_video_reconstruction/python/peppy.json5, uvc_camera_video_reconstruction/rust/peppy.json5
 ```
 
-`--check` 會針對儲存庫驗證四件事，並一次回報所有問題：
+若 Peppy 無法判斷某個路徑宣告了哪些項目，同樣會拒絕該儲存庫，因為索引會遺漏這些項目，導致沒有人找得到它們。執行一次就會列出所有這類路徑及其原因：
+
+```
+Peppy cannot index these paths:
+  - teleop.json5 is not valid JSON5: expected comma at line 3 column 3
+  - uvc_camera/peppy.json5 is not a valid node: Cannot parse configuration: manifest.descripton: unknown field `descripton`, expected one of `name`, `tag`, `description`, `labels`, `implements`, `depends_on` at line 3 column 40
+Correct each of them, or exclude it with a `.ignore` file if it is broken on purpose, such as a test fixture
+```
+
+涵蓋的情況包括：
+
+- `peppy_schema` 標明為節點、啟動器、合約或 MCP 公開定義，卻無法解析為該類型的文件；
+- 不是有效 JSON5、不是 UTF-8，或 `peppy_schema` 不是字串的 `.json5` 檔案；
+- 無法讀取的 `.json5` 檔案或目錄。
+
+Peppy 會略過未宣告任何項目的 `.json5` 檔案：空檔案、沒有 `peppy_schema` 的檔案，以及 `peppy_schema` 為目前 Peppy 所不認識的檔案。若要刻意保留損壞的檔案（例如測試用的 fixture），請在儲存庫中以 [`.ignore` 檔案](#directory-pruning)將其排除。
+
+寫入索引與 `--check` 拒絕儲存庫的理由完全相同。遭拒的執行不會更動既有的 `peppy_repository.json5`。
+
+接著，`--check` 會針對儲存庫驗證四件事，並一次回報所有問題：
 
 - 目錄樹中的每個項目都已列入索引（最常見的疏失是新增項目卻忘了更新索引，導致該項目默默隱形）；
 - 索引列出的每個路徑都是儲存庫內實際存在的檔案；
@@ -453,7 +442,7 @@ peppy repo index [PATH] --check --validate-mcp-exposures    # also validate ever
 
 建議對供他人使用的儲存庫在每一個 Pull Request 上都執行此檢查。在引發衝突的分支上就攔下問題正是索引的核心目的，否則隔天整個機群的機器都會報錯，且沒有任何一台機器能自行修好它。
 
-任何失敗的修正方式都很單純：重新執行 `peppy repo index` 並提交結果即可。
+當索引與儲存庫內容不一致時，請重新執行 `peppy repo index` 並提交結果。
 
 ### 檢查儲存庫發佈的 MCP 公開定義 [#check-the-exposures-a-repository-publishes]
 
@@ -461,9 +450,9 @@ peppy repo index [PATH] --check --validate-mcp-exposures    # also validate ever
 peppy repo index [PATH] --check --validate-mcp-exposures
 ```
 
-上述結構檢查不會讀取儲存庫以外的檔案。但 MCP 公開定義文件（`peppy_schema: "mcp_exposure/v1"`）還必須與存放在他處的合約一致：挑選的每個成員都必須以預期類型存在於該合約中、每項政策都必須符合該成員的訊息格式，且作者釘選的 `sha256` 必須吻合約檔案位元組。加上 `--validate-mcp-exposures` 就會補上這層驗證。結構檢查通過後，索引中列出的每份公開定義都會透過本機的儲存庫快取解析並比對它參照的合約，一次回報所有公開定義的所有違規。指向[常駐程式介面](/zh-hant/advanced_guides/mcp/#daemon-targets)的目標則會針對目前執行的 `peppy` 所提供的介面進行驗證；若指名的介面或標籤不為此 `peppy` 所提供，錯誤訊息會點出它實際支援的標籤。報告會按身分與路徑列出每份公開定義，跑一次就能得知所有待修正項目。
+上述結構檢查不會讀取儲存庫以外的檔案。但 MCP 公開定義文件（`peppy_schema: "mcp_exposure/v1"`）還必須與存放在他處的合約一致：挑選的每個成員都必須以預期類型存在於該合約中、每項政策都必須符合該成員的訊息格式，且作者釘選的 `sha256` 必須與合約檔案的位元組相符。加上 `--validate-mcp-exposures` 就會補上這層驗證。結構檢查通過後，索引中列出的每份公開定義都會透過本機的儲存庫快取解析並比對它參照的合約，一次回報所有公開定義的所有違規。指向[常駐程式介面](/zh-hant/advanced_guides/mcp/#daemon-targets)的目標則會針對目前執行的 `peppy` 所提供的介面進行驗證；若指名的介面或標籤不為此 `peppy` 所提供，錯誤訊息會點出它實際支援的標籤。報告會按身分與路徑列出每份公開定義，跑一次就能得知所有待修正項目。
 
-此檢查的準確度取決於快取內容，因此快取中解析不到的合約一定會報錯並指明該合約，絕不會放行：請先註冊並重新整理合約儲存庫（先 `peppy repo add`，再 `peppy repo refresh`）。各 hub 的 CI 正是這麼做的：先啟動一個免洗常駐程式完成重新整理，再在無常駐程式的情況下執行檢查。若某個檔案宣告了公開定義結構描述卻無法成功解析為公開定義，它不會宣告任何項目也不會被索引收錄，因此這項檢查會直接依路徑回報它，不讓它漏網。
+此檢查的準確度取決於快取內容，因此快取中解析不到的合約一定會報錯並指明該合約，絕不會放行：請先註冊並重新整理合約儲存庫（先 `peppy repo add`，再 `peppy repo refresh`）。各 hub 的 CI 正是這麼做的：先啟動一個免洗常駐程式完成重新整理，再在無常駐程式的情況下執行檢查。若某個檔案宣告了公開定義結構描述卻無法解析為公開定義，就不會進入這項檢查：結構檢查會先拒絕該儲存庫並指出該檔案。
 
 關於如何撰寫與部署公開定義，請參閱 [MCP 公開定義](/zh-hant/advanced_guides/mcp/)；另外可執行 `peppy mcp catalog <name:tag>`，從相同的快取印出某份公開定義的端點將會對外宣告的目錄。
 
@@ -496,7 +485,7 @@ peppy node add uvc_camera:v1
 
 如果你想加入的節點位於**不在** `repositories.json5` 中的儲存庫，請繼續使用[分享節點](/zh-hant/guides/sharing_nodes/)所示的完整 git URL 或 HTTP 封存檔格式。該 git URL 可以是 HTTPS 或 SSH；SSH URL（`git@host:owner/repo.git`）會採用與[透過 SSH 存取私有 git 儲存庫](#private-git-repositories-over-ssh)相同的驗證流程連線至私有儲存庫。
 
-資訊清單也可以透過 `sha256` 指紋釘選所參照之合約或配對文件的確切內容，不受提供該文件的儲存庫影響；請參閱[內容釘選與鎖定檔](/zh-hant/advanced_guides/lockfiles/)。
+資訊清單也可以透過 `sha256` 指紋釘選所參照之合約的確切內容，不受提供該合約的儲存庫影響；請參閱[內容釘選與鎖定檔](/zh-hant/advanced_guides/lockfiles/)。
 
 ## 搭配儲存庫進行同步 [#syncing-against-repositories]
 

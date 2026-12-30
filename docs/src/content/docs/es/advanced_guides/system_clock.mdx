@@ -299,7 +299,7 @@ En Rust `now()` devuelve `std::time::SystemTime`, `monotonic()` devuelve `std::t
 
 #### Un bucle de control [#a-control-loop]
 
-El `arm_controller` de la [guía de emparejamiento](/es/advanced_guides/two_way_contracts/) envía un comando a su brazo por cada estado articular que recibe. El siguiente ejemplo, con el mismo emparejamiento, controla el brazo con un bucle de pasos a 100 Hz. Espera a que arranque su reloj, anota en `monotonic()` cuándo llega cada estado articular y no envía comandos con un estado más antiguo de 100 ms, de modo que el brazo se mantiene quieto si se detienen los estados.
+El `arm_controller` de la [guía de contratos bidireccionales](/es/advanced_guides/two_way_contracts/#an-arm-and-its-controller) envía un comando a su brazo una vez por cada estado articular que recibe. El siguiente ejemplo, sobre el mismo contrato, controla su brazo con un bucle de pasos a 100 Hz. Espera a que arranque su reloj, anota en `monotonic()` cuándo llega cada estado articular y no envía ningún comando a partir de un estado con más de 100 ms de antigüedad, de modo que su brazo permanece en el último objetivo cuando dejan de llegar los estados. Si el brazo desaparece, el bucle termina con el error de la publicación; el bucle de control de la guía, en cambio, espera al brazo.
 
 <Tabs>
   <TabItem label="Python">
@@ -307,8 +307,10 @@ El `arm_controller` de la [guía de emparejamiento](/es/advanced_guides/two_way_
     import asyncio
 
     from peppygen import NodeBuilder, NodeRunner, clock
-    from peppygen.paired_topics.arm import joint_commands, joint_states
+    from peppygen.consumed_topics.arm import joint_states
+    from peppygen.emitted_topics.arm import joint_commands
     from peppygen.parameters import Parameters
+    from peppygen.write_access import arm as arm_access
 
     # The period of the control loop: 100 steps per second of the clock.
     CONTROL_PERIOD_S = 0.01
@@ -329,9 +331,7 @@ El `arm_controller` de la [guía de emparejamiento](/es/advanced_guides/two_way_
             self.newest: tuple[list[float], float] | None = None
 
         async def follow_states(self) -> None:
-            subscription = await joint_states.subscribe(self.node_runner)
-            while (received := await subscription.next()) is not None:
-                _peer, state = received
+            async for _arm, state in await joint_states.subscribe(self.node_runner):
                 self.newest = (state.positions, self.clock.monotonic())
 
         def fresh_positions(self, now: float) -> list[float] | None:
@@ -341,18 +341,22 @@ El `arm_controller` de la [guía de emparejamiento](/es/advanced_guides/two_way_
             return positions if now - arrived_at < STATE_FRESH_FOR_S else None
 
         async def control_loop(self) -> None:
-            publisher = await joint_commands.declare_publisher(self.node_runner)
+            arm = arm_access.bound_producer(self.node_runner)
+            commands = await joint_commands.declare_publisher(self.node_runner)
+            # `False` when this node stops before the arm takes its commands.
+            if not await arm_access.wait_linked(self.node_runner, arm):
+                return
             # At once on a wall binding; at the first tick on a simulated domain.
             await self.clock.started()
             steps = self.clock.steps(CONTROL_PERIOD_S)
             while True:
                 step = await steps.next_step()
                 positions = self.fresh_positions(step.at)
-                # A stale state commands nothing, so the arm holds its last command.
+                # A stale state commands nothing, so the arm stays at the last target.
                 if positions is None:
                     continue
                 target = compute_next_target(positions)
-                await publisher.publish(joint_commands.build_message(target, 1.0))
+                await commands.publish(arm, joint_commands.build_message(target, 1.0))
 
 
     async def setup(_params: Parameters, node_runner: NodeRunner) -> list[asyncio.Task]:
@@ -377,8 +381,9 @@ El `arm_controller` de la [guía de emparejamiento](/es/advanced_guides/two_way_
     use std::time::{Duration, Instant};
 
     use peppygen::clock::PeppyClock;
-    use peppygen::paired_topics::arm::{joint_commands, joint_states};
-    use peppygen::{NodeBuilder, NodeRunner, Parameters, Result};
+    use peppygen::consumed_topics::arm::joint_states;
+    use peppygen::emitted_topics::arm::joint_commands;
+    use peppygen::{NodeBuilder, NodeRunner, Parameters, Result, write_access};
 
     /// The period of the control loop: 100 steps per second of the clock.
     const CONTROL_PERIOD: Duration = Duration::from_millis(10);
@@ -417,7 +422,12 @@ El `arm_controller` de la [guía de emparejamiento](/es/advanced_guides/two_way_
         clock: PeppyClock,
         newest: NewestState,
     ) -> Result<()> {
-        let publisher = joint_commands::declare_publisher(&node_runner).await?;
+        let arm = write_access::arm::bound_producer(&node_runner);
+        let commands = joint_commands::declare_publisher(&node_runner).await?;
+        // `false` when this node stops before the arm takes its commands.
+        if !write_access::arm::wait_linked(&node_runner, arm).await? {
+            return Ok(());
+        }
         let token = node_runner.cancellation_token();
         // At once on a wall binding; at the first tick on a simulated domain.
         tokio::select! {
@@ -430,13 +440,13 @@ El `arm_controller` de la [guía de emparejamiento](/es/advanced_guides/two_way_
                 () = token.cancelled() => return Ok(()),
                 step = steps.next_step() => step,
             };
-            // A stale state commands nothing, so the arm holds its last command.
+            // A stale state commands nothing, so the arm stays at the last target.
             let Some(positions) = fresh_positions(&newest, step.at) else {
                 continue;
             };
             let target = compute_next_target(&positions);
-            publisher
-                .publish(joint_commands::build_message(target, 1.0)?)
+            commands
+                .publish(arm, joint_commands::build_message(target, 1.0)?)
                 .await?;
         }
     }
@@ -634,7 +644,7 @@ Un dominio se identifica por tres elementos: su nombre, la máquina que aloja a 
 
 ### Cada conexión lee un solo reloj [#every-connection-reads-one-clock]
 
-Los enlaces de productor, emparejamientos y observaciones llevan marcas de tiempo que un lado escribe y el otro interpreta, por lo que cada uno une dos instancias que leen el mismo reloj. Dos alias de reloj de pared son una misma línea temporal y se conectan libremente. Dos dominios simulados nunca lo son, por muy cerca que avancen sus instantes.
+Un enlace lleva marcas de tiempo que un lado escribe y el otro interpreta, por lo que cada enlace une dos instancias que leen el mismo reloj. Dos alias de reloj de pared son una misma línea temporal y se conectan libremente. Dos dominios simulados nunca lo son, por muy cerca que avancen sus instantes.
 
 Un lanzamiento verifica esto antes de iniciar nada y nombra ambos extremos y ambos relojes:
 

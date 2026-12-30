@@ -1,29 +1,27 @@
 ---
 title: 리포지토리
-description: Peppy가 노드, 런처, 컨트랙트, 페어링 및 MCP 노출 문서를 탐색하는 위치를 관리합니다
+description: Peppy가 노드, 런처, 컨트랙트 및 MCP 노출 문서를 탐색하는 위치를 관리합니다
 sidebar:
   order: 10
 ---
 
-리포지토리는 Peppy에 노드, 런처, 컨트랙트, 페어링, MCP 노출 문서를 어디에서 찾을지 알려 줍니다. 각 리포지토리는 루트에 커밋된 [`peppy_repository.json5`](#the-repository-index)를 통해 자신이 게시하는 항목을 명시하며, `peppy repo refresh`는 설정된 모든 리포지토리에서 이 인덱스를 읽어 결과를 캐시합니다. 인덱스 자체는 [`peppy repo index`](#index-a-repository)가 트리를 순회하며 작성하며 다음 항목을 기록합니다.
+리포지토리는 Peppy에 노드, 런처, 컨트랙트, MCP 노출 문서를 어디에서 찾을지 알려 줍니다. 각 리포지토리는 루트에 커밋된 [`peppy_repository.json5`](#the-repository-index)를 통해 자신이 게시하는 항목을 명시하며, `peppy repo refresh`는 설정된 모든 리포지토리에서 이 인덱스를 읽어 결과를 캐시합니다. 인덱스 자체는 [`peppy repo index`](#index-a-repository)가 트리를 순회하며 작성하고, 다음 항목을 기록합니다.
 
 - **노드(Nodes)**: 내용으로 식별됩니다. 파일 이름과 무관하게 본문에 `peppy_schema: "node/v1"`이 선언된 모든 `.json5` 파일이 노드 설정으로 취급되며, 매니페스트에 선언된 `name:tag`로 키가 지정됩니다.
 - **런처(Launchers)**: 내용으로 식별됩니다. 파일 이름과 무관하게 본문에 `peppy_schema: "launcher/v1"`이 선언된 모든 `.json5` 파일이 런처로 취급됩니다. 런처의 키는 확장자를 제외한 파일 이름입니다(예: `openarm01_sim_teleop.json5`는 `openarm01_sim_teleop` 런처가 됩니다).
 - **컨트랙트(Contracts)**: 내용으로 식별됩니다. 파일 이름과 무관하게 본문에 `peppy_schema: "contract/v1"`이 선언된 모든 `.json5` 파일이 컨트랙트로 취급됩니다. 컨트랙트는 매니페스트의 `name:tag`로 식별되는 재사용 가능한 토픽, 서비스, 액션 선언이며, 노드는 `manifest.implements`에서 `name:tag`로 컨트랙트 구현을 선언합니다.
-- **페어링(Pairings)**: 내용으로 식별됩니다. 파일 이름과 무관하게 본문에 `peppy_schema: "pairing/v1"`이 선언된 모든 `.json5` 파일이 페어링으로 취급됩니다. 페어링은 두 노드 인스턴스가 1:1로 연결되는 2-역할(two-role), 토픽 전용 컨트랙트이며 매니페스트의 `name:tag`로 키가 지정됩니다([페어링](/ko/advanced_guides/two_way_contracts/) 참조).
 - **MCP 노출(MCP exposures)**: 내용으로 식별됩니다. 파일 이름과 무관하게 본문에 `peppy_schema: "mcp_exposure/v1"`이 선언된 모든 `.json5` 파일이 MCP 노출로 취급되며 매니페스트의 `name:tag`로 키가 지정됩니다. 노출 문서는 컨트랙트의 멤버를 선택해 안정적인 공개 이름, MCP용 설명 문구, 운영 정책을 부여합니다. 런처가 `name:tag`로 노출 문서를 나열하면 `peppy` 내장 서버가 이를 제공하며, [`peppy repo index --check --validate-mcp-exposures`](#check-the-exposures-a-repository-publishes)는 참조하는 컨트랙트 및 데몬 인터페이스에 대해 각 노출 문서를 검증합니다([MCP 노출](/ko/advanced_guides/mcp/) 참조).
 
-기본적으로 다섯 개의 리포지토리가 설정되어 있습니다.
+기본적으로 네 개의 리포지토리가 설정되어 있습니다.
 
 - **`nodes-hub`** (`https://github.com/Peppy-bot/nodes-hub.git`, `ref: "@{peppy-release}"`, id `1000`): 바로 사용할 수 있도록 엄선된 노드 모음.
 - **`launchers-hub`** (`https://github.com/Peppy-bot/launchers-hub.git`, `ref: "@{peppy-release}"`, id `1001`): 허브의 노드들을 조합하는 커뮤니티 런치 파일.
 - **`contracts-hub`** (`https://github.com/Peppy-bot/contracts-hub.git`, `ref: "@{peppy-release}"`, id `1002`): 노드가 `manifest.implements`에서 `name:tag`로 선언하는 공유 컨트랙트 정의.
 - **`mcp-hub`** (`https://github.com/Peppy-bot/mcp-hub.git`, `ref: "@{peppy-release}"`, id `1003`): 런처가 `name:tag`로 나열하고 `peppy` 내장 서버가 제공하는 [MCP 노출](/ko/advanced_guides/mcp/) 문서.
-- **`pairings-hub`** (`https://github.com/Peppy-bot/pairings-hub.git`, `ref: "@{peppy-release}"`, id `1004`): 노드가 `depends_on.pairings`에서 `name:tag`로 역할을 맡는 공유 페어링 정의([페어링](/ko/advanced_guides/two_way_contracts/) 참조).
 
 Peppy의 릴리스 빌드는 각 기본 허브에서 `peppy-release/<its version>` 태그를 읽습니다. 예를 들어 Peppy `v0.32.0`은 `peppy-release/v0.32.0`을 읽습니다. Peppy 릴리스는 태그를 생성하기 전에 이 허브 커밋들을 해당 버전과 함께 테스트하며, 누구도 이 태그를 이동하거나 삭제할 수 없습니다. 따라서 기본 허브의 내용은 다른 Peppy 버전을 설치할 때만 바뀝니다. 릴리스 버전이 없는 Peppy 빌드는 허브의 `main` 브랜치를 읽습니다.
 
-Peppy는 `repositories.json5`를 처음 생성할 때 이 항목들을 기록합니다. 데몬 시작이나 `peppy repo init`은 파일에 이미 존재하는 항목을 변경하지 않으므로, 기본 허브 항목에 다른 `ref`가 설정되어 있으면 그 ref를 그대로 읽습니다. 현재 Peppy 버전과 함께 릴리스된 허브 콘텐츠를 읽으려면 해당 항목의 `ref`를 `"@{peppy-release}"`로 설정하거나, `~/.peppy/conf/repositories.json5`를 삭제한 뒤 [`peppy repo init`](#initialize-the-defaults)로 기본 항목을 다시 작성하고 `peppy repo refresh`를 실행하십시오.
+Peppy는 `repositories.json5`를 생성할 때 이 항목들을 기록합니다. 데몬 시작과 `peppy repo init`은 파일에 없는 기본 항목을 기록하고, 이전 릴리스에서 기본값이었던 허브를 제거합니다. 파일에 있는 다른 항목은 변경하지 않으므로, 기본 허브 항목에 다른 `ref`가 설정되어 있으면 그 ref를 그대로 읽습니다. 현재 Peppy 버전과 함께 릴리스된 허브 콘텐츠를 읽으려면 해당 항목의 `ref`를 `"@{peppy-release}"`로 설정하거나, `~/.peppy/conf/repositories.json5`를 삭제한 뒤 [`peppy repo init`](#initialize-the-defaults)로 기본 항목을 다시 작성하고 `peppy repo refresh`를 실행하십시오.
 
 여러 리포지토리가 동일한 `name:tag`를 제공할 때 `id`가 우선순위 키가 되므로, 기본 리포지토리는 이 순서대로 해석됩니다.
 
@@ -37,10 +35,9 @@ Peppy는 `repositories.json5`를 처음 생성할 때 이 항목들을 기록합
 |------|---------|
 | `conf/repositories.json5` | 스캔할 리포지토리 목록 |
 | `conf/excluded_repositories.json5` | 건너뛸 리포지토리(또는 하위 디렉터리) 목록 |
-| `cache/nodes.json5` | 리포지토리들에서 발견된 노드 인덱스(각 노드 매니페스트가 선언한 컨트랙트/페어링 링크 및 설명 포함) |
+| `cache/nodes.json5` | 리포지토리들에서 발견된 노드 인덱스(각 노드 매니페스트가 선언한 컨트랙트 링크와 각 노드의 설명 포함) |
 | `cache/launchers.json5` | 리포지토리들에서 발견된 런치 파일 인덱스(각 런처의 설명 포함) |
 | `cache/contracts.json5` | 리포지토리들에서 발견된 컨트랙트 정의 인덱스(각 컨트랙트, 멤버 및 필드의 설명 포함) |
-| `cache/pairings.json5` | 리포지토리들에서 발견된 페어링 정의 인덱스(각 페어링, 토픽 및 필드의 설명 포함) |
 | `cache/mcp_exposures.json5` | 리포지토리들에서 발견된 MCP 노출 문서 인덱스 |
 | `cache/repo_status.json5` | 리포지토리별 읽기 상태(마지막 성공 시각 및 최근 읽기 실패 원인) |
 
@@ -129,7 +126,7 @@ OCI 소스 노드에는 로컬 소스 트리가 없으므로 다음 규칙이 �
 peppy repo init
 ```
 
-`repositories.json5`를 내장 기본 템플릿과 동기화합니다. 파일이 아직 없으면 그대로 생성하고, 이미 있으면 기존 항목을 건드리지 않은 채 누락된 기본 항목만 뒤에 추가합니다. Peppy를 업그레이드한 뒤 데몬을 재시작하지 않고 새 기본 항목을 반영할 때 사용하십시오. 이 명령은 로컬 설정 파일에 직접 동작하므로 데몬 연결이 필요 없습니다.
+`repositories.json5`를 내장 기본 템플릿과 동기화합니다. 파일이 아직 없으면 템플릿 그대로 생성합니다. 이미 있으면 누락된 기본 항목을 뒤에 추가하고, 더 이상 기본값이 아닌 허브(Peppy-bot `pairings-hub`를 가리키는 id `1004` 항목)를 제거합니다. 이 명령은 다른 항목을 변경하지 않습니다. Peppy를 업그레이드한 뒤 데몬을 재시작하지 않고 새 기본 항목을 반영할 때 사용하십시오. 이 명령은 로컬 설정 파일에 직접 동작하므로 데몬 연결이 필요 없습니다.
 
 ### 리포지토리 목록 보기 [#list-repositories]
 
@@ -151,7 +148,7 @@ peppy repo list
 peppy repo search [--text] <name-regex>[:<tag-regex>][@<sha256>]
 ```
 
-인덱싱된 모든 항목(노드, 런처, 컨트랙트, 페어링, MCP 노출)을 검색합니다. 질의의 각 부분은 `apt search`가 패턴을 일치시키는 것과 같은 비고정(unanchored) 정규 표현식입니다. `camera`는 `rgb_camera`를 찾고, `^rgb_camera$`는 정확히 일치하는 이름만 찾으며, `cam(era)?:v[12]`는 대안 조합을 모두 찾습니다. 일치는 대소문자를 구분하며, 대소문자를 구분하지 않으려면 해당 부분 앞에 `(?i)`를 붙이십시오. 태그 부분을 생략하면 모든 태그와 일치합니다. 런처에는 태그가 없으므로 이름만 적으면 찾아지며, 태그 패턴을 지정한 경우 빈 문자열과 일치하는 패턴일 때만 런처가 일치합니다(`demo:.*`는 일치, `demo:v1`은 불일치). `:`가 질의를 나누는 구분자이므로 `[[:digit:]]` 같은 POSIX 클래스는 쓸 수 없으며 대신 `[0-9]`를 사용하십시오. `@<sha256>`은 어디에 게시되었든 정확히 해당 바이트를 가진 사본만 남기므로, 핑거프린트만 알고 있는 문서는 `.*@<sha256>`으로 찾을 수 있습니다.
+인덱싱된 모든 항목(노드, 런처, 컨트랙트, MCP 노출)을 검색합니다. 질의의 각 부분은 `apt search`가 패턴을 일치시키는 것과 같은 비고정(unanchored) 정규 표현식입니다. `camera`는 `rgb_camera`를 찾고, `^rgb_camera$`는 정확히 일치하는 이름만 찾으며, `cam(era)?:v[12]`는 대안 조합을 모두 찾습니다. 일치는 대소문자를 구분하며, 대소문자를 구분하지 않으려면 해당 부분 앞에 `(?i)`를 붙이십시오. 태그 부분을 생략하면 모든 태그와 일치합니다. 런처에는 태그가 없으므로 이름만 적으면 찾아지며, 태그 패턴을 지정한 경우 빈 문자열과 일치하는 패턴일 때만 런처가 일치합니다(`demo:.*`는 일치, `demo:v1`은 불일치). `:`가 질의를 나누는 구분자이므로 `[[:digit:]]` 같은 POSIX 클래스는 쓸 수 없으며 대신 `[0-9]`를 사용하십시오. `@<sha256>`은 어디에 게시되었든 정확히 해당 바이트를 가진 사본만 남기므로, 핑거프린트만 알고 있는 문서는 `.*@<sha256>`으로 찾을 수 있습니다.
 
 일치하는 모든 식별자가 설명 요약 및 저장 위치와 함께 표시되며, 패턴과 이름 전체가 일치하는 항목이 먼저, 그다음 이름순으로 정렬됩니다.
 
@@ -170,7 +167,7 @@ camera
 
 `SUMMARY` 열에는 각 문서의 [설명(description)](/ko/reference/concepts/#descriptions) 첫 번째 문단이 표시됩니다. MCP 노출에는 설명이 없으므로 셀이 비어 있습니다. `SHA256` 열은 [`peppy repo show`](#show-what-a-query-matches)의 `PIN` 셀과 마찬가지로 각 문서 핑거프린트의 앞 8자리를 표시합니다. `@<sha256>` 질의에는 64자리 전체 핑거프린트를 입력해야 하며, `--json`은 전체 핑거프린트를 출력합니다.
 
-`--text`를 지정하면 질의의 이름 부분이 대소문자를 구분하지 않고 설명 텍스트도 함께 검색합니다. 각 컨트랙트, 페어링, 노드, 런처의 문단과 더불어 컨트랙트 및 페어링의 각 멤버나 토픽 및 필드의 설명도 대상이 됩니다. 이름으로 일치한 항목이 먼저 나오고, 그 뒤에 설명으로 일치한 항목이 나옵니다. 태그 부분과 `@<sha256>`은 여전히 결과를 필터링하며, MCP 노출은 이름으로만 일치합니다.
+`--text`를 지정하면 질의의 이름 부분이 대소문자를 구분하지 않고 설명 텍스트도 함께 검색합니다. 각 컨트랙트, 노드, 런처의 문단이 대상이며, 컨트랙트는 각 멤버와 각 필드의 설명도 대상이 됩니다. 이름으로 일치한 항목이 먼저 나오고, 그 뒤에 설명으로 일치한 항목이 나옵니다. 태그 부분과 `@<sha256>`은 여전히 결과를 필터링하며, MCP 노출은 이름으로만 일치합니다.
 
 ```sh
 peppy repo search --text gripper   # `gripper` in a name, then in a description
@@ -187,7 +184,7 @@ peppy repo show <name-regex>[:<tag-regex>][@<sha256>]
 
 [`peppy repo search`](#search-the-repositories)와 동일한 질의를 받아 일치하는 모든 식별자의 전체 보고서를 검색 순서대로 출력합니다(`apt show`가 지정된 패키지마다 레코드 하나씩 출력하는 것과 같습니다). `peppy repo show '^rgb_camera$:^v1$'`는 해당 컨트랙트 하나만 보고하고(각 비고정 부분은 이름이나 태그의 어디서든 일치하므로 앵커를 써서 `sim_rgb_camera` 같은 이름을 제외합니다), `peppy repo show 'rgb_camera:v[12]'`는 각 버전을 아직 누가 사용하는지 한 번에 알려 줍니다.
 
-보고서의 첫 줄들은 식별자에 해당하는 각 문서의 종류, 리포지토리, 경로, sha256을 표시하고, 각 줄 아래에 문서의 전체 [설명](/ko/reference/concepts/#descriptions)이 이어집니다. 들여쓰기된 각 문단 뒤에 컨트랙트는 `Members:`, 페어링은 `Topics:`가 붙고 멤버마다 `<kind> <name>: <description>`이 한 줄씩 출력됩니다. 컨트랙트와 페어링은 서로 다른 네임스페이스이므로 양쪽으로 모두 게시된 식별자는 둘 다 보고되며 하나의 보고서에 함께 담깁니다. 컨트랙트나 페어링의 경우 노드가 이를 사용하는 방식별 섹션이 이어집니다. 구현(`manifest.implements`), 소비(`depends_on.contracts`), 역할 참여(`depends_on.pairings`), 또는 역할 관찰(`depends_on.pairing_observers`)입니다. 섹션은 `peppy repo list`처럼 리포지토리별로 묶이며 각 그룹은 슬롯당 한 행을 가진 표로 표시됩니다(`NODE`, `TAG`, 페어링 섹션 전용 `ROLE`, 카디널리티를 포함한 `link_id`인 `SLOT`, `PIN`, 매니페스트 경로인 `PATH`). 런처와 MCP 노출에는 사용 섹션이 없습니다. 런처는 게시 줄과 설명이 전부이며 MCP 노출은 게시 줄만 표시됩니다. 표가 터미널 너비보다 넓으면 헤더 너비 이하로는 줄이지 않는 선에서 가장 넓은 열부터 폭을 줄이고, 긴 셀은 테두리 안쪽의 연속 줄로 줄바꿈합니다. 파이프로 연결된 출력은 줄바꿈하지 않습니다.
+보고서의 첫 줄들은 식별자에 해당하는 각 문서의 종류, 리포지토리, 경로, sha256을 표시하고, 각 줄 아래에 문서의 전체 [설명](/ko/reference/concepts/#descriptions)이 이어집니다. 각 문단이 들여쓰기되어 출력되고, 컨트랙트는 그 뒤에 `Members:`가 붙어 멤버마다 `<kind> <name>: <description>`이 한 줄씩 출력됩니다. 컨트랙트의 경우 노드가 이를 사용하는 방식별 섹션이 이어집니다. 구현(`manifest.implements`) 또는 소비(`depends_on.contracts`)입니다. 섹션은 `peppy repo list`처럼 리포지토리별로 묶이며 각 그룹은 슬롯당 한 행을 가진 표로 표시됩니다. 열은 `NODE`와 `TAG`, `SLOT`(카디널리티를 포함한 `link_id`이며, `implements` 슬롯에서는 [여러 엔드포인트](/ko/advanced_guides/named_endpoints/#offer-several-endpoints)를 제공하는 슬롯에만 카디널리티가 표시됩니다), `PIN`, `PATH`(매니페스트 경로)입니다. 노드, 런처, MCP 노출에는 사용 섹션이 없습니다. 노드와 런처는 게시 줄과 설명이 전부이며, MCP 노출은 게시 줄만 표시됩니다. 표가 터미널 너비보다 넓으면 헤더 너비 이하로는 줄이지 않는 선에서 가장 넓은 열부터 폭을 줄이고, 긴 셀은 테두리 안쪽의 연속 줄로 줄바꿈합니다. 파이프로 연결된 출력은 줄바꿈하지 않습니다.
 
 ```text
 ^rgb_camera$:^v1$
@@ -218,32 +215,6 @@ Consumed by 1 indexed node
     └──────────────────┴─────┴──────────────────────┴──────────┴────────────────────────────────────────────┘
 ```
 
-**노드**의 경우 보고서는 같은 캐시를 반대 방향으로 읽습니다. 노드가 선언한 페어링 슬롯(`depends_on.pairings`)마다 매니페스트 순서대로 섹션 하나씩을 두고, 해당 페어링의 상대 역할을 맡는 슬롯을 가진 노드들을 나열합니다. 제목에는 슬롯 이름, 해석 대상 페어링, 이 노드가 맡는 역할, 카디널리티가 표시됩니다. 각 행은 페어링 자체 보고서와 같은 열 구성으로 피어의 슬롯을 보여 주며, 개수는 노드 수 기준이므로 상보적인 슬롯을 두 개 제공하는 노드는 두 행을 차지하되 1개로 셉니다. 여기에 나열된다는 것은 페어링과 역할이 일치한다는 뜻이며, 이는 페어링이 요구하고 캐시가 기록하는 조건입니다. 두 노드로 스택을 구성해 실행할 가치가 있는지는 런처가 결정할 일입니다([런치 파일](/ko/guides/launch_files/) 참조).
-
-```text
-^sim_rgb_camera$:^v1$
-  node sim_rgb_camera:v1 published by https://github.com/Peppy-bot/nodes-hub.git (ref: @{peppy-release}, reads peppy-release/v0.32.0) at sim_rgb_camera/peppy.json5 (sha256 34d40c0140066c9055879c2d4bd022a7f665752ab834247a9ff69e4fd68a1899)
-
-    A color camera in the simulation. It needs a machine that runs the simulation.
-
-Slot engine (sim_rgb_camera_link:v1 as viewer, one) can pair with 2 indexed nodes
-  https://github.com/Peppy-bot/nodes-hub.git (ref: @{peppy-release}, reads peppy-release/v0.32.0):
-    ┌────────────┬─────┬────────┬────────────────────────────┬──────────┬────────────────────────┐
-    │ NODE       │ TAG │ ROLE   │ SLOT                       │ PIN      │ PATH                   │
-    ├────────────┼─────┼────────┼────────────────────────────┼──────────┼────────────────────────┤
-    │ sim_isaac  │ v1  │ camera │ rgb_cameras (zero_or_more) │ unpinned │ sim_isaac/peppy.json5  │
-    │ sim_mujoco │ v1  │ camera │ rgb_cameras (zero_or_more) │ unpinned │ sim_mujoco/peppy.json5 │
-    └────────────┴─────┴────────┴────────────────────────────┴──────────┴────────────────────────┘
-```
-
-상보적인 피어가 없는 슬롯도 해당 줄을 유지하고 그 사실을 표시합니다. 최소 카디널리티가 1인 슬롯에 이 메시지가 뜬다면 인덱싱된 어떤 노드로도 이 노드의 런치를 완성할 수 없다는 뜻입니다.
-
-```text
-Slot engine (sim_rgb_camera_link:v1 as viewer, one): no indexed node plays the other role
-```
-
-노드의 다른 링크에는 이러한 섹션이 없습니다. 컨트랙트 슬롯의 후보는 해당 컨트랙트에 대한 `peppy repo show` 한 번으로 확인할 수 있는 구현자 목록이고, 옵저버 슬롯은 스스로 역할을 채우는 것이 아니라 다른 두 노드가 형성한 페어를 관찰할 뿐이기 때문입니다. 페어링 슬롯을 선언하지 않은 노드에는 섹션이 전혀 없으므로 게시 줄이 전체 결과입니다.
-
 `PIN` 열은 선언된 `sha256`을 sync가 어떻게 처리하는지를 나타냅니다.
 
 | `PIN` 값 | 의미 |
@@ -256,7 +227,7 @@ Slot engine (sim_rgb_camera_link:v1 as viewer, one): no indexed node plays the o
 
 `(shadowed by <repository>)`는 `peppy repo list`에서와 같은 의미입니다. 더 낮은 `id`의 리포지토리가 동일한 `name:tag`를 제공하므로 런치는 그 노드로 해석되며, 그 노드는 이 선언을 아예 가지고 있지 않을 수도 있습니다.
 
-`show`는 `search`와 같은 캐시를 읽으며 데몬이 필요 없습니다. 일치하는 항목이 없는 질의는 요청받은 보고서를 출력할 수 없으므로 오류로 처리되며, 하나의 리포지토리가 같은 식별자를 두 번 게시한 경우에도 런치가 수락할 수 있는 답이 없으므로 오류입니다. `--json`은 `search`와 같은 `query`, `matches`, `excluded`(각 match에 `descriptions` 포함)에 `reports`를 더한 하나의 JSON 문서를 출력합니다. `descriptions`는 MCP 노출의 경우 `null`이고, 그 외에는 `{ description, members }`입니다(`description`은 문단 목록, `members`는 컨트랙트 멤버 또는 페어링 토픽 목록으로 각각 `{ kind, name, description, fields }`를 가지며 `fields`는 `$description`이 있는 각 필드의 `{ side, path, description }`입니다). 항목이 없는 리스트는 생략됩니다. `reports`에는 일치 순서대로 각 식별자의 사용 보고서가 담기며 `implementers`, `consumers`, `participants`, `observers`, 그리고 `pairing_slots`(일치한 노드가 선언한 페어링 슬롯마다 `link_id`, `pairing`, `role`, `cardinality`, 이를 채울 수 있는 `peers` 포함)로 구성됩니다.
+상세 보기는 검색과 같은 캐시를 읽으며 데몬이 필요 없습니다. 일치하는 항목이 없는 질의는 요청받은 보고서를 출력할 수 없으므로 오류로 처리되며, 하나의 리포지토리가 같은 식별자를 두 번 게시한 경우에도 런치가 수락할 수 있는 답이 없으므로 오류입니다. `--json`은 검색이 출력하는 것과 같은 `query`, `matches`, `excluded`(각 일치 항목에 `descriptions` 포함)에 `reports`를 더한 하나의 JSON 문서를 출력합니다. `descriptions`는 MCP 노출의 경우 `null`이고, 그 외에는 `{ description, members }`입니다. `description`은 문단 목록이고, `members`는 컨트랙트의 각 멤버를 `{ kind, name, description, fields }`로 나열하며, `fields`의 각 항목은 `$description`이 있는 필드의 `{ side, path, description }`입니다. 항목이 없는 리스트는 생략됩니다. `reports`에는 일치한 식별자마다 사용 보고서가 하나씩 일치 순서대로 담기며, 각 보고서는 `name`, `tag`, `implementers`, `consumers`를 가집니다.
 
 ### 인덱스 새로 고침 [#refresh-the-index]
 
@@ -264,7 +235,7 @@ Slot engine (sim_rgb_camera_link:v1 as viewer, one): no indexed node plays the o
 peppy repo refresh [--strict]
 ```
 
-설정된 모든 리포지토리를 다시 스캔하여 노드, 런처, 컨트랙트, 페어링 및 MCP 노출 인덱스를 재구축합니다. `peppy repo update`가 별칭으로 허용됩니다. 새로 고침 도중 Peppy는 다음을 수행합니다.
+설정된 모든 리포지토리를 다시 스캔하여 노드, 런처, 컨트랙트 및 MCP 노출 인덱스를 재구축합니다. `peppy repo update`가 별칭으로 허용됩니다. 새로 고침 도중 Peppy는 다음을 수행합니다.
 
 - `repositories.json5`를 읽습니다(최초 실행 시 기본값으로 생성).
 - `ref: "@{peppy-release}"`를 현재 Peppy가 읽는 ref로 해석합니다(릴리스 빌드에서는 `peppy-release/<version>` 태그, 그 외 빌드에서는 `main`).
@@ -272,14 +243,14 @@ peppy repo refresh [--strict]
 - 로컬 디렉터리는 제자리에서 읽습니다. 각 git 리포지토리에서는 `ref`가 지정하는 커밋 하나만 depth 1로 가져옵니다(히스토리, 다른 브랜치, 다른 태그는 가져오지 않음).
 - 각 `oci` 리포지토리에서는 태그를 나열하고 현재 Peppy 버전 아티팩트의 매니페스트를 읽어 이 머신의 플랫폼용 아티팩트가 있는 컨테이너 노드를 기록합니다([OCI 리포지토리](#oci-repositories) 참조).
 - 최대 8개의 리포지토리를 동시에 읽으므로 새로 고침 시간은 대략 가장 느린 리포지토리 하나를 읽는 시간 정도입니다.
-- 각 `fs` 및 `git` 리포지토리에 커밋된 [`peppy_repository.json5`](#the-repository-index)가 게시하는 항목들을 기록합니다. 노드와 태그(각 노드 매니페스트가 선언한 컨트랙트 및 페어링 링크 포함), 런처(이름당 1개, 태그 없음), 그리고 컨트랙트, 페어링, MCP 노출(매니페스트 `name:tag`로 키 지정)입니다. 이 파일이 없는 리포지토리는 `peppy repo index` 실행 안내와 함께 읽기에 실패합니다.
-- 각 노드, 런처, 컨트랙트, 페어링의 [설명](/ko/reference/concepts/#descriptions)을 캐시에 함께 보관하므로 `peppy repo search`와 `peppy repo show`는 원본 문서를 다시 읽지 않습니다.
-- 제외된 리포지토리와 각 읽기 진행 상황을 실시간으로 보고하고, 모든 리포지토리 읽기가 끝나면 발견된 각 노드, 런처, 컨트랙트, 페어링, MCP 노출을 우선순위 순서대로 보고합니다.
-- 결과를 `~/.peppy/cache/nodes.json5`, `~/.peppy/cache/launchers.json5`, `~/.peppy/cache/contracts.json5`, `~/.peppy/cache/pairings.json5`, `~/.peppy/cache/mcp_exposures.json5`에 캐시하고, 리포지토리별 읽기 상태를 `~/.peppy/cache/repo_status.json5`에 기록합니다.
+- 각 `fs` 및 `git` 리포지토리에 커밋된 [`peppy_repository.json5`](#the-repository-index)가 게시하는 항목들을 기록합니다. 노드와 태그(각 노드 매니페스트가 선언한 컨트랙트 링크 포함), 런처(이름당 1개, 태그 없음), 그리고 컨트랙트와 MCP 노출(매니페스트 `name:tag`로 키 지정)입니다. 이 파일이 없는 리포지토리는 `peppy repo index` 실행 안내와 함께 읽기에 실패합니다.
+- 각 노드, 런처, 컨트랙트의 [설명](/ko/reference/concepts/#descriptions)을 캐시에 함께 보관하므로 `peppy repo search`와 `peppy repo show`는 원본 문서를 다시 읽지 않습니다.
+- 제외된 리포지토리와 각 읽기 진행 상황을 실시간으로 보고하고, 모든 리포지토리 읽기가 끝나면 발견된 각 노드, 런처, 컨트랙트, MCP 노출을 우선순위 순서대로 보고합니다.
+- 결과를 `~/.peppy/cache/nodes.json5`, `~/.peppy/cache/launchers.json5`, `~/.peppy/cache/contracts.json5`, `~/.peppy/cache/mcp_exposures.json5`에 캐시하고, 리포지토리별 읽기 상태를 `~/.peppy/cache/repo_status.json5`에 기록합니다.
 
-완료되면 `Repository refresh complete. 12 node(s), 3 launcher(s), 5 contract(s), 2 pairing(s), 1 MCP exposure(s) found.` 같은 요약을 출력합니다.
+완료되면 `Repository refresh complete. 12 node(s), 3 launcher(s), 5 contract(s), 1 MCP exposure(s) found.` 같은 요약을 출력합니다.
 
-파싱할 수 없는 캐시(예: 설명이 들어 있지 않은 구형 캐시)를 읽는 명령은 이를 거부하고 `peppy repo update`를 실행해 캐시를 다시 작성하도록 안내합니다.
+파싱할 수 없는 캐시(예: 항목에 설명이 없는 캐시)를 읽는 명령은 이를 거부하고 `peppy repo update`를 실행해 캐시를 다시 작성하도록 안내합니다.
 
 다른 Peppy 버전을 설치하면 데몬은 다음 시작 시 어떠한 요청에도 응답하기 전에 `@{peppy-release}`로 설정된 리포지토리들을 새 버전 태그로 다시 읽습니다. 이 시작 과정은 해당 리포지토리들을 가져오는 시간만큼 걸립니다. 이때 리포지토리를 읽지 못하면 기존 항목을 유지하고 다음 시작 때 다시 시도합니다.
 
@@ -296,7 +267,7 @@ peppy repo refresh [--strict]
 새로 고침 실행 자체는 여전히 성공합니다. 읽지 못한 리포지토리는 중단 사유가 아니라 보고해야 할 상태이며, 실행할 수 있는 작업은 모두 완료했기 때문입니다. 실패한 모든 리포지토리를 한 메시지에 모아 알려 주므로 반복 실행하지 않고 한 번에 모두 수정할 수 있으며, 마지막에 재시도 방법을 안내합니다.
 
 ```text
-Repository refresh complete. 26 node(s), 4 launcher(s), 8 contract(s), 2 pairing(s), 0 MCP exposure(s) found.
+Repository refresh complete. 26 node(s), 4 launcher(s), 8 contract(s), 0 MCP exposure(s) found.
 2 of the configured repositories could not be updated. Every other repository was updated normally.
   - repository 1000 (https://github.com/Peppy-bot/nodes-hub.git (ref: @{peppy-release}, reads peppy-release/v0.32.0)) contradicts itself [conflict]: duplicate key `v1`: already declared at uvc_camera_video_reconstruction/python/peppy.json5, declared again at uvc_camera_video_reconstruction/rust/peppy.json5. Kept 18 entries from its last successful read
   - repository 1002 (https://github.com/Peppy-bot/contracts-hub.git (ref: @{peppy-release}, reads peppy-release/v0.32.0)) could not be read [unreachable]: failed to connect to github.com. Kept 8 entries from its last successful read
@@ -408,7 +379,6 @@ peppy repo exclude /home/user/projects/private-nodes
     },
   },
   contracts: { rgb_camera: { v1: { path: "cameras/rgb_camera.json5" } } },
-  pairings: { joint_link: { v1: { path: "robot/joint_link.json5" } } },
   mcp_exposures: { camera_surface: { v1: { path: "exposures/camera_surface.json5" } } },
 
   // One level deep: a launcher is identified by its file stem and carries no tag.
@@ -418,7 +388,7 @@ peppy repo exclude /home/user/projects/private-nodes
 
 직접 편집하기 전에 알아 두어야 할 규칙은 다음과 같습니다.
 
-- **`path`는 디렉터리가 아니라 선언 파일을 가리킵니다.** 디렉터리 형태인 것은 노드뿐이므로 다섯 종류 모두에 동일한 규칙을 적용합니다.
+- **`path`는 디렉터리가 아니라 선언 파일을 가리킵니다.** 디렉터리 형태인 것은 노드뿐이므로 네 종류 모두에 동일한 규칙을 적용합니다.
 - **중복된 키는 덮어쓰지 않고 오류로 처리됩니다.** 오류 메시지에 식별자와 두 파일이 모두 표시됩니다.
 - **경로는 리포지토리 내부에 머물러야 합니다.** 절대 경로, `..`, `.`, 중복 구분자, 백슬래시, 후행 구분자는 모두 거부되며, 심볼릭 링크를 통해 트리 밖의 대상에 도달하는 경로도 거부됩니다.
 - **여기에는 매핑 정보만 들어갑니다.** 복사본은 원본과 어긋날 수 있으므로 각 항목 자체 매니페스트의 내용은 복사해 넣지 않습니다.
@@ -444,7 +414,26 @@ peppy repo index [PATH] --check --validate-mcp-exposures    # also validate ever
 2 node manifests claim `uvc_camera_video_reconstruction:v1`: uvc_camera_video_reconstruction/python/peppy.json5, uvc_camera_video_reconstruction/rust/peppy.json5
 ```
 
-`--check`는 리포지토리를 기준으로 네 가지를 검증하고 발견한 모든 문제를 한 번에 보고합니다.
+Peppy는 어떤 경로가 어떤 항목을 선언하는지 알 수 없을 때도 리포지토리를 거부합니다. 그대로 진행하면 해당 항목이 인덱스에서 빠져 아무도 찾을 수 없기 때문입니다. 한 번의 실행으로 이러한 경로를 모두 사유와 함께 나열합니다.
+
+```
+Peppy cannot index these paths:
+  - teleop.json5 is not valid JSON5: expected comma at line 3 column 3
+  - uvc_camera/peppy.json5 is not a valid node: Cannot parse configuration: manifest.descripton: unknown field `descripton`, expected one of `name`, `tag`, `description`, `labels`, `implements`, `depends_on` at line 3 column 40
+Correct each of them, or exclude it with a `.ignore` file if it is broken on purpose, such as a test fixture
+```
+
+다음 경우가 이에 해당합니다.
+
+- `peppy_schema`가 노드, 런처, 컨트랙트 또는 MCP 노출을 가리키지만 해당 종류로 파싱되지 않는 문서;
+- 유효한 JSON5가 아니거나 UTF-8이 아닌 `.json5` 파일, 또는 `peppy_schema`가 문자열이 아닌 `.json5` 파일;
+- 읽을 수 없는 `.json5` 파일 또는 디렉터리.
+
+Peppy는 항목을 선언하지 않는 `.json5` 파일을 건너뜁니다. 빈 파일, `peppy_schema`가 없는 파일, 그리고 이 Peppy가 알지 못하는 `peppy_schema`를 가진 파일입니다. 테스트 픽스처처럼 깨진 파일을 의도적으로 유지하려면 리포지토리의 [`.ignore` 파일](#directory-pruning)로 제외하십시오.
+
+쓰기 모드와 `--check`는 같은 사유로 리포지토리를 거부합니다. 거부된 실행은 기존 `peppy_repository.json5`를 그대로 둡니다.
+
+이어서 `--check`는 리포지토리를 기준으로 네 가지를 검증하고 발견한 모든 문제를 한 번에 보고합니다.
 
 - 트리의 모든 항목이 인덱스에 나열되어 있는지(항목을 추가하고 인덱스 갱신을 잊으면 조용히 보이지 않게 되는 실수를 방지);
 - 나열된 모든 경로가 리포지토리 내부의 실제 파일인지;
@@ -453,7 +442,7 @@ peppy repo index [PATH] --check --validate-mcp-exposures    # also validate ever
 
 다른 사람이 사용하는 리포지토리의 모든 풀 리퀘스트에서 이를 실행하십시오. 충돌을 일으킨 작성자의 브랜치에서 바로 잡는 것이 핵심입니다. 그렇지 않으면 다음 날 아침 플릿의 모든 머신이 이를 보고하게 되며 그중 어느 머신도 스스로 고칠 수 없습니다.
 
-모든 실패에 대한 해결책은 동일합니다. `peppy repo index`를 다시 실행하고 결과를 커밋하십시오.
+인덱스와 리포지토리가 서로 다르면 `peppy repo index`를 다시 실행하고 결과를 커밋하십시오.
 
 ### 리포지토리가 게시하는 노출 문서 검증 [#check-the-exposures-a-repository-publishes]
 
@@ -463,7 +452,7 @@ peppy repo index [PATH] --check --validate-mcp-exposures
 
 위의 구조적 검증은 리포지토리 외부의 파일을 읽지 않습니다. 반면 MCP 노출 문서(`peppy_schema: "mcp_exposure/v1"`)는 다른 곳에 위치한 컨트랙트와도 일치해야 합니다. 선택하는 모든 멤버가 해당 컨트랙트에 기대하는 종류로 존재해야 하고, 모든 정책이 멤버의 메시지 형식에 맞아야 하며, 작성자 `sha256`이 컨트랙트의 바이트와 일치해야 합니다. `--validate-mcp-exposures`를 전달하면 이 검증이 추가됩니다. 구조적 검증 이후 인덱스에 나열된 모든 노출 문서를 이 머신의 리포지토리 캐시로 해석한 컨트랙트에 대해 검증하며, 모든 노출 문서의 모든 위반 사항을 한 번에 보고합니다. [데몬 인터페이스](/ko/advanced_guides/mcp/#daemon-targets)를 지정한 타깃은 실행 중인 `peppy`가 제공하는 인터페이스에 대해 검증되며, 이 `peppy`가 제공하지 않는 인터페이스나 태그를 지정한 경우 실제로 제공하는 태그를 알리는 문제로 보고됩니다. 보고서는 각 노출 문서를 식별자와 경로로 지목하므로 한 번의 실행으로 수정해야 할 모든 사항을 확인할 수 있습니다.
 
-이 검증은 캐시의 상태에 의존하므로 캐시가 해석할 수 없는 컨트랙트는 통과가 아니라 해당 컨트랙트 이름을 알리는 문제로 보고됩니다. 먼저 컨트랙트 리포지토리를 등록하고 새로 고치십시오(`peppy repo add`, 그다음 `peppy repo refresh`). 허브의 CI도 정확히 이 방식으로 새로 고침용 임시 데몬을 띄운 뒤 데몬 없이 검증을 실행합니다. 노출 스키마를 선언했지만 노출 문서로 파싱되지 않는 파일은 항목을 선언하지 못하고 인덱스에도 올라가지 않으므로, 검증기가 이를 놓치지 않고 파일 경로로 보고합니다.
+이 검증은 캐시의 상태에 의존하므로 캐시가 해석할 수 없는 컨트랙트는 통과가 아니라 해당 컨트랙트 이름을 알리는 문제로 보고됩니다. 먼저 컨트랙트 리포지토리를 등록하고 새로 고치십시오(`peppy repo add`, 그다음 `peppy repo refresh`). 허브의 CI도 정확히 이 방식으로 새로 고침용 임시 데몬을 띄운 뒤 데몬 없이 검증을 실행합니다. 노출 스키마를 선언했지만 노출 문서로 파싱되지 않는 파일은 이 검증까지 도달하지 않습니다. 구조적 검증이 리포지토리를 거부하고 해당 파일을 알려 줍니다.
 
 노출 문서 작성 및 배포 방법은 [MCP 노출](/ko/advanced_guides/mcp/) 가이드를 참조하십시오. 또한 `peppy mcp catalog <name:tag>`는 같은 캐시를 바탕으로 해당 노출 문서용 엔드포인트가 공개할 카탈로그를 출력합니다.
 
@@ -496,7 +485,7 @@ peppy node add uvc_camera:v1
 
 추가하려는 노드가 `repositories.json5`에 **없는** 리포지토리에 있다면 [노드 공유하기](/ko/guides/sharing_nodes/)에 나온 전체 git URL 또는 HTTP 아카이브 형식을 그대로 사용하십시오. git URL은 HTTPS 또는 SSH일 수 있으며, SSH URL(`git@host:owner/repo.git`)은 [SSH를 통한 비공개 git 리포지토리](#private-git-repositories-over-ssh)에 설명된 것과 동일한 인증 방식으로 비공개 리포지토리에 접근합니다.
 
-또한 매니페스트는 어느 리포지토리가 제공하는지와 무관하게 참조하는 컨트랙트나 페어링 문서의 정확한 콘텐츠를 `sha256` 핑거프린트로 고정할 수 있습니다([콘텐츠 핀](/ko/advanced_guides/lockfiles/) 참조).
+또한 매니페스트는 어느 리포지토리가 제공하는지와 무관하게 참조하는 컨트랙트의 정확한 콘텐츠를 `sha256` 핑거프린트로 고정할 수 있습니다([콘텐츠 핀](/ko/advanced_guides/lockfiles/) 참조).
 
 ## 리포지토리 기준으로 동기화하기 [#syncing-against-repositories]
 

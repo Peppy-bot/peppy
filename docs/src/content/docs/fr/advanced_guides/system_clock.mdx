@@ -299,7 +299,7 @@ En Rust, `now()` renvoie un `std::time::SystemTime`, `monotonic()` un `std::time
 
 #### Une boucle de commande [#a-control-loop]
 
-Le nœud `arm_controller` du [guide d'appairage](/fr/advanced_guides/two_way_contracts/) commande son bras une fois pour chaque état articulaire reçu. Celui ci-dessous, sur le même appairage, commande son bras dans une boucle de pas à 100 Hz. Il attend le démarrage de son horloge, note sur `monotonic()` l'arrivée de chaque état articulaire et n'envoie aucune commande à partir d'un état vieux de plus de 100 ms, afin que son bras reste immobile lorsque les états s'interrompent.
+Le nœud `arm_controller` du [guide des contrats bidirectionnels](/fr/advanced_guides/two_way_contracts/#an-arm-and-its-controller) commande son bras une fois pour chaque état articulaire reçu. Celui ci-dessous, sur le même contrat, commande son bras dans une boucle de pas à 100 Hz. Il attend le démarrage de son horloge, note sur `monotonic()` l'arrivée de chaque état articulaire et n'envoie aucune commande à partir d'un état vieux de plus de 100 ms, si bien que son bras reste à la dernière cible lorsque les états s'interrompent. Un bras qui a disparu met fin à la boucle avec l'erreur de la publication ; la boucle de commande du guide, elle, attend le bras.
 
 <Tabs>
   <TabItem label="Python">
@@ -307,8 +307,10 @@ Le nœud `arm_controller` du [guide d'appairage](/fr/advanced_guides/two_way_con
     import asyncio
 
     from peppygen import NodeBuilder, NodeRunner, clock
-    from peppygen.paired_topics.arm import joint_commands, joint_states
+    from peppygen.consumed_topics.arm import joint_states
+    from peppygen.emitted_topics.arm import joint_commands
     from peppygen.parameters import Parameters
+    from peppygen.write_access import arm as arm_access
 
     # The period of the control loop: 100 steps per second of the clock.
     CONTROL_PERIOD_S = 0.01
@@ -329,9 +331,7 @@ Le nœud `arm_controller` du [guide d'appairage](/fr/advanced_guides/two_way_con
             self.newest: tuple[list[float], float] | None = None
 
         async def follow_states(self) -> None:
-            subscription = await joint_states.subscribe(self.node_runner)
-            while (received := await subscription.next()) is not None:
-                _peer, state = received
+            async for _arm, state in await joint_states.subscribe(self.node_runner):
                 self.newest = (state.positions, self.clock.monotonic())
 
         def fresh_positions(self, now: float) -> list[float] | None:
@@ -341,18 +341,22 @@ Le nœud `arm_controller` du [guide d'appairage](/fr/advanced_guides/two_way_con
             return positions if now - arrived_at < STATE_FRESH_FOR_S else None
 
         async def control_loop(self) -> None:
-            publisher = await joint_commands.declare_publisher(self.node_runner)
+            arm = arm_access.bound_producer(self.node_runner)
+            commands = await joint_commands.declare_publisher(self.node_runner)
+            # `False` when this node stops before the arm takes its commands.
+            if not await arm_access.wait_linked(self.node_runner, arm):
+                return
             # At once on a wall binding; at the first tick on a simulated domain.
             await self.clock.started()
             steps = self.clock.steps(CONTROL_PERIOD_S)
             while True:
                 step = await steps.next_step()
                 positions = self.fresh_positions(step.at)
-                # A stale state commands nothing, so the arm holds its last command.
+                # A stale state commands nothing, so the arm stays at the last target.
                 if positions is None:
                     continue
                 target = compute_next_target(positions)
-                await publisher.publish(joint_commands.build_message(target, 1.0))
+                await commands.publish(arm, joint_commands.build_message(target, 1.0))
 
 
     async def setup(_params: Parameters, node_runner: NodeRunner) -> list[asyncio.Task]:
@@ -377,8 +381,9 @@ Le nœud `arm_controller` du [guide d'appairage](/fr/advanced_guides/two_way_con
     use std::time::{Duration, Instant};
 
     use peppygen::clock::PeppyClock;
-    use peppygen::paired_topics::arm::{joint_commands, joint_states};
-    use peppygen::{NodeBuilder, NodeRunner, Parameters, Result};
+    use peppygen::consumed_topics::arm::joint_states;
+    use peppygen::emitted_topics::arm::joint_commands;
+    use peppygen::{NodeBuilder, NodeRunner, Parameters, Result, write_access};
 
     /// The period of the control loop: 100 steps per second of the clock.
     const CONTROL_PERIOD: Duration = Duration::from_millis(10);
@@ -417,7 +422,12 @@ Le nœud `arm_controller` du [guide d'appairage](/fr/advanced_guides/two_way_con
         clock: PeppyClock,
         newest: NewestState,
     ) -> Result<()> {
-        let publisher = joint_commands::declare_publisher(&node_runner).await?;
+        let arm = write_access::arm::bound_producer(&node_runner);
+        let commands = joint_commands::declare_publisher(&node_runner).await?;
+        // `false` when this node stops before the arm takes its commands.
+        if !write_access::arm::wait_linked(&node_runner, arm).await? {
+            return Ok(());
+        }
         let token = node_runner.cancellation_token();
         // At once on a wall binding; at the first tick on a simulated domain.
         tokio::select! {
@@ -430,13 +440,13 @@ Le nœud `arm_controller` du [guide d'appairage](/fr/advanced_guides/two_way_con
                 () = token.cancelled() => return Ok(()),
                 step = steps.next_step() => step,
             };
-            // A stale state commands nothing, so the arm holds its last command.
+            // A stale state commands nothing, so the arm stays at the last target.
             let Some(positions) = fresh_positions(&newest, step.at) else {
                 continue;
             };
             let target = compute_next_target(&positions);
-            publisher
-                .publish(joint_commands::build_message(target, 1.0)?)
+            commands
+                .publish(arm, joint_commands::build_message(target, 1.0)?)
                 .await?;
         }
     }
@@ -634,7 +644,7 @@ Un domaine est identifié par trois éléments : son nom, la machine hébergeant
 
 ### Chaque connexion lit une seule horloge [#every-connection-reads-one-clock]
 
-Les liaisons de producteur, les appairages et les observations transportent tous des horodatages posés d'un côté et interprétés de l'autre ; chacune de ces connexions relie donc deux instances lisant la même horloge. Deux alias du temps système représentent une seule chronologie et se connectent librement. Deux domaines simulés ne le sont jamais, aussi proches que soient leurs instants.
+Une liaison transporte des horodatages posés d'un côté et interprétés de l'autre ; chacune relie donc deux instances lisant la même horloge. Deux alias du temps système représentent une seule chronologie et se connectent librement. Deux domaines simulés ne le sont jamais, aussi proches que soient leurs instants.
 
 Un lancement vérifie cette règle avant de démarrer quoi que ce soit et nomme les deux extrémités ainsi que leurs deux horloges :
 
@@ -691,7 +701,7 @@ instance `simulation_inst` publishes clock `simulation` (simulation@cn-sim)
 
 ### Durée de vie, remplacement et suppression [#lifetime-replacement-and-removal]
 
-`peppy stack launch` crée une nouvelle durée de vie pour chaque domaine qu'il déclare : relancer une stack sous les mêmes noms produit donc de nouvelles chronologies, tout comme cela produit de nouvelles instances. `peppy stack join` suit les domaines déjà publiés par la stack, et les machines fournissant les horloges lues par une copie participent au `join`.
+`peppy stack launch` crée une nouvelle durée de vie pour chaque domaine qu'il déclare : relancer une stack sous les mêmes noms produit donc de nouvelles chronologies, tout comme cela produit de nouvelles instances. `peppy stack join` suit les domaines déjà publiés par la stack, et les machines fournissant les horloges lues par une copie participent à l'opération.
 
 `peppy stack remove` supprime la durée de vie d'un domaine en même temps que l'instance qui le fournissait, et refuse tant que quelque chose le lit encore :
 
