@@ -847,6 +847,8 @@ async fn prepare_and_spawn_on_ready_entity(
             clock: Default::default(),
             launch: None,
             spawn: new_spawn(instance_id, name, tag),
+            ends: started.node_stack.instance_ends(),
+            cancel_token: &tokio_util::sync::CancellationToken::new(),
             env_vars: &[],
             mount_paths_resolved: &[],
             credential: &credential,

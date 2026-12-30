@@ -7,8 +7,8 @@ use core_node_api::ServiceId;
 use core_node_api::encoding::{NodeStopRequest, NodeStopResponse};
 use core_node_api::names;
 use node_stack::{
-    EntityHandle, GUEST_FORCE_KILL_BUDGET, InstanceState, NodeEntity, NodeStack, ProcessClaim,
-    ReplyBounds, SlotRemoval, StartingClaim, TrackedNodeInstance, kill_guest_groups,
+    EntityHandle, GUEST_FORCE_KILL_BUDGET, InstanceEnd, InstanceState, NodeEntity, NodeStack,
+    ProcessClaim, ReplyBounds, SlotRemoval, StartingClaim, TrackedNodeInstance, kill_guest_groups,
     kill_process_group, terminate_process_group,
 };
 use peppylib::MessengerHandle;
@@ -147,10 +147,10 @@ async fn handle_node_stop_request_inner(
         }
     };
 
-    let (watchers, response) = loop {
+    let (removed, response) = loop {
         match act_on_slot(&node_stack, &instance_id).await {
             SlotStep::Refused(refusal) => return Err(refusal.failure(&instance_id)),
-            SlotStep::Cleared(watchers) => break (Some(watchers), NodeStopResponse::graceful()),
+            SlotStep::Cleared(removed) => break (Some(removed), NodeStopResponse::graceful()),
             SlotStep::Stop { pid, entity } => {
                 break stop_process(
                     messenger,
@@ -169,18 +169,24 @@ async fn handle_node_stop_request_inner(
 
     // This stop tears down only what its claim took: a slot it removed, or a
     // start it claimed, once that start's abort ended it.
-    if let Some(watchers) = watchers {
-        relationships
-            .tear_down_instance(instance_id.as_str(), watchers)
-            .await;
+    if let Some(RemovedSlot { end, watchers }) = removed {
+        relationships.tear_down_instance(end, watchers).await;
     }
     Ok(response)
+}
+
+/// An instance whose slot is gone and whose relationships end next.
+struct RemovedSlot {
+    /// Begun before the slot left.
+    end: InstanceEnd,
+    /// The lifecycle watchers the slot kept.
+    watchers: Vec<String>,
 }
 
 /// Stops the process `pid` (`None` for a fixture slot) of `instance_id` of
 /// `entity_handle`, whose slot this stop or another stop path claimed, then
 /// removes the slot through [`NodeEntity::claim_and_remove`], returning the
-/// watchers of the removed slot and the answer. Nothing is removed
+/// removed slot and the answer. Nothing is removed
 /// when another stop path removed the slot meanwhile, or a new run under the
 /// id runs its own process.
 async fn stop_process(
@@ -191,7 +197,7 @@ async fn stop_process(
     instance_id: &Name,
     pid: Option<u32>,
     entity_handle: &EntityHandle,
-) -> (Option<Vec<String>>, NodeStopResponse) {
+) -> (Option<RemovedSlot>, NodeStopResponse) {
     // Resolve everything we need from the entity up front, under a short-lived
     // read lock that is NOT held across any await. The slot was claimed before
     // this, so its exit watcher leaves the exit to the stop paths.
@@ -215,8 +221,9 @@ async fn stop_process(
 
     // Process is gone (properly or improperly): finalize the registry
     // removal; the handler tears the instance down.
-    let watchers = match NodeEntity::claim_and_remove(entity_handle, instance_id, pid) {
-        SlotRemoval::Removed { watchers } => Some(watchers),
+    let end = node_stack.instance_ends().begin(instance_id);
+    let removed = match NodeEntity::claim_and_remove(entity_handle, instance_id, pid) {
+        SlotRemoval::Removed { watchers } => Some(RemovedSlot { end, watchers }),
         SlotRemoval::Left(_) | SlotRemoval::Untracked => None,
     };
 
@@ -226,15 +233,15 @@ async fn stop_process(
         StopOutcome::ForceKilled => NodeStopResponse::forced(),
         StopOutcome::Graceful | StopOutcome::NoProcess => NodeStopResponse::graceful(),
     };
-    (watchers, response)
+    (removed, response)
 }
 
 /// What a stop does with the slot it read under the id.
 enum SlotStep {
     /// The stop is refused.
     Refused(Refusal),
-    /// The slot is gone, claimed with its watchers.
-    Cleared(Vec<String>),
+    /// The slot is gone, claimed by this stop.
+    Cleared(RemovedSlot),
     /// The running instance this stop or another stop path claimed is
     /// stopped: its process `pid`, `None` for a fixture slot without one.
     Stop {
@@ -264,17 +271,20 @@ async fn act_on_slot(node_stack: &NodeStack, instance_id: &Name) -> SlotStep {
     match instance.state() {
         InstanceState::Running => match instance.pid() {
             Some(pid) => claim_running(entity_handle, instance_id, pid),
-            None => clear_without_process(&entity_handle, instance_id),
+            None => clear_without_process(node_stack, &entity_handle, instance_id),
         },
         InstanceState::Restarting | InstanceState::Finished | InstanceState::Failed => {
-            clear_without_process(&entity_handle, instance_id)
+            clear_without_process(node_stack, &entity_handle, instance_id)
         }
         InstanceState::Starting => {
+            // The claimed start's own abort removes the slot, so the end is
+            // under way before the claim.
+            let end = node_stack.instance_ends().begin(instance_id);
             let claim = entity_handle.read().claim_starting(instance_id);
             match claim {
                 StartingClaim::Claimed { watchers } => {
                     match wait_for_claimed_start(node_stack, instance_id).await {
-                        ClaimedStart::Ended => SlotStep::Cleared(watchers),
+                        ClaimedStart::Ended => SlotStep::Cleared(RemovedSlot { end, watchers }),
                         ClaimedStart::Committed { pid } => SlotStep::Stop {
                             pid,
                             entity: entity_handle,
@@ -306,9 +316,14 @@ fn claim_running(entity_handle: EntityHandle, instance_id: &Name, pid: u32) -> S
 
 /// Claims and removes the slot of `instance_id` while it has no process; a
 /// slot that started one meanwhile is read again.
-fn clear_without_process(entity_handle: &EntityHandle, instance_id: &Name) -> SlotStep {
+fn clear_without_process(
+    node_stack: &NodeStack,
+    entity_handle: &EntityHandle,
+    instance_id: &Name,
+) -> SlotStep {
+    let end = node_stack.instance_ends().begin(instance_id);
     match NodeEntity::claim_and_remove(entity_handle, instance_id, None) {
-        SlotRemoval::Removed { watchers } => SlotStep::Cleared(watchers),
+        SlotRemoval::Removed { watchers } => SlotStep::Cleared(RemovedSlot { end, watchers }),
         SlotRemoval::Left(_) | SlotRemoval::Untracked => SlotStep::ReadAgain,
     }
 }
@@ -762,6 +777,11 @@ fn remove_instance_from_registry(
 /// instances costs one grace window, not one per instance. Returns only once
 /// every process is gone, with the watchers of each removed slot.
 /// Infallible.
+///
+/// `ends` name the instances. The slots leave by their id alone, so each end
+/// is under way for the whole stop: a new instance that takes the id of a slot
+/// another path removes meanwhile is still `Starting`, which the removal
+/// leaves.
 pub(crate) async fn stop_instances(
     messenger: &MessengerHandle,
     core_node_node: &str,
@@ -769,9 +789,9 @@ pub(crate) async fn stop_instances(
     node_stack: &Arc<NodeStack>,
     node_name: &str,
     node_tag: &str,
-    instance_ids: &[Name],
+    ends: &[InstanceEnd],
 ) -> BTreeMap<Name, Vec<String>> {
-    if instance_ids.is_empty() {
+    if ends.is_empty() {
         return BTreeMap::new();
     }
     // Resolve pid + is_container for every instance under ONE short read lock,
@@ -782,8 +802,8 @@ pub(crate) async fn stop_instances(
     let doomed: Vec<DoomedInstance> = match node_stack.find(node_name, node_tag) {
         Some(handle) => {
             let guard = handle.read();
-            instance_ids
-                .iter()
+            ends.iter()
+                .map(InstanceEnd::instance_id)
                 .map(|instance_id| {
                     let pid = guard
                         .claim_instance(instance_id)
@@ -826,7 +846,7 @@ pub(crate) async fn stop_named_instances(
             root_id,
             node_stack,
             relationships,
-            &instance,
+            instance,
         )
         .await;
     }
@@ -834,12 +854,18 @@ pub(crate) async fn stop_named_instances(
 
 /// One id a stop of named instances takes, with the node `name:tag` of the
 /// instance the stack holds under it, when it holds one.
-pub(crate) struct NamedInstance<'a> {
-    pub(crate) id: &'a Name,
+pub(crate) struct NamedInstance {
+    /// Under way since before the stack was read, so no process of a later
+    /// instance under the id starts before the stop is over.
+    end: InstanceEnd,
     node: Option<(String, String)>,
 }
 
-impl NamedInstance<'_> {
+impl NamedInstance {
+    pub(crate) fn id(&self) -> &Name {
+        self.end.instance_id()
+    }
+
     /// Whether the stack holds the instance, so that its stop stops one.
     pub(crate) fn is_on_stack(&self) -> bool {
         self.node.is_some()
@@ -849,24 +875,25 @@ impl NamedInstance<'_> {
 /// Each of `ids`, the last first, with the node of the instance the stack
 /// holds under it, all read from one snapshot of the stack: the order and
 /// the instances of a stop of named instances.
-pub(crate) fn named_instances<'a>(
-    node_stack: &NodeStack,
-    ids: &'a [Name],
-) -> Vec<NamedInstance<'a>> {
-    let graph = node_stack.to_serialized_graph();
-    ids.iter()
+pub(crate) fn named_instances(node_stack: &NodeStack, ids: &[Name]) -> Vec<NamedInstance> {
+    let ends: Vec<_> = ids
+        .iter()
         .rev()
-        .map(|id| NamedInstance {
-            id,
-            node: graph
+        .map(|id| node_stack.instance_ends().begin(id))
+        .collect();
+    let graph = node_stack.to_serialized_graph();
+    ends.into_iter()
+        .map(|end| {
+            let node = graph
                 .nodes
                 .iter()
                 .find(|node| {
                     node.instances
                         .iter()
-                        .any(|instance| instance.instance_id == id.as_str())
+                        .any(|instance| instance.instance_id == end.instance_id().as_str())
                 })
-                .map(|node| (node.name.clone(), node.tag.clone())),
+                .map(|node| (node.name.clone(), node.tag.clone()));
+            NamedInstance { end, node }
         })
         .collect()
 }
@@ -880,9 +907,9 @@ pub(crate) async fn stop_named_instance(
     root_id: &str,
     node_stack: &Arc<NodeStack>,
     relationships: &RelationshipCoordinators,
-    instance: &NamedInstance<'_>,
+    NamedInstance { end, node }: NamedInstance,
 ) {
-    let watchers = match &instance.node {
+    let watchers = match &node {
         Some((name, tag)) => stop_instances(
             messenger,
             core_node,
@@ -890,16 +917,14 @@ pub(crate) async fn stop_named_instance(
             node_stack,
             name,
             tag,
-            std::slice::from_ref(instance.id),
+            std::slice::from_ref(&end),
         )
         .await
-        .remove(instance.id)
+        .remove(end.instance_id())
         .unwrap_or_default(),
         None => Vec::new(),
     };
-    relationships
-        .tear_down_instance(instance.id.as_str(), watchers)
-        .await;
+    relationships.tear_down_instance(end, watchers).await;
 }
 
 /// Cooperative-then-force stop of `doomed` (see [`force_stop_instances`]),

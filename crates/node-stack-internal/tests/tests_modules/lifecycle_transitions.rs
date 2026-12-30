@@ -12,8 +12,9 @@ use httpmock::Method::HEAD;
 use httpmock::MockServer;
 use log_export::{LogExporter, LogKind};
 use node_stack::{
-    ActionLog, Announcer, Artifact, BuildContext, CACHED_BUILD_REUSE_PREFIX, FORKS_A_TERM_IGNORER,
-    InstanceState, NodeEntity, NodeStack, NodeStackError, NodeStage, WorkingDirGuard,
+    ActionLog, Announcer, Artifact, BuildContext, CACHED_BUILD_REUSE_PREFIX, EntityHandle,
+    FORKS_A_TERM_IGNORER, InstanceState, NodeEntity, NodeStack, NodeStackError, NodeStage,
+    WorkingDirGuard,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -1306,7 +1307,7 @@ fn long_running_sensor_config() -> config::node::NodeConfig {
 async fn push_built_long_running_sensor(
     stack: &NodeStack,
     harness: &real_lifecycle::LifecycleHarness,
-) -> node_stack::EntityHandle {
+) -> EntityHandle {
     let config_path = harness.peppy_root.path().join("long_running_sensor.json5");
     real_lifecycle::build_ready(stack, harness, long_running_sensor_config(), config_path).await
 }
@@ -1801,6 +1802,71 @@ async fn prepare_and_spawn_starts_additional_instance_alongside_existing() {
     // handle so it is reaped, not left as a zombie parented to the test process.
     handle.write().stop_instance(&instance_id);
     let _ = returned_child.kill().await;
+}
+
+/// Asserts that the start of `instance_id` waits for the last instance under
+/// its id: the log of the start says so, and the new slot holds the id with no
+/// process.
+fn assert_waits_for_the_last_instance(
+    handle: &EntityHandle,
+    h: &real_lifecycle::LifecycleHarness,
+    instance_id: &Name,
+) {
+    let log = std::fs::read_to_string(h.log.path()).expect("the log of the start");
+    let waits = format!("waiting for the last instance `{instance_id}` to end");
+    assert!(log.contains(&waits), "{log}");
+    let entity = handle.read();
+    let slot = entity
+        .instance(instance_id)
+        .expect("the new instance holds the id");
+    assert_eq!((slot.state(), slot.pid()), (InstanceState::Starting, None));
+}
+
+/// The process of a new instance starts once the end of the last instance
+/// under its id is over, whatever ends of another id are under way.
+#[tokio::test]
+async fn prepare_and_spawn_starts_the_process_after_the_end_of_the_last_instance() {
+    let stack = NodeStack::new(core_node_config(), None, PathBuf::from("/tmp"));
+    let (instance_id, h) = start_harness("test-inst-again");
+    let handle = push_built_long_running_sensor(&stack, &h).await;
+    let _of_another_id = h.ends.begin(&Name::new("test-inst-other").unwrap());
+    let end = h.ends.begin(&instance_id);
+
+    let mut start = std::pin::pin!(NodeEntity::prepare_and_spawn(
+        &handle,
+        h.start_context(&instance_id)
+    ));
+    assert!(futures::poll!(&mut start).is_pending());
+    assert_waits_for_the_last_instance(&handle, &h, &instance_id);
+
+    drop(end);
+    let (mut child, _started_ctx) = start.await.expect("the start goes on");
+    let slot = handle.read().instance(&instance_id).cloned();
+    assert_eq!(slot.expect("the slot of the start").pid(), child.id());
+    let _ = child.kill().await;
+}
+
+/// A start that is cancelled while it waits for the last instance under its id
+/// forks nothing and frees the id.
+#[tokio::test]
+async fn prepare_and_spawn_undoes_a_start_cancelled_before_the_last_instance_ended() {
+    let stack = NodeStack::new(core_node_config(), None, PathBuf::from("/tmp"));
+    let (instance_id, h) = start_harness("test-inst-cancelled");
+    let handle = push_built_long_running_sensor(&stack, &h).await;
+    let _end = h.ends.begin(&instance_id);
+
+    let mut start = std::pin::pin!(NodeEntity::prepare_and_spawn(
+        &handle,
+        h.start_context(&instance_id)
+    ));
+    assert!(futures::poll!(&mut start).is_pending());
+    assert_waits_for_the_last_instance(&handle, &h, &instance_id);
+
+    h.cancel_token.cancel();
+    let error = start.await.expect_err("the start is cancelled");
+    assert_matches!(error, NodeStackError::StartCancelled { .. });
+    assert!(handle.read().instances().is_empty());
+    assert!(!h.credential.exists(), "the key file goes with the start");
 }
 
 #[tokio::test]

@@ -33,8 +33,8 @@ use daemon_config::launcher::LaunchValues;
 use daemon_config::peppy_config::PeppyConfig;
 use futures::FutureExt;
 use node_stack::{
-    self, ActionLog, Announcer, CommittedProcess, EntityHandle, FirstStart, NodeEntity, NodeStack,
-    ProcessGroup, RestartBackoff, SpawnTarget, StartRun, StartedInstanceCtx,
+    self, ActionLog, Announcer, CommittedProcess, EntityHandle, ExitRecord, FirstStart, NodeEntity,
+    NodeStack, ProcessGroup, RestartBackoff, SpawnTarget, StartRun, StartedInstanceCtx,
 };
 use peppylib::encoding::endpoints::{NodeEndpointsRequest, NodeEndpointsResponse};
 use peppylib::encoding::health::NodeHealthRequest;
@@ -1658,6 +1658,8 @@ async fn process_node_run(
             }),
             Some(_) => SpawnTarget::Respawn,
         },
+        ends: ctx.action.node_stack.instance_ends(),
+        cancel_token: &cancel_token,
         env_vars: &env_vars,
         mount_paths_resolved: &resolved_mount_paths,
         credential: &issued_key.path,
@@ -1690,6 +1692,7 @@ async fn process_node_run(
                 // the start before its spawn.
                 node_stack::NodeStackError::RespawnTargetMissing { .. }
                 | node_stack::NodeStackError::StartClaimed { .. } => RunOutcome::Gone(msg),
+                node_stack::NodeStackError::StartCancelled { .. } => RunOutcome::Cancelled(msg),
                 _ => RunOutcome::StartFailed(msg),
             };
         }
@@ -2348,7 +2351,9 @@ struct ExitWatcherParams {
 /// killed by the leader's pid, and a container's in-VM group while the slot
 /// still runs this process unclaimed; on a self-exit the exit is recorded on
 /// the slot (see [`NodeEntity::mark_instance_exited`]), logged and announced,
-/// and the restart a `restarting` slot waits for is scheduled.
+/// and the restart a `restarting` slot waits for is scheduled. A new instance
+/// that takes the id of an ended one starts its process after the
+/// announcement (see [`node_stack::InstanceEnds`]).
 ///
 /// The watcher records nothing when the exit was the daemon's doing: it bails
 /// on `shutdown_token` (daemon teardown), and `mark_instance_exited` no-ops when
@@ -2393,7 +2398,10 @@ fn spawn_exit_watcher(p: ExitWatcherParams) {
         // path owns removal, so do not record a terminal state here.
         let Some(status) = status else {
             let _ = child.wait().await;
-            remove_container_scratch(container_scratch).await;
+            action
+                .node_stack
+                .remove_container_scratch(&target.instance_id, container_scratch)
+                .await;
             return;
         };
 
@@ -2414,6 +2422,9 @@ fn spawn_exit_watcher(p: ExitWatcherParams) {
             node_stack::kill_guest_groups(vec![instance_id_str.clone()]).await;
         }
 
+        // The record of the exit lets a stop free the id for a new instance,
+        // so the end is under way before it.
+        let end = action.node_stack.instance_ends().begin(&target.instance_id);
         // A `wait()` error (the OS refused to report the status, vanishingly
         // rare) is an unclean exit, the conservative reading. Nothing is
         // recorded on a slot a stop claimed meanwhile, or on a new instance's.
@@ -2432,64 +2443,65 @@ fn spawn_exit_watcher(p: ExitWatcherParams) {
             },
         );
 
+        let next = if let Some(record) = record {
+            log_exit(&target, &record);
+            // The next process of the instance and a new instance under its
+            // id both start after this, so the watchers of the instance hear
+            // the exit before that start.
+            action
+                .relationships
+                .announce_down(end, record.watchers)
+                .await;
+            record.next
+        } else {
+            // The stop path that claimed the slot ends its relationships.
+            drop(end);
+            None
+        };
+
         // The process and its group are gone, by an exit of its own, by the
         // health monitor or by a stop path, so the scratch directory of its
         // apptainer command goes: apptainer leaves there the unpacked image
-        // of a container that is killed. The slot has its state before the
-        // removal, which can take seconds, and the next process of a restart
-        // starts after it, so the disk holds one unpacked image of the
-        // instance at a time.
-        remove_container_scratch(container_scratch).await;
-
-        let Some(record) = record else {
-            return;
-        };
-
-        // The exit and the backoff's say are logged as the slot records them,
-        // so the wait a `restarting` line names counts from that line.
-        if record.exit.is_clean() {
-            tracing::info!(
-                "Exit watcher: instance '{}' of node '{}:{}' finished (exited cleanly)",
-                instance_id_str,
-                target.node_name,
-                target.node_tag
-            );
-            target.stack_log.record(&StackLogEvent::Finished);
-        } else {
-            tracing::warn!(
-                "Exit watcher: instance '{}' of node '{}:{}' failed: {}",
-                instance_id_str,
-                target.node_name,
-                target.node_tag,
-                record.exit
-            );
-            target.stack_log.record(&StackLogEvent::Failed {
-                detail: record.exit.to_string(),
-            });
-        }
-        if let Some(next) = &record.next {
-            log_next_attempt(&target.stack_log, next);
-        }
-
-        // The next process starts after this, so the watchers of the instance
-        // hear the exit before its start.
+        // of a container that is killed. The removal can take seconds, so a
+        // stop, and the start of a new instance under the id, wait for none
+        // of it. The next process of a restart starts after it, so the disk
+        // holds one unpacked image of a restarting instance at a time.
         action
-            .relationships
-            .announce_down(&instance_id_str, record.watchers.iter().cloned())
+            .node_stack
+            .remove_container_scratch(&target.instance_id, container_scratch)
             .await;
 
-        if let Some(next) = record.next {
+        if let Some(next) = next {
             spawn_next_attempt(target, next);
         }
     });
 }
 
-/// Removes the scratch directory of the apptainer command of a container
-/// whose process the caller has reaped. Nothing to do for a process that is
-/// not a container.
-async fn remove_container_scratch(container_scratch: Option<PathBuf>) {
-    if let Some(dir) = container_scratch {
-        node_stack::container_scratch::remove_in_blocking_task(dir).await;
+/// Logs the exit that the slot recorded, with the backoff's say, so the wait
+/// that a `restarting` line names counts from that line.
+fn log_exit(target: &RestartTarget, record: &ExitRecord) {
+    if record.exit.is_clean() {
+        tracing::info!(
+            "Exit watcher: instance '{}' of node '{}:{}' finished (exited cleanly)",
+            target.instance_id,
+            target.node_name,
+            target.node_tag
+        );
+        target.stack_log.record(&StackLogEvent::Finished);
+    } else {
+        tracing::warn!(
+            "Exit watcher: instance '{}' of node '{}:{}' failed: {}",
+            target.instance_id,
+            target.node_name,
+            target.node_tag,
+            record.exit
+        );
+        target.stack_log.record(&StackLogEvent::Failed {
+            detail: record.exit.to_string(),
+        });
+    }
+    if let Some(next) = &record.next {
+        log_next_attempt(&target.stack_log, next);
     }
 }
 
