@@ -239,6 +239,11 @@ def _start_buildx_builder(builder_name: str) -> set[str]:
     """
     console.print(f"Checking that buildx builder [bold]{builder_name}[/bold] runs...")
     result = _run_buildx(["inspect", "--bootstrap", builder_name])
+    if result.returncode == 0:
+        # buildx before 0.38 counts the start in the time limit of the status,
+        # so its answer to a slow start lacks the platforms of a builder that
+        # runs.
+        result = _run_buildx(["inspect", builder_name])
     platforms = _parse_builder_platforms(result.stdout)
     if result.returncode != 0 or not platforms:
         answer = f"{result.stdout}{result.stderr}".strip()

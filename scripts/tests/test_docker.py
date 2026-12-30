@@ -179,66 +179,88 @@ def _answer(stdout: str = "", stderr: str = "", returncode: int = 0) -> MagicMoc
     return MagicMock(returncode=returncode, stdout=stdout, stderr=stderr)
 
 
+# The start of a builder that runs at the end of it.
+_STARTS = ((_START, _answer(_RUNNING)), (_INSPECT, _answer(_RUNNING)))
+
+
 def _ensure_builder_with(
-    answers: Mapping[tuple[str, ...], MagicMock],
-) -> list[tuple[str, ...]]:
-    """Run `_ensure_buildx_builder` against a docker that gives *answers* to
-    its `docker buildx` commands, and to no other command. Returns the
-    commands, in the order in which they ran."""
-    commands: list[tuple[str, ...]] = []
+    exchange: Sequence[tuple[tuple[str, ...], MagicMock]],
+) -> None:
+    """Run `_ensure_buildx_builder` against a docker that expects the
+    `docker buildx` commands of *exchange* in this order, and no other
+    command, and gives each one its answer."""
+    remaining = list(exchange)
 
     def run(cmd: Sequence[str], **_: object) -> MagicMock:
-        assert tuple(cmd[:2]) == ("docker", "buildx")
-        commands.append(tuple(cmd[2:]))
-        return answers[commands[-1]]
+        assert remaining, f"unexpected command: {cmd}"
+        arguments, answer = remaining.pop(0)
+        assert tuple(cmd) == ("docker", "buildx", *arguments)
+        return answer
 
     with patch("functions.docker.subprocess.run", side_effect=run):
         _ensure_buildx_builder()
-    return commands
+    assert remaining == []
 
 
 @pytest.mark.parametrize("status", ["inactive", "stopped"])
 def test_ensure_buildx_builder_starts_a_builder_that_does_not_run(status: str) -> None:
-    commands = _ensure_builder_with(
-        {
-            _INSPECT: _answer(_inspected_builder(status)),
-            _START: _answer(_RUNNING, "#1 [internal] booting buildkit\n#1 DONE 0.3s\n"),
-        }
+    _ensure_builder_with(
+        [
+            (_INSPECT, _answer(_inspected_builder(status))),
+            (
+                _START,
+                _answer(_RUNNING, "#1 [internal] booting buildkit\n#1 DONE 0.3s\n"),
+            ),
+            (_INSPECT, _answer(_RUNNING)),
+        ]
     )
-
-    assert commands == [_INSPECT, _START]
 
 
 def test_ensure_buildx_builder_keeps_a_builder_that_runs() -> None:
-    commands = _ensure_builder_with(
-        {_INSPECT: _answer(_RUNNING), _START: _answer(_RUNNING)}
-    )
-
-    assert commands == [_INSPECT, _START]
+    _ensure_builder_with([(_INSPECT, _answer(_RUNNING)), *_STARTS])
 
 
 def test_ensure_buildx_builder_creates_the_builder_that_docker_does_not_know() -> None:
-    commands = _ensure_builder_with(
-        {
-            _INSPECT: _answer(stderr=_NO_BUILDER, returncode=1),
-            _CREATE: _answer(f"{BUILDX_BUILDER_NAME}\n"),
-            _START: _answer(_RUNNING),
-        }
+    _ensure_builder_with(
+        [
+            (_INSPECT, _answer(stderr=_NO_BUILDER, returncode=1)),
+            (_CREATE, _answer(f"{BUILDX_BUILDER_NAME}\n")),
+            *_STARTS,
+        ]
     )
 
-    assert commands == [_INSPECT, _CREATE, _START]
+
+def test_ensure_buildx_builder_goes_on_after_a_start_longer_than_the_status_limit() -> (
+    None
+):
+    # What buildx 0.36.0 answers, with exit status 0, for a builder that runs
+    # at the end of a start that is longer than the limit.
+    late = _builder_with_error(
+        'Get "http://%2Fvar%2Frun%2Fdocker.sock/v1.55/containers/'
+        f'buildx_buildkit_{BUILDX_BUILDER_NAME}0/json": context deadline exceeded'
+    )
+    _ensure_builder_with(
+        [
+            (_INSPECT, _answer(_inspected_builder("inactive"))),
+            (_START, _answer(late, "#1 DONE 21.4s\n")),
+            (_INSPECT, _answer(_RUNNING)),
+        ]
+    )
 
 
 def test_ensure_buildx_builder_reports_a_builder_that_docker_does_not_create() -> None:
     with pytest.raises(ReleaseError) as raised:
         _ensure_builder_with(
-            {
-                _INSPECT: _answer(stderr=_NO_BUILDER, returncode=1),
-                _CREATE: _answer(
-                    stderr=f"ERROR: failed to initialize builder: {_DAEMON_DOWN}\n",
-                    returncode=1,
+            [
+                (_INSPECT, _answer(stderr=_NO_BUILDER, returncode=1)),
+                (
+                    _CREATE,
+                    _answer(
+                        stderr=f"ERROR: failed to initialize builder: {_DAEMON_DOWN}\n",
+                        returncode=1,
+                    ),
                 ),
-            }
+            ]
         )
 
     assert str(raised.value) == (
@@ -250,64 +272,61 @@ def test_ensure_buildx_builder_reports_a_builder_that_docker_does_not_create() -
 def test_ensure_buildx_builder_creates_none_when_docker_does_not_say_that_it_lacks_one() -> (
     None
 ):
+    refusal = "ERROR: mkdir /root/.docker: permission denied"
+
+    with pytest.raises(ReleaseError) as raised:
+        _ensure_builder_with([(_INSPECT, _answer(stderr=f"{refusal}\n", returncode=1))])
+
+    assert str(raised.value) == (
+        f"cannot inspect buildx builder '{BUILDX_BUILDER_NAME}' (exit 1): {refusal}"
+    )
+
+
+def test_ensure_buildx_builder_reports_a_start_that_docker_refuses() -> None:
+    # Docker is asked for nothing more: the builder of the user stays.
     with pytest.raises(ReleaseError) as raised:
         _ensure_builder_with(
-            {
-                _INSPECT: _answer(
-                    stderr="ERROR: mkdir /root/.docker: permission denied\n",
-                    returncode=1,
-                )
-            }
+            [
+                (_INSPECT, _answer(_inspected_builder("inactive"))),
+                (_START, _answer(stderr=_IMAGE_NOT_FOUND, returncode=1)),
+            ]
         )
 
     assert str(raised.value) == (
-        f"cannot inspect buildx builder '{BUILDX_BUILDER_NAME}' (exit 1): "
-        "ERROR: mkdir /root/.docker: permission denied"
-    )
-
-
-@pytest.mark.parametrize(
-    ("inspected", "start", "cause"),
-    [
-        (
-            _inspected_builder("inactive"),
-            _answer(stderr=_IMAGE_NOT_FOUND, returncode=1),
-            _IMAGE_NOT_FOUND,
-        ),
-        (
-            _builder_with_error(_PAUSED),
-            _answer(_builder_with_error(_PAUSED)),
-            _PAUSED,
-        ),
-        (
-            _builder_with_error(_DAEMON_DOWN),
-            _answer(_builder_with_error(_DAEMON_DOWN)),
-            _DAEMON_DOWN,
-        ),
-    ],
-    ids=["image-not-found", "paused", "docker-daemon-down"],
-)
-def test_ensure_buildx_builder_reports_a_builder_that_does_not_start(
-    inspected: str, start: MagicMock, cause: str
-) -> None:
-    # Docker is asked for nothing more: the builder of the user stays.
-    with pytest.raises(ReleaseError) as raised:
-        _ensure_builder_with({_INSPECT: _answer(inspected), _START: start})
-
-    message = str(raised.value)
-    assert message.startswith(
         f"buildx builder '{BUILDX_BUILDER_NAME}' does not start. Docker answers:\n"
+        f"{_IMAGE_NOT_FOUND.strip()}"
     )
-    assert cause.strip() in message
+
+
+@pytest.mark.parametrize("error", [_PAUSED, _DAEMON_DOWN], ids=["paused", "daemon"])
+def test_ensure_buildx_builder_reports_a_builder_that_does_not_run_after_its_start(
+    error: str,
+) -> None:
+    # Docker exits with 0 for these builders.
+    inspected = _builder_with_error(error)
+
+    with pytest.raises(ReleaseError) as raised:
+        _ensure_builder_with(
+            [
+                (_INSPECT, _answer(inspected)),
+                (_START, _answer(inspected)),
+                (_INSPECT, _answer(inspected)),
+            ]
+        )
+
+    assert str(raised.value) == (
+        f"buildx builder '{BUILDX_BUILDER_NAME}' does not start. Docker answers:\n"
+        f"{inspected.strip()}"
+    )
 
 
 def test_ensure_buildx_builder_missing_qemu() -> None:
     """The builder runs without arm64: the error says how to register QEMU."""
-    amd64_only = _running_builder("linux/amd64, linux/amd64/v2, linux/386")
+    amd64_only = _answer(_running_builder("linux/amd64, linux/amd64/v2, linux/386"))
 
     with pytest.raises(ReleaseError) as raised:
         _ensure_builder_with(
-            {_INSPECT: _answer(amd64_only), _START: _answer(amd64_only)}
+            [(_INSPECT, amd64_only), (_START, amd64_only), (_INSPECT, amd64_only)]
         )
 
     assert str(raised.value) == (
