@@ -7,15 +7,17 @@ use super::super::topic_stats::{Intake, Measured, PublishStream, TopicMeters};
 use super::super::types::{
     AbortOnDrop, ClientPresence, CoreNodePresence, CoreNodePresenceList, FeedbackBuffer,
     IncomingRequest, LivelinessEvent, LivelinessProbe, LivelinessToken, LivelinessWatch, Messenger,
-    MessengerAdapter, MessengerBackend, MockResponseToken, Payload, PresenceScope, PublisherQoS,
-    ReplyStream, ResponseToken, ServiceQueryable, ServiceReply, SubscriberBufferSizes,
-    SubscriberQoS, Subscription, TopicBuffer, TopicMessage, service_query_lifetime,
+    MessengerAdapter, MessengerBackend, MockReplySender, MockResponseToken, Payload, PresenceScope,
+    PublisherQoS, ReplyStream, ResponseToken, ServiceQueryable, ServiceReply,
+    SubscriberBufferSizes, SubscriberQoS, Subscription, TopicBuffer, TopicMessage,
+    service_query_lifetime,
 };
 use super::super::wire::honez_format::{HonezWireFormat, TopicAttachment};
 use super::super::wire::{
     ActionWireReceiver, ActionWireSender, Segment, ServiceQueryKind, ServiceWireReceiver,
     ServiceWireSender, TopicWireReceiver, TopicWireSender,
 };
+use config::namespace::LOCAL_NAMESPACE;
 use config::node::{RetentionDepth, TopicRetention};
 use config::write_access::TurnId;
 use std::collections::{HashMap, VecDeque};
@@ -142,19 +144,19 @@ impl RetainedMessages {
 /// messages, shared with its publishers.
 type MockDeclaredTopics = Arc<Mutex<DeclaredTopics<RetainedMessages>>>;
 
+/// The namespace that the proof of a signed call covers on the mock: the one
+/// of a machine that is not enrolled.
+const MOCK_NAMESPACE: &str = LOCAL_NAMESPACE;
+
 /// One in-flight query routed from a `call_service` caller to a queryable
 /// whose declared keyexpr intersects the caller's selector. `attachment`
 /// mirrors the Honez query attachment, which carries the request kind, so
 /// the in-process matcher follows the same protocol as the live transport.
-/// The namespace that the proof of a signed call covers on the mock, which
-/// has no session namespace.
-const MOCK_NAMESPACE: &str = "";
-
 pub(crate) struct MockQuery {
     selector_keyexpr: String,
     payload: Payload,
     attachment: bytes::Bytes,
-    reply_tx: mpsc::Sender<ServiceReply>,
+    reply_tx: MockReplySender,
 }
 
 /// Shared map of declared queryables, keyed by the producer's declared
@@ -376,7 +378,7 @@ impl MessengerBackend for MockAdapter {
         }
 
         let selector = HonezWireFormat::service_get_selector(sender);
-        let attachment = HonezWireFormat::service_get_selector_attachment(
+        let (attachment, sent) = HonezWireFormat::service_get_selector_attachment(
             sender,
             MOCK_NAMESPACE,
             &selector,
@@ -385,9 +387,8 @@ impl MessengerBackend for MockAdapter {
         );
         let timeout = service_query_lifetime(timeout);
 
-        let (reply_tx, mut reply_rx) = mpsc::channel::<ServiceReply>(
-            SubscriberBufferSizes::default().size_for(SubscriberQoS::Standard),
-        );
+        let (reply_tx, mut reply_rx): (MockReplySender, _) =
+            mpsc::channel(SubscriberBufferSizes::default().size_for(SubscriberQoS::Standard));
 
         // Snapshot matching queryable channels under the map lock, then dispatch
         // outside the lock so async send doesn't hold a sync mutex across await.
@@ -420,8 +421,9 @@ impl MessengerBackend for MockAdapter {
         );
         let pump_task = tokio::spawn(async move {
             let _ = tokio::time::timeout(timeout, async move {
-                while let Some(msg) = reply_rx.recv().await {
-                    if output_tx.send(msg).await.is_err() {
+                while let Some((message, attachment)) = reply_rx.recv().await {
+                    let reply = ServiceReply::received(message, attachment, sent.as_deref());
+                    if output_tx.send(reply).await.is_err() {
                         break;
                     }
                 }

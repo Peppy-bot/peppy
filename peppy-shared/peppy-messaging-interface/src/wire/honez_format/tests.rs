@@ -6,6 +6,7 @@
 use super::*;
 use crate::adapters::mock::MockAdapter;
 use crate::call_proof::{CallReceiver, CallSigning, ClientCredential, ClientKey, ClientPublicKey};
+use crate::response_proof::ResponseSigning;
 use crate::wire::ProducerSlots;
 use crate::wire::test_support::{node, seg};
 use config::namespace::Namespace;
@@ -1225,7 +1226,7 @@ fn signed_sender(receiver: CallReceiver) -> (ServiceWireSender, ClientPublicKey)
 fn a_signed_call_carries_a_proof_that_the_receiver_verifies_against_the_key_expression_it_reads() {
     let (sender, key) = signed_sender(CallReceiver::OtherMachine);
     let selector = HonezWireFormat::service_get_selector(&sender);
-    let attachment = HonezWireFormat::service_get_selector_attachment(
+    let (attachment, sent) = HonezWireFormat::service_get_selector_attachment(
         &sender,
         "ws-a",
         &selector,
@@ -1233,6 +1234,7 @@ fn a_signed_call_carries_a_proof_that_the_receiver_verifies_against_the_key_expr
         &Payload::from_bytes(bytes::Bytes::from_static(b"payload")),
     );
 
+    assert!(sent.is_some(), "the caller keeps the call that it signed");
     let receiver = sample_sender_producer();
     let parsed = HonezWireFormat::parse_inbound_query(&receiver, &selector, &attachment)
         .expect("a signed query parses");
@@ -1262,7 +1264,7 @@ fn a_signed_call_carries_a_proof_that_the_receiver_verifies_against_the_key_expr
 fn an_unsigned_call_carries_no_proof() {
     let sender = sample_service_sender(ServiceKind::Service);
     let selector = HonezWireFormat::service_get_selector(&sender);
-    let attachment = HonezWireFormat::service_get_selector_attachment(
+    let (attachment, sent) = HonezWireFormat::service_get_selector_attachment(
         &sender,
         "ws-a",
         &selector,
@@ -1273,6 +1275,7 @@ fn an_unsigned_call_carries_no_proof() {
         attachment.as_ref(),
         user_request_attachment_bytes().as_ref()
     );
+    assert!(sent.is_none(), "no response proves itself to the call");
     let receiver = sample_sender_producer();
     let parsed = HonezWireFormat::parse_inbound_query(&receiver, &selector, &attachment)
         .expect("an unsigned query parses");
@@ -1283,7 +1286,7 @@ fn an_unsigned_call_carries_no_proof() {
 fn service_query_attachment_decode_rejects_a_proof_that_does_not_decode() {
     let (sender, _) = signed_sender(CallReceiver::ThisMachine);
     let selector = HonezWireFormat::service_get_selector(&sender);
-    let attachment = HonezWireFormat::service_get_selector_attachment(
+    let (attachment, _) = HonezWireFormat::service_get_selector_attachment(
         &sender,
         "ws-a",
         &selector,
@@ -1343,10 +1346,63 @@ fn service_reply_attachment_roundtrips_every_kind() {
         ServiceReplyKind::Response,
         ServiceReplyKind::Failure,
     ] {
-        let attachment = ServiceReplyAttachment { kind };
+        let attachment = ServiceReplyAttachment { kind, proof: None };
         let decoded = ServiceReplyAttachment::decode(attachment.encode().as_ref())
             .expect("encoded reply attachment decodes");
-        assert_eq!(decoded.kind, kind);
+        assert_eq!(decoded, attachment);
+    }
+}
+
+/// The attachment of a signed response.
+fn signed_reply_attachment() -> ServiceReplyAttachment {
+    let signer = |machine_proof: &'static [u8]| {
+        std::sync::Arc::new(
+            ClientCredential::new(
+                ClientKey::generate(),
+                Some(bytes::Bytes::from_static(machine_proof)),
+            )
+            .into_signer(),
+        )
+    };
+    let call = signer(b"caller").prove(
+        &SignedCall {
+            namespace: "ws-a",
+            key_expr: "call",
+            kind: ServiceQueryKind::UserRequest,
+            payload: b"request",
+        },
+        CallReceiver::OtherMachine,
+    );
+    let signing = ResponseSigning::answering(&signer(b"daemon"), &call)
+        .expect("a call with a machine proof gets a signed response");
+    ServiceReplyAttachment {
+        kind: ServiceReplyKind::Response,
+        proof: Some(signing.prove("reply", b"response")),
+    }
+}
+
+#[test]
+fn a_signed_reply_attachment_roundtrips() {
+    let attachment = signed_reply_attachment();
+    let decoded = ServiceReplyAttachment::decode(attachment.encode().as_ref())
+        .expect("encoded reply attachment decodes");
+    assert_eq!(decoded, attachment);
+}
+
+#[test]
+fn a_reply_whose_proof_does_not_decode_is_a_reply_with_no_proof() {
+    let whole = signed_reply_attachment().encode();
+    let mut other_version = whole.to_vec();
+    other_version[2] = 0xff;
+    for bytes in [&whole[..3], &whole[..60], &other_version] {
+        let decoded = ServiceReplyAttachment::decode(bytes).expect("the reply is kept");
+        assert_eq!(
+            decoded,
+            ServiceReplyAttachment {
+                kind: ServiceReplyKind::Response,
+                proof: None,
+            }
+        );
     }
 }
 

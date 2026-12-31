@@ -5,8 +5,8 @@
 use peppylib::PeppyError;
 use peppylib::messaging::{
     ActionMessenger, CallCheck, CallerKind, CancelState, ConcurrentAction, DEFAULT_FEEDBACK_BOUND,
-    MessengerHandle, ProducerRef, ReceivedCall, SenderTarget, ServiceMessenger, ServiceTarget,
-    VerifiedCaller, decode_cancel_ack,
+    MessengerHandle, ProducerRef, ReceivedCall, ResponseEvidence, SenderTarget, ServiceMessenger,
+    ServiceTarget, VerifiedCaller, decode_cancel_ack,
 };
 use peppylib::types::Payload;
 use pmi::{
@@ -21,6 +21,7 @@ use tokio::sync::Mutex;
 
 const DAEMON_CORE_NODE: &str = "cn-desk";
 const DAEMON_INSTANCE_ID: &str = "brave-otter-1234";
+const REMOTE_CORE_NODE: &str = "cn-cloud";
 const CALL_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A check that knows the key of each caller, and records whether each call
@@ -32,11 +33,19 @@ struct KeyCheck {
 }
 
 impl KeyCheck {
-    fn knowing(mut self, instance_id: &str, key: ClientPublicKey, kind: CallerKind) -> Self {
-        self.keys.insert(
-            (DAEMON_CORE_NODE.to_owned(), instance_id.to_owned()),
-            (key, kind),
-        );
+    fn knowing(self, instance_id: &str, key: ClientPublicKey, kind: CallerKind) -> Self {
+        self.knowing_at(DAEMON_CORE_NODE, instance_id, key, kind)
+    }
+
+    fn knowing_at(
+        mut self,
+        core_node: &str,
+        instance_id: &str,
+        key: ClientPublicKey,
+        kind: CallerKind,
+    ) -> Self {
+        self.keys
+            .insert((core_node.to_owned(), instance_id.to_owned()), (key, kind));
         self
     }
 }
@@ -300,4 +309,69 @@ async fn a_daemon_takes_the_cancel_of_a_goal_from_its_sender_alone() {
         CancelState::Signalled
     );
     context.cancel_signal().await;
+}
+
+/// The evidence of the response of a daemon to a call of its service
+/// `stack_reset` by an instance on `caller_core_node`, and the key of the
+/// daemon. `daemon_machine_proof` is the machine proof of the daemon.
+async fn evidence_for_a_caller_on(
+    caller_core_node: &str,
+    daemon_machine_proof: Option<&'static [u8]>,
+) -> (Option<ResponseEvidence>, ClientPublicKey) {
+    let session = mock_session().await;
+    let caller = ClientKey::generate();
+    let daemon_key = ClientKey::generate();
+    let daemon_public_key = daemon_key.public_key();
+    let with_machine_proof = |key, machine_proof: Option<&'static [u8]>| {
+        ClientCredential::new(key, machine_proof.map(bytes::Bytes::from_static)).into_signer()
+    };
+    let check = KeyCheck::default().knowing_at(
+        caller_core_node,
+        "bridge",
+        caller.public_key(),
+        CallerKind::Instance,
+    );
+    let daemon = MessengerHandle::from_shared(Arc::clone(&session))
+        .signing_calls_with(with_machine_proof(daemon_key, daemon_machine_proof))
+        .checking_calls_with(Arc::new(check));
+    serve_reset(&daemon).await;
+
+    let client = MessengerHandle::from_shared(session)
+        .signing_calls_with(with_machine_proof(caller, Some(b"machine of the caller")));
+    let message = ServiceMessenger::poll(
+        &client,
+        caller_core_node,
+        "bridge",
+        daemon_target(),
+        "stack_reset",
+        ServiceTarget::Producer(&ProducerRef::new(DAEMON_CORE_NODE, DAEMON_INSTANCE_ID)),
+        Payload::from_static(b"reset"),
+        CALL_TIMEOUT,
+    )
+    .await
+    .unwrap();
+    assert_eq!(message.payload().as_ref(), b"bridge:Instance");
+    (message.into_evidence(), daemon_public_key)
+}
+
+#[tokio::test]
+async fn a_daemon_proves_itself_in_its_response_to_a_caller_of_another_machine() {
+    let (evidence, daemon_key) =
+        evidence_for_a_caller_on(REMOTE_CORE_NODE, Some(b"machine of the daemon")).await;
+    let evidence = evidence.expect("the daemon signs its response");
+    assert_eq!(evidence.core_node(), DAEMON_CORE_NODE);
+    assert_eq!(evidence.instance_id(), DAEMON_INSTANCE_ID);
+    assert_eq!(evidence.machine_proof(), b"machine of the daemon");
+    assert!(evidence.is_signed_by(&daemon_key));
+    assert!(!evidence.is_signed_by(&ClientKey::generate().public_key()));
+}
+
+#[tokio::test]
+async fn a_response_has_no_evidence_on_one_machine_or_from_a_daemon_with_no_machine_proof() {
+    let (evidence, _) =
+        evidence_for_a_caller_on(DAEMON_CORE_NODE, Some(b"machine of the daemon")).await;
+    assert!(evidence.is_none(), "the caller is on the machine");
+
+    let (evidence, _) = evidence_for_a_caller_on(REMOTE_CORE_NODE, None).await;
+    assert!(evidence.is_none(), "the daemon has no machine proof");
 }

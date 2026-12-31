@@ -54,6 +54,13 @@ impl Message {
         self.0.turn()
     }
 
+    /// The evidence of the daemon that gave the message, for the response of
+    /// a daemon to a call that carries a machine proof; `None` on every other
+    /// message.
+    pub fn into_evidence(self) -> Option<pmi::ResponseEvidence> {
+        self.0.into_evidence()
+    }
+
     /// The address of the sender as a producer of `target`: with the endpoint
     /// that it answers or publishes at when `target` is a contract.
     pub(crate) fn producer_of(

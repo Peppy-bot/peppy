@@ -986,7 +986,7 @@ impl MessengerBackend for HonezAdapter {
         // vs Probe), and the proof of a signed call. The producer refuses
         // queries with no attachment, so a caller without one sees
         // ServiceUnreachable instead of a request misclassified as a default.
-        let attachment = HonezWireFormat::service_get_selector_attachment(
+        let (attachment, sent) = HonezWireFormat::service_get_selector_attachment(
             sender,
             open.namespace(),
             &selector,
@@ -1056,8 +1056,8 @@ impl MessengerBackend for HonezAdapter {
                 let attachment_bytes = sample
                     .attachment()
                     .map_or_default(|z| z.to_bytes());
-                let reply_kind = match ServiceReplyAttachment::decode(attachment_bytes.as_ref()) {
-                    Ok(a) => a.kind,
+                let attachment = match ServiceReplyAttachment::decode(attachment_bytes.as_ref()) {
+                    Ok(attachment) => attachment,
                     Err(err) => {
                         tracing::error!(%key_expr, %err, "dropping service reply with malformed attachment");
                         return;
@@ -1065,7 +1065,8 @@ impl MessengerBackend for HonezAdapter {
                 };
                 match TopicMessage::from_zbytes(key_expr, zbytes) {
                     Ok(message) => {
-                        let _ = tx.try_send(ServiceReply::new(message, reply_kind));
+                        let reply = ServiceReply::received(message, attachment, sent.as_deref());
+                        let _ = tx.try_send(reply);
                     }
                     Err(err) => {
                         tracing::error!(%key_expr, %err, "failed to parse service reply keyexpr");

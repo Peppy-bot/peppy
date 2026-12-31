@@ -39,7 +39,7 @@ For action goals on the daemon, only the **original goal sender** may cancel a g
 ## Limits
 
 - **Same-user process nodes**: Native (non-container) nodes run as the same Unix user as the daemon and CLI, so OS permissions alone do not stop a native node from reading other local key files. [Container nodes](/advanced_guides/containers/#what-a-container-node-sees-of-the-data-root) cannot see the Peppy data root and only see their own key file.
-- **Replies are unsigned**: Daemon responses are not signed; an attacker on the network could spoof replies.
+- **Few replies are signed**: a daemon signs only its response to a [call of another machine](#the-peer-that-gave-a-response). Its other responses, its acknowledgements and its error replies are not signed. The `peppy` CLI, the daemons and the generated code do not check the signature of a response, so an attacker on the network could spoof the replies that they read.
 - **Leases stay cooperative**: Robot driver nodes do not verify leases themselves; signatures enforce who may talk to the daemon, not who may talk directly to a robot node.
 
 ## Machines of a federation
@@ -60,3 +60,34 @@ Important rules:
 - A launch coordinator only accepts a remote instance's call as that instance if the launch actually placed it on that machine.
 - Platform certificates identify a project peer rather than a specific core node name, and removed peers stay trusted until their certificate expires.
 - Federated machines must keep their wall clocks synchronized within **30 seconds**.
+
+## The peer that gave a response
+
+A service that reads the daemons of a project, such as the bridge of the Peppy Platform, must know which enrolled peer each daemon runs on. No name tells it: a peer can give any core node name and any host name, two certificates can share a Common Name, and the ID of a peer is public to its project. The **key of the certificate** tells it. The platform keeps the certificate request of each peer, and every certificate of that peer holds the key of that request.
+
+A daemon with a machine certificate signs its response to each cross-machine call. The signature uses its boot key and covers the signature of the call, the key expression of the reply (service, core node and boot ID) and the payload. The response also carries the boot statement and the certificate chain of the daemon.
+
+**How a service identifies the daemon:**
+
+1. Take the ID and the certificate request of each peer that the project trusts now, and build an `EnrolledPeers` (crate `peppy-machine-proof`) from them. Leave out the revoked peers.
+2. List the live daemons by their presence. Each entry gives a core node name and a boot ID.
+3. Call each daemon with `peppylib::core_node::transport::poll_with_evidence`, on a handle that signs its calls with a machine proof. It returns the response and its evidence.
+4. Pass the evidence, the CA of the project and the current time to `EnrolledPeers::identify`. It returns the peer ID, the core node and the boot ID of the daemon that gave the response. Attribute the response to **that** peer, never to the peer that the call was meant for.
+
+**How long the evidence is good:**
+
+- It proves one response to one call. Another response, even to an identical call, needs its own evidence.
+- It proves one boot. After a restart, the daemon has a new boot ID and a new key, and its responses prove the same peer again. The evidence of the earlier boot proves nothing about the new one.
+- The certificate of the peer must be valid at the time of the check. A daemon presents the certificate that it read at its start, so a daemon that runs past the expiry of that certificate has no identity until it restarts, even when `peer.crt` is renewed.
+- A revoked peer keeps a certificate that verifies until it expires, so build `EnrolledPeers` again when the peers of the project change.
+
+**When the identity is unavailable**, `identify` returns the reason and no peer. Show the daemon with no peer, and never fall back to a name. A daemon that refuses the call or does not answer gives no response, so it has no identity either.
+
+| Reason | Cause |
+| --- | --- |
+| `NoEvidence` | The Peppy version of the daemon signs no response, or signs it in a format that the version of the service does not read, or the call carried no machine proof. |
+| `MachineProof` | The certificate comes from another CA or is expired, or the boot statement names another namespace, core node or boot. |
+| `NotADaemon` | A client of the daemon signed the response, not the daemon. |
+| `Signature` | The key of the daemon did not sign this response to this call. |
+| `NotEnrolled` | The certificate is valid, but its key belongs to no peer in `EnrolledPeers`. |
+| `SharedKey` | Several peers in `EnrolledPeers` have the same key. |

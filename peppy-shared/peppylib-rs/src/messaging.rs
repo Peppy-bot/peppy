@@ -63,7 +63,7 @@ pub use config::runtime::{BoundMember, CopyTag, EndpointRef, ProducerRef};
 pub use pmi::{
     ActionWireSender, ClientPresence, ContractIdentifier, CoreNodePresence, Failure, FeedbackBound,
     FeedbackBuffer, LivelinessEvent, LivelinessToken, LivelinessWatch, NodeIdentifier,
-    SenderTarget, SenderTargetError, ServedTarget, TopicBuffer,
+    ResponseEvidence, SenderTarget, SenderTargetError, ServedTarget, TopicBuffer,
 };
 // The name of a failure kind, which a [`Failure`] holds. Generated code
 // builds it from the kinds its member declares, and a generated crate
@@ -122,7 +122,9 @@ pub(crate) const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(2);
 pub struct MessengerHandle {
     messenger: Arc<Mutex<Messenger>>,
     client_presence: Arc<ClientPresenceTokens>,
-    /// Signs each user request that this handle sends to a daemon.
+    /// Signs each user request that this handle sends to a daemon, and each
+    /// response that an endpoint of this handle gives to a call that carries a
+    /// machine proof.
     call_signer: Option<Arc<CallSigner>>,
     /// Verifies the sender of each call that an endpoint of this handle
     /// receives, before its handler reads it.
@@ -505,7 +507,9 @@ impl MessengerHandle {
 
     /// This handle, signing with `signer` each user request that it sends to
     /// a daemon: a raw service or action of a daemon, or a member of a daemon
-    /// interface. The daemon refuses such a call without a signature.
+    /// interface. The daemon refuses such a call without a signature. The
+    /// endpoints of this handle sign their response to each call that carries
+    /// a machine proof, which is how a daemon proves itself to its caller.
     #[must_use]
     pub fn signing_calls_with(mut self, signer: CallSigner) -> Self {
         self.call_signer = Some(Arc::new(signer));
@@ -772,6 +776,7 @@ impl MessengerHandle {
             Arc::clone(&self.messenger),
             queryable,
             self.call_check.clone(),
+            self.call_signer.clone(),
         ))
     }
 

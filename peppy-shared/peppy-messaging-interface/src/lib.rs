@@ -22,6 +22,7 @@ mod honez_config;
 #[cfg(feature = "honez")]
 mod honezd;
 mod probe;
+mod response_proof;
 mod router_id;
 mod subscription_buffer;
 mod topic_stats;
@@ -33,9 +34,9 @@ mod wire;
 /// callers that drive pmi's session constructors (e.g. peppylib) can name it
 /// through pmi alone.
 pub use call_proof::{
-    CallProof, CallProofDecodeError, CallReceiver, CallSigner, CallSigning, ClientCredential,
-    ClientKey, ClientPublicKey, CredentialError, NONCE_LEN, PUBLIC_KEY_LEN, SIGNATURE_LEN,
-    SignedCall, unix_millis,
+    CallProof, CallReceiver, CallSigner, CallSigning, ClientCredential, ClientKey, ClientPublicKey,
+    CredentialError, NONCE_LEN, PUBLIC_KEY_LEN, ProofDecodeError, SIGNATURE_LEN, SignedCall,
+    unix_millis,
 };
 pub use config::namespace::Namespace;
 /// The full `(core_node, instance_id)` producer wire address taken by the
@@ -45,6 +46,9 @@ pub use config::runtime::ProducerRef;
 pub use error::Error as PeppyMessagingInterfaceError;
 pub use failure::{Failure, FailureDecodeError};
 pub use probe::{MAX_PROBE_REPLY_SIZE, build_sized_probe_request};
+/// How a daemon signs its response to a call of another machine, and what the
+/// caller gets to verify it.
+pub use response_proof::{ResponseEvidence, ResponseSigning};
 /// The stable transport identity every peppy-rendered router config pins.
 /// Ungated: it is pure lexical parsing, so a caller can mint and persist one
 /// without pulling in the honez transport.

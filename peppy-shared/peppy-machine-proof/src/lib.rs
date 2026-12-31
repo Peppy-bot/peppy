@@ -89,6 +89,52 @@
 //!
 //! The daemon also checks the time of each call, so the clock of the service
 //! stays within 30 seconds of the clocks of the machines that it calls.
+//!
+//! # The peer that a daemon runs on
+//!
+//! A daemon with a machine certificate signs its response to each call that
+//! carries a machine proof, and its own proof rides beside the signature. A
+//! service that knows the enrolled peers of the project joins such a response
+//! to the peer that gave it:
+//!
+//! ```
+//! use peppy_machine_proof::{
+//!     EnrolledPeers, MachineTrust, PeerKey, PeerKeyError, UnidentifiedDaemon, VerifiedDaemon,
+//! };
+//! use pmi::ResponseEvidence;
+//! use std::time::SystemTime;
+//!
+//! /// The id and the PEM certificate request of each peer that the project
+//! /// trusts now, without the revoked ones.
+//! fn enrolled_peers(peers: &[(String, String)]) -> Result<EnrolledPeers, PeerKeyError> {
+//!     let keys = peers
+//!         .iter()
+//!         .map(|(id, request)| Ok((id.clone(), PeerKey::of_certificate_request(request)?)));
+//!     Ok(EnrolledPeers::new(keys.collect::<Result<Vec<_>, _>>()?))
+//! }
+//!
+//! fn daemon_of_the_response(
+//!     evidence: Option<&ResponseEvidence>,
+//!     peers: &EnrolledPeers,
+//!     project_ca: &MachineTrust,
+//! ) -> Result<VerifiedDaemon, UnidentifiedDaemon> {
+//!     peers.identify(project_ca, evidence, SystemTime::now())
+//! }
+//! ```
+//!
+//! `peppylib::core_node::transport::poll_with_evidence` gives the response of
+//! one boot of a daemon with its evidence.
+//!
+//! - **What joins them.** The key of the certificate alone. The certificates
+//!   of a peer, the first and each renewed one, hold the key of the request
+//!   that it enrolled with. A core node name, a host name, the common name of
+//!   a certificate and the id of a peer are text that any peer of the project
+//!   can give.
+//! - **How long it is good.** The evidence proves one response to one call, by
+//!   one boot. It is good while the certificate is valid: a daemon presents
+//!   the certificate that it read at its start.
+//! - **No identity.** [`UnidentifiedDaemon`] says why. The response then
+//!   belongs to no known peer, whatever name it gives.
 
 #![forbid(unsafe_code)]
 
@@ -108,8 +154,13 @@ use std::path::Path;
 use std::time::SystemTime;
 use webpki::{EndEntityCert, KeyUsage};
 
+mod enrolled_peers;
 #[cfg(feature = "test-support")]
 pub mod test_support;
+
+pub use enrolled_peers::{
+    EnrolledPeers, PeerKey, PeerKeyError, UnidentifiedDaemon, VerifiedDaemon,
+};
 
 /// The context that starts the signed bytes of a boot statement.
 const BOOT_STATEMENT_CONTEXT: &[u8] = b"peppy/boot-statement/v1";
@@ -235,7 +286,15 @@ impl MachineTrust {
         sender: ClaimedSender<'_>,
         now: SystemTime,
     ) -> Result<ProvenKey, MachineProofError> {
-        let proof = MachineProof::decode(proof)?;
+        self.verify_decoded(&MachineProof::decode(proof)?, sender, now)
+    }
+
+    fn verify_decoded(
+        &self,
+        proof: &MachineProof,
+        sender: ClaimedSender<'_>,
+        now: SystemTime,
+    ) -> Result<ProvenKey, MachineProofError> {
         let boot = &proof.boot;
         expect_name("the namespace", &boot.namespace, sender.namespace)?;
         expect_name("the core node", &boot.core_node, sender.core_node)?;
@@ -263,6 +322,7 @@ impl MachineTrust {
         }
         let endorsement = proof
             .endorsement
+            .as_ref()
             .filter(|endorsement| endorsement.client == sender.instance_id)
             .ok_or_else(|| MachineProofError::NoEndorsement(sender.instance_id.to_owned()))?;
         if !boot

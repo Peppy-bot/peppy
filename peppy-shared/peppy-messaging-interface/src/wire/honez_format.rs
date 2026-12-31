@@ -7,7 +7,8 @@
 //! different wire form (MQTT, DDS, etc.), add a sibling module rather than
 //! diverging this one.
 
-use crate::call_proof::{CallProof, CallProofDecodeError, SignedCall};
+use crate::call_proof::{CallProof, ProofDecodeError, SignedCall};
+use crate::response_proof::{ResponseProof, SentCall};
 use crate::types::{ClientPresence, CoreNodePresence, Payload, PresenceScope};
 use crate::wire::{
     ActionWireReceiver, ActionWireSender, Segment, SenderTarget, ServiceKind, ServiceWireReceiver,
@@ -311,14 +312,16 @@ impl HonezWireFormat {
     /// kind (`UserRequest` vs Probe) so probes can be discriminated from real
     /// requests without smuggling sentinels through the payload, and the
     /// proof of a call that `sender` signs: its signature covers `namespace`,
-    /// `selector`, `kind` and `payload`.
+    /// `selector`, `kind` and `payload`. A signed call comes back beside its
+    /// attachment, for the proofs of its responses; its box keeps the future
+    /// of a call small.
     pub(crate) fn service_get_selector_attachment(
         sender: &ServiceWireSender,
         namespace: &str,
         selector: &str,
         kind: ServiceQueryKind,
         payload: &Payload,
-    ) -> bytes::Bytes {
+    ) -> (bytes::Bytes, Option<Box<SentCall>>) {
         let proof = sender.signing().map(|signing| {
             signing.prove(&SignedCall {
                 namespace,
@@ -327,7 +330,10 @@ impl HonezWireFormat {
                 payload: payload.as_bytes().as_ref(),
             })
         });
-        ServiceQueryAttachment { kind, proof }.encode()
+        let sent = proof
+            .as_ref()
+            .map(|proof| Box::new(SentCall::of(namespace, proof)));
+        (ServiceQueryAttachment { kind, proof }.encode(), sent)
     }
 
     // ─── Actions ──────────────────────────────────────────────────────────
@@ -838,13 +844,18 @@ impl ServiceReplyKind {
 /// Reply attachment carrying the [`ServiceReplyKind`]. Mandatory on every
 /// service reply.
 ///
-/// Wire layout: `[0x01 magic][kind u8]`, 2 bytes total. The failure of a
-/// [`ServiceReplyKind::Failure`] rides in the reply payload (variable length
-/// stays out of the attachment lane), keeping this attachment compact and
-/// fixed-size.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Wire layout:
+/// - byte 0: magic + version, `0x01`.
+/// - byte 1: kind discriminator (see [`ServiceReplyKind::as_byte`]).
+/// - the bytes after it, when the daemon signs its response: its
+///   [`ResponseProof`]. A reply whose proof does not decode is a reply with
+///   no proof, since most callers do not read it.
+///
+/// The failure of a [`ServiceReplyKind::Failure`] rides in the reply payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ServiceReplyAttachment {
     pub(crate) kind: ServiceReplyKind,
+    pub(crate) proof: Option<ResponseProof>,
 }
 
 impl ServiceReplyAttachment {
@@ -853,14 +864,20 @@ impl ServiceReplyAttachment {
     const RESPONSE: [u8; 2] = [Self::MAGIC_V1, ServiceReplyKind::Response.as_byte()];
     const FAILURE: [u8; 2] = [Self::MAGIC_V1, ServiceReplyKind::Failure.as_byte()];
 
-    /// The attachment of a reply: one of three fixed pairs of bytes, which
-    /// need no allocation.
-    pub(crate) fn encode(self) -> bytes::Bytes {
-        bytes::Bytes::from_static(match self.kind {
+    pub(crate) fn encode(&self) -> bytes::Bytes {
+        let kind = match self.kind {
             ServiceReplyKind::Ack => &Self::ACK,
             ServiceReplyKind::Response => &Self::RESPONSE,
             ServiceReplyKind::Failure => &Self::FAILURE,
-        })
+        };
+        let Some(proof) = &self.proof else {
+            // An unsigned reply has one of three fixed attachments, which need
+            // no allocation.
+            return bytes::Bytes::from_static(kind);
+        };
+        let mut bytes = kind.to_vec();
+        proof.encode_into(&mut bytes);
+        bytes::Bytes::from(bytes)
     }
 
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, HonezWireParseError> {
@@ -878,7 +895,15 @@ impl ServiceReplyAttachment {
             .ok_or(HonezWireParseError::TruncatedServiceReplyAttachment)?;
         let kind = ServiceReplyKind::from_byte(kind_byte)
             .ok_or(HonezWireParseError::UnknownServiceReplyKind(kind_byte))?;
-        Ok(Self { kind })
+        let proof = match &bytes[2..] {
+            [] => None,
+            proof => ResponseProof::decode(proof)
+                .inspect_err(|error| {
+                    tracing::warn!(%error, "a service reply has no readable evidence of its daemon");
+                })
+                .ok(),
+        };
+        Ok(Self { kind, proof })
     }
 }
 
@@ -941,7 +966,7 @@ pub(crate) enum HonezWireParseError {
     TruncatedServiceQueryAttachment,
     UnknownServiceQueryKind(u8),
     /// The proof of the call after the query kind does not decode.
-    CallProof(CallProofDecodeError),
+    CallProof(ProofDecodeError),
     /// Service reply arrived with no attachment. Treated as a malformed
     /// reply and dropped: the consumer's poll loop ignores it and the
     /// usual timeout / unreachable path applies.

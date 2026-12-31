@@ -25,6 +25,24 @@ pub struct MachineFiles {
     pub trust_anchor: std::path::PathBuf,
 }
 
+impl MachineFiles {
+    /// The certificate request of the machine, PEM: the public key that every
+    /// certificate of the machine holds.
+    pub fn certificate_request_pem(&self) -> String {
+        rcgen::CertificateParams::new(Vec::<String>::new())
+            .expect("no names")
+            .serialize_request(&self.key())
+            .expect("a certificate request")
+            .pem()
+            .expect("the request in PEM")
+    }
+
+    fn key(&self) -> rcgen::KeyPair {
+        let pem = std::fs::read_to_string(&self.private_key).expect("read the machine key");
+        rcgen::KeyPair::from_pem(&pem).expect("the machine key parses")
+    }
+}
+
 impl TestMachineCa {
     /// A root CA named `name`.
     pub fn root(name: &str) -> Self {
@@ -60,6 +78,18 @@ impl TestMachineCa {
     /// A leaf for client authentication whose common name is `common_name`,
     /// valid from `not_before` to `not_after` (unix seconds), and its key, PEM.
     pub fn leaf_pem(&self, common_name: &str, not_before: i64, not_after: i64) -> (String, String) {
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
+        let leaf = self.leaf_of_key(&key, common_name, not_before, not_after);
+        (leaf, key.serialize_pem())
+    }
+
+    fn leaf_of_key(
+        &self,
+        key: &rcgen::KeyPair,
+        common_name: &str,
+        not_before: i64,
+        not_after: i64,
+    ) -> String {
         let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("no names");
         params
             .distinguished_name
@@ -69,9 +99,7 @@ impl TestMachineCa {
             time::OffsetDateTime::from_unix_timestamp(not_before).expect("a date in range");
         params.not_after =
             time::OffsetDateTime::from_unix_timestamp(not_after).expect("a date in range");
-        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
-        let leaf = params.signed_by(&key, &self.issuer).expect("a leaf");
-        (leaf.pem(), key.serialize_pem())
+        params.signed_by(key, &self.issuer).expect("a leaf").pem()
     }
 
     /// The certificates above a leaf of this CA, nearest first, PEM.
@@ -96,6 +124,14 @@ impl TestMachineCa {
         std::fs::write(&files.private_key, key).expect("write the machine key");
         std::fs::write(&files.trust_anchor, self.trust_anchor_pem()).expect("write the CA");
         files
+    }
+
+    /// Writes a new certificate for the key of `machine`, valid up to
+    /// `not_after` (unix seconds), over its certificate, as a renewal does.
+    pub fn renew_machine(&self, machine: &MachineFiles, common_name: &str, not_after: i64) {
+        let leaf = self.leaf_of_key(&machine.key(), common_name, ISSUED_AT, not_after);
+        std::fs::write(&machine.certificate, format!("{leaf}{}", self.chain_pem()))
+            .expect("write the renewed certificate");
     }
 }
 
