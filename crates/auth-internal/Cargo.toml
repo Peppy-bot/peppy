@@ -14,9 +14,10 @@ jiff = { workspace = true, features = ["serde"] }
 config = { workspace = true, features = ["atomic_write"] }
 daemon-config = { workspace = true }
 json5-pretty = { workspace = true }
+peppy-machine-proof = { workspace = true }
 pmi = { workspace = true, features = ["honez"] }
 # Mints the peer's key pair and certificate signing request, with `ring`, the
-# crate that signs the machine proofs below.
+# crate that signs the machine proofs.
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 secrecy = "0.10"
 serde = { version = "1", features = ["derive"] }
@@ -27,17 +28,8 @@ tracing = "0.1"
 ureq = { version = "3.1", features = ["platform-verifier"] }
 url = "2"
 # Reads the validity of the peer's leaf certificate, which the renewal is
-# scheduled from, and the common name of a machine certificate.
+# scheduled from.
 x509-parser = "0.18"
-# The machine proofs (`machine_proof`): the boot statement signed with the key
-# of the machine certificate, and the check of a certificate chain of another
-# machine against the CA of this one. All three are in the build already
-# (honez's links, the platform verifier of `ureq`).
-ring = "0.17"
-rustls-pki-types = "1"
-rustls-webpki = { version = "0.103", default-features = false, features = ["ring", "std"] }
-base64 = "0.23"
-bytes = "1"
 # Only for the `test-support` fixtures, which mint a leaf with set dates.
 time = { version = "0.3", optional = true }
 
@@ -45,7 +37,7 @@ time = { version = "0.3", optional = true }
 # Test-only fixtures (`test_support` module) for downstream crates' tests;
 # this crate's own tests see the module via `cfg(test)` instead. The
 # `x509-parser` feature of rcgen reads back the CSR of an enrollment request.
-test-support = ["dep:time", "rcgen/x509-parser"]
+test-support = ["dep:time", "rcgen/x509-parser", "peppy-machine-proof/test-support"]
 
 [dev-dependencies]
 # Self-reference so the integration tests of this crate see `test_support`,

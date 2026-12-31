@@ -1,6 +1,7 @@
 use super::*;
 use common::{new_test_data_dir, start_peer};
 use config::node::{QoSProfile, TopicRetention};
+use peppy_machine_proof::test_support::TestMachineCa;
 use peppylib::messaging::TopicMessenger;
 use peppylib::testing::EphemeralRouter;
 use pmi::{MessengerBackend, SenderTarget, TopicBuffer, TopicWireReceiver, TopicWireSender};
@@ -36,7 +37,7 @@ async fn acquire(writer: &OnDemand, robot: &StartedCoreNode, attempt: u64) -> Tu
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_delayed_command_is_refused_after_the_device_daemon_restarts() {
     let router = EphemeralRouter::start().await.expect("a router");
-    let ca = Arc::new(auth::test_support::TestMachineCa::root("the federation"));
+    let ca = Arc::new(TestMachineCa::root("the federation"));
     let robot_root = new_test_data_dir();
     let cloud_root = new_test_data_dir();
     let cloud = start_peer(&router, CLOUD, &ca, &cloud_root).await;

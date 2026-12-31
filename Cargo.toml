@@ -64,6 +64,7 @@ build-helpers = { path = "peppy-shared/build-helpers" }
 peppy-mcp-catalog = { path = "peppy-shared/peppy-mcp-catalog" }
 peppy-mcp-runtime = { path = "peppy-shared/peppy-mcp-runtime" }
 peppy-codec = { path = "peppy-shared/peppy-codec" }
+peppy-machine-proof = { path = "peppy-shared/peppy-machine-proof" }
 
 # Internal workspace crates (members under `crates/`). Centralized here so each
 # member references them with `{ workspace = true }` instead of repeating a

@@ -21,6 +21,7 @@ core-node = { workspace = true }
 core-node-api = { workspace = true }
 log-export = { workspace = true, optional = true }
 node-stack = { workspace = true }
+peppy-machine-proof = { workspace = true, optional = true }
 latency-report = { workspace = true }
 # `peppy mcp serve`, the built-in MCP server.
 mcp-server = { workspace = true }
@@ -98,10 +99,12 @@ default = []
 # feature so a release build doesn't carry them.
 test-support = [
     "dep:log-export",
+    "dep:peppy-machine-proof",
     "config/fingerprint_test_helpers",
     "core-node/test-support",
     "node-stack/test-support",
     "auth/test-support",
+    "peppy-machine-proof/test-support",
     "daemon-config/test-support",
 ]
 # Docker black-box coverage for two daemons sharing one real honezd. Opting in
@@ -129,7 +132,7 @@ log-export = { workspace = true, features = ["test-support"] }
 loopback-test-support = { workspace = true }
 # The test CA that gives each daemon of the multi-daemon e2e its machine
 # certificate.
-auth = { workspace = true, features = ["test-support"] }
+peppy-machine-proof = { workspace = true, features = ["test-support"] }
 # The readers of the log file format, for the same tests.
 node-stack = { workspace = true, features = ["test-support"] }
 # The full-stack MCP e2e generates the exposure node's peppygen out-of-band

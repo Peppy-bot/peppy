@@ -11,7 +11,7 @@
 //! * `chain.crt`: the leaf's issuing chain, the issuer of the peer and then
 //!   the project CA. The daemon gives it with the leaf to the daemons of the
 //!   other machines of the project, which check the leaf against their own
-//!   `ca.crt` through it ([`crate::machine_proof`]).
+//!   `ca.crt` through it ([`Enrollment::machine_certificate`]).
 //! * `honezd.platform.json5`: the peer config the platform rendered, kept for
 //!   inspection only. The daemon renders its own config from the document.
 //!
@@ -28,6 +28,9 @@ use std::path::{Path, PathBuf};
 
 use config::namespace::Namespace;
 use daemon_config::consts::PeppyDirs;
+use peppy_machine_proof::{
+    CaKind, MachineCertificate, MachineIdentity, MachineProofError, MachineTrust,
+};
 use pmi::{ConnectIdentity, HonezEndpoint, HonezNetProtocol, RouterId, TlsConfig};
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
@@ -260,6 +263,20 @@ impl Enrollment {
                 private_key: self.peer_key.clone(),
             },
         )
+    }
+
+    /// The certificate that proves this machine to the daemons of the other
+    /// machines of the project, and the CA of the project, which this daemon
+    /// checks them against.
+    pub fn machine_certificate(
+        &self,
+    ) -> std::result::Result<MachineCertificate, MachineProofError> {
+        let identity = MachineIdentity::read(
+            &[&self.peer_certificate, &self.issuer_chain],
+            &self.peer_key,
+        )?;
+        let trust = MachineTrust::read(&self.trust_anchor, CaKind::Platform)?;
+        Ok(MachineCertificate::new(identity, trust))
     }
 }
 
@@ -536,8 +553,11 @@ mod tests {
     use crate::client::PeerStatus;
     use crate::storage::secret;
     use crate::test_support::{
-        EXPIRES_AT, ISSUED_AT, PROJECT, ROUTER_HOSTS, ZID, leaf_pem, router_endpoints, router_peer,
+        EXPIRES_AT, ISSUED_AT, PROJECT, ROUTER_HOSTS, ZID, enrollment_document, leaf_pem,
+        router_endpoints, router_peer, write_enrollment,
     };
+    use peppy_machine_proof::{ClaimedSender, ProvenKey};
+    use std::time::{Duration, SystemTime};
 
     const KEY_PEM: &str = "-----BEGIN PRIVATE KEY-----\nkey\n-----END PRIVATE KEY-----\n";
     const DAY: i64 = 24 * 60 * 60;
@@ -1019,6 +1039,43 @@ mod tests {
 
         assert!(err.to_string().contains(PEER_CERTIFICATE_FILE), "{err}");
         assert!(err.to_string().contains("peppy platform enroll"), "{err}");
+    }
+
+    #[test]
+    fn an_enrolled_machine_proves_itself_to_the_machines_of_its_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = PeppyDirs::new(dir.path());
+        write_enrollment(&dirs, enrollment_document());
+        let machine = load(&dirs)
+            .unwrap()
+            .expect("the machine is enrolled")
+            .machine_certificate()
+            .unwrap();
+        let boot_key = pmi::ClientKey::generate().public_key();
+        let credential =
+            machine
+                .identity()
+                .boot_credential(PROJECT, "cn-arm", "calm-heron-5678", &boot_key);
+
+        let proven = machine
+            .trust()
+            .verify(
+                &credential.daemon_proof(),
+                ClaimedSender {
+                    namespace: PROJECT,
+                    core_node: "cn-arm",
+                    instance_id: "calm-heron-5678",
+                },
+                SystemTime::UNIX_EPOCH + Duration::from_secs(ISSUED_AT.unsigned_abs() + 1),
+            )
+            .unwrap();
+        assert_eq!(
+            proven,
+            ProvenKey {
+                key: boot_key,
+                is_daemon: true
+            }
+        );
     }
 
     #[test]

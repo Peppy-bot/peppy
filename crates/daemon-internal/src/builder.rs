@@ -8,11 +8,11 @@ use crate::error::{Error, Result};
 use crate::log_export::LogExport;
 use crate::messaging_engine::MessagingEngine;
 use crate::state::DaemonState;
-use auth::machine_proof::MachineCertificate;
 use auth::{Enrollment, FederationIdentity};
 use config::namespace::Namespace;
 use daemon_config::consts::PeppyDirs;
 use daemon_config::peppy_config::{MachineCertificatePaths, PeppyConfig};
+use peppy_machine_proof::MachineCertificate;
 use pmi::Messenger;
 use pmi::MessengerAdapter;
 use pmi::MockAdapter;
@@ -467,14 +467,12 @@ pub(crate) fn machine_certificate_of(
                 "could not read the machine_certificate of the peppy config: {error}"
             ))
         })?,
-        (None, Some(enrollment)) => {
-            MachineCertificate::of_enrollment(enrollment).map_err(|error| {
-                Error::ExecutionFailed(format!(
-                    "could not read the platform certificate of this machine: {error}; {}",
-                    auth::enrollment::unreadable_remedy(dirs)
-                ))
-            })?
-        }
+        (None, Some(enrollment)) => enrollment.machine_certificate().map_err(|error| {
+            Error::ExecutionFailed(format!(
+                "could not read the platform certificate of this machine: {error}; {}",
+                auth::enrollment::unreadable_remedy(dirs)
+            ))
+        })?,
         (None, None) => return Ok(None),
     };
     Ok(Some(certificate))

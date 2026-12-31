@@ -208,7 +208,7 @@ pub struct CoreNodeConfig {
     /// machine to the daemons of the other machines of a federation and
     /// gives the CA that the daemon checks their calls against. `None`: the
     /// daemon takes no call of another machine.
-    pub machine_certificate: Option<auth::machine_proof::MachineCertificate>,
+    pub machine_certificate: Option<peppy_machine_proof::MachineCertificate>,
     /// The values of the launch variables this daemon holds by name
     /// (`launch_variables_from_environment`), read once at its start. An
     /// instance it runs gets each one that it takes and that its launch

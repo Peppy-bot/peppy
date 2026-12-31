@@ -16,13 +16,13 @@
 //! clock of this daemon; and the nonce, which no call repeats within that
 //! window.
 
-use auth::machine_proof::{BootCredential, ClaimedSender, MachineCertificate};
 use config::failure_kind::PeppyFailureKind;
 use core_node_api::names::COMMAND_LINE_INSTANCE_ID;
 use daemon_config::consts::PeppyDirs;
 use daemon_config::fs_perms::restrict_dir;
 use node_stack::NodeStack;
 use parking_lot::Mutex;
+use peppy_machine_proof::{BootCredential, ClaimedSender, MachineCertificate};
 use peppylib::messaging::{CallCheck, CallerKind, ReceivedCall, VerifiedCaller};
 use pmi::{
     CallProof, CallSigner, ClientCredential, ClientKey, ClientPublicKey, Failure, NONCE_LEN,
@@ -95,7 +95,7 @@ impl DaemonKeys {
     ) -> Self {
         let boot_key = ClientKey::generate();
         let machine = machine.map(|certificate| {
-            let credential = certificate.boot_credential(
+            let credential = certificate.identity().boot_credential(
                 namespace,
                 core_node,
                 boot_instance_id,

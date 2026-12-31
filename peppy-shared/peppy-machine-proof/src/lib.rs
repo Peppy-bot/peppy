@@ -1,14 +1,14 @@
 //! The proof of a key to the daemons of the other machines of a federation.
 //!
 //! A machine proves its identity with a certificate of a CA and the private
-//! key of that certificate, its [`MachineCertificate`]: the platform
-//! certificate of its enrollment, or a certificate that the operator of an
-//! operator-run router gives. At each boot its daemon signs a boot statement
-//! with that key: the namespace, the core node, the instance id of the boot
-//! and the public key of the boot. With the certificate chain, the statement
-//! is the [`BootCredential`] of the daemon. The daemon then endorses, with the
-//! key of its boot, the key of each client that it gives a key to: the
-//! command line and each instance that it starts.
+//! key of that certificate, its [`MachineIdentity`]: the platform certificate
+//! of its enrollment, or a certificate that the operator of an operator-run
+//! router gives. At each boot its daemon signs a boot statement with that key:
+//! the namespace, the core node, the instance id of the boot and the public
+//! key of the boot. With the certificate chain, the statement is the
+//! [`BootCredential`] of the daemon. The daemon then endorses, with the key of
+//! its boot, the key of each client that it gives a key to: the command line
+//! and each instance that it starts.
 //!
 //! A call to the daemon of another machine carries the machine proof of the
 //! key of its sender: the boot credential, and the endorsement of the key
@@ -22,6 +22,75 @@
 //! common name. A platform certificate names a peer of the project, not a
 //! core node, so a machine of the project can give the core node name of
 //! another machine of the project.
+//!
+//! # Signing calls without a daemon
+//!
+//! A service that runs no daemon, such as the bridge of a project of the
+//! platform, takes the place of one: it makes a boot key, signs its boot
+//! credential with its own certificate, and endorses the key that it signs its
+//! calls with.
+//!
+//! ```
+//! use peppy_machine_proof::{MachineIdentity, MachineProofError};
+//! use pmi::{CallSigner, ClientCredential, ClientKey, Namespace};
+//! use std::path::Path;
+//!
+//! const CORE_NODE: &str = "project_bridge";
+//! const INSTANCE_ID: &str = "bridge_inst";
+//!
+//! fn signer_of_the_bridge(
+//!     certificate: &Path,
+//!     private_key: &Path,
+//!     project: &Namespace,
+//! ) -> Result<CallSigner, MachineProofError> {
+//!     let identity = MachineIdentity::read(&[certificate], private_key)?;
+//!     let boot_key = ClientKey::generate();
+//!     let credential = identity.boot_credential(
+//!         project.as_str(),
+//!         CORE_NODE,
+//!         "bridge_boot",
+//!         &boot_key.public_key(),
+//!     );
+//!     let key = ClientKey::generate();
+//!     let proof = credential.client_proof(INSTANCE_ID, &key.public_key(), &boot_key);
+//!     Ok(ClientCredential::new(key, Some(proof)).into_signer())
+//! }
+//! ```
+//!
+//! `peppylib::MessengerHandle::signing_calls_with` takes the signer, and the
+//! handle then attaches the proof to each call that it sends to a daemon.
+//!
+//! - **Certificate.** The files hold PEM certificates: the leaf, which is for
+//!   client authentication, then each issuer between it and the CA that the
+//!   daemons trust. A daemon of an enrolled machine trusts the CA of its
+//!   project. The private key of the leaf is one PEM block of PKCS#8
+//!   (`PRIVATE KEY`). It stays in the [`MachineIdentity`], and no proof holds
+//!   it.
+//! - **Namespace.** The routing namespace of the project, which is the
+//!   namespace of the session that sends the calls and of the daemons that
+//!   receive them.
+//! - **Sender.** Each call gives the core node of the credential and the
+//!   client that the proof endorses as its sender. The core node is a name
+//!   that no machine of the federation has: a daemon looks for a call that
+//!   gives its own core node among its own clients. The client has another
+//!   name than the instance id of the credential: that id stands for the boot
+//!   key, so a daemon refuses the signature of any other key under it.
+//! - **Kind of the sender.** A daemon takes an endorsed client as an instance
+//!   of a node: it answers its reads, and refuses the raw calls that change
+//!   the stack, a node, a repository or a launch. It is not read-only: as each
+//!   instance, it can store and remove the keys of the datastore that no other
+//!   instance owns. A call signed with the boot key itself
+//!   ([`BootCredential::daemon_proof`]) comes from a daemon, and a client
+//!   named `peppy-cli` is the command line of its machine: a daemon refuses no
+//!   raw call of these two, so a service that only reads is neither.
+//! - **Boot key.** A new [`ClientKey::generate`] for each boot credential,
+//!   kept in memory alone. The credential is good while the leaf is valid: a
+//!   renewed leaf needs a new credential.
+//!
+//! The daemon also checks the time of each call, so the clock of the service
+//! stays within 30 seconds of the clocks of the machines that it calls.
+
+#![forbid(unsafe_code)]
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -39,7 +108,8 @@ use std::path::Path;
 use std::time::SystemTime;
 use webpki::{EndEntityCert, KeyUsage};
 
-use crate::enrollment::Enrollment;
+#[cfg(feature = "test-support")]
+pub mod test_support;
 
 /// The context that starts the signed bytes of a boot statement.
 const BOOT_STATEMENT_CONTEXT: &[u8] = b"peppy/boot-statement/v1";
@@ -260,55 +330,36 @@ fn common_name(der: &CertificateDer<'_>) -> Result<String, MachineProofError> {
     Ok(name.to_owned())
 }
 
-/// The certificate of this machine, its private key, and the CA that the
-/// daemons of the federation check machines against.
-pub struct MachineCertificate {
+/// The certificate of a machine and its private key, which sign the boot
+/// credential of its daemon.
+pub struct MachineIdentity {
     /// The leaf, then the certificates above it.
     chain: Vec<CertificateDer<'static>>,
     key: MachineKey,
-    trust: MachineTrust,
 }
 
-impl fmt::Debug for MachineCertificate {
+impl fmt::Debug for MachineIdentity {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("MachineCertificate")
+        f.debug_struct("MachineIdentity")
             .field("chain", &self.chain.len())
-            .field("trust", &self.trust)
             .finish_non_exhaustive()
     }
 }
 
-impl MachineCertificate {
-    /// The platform certificate of `enrollment`: its leaf and its issuer
-    /// chain, its key, and the CA of its project.
-    pub fn of_enrollment(enrollment: &Enrollment) -> Result<Self, MachineProofError> {
-        let mut chain = read_certificates(&enrollment.peer_certificate)?;
-        chain.extend(read_certificates(&enrollment.issuer_chain)?);
+impl MachineIdentity {
+    /// The identity whose certificates are in the PEM files `certificates`,
+    /// read in order (the leaf, then the certificates above it), and whose
+    /// PKCS#8 private key is in the PEM file `private_key`.
+    pub fn read(certificates: &[&Path], private_key: &Path) -> Result<Self, MachineProofError> {
+        let chain = certificates
+            .iter()
+            .map(|path| read_certificates(path))
+            .collect::<Result<Vec<_>, _>>()?
+            .concat();
         Ok(Self {
             chain,
-            key: MachineKey::read(&enrollment.peer_key)?,
-            trust: MachineTrust::read(&enrollment.trust_anchor, CaKind::Platform)?,
-        })
-    }
-
-    /// The certificate that the operator gives: `certificate` holds the leaf
-    /// then the certificates above it, `private_key` its key, and
-    /// `trust_anchor` the CA of the operator.
-    pub fn of_operator(
-        certificate: &Path,
-        private_key: &Path,
-        trust_anchor: &Path,
-    ) -> Result<Self, MachineProofError> {
-        Ok(Self {
-            chain: read_certificates(certificate)?,
             key: MachineKey::read(private_key)?,
-            trust: MachineTrust::read(trust_anchor, CaKind::Operator)?,
         })
-    }
-
-    /// The CA that the daemon checks the other machines against.
-    pub fn trust(&self) -> &MachineTrust {
-        &self.trust
     }
 
     /// The boot credential of the boot `instance_id` of the daemon of
@@ -331,6 +382,44 @@ impl MachineCertificate {
         };
         statement.signature = self.key.sign(&statement.signed_bytes());
         BootCredential { statement }
+    }
+}
+
+/// The identity of the machine of a daemon, and the CA that the daemon checks
+/// the other machines of the federation against.
+#[derive(Debug)]
+pub struct MachineCertificate {
+    identity: MachineIdentity,
+    trust: MachineTrust,
+}
+
+impl MachineCertificate {
+    pub fn new(identity: MachineIdentity, trust: MachineTrust) -> Self {
+        Self { identity, trust }
+    }
+
+    /// The certificate that the operator gives: `certificate` holds the leaf
+    /// then the certificates above it, `private_key` its key, and
+    /// `trust_anchor` the CA of the operator.
+    pub fn of_operator(
+        certificate: &Path,
+        private_key: &Path,
+        trust_anchor: &Path,
+    ) -> Result<Self, MachineProofError> {
+        Ok(Self::new(
+            MachineIdentity::read(&[certificate], private_key)?,
+            MachineTrust::read(trust_anchor, CaKind::Operator)?,
+        ))
+    }
+
+    /// What signs the boot credential of the daemon.
+    pub fn identity(&self) -> &MachineIdentity {
+        &self.identity
+    }
+
+    /// The CA that the daemon checks the other machines against.
+    pub fn trust(&self) -> &MachineTrust {
+        &self.trust
     }
 }
 

@@ -16,6 +16,7 @@ core-node = { workspace = true }
 daemon-config = { workspace = true }
 log-export = { workspace = true }
 json5-pretty = { workspace = true }
+peppy-machine-proof = { workspace = true }
 jiff = { workspace = true }
 pmi = { workspace = true, features = ["honez", "build_honez"] }
 # `lost_output`: the shutdown signals point the output that lost its reader

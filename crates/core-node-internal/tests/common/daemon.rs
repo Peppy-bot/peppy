@@ -2,7 +2,6 @@
 
 use super::poll::AbortOnDrop;
 use super::test_node_target;
-use auth::machine_proof::{BootCredential, MachineCertificate};
 use config::consts::DEFAULT_MESSAGING_HOST;
 use config::node::SetupTimeout;
 use core_node::test_support::{idle_topic_monitor, parked_restart_backoff};
@@ -14,6 +13,8 @@ use core_node_api::encoding::{ArtifactVersion, OciRepository};
 use daemon_config::consts::{NoArtifactVersion, PeppyDirs};
 use daemon_config::launcher::LaunchValues;
 use node_stack::NodeStack;
+use peppy_machine_proof::test_support::TestMachineCa;
+use peppy_machine_proof::{BootCredential, MachineCertificate};
 use peppylib::messaging::{MessengerHandle, ServiceAnswer, ServiceRequestContext};
 use peppylib::runtime::spawn;
 use pmi::{Messenger, MessengerAdapter, MessengerBackend, MockAdapter};
@@ -63,7 +64,7 @@ pub(crate) struct StartedCoreNode {
     pub instance_key_files: std::sync::Mutex<std::collections::HashMap<String, PathBuf>>,
     /// The CA of the federation of the daemon, which mints the certificates
     /// of the other machines that a test calls the daemon as.
-    pub machine_ca: Arc<auth::test_support::TestMachineCa>,
+    pub machine_ca: Arc<TestMachineCa>,
     /// `Some` for the default random-root starters (dropped with the test).
     /// `None` when the peppy root is a stable path the caller manages (see
     /// [`start_core_node_with_mock_messenger_outside_home`]).
@@ -142,7 +143,7 @@ impl StartedCoreNode {
         )
         .expect("the machine certificate reads");
         let boot = pmi::ClientKey::generate();
-        let credential = machine.boot_credential(
+        let credential = machine.identity().boot_credential(
             config::namespace::Namespace::local().as_str(),
             core_node,
             &boot_instance_id(core_node),
@@ -650,7 +651,7 @@ pub(crate) async fn start_core_node_holding_launch_values(held: LaunchValues) ->
 
 struct Machine {
     name: &'static str,
-    ca: Arc<auth::test_support::TestMachineCa>,
+    ca: Arc<TestMachineCa>,
     dirs: PeppyDirs,
 }
 
@@ -658,9 +659,7 @@ impl Machine {
     fn local(dirs: PeppyDirs) -> Self {
         Self {
             name: TEST_CORE_NODE,
-            ca: Arc::new(auth::test_support::TestMachineCa::root(
-                "test federation CA",
-            )),
+            ca: Arc::new(TestMachineCa::root("test federation CA")),
             dirs,
         }
     }
@@ -669,7 +668,7 @@ impl Machine {
 pub(crate) async fn start_peer(
     router: &peppylib::testing::EphemeralRouter,
     name: &'static str,
-    ca: &Arc<auth::test_support::TestMachineCa>,
+    ca: &Arc<TestMachineCa>,
     root: &TempDir,
 ) -> StartedCoreNode {
     let adapter = pmi::HonezAdapter::connect_to_with_discovery(
