@@ -79,5 +79,5 @@ hegeltest = { workspace = true }
 # the readers of the log file format; `FirstStart::fixture`;
 # `process_group_exists`, `process_group_size` and `FORKS_A_TERM_IGNORER`;
 # the slot's `supervision` and `shutdown_requested`; `InstanceTasks::ended`;
-# and `prune_uv_cache_without_time_limit`.
+# `NodeStack::hold_scratch_removal`; and `prune_uv_cache_without_time_limit`.
 test-support = []

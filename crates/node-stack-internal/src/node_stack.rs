@@ -21,11 +21,14 @@ pub use entity::{
 };
 pub use run_steps::OUTPUT_READER_JOIN_BUDGET;
 pub use supervision::{
-    Attempt, FirstStart, HealthKill, ProcessClaim, RespawnInputs, RestartBackoff, RunningHealth,
-    SlotLeft, SlotRemoval, SpawnTarget, StartRun, StartingClaim,
+    Attempt, ExitRecord, FirstStart, HealthKill, ProcessClaim, RespawnInputs, RestartBackoff,
+    RunningHealth, SlotLeft, SlotRemoval, SpawnTarget, StartRun, StartingClaim,
 };
 
 use crate::error::{Error, Result};
+#[cfg(feature = "test-support")]
+use crate::instance_counts::{InstanceCount, InstanceCounts};
+use crate::instance_ends::InstanceEnds;
 use crate::instance_tasks::InstanceTasks;
 use crate::process_group::{ProcessGroup, kill_process_group};
 use crate::reply_bounds::ReplyBounds;
@@ -732,6 +735,21 @@ pub struct NodeStack {
     /// The live background tasks of each instance: its exit watcher, the
     /// wait of its restart and its health monitor.
     instance_tasks: InstanceTasks,
+    /// The ends of instances that are under way, which a new instance under
+    /// the same id waits for.
+    instance_ends: InstanceEnds,
+    /// What holds [`NodeStack::remove_container_scratch`] in a test.
+    #[cfg(feature = "test-support")]
+    scratch_removal_holds: InstanceCounts,
+}
+
+/// Holds the scratch removal of an instance until it is dropped (see
+/// [`NodeStack::hold_scratch_removal`]).
+#[cfg(feature = "test-support")]
+#[derive(Debug)]
+#[must_use = "the removal goes on once this is dropped"]
+pub struct ScratchRemovalHold {
+    _hold: InstanceCount,
 }
 
 /// Where the publishes of this daemon push the `.sif` of container nodes:
@@ -786,6 +804,9 @@ impl NodeStack {
             time: TimeSource::System,
             reply_bounds: ReplyBounds::DEFAULT,
             instance_tasks: InstanceTasks::default(),
+            instance_ends: InstanceEnds::default(),
+            #[cfg(feature = "test-support")]
+            scratch_removal_holds: InstanceCounts::default(),
         }
     }
 
@@ -879,6 +900,37 @@ impl NodeStack {
     /// The live background tasks of each instance.
     pub fn instance_tasks(&self) -> &InstanceTasks {
         &self.instance_tasks
+    }
+
+    /// The ends of instances that are under way.
+    pub fn instance_ends(&self) -> &InstanceEnds {
+        &self.instance_ends
+    }
+
+    /// Removes the scratch directory of the apptainer command of a container,
+    /// a process of `instance_id` that the caller has reaped. Nothing to do
+    /// for a process that is not a container.
+    pub async fn remove_container_scratch(
+        &self,
+        instance_id: &Name,
+        container_scratch: Option<PathBuf>,
+    ) {
+        #[cfg(feature = "test-support")]
+        self.scratch_removal_holds.none(instance_id).await;
+        if let Some(dir) = container_scratch {
+            tracing::debug!("Removing the container scratch directory of '{instance_id}'");
+            container_scratch::remove_in_blocking_task(dir).await;
+        }
+    }
+
+    /// Holds each [`Self::remove_container_scratch`] of `instance_id` that
+    /// begins before the returned guard is dropped, as the removal of a large
+    /// unpacked image does. A process that is not a container is held too.
+    #[cfg(feature = "test-support")]
+    pub fn hold_scratch_removal(&self, instance_id: &Name) -> ScratchRemovalHold {
+        ScratchRemovalHold {
+            _hold: self.scratch_removal_holds.begin(instance_id),
+        }
     }
 
     /// Records the add-log path for a `(name, tag)` key. Called by the

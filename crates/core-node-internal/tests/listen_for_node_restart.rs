@@ -15,10 +15,10 @@
 mod common;
 
 use common::{
-    AbortOnDrop, CALLER_INSTANCE_ID, GOAL_TIMEOUT, GoalEnd, Mock, RESULT_TIMEOUT, StartedCoreNode,
-    TEST_NODE_TAG, TIMEOUTS, WAIT, always, assert_failure, mocks, name, never, node_service_mock,
-    on_failure, peer_daemon_service, poll_until, poll_until_explained, run, run_plan,
-    run_plan_with_env, run_until_set_up, send_node_add_and_wait_with_force,
+    AbortOnDrop, CALLER_INSTANCE_ID, GOAL_TIMEOUT, GoalEnd, HeldCleanup, Mock, RESULT_TIMEOUT,
+    StartedCoreNode, TEST_NODE_TAG, TIMEOUTS, WAIT, always, assert_failure, mocks, name, never,
+    node_service_mock, on_failure, peer_daemon_service, poll_until, poll_until_explained, run,
+    run_plan, run_plan_with_env, run_until_set_up, send_node_add_and_wait_with_force,
     send_node_add_then_build, stack_log, start_core_node_on_manual_time, state_of, wait_for_state,
     wait_for_supervision_end, write_peppy_json5,
 };
@@ -3643,6 +3643,23 @@ async fn run_watched_by(
     watcher: &str,
     heard: &mut Heard,
 ) -> u32 {
+    let pid = run_told_to(started, node, instance_id, restart, watcher).await;
+    assert_eq!(
+        next_event(heard, instance_id).await,
+        core_node_api::encoding::RelationshipEvent::ReachedRunning
+    );
+    pid
+}
+
+/// Runs `instance_id` of `node`, watched by the daemon `watcher`, and returns
+/// its pid.
+async fn run_told_to(
+    started: &StartedCoreNode,
+    node: &str,
+    instance_id: &str,
+    restart: RestartRequest,
+    watcher: &str,
+) -> u32 {
     let result = common::send_node_run_goal_and_wait(
         &started.caller_handle,
         &started.core_node_name,
@@ -3660,10 +3677,6 @@ async fn run_watched_by(
     .expect("node_run completes")
     .end
     .completed();
-    assert_eq!(
-        next_event(heard, instance_id).await,
-        core_node_api::encoding::RelationshipEvent::ReachedRunning
-    );
     result.pid.expect("a started instance has a pid")
 }
 
@@ -3741,6 +3754,176 @@ async fn the_watchers_of_an_instance_hear_it_exit_and_run_again() {
     assert_ne!(serialized_pid(&started, ID), pid);
     stop_ok_through(&started, ID, deadline_of(DEFAULT_GRACE_SECS)).await;
     assert_eq!(next_event(&mut heard, ID).await, RelationshipEvent::Ended);
+}
+
+/// An instance that crashed is stopped and started again by hand while the
+/// daemon still cleans up after its first process. The daemons that watch it
+/// hear the end of the first process and then the start of the second one, and
+/// the end of the cleanup tells them nothing more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_watchers_of_an_instance_started_again_by_hand_hear_it_run_last() {
+    use core_node_api::encoding::RelationshipEvent;
+    const NODE: &str = "watched_by_hand";
+    const ID: &str = "watched_by_hand_inst";
+    let started = daemon(instant_restart_backoff()).await;
+    let _dir = add_node(&started, NODE, SLEEPER, None).await;
+    let _mocks = mocks(&started, NODE, ID).await;
+    let (_watcher, mut heard) = watcher(&started, Releases::unlimited()).await;
+    let first = run_watched(&started, NODE, ID, never(), &mut heard).await;
+
+    let cleanup = HeldCleanup::after_a_crash_of(&started, ID, first).await;
+    stop_ok(&started, ID).await;
+    let second = run_told_to(&started, NODE, ID, never(), WATCHER).await;
+    cleanup.finish_beside_the_next_process(&started).await;
+
+    let events: Vec<_> = std::iter::from_fn(|| heard.try_recv().ok())
+        .map(|notification| notification.event)
+        .collect();
+    assert_eq!(
+        events,
+        [RelationshipEvent::Ended, RelationshipEvent::ReachedRunning]
+    );
+    assert_eq!(serialized_pid(&started, ID), second);
+    signal_process(second, "-9");
+}
+
+/// The next process of an instance that its policy restarts starts once the
+/// cleanup after its last one is over, so the disk holds one unpacked image of
+/// the instance at a time. The daemons that watch it hear the end before that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_automatic_restart_waits_for_the_cleanup_of_the_last_process() {
+    use core_node_api::encoding::RelationshipEvent;
+    const NODE: &str = "cleaned_up";
+    const ID: &str = "cleaned_up_inst";
+    let started = daemon(instant_restart_backoff()).await;
+    let _dir = add_node(&started, NODE, SLEEPER, None).await;
+    let _mocks = mocks(&started, NODE, ID).await;
+    let (_watcher, mut heard) = watcher(&started, Releases::unlimited()).await;
+    let first = run_watched(&started, NODE, ID, on_failure(), &mut heard).await;
+
+    let cleanup = HeldCleanup::after_a_crash_of(&started, ID, first).await;
+    assert_eq!(next_event(&mut heard, ID).await, RelationshipEvent::Ended);
+    assert_eq!(state_of(&started, ID), Some(InstanceState::Restarting));
+    assert_eq!(
+        serialized(&started, ID).restart_status.restart_count,
+        0,
+        "the restart follows the cleanup"
+    );
+
+    cleanup.finish_beside_the_next_process(&started).await;
+    wait_for_restarts(&started, ID, 1).await;
+    assert_eq!(
+        next_event(&mut heard, ID).await,
+        RelationshipEvent::ReachedRunning
+    );
+    signal_process(serialized_pid(&started, ID), "-9");
+}
+
+/// The line of a run log whose start waits for the end of an earlier instance
+/// under its id.
+fn waiting_line(instance_id: &str) -> String {
+    format!("waiting for the last instance `{instance_id}` to end")
+}
+
+/// Waits until the start of `instance_id` waits for the end of an earlier
+/// instance under its id.
+async fn wait_for_a_waiting_start(started: &StartedCoreNode, instance_id: &str) {
+    poll_until_explained(
+        WAIT,
+        || {
+            format!(
+                "a start of `{instance_id}` waits; its run logs:\n{}",
+                every_run_log(started, instance_id).join("\n")
+            )
+        },
+        || {
+            every_run_log(started, instance_id)
+                .iter()
+                .any(|log| log.contains(&waiting_line(instance_id)))
+                .then_some(())
+        },
+    )
+    .await;
+    assert_eq!(
+        state_of(started, instance_id),
+        Some(InstanceState::Starting)
+    );
+}
+
+/// A stop frees the id of an instance before the daemons that watch it answered
+/// that they heard its end. A new instance under the id starts its process once
+/// they did, whether the instance crashed before the stop or the stop ended it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_instance_starts_once_the_watchers_heard_the_last_one_end() {
+    use core_node_api::encoding::RelationshipEvent;
+    const NODE: &str = "slow_to_hear";
+    const ID: &str = "slow_to_hear_inst";
+    for crashes in [true, false] {
+        let started = daemon(instant_restart_backoff()).await;
+        let _dir = add_node(&started, NODE, SLEEPER, None).await;
+        let _mocks = mocks(&started, NODE, ID).await;
+        let acks = Releases::held();
+        let (_watcher, mut heard) = watcher(&started, acks.clone()).await;
+        // The watcher acknowledges the first start.
+        acks.give(1);
+        let first = run_watched(&started, NODE, ID, never(), &mut heard).await;
+
+        let end_it = async {
+            if crashes {
+                signal_process(first, "-9");
+                wait_for_state(&started, ID, InstanceState::Failed).await;
+                stop_ok(&started, ID).await;
+            } else {
+                stop_ok_through(&started, ID, deadline_of(DEFAULT_GRACE_SECS)).await;
+            }
+        };
+        let start_again = async {
+            assert_eq!(next_event(&mut heard, ID).await, RelationshipEvent::Ended);
+            poll_until(WAIT, "the stop frees the id", || {
+                state_of(&started, ID).is_none().then_some(())
+            })
+            .await;
+            let release_once_it_waits = async {
+                wait_for_a_waiting_start(&started, ID).await;
+                acks.give(2);
+            };
+            tokio::join!(
+                run_told_to(&started, NODE, ID, never(), WATCHER),
+                release_once_it_waits
+            )
+        };
+        let ((), (second, ())) = tokio::join!(end_it, start_again);
+        assert_eq!(
+            next_event(&mut heard, ID).await,
+            RelationshipEvent::ReachedRunning,
+            "crashes: {crashes}"
+        );
+        assert_ne!(first, second);
+        assert_eq!(state_of(&started, ID), Some(InstanceState::Running));
+        signal_process(second, "-9");
+    }
+}
+
+/// A reset cancels a start that waits for the end of the last instance under
+/// its id, and leaves no slot of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reset_cancels_a_start_that_waits_for_the_last_instance() {
+    const NODE: &str = "waits_for_an_end";
+    const ID: &str = "waits_for_an_end_inst";
+    let started = daemon(instant_restart_backoff()).await;
+    let _dir = add_node(&started, NODE, SLEEPER, None).await;
+    let end = started.node_stack.instance_ends().begin(&name(ID));
+
+    let reset_once_it_waits = async {
+        wait_for_a_waiting_start(&started, ID).await;
+        reset(&started).await;
+    };
+    let plan = common::default_instance_plan(ID);
+    let (run, ()) = tokio::join!(run_plan(&started, NODE, plan, never()), reset_once_it_waits);
+    drop(end);
+    let run = run.expect("node_run ends");
+    assert!(!run.is_completed(), "{run:?}");
+    assert_eq!(state_of(&started, ID), None);
 }
 
 /// The next process starts once the exit's announcement ends, and the wait

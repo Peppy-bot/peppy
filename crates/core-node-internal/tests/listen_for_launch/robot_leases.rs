@@ -655,17 +655,7 @@ async fn a_lease_holder_takes_a_robot_and_the_moves_follow_its_lease() {
     let refused = refused_removal(&started, "alpha").await;
     assert_eq!(refused.kind().as_str(), "leased", "{}", refused.message());
 
-    let stopped = poll_node_stop(
-        &NodeStopRequest::new(ALPHA_ARM),
-        &started.caller_handle,
-        &started.core_node_name,
-        CALLER_INSTANCE_ID,
-        common::core_node_target(&started.core_node_name),
-        &started.core_node_name,
-        GOAL_TIMEOUT,
-    )
-    .await;
-    assert!(stopped.is_ok(), "{stopped:?}");
+    stop_alpha(&started).await;
     let stop = next_change(&mut changes).await;
     assert_eq!(
         serde_json::to_value(stop.change).unwrap(),
@@ -687,6 +677,59 @@ async fn a_lease_holder_takes_a_robot_and_the_moves_follow_its_lease() {
         json!("lease_end")
     );
     assert_eq!(command_line.check_move(ALPHA_ARM).await, None);
+}
+
+/// The node of a robot crashed, and is stopped and started again by hand while
+/// the daemon still cleans up after its first process. The robot is listed as
+/// running, and the end of that cleanup changes nothing.
+#[tokio::test]
+async fn a_robot_whose_node_is_started_again_by_hand_is_listed_as_running() {
+    let started = start_core_node_with_mock_messenger().await;
+    let (_directory, _responders) =
+        launched_with_alpha(&started, r#"{ members: ["list"] }"#, "fleet-by-hand-test").await;
+    let director = RobotLeasesClient::sending_as(&started, DIRECTOR).await;
+    let software =
+        async || serde_json::to_value(director.listing().await.robots[0].software).unwrap();
+
+    let cleanup =
+        common::HeldCleanup::after_a_crash_of(&started, ALPHA_ARM, alpha_pid(&started)).await;
+    stop_alpha(&started).await;
+    assert_eq!(software().await, json!("stopped"));
+    common::run(&started, "named_robot", ALPHA_ARM, common::never()).await;
+    assert_eq!(software().await, json!("running"));
+
+    cleanup.finish_beside_the_next_process(&started).await;
+    assert_eq!(software().await, json!("running"));
+}
+
+/// The pid of the instance of `alpha`, which runs.
+fn alpha_pid(started: &StartedCoreNode) -> u32 {
+    started
+        .node_stack
+        .find("named_robot", "v1")
+        .expect("the robot node is in the stack")
+        .read()
+        .instances()
+        .iter()
+        .find(|instance| instance.instance_id().as_str() == ALPHA_ARM)
+        .expect("the instance of alpha is in the stack")
+        .pid()
+        .expect("alpha runs")
+}
+
+/// Stops the instance of `alpha`, as `peppy node stop` does.
+async fn stop_alpha(started: &StartedCoreNode) {
+    poll_node_stop(
+        &NodeStopRequest::new(ALPHA_ARM),
+        &started.caller_handle,
+        &started.core_node_name,
+        CALLER_INSTANCE_ID,
+        common::core_node_target(&started.core_node_name),
+        &started.core_node_name,
+        GOAL_TIMEOUT,
+    )
+    .await
+    .unwrap_or_else(|error| panic!("alpha stops: {error}"));
 }
 
 /// No client takes the lease of a robot while a removal of it runs: the
@@ -719,17 +762,7 @@ async fn no_client_takes_the_lease_of_a_robot_that_a_removal_takes_off_the_stack
     )
     .await
     .unwrap();
-    let alpha_pid = started
-        .node_stack
-        .find("named_robot", "v1")
-        .expect("the robot node is in the stack")
-        .read()
-        .instances()
-        .iter()
-        .find(|instance| instance.instance_id().as_str() == ALPHA_ARM)
-        .expect("the instance of alpha is in the stack")
-        .pid()
-        .expect("alpha runs");
+    let alpha_pid = alpha_pid(&started);
     let removal = StackRemoveGoal::new(config::runtime::CopyName::new("alpha").unwrap());
     let (removed, ()) = tokio::join!(execute(&started, &removal), async {
         shutdown

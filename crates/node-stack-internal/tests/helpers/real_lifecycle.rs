@@ -11,11 +11,12 @@ use core_node_api::NodeStage as SerializedNodeStage;
 use daemon_config::consts::PeppyDirs;
 use log_export::{LogExporter, LogKind};
 use node_stack::{
-    ActionLog, Announcer, BuildContext, EntityHandle, NodeEntity, NodeStack, OutputSinks,
-    StartContext,
+    ActionLog, Announcer, BuildContext, EntityHandle, InstanceEnds, NodeEntity, NodeStack,
+    OutputSinks, StartContext,
     build_io::{FeedbackLine, OutputReaderHooks},
 };
 use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 
 /// Portable long-running start command used by fixture spawns. Traps SIGTERM
 /// so `stop_instance` + `kill -TERM` cleanly shuts it down.
@@ -61,6 +62,9 @@ pub(crate) struct LifecycleHarness {
     /// The key file each fixture start names, which the start owns once it
     /// gets it.
     pub credential: PathBuf,
+    /// The ends a fixture start waits for, and what cancels that wait.
+    pub ends: InstanceEnds,
+    pub cancel_token: CancellationToken,
     feedback_drain: Option<tokio::task::JoinHandle<()>>,
 }
 
@@ -95,6 +99,8 @@ impl LifecycleHarness {
             clock: Default::default(),
             launch: None,
             spawn: new_spawn(instance_id),
+            ends: &self.ends,
+            cancel_token: &self.cancel_token,
             env_vars: &[],
             mount_paths_resolved: &[],
             credential: &self.credential,
@@ -131,6 +137,8 @@ pub(crate) fn lifecycle_harness() -> LifecycleHarness {
         publish_enabled: Arc::new(AtomicBool::new(true)),
         hooks: Arc::new(NoOpHooks),
         credential,
+        ends: InstanceEnds::default(),
+        cancel_token: CancellationToken::new(),
         feedback_drain: Some(feedback_drain),
     }
 }
@@ -200,7 +208,7 @@ pub(crate) async fn build_ready_as_is(
             peppy_dirs: &harness.peppy_dirs,
             announcer: Announcer::new(harness.log.clone(), harness.feedback_tx.clone()),
             env_vars: &[],
-            cancel_token: tokio_util::sync::CancellationToken::new(),
+            cancel_token: CancellationToken::new(),
             rebuild: false,
             pypi_mirror: None,
         },

@@ -16,7 +16,8 @@ images before every node build reads them:
    of reach, once with the snapshot service out of reach. It then checks, on
    each platform, that the Rust of the image that Rust nodes build from is
    not older than the `rust-version` of the crates of peppy that each node
-   builds.
+   builds, and that the image holds the `git` with which Cargo fetches the
+   git dependencies of a node.
 2. `move_latest_to` moves the `latest` tag of each image to that tag. The
    definition files of the hubs name `latest`.
 """
@@ -25,6 +26,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -169,22 +171,52 @@ BASE_IMAGES: list[BaseImage] = [
 NODE_CRATES_MANIFEST = Path("peppy-shared") / "Cargo.toml"
 
 
-def _inspect_builder_platforms(builder_name: str) -> set[str]:
-    """Return the set of platforms supported by a buildx builder.
-
-    Returns an empty set if the builder does not exist.
-    """
-    result = subprocess.run(
-        ["docker", "buildx", "inspect", builder_name],
+def _run_buildx(arguments: Sequence[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["docker", "buildx", *arguments],
         capture_output=True,
         text=True,
         check=False,
     )
-    if result.returncode != 0:
-        return set()
 
+
+def _buildx_builder_exists(builder_name: str) -> bool:
+    """Whether Docker knows the buildx builder, also when it does not run.
+
+    Raises ReleaseError when Docker does not say.
+    """
+    result = _run_buildx(["inspect", builder_name])
+    if result.returncode == 0:
+        return True
+    if f'no builder "{builder_name}" found' in result.stderr:
+        return False
+    raise ReleaseError(
+        f"cannot inspect buildx builder '{builder_name}' "
+        f"(exit {result.returncode}): {result.stderr.strip()}"
+    )
+
+
+def _create_buildx_builder(builder_name: str) -> None:
+    """Create the buildx builder, which does not run yet."""
+    console.print(f"Creating buildx builder [bold]{builder_name}[/bold]...")
+    result = _run_buildx(
+        ["create", "--name", builder_name, "--driver", "docker-container"]
+    )
+    if result.returncode != 0:
+        raise ReleaseError(
+            f"failed to create buildx builder '{builder_name}' "
+            f"(exit {result.returncode}): {result.stderr.strip()}"
+        )
+
+
+def _parse_builder_platforms(inspect_output: str) -> set[str]:
+    """The platforms that `docker buildx inspect` printed for a builder.
+
+    The set is empty for a builder that does not run: Docker prints the
+    platforms of a running one only.
+    """
     platforms: set[str] = set()
-    for line in result.stdout.splitlines():
+    for line in inspect_output.splitlines():
         # Line format: "Platforms: linux/amd64, linux/arm64, ..."
         _, found, value = line.partition("Platforms:")
         if not found:
@@ -198,42 +230,41 @@ def _inspect_builder_platforms(builder_name: str) -> set[str]:
     return platforms
 
 
-def _ensure_buildx_builder() -> None:
-    """Ensure a multi-platform buildx builder exists with QEMU support.
+def _start_buildx_builder(builder_name: str) -> set[str]:
+    """Start the buildx builder unless it runs, and return its platforms.
 
-    Creates the builder if it doesn't exist. Raises ReleaseError if
-    the required platforms are not available (typically means QEMU is
-    not registered).
+    Raises ReleaseError, with the answer of Docker, when the builder does not
+    run after that. Docker exits with 0 for some of these builders, such as a
+    paused one, and names the cause in an `Error:` line of its answer.
     """
-    required = set(DOCKER_PLATFORMS)
-
-    platforms = _inspect_builder_platforms(BUILDX_BUILDER_NAME)
-    if required <= platforms:
-        return
-
-    if not platforms:
-        console.print(f"Creating buildx builder [bold]{BUILDX_BUILDER_NAME}[/bold]...")
-        result = subprocess.run(
-            [
-                "docker",
-                "buildx",
-                "create",
-                "--name",
-                BUILDX_BUILDER_NAME,
-                "--driver",
-                "docker-container",
-                "--bootstrap",
-            ],
-            check=False,
+    console.print(f"Checking that buildx builder [bold]{builder_name}[/bold] runs...")
+    result = _run_buildx(["inspect", "--bootstrap", builder_name])
+    if result.returncode == 0:
+        # buildx before 0.38 counts the start in the time limit of the status,
+        # so its answer to a slow start lacks the platforms of a builder that
+        # runs.
+        result = _run_buildx(["inspect", builder_name])
+    platforms = _parse_builder_platforms(result.stdout)
+    if result.returncode != 0 or not platforms:
+        answer = f"{result.stdout}{result.stderr}".strip()
+        raise ReleaseError(
+            f"buildx builder '{builder_name}' does not start. Docker answers:\n{answer}"
         )
-        if result.returncode != 0:
-            raise ReleaseError(
-                f"failed to create buildx builder '{BUILDX_BUILDER_NAME}' "
-                f"(exit {result.returncode})"
-            )
-        platforms = _inspect_builder_platforms(BUILDX_BUILDER_NAME)
+    return platforms
 
-    missing = required - platforms
+
+def _ensure_buildx_builder() -> None:
+    """Ensure that a multi-platform buildx builder runs, with QEMU support.
+
+    Creates the builder only when Docker knows none of that name, and never
+    removes one. Raises ReleaseError if the builder does not start, or if the
+    required platforms are not available (typically means QEMU is not
+    registered).
+    """
+    if not _buildx_builder_exists(BUILDX_BUILDER_NAME):
+        _create_buildx_builder(BUILDX_BUILDER_NAME)
+
+    missing = set(DOCKER_PLATFORMS) - _start_buildx_builder(BUILDX_BUILDER_NAME)
     if missing:
         raise ReleaseError(
             f"buildx builder '{BUILDX_BUILDER_NAME}' is missing platforms: "
@@ -248,12 +279,7 @@ def validate_docker_environment() -> None:
     """Check Docker and buildx. GHCR authorizes the push with Docker's credentials."""
     need_cmd("docker")
 
-    result = subprocess.run(
-        ["docker", "buildx", "version"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    result = _run_buildx(["version"])
     if result.returncode != 0:
         raise ReleaseError(
             "docker buildx is not available. "
@@ -375,6 +401,33 @@ def probe_base_image(
             )
 
 
+def _run_in_published_image(
+    reference: str, platform: str, command: Sequence[str]
+) -> subprocess.CompletedProcess[str]:
+    """Run *command* in a container of the image that GHCR serves under
+    *reference* for *platform*, not of a copy that this host holds.
+
+    The stderr of the result holds no progress of the pull.
+    """
+    return subprocess.run(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--quiet",
+            "--pull",
+            "always",
+            "--platform",
+            platform,
+            reference,
+            *command,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
 def probe_rust_release(image: BaseImage, tag: str, required: RustVersion) -> None:
     """Check that the Rust of the published *image*:*tag* builds a Rust node.
 
@@ -385,23 +438,7 @@ def probe_rust_release(image: BaseImage, tag: str, required: RustVersion) -> Non
     reference = f"{image.repo}:{tag}"
     for platform in DOCKER_PLATFORMS:
         console.print(f"Probing [bold]{reference}[/bold] on {platform} (rustc)...")
-        result = subprocess.run(
-            [
-                "docker",
-                "run",
-                "--rm",
-                "--pull",
-                "always",
-                "--platform",
-                platform,
-                reference,
-                "rustc",
-                "--version",
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        result = _run_in_published_image(reference, platform, ["rustc", "--version"])
         if result.returncode != 0:
             raise ReleaseError(
                 f"{reference} on {platform} does not run rustc "
@@ -415,14 +452,33 @@ def probe_rust_release(image: BaseImage, tag: str, required: RustVersion) -> Non
             )
 
 
+def probe_cargo_git(image: BaseImage, tag: str) -> None:
+    """Check that Cargo finds a `git` in the published *image*:*tag*.
+
+    On each platform, a container of the image pulled from GHCR runs
+    `git --version`, the command by which Cargo decides whether it can fetch
+    a git dependency with `git`. Raises ReleaseError when it fails.
+    """
+    reference = f"{image.repo}:{tag}"
+    for platform in DOCKER_PLATFORMS:
+        console.print(f"Probing [bold]{reference}[/bold] on {platform} (git)...")
+        result = _run_in_published_image(reference, platform, ["git", "--version"])
+        if result.returncode != 0:
+            raise ReleaseError(
+                f"{reference} on {platform} does not run git, with which Cargo "
+                "fetches the git dependencies of a Rust node "
+                f"(exit {result.returncode}): {result.stderr.strip()}"
+            )
+
+
 def build_all_base_images(
     scripts_dir: Path, tag: str, snapshot: AptSnapshot, rust_version: RustVersion
 ) -> None:
     """Build every base image on *snapshot*, push it under *tag*, and probe it.
 
-    The probes check the apt sources of each image, and that the Rust of each
-    image that holds one is not older than *rust_version*. `latest` does not
-    move: see `move_latest_to`.
+    The probes check the apt sources of each image, and, for each image that
+    holds a Rust, that it is not older than *rust_version* and that Cargo
+    finds a `git`. `latest` does not move: see `move_latest_to`.
     """
     base_images_dir = scripts_dir / "base_images"
 
@@ -435,6 +491,7 @@ def build_all_base_images(
     for image in BASE_IMAGES:
         if image.holds_rust:
             probe_rust_release(image, tag, rust_version)
+            probe_cargo_git(image, tag)
 
     console.print()
     for image in BASE_IMAGES:
@@ -451,19 +508,8 @@ def read_apt_snapshot(image: BaseImage, tag: str) -> AptSnapshot:
     one snapshot.
     """
     reference = f"{image.repo}:{tag}"
-    result = subprocess.run(
-        [
-            "docker",
-            "buildx",
-            "imagetools",
-            "inspect",
-            reference,
-            "--format",
-            "{{json .Image}}",
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
+    result = _run_buildx(
+        ["imagetools", "inspect", reference, "--format", "{{json .Image}}"]
     )
     if result.returncode != 0:
         raise ReleaseError(f"cannot read {reference}: {result.stderr.strip()}")

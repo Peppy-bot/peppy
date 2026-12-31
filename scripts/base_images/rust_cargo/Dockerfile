@@ -9,7 +9,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 # mount gives it the full context.
 ARG APT_SNAPSHOT
 RUN --mount=type=bind,source=.,target=/run/base_images \
-    sh /run/base_images/apt_snapshot.sh setup "$APT_SNAPSHOT" curl build-essential pkg-config
+    sh /run/base_images/apt_snapshot.sh setup "$APT_SNAPSHOT" curl build-essential git pkg-config
 
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
 

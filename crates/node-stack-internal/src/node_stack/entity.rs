@@ -24,6 +24,7 @@ use tokio_util::sync::CancellationToken;
 use crate::action_log::Announcer;
 use crate::build_io::{OutputReaderHooks, StderrTail, spawn_output_reader_async};
 use crate::error::{Error, Result};
+use crate::instance_ends::InstanceEnds;
 
 use super::build_artifact_cache::{ArtifactKind, prune_siblings, resolve_slot, reuse_line};
 use super::build_steps::{
@@ -349,6 +350,11 @@ pub struct StartContext<'a> {
     /// Whether this start registers a new instance, with its policy and the
     /// goal it keeps, or starts the next process of a `restarting` one.
     pub spawn: SpawnTarget,
+    /// The ends of instances under way in the stack: the process of a new
+    /// instance starts after those of its id.
+    pub ends: &'a InstanceEnds,
+    /// Ends the wait of a new instance for those ends, and its start with it.
+    pub cancel_token: &'a CancellationToken,
     /// User + injected env vars (already passed through
     /// `validate_goal_env_vars`, `inject_rust_build_env`, and
     /// `inject_node_runtime_env` in core-node).
@@ -384,6 +390,8 @@ impl fmt::Debug for StartContext<'_> {
             .field("clock", &self.clock)
             .field("launch", &self.launch)
             .field("spawn", &self.spawn)
+            .field("ends", &self.ends)
+            .field("cancel_token", &self.cancel_token)
             .field("env_vars", &env_var_names(self.env_vars))
             .field("mount_paths_resolved", &self.mount_paths_resolved)
             .field("credential", &self.credential)
@@ -1235,16 +1243,25 @@ impl NodeEntity {
     /// duplicate-id check, which happens under the same write lock as the
     /// append (so it is atomic with respect to other parallel callers).
     ///
+    /// The process of a new instance starts once no end of its id is under
+    /// way (see [`InstanceEnds`]). The new slot holds the id during that
+    /// wait, and an end begins before it frees the id, so the ends of every
+    /// earlier instance under the id are over at the fork.
+    ///
     /// A [`SpawnTarget::Respawn`] registers nothing: it flips the
     /// `restarting` slot of `ctx.instance_id` to `Starting`, keeping its
-    /// policy, clock, launch, bindings and counts.
+    /// policy, clock, launch, bindings and counts. It waits for no end: its
+    /// caller starts it after the end of the last process, and a stop that
+    /// claims it waits for its start with an end of its own under way.
     ///
     /// Returns [`Error::InvalidStageTransition`] if the entity is not in
     /// `Ready` (e.g. still `Added` or currently `Building`),
     /// [`Error::DuplicateInstanceId`] if a new instance's id is already
     /// tracked in any state, [`Error::RespawnTargetMissing`] if no
     /// `restarting` slot a stop path has not claimed carries a respawn's id,
-    /// or [`Error::StartClaimed`] if a stop claimed the slot before the fork.
+    /// [`Error::StartCancelled`] if `ctx.cancel_token` ended the wait of a new
+    /// instance, or [`Error::StartClaimed`] if a stop claimed the slot before
+    /// the fork.
     ///
     /// On any I/O failure inside this function, the just-registered
     /// `Starting` instance is removed, or the respawn's slot reverted,
@@ -1329,6 +1346,10 @@ impl NodeEntity {
                 entity_generation,
             )
         };
+
+        if matches!(ctx.spawn, SpawnTarget::New(_)) {
+            Self::wait_for_earlier_ends(handle, &ctx).await?;
+        }
 
         // ---- Phase 2/3/4: I/O without any entity lock ----
         let instance_id_str = ctx.instance_id.as_str();
@@ -1522,6 +1543,32 @@ impl NodeEntity {
                 generation: start_generation,
             },
         ))
+    }
+
+    /// Waits until the ends of the earlier instances under the id of `ctx`
+    /// are over, with the new slot registered. A cancelled wait undoes the
+    /// start.
+    async fn wait_for_earlier_ends(
+        handle: &Arc<RwLock<Self>>,
+        ctx: &StartContext<'_>,
+    ) -> Result<()> {
+        if !ctx.ends.is_under_way(ctx.instance_id) {
+            return Ok(());
+        }
+        ctx.output_sinks.announcer.line(format!(
+            "waiting for the last instance `{}` to end",
+            ctx.instance_id
+        ));
+        tokio::select! {
+            biased;
+            () = ctx.cancel_token.cancelled() => {
+                Self::undo_start(handle, ctx.instance_id);
+                Err(Error::StartCancelled {
+                    instance_id: ctx.instance_id.as_str().to_owned(),
+                })
+            }
+            () = ctx.ends.over(ctx.instance_id) => Ok(()),
+        }
     }
 
     /// Phase 2 (success): records the spawned instance against the entity and
@@ -4361,11 +4408,9 @@ mod tests {
         let peppy_root = tempfile::tempdir().expect("peppy_root tempdir");
         let peppy_dirs = PeppyDirs::new(peppy_root.path());
         let (feedback_tx, _feedback_rx) = mpsc::unbounded_channel();
-        fn respawn<'a>(
-            instance_id: &'a Name,
-            peppy_dirs: &'a PeppyDirs,
-            feedback_tx: &mpsc::UnboundedSender<crate::build_io::FeedbackLine>,
-        ) -> StartContext<'a> {
+        let ends = InstanceEnds::default();
+        let cancel_token = CancellationToken::new();
+        let respawn = |instance_id| {
             struct NoHooks;
             impl OutputReaderHooks for NoHooks {}
             StartContext {
@@ -4377,28 +4422,29 @@ mod tests {
                 clock: Default::default(),
                 launch: None,
                 spawn: SpawnTarget::Respawn,
+                ends: &ends,
+                cancel_token: &cancel_token,
                 env_vars: &[],
                 mount_paths_resolved: &[],
                 credential: Path::new("no-such.key"),
-                peppy_dirs,
+                peppy_dirs: &peppy_dirs,
                 output_sinks: OutputSinks {
                     announcer: Announcer::new(scratch_log(), feedback_tx.clone()),
                     publish_enabled: Arc::new(AtomicBool::new(true)),
                     hooks: Arc::new(NoHooks),
                 },
             }
-        }
+        };
         let other = Name::new("other-1").unwrap();
-        let error =
-            NodeEntity::prepare_and_spawn(&handle, respawn(&other, &peppy_dirs, &feedback_tx))
-                .await
-                .expect_err("no slot waits under this id");
+        let error = NodeEntity::prepare_and_spawn(&handle, respawn(&other))
+            .await
+            .expect_err("no slot waits under this id");
         assert_matches!(&error, Error::RespawnTargetMissing { instance_id } if instance_id == "other-1",
             "{error}"
         );
         // A slot a stop path claimed, and one that is `Running`, refuse too.
         handle.read().instances()[0].mark_stopping();
-        let error = NodeEntity::prepare_and_spawn(&handle, respawn(&id, &peppy_dirs, &feedback_tx))
+        let error = NodeEntity::prepare_and_spawn(&handle, respawn(&id))
             .await
             .expect_err("a claimed slot is a stop path's");
         assert_matches!(error, Error::RespawnTargetMissing { .. });
@@ -4408,7 +4454,7 @@ mod tests {
             SlotRemoval::Removed { .. }
         );
         assert!(handle.read().instances().is_empty());
-        let error = NodeEntity::prepare_and_spawn(&handle, respawn(&id, &peppy_dirs, &feedback_tx))
+        let error = NodeEntity::prepare_and_spawn(&handle, respawn(&id))
             .await
             .expect_err("a stopped slot is gone");
         assert_matches!(error, Error::RespawnTargetMissing { .. });
@@ -4419,10 +4465,9 @@ mod tests {
             InstanceState::Running,
             BTreeMap::new(),
         ));
-        let error =
-            NodeEntity::prepare_and_spawn(&handle, respawn(&running, &peppy_dirs, &feedback_tx))
-                .await
-                .expect_err("a running slot is not respawned");
+        let error = NodeEntity::prepare_and_spawn(&handle, respawn(&running))
+            .await
+            .expect_err("a running slot is not respawned");
         assert_matches!(error, Error::RespawnTargetMissing { .. });
         assert_eq!(handle.read().instances()[0].state(), InstanceState::Running);
     }

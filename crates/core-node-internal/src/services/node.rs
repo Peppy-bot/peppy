@@ -34,7 +34,7 @@ pub(crate) mod topic_watch;
 mod transfer_progress;
 
 use config::node::NodeConfig;
-use node_stack::NodeStack;
+use node_stack::{InstanceEnd, NodeStack};
 use std::sync::Arc;
 
 // Re-exports: a `pub` one is part of what the crate exports, and a narrower one
@@ -178,23 +178,26 @@ impl RelationshipCoordinators {
     /// tracks it, and announces its end ([`Self::announce_down`]). `kept` are
     /// the watchers of the removed slot, which name the daemons to tell once a
     /// self-exit emptied the registry.
-    pub(crate) async fn tear_down_instance(&self, instance_id: &str, kept: Vec<String>) {
+    pub(crate) async fn tear_down_instance(&self, end: InstanceEnd, kept: Vec<String>) {
         let told = self
             .notifier
-            .take_watchers(instance_id)
+            .take_watchers(end.instance_id().as_str())
             .into_iter()
             .chain(kept);
-        self.announce_down(instance_id, told).await;
+        self.announce_down(end, told).await;
     }
 
     /// Announces the end of an instance to the daemons in `told`. The contract
     /// links of its process end beside it: another writer can take a device
-    /// from the moment its writer is gone.
+    /// from the moment its writer is gone. All of them are keyed on the id
+    /// alone, so `end`, begun before the slot freed the id, keeps the next
+    /// instance under it from starting its process until this returns.
     pub(crate) async fn announce_down(
         &self,
-        instance_id: &str,
+        end: InstanceEnd,
         told: impl IntoIterator<Item = String>,
     ) {
+        let instance_id = end.instance_id().as_str();
         futures::join!(
             self.notifier.announce_end(instance_id, told),
             self.contract_links.process_ended(instance_id)
