@@ -7,7 +7,8 @@ use core_node_api::ServiceId;
 use core_node_api::encoding::{NodeRemoveRequest, NodeRemoveResponse};
 use core_node_api::names;
 use node_stack::{
-    EntityHandle, NodeEntity, NodeStack, NodeStackError, ProcessClaim, SlotLeft, SlotRemoval,
+    EntityHandle, InstanceEnd, NodeEntity, NodeStack, NodeStackError, ProcessClaim, SlotLeft,
+    SlotRemoval,
 };
 use peppylib::messaging::SenderTarget;
 use peppylib::messaging::{
@@ -433,19 +434,20 @@ async fn handle_node_remove_request_inner(
     // process. Each is claimed and removed in one write-lock section, so a
     // restart it awaits is cancelled. One running a process this removal did
     // not stop is left to that process and keeps the node.
-    let mut cleared: Vec<(&Name, Vec<String>)> = Vec::new();
+    let mut cleared: Vec<(InstanceEnd, Vec<String>)> = Vec::new();
     let mut left: Vec<(Name, SlotLeft)> = Vec::new();
     for target in targets.iter().chain(&targets_without_process) {
+        let end = node_stack.instance_ends().begin(&target.instance_id);
         match NodeEntity::claim_and_remove(&matching_entity, &target.instance_id, target.pid) {
-            SlotRemoval::Removed { watchers } => cleared.push((&target.instance_id, watchers)),
+            SlotRemoval::Removed { watchers } => cleared.push((end, watchers)),
             SlotRemoval::Left(why) => left.push((target.instance_id.clone(), why)),
             SlotRemoval::Untracked => {
-                // Instance was concurrently removed; treat as success.
+                // The path that removed the instance meanwhile tears it down,
+                // and a later instance may hold the id by now.
                 debug!(
                     "Node instance '{}' already absent; skipping",
                     target.instance_id.as_str()
                 );
-                cleared.push((&target.instance_id, Vec::new()));
             }
         }
     }
@@ -461,8 +463,9 @@ async fn handle_node_remove_request_inner(
             left.push((instance_id.clone(), *collected_as));
             continue;
         }
+        let end = node_stack.instance_ends().begin(instance_id);
         match NodeEntity::claim_and_remove(&matching_entity, instance_id, None) {
-            SlotRemoval::Removed { watchers } => cleared.push((instance_id, watchers)),
+            SlotRemoval::Removed { watchers } => cleared.push((end, watchers)),
             SlotRemoval::Left(why) => left.push((instance_id.clone(), why)),
             SlotRemoval::Untracked => {}
         }
@@ -470,9 +473,11 @@ async fn handle_node_remove_request_inner(
 
     // The removed instances are torn down together, so their ends are
     // noticed within one notice's bound.
-    futures::future::join_all(cleared.into_iter().map(|(instance_id, watchers)| {
-        relationships.tear_down_instance(instance_id.as_str(), watchers)
-    }))
+    futures::future::join_all(
+        cleared
+            .into_iter()
+            .map(|(end, watchers)| relationships.tear_down_instance(end, watchers)),
+    )
     .await;
 
     match node_stack.remove_config(&request.node_name, &request.tag) {

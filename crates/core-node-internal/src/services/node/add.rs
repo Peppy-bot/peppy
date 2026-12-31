@@ -1364,7 +1364,7 @@ async fn shutdown_existing_instances(
         return Ok(());
     };
 
-    let instances = {
+    let ends = {
         let guard = entity.read();
         if guard.instances().is_empty() {
             return Ok(());
@@ -1402,13 +1402,18 @@ async fn shutdown_existing_instances(
             .instances()
             .iter()
             .filter(|instance| instance.state() != InstanceState::Starting)
-            .map(|instance| instance.instance_id().clone())
+            .map(|instance| {
+                ctx.action
+                    .node_stack
+                    .instance_ends()
+                    .begin(instance.instance_id())
+            })
             .collect::<Vec<_>>()
     };
 
     debug!(
         "Shutting down {} existing node instance(s), node={}:{}",
-        instances.len(),
+        ends.len(),
         node_name,
         node_tag
     );
@@ -1425,20 +1430,18 @@ async fn shutdown_existing_instances(
         &ctx.action.node_stack,
         node_name,
         node_tag,
-        &instances,
+        &ends,
     )
     .await;
 
-    for instance_id in &instances {
+    for end in ends {
+        let stopped = format!("{} has been stopped", end.instance_id());
+        let watchers = kept.remove(end.instance_id()).unwrap_or_default();
         ctx.action
             .relationships
-            .tear_down_instance(
-                instance_id.as_str(),
-                kept.remove(instance_id).unwrap_or_default(),
-            )
+            .tear_down_instance(end, watchers)
             .await;
-        ctx.announcer
-            .line(format!("{} has been stopped", instance_id.as_str()));
+        ctx.announcer.line(stopped);
     }
 
     Ok(())

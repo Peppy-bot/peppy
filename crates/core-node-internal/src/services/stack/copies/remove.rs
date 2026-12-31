@@ -587,7 +587,7 @@ async fn stop_local_instance(ctx: &StackChangeContext, copy: &CopyName, instance
         if named.is_on_stack() {
             publish_stdout(
                 ctx,
-                format!("Stopping instance `{}` of copy `{copy}`", named.id),
+                format!("Stopping instance `{}` of copy `{copy}`", named.id()),
                 LaunchFeedbackStep::LauncherStep,
             )
             .await;
@@ -598,7 +598,7 @@ async fn stop_local_instance(ctx: &StackChangeContext, copy: &CopyName, instance
             &ctx.core_instance_id,
             &ctx.node_stack,
             &ctx.relationships,
-            &named,
+            named,
         )
         .await;
     }

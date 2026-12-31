@@ -49,6 +49,8 @@ mod archive;
 pub mod build_io;
 mod build_progress;
 mod error;
+mod instance_counts;
+mod instance_ends;
 mod instance_tasks;
 mod node_stack;
 mod process_group;
@@ -65,19 +67,20 @@ pub use archive::{
 };
 pub use build_io::{FeedbackLine, FeedbackOwner, FeedbackStream, OutputReaderHooks};
 pub use core_node_api::InstanceState;
+pub use instance_ends::{InstanceEnd, InstanceEnds};
 pub use instance_tasks::InstanceTasks;
 pub use node_stack::add_steps;
 pub use node_stack::container_scratch;
-#[cfg(feature = "test-support")]
-pub use node_stack::prune_uv_cache_without_time_limit;
 pub use node_stack::{
     Artifact, Attempt, BuildContext, BuiltInLaunch, CACHED_BUILD_REUSE_PREFIX, CommittedProcess,
-    EntityHandle, FirstStart, HealthKill, InstanceClock, NodeEntity, NodeStack, NodeStage,
-    OUTPUT_READER_JOIN_BUDGET, OutputSinks, ProcessClaim, PublishSettings, PulledArtifact,
-    RespawnInputs, RestartBackoff, RunningHealth, SlotLeft, SlotRemoval, SpawnTarget, StartContext,
-    StartRun, StartedInstanceCtx, StartingClaim, TrackedNodeInstance, WorkingDirGuard,
-    prune_siblings, pulled_artifact_path, source_digest,
+    EntityHandle, ExitRecord, FirstStart, HealthKill, InstanceClock, NodeEntity, NodeStack,
+    NodeStage, OUTPUT_READER_JOIN_BUDGET, OutputSinks, ProcessClaim, PublishSettings,
+    PulledArtifact, RespawnInputs, RestartBackoff, RunningHealth, SlotLeft, SlotRemoval,
+    SpawnTarget, StartContext, StartRun, StartedInstanceCtx, StartingClaim, TrackedNodeInstance,
+    WorkingDirGuard, prune_siblings, pulled_artifact_path, source_digest,
 };
+#[cfg(feature = "test-support")]
+pub use node_stack::{ScratchRemovalHold, prune_uv_cache_without_time_limit};
 #[cfg(all(unix, any(test, feature = "test-support")))]
 pub use process_group::{FORKS_A_TERM_IGNORER, process_group_exists, process_group_size};
 pub use process_group::{

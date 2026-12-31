@@ -2,12 +2,12 @@
 
 use super::{
     AbortOnDrop, GoalEnd, StartedCoreNode, TEST_NODE_TAG, TIMEOUTS, WAIT, answer_health_probes,
-    answer_ready_probe, default_instance_plan, node_run_goal, poll_until_explained,
+    answer_ready_probe, default_instance_plan, node_run_goal, poll_until, poll_until_explained,
     send_node_run_goal_and_wait, settle,
 };
 use config::node::RestartRequest;
 use config::runtime::{Name, NodeInstancePlan};
-use core_node::test_support::wait_for_set_up;
+use core_node::test_support::{signal_process, wait_for_set_up};
 use core_node_api::InstanceState;
 use core_node_api::encoding::NodeRunResult;
 
@@ -138,4 +138,69 @@ pub(crate) async fn wait_for_supervision_end(started: &StartedCoreNode, instance
                 stack_log(started)
             )
         });
+}
+
+/// The daemon's cleanup after a process that crashed, held where the daemon
+/// removes the unpacked image of a container.
+pub(crate) struct HeldCleanup {
+    hold: node_stack::ScratchRemovalHold,
+    instance_id: Name,
+    /// How many background tasks one process of the instance has.
+    tasks_of_a_process: usize,
+}
+
+impl HeldCleanup {
+    /// Kills `pid`, the process of `instance_id`, and returns once the daemon
+    /// recorded the crash. The policy of the instance starts no other process
+    /// before the cleanup is over.
+    pub(crate) async fn after_a_crash_of(
+        started: &StartedCoreNode,
+        instance_id: &str,
+        pid: u32,
+    ) -> Self {
+        let id = name(instance_id);
+        let cleanup = Self {
+            hold: started.node_stack.hold_scratch_removal(&id),
+            tasks_of_a_process: started.node_stack.instance_tasks().live(&id),
+            instance_id: id,
+        };
+        signal_process(pid, "-KILL");
+        poll_until_explained(
+            WAIT,
+            || {
+                format!(
+                    "the crash of `{instance_id}` is recorded, last seen {:?}; stack log:\n{}",
+                    state_of(started, instance_id),
+                    stack_log(started)
+                )
+            },
+            || {
+                matches!(
+                    state_of(started, instance_id),
+                    Some(InstanceState::Failed | InstanceState::Restarting)
+                )
+                .then_some(())
+            },
+        )
+        .await;
+        cleanup
+    }
+
+    /// Lets the cleanup go on, and returns once it is over and the background
+    /// tasks of the next process of the instance are the only ones left.
+    pub(crate) async fn finish_beside_the_next_process(self, started: &StartedCoreNode) {
+        drop(self.hold);
+        let tasks = started.node_stack.instance_tasks();
+        poll_until(WAIT, "the cleanup of the crashed process is over", || {
+            (tasks.live(&self.instance_id) == self.tasks_of_a_process).then_some(())
+        })
+        .await;
+    }
+
+    /// Lets the cleanup go on, and returns once it is over with no new process
+    /// of the instance.
+    pub(crate) async fn finish(self, started: &StartedCoreNode) {
+        drop(self.hold);
+        wait_for_supervision_end(started, self.instance_id.as_str()).await;
+    }
 }

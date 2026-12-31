@@ -13,8 +13,8 @@ mod named_endpoints;
 mod restart;
 
 use common::{
-    CALLER_INSTANCE_ID, GoalEnd, Mock, StartedCoreNode, TEST_NODE_TAG, WAIT, answer_health_probes,
-    answer_ready_probe, core_node_target, default_instance_plan,
+    CALLER_INSTANCE_ID, GoalEnd, HeldCleanup, Mock, StartedCoreNode, TEST_NODE_TAG, WAIT,
+    answer_health_probes, answer_ready_probe, core_node_target, default_instance_plan,
     install_shutdown_listener_for_instance, name, node_service_mock, on_failure,
     peer_daemon_service, run_plan, send_node_add_then_build, settle, stack_log,
     start_core_node_on_manual_time, state_of, write_peppy_json5,
@@ -648,6 +648,83 @@ async fn a_writer_that_crashed_is_another_writer_after_its_restart() {
         .collect();
     assert_eq!(holders, [None, Some("driver"), None, Some("driver")]);
     assert_eq!(state_of(&started, BASE_ID), Some(InstanceState::Running));
+}
+
+/// A writer that crashed is stopped and started again by hand while the daemon
+/// still cleans up after its first process. The end of that cleanup takes
+/// nothing from the new process.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_writer_started_again_by_hand_keeps_its_device() {
+    let (started, _dirs) = daemon().await;
+    let base = Base::start(&started).await;
+    let device = endpoint(&started).device().clone();
+    let _driver = Process::of(&started, DRIVER, "driver").await;
+    let pid = start(&started, DRIVER, "driver", &[&device], common::never()).await;
+    let (_, first_process) = writer(&started).await.expect("the driver writes");
+
+    let cleanup = HeldCleanup::after_a_crash_of(&started, "driver", pid).await;
+    stop(&started, "driver").await;
+    start(&started, DRIVER, "driver", &[&device], common::never()).await;
+    let second = writer(&started).await;
+    assert_matches!(&second, Some((id, process)) if id == "driver" && *process != first_process);
+
+    cleanup.finish_beside_the_next_process(&started).await;
+    assert_eq!(writer(&started).await, second);
+    assert_eq!(base.takes().as_deref(), Some("driver"));
+}
+
+/// A device that crashed is stopped and started again by hand while the daemon
+/// still cleans up after its first process. The end of that cleanup takes
+/// neither its endpoint nor its writer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_device_started_again_by_hand_keeps_its_endpoint_and_its_writer() {
+    let (started, _dirs) = daemon().await;
+    let base = Base::serve(&started).await;
+    let pid = start(&started, BASE, BASE_ID, &[], common::never()).await;
+    let _driver = Process::of(&started, DRIVER, "driver").await;
+    start(
+        &started,
+        DRIVER,
+        "driver",
+        &[endpoint(&started).device()],
+        common::never(),
+    )
+    .await;
+    let first_turn = state(&started).await.turn_id().expect("the driver writes");
+
+    let cleanup = HeldCleanup::after_a_crash_of(&started, BASE_ID, pid).await;
+    stop(&started, BASE_ID).await;
+    start(&started, BASE, BASE_ID, &[], common::never()).await;
+    let second = state(&started).await;
+    let second_turn = second.turn_id().expect("the driver writes again");
+    assert!(second_turn > first_turn);
+
+    cleanup.finish_beside_the_next_process(&started).await;
+    assert_eq!(state(&started).await, second);
+    assert_eq!(base.takes().as_deref(), Some("driver"));
+}
+
+/// A writer that crashed, and that nobody starts again, writes no more, and
+/// another writer takes its device. Neither waits for the end of the cleanup.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_writer_takes_the_device_of_a_crashed_one() {
+    let (started, _dirs) = daemon().await;
+    let base = Base::start(&started).await;
+    let device = endpoint(&started).device().clone();
+    let _first = Process::of(&started, DRIVER, "first").await;
+    let _second = Process::of(&started, DRIVER, "second").await;
+    let pid = start(&started, DRIVER, "first", &[&device], common::never()).await;
+
+    let cleanup = HeldCleanup::after_a_crash_of(&started, "first", pid).await;
+    wait_for_writer(&started, None).await;
+    start(&started, DRIVER, "second", &[&device], common::never()).await;
+    cleanup.finish(&started).await;
+    assert_eq!(
+        writer(&started).await.map(|(id, _)| id).as_deref(),
+        Some("second")
+    );
+    assert_eq!(base.takes().as_deref(), Some("second"));
+    assert_eq!(state_of(&started, "first"), Some(InstanceState::Failed));
 }
 
 /// A writer that acquires on demand: its link alone gives it nothing, a second

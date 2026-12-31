@@ -31,6 +31,11 @@ pub enum Error {
     RespawnTargetMissing { instance_id: String },
     #[error("the start of instance `{instance_id}` was ended by a stop before it spawned")]
     StartClaimed { instance_id: String },
+    #[error(
+        "the start of instance `{instance_id}` was cancelled while it waited for the end of the \
+         last instance under this id"
+    )]
+    StartCancelled { instance_id: String },
     #[error("Cannot remove node `{node_name}`:{node_tag} because it still has instances")]
     CannotRemoveNodeWithInstances { node_name: String, node_tag: String },
 
