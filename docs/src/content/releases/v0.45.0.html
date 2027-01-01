@@ -1,0 +1,23 @@
+<entry>
+  <title>v0.45.0</title>
+  <id>https://docs.peppy.bot/releases/v0-45-0/</id>
+  <updated>2027-01-01T00:00:00Z</updated>
+
+  <summary>Contracts now list topics under `emits` and `consumes`, and a node that sends commands must declare all of them.</summary>
+
+  <content type="html">&lt;article&gt;
+  &lt;header&gt;
+    &lt;h1&gt;v0.45.0&lt;/h1&gt;
+    &lt;p&gt;&lt;em&gt;Contracts now list topics under `emits` and `consumes`, and a node that sends commands must declare all of them.&lt;/em&gt;&lt;/p&gt;
+    &lt;p&gt;&lt;small&gt;
+      Released on January 1, 2027
+    &lt;/small&gt;&lt;/p&gt;
+  &lt;/header&gt;
+&lt;h3&gt;Breaking changes&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;Contract files now group topics by direction: move topics the implementer publishes to &lt;code&gt;topics.emits&lt;/code&gt;, move &lt;code&gt;emitted_by: "consumer"&lt;/code&gt; topics to &lt;code&gt;topics.consumes&lt;/code&gt;, and delete the &lt;code&gt;emitted_by&lt;/code&gt; field.&lt;/li&gt;
+&lt;li&gt;A node that sends any command over a contract link must list all of that contract's commands under its own &lt;code&gt;topics.emits&lt;/code&gt;, or &lt;code&gt;peppy node add&lt;/code&gt; and &lt;code&gt;peppy node sync&lt;/code&gt; fail.&lt;/li&gt;
+&lt;li&gt;If an MCP exposure pins a contract by &lt;code&gt;sha256&lt;/code&gt;, update the hash after converting that contract file to the new layout.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;/article&gt;</content>
+</entry>
