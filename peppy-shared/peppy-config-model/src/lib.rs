@@ -84,7 +84,7 @@ pub mod consts {
 pub mod contract_member {
     pub use crate::internal::contract_member::{
         ContractAction, ContractMarks, ContractMembers, ContractService, ContractTopic,
-        InvalidContractMembers, TopicEmitter,
+        ContractTopics, InvalidContractMembers,
     };
 }
 

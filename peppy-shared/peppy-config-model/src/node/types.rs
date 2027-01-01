@@ -1650,10 +1650,10 @@ pub struct ContractDependency {
     /// (contract implementation instead of `(name, tag)` identity).
     #[serde(default, skip_serializing_if = "Cardinality::is_one")]
     pub cardinality: Cardinality,
-    /// When the slot holds write access to its bound endpoints. Only a slot
-    /// whose `topics.emits` entries name a consumer-emitted topic of the
-    /// contract writes, so a manifest that states it on another slot is
-    /// refused. Read it through [`WriterSlot`], which applies the default.
+    /// When the slot holds write access to its bound endpoints. A writer
+    /// declares every command in the contract's `topics.consumes` under its
+    /// own `topics.emits`. A reader omits this setting. [`WriterSlot`] applies
+    /// the default for writers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub write_access: Option<WriteAccess>,
 }

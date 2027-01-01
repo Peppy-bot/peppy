@@ -13,8 +13,6 @@
       emits: [
         { link_id: "drive", name: "base_states" },
       ],
-      // The contract says that a consumer emits this topic, so the node that
-      // implements the contract consumes it.
       consumes: [
         { link_id: "drive", name: "velocity_commands" },
       ],

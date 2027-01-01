@@ -67,14 +67,14 @@ pub(crate) const LIMB_MOTION: &str = r#"{
     manifest: { name: "limb_motion", tag: "v1", description: ["The motion of a limb.", "Joints are in radians."] },
     failure_kinds: { unreachable: "No plan to the target" },
     interfaces: {
-        topics: [
+        topics: { emits: [
             {
                 name: "limb_states",
                 description: "The joints of the limb.",
                 qos_profile: "sensor_data",
                 message_format: { joints: { $type: "array", $items: "f64" } },
             },
-        ],
+        ] },
         services: [
             {
                 name: "check_move",
@@ -104,21 +104,24 @@ pub(crate) const ARM_LINK: &str = r#"{
     peppy_schema: "contract/v1",
     manifest: { name: "arm_link", tag: "v1", description: ["The control of an arm."] },
     interfaces: {
-        topics: [
-            {
-                name: "joint_commands",
-                description: "The joints that the writer wants.",
-                emitted_by: "consumer",
-                qos_profile: "reliable",
-                message_format: { target: { $type: "array", $items: "f64" } },
-            },
-            {
-                name: "joint_states",
-                description: "The joints of the arm.",
-                qos_profile: "sensor_data",
-                message_format: { positions: { $type: "array", $items: "f64" } },
-            },
-        ],
+        topics: {
+            consumes: [
+                {
+                    name: "joint_commands",
+                    description: "The joints that the writer wants.",
+                    qos_profile: "reliable",
+                    message_format: { target: { $type: "array", $items: "f64" } },
+                },
+            ],
+            emits: [
+                {
+                    name: "joint_states",
+                    description: "The joints of the arm.",
+                    qos_profile: "sensor_data",
+                    message_format: { positions: { $type: "array", $items: "f64" } },
+                },
+            ],
+        },
     },
 }"#;
 

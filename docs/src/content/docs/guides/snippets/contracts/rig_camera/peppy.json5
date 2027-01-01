@@ -6,14 +6,16 @@
     description: ["One camera: a stream of its frames, and a service that sets its exposure."],
   },
   interfaces: {
-    topics: [
-      {
-        name: "frames",
-        description: "Each picture of the camera, with the exposure that it was taken with, in seconds.",
-        qos_profile: "sensor_data",
-        message_format: { exposure: "f64", pixels: { $type: "array", $items: "u8" } },
-      },
-    ],
+    topics: {
+      emits: [
+        {
+          name: "frames",
+          description: "Each picture of the camera, with the exposure that it was taken with, in seconds.",
+          qos_profile: "sensor_data",
+          message_format: { exposure: "f64", pixels: { $type: "array", $items: "u8" } },
+        },
+      ],
+    },
     services: [
       {
         name: "set_exposure",

@@ -15,7 +15,7 @@ Contract implementation is the abstraction you reach for when several nodes prov
 
 ### 1. The contract document
 
-A contract lives in its own file under a repository Peppy scans (see [Repositories](/advanced_guides/repositories/)). It uses `peppy_schema: "contract/v1"` and declares the same `topics` / `services` / `actions` shapes you would put on a node, except the `interfaces` block is the contract itself. It has no `emits` / `consumes` split: the implementer emits each topic, unless the topic says [`emitted_by: "consumer"`](/advanced_guides/two_way_contracts/):
+A contract lives in its own file in a [repository](/advanced_guides/repositories/) Peppy scans. It uses `peppy_schema: "contract/v1"`. Its `interfaces` block lists topics from the perspective of the node that implements the contract. Put topics the node publishes under `topics.emits` and [commands it receives](/advanced_guides/two_way_contracts/) under `topics.consumes`. Omit either list when it is empty.
 
 ```json5
 // depth_camera/peppy.json5 (inside a registered repo)
@@ -27,20 +27,22 @@ A contract lives in its own file under a repository Peppy scans (see [Repositori
     description: ["A depth camera: a stream of its frames, and a service that gives the settings of that stream."],
   },
   interfaces: {
-    topics: [
-      {
-        name: "video_stream",
-        description: "Each picture of the camera, with its size and its encoding.",
-        qos_profile: "sensor_data",
-        message_format: {
-          header: { $type: "object", frame: "string", timestamp: "time", capture_index: "u32" },
-          encoding: "string",
-          width: "u32",
-          height: "u32",
-          data: { $type: "array", $items: "u8", $description: "The pixels of the picture, row by row, in its encoding." },
+    topics: {
+      emits: [
+        {
+          name: "video_stream",
+          description: "Each picture of the camera, with its size and its encoding.",
+          qos_profile: "sensor_data",
+          message_format: {
+            header: { $type: "object", frame: "string", timestamp: "time", capture_index: "u32" },
+            encoding: "string",
+            width: "u32",
+            height: "u32",
+            data: { $type: "array", $items: "u8", $description: "The pixels of the picture, row by row, in its encoding." },
+          },
         },
-      },
-    ],
+      ],
+    },
     services: [
       {
         name: "video_stream_info",
@@ -124,7 +126,7 @@ After `peppy repo refresh`, contracts are cached by `name:tag` regardless of fil
 
 ### 2. A producer that implements the contract
 
-A producer node claims a contract in `manifest.implements`. Each entry names a contract by `(name, tag)` and mints a `link_id` for the slot. The producer then lists **every** member of the contract as an explicit contract-backed entry in its `interfaces` section, referencing the slot via that `link_id`: the topics it emits under `topics.emits`, the topics that a [consumer emits](/advanced_guides/two_way_contracts/) under `topics.consumes`, and the services and actions under `exposes`:
+A producer declares the contract in `manifest.implements`. Each entry names a contract by `(name, tag)` and gives the slot a `link_id`. In `interfaces`, list **every** member with that `link_id`. Keep topics under the same `emits` or `consumes` key as in the contract. List services and actions under `exposes`.
 
 <Tabs>
   <TabItem label="Python">
@@ -216,9 +218,9 @@ This is the point of the explicit-entry design: the node's `peppy.json5` shows w
 Implements link_ids share one flat namespace with `depends_on.{nodes,contracts,daemon}` link_ids; a collision is rejected at parse time. Direction matters:
 
 - `services.exposes` and `actions.exposes` may only reference a `manifest.implements` slot.
-- `topics.emits` may reference a `manifest.implements` slot, or a `depends_on.contracts` slot, naming a topic that a [consumer of the contract emits](/advanced_guides/two_way_contracts/).
+- `topics.emits` can reference a `manifest.implements` slot for the contract's `topics.emits`, or a `depends_on.contracts` slot for [commands](/advanced_guides/two_way_contracts/) in the contract's `topics.consumes`.
 - `services.consumes` and `actions.consumes` may only reference a `depends_on.{nodes,contracts}` slot.
-- `topics.consumes` may additionally reference a `manifest.implements` slot, naming a topic that a consumer of the contract emits.
+- `topics.consumes` can reference a `manifest.implements` slot for the contract's `topics.consumes`, or a `depends_on.contracts` slot to read topics from either list.
 
 Pick semantic short names for implements link_ids (`cam`, `collision`, `hw_ready`, `moves`), matching the consumer-side style, rather than echoing the contract name.
 
@@ -351,7 +353,7 @@ A consumer references a contract through `manifest.depends_on.contracts` rather 
 
 The consumer never names a producer node. It names the contract, and the launcher does the matchmaking.
 
-A consumer that also sends commands to the producer lists the consumer-emitted topics of the contract under `topics.emits`: see [Two-way contracts](/advanced_guides/two_way_contracts/).
+For each `link_id` in `depends_on.contracts`, a [writer](/advanced_guides/two_way_contracts/) lists **all** of the contract's `topics.consumes` under its own `topics.emits`. A reader emits **none** of those commands and can subscribe to any subset of the topics.
 
 #### Node dependencies expose native interfaces only
 
@@ -613,7 +615,7 @@ Combining the pieces above, a typical setup looks like this:
 
 ```
 ┌─ depth_camera:v1 (contract)
-│   topics: [video_stream]
+│   topics: { emits: [video_stream] }
 │   services: [video_stream_info]
 │
 ├─ realsense_d405:v1          (node)  implements: [{depth_camera, v1, link_id: cam}]

@@ -63,21 +63,24 @@ const REQUEST_BOUND: Duration = Duration::from_secs(30);
 const DRIVE_LINK: &str = r#"{
     peppy_schema: "contract/v1",
     manifest: { name: "drive_link", tag: "v1", description: ["Drives a base."] },
-    interfaces: { topics: [
-        {
-            name: "drive_states",
-            description: "Where the base is.",
-            qos_profile: "sensor_data",
-            message_format: { x: "f64" },
-        },
-        {
-            name: "drive_setpoints",
-            description: "How the base moves.",
-            emitted_by: "consumer",
-            qos_profile: "sensor_data",
-            message_format: { x: "f64" },
-        },
-    ] },
+    interfaces: { topics: {
+        emits: [
+            {
+                name: "drive_states",
+                description: "Where the base is.",
+                qos_profile: "sensor_data",
+                message_format: { x: "f64" },
+            },
+        ],
+        consumes: [
+            {
+                name: "drive_setpoints",
+                description: "How the base moves.",
+                qos_profile: "sensor_data",
+                message_format: { x: "f64" },
+            },
+        ],
+    } },
 }"#;
 
 /// The daemon of the tests with its [`nodes`].

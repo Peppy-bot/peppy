@@ -31,7 +31,7 @@
         // this file was written against (`sha256sum contracts/rgb_camera.json5`).
         // With it, a launch that resolves other bytes for `rgb_camera:v1`
         // refuses instead of publishing schemas this file never saw.
-        sha256: "44527ab0542ac56389806315f21c6977c535a1874527926fcc480dd57fb736ab",
+        sha256: "7bf101370baa538ef1dc3fda7723bfa376b6ec641752c842804ec1174a2e7d7f",
       },
 
       // A topic becomes a resource: the latest policy-approved snapshot,

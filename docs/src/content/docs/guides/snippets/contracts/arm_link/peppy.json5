@@ -9,27 +9,30 @@
     ],
   },
   interfaces: {
-    topics: [
-      {
-        name: "joint_states",
-        description: "The measured positions and velocities of the joints, with the time of the measure.",
-        qos_profile: "sensor_data",
-        message_format: {
-          positions: { $type: "array", $items: "f64", $length: 3 },
-          velocities: { $type: "array", $items: "f64", $length: 3 },
-          timestamp: "time",
+    topics: {
+      emits: [
+        {
+          name: "joint_states",
+          description: "The measured positions and velocities of the joints, with the time of the measure.",
+          qos_profile: "sensor_data",
+          message_format: {
+            positions: { $type: "array", $items: "f64", $length: 3 },
+            velocities: { $type: "array", $items: "f64", $length: 3 },
+            timestamp: "time",
+          },
         },
-      },
-      {
-        name: "joint_commands",
-        description: "The joint positions that the writer wants, and the highest joint velocity on the way to them.",
-        emitted_by: "consumer",
-        qos_profile: "reliable",
-        message_format: {
-          target_positions: { $type: "array", $items: "f64", $length: 3 },
-          max_velocity: "f64",
+      ],
+      consumes: [
+        {
+          name: "joint_commands",
+          description: "The joint positions that the writer wants, and the highest joint velocity on the way to them.",
+          qos_profile: "reliable",
+          message_format: {
+            target_positions: { $type: "array", $items: "f64", $length: 3 },
+            max_velocity: "f64",
+          },
         },
-      },
-    ],
+      ],
+    },
   },
 }

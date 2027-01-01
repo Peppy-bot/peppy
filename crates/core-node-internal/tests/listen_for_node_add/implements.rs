@@ -22,9 +22,9 @@ const CONTRACT_BODY: &str = r#"{
     peppy_schema: "contract/v1",
     manifest: { name: "uvc_camera", tag: "v1", description: ["A test contract."] },
     interfaces: {
-        topics: [
+        topics: { emits: [
             { name: "video_stream", description: "A test topic.", qos_profile: "sensor_data" }
-        ],
+        ] },
         services: [
             { name: "video_stream_info", description: "A test service." }
         ]

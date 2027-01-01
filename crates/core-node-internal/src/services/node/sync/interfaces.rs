@@ -4,7 +4,6 @@ use super::deps::{
 };
 use crate::services::node::Report;
 use crate::services::repo::cache as repo_cache;
-use config::contract_member::TopicEmitter;
 use config::node::{
     InterfaceKind, NativeEmittedTopic, RefinementProblem, TopicRefinement, refined_ref,
 };
@@ -15,7 +14,7 @@ use generator::{
     DeviceSlot, WrittenCommands,
 };
 use node_stack::NodeStack;
-use peppy_codec::contract::{PeppyContract, RefinedMember};
+use peppy_codec::contract::{PeppyContract, RefinedMember, TopicEmitter};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// The full peppygen interface set for one node, in one call: consumed
@@ -76,16 +75,15 @@ impl NamedTopic {
     }
 }
 
-/// The command that the consumer-emitted `topic` of a contract describes.
+/// A command from the contract's `topics.consumes` list.
 fn command_topic(
     (contract_name, contract_tag): (&str, &str),
     topic: NativeEmittedTopic,
 ) -> Result<CommandTopic, String> {
     let Some(message_format) = topic.message_format else {
         return Err(format!(
-            "topic `{}` of contract `{contract_name}:{contract_tag}` is emitted by the consumer \
-             and declares no `message_format`: the node that implements the contract needs one to \
-             decode the command",
+            "command `{}` of contract `{contract_name}:{contract_tag}` needs a `message_format`. \
+             Add it to the command in the contract's `topics.consumes` list",
             topic.name
         ));
     };
@@ -306,14 +304,14 @@ impl ResolvedDependencies {
                 .iter()
                 .filter_map(|topic| topic.as_linked())
                 .filter(|topic| topic.link_id == slot.link_id);
+            let mut declared = HashSet::new();
             for entry in entries {
                 let section = config::node::EmittedTopic::SECTION;
-                let (named, dependency) = self.resolve_document_member(
-                    section,
-                    slot.link_id,
-                    entry.name.trim(),
-                    |parsed, name| NamedTopic::of_contract(parsed, name, entry.refine.as_deref()),
-                )?;
+                let name = entry.name.trim();
+                let (named, dependency) =
+                    self.resolve_document_member(section, slot.link_id, name, |parsed, name| {
+                        NamedTopic::of_contract(parsed, name, entry.refine.as_deref())
+                    })?;
                 let NamedTopic::Command(topic) = named else {
                     return Err(format!(
                         "`{section}` entry `{}` (link_id `{}`) names a topic that the node \
@@ -327,6 +325,7 @@ impl ResolvedDependencies {
                 };
                 let command =
                     command_topic((&dependency.producer_name, &dependency.producer_tag), topic)?;
+                declared.insert(name);
                 slots
                     .entry(slot.link_id)
                     .or_insert_with(|| CommandSlot::new(dependency))
@@ -337,6 +336,29 @@ impl ResolvedDependencies {
                     })
                     .topics
                     .push(command);
+            }
+            let missing = self.contract_docs[slot.link_id]
+                .interfaces
+                .consumer_topics
+                .iter()
+                .filter(|topic| !declared.contains(topic.name.as_str()))
+                .map(|topic| {
+                    format!(
+                        r#"{{ link_id: "{}", name: "{}" }}"#,
+                        slot.link_id, topic.name
+                    )
+                })
+                .collect::<Vec<_>>();
+            if !missing.is_empty() {
+                return Err(format!(
+                    "a writer of contract `{}:{}` must declare every command on link `{}`. \
+                     Add {} to `topics.emits`. To read only, remove this link's entries from \
+                     `topics.emits` and its `write_access` setting, if present",
+                    slot.contract_name,
+                    slot.contract_tag,
+                    slot.link_id,
+                    missing.join(", "),
+                ));
             }
         }
         Ok(slots)
@@ -711,10 +733,9 @@ fn resolve_implements(
             && let Some((_, TopicEmitter::Consumer)) = doc.topic_with_emitter(name)
         {
             slot_coverage.visit(kind, name);
-            slot_coverage.wrong_side.push(format!(
-                "{name} (the consumers of the contract emit it, so it belongs in `{}`)",
-                kind.consumed_section()
-            ));
+            slot_coverage
+                .wrong_side
+                .push(format!("{name} (move to `{}`)", kind.consumed_section()));
             continue;
         }
 
@@ -767,7 +788,7 @@ fn resolve_implements(
         let contract = (slot.name.as_str(), slot.tag.as_str());
         match named {
             Ok(NamedTopic::Offered(_)) => slot_coverage.wrong_side.push(format!(
-                "{name} (the node that implements the contract emits it, so it belongs in `{}`)",
+                "{name} (move to `{}`)",
                 config::node::EmittedTopic::SECTION
             )),
             Ok(NamedTopic::Command(topic)) => device_slots
@@ -945,9 +966,9 @@ mod implements_tests {
         peppy_schema: "contract/v1",
         manifest: { name: "depth_camera", tag: "v1", description: ["A test contract."] },
         interfaces: {
-            topics: [
+            topics: { emits: [
                 { name: "video_stream", description: "A test topic.", qos_profile: "sensor_data" }
-            ]
+            ] }
         }
     }"#;
 
@@ -986,9 +1007,9 @@ mod implements_tests {
                 peppy_schema: "contract/v1",
                 manifest: { name: "robot_state", tag: "v1", description: ["A test contract."] },
                 interfaces: {
-                    topics: [
+                    topics: { emits: [
                         { name: "robot_mode", description: "A test topic.", retention: { latest: 3 }, message_format: { mode: "string" } },
-                    ]
+                    ] }
                 }
             }"#,
         );
@@ -1055,7 +1076,7 @@ mod implements_tests {
             peppy_schema: "contract/v1",
             manifest: { name: "uvc_camera", tag: "v1", description: ["A test contract."] },
             interfaces: {
-                topics: [ { name: "video_stream", description: "A test topic." } ],
+                topics: { emits: [ { name: "video_stream", description: "A test topic." } ] },
                 services: [ { name: "video_stream_info", description: "A test service." }, { name: "set_contrast", description: "A test service." } ]
             }
         }"#;
@@ -1129,7 +1150,7 @@ mod implements_tests {
         const IMU_BODY: &str = r#"{
             peppy_schema: "contract/v1",
             manifest: { name: "imu", tag: "v1", description: ["A test contract."] },
-            interfaces: { topics: [ { name: "orientation", description: "A test topic." } ] }
+            interfaces: { topics: { emits: [ { name: "orientation", description: "A test topic." } ] } }
         }"#;
         let tmp = TempDir::new().unwrap();
         let depth = seed_contract(tmp.path(), "depth_camera", "v1", DEPTH_V1_BODY);
@@ -1269,13 +1290,13 @@ mod implements_tests {
         peppy_schema: "contract/v1",
         manifest: { name: "limb_motion", tag: "v1", description: ["A test contract."] },
         interfaces: {
-            topics: [
+            topics: { emits: [
                 {
                     name: "joint_states",
                     description: "A test topic.",
                     message_format: { positions: { $type: "array", $items: "f64" } }
                 }
-            ],
+            ] },
             actions: [
                 {
                     name: "move_arm_joints",
@@ -1793,10 +1814,10 @@ mod implements_tests {
                 peppy_schema: "contract/v1",
                 manifest: { name: "robot_state", tag: "v1", description: ["A test contract."] },
                 interfaces: {
-                    topics: [
+                    topics: { emits: [
                         { name: "robot_mode", description: "A test topic.", retention: { latest: 3 }, message_format: { mode: "string" } },
                         { name: "joint_state", description: "A test topic.", message_format: { position: "f64" } },
-                    ]
+                    ] }
                 }
             }"#,
         );
@@ -2502,9 +2523,7 @@ mod daemon_target_tests {
 
 #[cfg(test)]
 mod two_way_contract_tests {
-    //! Exercises the topics that the consumers of a contract emit, from the
-    //! side of the node that implements the contract and from the side of one
-    //! that depends on it.
+    //! Command coverage for devices, writers and readers on each contract link.
 
     use super::implements_tests::seed_contract;
     use super::*;
@@ -2516,11 +2535,15 @@ mod two_way_contract_tests {
     const DRIVE_LINK: &str = r#"{
         peppy_schema: "contract/v1",
         manifest: { name: "drive_link", tag: "v1", description: ["A test contract."] },
-        interfaces: { topics: [
-            { name: "drive_states", description: "A test topic.", message_format: { x: "f64" } },
-            { name: "drive_setpoints", description: "A test topic.", emitted_by: "consumer", qos_profile: "sensor_data", message_format: { speeds: { $type: "array", $items: "f64" } } },
-            { name: "drive_trims", description: "A test topic.", emitted_by: "consumer", message_format: { x: "f64" } },
-        ] },
+        interfaces: { topics: {
+            emits: [
+                { name: "drive_states", description: "A test topic.", message_format: { x: "f64" } },
+            ],
+            consumes: [
+                { name: "drive_setpoints", description: "A test topic.", qos_profile: "sensor_data", message_format: { speeds: { $type: "array", $items: "f64" } } },
+                { name: "drive_trims", description: "A test topic.", message_format: { x: "f64" } },
+            ],
+        } },
     }"#;
 
     /// Everything that sync generates for a node with these `manifest` slots
@@ -2606,15 +2629,15 @@ mod two_way_contract_tests {
         for problem in [
             "missing: [drive_trims (topic)]",
             "unknown: [drive_horns]",
-            "drive_setpoints (the consumers of the contract emit it, so it belongs in `topics.consumes`)",
-            "drive_states (the node that implements the contract emits it, so it belongs in `topics.emits`)",
+            "drive_setpoints (move to `topics.consumes`)",
+            "drive_states (move to `topics.emits`)",
         ] {
             assert!(error.contains(problem), "{problem}: {error}");
         }
     }
 
     #[test]
-    fn a_consumer_writes_and_reads_the_commands_that_it_declares() {
+    fn a_writer_declares_all_commands_and_a_reader_can_watch_just_one() {
         for (write_access, expected) in [
             ("", WriteAccess::WhileLinked),
             (r#", write_access: "on_demand""#, WriteAccess::OnDemand),
@@ -2628,15 +2651,17 @@ mod two_way_contract_tests {
                     ] }}"#
                 ),
                 r#"{
-                    emits: [{ link_id: "base", name: "drive_setpoints" }],
+                    emits: [
+                        { link_id: "base", name: "drive_setpoints" },
+                        { link_id: "base", name: "drive_trims" },
+                    ],
                     consumes: [
                         { link_id: "base", name: "drive_states" },
-                        { link_id: "base", name: "drive_trims" },
                         { link_id: "watched", name: "drive_setpoints" },
                     ],
                 }"#,
             )
-            .expect("a consumer declares what it uses");
+            .expect("the writer and reader use independent links");
 
             let [states, base, watched] = out.as_slice() else {
                 panic!("expected the measurement and one slot per link, got {out:?}");
@@ -2650,14 +2675,45 @@ mod two_way_contract_tests {
             };
             let written = base.written.as_ref().expect("the slot emits");
             assert_eq!(written.access, expected);
-            assert_eq!(names(&written.topics), ["drive_setpoints"]);
-            assert_eq!(names(&base.read), ["drive_trims"]);
+            assert_eq!(names(&written.topics), ["drive_setpoints", "drive_trims"]);
+            assert!(base.read.is_empty());
             let InterfaceVariant::CommandSlot(watched) = watched.interface() else {
                 panic!("expected a command slot, got {watched:?}");
             };
             assert_eq!(watched.dependency.link_id, "watched");
             assert!(watched.written.is_none(), "a slot that emits nothing reads");
             assert_eq!(names(&watched.read), ["drive_setpoints"]);
+        }
+    }
+
+    #[test]
+    fn each_writer_must_emit_every_command_even_if_it_reads_the_others() {
+        for access in ["while_linked", "on_demand"] {
+            let error = collect(
+                DRIVE_LINK,
+                &format!(
+                    r#"depends_on: {{ contracts: [
+                        {{ name: "drive_link", tag: "v1", link_id: "base", write_access: "{access}" }},
+                        {{ name: "drive_link", tag: "v1", link_id: "other" }},
+                    ] }}"#
+                ),
+                r#"{
+                    emits: [
+                        { link_id: "base", name: "drive_setpoints" },
+                        { link_id: "other", name: "drive_trims" },
+                    ],
+                    consumes: [{ link_id: "base", name: "drive_trims" }],
+                }"#,
+            )
+            .expect_err("reading a command or writing it on another link leaves it missing");
+            for detail in [
+                "drive_link:v1",
+                "topics.emits",
+                r#"{ link_id: "base", name: "drive_trims" }"#,
+                "write_access",
+            ] {
+                assert!(error.contains(detail), "{detail}: {error}");
+            }
         }
     }
 
@@ -2691,6 +2747,7 @@ mod two_way_contract_tests {
                 emits: [
                     { link_id: "own", name: "drive_states" },
                     { link_id: "base", name: "drive_setpoints" },
+                    { link_id: "base", name: "drive_trims" },
                 ],
                 consumes: [
                     { link_id: "own", name: "drive_setpoints" },
@@ -2716,9 +2773,9 @@ mod two_way_contract_tests {
         let contract = r#"{
             peppy_schema: "contract/v1",
             manifest: { name: "drive_link", tag: "v1", description: ["A test contract."] },
-            interfaces: { topics: [
-                { name: "drive_setpoints", description: "A test topic.", emitted_by: "consumer" },
-            ] },
+            interfaces: { topics: { consumes: [
+                { name: "drive_setpoints", description: "A test topic.", },
+            ] } },
         }"#;
         for (slots, topics) in [
             (

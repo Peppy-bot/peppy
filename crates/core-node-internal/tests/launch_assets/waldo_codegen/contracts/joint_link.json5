@@ -14,34 +14,37 @@
     ],
   },
   interfaces: {
-    topics: [
-      {
-        name: "joint_setpoints",
-        description: "The joint setpoint that the writer wants: the joint positions, with optional feedforward velocities and efforts.",
-        emitted_by: "consumer",
-        // High-frequency stream where only the latest setpoint matters;
-        // occasional drops are acceptable.
-        qos_profile: "sensor_data",
-        message_format: {
-          timestamp: { $type: "time", $description: "Writer-side capture time of this setpoint. In velocity mode this uses the joint_states clock." },
-          positions: { $type: "array", $items: "f64", $description: "Desired joint positions." },
-          velocities: { $type: "array", $items: "f64", $description: "Desired joint velocities (feedforward)." },
-          efforts: { $type: "array", $items: "f64", $description: "Desired joint efforts (feedforward)." },
+    topics: {
+      consumes: [
+        {
+          name: "joint_setpoints",
+          description: "The joint setpoint that the writer wants: the joint positions, with optional feedforward velocities and efforts.",
+          // High-frequency stream where only the latest setpoint matters;
+          // occasional drops are acceptable.
+          qos_profile: "sensor_data",
+          message_format: {
+            timestamp: { $type: "time", $description: "Writer-side capture time of this setpoint. In velocity mode this uses the joint_states clock." },
+            positions: { $type: "array", $items: "f64", $description: "Desired joint positions." },
+            velocities: { $type: "array", $items: "f64", $description: "Desired joint velocities (feedforward)." },
+            efforts: { $type: "array", $items: "f64", $description: "Desired joint efforts (feedforward)." },
+          },
         },
-      },
-      {
-        name: "joint_states",
-        description: "The joint state that the implementer measures: its joint positions and, when it measures them, its joint velocities and efforts.",
-        // High-frequency stream where only the latest state matters;
-        // occasional drops are acceptable.
-        qos_profile: "sensor_data",
-        message_format: {
-          timestamp: { $type: "time", $description: "Implementer-side capture time of this measurement." },
-          positions: { $type: "array", $items: "f64", $description: "Measured joint positions." },
-          velocities: { $type: "array", $items: "f64", $description: "Measured joint velocities." },
-          efforts: { $type: "array", $items: "f64", $description: "Measured joint efforts." },
+      ],
+      emits: [
+        {
+          name: "joint_states",
+          description: "The joint state that the implementer measures: its joint positions and, when it measures them, its joint velocities and efforts.",
+          // High-frequency stream where only the latest state matters;
+          // occasional drops are acceptable.
+          qos_profile: "sensor_data",
+          message_format: {
+            timestamp: { $type: "time", $description: "Implementer-side capture time of this measurement." },
+            positions: { $type: "array", $items: "f64", $description: "Measured joint positions." },
+            velocities: { $type: "array", $items: "f64", $description: "Measured joint velocities." },
+            efforts: { $type: "array", $items: "f64", $description: "Measured joint efforts." },
+          },
         },
-      },
-    ],
+      ],
+    },
   },
 }

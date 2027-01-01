@@ -11,42 +11,45 @@
     ],
   },
   interfaces: {
-    topics: [
-      {
-        name: "gripper_setpoints",
-        description: "The opening that the writer wants, and the most effort that the implementer can apply to get to it.",
-        emitted_by: "consumer",
-        // High-frequency stream where only the latest setpoint matters;
-        // occasional drops are acceptable.
-        qos_profile: "sensor_data",
-        message_format: {
-          timestamp: { $type: "time", $description: "Writer-side capture time of this setpoint." },
-          opening: { $type: "f64", $description: "Desired opening fraction, 0 = closed, 1 = fully open." },
-          max_effort: {
-            $type: "f64",
-            $description: "Maximum effort the implementer may exert toward the commanded opening (magnitude, in the implementer's effort unit: the unit of gripper_states effort). 0 = no preference; the implementer applies its configured ceiling.",
+    topics: {
+      consumes: [
+        {
+          name: "gripper_setpoints",
+          description: "The opening that the writer wants, and the most effort that the implementer can apply to get to it.",
+          // High-frequency stream where only the latest setpoint matters;
+          // occasional drops are acceptable.
+          qos_profile: "sensor_data",
+          message_format: {
+            timestamp: { $type: "time", $description: "Writer-side capture time of this setpoint." },
+            opening: { $type: "f64", $description: "Desired opening fraction, 0 = closed, 1 = fully open." },
+            max_effort: {
+              $type: "f64",
+              $description: "Maximum effort the implementer may exert toward the commanded opening (magnitude, in the implementer's effort unit: the unit of gripper_states effort). 0 = no preference; the implementer applies its configured ceiling.",
+            },
           },
         },
-      },
-      {
-        name: "gripper_states",
-        description: "The opening that the implementer measures, its grip effort, and the effort ceiling that it applies.",
-        // High-frequency stream where only the latest state matters;
-        // occasional drops are acceptable.
-        qos_profile: "sensor_data",
-        message_format: {
-          timestamp: { $type: "time", $description: "Implementer-side capture time of this measurement." },
-          opening: { $type: "f64", $description: "Measured opening fraction, 0 = closed, 1 = fully open." },
-          effort: {
-            $type: "f64",
-            $description: "Measured grip effort in this implementer's effort unit (e.g. N*m at the motor shaft, N at the jaws), in the opening frame: positive drives toward open, regardless of the mechanism's direction. 0.0 when the gripper does not sense effort.",
-          },
-          max_effort: {
-            $type: "f64",
-            $description: "Active effort ceiling (magnitude, same unit as effort): the largest effort that this implementer exerts. 0 = no effort control.",
+      ],
+      emits: [
+        {
+          name: "gripper_states",
+          description: "The opening that the implementer measures, its grip effort, and the effort ceiling that it applies.",
+          // High-frequency stream where only the latest state matters;
+          // occasional drops are acceptable.
+          qos_profile: "sensor_data",
+          message_format: {
+            timestamp: { $type: "time", $description: "Implementer-side capture time of this measurement." },
+            opening: { $type: "f64", $description: "Measured opening fraction, 0 = closed, 1 = fully open." },
+            effort: {
+              $type: "f64",
+              $description: "Measured grip effort in this implementer's effort unit (e.g. N*m at the motor shaft, N at the jaws), in the opening frame: positive drives toward open, regardless of the mechanism's direction. 0.0 when the gripper does not sense effort.",
+            },
+            max_effort: {
+              $type: "f64",
+              $description: "Active effort ceiling (magnitude, same unit as effort): the largest effort that this implementer exerts. 0 = no effort control.",
+            },
           },
         },
-      },
-    ],
+      ],
+    },
   },
 }

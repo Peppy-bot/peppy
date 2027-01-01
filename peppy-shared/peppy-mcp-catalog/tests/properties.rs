@@ -24,7 +24,7 @@ use std::ops::{Range, RangeInclusive};
 
 use hegel::TestCase;
 use hegel::generators::{self as gs, Generator, PrintableGenerator};
-use peppy_config_model::contract_member::ContractMembers;
+use peppy_config_model::contract_member::{ContractMembers, ContractTopics};
 use peppy_config_model::failure_kind::ContractFailureKinds;
 use peppy_config_model::fingerprint::ManifestFingerprint;
 use peppy_mcp_catalog::{
@@ -709,7 +709,10 @@ fn draw_source(tc: &TestCase, index: usize) -> Source {
     Source {
         members: ContractMembers::new(
             ContractFailureKinds::default(),
-            declarations(&topics),
+            ContractTopics {
+                emits: declarations(&topics),
+                ..ContractTopics::default()
+            },
             declarations(&services),
             declarations(&actions),
         )

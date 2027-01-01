@@ -376,7 +376,7 @@ fn repo_search_text_finds_documents_by_their_descriptions() {
             r#"{
   peppy_schema: "contract/v1",
   manifest: { name: "gripper_state", tag: "v1", description: ["The opening and the effort of one hand."] },
-  interfaces: { topics: [{ name: "state", description: "The state, at each control step." }] },
+  interfaces: { topics: { emits: [{ name: "state", description: "The state, at each control step." }] } },
 }"#,
         ),
         (
@@ -392,8 +392,8 @@ fn repo_search_text_finds_documents_by_their_descriptions() {
             r#"{
   peppy_schema: "contract/v1",
   manifest: { name: "hand_link", tag: "v1", description: ["A hand and the node that drives it."] },
-  interfaces: { topics: [{ emitted_by: "consumer", name: "setpoints", description: "What the driver wants.",
-    message_format: { opening: { $type: "f64", $description: "The opening of the gripper." } } }] },
+  interfaces: { topics: { consumes: [{ name: "setpoints", description: "What the driver wants.",
+    message_format: { opening: { $type: "f64", $description: "The opening of the gripper." } } }] } },
 }"#,
         ),
     ];

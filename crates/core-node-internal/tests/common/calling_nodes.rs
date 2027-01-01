@@ -6,10 +6,10 @@ pub(crate) const MOTION: &str = r#"{
     peppy_schema: "contract/v1",
     manifest: { name: "motion", tag: "v1", description: ["Moves something."] },
     interfaces: {
-        topics: [{
+        topics: { emits: [{
             name: "states", description: "A test topic.", qos_profile: "sensor_data",
             message_format: { x: "f64" },
-        }],
+        }] },
         services: [{ name: "stop", description: "A test service." }],
     },
 }"#;

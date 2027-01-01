@@ -905,12 +905,12 @@ async fn the_flagged_topics_of_an_instance_leave_with_its_process() {
 const ARM_CONTRACT: &str = r#"{
     peppy_schema: "contract/v1",
     manifest: { name: "arm", tag: "v1", description: ["A test contract."] },
-    interfaces: { topics: [
+    interfaces: { topics: { emits: [
         { name: "joint_state", description: "A test topic.", rate_hz: 100,
           message_format: { positions: { $type: "array", $items: "f64" } } },
         { name: "wrench", description: "A test topic.", rate_hz: 500,
           message_format: { force: "f64" } },
-    ] },
+    ] } },
 }"#;
 
 const ARM_DRIVER: &str = "arm_driver";
@@ -997,12 +997,16 @@ async fn the_declared_rate_comes_from_the_launcher_then_the_node_then_the_contra
 const JOINT_LINK: &str = r#"{
     peppy_schema: "contract/v1",
     manifest: { name: "joint_link", tag: "v1", description: ["A test contract."] },
-    interfaces: { topics: [
-        { name: "states", description: "A test topic.",
-          message_format: { positions: { $type: "array", $items: "f64" } } },
-        { name: "setpoints", description: "A test topic.", emitted_by: "consumer", rate_hz: 250,
-          message_format: { positions: { $type: "array", $items: "f64" } } },
-    ] },
+    interfaces: { topics: {
+        emits: [
+            { name: "states", description: "A test topic.",
+              message_format: { positions: { $type: "array", $items: "f64" } } },
+        ],
+        consumes: [
+            { name: "setpoints", description: "A test topic.", rate_hz: 250,
+              message_format: { positions: { $type: "array", $items: "f64" } } },
+        ],
+    } },
 }"#;
 
 const FOLLOWER: &str = "follower";

@@ -1623,9 +1623,9 @@ async fn node_sync_resolves_git_sourced_implements_contract() {
         peppy_schema: "contract/v1",
         manifest: { name: "depth_camera", tag: "v1", description: ["A test contract."] },
         interfaces: {
-            topics: [
+            topics: { emits: [
                 { name: "video_stream", description: "A test topic.", qos_profile: "sensor_data" }
-            ]
+            ] }
         }
     }"#;
 

@@ -1835,7 +1835,7 @@ mod tests {
             r#"{
   peppy_schema: "contract/v1",
   manifest: { name: "rgb_camera", tag: "v1", description: ["A test contract."] },
-  interfaces: { topics: [{ name: "frames", message_format: { width: "u32" } }] },
+  interfaces: { topics: { emits: [{ name: "frames", message_format: { width: "u32" } }] } },
 }"#,
         );
         write_file(

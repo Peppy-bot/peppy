@@ -16,10 +16,10 @@ use peppylib::services::binding_update::BindingSlotChannel;
 const CAMERA_LINK: &str = r#"{
     peppy_schema: "contract/v1",
     manifest: { name: "camera_link", tag: "v1", description: ["The frames of a camera."] },
-    interfaces: { topics: [{
+    interfaces: { topics: { emits: [{
         name: "frames", description: "A test topic.", qos_profile: "sensor_data",
         message_format: { count: "u32" },
-    }] },
+    }] } },
 }"#;
 const SIMULATOR: &str = "simulator";
 const SIMULATOR_ID: &str = "sim_inst";

@@ -737,7 +737,7 @@ mod tests {
         peppy_schema: "contract/v1",
         manifest: { name: "rgb_camera", tag: "v1", description: ["A test contract."] },
         interfaces: {
-            topics: [
+            topics: { emits: [
                 {
                     name: "video_stream",
                     description: "A test topic.",
@@ -748,7 +748,7 @@ mod tests {
                         height: "u32",
                     },
                 },
-            ],
+            ] },
             services: [
                 { name: "video_stream_info", description: "A test service.", response_message_format: { width: "u32" } },
             ],

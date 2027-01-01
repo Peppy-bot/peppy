@@ -1,4 +1,4 @@
-use super::common::{assert_daemon_failure, serve_app_context};
+use super::common::{assert_daemon_failure, node_add_command, seed_docs_repo, serve_app_context};
 use peppy::test_support::{LogCapture, ServeCommandEmulation};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -470,27 +470,34 @@ async fn node_sync_with_include_repositories_prints_provenance() {
     );
 }
 
-/// A two-way contract: the arm that implements it emits `joint_states`, and
-/// the node that drives it emits `joint_commands`.
+/// The arm emits joint states. Its writer sends commands and trims.
 const ARM_LINK_CONTRACT: &str = r#"{
     peppy_schema: "contract/v1",
     manifest: { name: "arm_link", tag: "v1", description: ["A test contract."] },
     interfaces: {
-        topics: [
-            {
-                name: "joint_states",
-                description: "A test topic.",
-                qos_profile: "sensor_data",
-                message_format: { positions: { $type: "array", $items: "f64", $length: 3 } }
-            },
-            {
-                name: "joint_commands",
-                description: "A test topic.",
-                emitted_by: "consumer",
-                qos_profile: "reliable",
-                message_format: { target_positions: { $type: "array", $items: "f64", $length: 3 } }
-            }
-        ]
+        topics: {
+            emits: [
+                {
+                    name: "joint_states",
+                    description: "A test topic.",
+                    qos_profile: "sensor_data",
+                    message_format: { positions: { $type: "array", $items: "f64", $length: 3 } }
+                },
+            ],
+            consumes: [
+                {
+                    name: "joint_commands",
+                    description: "A test topic.",
+                    qos_profile: "reliable",
+                    message_format: { target_positions: { $type: "array", $items: "f64", $length: 3 } }
+                },
+                {
+                    name: "joint_trims",
+                    description: "A test topic.",
+                    message_format: { offset: "f64" }
+                }
+            ],
+        }
     }
 }"#;
 
@@ -508,7 +515,10 @@ const ROBOT_ARM_ON_ARM_LINK: &str = r#"{
     interfaces: {
         topics: {
             emits: [{ link_id: "controller", name: "joint_states" }],
-            consumes: [{ link_id: "controller", name: "joint_commands" }]
+            consumes: [
+                { link_id: "controller", name: "joint_commands" },
+                { link_id: "controller", name: "joint_trims" },
+            ]
         }
     },
     execution: { language: "rust", run_cmd: ["sleep", "1"] }
@@ -524,21 +534,60 @@ fn sync_in(serve: &ServeCommandEmulation, node_dir: &Path) -> peppy::error::Resu
     .execute(&serve_app_context(serve, node_dir))
 }
 
-/// The implementer of a two-way contract syncs into an emitted topic for its
-/// own side and a consumed topic and the write access for the side of its
-/// writer, once the contract is in the daemon's cache.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn node_sync_generates_both_directions_of_a_two_way_contract() {
-    let serve = ServeCommandEmulation::with_mock()
-        .await
-        .expect("failed to create serve emulation");
-
-    let work_dir = tempfile::tempdir().expect("temp work dir");
-    let ctx = serve_app_context(&serve, work_dir.path());
+fn cache_arm_link(serve: &ServeCommandEmulation) -> tempfile::TempDir {
     let repo_dir = tempfile::tempdir().expect("temp repo dir");
     std::fs::write(repo_dir.path().join("arm_link.json5"), ARM_LINK_CONTRACT)
         .expect("write the contract");
-    super::common::seed_docs_repo(&serve, &ctx, repo_dir.path());
+    let ctx = serve_app_context(serve, repo_dir.path());
+    seed_docs_repo(serve, &ctx, repo_dir.path());
+    repo_dir
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn node_add_and_sync_require_all_commands_from_a_writer() {
+    let serve = ServeCommandEmulation::with_mock().await.expect("daemon");
+    let _repo = cache_arm_link(&serve);
+    let commands = [
+        serde_json::json!({ "link_id": "arm", "name": "joint_commands" }),
+        serde_json::json!({ "link_id": "arm", "name": "joint_trims" }),
+    ];
+    for (name, count) in [("reader", 0), ("partial", 1), ("writer", 2)] {
+        let node = serde_json::json!({
+            "peppy_schema": "node/v1",
+            "manifest": {
+                "name": name, "tag": "v1", "description": ["A test node."],
+                "depends_on": { "contracts": [{ "name": "arm_link", "tag": "v1", "link_id": "arm" }] }
+            },
+            "interfaces": { "topics": {
+                "emits": &commands[..count],
+                "consumes": [{ "link_id": "arm", "name": "joint_states" }]
+            }},
+            "execution": { "language": "rust", "run_cmd": ["sleep", "1"] }
+        });
+        let dir = tempfile::tempdir().expect("node dir");
+        std::fs::write(dir.path().join("peppy.json5"), node.to_string()).expect("write node");
+        let ctx = serve_app_context(&serve, dir.path());
+        for result in [
+            node_add_command(dir.path()).execute(&ctx),
+            sync_in(&serve, dir.path()),
+        ] {
+            if count == 1 {
+                assert_daemon_failure(
+                    &result.expect_err("a partial writer must fail"),
+                    PeppyFailureKind::AttemptFailed,
+                    r#"{ link_id: "arm", name: "joint_trims" }"#,
+                );
+            } else {
+                result.expect("readers and complete writers are valid");
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn node_sync_generates_both_directions_of_a_two_way_contract() {
+    let serve = ServeCommandEmulation::with_mock().await.expect("daemon");
+    let _repo = cache_arm_link(&serve);
 
     let node_dir = tempfile::tempdir().expect("node dir");
     std::fs::write(node_dir.path().join("peppy.json5"), ROBOT_ARM_ON_ARM_LINK)
@@ -553,6 +602,7 @@ async fn node_sync_generates_both_directions_of_a_two_way_contract() {
     for module in [
         "emitted_topics/controller/joint_states.rs",
         "consumed_topics/controller/joint_commands.rs",
+        "consumed_topics/controller/joint_trims.rs",
         "write_access/controller.rs",
     ] {
         assert!(

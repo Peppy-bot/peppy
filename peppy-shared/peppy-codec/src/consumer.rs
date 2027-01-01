@@ -699,7 +699,10 @@ mod tests {
         manifest: { name: "arm", tag: "v1", description: ["A test contract."] },
         failure_kinds: { unreachable: "No plan to the target" },
         interfaces: {
-            topics: [{ name: "state", description: "A test topic.", message_format: { angle: "f64" } }, { name: "tick", description: "A test topic." }],
+            topics: { emits: [
+                { name: "state", description: "A test topic.", message_format: { angle: "f64" } },
+                { name: "tick", description: "A test topic." },
+            ] },
             services: [
                 { name: "home", description: "A test service.", request_message_format: { speed: "f32" }, failure_kinds: ["unreachable"] },
             ],

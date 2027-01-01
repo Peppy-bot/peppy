@@ -24,8 +24,9 @@ or user configuration of the engine is part of the fixture.
 | `contracts/sim_rgbd_camera_link.json5` | `contracts-hub` `cameras/sim_rgbd_camera_link.json5` | `39fcc05cb53fa2105a189b128cdfab9e32193f09` |
 | `peppy_launcher.json5` (`sim_inst` arguments) | `launchers-hub` `openarm/fragments/waldo_engine.json5`, with the scene commander adjustment applied | `3500c1e41b45d539f8774fb4c06b33996d2196c1` |
 
-The contract documents are copies whose content is verbatim, comments aside;
-their repository is Apache-2.0 licensed. The node manifest keeps the engine's declarative
+The fixture uses the contract definitions from the Apache-2.0 licensed
+repository above. It groups topics under `emits` and `consumes` from the
+implementer's perspective. The node manifest keeps the engine's declarative
 structure and drops the engine's own commentary.
 
 ## What the fixture changes

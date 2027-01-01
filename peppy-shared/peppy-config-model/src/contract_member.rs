@@ -2,7 +2,7 @@
 //! the shape of a native member, and what the document says of it beside
 //! its shape: the failure kinds of the contract that a service or an action
 //! gives ([`ContractKinds`]), the marks of each member ([`ContractMarks`]),
-//! and the side that emits each topic ([`TopicEmitter`]).
+//! and the topics the implementer emits and consumes ([`ContractTopics`]).
 
 use crate::internal::description::Description;
 use crate::internal::failure_kind::{
@@ -18,36 +18,28 @@ use crate::internal::rate::RateHz;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// The side of a contract that emits one of its topics.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TopicEmitter {
-    /// The node that implements the contract, to every consumer.
-    #[default]
-    Implementer,
-    /// A consumer of the contract, to the one implementer it writes to.
-    Consumer,
+/// The topics a node that implements the contract emits and consumes.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContractTopics {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub emits: Vec<ContractTopic>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub consumes: Vec<ContractTopic>,
 }
 
-impl TopicEmitter {
-    #[expect(
-        clippy::trivially_copy_pass_by_ref,
-        reason = "`skip_serializing_if` gives the field by reference"
-    )]
-    fn is_implementer(&self) -> bool {
-        matches!(self, Self::Implementer)
+impl ContractTopics {
+    pub fn is_empty(&self) -> bool {
+        self.emits.is_empty() && self.consumes.is_empty()
     }
 }
 
-/// A topic of a contract document: the shape of a native topic, the side
-/// that emits it, and its marks.
+/// A topic of a contract document, with its shape and marks.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ContractTopic {
     pub name: String,
     pub description: Description,
-    #[serde(default, skip_serializing_if = "TopicEmitter::is_implementer")]
-    pub emitted_by: TopicEmitter,
     #[serde(default)]
     pub qos_profile: QoSProfile,
     #[serde(default, skip_serializing_if = "TopicRetention::is_live_only")]
@@ -141,10 +133,7 @@ impl ContractMarks {
 pub enum InvalidContractMembers {
     #[error(transparent)]
     Kinds(#[from] InvalidMemberKinds),
-    #[error(
-        "topic `{topic}` is `emitted_by: \"consumer\"` and declares `retention`: a command is live \
-         only, so that no implementer receives one of an earlier writer; remove `retention`"
-    )]
+    #[error("command `{topic}` in `topics.consumes` is live only. Remove `retention`")]
     RetainedConsumerTopic { topic: String },
 }
 
@@ -168,46 +157,34 @@ impl ContractMembers {
     /// `failure_kinds` block and lists `topics`, `services` and `actions`.
     pub fn new(
         declared: ContractFailureKinds,
-        topics: Vec<ContractTopic>,
+        topics: ContractTopics,
         services: Vec<ContractService>,
         actions: Vec<ContractAction>,
     ) -> Result<Self, InvalidContractMembers> {
-        if let Some(retained) = topics.iter().find(|topic| {
-            topic.emitted_by == TopicEmitter::Consumer && !topic.retention.is_live_only()
-        }) {
+        if let Some(retained) = topics
+            .consumes
+            .iter()
+            .find(|topic| !topic.retention.is_live_only())
+        {
             return Err(InvalidContractMembers::RetainedConsumerTopic {
                 topic: retained.name.clone(),
             });
         }
         let mut marks = ContractMarks::default();
+        let mut native_topic = |topic: ContractTopic| {
+            marks.insert(InterfaceKind::Topic, &topic.name, topic.marks);
+            NativeEmittedTopic {
+                name: topic.name,
+                description: topic.description,
+                qos_profile: topic.qos_profile,
+                retention: topic.retention,
+                rate_hz: topic.rate_hz.map(TopicRate::Hz),
+                message_format: topic.message_format,
+            }
+        };
+        let implementer_topics = topics.emits.into_iter().map(&mut native_topic).collect();
+        let consumer_topics = topics.consumes.into_iter().map(native_topic).collect();
         let mut listed = Vec::with_capacity(services.len() + actions.len());
-        let mut implementer_topics = Vec::new();
-        let mut consumer_topics = Vec::new();
-        for topic in topics {
-            let ContractTopic {
-                name,
-                description,
-                emitted_by,
-                qos_profile,
-                retention,
-                rate_hz,
-                message_format,
-                marks: topic_marks,
-            } = topic;
-            marks.insert(InterfaceKind::Topic, &name, topic_marks);
-            let side = match emitted_by {
-                TopicEmitter::Implementer => &mut implementer_topics,
-                TopicEmitter::Consumer => &mut consumer_topics,
-            };
-            side.push(NativeEmittedTopic {
-                name,
-                description,
-                qos_profile,
-                retention,
-                rate_hz: rate_hz.map(TopicRate::Hz),
-                message_format,
-            });
-        }
         let services = services
             .into_iter()
             .map(|service| {
@@ -262,32 +239,21 @@ impl ContractMembers {
         })
     }
 
-    /// The topics of the document, each with the side that emits it and its
-    /// marks: the topics of the implementer, then those of a consumer.
-    pub fn documented_topics(&self) -> Vec<ContractTopic> {
-        let implementer = self
-            .topics
-            .iter()
-            .map(|topic| (topic, TopicEmitter::Implementer));
-        let consumer = self
-            .consumer_topics
-            .iter()
-            .map(|topic| (topic, TopicEmitter::Consumer));
-        implementer
-            .chain(consumer)
-            .map(|(topic, emitted_by)| ContractTopic {
-                name: topic.name.clone(),
-                description: topic.description.clone(),
-                emitted_by,
-                qos_profile: topic.qos_profile.clone(),
-                retention: topic.retention,
-                // `new` builds each topic of a contract with a number for
-                // its rate, never with a reference to a parameter.
-                rate_hz: topic.rate_hz.as_ref().and_then(TopicRate::written_hz),
-                message_format: topic.message_format.clone(),
-                marks: self.marks.of(InterfaceKind::Topic, &topic.name),
-            })
-            .collect()
+    /// The topics of the document, with the marks of each topic.
+    pub fn documented_topics(&self) -> ContractTopics {
+        let documented = |topic: &NativeEmittedTopic| ContractTopic {
+            name: topic.name.clone(),
+            description: topic.description.clone(),
+            qos_profile: topic.qos_profile.clone(),
+            retention: topic.retention,
+            rate_hz: topic.rate_hz.as_ref().and_then(TopicRate::written_hz),
+            message_format: topic.message_format.clone(),
+            marks: self.marks.of(InterfaceKind::Topic, &topic.name),
+        };
+        ContractTopics {
+            emits: self.topics.iter().map(documented).collect(),
+            consumes: self.consumer_topics.iter().map(documented).collect(),
+        }
     }
 
     /// The services of the document, each with the kinds it lists and its

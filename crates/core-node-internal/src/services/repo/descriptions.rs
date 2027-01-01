@@ -182,9 +182,9 @@ mod tests {
         peppy_schema: "contract/v1",
         manifest: { name: "arm", tag: "v1", description: ["An arm.", "Units are SI."] },
         interfaces: {
-            topics: [{ name: "state", description: "The joints.", message_format: {
+            topics: { emits: [{ name: "state", description: "The joints.", message_format: {
                 joints: { $type: "array", $items: "f64", $description: "Radians." },
-            } }],
+            } }] },
             services: [{ name: "home", description: "Go home.", request_message_format: {
                 speed: { $type: "f64", $description: "Meters per second." },
                 fast: "bool",
