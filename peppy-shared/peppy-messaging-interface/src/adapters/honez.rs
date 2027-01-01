@@ -1564,7 +1564,7 @@ impl HonezAdapter {
             queue_capacity(self.client_config.buffer_sizes.size_for(qos), retention),
             buffering,
         );
-        let intake = self.meters.intake(&keyexpr, measured, retention, &sink);
+        let (intake, listed_meter) = self.meters.intake(&keyexpr, measured, retention, &sink);
 
         let session = self.open_session()?;
 
@@ -1608,7 +1608,7 @@ impl HonezAdapter {
             let subscriber = subscriber
                 .await
                 .map_err(|e| Error::MessagingSessionError(e.to_string()))?;
-            return Ok(Subscription::new(rx, Box::new(subscriber)));
+            return Ok(Subscription::new(rx, Box::new((subscriber, listed_meter))));
         };
         // The subscriber orders retained and live messages by timestamp, per
         // publishing session, so it reads the retained messages of one key per
@@ -1623,7 +1623,7 @@ impl HonezAdapter {
             )
             .await
             .map_err(|e| Error::MessagingSessionError(e.to_string()))?;
-        Ok(Subscription::new(rx, Box::new(subscriber)))
+        Ok(Subscription::new(rx, Box::new((subscriber, listed_meter))))
     }
 }
 

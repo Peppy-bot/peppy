@@ -976,6 +976,58 @@ async fn a_declared_publisher_and_its_subscriber_measure_each_message() {
     }
 }
 
+/// A subscription leaves the snapshot when its handle drops, even while honez
+/// still runs its callback. The queue holds one message, and a message is
+/// counted before it waits for room, so the callback of the second one runs
+/// from its count until the last receiver of the queue drops.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_subscription_dropped_while_its_callback_runs_leaves_the_snapshot() {
+    let _lock = HONEZ_SERIAL.lock().await;
+    let router = start_router().await;
+    for topology in TOPOLOGIES {
+        let topic = topic_in(topology, "dropped_in_callback");
+        let one_message = SubscriberBufferSizes {
+            standard: 1,
+            ..SubscriberBufferSizes::default()
+        };
+        let subscriber_session = open_session_with_buffers(&router, topology, one_message).await;
+        let subscription = subscribe(&subscriber_session, &topic, TopicRetention::LiveOnly).await;
+        let publisher_session = open_session(&router, topology).await;
+        let publisher = declare(
+            &publisher_session,
+            &sender(&topic),
+            PublisherQoS::Standard,
+            TopicRetention::LiveOnly,
+        )
+        .expect("declare the publisher");
+        wait_for_subscriber(&publisher_session, &sender(&topic)).await;
+        publish(&publisher, 1..=2).await;
+        let subscriptions = || {
+            subscriber_session
+                .topic_meters()
+                .snapshot(DeliverySamples::Omitted)
+                .subscriptions
+        };
+        let both_counted = async {
+            while subscriptions()[0]
+                .sources
+                .iter()
+                .all(|source| source.received < 2)
+            {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::time::timeout(RECV_TIMEOUT, both_counted)
+            .await
+            .expect("the subscription counts both messages");
+
+        let queue = subscription.rx.clone();
+        drop(subscription);
+        assert_eq!(subscriptions(), Vec::new(), "{topology:?}");
+        drop(queue);
+    }
+}
+
 /// A subscriber that joins a retaining topic late counts the messages its
 /// publisher replays, with no loss for the ones the publisher sent before
 /// and no delivery time: a retained message waited in its publisher. The

@@ -569,7 +569,9 @@ impl Default for TopicMeters {
 #[derive(Debug, Default)]
 struct Listed {
     streams: HashMap<String, ListedStream>,
-    subscriptions: Vec<Weak<SubscriptionMeter>>,
+    /// The meters of the subscriptions whose handles live: each leaves with
+    /// its [`ListedMeter`].
+    subscriptions: Vec<Arc<SubscriptionMeter>>,
 }
 
 impl Listed {
@@ -604,6 +606,25 @@ impl ListedStream {
             Self::Declared(stream) => stream.upgrade(),
             Self::Kept(stream) => Some(Arc::clone(stream)),
         }
+    }
+}
+
+/// The place of one subscription's meter in the list of its session, which the
+/// handle of the subscription holds. The meter leaves the list when this
+/// drops, whether or not the transport still runs the callback of the
+/// subscription, whose [`Intake`] shares the meter.
+#[derive(Debug)]
+pub(crate) struct ListedMeter {
+    meters: TopicMeters,
+    meter: Arc<SubscriptionMeter>,
+}
+
+impl Drop for ListedMeter {
+    fn drop(&mut self) {
+        self.meters
+            .lock()
+            .subscriptions
+            .retain(|listed| !Arc::ptr_eq(listed, &self.meter));
     }
 }
 
@@ -662,43 +683,44 @@ impl TopicMeters {
     }
 
     /// The intake of the subscription a session declares now on `keyexpr`,
-    /// which fills `sink`. A topic subscription gets a meter the list holds
-    /// until the subscription drops it.
+    /// which fills `sink`. A topic subscription gets a meter, listed while the
+    /// handle of the subscription holds the [`ListedMeter`].
     pub(crate) fn intake(
         &self,
         keyexpr: &str,
         measured: Measured,
         retention: TopicRetention,
         sink: &SubscriptionSink,
-    ) -> Intake {
+    ) -> (Intake, Option<ListedMeter>) {
         let Measured::Topic { drops_secondary } = measured else {
-            return Intake::of_feedback();
+            return (Intake::of_feedback(), None);
         };
         let replay_depth = match retention {
             TopicRetention::Latest { depth } => u64::try_from(depth.get()).unwrap_or(u64::MAX),
             TopicRetention::LiveOnly => 0,
         };
-        let meter = self.subscription_meter(keyexpr, replay_depth, sink.dropped_count());
-        Intake::of_topic(drops_secondary, meter, self.clock.clone())
+        let listed = self.subscription_meter(keyexpr, replay_depth, sink.dropped_count());
+        let meter = Arc::clone(&listed.meter);
+        let intake = Intake::of_topic(drops_secondary, meter, self.clock.clone());
+        (intake, Some(listed))
     }
 
-    /// The meter of a topic subscription declared on `keyexpr`, listed until
-    /// the subscription drops it. `replay_depth` is how many retained
-    /// messages each publisher replays to the subscription. `queue_dropped`
-    /// counts the unread messages its queue drops.
+    /// Lists the meter of a topic subscription declared on `keyexpr`.
+    /// `replay_depth` is how many retained messages each publisher replays to
+    /// the subscription. `queue_dropped` counts the unread messages its queue
+    /// drops.
     fn subscription_meter(
         &self,
         keyexpr: &str,
         replay_depth: u64,
         queue_dropped: Arc<AtomicU64>,
-    ) -> Arc<SubscriptionMeter> {
+    ) -> ListedMeter {
         let meter = Arc::new(SubscriptionMeter::new(keyexpr, replay_depth, queue_dropped));
-        let mut listed = self.lock();
-        listed
-            .subscriptions
-            .retain(|listed| listed.strong_count() > 0);
-        listed.subscriptions.push(Arc::downgrade(&meter));
-        meter
+        self.lock().subscriptions.push(Arc::clone(&meter));
+        ListedMeter {
+            meters: self.clone(),
+            meter,
+        }
     }
 
     /// Forgets every stream and every meter, as a session does when it starts
@@ -738,26 +760,21 @@ impl TopicMeters {
         }
     }
 
-    /// The streams and the meters that still measure, after the list forgot
-    /// the others. The list is unlocked before a meter is read, so a snapshot
-    /// holds up no declaration.
+    /// The streams that a publisher or the list still holds, after the list
+    /// forgot the others, and the listed meters. The list is unlocked before a
+    /// meter is read, so a snapshot holds up no declaration.
     fn live(&self) -> Live {
         let mut listed = self.lock();
         listed.streams.retain(|_, stream| stream.stream().is_some());
-        listed
-            .subscriptions
-            .retain(|meter| meter.strong_count() > 0);
         let streams = listed
             .streams
             .iter()
             .filter_map(|(keyexpr, stream)| Some((keyexpr.clone(), stream.stream()?)))
             .collect();
-        let meters = listed
-            .subscriptions
-            .iter()
-            .filter_map(Weak::upgrade)
-            .collect();
-        Live { streams, meters }
+        Live {
+            streams,
+            meters: listed.subscriptions.clone(),
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, Listed> {
@@ -1178,6 +1195,27 @@ mod tests {
         assert!(intake.takes(SOURCE, ReadAttachment::read(None)));
     }
 
+    /// The intake of a subscription declared on [`SUBSCRIPTION`], and the place
+    /// of its meter in the list of `meters`.
+    fn topic_intake(
+        meters: &TopicMeters,
+        retention: TopicRetention,
+    ) -> (Intake, Option<ListedMeter>) {
+        let (sink, _rx) = crate::subscription_buffer::subscription_channel(
+            SUBSCRIPTION,
+            4,
+            crate::subscription_buffer::Buffering::Topic(crate::TopicBuffer::KeepLatest),
+        );
+        let measured = Measured::Topic {
+            drops_secondary: false,
+        };
+        meters.intake(SUBSCRIPTION, measured, retention, &sink)
+    }
+
+    fn subscriptions(meters: &TopicMeters) -> Vec<SubscriptionStats> {
+        meters.snapshot(DeliverySamples::Omitted).subscriptions
+    }
+
     /// Publishes one message of `stream` and returns its attachment.
     async fn publish_one(stream: &PublishStream) -> TopicAttachment {
         let mut sent = None;
@@ -1339,12 +1377,53 @@ mod tests {
         let meters = TopicMeters::default();
         let kept = meters.subscription_meter(SUBSCRIPTION, 0, Arc::default());
         let dropped = meters.subscription_meter("core/*/gone/*/topic/x", 0, Arc::default());
-        record_seqs(&kept, 7, [0]);
+        record_seqs(&kept.meter, 7, [0]);
         drop(dropped);
         let snapshot = meters.snapshot(DeliverySamples::Omitted);
         assert_eq!(snapshot.subscriptions.len(), 1);
         assert_eq!(snapshot.subscriptions[0].keyexpr, SUBSCRIPTION);
         assert_eq!(snapshot.subscriptions[0].sources[0].received, 1);
+    }
+
+    /// The transport can still run the callback of a subscription, which holds
+    /// the intake, when the handle of the subscription drops.
+    #[test]
+    fn a_dropped_subscription_leaves_the_snapshot_while_its_callback_still_takes_messages() {
+        let meters = TopicMeters::default();
+        let (intake, listed) = topic_intake(&meters, TopicRetention::LiveOnly);
+        assert!(intake.takes(SOURCE, attachment(7, 0, T0).into()));
+        assert_eq!(subscriptions(&meters).len(), 1);
+
+        drop(listed);
+        assert_eq!(subscriptions(&meters), Vec::new());
+        assert!(intake.takes(SOURCE, attachment(7, 1, T0).into()));
+        assert_eq!(subscriptions(&meters), Vec::new());
+    }
+
+    /// Two subscriptions on one key have a meter each.
+    #[test]
+    fn a_dropped_subscription_leaves_the_others_of_its_key_in_the_snapshot() {
+        let meters = TopicMeters::default();
+        let (kept, _listed) = topic_intake(&meters, TopicRetention::LiveOnly);
+        let (_, dropped) = topic_intake(&meters, TopicRetention::LiveOnly);
+        assert!(kept.takes(SOURCE, attachment(7, 0, T0).into()));
+        drop(dropped);
+        let left = subscriptions(&meters);
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].sources[0].received, 1);
+    }
+
+    /// A session that stops forgets the meters of the subscriptions whose
+    /// handles live on. A handle that drops later takes out no other meter.
+    #[test]
+    fn a_subscription_dropped_after_its_session_stopped_leaves_the_new_meters() {
+        let meters = TopicMeters::default();
+        let (_, earlier) = topic_intake(&meters, TopicRetention::LiveOnly);
+        meters.clear();
+        assert_eq!(subscriptions(&meters), Vec::new());
+        let (_, _later) = topic_intake(&meters, TopicRetention::LiveOnly);
+        drop(earlier);
+        assert_eq!(subscriptions(&meters).len(), 1);
     }
 
     /// The intake of a topic subscription times each message on the clock of
@@ -1355,20 +1434,8 @@ mod tests {
         let now = Arc::new(AtomicU64::new(T0));
         let clock = Arc::clone(&now);
         let meters = TopicMeters::on_test_clock(move || clock.load(Ordering::Relaxed));
-        let (sink, _rx) = crate::subscription_buffer::subscription_channel(
-            SUBSCRIPTION,
-            4,
-            crate::subscription_buffer::Buffering::Topic(crate::TopicBuffer::KeepLatest),
-        );
         let retaining = TopicRetention::latest(1).expect("a depth in range");
-        let intake = meters.intake(
-            SUBSCRIPTION,
-            Measured::Topic {
-                drops_secondary: false,
-            },
-            retaining,
-            &sink,
-        );
+        let (intake, _listed) = topic_intake(&meters, retaining);
         now.store(T0 + 70, Ordering::Relaxed);
         // The one message the topic retains: a replay.
         assert!(intake.takes(SOURCE, attachment(7, 0, T0 - 5).into()));
