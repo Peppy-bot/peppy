@@ -15,7 +15,7 @@ Peppy 节点既可以在自身的 `peppy.json5` 中原生声明 `topics`、`serv
 
 ### 1. 契约文档 [#1-the-contract-document]
 
-契约以独立文件的形式存放在 Peppy 扫描的仓库中（参见[仓库](/zh-hans/advanced_guides/repositories/)）。它使用 `peppy_schema: "contract/v1"`，声明与节点中相同结构的 `topics` / `services` / `actions`，只是 `interfaces` 块本身即代表契约。它不区分 `emits` / `consumes`：每个话题都由实现方发布，除非该话题标明 [`emitted_by: "consumer"`](/zh-hans/advanced_guides/two_way_contracts/)：
+契约以独立文件的形式存放在 Peppy 扫描的[仓库](/zh-hans/advanced_guides/repositories/)中。它使用 `peppy_schema: "contract/v1"`，其 `interfaces` 块从实现该契约的节点的视角列出话题：节点发布的话题放在 `topics.emits` 下，[节点接收的命令](/zh-hans/advanced_guides/two_way_contracts/)放在 `topics.consumes` 下。如果某个列表为空，请将其省略。
 
 ```json5
 // depth_camera/peppy.json5 (inside a registered repo)
@@ -27,20 +27,22 @@ Peppy 节点既可以在自身的 `peppy.json5` 中原生声明 `topics`、`serv
     description: ["A depth camera: a stream of its frames, and a service that gives the settings of that stream."],
   },
   interfaces: {
-    topics: [
-      {
-        name: "video_stream",
-        description: "Each picture of the camera, with its size and its encoding.",
-        qos_profile: "sensor_data",
-        message_format: {
-          header: { $type: "object", frame: "string", timestamp: "time", capture_index: "u32" },
-          encoding: "string",
-          width: "u32",
-          height: "u32",
-          data: { $type: "array", $items: "u8", $description: "The pixels of the picture, row by row, in its encoding." },
+    topics: {
+      emits: [
+        {
+          name: "video_stream",
+          description: "Each picture of the camera, with its size and its encoding.",
+          qos_profile: "sensor_data",
+          message_format: {
+            header: { $type: "object", frame: "string", timestamp: "time", capture_index: "u32" },
+            encoding: "string",
+            width: "u32",
+            height: "u32",
+            data: { $type: "array", $items: "u8", $description: "The pixels of the picture, row by row, in its encoding." },
+          },
         },
-      },
-    ],
+      ],
+    },
     services: [
       {
         name: "video_stream_info",
@@ -124,7 +126,7 @@ Peppy 节点既可以在自身的 `peppy.json5` 中原生声明 `topics`、`serv
 
 ### 2. 实现契约的生产者 [#2-a-producer-that-implements-the-contract]
 
-生产者节点在 `manifest.implements` 中声明自己实现某份契约。每条声明通过 `(name, tag)` 指定契约，并为该槽位分配一个 `link_id`。随后，生产者必须在 `interfaces` 部分将契约中的**每一个**成员都显式列为由契约支撑的条目，并通过该 `link_id` 引用对应槽位：自身发布的话题列在 `topics.emits` 下，由[消费者发布](/zh-hans/advanced_guides/two_way_contracts/)的话题列在 `topics.consumes` 下，服务和动作则列在 `exposes` 下：
+生产者在 `manifest.implements` 中声明契约。每个条目通过 `(name, tag)` 指定一份契约，并为该槽位分配一个 `link_id`。在 `interfaces` 中，使用该 `link_id` 列出契约的**每一个**成员。话题应放在与契约中相同的 `emits` 或 `consumes` 键下，服务和动作则列在 `exposes` 下。
 
 <Tabs>
   <TabItem label="Python">
@@ -216,9 +218,9 @@ referencing link_id `cam`; missing: [video_stream_info (service), set_contrast (
 `implements` 的 `link_id` 与 `depends_on.{nodes,contracts,daemon}` 的 `link_id` 共用同一个扁平命名空间，冲突会在解析时被拒绝。引用方向同样受约束：
 
 - `services.exposes` 和 `actions.exposes` 只能引用 `manifest.implements` 槽位。
-- `topics.emits` 可以引用 `manifest.implements` 槽位，也可以引用 `depends_on.contracts` 槽位，指定由[契约的消费者发布](/zh-hans/advanced_guides/two_way_contracts/)的话题。
+- `topics.emits` 可以引用 `manifest.implements` 槽位，对应契约的 `topics.emits`；也可以引用 `depends_on.contracts` 槽位，对应契约 `topics.consumes` 中的[命令](/zh-hans/advanced_guides/two_way_contracts/)。
 - `services.consumes` 和 `actions.consumes` 只能引用 `depends_on.{nodes,contracts}` 槽位。
-- `topics.consumes` 除了上述槽位外，还可以引用 `manifest.implements` 槽位，指定由契约的消费者发布的话题。
+- `topics.consumes` 可以引用 `manifest.implements` 槽位，对应契约的 `topics.consumes`；也可以引用 `depends_on.contracts` 槽位，读取这两个列表中任意一个的话题。
 
 请为 `implements` 槽位选择简洁且语义清晰的短名称（如 `cam`、`collision`、`hw_ready`、`moves`），与消费端风格保持一致，不必照抄契约名称。
 
@@ -351,7 +353,7 @@ the document already fixes the length at 3
 
 消费者从不指定具体的生产者节点，只声明所需契约，由启动器完成匹配。
 
-如果消费者还需要向生产者发送命令，则应将契约中由消费者发布的话题列在 `topics.emits` 下，参见[双向契约](/zh-hans/advanced_guides/two_way_contracts/)。
+对于 `depends_on.contracts` 中的每个 `link_id`，[写入方](/zh-hans/advanced_guides/two_way_contracts/)都要在自身的 `topics.emits` 下列出契约 `topics.consumes` 中的**全部**话题。读取方**不发布**其中任何命令，并且可以订阅契约话题的任意子集。
 
 #### 节点依赖仅暴露原生接口 [#node-dependencies-expose-native-interfaces-only]
 
@@ -613,7 +615,7 @@ manifest: {
 
 ```
 ┌─ depth_camera:v1 (contract)
-│   topics: [video_stream]
+│   topics: { emits: [video_stream] }
 │   services: [video_stream_info]
 │
 ├─ realsense_d405:v1          (node)  implements: [{depth_camera, v1, link_id: cam}]

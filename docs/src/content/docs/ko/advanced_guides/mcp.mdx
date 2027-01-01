@@ -40,7 +40,7 @@ import frameworkControlsLauncher from '../../guides/snippets/launchers/mcp_frame
 
 <Code code={cameraAndRecordingExposure} lang="json5" title="exposures/camera_and_recording.json5" />
 
-이 익스포저는 다음 두 컨트랙트에서 멤버를 선택합니다.
+이 익스포저는 다음 두 컨트랙트에서 멤버를 선택합니다. 카메라 예시는 첫 번째 주석과 마지막 줄바꿈까지 포함해 저장해야 바이트가 `sha256` 핀과 일치합니다.
 
 ```json5
 // contracts/rgb_camera.json5
@@ -52,19 +52,21 @@ import frameworkControlsLauncher from '../../guides/snippets/launchers/mcp_frame
     description: ["A color camera: its pictures, the settings of its stream and its brightness."],
   },
   interfaces: {
-    topics: [
-      {
-        name: "video_stream",
-        description: "Each picture of the camera, with its size and its encoding.",
-        qos_profile: "sensor_data",
-        message_format: {
-          data: { $type: "array", $items: "u8", $description: "The pixels of the picture, in its encoding." },
-          encoding: "string",
-          width: "u32",
-          height: "u32",
+    topics: {
+      emits: [
+        {
+          name: "video_stream",
+          description: "Each picture of the camera, with its size and its encoding.",
+          qos_profile: "sensor_data",
+          message_format: {
+            data: { $type: "array", $items: "u8", $description: "The pixels of the picture, in its encoding." },
+            encoding: "string",
+            width: "u32",
+            height: "u32",
+          },
         },
-      },
-    ],
+      ],
+    },
     services: [
       {
         name: "video_stream_info",
@@ -479,7 +481,7 @@ peppy mcp catalog camera_and_recording:v1             # the catalog an endpoint 
     "instructions": "Observe the front camera and record teleoperation episodes."
   },
   "contracts": [
-    { "name": "rgb_camera", "tag": "v1", "sha256": "44527ab0…fb736ab", "link_id": "front_camera" },
+    { "name": "rgb_camera", "tag": "v1", "sha256": "7bf10137…4a2e7d7f", "link_id": "front_camera" },
     { "name": "episode_recording", "tag": "v1", "sha256": "a4cfd6ec…f177c0d2", "link_id": "recorder" }
   ],
   "resources": [ { "name": "front_camera.latest_frame", "uri": "peppy://resource/front_camera.latest_frame", "…": "…" } ],

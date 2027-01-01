@@ -158,20 +158,22 @@ import optionalReceiverPython from '../../guides/snippets/python/optional_receiv
 | `{ latest: 1 }` | 가장 최근 메시지 1개. |
 | `{ latest: 5 }` | 가장 최근 메시지 최대 5개를 오래된 순서대로 전달(최대 `1024`; `{ latest: 0 }`은 실시간 전용). |
 
-컨트랙트에서도 토픽에 동일한 방식으로 `retention`을 선언하여 모든 구현 프로듀서가 일관되게 보존하도록 할 수 있습니다.
+컨트랙트에서는 `topics.emits` 아래의 토픽에 `retention`을 설정하여, 이를 구현하는 모든 프로듀서가 같은 개수의 메시지를 보존하도록 하세요.
 
 ```json5
 interfaces: {
-  topics: [
-    {
-      name: "robot_mode",
-      description: "The mode of the robot, each time it changes.",
-      retention: { latest: 5 },
-      message_format: {
-        mode: "string"
+  topics: {
+    emits: [
+      {
+        name: "robot_mode",
+        description: "The mode of the robot, each time it changes.",
+        retention: { latest: 5 },
+        message_format: {
+          mode: "string"
+        }
       }
-    }
-  ]
+    ]
+  }
 }
 ```
 

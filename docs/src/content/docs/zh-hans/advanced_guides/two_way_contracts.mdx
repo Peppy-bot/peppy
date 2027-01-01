@@ -25,9 +25,9 @@ import robotArmRust from '../../guides/snippets/rust/robot_arm/src/main.rs?raw';
 import armControllerPython from '../../guides/snippets/python/arm_controller/src/arm_controller/__main__.py?raw';
 import armControllerRust from '../../guides/snippets/rust/arm_controller/src/main.rs?raw';
 
-[契约](/zh-hans/advanced_guides/contract_implementation/)让任何实现了它的节点都能填入消费者的槽位。它的服务和动作从消费者发往实现方，它的主题则从实现方发往每个消费者。**双向契约**还包含反方向的主题：由消费者发布，发往它所链接的那一个实现方。节点以数据流形式持续发送的命令，例如底盘的速度或夹爪的设定点，就应放在这类主题中。
+在**双向契约**中，设备通过同一条链接发送测量数据并接收命令。设备实现该[契约](/zh-hans/advanced_guides/contract_implementation/)。控制器依赖该契约，并可以发送命令，例如底盘的速度或夹爪的设定点。
 
-如果两个节点同时向同一个设备发送命令，它们就会争夺控制权。因此，设备（即实现该契约的实例）同一时刻只接收**一个写入方**发布的这类主题：
+每个设备端点**同一时刻只接收一个写入方**的命令。
 
 - 设备在没有写入方时照常运行，并向每个消费者提供测量数据。
 - 设备所属的守护进程将**写入权**授予一个写入方，并立即拒绝下一个写入方，同时告知当前持有写入权的写入方名称。
@@ -36,17 +36,17 @@ import armControllerRust from '../../guides/snippets/rust/arm_controller/src/mai
 
 ## 契约 [#the-contract]
 
-`emitted_by` 指明由哪一侧发布主题。主题未写明时为 `"implementer"`，命令则为 `"consumer"`：
+请从设备的视角编写契约。在 `velocity_drive` 中，底盘在 `topics.emits` 下发布 `base_states`，并在 `topics.consumes` 下接收 `velocity_commands`。
 
 <Code code={velocityDrive} lang="json5" title="contracts/velocity_drive/peppy.json5" />
 
-由消费者发布的主题都是命令，且仅限实时传输：在这类主题上声明 `retention` 会被拒绝，从而确保任何设备都不会收到先前写入方的命令。
+命令仅限实时传输。如果 `topics.consumes` 中的主题将 `retention.latest` 设为正数，Peppy 会拒绝该主题。
 
 请像本例一样，在契约的描述中写明写入方离开后设备会做什么。两侧的节点都依赖这一约定。
 
 ## 设备 [#the-device]
 
-实现该契约的节点要按照[完整覆盖](/zh-hans/advanced_guides/contract_implementation/#full-coverage-is-mandatory)的要求列出契约的每个成员。自身一侧的主题列在 `emits` 下，由消费者发布的主题列在 `consumes` 下，并使用同一个 `implements` 条目的 `link_id`：
+设备在其 `implements` 条目的 `link_id` 下[列出契约的每个成员](/zh-hans/advanced_guides/contract_implementation/#full-coverage-is-mandatory)。它的 `topics.emits` 和 `topics.consumes` 与契约一致。
 
 <Tabs>
   <TabItem label="Python">
@@ -117,7 +117,11 @@ drive::admit_writers(&node_runner, |_writer, _access| {
 
 ## 写入方 [#the-writer]
 
-在 `emits` 下列出命令的契约消费者就是**写入方**。它的 `depends_on.contracts` 条目说明其持有写入权的方式：
+写入权涵盖一个端点上的所有命令。**写入方**要在自己的 `topics.emits` 下列出契约 `topics.consumes` 中的每个主题。读取方不发布其中任何命令，并且可以订阅这些主题的任意子集。`peppy node add` 和 `peppy node sync` 会分别检查 `depends_on.contracts` 中的每个 `link_id`。
+
+例如，如果设备接收 `drive_setpoints` 和 `drive_trims`，那么控制器即使只发送设定点，也必须同时声明两者。只声明 `drive_setpoints` 并订阅 `drive_trims` 无法通过检查。录制器则可以只订阅 `drive_trims`。
+
+写入方的 `depends_on.contracts` 条目设置其持有写入权的方式。
 
 | `write_access` | 写入方何时持有写入权 | 适用场景 |
 | --- | --- | --- |

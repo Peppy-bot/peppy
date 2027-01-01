@@ -11,9 +11,9 @@ import mcpLauncher from '../../guides/snippets/launchers/mcp_camera_and_recordin
 import frameworkControlsExposure from '../../guides/snippets/exposures/framework_controls.json5?raw';
 import frameworkControlsLauncher from '../../guides/snippets/launchers/mcp_framework_controls.json5?raw';
 
-**MCP 公開定義（MCP exposure）**能將執行中 Peppy 堆疊的選定部分開放給 [Model Context Protocol](https://modelcontextprotocol.io) 用戶端使用。用戶端只需透過單一 HTTP 端點，就能讀取攝影機影像、透過攝影機觀察畫面、呼叫服務以及執行長時間動作。用戶端不需要 Peppy 工作階段、不需要存取訊息傳遞層，甚至無須知道背後使用的是 Peppy。
+**MCP 公開定義**（MCP exposure）能將執行中 Peppy 堆疊的選定部分開放給 [Model Context Protocol](https://modelcontextprotocol.io) 用戶端使用。用戶端只需透過單一 HTTP 端點，就能讀取攝影機影像、透過攝影機觀察畫面、呼叫服務以及執行長時間動作。用戶端不需要 Peppy 工作階段、不需要存取訊息傳遞層，甚至無須知道背後使用的是 Peppy。
 
-公開定義採允許清單（allowlist）設計。你在單一文件中挑選要發佈的合約成員，並為每個成員賦予穩定的公開名稱、描述與維運政策。啟動器列出要提供的公開定義，常駐程式就會為它們執行內建於 `peppy` 二進位檔中的 MCP 伺服器：單一程序、單一 loopback 連接埠、每份公開定義對應一個端點。整個過程無須產生程式碼或額外建置。**凡未在文件中指名的項目，皆無法透過該端點存取。**即使用戶端猜出名稱或知道內部名稱也無法呼叫。即使底層堆疊包含更多功能，用戶端看到的也僅限你挑選出來的成員。
+公開定義採允許清單（allowlist）設計。你在單一文件中挑選要發佈的合約成員，並為每個成員賦予穩定的公開名稱、描述與維運政策。啟動器列出要提供的公開定義，常駐程式就會為它們執行內建於 `peppy` 二進位檔中的 MCP 伺服器：單一程序、單一 loopback 連接埠、每份公開定義對應一個端點。整個過程無須產生程式碼或額外建置。**凡未在文件中指名的項目，皆無法透過該端點存取**。即使用戶端猜出名稱或知道內部名稱也無法呼叫。即使底層堆疊包含更多功能，用戶端看到的也僅限你挑選出來的成員。
 
 你無須手寫對外公開的請求與回應結構描述。Peppy 會在檢查階段以及伺服器啟動時，自動從參照的合約與[常駐程式介面](#daemon-targets)推導結構描述，因此公開的結構描述絕不會與背後的定義脫節。
 
@@ -40,7 +40,7 @@ import frameworkControlsLauncher from '../../guides/snippets/launchers/mcp_frame
 
 <Code code={cameraAndRecordingExposure} lang="json5" title="exposures/camera_and_recording.json5" />
 
-它從以下兩份合約中挑選成員：
+此公開定義從以下兩份合約中挑選成員。儲存攝影機範例時，請保留開頭的註解與結尾的換行字元，讓檔案位元組與 `sha256` 釘選相符。
 
 ```json5
 // contracts/rgb_camera.json5
@@ -52,19 +52,21 @@ import frameworkControlsLauncher from '../../guides/snippets/launchers/mcp_frame
     description: ["A color camera: its pictures, the settings of its stream and its brightness."],
   },
   interfaces: {
-    topics: [
-      {
-        name: "video_stream",
-        description: "Each picture of the camera, with its size and its encoding.",
-        qos_profile: "sensor_data",
-        message_format: {
-          data: { $type: "array", $items: "u8", $description: "The pixels of the picture, in its encoding." },
-          encoding: "string",
-          width: "u32",
-          height: "u32",
+    topics: {
+      emits: [
+        {
+          name: "video_stream",
+          description: "Each picture of the camera, with its size and its encoding.",
+          qos_profile: "sensor_data",
+          message_format: {
+            data: { $type: "array", $items: "u8", $description: "The pixels of the picture, in its encoding." },
+            encoding: "string",
+            width: "u32",
+            height: "u32",
+          },
         },
-      },
-    ],
+      ],
+    },
     services: [
       {
         name: "video_stream_info",
@@ -136,7 +138,7 @@ import frameworkControlsLauncher from '../../guides/snippets/launchers/mcp_frame
 
 ### 常駐程式目標 [#daemon-targets]
 
-**常駐程式目標（daemon target）**使用 `daemon: { name, tag }` 取代 `contract`，用來公開內建的 Peppy 常駐程式操作（例如在堆疊中新增或移除機器人）。常駐程式介面以合約格式直接編譯進 `peppy` 中，由協調常駐程式直接提供服務。
+**常駐程式目標**（daemon target）使用 `daemon: { name, tag }` 取代 `contract`，用來公開內建的 Peppy 常駐程式操作（例如在堆疊中新增或移除機器人）。常駐程式介面以合約格式直接編譯進 `peppy` 中，由協調常駐程式直接提供服務。
 
 <Code code={frameworkControlsExposure} lang="json5" title="exposures/framework_controls.json5" />
 
@@ -479,7 +481,7 @@ peppy mcp catalog camera_and_recording:v1             # the catalog an endpoint 
     "instructions": "Observe the front camera and record teleoperation episodes."
   },
   "contracts": [
-    { "name": "rgb_camera", "tag": "v1", "sha256": "44527ab0…fb736ab", "link_id": "front_camera" },
+    { "name": "rgb_camera", "tag": "v1", "sha256": "7bf10137…4a2e7d7f", "link_id": "front_camera" },
     { "name": "episode_recording", "tag": "v1", "sha256": "a4cfd6ec…f177c0d2", "link_id": "recorder" }
   ],
   "resources": [ { "name": "front_camera.latest_frame", "uri": "peppy://resource/front_camera.latest_frame", "…": "…" } ],
@@ -733,7 +735,7 @@ MCP 伺服器是其工具所發目標的實際發送者：提供者看到的是�
 
 ### 遭拒絕與失敗的呼叫 [#refused-and-failed-calls]
 
-當提供者拒絕目標、目標執行失敗，或服務給出錯誤回覆時，都會附帶一個**失敗類型（failure kind）**與一段訊息。此類型可以是 Peppy 內建的失敗類型（所有提供者皆可使用），或是該成員所屬合約為該成員宣告的自訂類型（例如 `move_arm` 的 `unreachable`）。[常駐程式介面](#the-interfaces-peppy-serves)也以相同方式宣告自己的類型（例如 `robot_membership:v1` 的 `busy`）：
+當提供者拒絕目標、目標執行失敗，或服務給出錯誤回覆時，都會附帶一個**失敗類型**（failure kind）與一段訊息。此類型可以是 Peppy 內建的失敗類型（所有提供者皆可使用），或是該成員所屬合約為該成員宣告的自訂類型（例如 `move_arm` 的 `unreachable`）。[常駐程式介面](#the-interfaces-peppy-serves)也以相同方式宣告自己的類型（例如 `robot_membership:v1` 的 `busy`）：
 
 | Peppy 內建類型 | 意義 |
 | --- | --- |

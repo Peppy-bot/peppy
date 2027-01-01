@@ -678,12 +678,12 @@ sha256 = "547a21300f8b60b6ee9ca10d8ca7652f50ba32bf6ace5255ee132f216ba1a154"
 [[segment.source]]
 page = "advanced_guides/two_way_contracts.mdx"
 section = "Two-way contracts"
-sha256 = "7e5aca07dcc3adf015852314c5cd71ac6edb3c1deec6f4d19a61831c7c8e3893"
+sha256 = "735f2fdfbf163d29eba757d02a0a875a59db11bb14be85584194827ac88acecf"
 
 [[segment.source]]
 page = "advanced_guides/two_way_contracts.mdx"
 section = "The writer"
-sha256 = "cd692c03ff718a2315dcaf3a40106d82f5d0c847de5f6fade8f1ab9292a4592c"
+sha256 = "23bbce01ccd19b05c8519e4e955fc15091ca2513657ecdcd2e76524efac2049e"
 
 [[segment.source]]
 page = "advanced_guides/two_way_contracts.mdx"

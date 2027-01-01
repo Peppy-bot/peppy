@@ -158,20 +158,22 @@ import optionalReceiverPython from '../../guides/snippets/python/optional_receiv
 | `{ latest: 1 }` | 最新の 1 件のメッセージ。 |
 | `{ latest: 5 }` | 最新最大 5 件のメッセージ（古い順。最大 `1024`、`{ latest: 0 }` はライブ配信のみ）。 |
 
-コントラクトでも同じようにトピックへ `retention` を宣言でき、実装するすべてのプロデューサーで一貫した保持動作を保証できます。
+コントラクトでは、`topics.emits` 配下のトピックに `retention` を設定してください。これにより、コントラクトを実装するすべてのプロデューサーが同じ件数のメッセージを保持します。
 
 ```json5
 interfaces: {
-  topics: [
-    {
-      name: "robot_mode",
-      description: "The mode of the robot, each time it changes.",
-      retention: { latest: 5 },
-      message_format: {
-        mode: "string"
+  topics: {
+    emits: [
+      {
+        name: "robot_mode",
+        description: "The mode of the robot, each time it changes.",
+        retention: { latest: 5 },
+        message_format: {
+          mode: "string"
+        }
       }
-    }
-  ]
+    ]
+  }
 }
 ```
 
@@ -868,7 +870,7 @@ peppy node run --vacant-link 'greeter=this rig ships without a greeter' optional
 ランチャーのバリデータはスタック起動前に次のチェックを実行します。
 
 1. **すべての `KEY` は宣言済みスロットを指し、すべての宣言済みスロットは解決されなければならない。** `depends_on.{nodes,contracts}` のどの `link_id` にも一致しない `KEY` を持つ `--link KEY@VALUE`（またはランチャーの `links:` エントリ）は拒否されます。自由形式のキーはありません。逆に、バインディングが省略された `one` または `one_or_more` スロットがある場合は、未充足スロットごとにエラーを出して起動を中止します。`zero_or_more` スロットにバインディングがない場合は空集合に解決されます。
-2. **値の形はスロットのカーディナリティと一致しなければならない。** `one` スロットはスカラーのみ（1 要素や空の配列も含め配列は拒否）、複数スロットは配列のみ（スカラーは拒否）を受け付け、空配列は `zero_or_more` のみを満たします（`one_or_more` ではカーディナリティ未充足エラー）。繰り返された `--link KEY@…` フラグは個数で検証され、`one` スロットへの 2 回以上の指定は拒否されます。1 つのスロット内の重複ターゲットは重複排除されず拒否されます。
+2. **値の形はスロットのカーディナリティと一致しなければならない。** `one` スロットはスカラーのみ（1 要素や空の配列も含め配列は拒否）、複数スロットは配列のみ（スカラーは拒否）を受け付け、空配列は `zero_or_more` のみを満たします（`one_or_more` ではカーディナリティ未充足エラー）。繰り返された `--link KEY@…` フラグは形の情報を持たないため個数で検証され、`one` スロットへの 2 回以上の指定は拒否されます。1 つのスロット内の重複ターゲットは重複排除されず拒否されます。
 3. **すべてのターゲットがスロット要件を満たすことを、バインドされるインスタンスごとに検証する。** ノードスロットでは各ターゲットプロデューサーの `(node_name, node_tag)` がスロット宣言と一致しなければなりません（不一致時は `BindingTargetMismatch`）。コントラクトスロットでは各ターゲットの `manifest.implements` にスロットの `(name, tag)` が含まれている必要があります（未実装時は `BindingContractNotImplemented`）。さらに[ターゲット](/ja/advanced_guides/named_endpoints/#how-a-link-names-an-endpoint)には、適合するスロットが複数ある場合はスロットの指定が、スロットが名前付きエンドポイントを提供する場合はエンドポイントの指定が必要です。実装ルールは[コントラクト実装](/ja/advanced_guides/contract_implementation/)を参照してください。
 4. **スタック全体での `instance_id` の一意性。** すべての `instance_id` は `(node_name, node_tag)` グループ内だけでなく、スタック全体で一意でなければなりません。`--link` 構文は `instance_id` で始まるため、異なる 2 つのノード種別間で同じものを使い回すとバインディングが曖昧になります。
 5. **バインディングにはプロデューサーの `core_node` が刻印される。** リンクではマシンを指定しませんが、`instance_id` が一意なのは 1 つのスタック内に限られるため、ワイヤ上ではコアノードも含めてプロデューサーを識別します。バリデータは各ターゲットプロデューサーインスタンスの解決済み `core_node`（ランチャーがそのインスタンスを配置するマシン。単一マシン構成の場合のみ起動元デーモンと一致）をバインディングに刻印するため、ランタイムが `instance_id` のみで照合することはありません。スロットは、コアノードとインスタンス ID に加え、コントラクトスロットではエンドポイントも指定してサブスクライブします。別のコアノード上で偶然同じ `instance_id` を持つプロデューサーがバインド済みスロットへデータを送ることは決してありません。バインド集合のメンバー順序はプラン順（ランチャー配列の順序または CLI フラグの順序に続き、参加した各コピーが追加したメンバーをコピー参加順に並べたもの）となり、実行時設定およびデーモンが配信するすべての集合でそのまま保持されます。

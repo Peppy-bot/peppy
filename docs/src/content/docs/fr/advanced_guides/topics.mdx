@@ -158,20 +158,22 @@ Par défaut, les topics sont **uniquement en temps réel** : un abonné ne reço
 | `{ latest: 1 }` | Le message le plus récent. |
 | `{ latest: 5 }` | Jusqu'aux 5 messages les plus récents, du plus ancien au plus récent (maximum `1024` ; `{ latest: 0 }` correspond au mode temps réel seul). |
 
-Les contrats déclarent `retention` de la même façon sur leurs topics afin que chaque producteur implémentant le contrat conserve les valeurs de manière cohérente :
+Définissez `retention` sur un topic de contrat sous `topics.emits` afin que chaque producteur implémentant le contrat conserve le même nombre de messages.
 
 ```json5
 interfaces: {
-  topics: [
-    {
-      name: "robot_mode",
-      description: "The mode of the robot, each time it changes.",
-      retention: { latest: 5 },
-      message_format: {
-        mode: "string"
+  topics: {
+    emits: [
+      {
+        name: "robot_mode",
+        description: "The mode of the robot, each time it changes.",
+        retention: { latest: 5 },
+        message_format: {
+          mode: "string"
+        }
       }
-    }
-  ]
+    ]
+  }
 }
 ```
 
@@ -488,7 +490,7 @@ fn main() -> Result<()> {
 - `None` (`Ok(None)` en Rust) lorsque le nœud s'arrête et qu'aucun message en file d'attente ne subsiste, ou lorsque le runtime est démonté ;
 - une erreur si une charge utile reçue ne peut pas être désérialisée : `Err(..)` en Rust, une exception levée en Python. L'erreur nomme le type de message dont le décodage a échoué, sans fermer l'abonnement ni réduire l'ensemble lié.
 
-Chaque abonnement sous-jacent maintient un tampon ordonné, de sorte qu'un message publié entre deux appels à `next` est conservé et non perdu ; bouclez sur `next` et rien n'est perdu entre deux itérations. Sur un topic avec [rétention](#retaining-the-latest-value), `next` fournit les messages conservés par un producteur avant ses publications ultérieures ; si un message en transit au démarrage de l'abonnement arrive en premier, les messages conservés plus anciens ne sont pas livrés. L'ordre des messages est préservé indépendamment par producteur (aucun ordre total entre producteurs n'est promis), et les producteurs prêts sont fusionnés équitablement afin qu'un producteur très actif ne prive jamais durablement un autre. `ProducerRef` implémente `Eq + Hash`, ce qui permet d'indexer directement un état par producteur ; pour suivre un seul producteur, filtrez sur le producteur produit.
+Chaque abonnement sous-jacent maintient un tampon ordonné, de sorte qu'un message publié entre deux appels à `next` est conservé et non perdu ; bouclez sur `next` et rien n'est perdu entre deux itérations. Sur un topic avec [rétention](#retaining-the-latest-value), `next` fournit les messages conservés par un producteur avant ses publications ultérieures ; si un message en transit au démarrage de l'abonnement arrive en premier, les messages conservés plus anciens ne sont pas livrés. L'ordre des messages est préservé indépendamment par producteur (aucun ordre total entre producteurs n'est promis), et les producteurs prêts sont fusionnés équitablement afin qu'un producteur très actif ne prive jamais durablement un autre. `ProducerRef` implémente `Eq + Hash`, ce qui permet d'indexer directement un état par producteur ; pour suivre un seul producteur, filtrez sur le producteur fourni.
 
 Il n'existe aucun argument de ciblage de producteur au point d'appel. Les producteurs qui atteignent un slot sont entièrement déterminés par les liaisons applicatives (voir [Liaisons et routage](#bindings-and-routing) ci-dessous) : un slot ne reçoit de messages que des instances productrices qui lui sont liées, et chaque liaison résolue porte l'adresse réseau complète `(core_node, instance_id)` du producteur, empêchant le slot de capter un producteur partageant simplement le même `instance_id` sur un autre Core Node. Les segments identifiant le producteur dans une expression de clé ne comportent jamais de joker : un routeur fédéré ne transfère que le trafic des producteurs explicitement liés, et chaque abonné reste intégralement épinglé (et auditable) dans l'espace d'administration Honez. C'est cette même identité complète que `next` renvoie avec chaque message, si bien qu'un consommateur peut la transmettre directement à tout appel ciblant un producteur (un `ProducerRef` issu de l'abonnement d'un slot appartient par construction à l'ensemble lié de ce slot).
 
@@ -525,9 +527,9 @@ pub fn bound_members(node_runner: &crate::NodeRunner) -> Vec<BoundMember>;
 
 Python reflète cette séparation dans le nom et les annotations de type : un slot `one` génère `bound_producer(node_runner) -> peppylib.ProducerRef`, un slot `zero_or_one` génère `bound_producer(node_runner) -> Optional[peppylib.ProducerRef]`, et les cardinalités multiples génèrent `bound_producers(node_runner) -> List[peppylib.ProducerRef]` (documenté comme jamais vide pour `one_or_more`) ainsi que `bound_members(node_runner) -> List[peppylib.BoundMember]`.
 
-Un membre d'un slot `one_or_more` ou `zero_or_more` est un `BoundMember` : son champ `producer` est le `ProducerRef` dont l'abonnement du slot étiquette les messages, et son champ `copy` est la [copie](/fr/guides/launch_files/#copies) à laquelle appartient l'instance productrice (`None` pour une instance déployée par le lanceur hors de toute copie). Pour un [point de terminaison nommé](/fr/advanced_guides/named_endpoints/#the-parts-of-a-robot) offert pour une copie (comme `simulation_inst/rgb_cameras/alpha.wrist_left`), `copy` est cette copie, même lorsque l'instance qui sert le point de terminaison s'exécute hors de toute copie. Un objet `copy` porte le `name` de la copie et le `instance_id` défini dans le fragment de la copie, c'est-à-dire le nom de l'instance à l'intérieur de cette copie ; pour un tel point de terminaison, `instance_id` est le nom de la partie (`wrist_left`). Un nœud qui regroupe des membres issus de plusieurs copies les classe par `copy.name` et désigne chacun au sein de sa copie par `copy.instance_id` ; un nœud qui s'adresse à un membre passe son `producer` aux appels de services et d'actions du slot. `peppy stack list` affiche la copie à côté de chaque membre (`alpha_arm_inst@cn-robot [copy alpha]`).
+Un membre d'un slot `one_or_more` ou `zero_or_more` est un `BoundMember` : son champ `producer` est le `ProducerRef` dont l'abonnement du slot étiquette les messages, et son champ `copy` est la [copie](/fr/guides/launch_files/#copies) à laquelle appartient l'instance productrice (`None` pour une instance déployée par le lanceur hors de toute copie). Pour un [point de terminaison nommé](/fr/advanced_guides/named_endpoints/#the-parts-of-a-robot) offert pour une copie (comme `simulation_inst/rgb_cameras/alpha.wrist_left`), `copy` est cette copie, même lorsque l'instance qui sert le point de terminaison s'exécute hors de toute copie. Un objet `copy` porte le `name` de la copie et l'`instance_id` défini dans le fragment de la copie, c'est-à-dire le nom de l'instance à l'intérieur de cette copie ; pour un tel point de terminaison, `instance_id` est le nom de la partie (`wrist_left`). Un nœud qui regroupe des membres issus de plusieurs copies les classe par `copy.name` et désigne chacun au sein de sa copie par `copy.instance_id` ; un nœud qui s'adresse à un membre passe son `producer` aux appels de services et d'actions du slot. `peppy stack list` affiche la copie à côté de chaque membre (`alpha_arm_inst@cn-robot [copy alpha]`).
 
-Chaque module partageant le `link_id` du slot renvoie le même ensemble dans le même ordre. Cet ensemble est celui lié par le déploiement : la déconnexion d'un producteur ne le réduit pas, ne déclenche aucune découverte et ne provoque aucun relien automatique. Sur un slot `one_or_more` ou `zero_or_more`, le déploiement le fait évoluer pendant l'exécution du nœud lorsqu'une [copie rejoint ou quitte la stack](/fr/guides/launch_files/#copies), de sorte que l'accesseur renvoie l'ensemble tel qu'il est au moment de l'appel et que `subscribe` le suit. Un changement de cardinalité est donc visible à la compilation dans le nœud consommateur : le type de l'accesseur change et chaque site d'appel qui s'appuyait sur l'ancienne garantie doit être mis à jour. Ce comportement est voulu : basculer une cardinalité constitue un changement sémantique du nœud.
+Chaque module partageant le `link_id` du slot renvoie le même ensemble dans le même ordre. Cet ensemble est celui lié par le déploiement : la déconnexion d'un producteur ne le réduit pas, ne déclenche aucune découverte et ne provoque aucune nouvelle liaison automatique. Sur un slot `one_or_more` ou `zero_or_more`, le déploiement le fait évoluer pendant l'exécution du nœud lorsqu'une [copie rejoint ou quitte la stack](/fr/guides/launch_files/#copies), de sorte que l'accesseur renvoie l'ensemble tel qu'il est au moment de l'appel et que `subscribe` le suit. Un changement de cardinalité est donc visible à la compilation dans le nœud consommateur : le type de l'accesseur change et chaque site d'appel qui s'appuyait sur l'ancienne garantie doit être mis à jour. Ce comportement est voulu : basculer une cardinalité constitue un changement sémantique du nœud.
 
 ### Recevoir des messages en continu [#receiving-messages-continuously]
 
@@ -690,7 +692,7 @@ fn main() -> Result<()> {
   </TabItem>
 </Tabs>
 
-Pour suivre une seule caméra à la place, filtrez sur le producteur produit (`bound_producers()` énumère les membres dans l'ordre du plan).
+Pour suivre une seule caméra à la place, filtrez sur le producteur fourni (`bound_producers()` énumère les membres dans l'ordre du plan).
 
 ## Liaisons et routage [#bindings-and-routing]
 

@@ -25,9 +25,9 @@ import robotArmRust from '../../guides/snippets/rust/robot_arm/src/main.rs?raw';
 import armControllerPython from '../../guides/snippets/python/arm_controller/src/arm_controller/__main__.py?raw';
 import armControllerRust from '../../guides/snippets/rust/arm_controller/src/main.rs?raw';
 
-[契約](/zh-hant/advanced_guides/contract_implementation/)讓任何實作它的節點都能填入消費者的插槽。契約的服務與動作由消費者發往實作者，主題則由實作者發往每個消費者。**雙向契約**還包含方向相反的主題：由消費者發出，送往它所連結的唯一一個實作者。節點以串流方式送出的命令，例如底盤的速度或夾爪的設定點，就應該放在這類主題中。
+在**雙向契約**中，裝置透過同一個連結傳送量測值並接收命令。裝置負責實作[契約](/zh-hant/advanced_guides/contract_implementation/)，控制器則相依於該契約，並可傳送命令，例如底盤的速度或夾爪的設定點。
 
-如果兩個節點同時命令同一個裝置，就會互相爭奪控制權。因此，裝置（也就是實作該契約的執行個體）**同一時間只接受一個寫入者**的這類主題：
+每個裝置端點**同一時間只接受一個寫入者**的命令。
 
 - 裝置在沒有寫入者時照常執行，並向每個消費者提供量測值。
 - 裝置的常駐程式會將**寫入權**授予一個寫入者，並立即拒絕下一個寫入者，同時告知目前持有者的名稱。
@@ -36,17 +36,17 @@ import armControllerRust from '../../guides/snippets/rust/arm_controller/src/mai
 
 ## 契約 [#the-contract]
 
-`emitted_by` 指定由哪一方發出主題。主題未標明時為 `"implementer"`，命令則為 `"consumer"`：
+請從裝置的角度撰寫契約。在 `velocity_drive` 中，底盤在 `topics.emits` 下發布 `base_states`，並在 `topics.consumes` 下接收 `velocity_commands`。
 
 <Code code={velocityDrive} lang="json5" title="contracts/velocity_drive/peppy.json5" />
 
-由消費者發出的主題都是命令，而且只會即時傳遞：在這類主題上設定 `retention` 會遭到拒絕，以免裝置收到先前寫入者的命令。
+命令只會即時傳遞。如果 `topics.consumes` 中的主題將 `retention.latest` 設為正值，Peppy 會予以拒絕。
 
 請像這份契約一樣，在契約的說明中寫明寫入者離開後裝置會怎麼做。兩端的節點都仰賴這項行為。
 
 ## 裝置 [#the-device]
 
-實作契約的節點必須依照[完整實作](/zh-hant/advanced_guides/contract_implementation/#full-coverage-is-mandatory)的要求，列出契約的每一個成員。由自身這一方發出的主題列在 `emits` 下，由消費者發出的主題則列在 `consumes` 下，並使用同一個 `implements` 項目的 `link_id`：
+裝置會在其 `implements` 項目的 `link_id` 下，[列出契約的每一個成員](/zh-hant/advanced_guides/contract_implementation/#full-coverage-is-mandatory)。它的 `topics.emits` 與 `topics.consumes` 和契約一致。
 
 <Tabs>
   <TabItem label="Python">
@@ -117,7 +117,11 @@ drive::admit_writers(&node_runner, |_writer, _access| {
 
 ## 寫入者 [#the-writer]
 
-在 `emits` 下列出命令的契約消費者就是**寫入者**。它的 `depends_on.contracts` 項目會說明它如何持有寫入權：
+寫入權涵蓋端點上的所有命令。**寫入者**會將契約 `topics.consumes` 中的每個主題都列在自己的 `topics.emits` 下。讀取者不會發出其中任何命令，並可訂閱這些主題的任意子集。`peppy node add` 與 `peppy node sync` 會分別檢查 `depends_on.contracts` 中的每個 `link_id`。
+
+例如，如果裝置接受 `drive_setpoints` 與 `drive_trims`，控制器即使只傳送設定點，也必須宣告這兩者。只宣告 `drive_setpoints` 並訂閱 `drive_trims` 會無法通過檢查。錄製器則可以只訂閱 `drive_trims`。
+
+寫入者的 `depends_on.contracts` 項目用來設定它如何持有寫入權。
 
 | `write_access` | 寫入者持有寫入權的期間 | 適用對象 |
 | --- | --- | --- |

@@ -15,7 +15,7 @@ peppy 노드는 자신의 `peppy.json5`에 `topics`, `services`, `actions`를 �
 
 ### 1. 컨트랙트 문서 [#1-the-contract-document]
 
-컨트랙트는 Peppy가 스캔하는 리포지토리 내 별도 파일에 위치합니다([리포지토리](/ko/advanced_guides/repositories/) 참고). `peppy_schema: "contract/v1"`을 사용하며 노드에 적는 것과 동일한 `topics` / `services` / `actions` 형식을 선언합니다. 다만 `interfaces` 블록 자체가 컨트랙트가 됩니다. `emits` / `consumes` 구분은 없으며, 토픽에 [`emitted_by: "consumer"`](/ko/advanced_guides/two_way_contracts/)가 지정되지 않은 한 각 토픽은 구현하는 노드가 송출합니다:
+컨트랙트는 Peppy가 스캔하는 [리포지토리](/ko/advanced_guides/repositories/) 내 별도 파일에 위치하며, `peppy_schema: "contract/v1"`을 사용합니다. `interfaces` 블록에는 컨트랙트를 구현하는 노드의 관점에서 토픽을 나열합니다. 노드가 발행하는 토픽은 `topics.emits`에, [노드가 받는 명령](/ko/advanced_guides/two_way_contracts/)은 `topics.consumes`에 적으세요. 비어 있는 목록은 생략합니다.
 
 ```json5
 // depth_camera/peppy.json5 (inside a registered repo)
@@ -27,20 +27,22 @@ peppy 노드는 자신의 `peppy.json5`에 `topics`, `services`, `actions`를 �
     description: ["A depth camera: a stream of its frames, and a service that gives the settings of that stream."],
   },
   interfaces: {
-    topics: [
-      {
-        name: "video_stream",
-        description: "Each picture of the camera, with its size and its encoding.",
-        qos_profile: "sensor_data",
-        message_format: {
-          header: { $type: "object", frame: "string", timestamp: "time", capture_index: "u32" },
-          encoding: "string",
-          width: "u32",
-          height: "u32",
-          data: { $type: "array", $items: "u8", $description: "The pixels of the picture, row by row, in its encoding." },
+    topics: {
+      emits: [
+        {
+          name: "video_stream",
+          description: "Each picture of the camera, with its size and its encoding.",
+          qos_profile: "sensor_data",
+          message_format: {
+            header: { $type: "object", frame: "string", timestamp: "time", capture_index: "u32" },
+            encoding: "string",
+            width: "u32",
+            height: "u32",
+            data: { $type: "array", $items: "u8", $description: "The pixels of the picture, row by row, in its encoding." },
+          },
         },
-      },
-    ],
+      ],
+    },
     services: [
       {
         name: "video_stream_info",
@@ -124,7 +126,7 @@ peppy 노드는 자신의 `peppy.json5`에 `topics`, `services`, `actions`를 �
 
 ### 2. 컨트랙트를 구현하는 프로듀서 [#2-a-producer-that-implements-the-contract]
 
-프로듀서 노드는 `manifest.implements`에서 컨트랙트 구현을 선언합니다. 각 항목은 `(name, tag)`로 컨트랙트를 지정하고 해당 슬롯에 사용할 `link_id`를 부여합니다. 그런 다음 프로듀서는 컨트랙트의 **모든** 멤버를 `interfaces` 섹션에 명시적인 컨트랙트 기반 항목으로 나열하고 그 `link_id`로 슬롯을 참조합니다. 자신이 송출하는 토픽은 `topics.emits`에, [컨슈머가 송출하는](/ko/advanced_guides/two_way_contracts/) 토픽은 `topics.consumes`에, 서비스와 액션은 `exposes`에 적습니다:
+프로듀서는 `manifest.implements`에서 컨트랙트를 선언합니다. 각 항목은 `(name, tag)`로 컨트랙트를 지정하고 해당 슬롯에 `link_id`를 부여합니다. `interfaces`에는 그 `link_id`와 함께 **모든** 멤버를 나열하세요. 토픽은 컨트랙트와 같은 `emits` 또는 `consumes` 키 아래에 그대로 두고, 서비스와 액션은 `exposes`에 적습니다.
 
 <Tabs>
   <TabItem label="Python">
@@ -216,9 +218,9 @@ referencing link_id `cam`; missing: [video_stream_info (service), set_contrast (
 implements `link_id`는 `depends_on.{nodes,contracts,daemon}`의 `link_id`와 하나의 평면 네임스페이스를 공유하므로 이름 충돌은 파싱 시점에 거부됩니다. 방향도 중요합니다:
 
 - `services.exposes`와 `actions.exposes`는 `manifest.implements` 슬롯만 참조할 수 있습니다.
-- `topics.emits`는 `manifest.implements` 슬롯, 또는 [컨트랙트의 컨슈머가 송출하는](/ko/advanced_guides/two_way_contracts/) 토픽을 가리키는 `depends_on.contracts` 슬롯을 참조할 수 있습니다.
+- `topics.emits`는 컨트랙트의 `topics.emits`에 대해서는 `manifest.implements` 슬롯을, 컨트랙트의 `topics.consumes`에 있는 [명령](/ko/advanced_guides/two_way_contracts/)에 대해서는 `depends_on.contracts` 슬롯을 참조할 수 있습니다.
 - `services.consumes`와 `actions.consumes`는 `depends_on.{nodes,contracts}` 슬롯만 참조할 수 있습니다.
-- `topics.consumes`는 추가로 컨트랙트의 컨슈머가 송출하는 토픽을 가리키는 `manifest.implements` 슬롯을 참조할 수 있습니다.
+- `topics.consumes`는 컨트랙트의 `topics.consumes`에 대해서는 `manifest.implements` 슬롯을, 두 목록 중 어느 쪽의 토픽이든 읽으려면 `depends_on.contracts` 슬롯을 참조할 수 있습니다.
 
 implements `link_id`는 컨트랙트 이름을 그대로 되풀이하기보다 컨슈머 쪽 스타일에 맞춰 의미 있는 짧은 이름(`cam`, `collision`, `hw_ready`, `moves`)을 선택하세요.
 
@@ -351,7 +353,7 @@ the document already fixes the length at 3
 
 컨슈머는 프로듀서 노드의 이름을 전혀 언급하지 않습니다. 컨트랙트만 지정하고, 연결은 런처가 담당합니다.
 
-프로듀서에 명령도 보내는 컨슈머는 컨트랙트에서 컨슈머가 송출하는 토픽을 `topics.emits`에 나열합니다. 자세한 내용은 [양방향 컨트랙트](/ko/advanced_guides/two_way_contracts/)를 참고하세요.
+`depends_on.contracts`의 각 `link_id`에 대해, [라이터](/ko/advanced_guides/two_way_contracts/)(writer)는 컨트랙트의 `topics.consumes`에 있는 토픽을 **모두** 자신의 `topics.emits`에 나열합니다. 리더(reader)는 이러한 명령을 **하나도** 송출하지 않으며, 토픽 중 원하는 일부만 골라 구독할 수 있습니다.
 
 #### 노드 의존성은 네이티브 인터페이스만 노출합니다 [#node-dependencies-expose-native-interfaces-only]
 
@@ -613,7 +615,7 @@ manifest: {
 
 ```
 ┌─ depth_camera:v1 (contract)
-│   topics: [video_stream]
+│   topics: { emits: [video_stream] }
 │   services: [video_stream_info]
 │
 ├─ realsense_d405:v1          (node)  implements: [{depth_camera, v1, link_id: cam}]

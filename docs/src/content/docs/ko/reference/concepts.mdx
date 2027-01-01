@@ -100,16 +100,18 @@ description: Peppy의 핵심 개념 정리
     ],
   },
   interfaces: {
-    topics: [
-      {
-        name: "opening",
-        description: "The measured opening of the fingers, at the rate of the driver.",
-        qos_profile: "sensor_data",
-        message_format: {
-          opening: { $type: "f64", $description: "The distance between the fingers, in meters." },
+    topics: {
+      emits: [
+        {
+          name: "opening",
+          description: "The measured opening of the fingers, at the rate of the driver.",
+          qos_profile: "sensor_data",
+          message_format: {
+            opening: { $type: "f64", $description: "The distance between the fingers, in meters." },
+          },
         },
-      },
-    ],
+      ],
+    },
     actions: [
       {
         name: "move_fingers",
