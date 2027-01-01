@@ -30,12 +30,12 @@ const SCOPE: &str = r#"{
     ],
 }"#;
 
-/// The shape of `simulation_mcp`: the `robot_control` option deploys the
-/// framework's endpoint, a fixed surface whose one target is a daemon
+/// The shape of `waldo_fleet_simulation`: the `robot_control` option deploys
+/// the framework's endpoint, a fixed surface whose one target is a daemon
 /// target; a top-level adjustment scopes it; the `robot` axis runs as
 /// copies. `extra_deployments`, `extra_adjustments` and
 /// `extra_robot_options` add to the launcher's lists.
-fn simulation_mcp_with(
+fn waldo_fleet_simulation_with(
     extra_deployments: &str,
     extra_adjustments: &str,
     extra_robot_options: &str,
@@ -79,13 +79,13 @@ fn simulation_mcp_with(
     )
 }
 
-fn simulation_mcp(extra_adjustments: &str, extra_robot_options: &str) -> String {
-    simulation_mcp_with("", extra_adjustments, extra_robot_options)
+fn waldo_fleet_simulation(extra_adjustments: &str, extra_robot_options: &str) -> String {
+    waldo_fleet_simulation_with("", extra_adjustments, extra_robot_options)
 }
 
 fn load(document: &str) -> PreparedLauncher {
     let parsed = PeppyLauncherParser::from_content(document).expect("the launcher parses");
-    PreparedLauncher::load(&parsed, Path::new("simulation_mcp.json5")).expect("it loads")
+    PreparedLauncher::load(&parsed, Path::new("waldo_fleet_simulation.json5")).expect("it loads")
 }
 
 fn launch_join(option: &str, copy: &str) -> CopyReference {
@@ -181,12 +181,12 @@ fn refusals(prepared: &PreparedLauncher, flat: &PeppyLauncher) -> Vec<DaemonScop
     .0
 }
 
-/// The shape of `simulation_mcp`: the top-level scope runs in the stack and
-/// in no copy, so a launch with `--join` and a later join both compose, and
+/// The shape of `waldo_fleet_simulation`: the top-level scope runs in the stack
+/// and in no copy, so a launch with `--join` and a later join both compose, and
 /// the scopes hold.
 #[test]
 fn a_top_level_scope_runs_in_the_stack_and_copies_join_beside_it() {
-    let prepared = load(&simulation_mcp("", ""));
+    let prepared = load(&waldo_fleet_simulation("", ""));
     let ComposedLaunch {
         launcher: flat,
         selection,
@@ -207,7 +207,7 @@ fn a_top_level_scope_runs_in_the_stack_and_copies_join_beside_it() {
         scope_writes,
         [(
             "framework_controls_inst",
-            "simulation_mcp.json5, top-level `adjustments`"
+            "waldo_fleet_simulation.json5, top-level `adjustments`"
         )],
         "the stack applies the scope once, and the copy does not"
     );
@@ -252,9 +252,13 @@ fn a_top_level_scope_runs_in_the_stack_and_copies_join_beside_it() {
         .expect("the scopes hold after the join");
 
     // The same launcher, checked as `repo index --check` checks it.
-    let parsed = PeppyLauncherParser::from_content(&simulation_mcp("", "")).expect("parses");
+    let parsed =
+        PeppyLauncherParser::from_content(&waldo_fleet_simulation("", "")).expect("parses");
     assert_eq!(
-        daemon_config::launcher::check_composition(&parsed, Path::new("simulation_mcp.json5")),
+        daemon_config::launcher::check_composition(
+            &parsed,
+            Path::new("waldo_fleet_simulation.json5")
+        ),
         Vec::<String>::new()
     );
 }
@@ -264,7 +268,7 @@ fn a_top_level_scope_runs_in_the_stack_and_copies_join_beside_it() {
 /// the selection does not define is.
 #[test]
 fn a_scope_of_an_instance_the_selection_does_not_define_is_skipped() {
-    let prepared = load(&simulation_mcp("", ""));
+    let prepared = load(&waldo_fleet_simulation("", ""));
     let composed = prepared
         .launch(&words(&["robot_control=none"]), &[])
         .expect("composes");
@@ -283,7 +287,7 @@ fn a_scope_of_an_instance_the_selection_does_not_define_is_skipped() {
 
 #[test]
 fn set_daemon_scopes_replaces_the_scope_of_each_named_target() {
-    let prepared = load(&simulation_mcp(
+    let prepared = load(&waldo_fleet_simulation(
         r#"{ target: "framework_controls_inst",
              set_daemon_scopes: { stack: { max_copies: 1, options: [
                  { option: "so101_sim", model: "so101", description: "One SO-101" } ] } } },"#,
@@ -315,7 +319,7 @@ fn set_daemon_scopes_replaces_the_scope_of_each_named_target() {
 
 #[test]
 fn an_adjustment_with_an_empty_set_daemon_scopes_names_no_operation() {
-    let error = PeppyLauncherParser::from_content(&simulation_mcp(
+    let error = PeppyLauncherParser::from_content(&waldo_fleet_simulation(
         r#"{ target: "framework_controls_inst", set_daemon_scopes: {} },"#,
         "",
     ))
@@ -360,7 +364,7 @@ fn assert_copy_scope_refusal(error: &CompositionError, copy: &str, option: &str,
 fn a_scope_written_through_a_copy_is_refused() {
     // A top-level adjustment guarded by an option of the copy axis runs in
     // each copy of that option.
-    let guarded = simulation_mcp(
+    let guarded = waldo_fleet_simulation(
         r#"{ target: "framework_controls_inst", when: { robot: "openarm_sim" },
              set_daemon_scopes: { stack: { max_copies: 1, options: [
                  { option: "openarm_sim", model: "openarm_v2", description: "One OpenArm" } ] } } },"#,
@@ -390,8 +394,10 @@ fn a_scope_written_through_a_copy_is_refused() {
     assert_copy_scope_refusal(&error, "bravo", "openarm_sim", "framework_controls_inst");
 
     let parsed = PeppyLauncherParser::from_content(&guarded).expect("parses");
-    let problems =
-        daemon_config::launcher::check_composition(&parsed, Path::new("simulation_mcp.json5"));
+    let problems = daemon_config::launcher::check_composition(
+        &parsed,
+        Path::new("waldo_fleet_simulation.json5"),
+    );
     assert!(
         problems
             .iter()
@@ -404,7 +410,7 @@ fn a_scope_written_through_a_copy_is_refused() {
 fn a_scope_written_under_an_option_that_runs_as_copies_is_refused() {
     // The adjustments of an option of the copy axis run in each copy of that
     // option, here on the stack's endpoint.
-    let document = simulation_mcp(
+    let document = waldo_fleet_simulation(
         "",
         r#"scoping_sim: {
             deployments: [
@@ -441,8 +447,10 @@ fn a_scope_written_under_an_option_that_runs_as_copies_is_refused() {
     assert_copy_scope_refusal(&error, "bravo", "scoping_sim", "framework_controls_inst");
 
     let parsed = PeppyLauncherParser::from_content(&document).expect("parses");
-    let problems =
-        daemon_config::launcher::check_composition(&parsed, Path::new("simulation_mcp.json5"));
+    let problems = daemon_config::launcher::check_composition(
+        &parsed,
+        Path::new("waldo_fleet_simulation.json5"),
+    );
     assert!(
         problems
             .iter()
@@ -455,7 +463,7 @@ fn a_scope_written_under_an_option_that_runs_as_copies_is_refused() {
 fn a_copy_option_that_scopes_its_own_instance_is_refused() {
     // A launcher entry of a copy, with the copy's own adjustment on the
     // instance its option deploys.
-    let document = simulation_mcp_with(
+    let document = waldo_fleet_simulation_with(
         r#"{ robot: "openarm_sim", instances: [
                 { instance_id: "alpha", adjustments: [
                     { target: "arm_inst", set_daemon_scopes: { stack: { max_copies: 1 } } }
@@ -473,7 +481,7 @@ fn a_copy_option_that_scopes_its_own_instance_is_refused() {
 
 #[test]
 fn a_copy_entry_declares_no_daemon_scopes() {
-    let document = simulation_mcp_with(
+    let document = waldo_fleet_simulation_with(
         r#"{ robot: "openarm_sim", instances: [
                 { instance_id: "alpha", daemon_scopes: { stack: {} } }
             ] },"#,
@@ -631,7 +639,7 @@ fn a_scope_parses_into_its_interfaces_type() {
 
 #[test]
 fn a_robot_membership_scope_names_options_of_an_axis_that_runs_as_copies() {
-    let prepared = load(&simulation_mcp(
+    let prepared = load(&waldo_fleet_simulation(
         r#"{ target: "framework_controls_inst",
              set_daemon_scopes: { stack: { max_copies: 4, options: [
                  { option: "openarm_sim", model: "openarm_v2", description: "An OpenArm" },
@@ -701,7 +709,7 @@ fn an_instance_whose_daemon_target_changes_the_stack_runs_on_the_coordinator() {
     // instance would run on the copy's placement. The copy refuses the
     // target whatever its scope, so the target, which has no scope, gets that
     // refusal alone.
-    let prepared = load(&simulation_mcp(
+    let prepared = load(&waldo_fleet_simulation(
         "",
         r#"endpoint: { deployments: [
             { source: { exposures: ["framework_controls:v1"] }, instances: [
@@ -736,8 +744,8 @@ fn an_instance_whose_daemon_target_changes_the_stack_runs_on_the_coordinator() {
 
 #[test]
 fn a_daemon_target_takes_no_link() {
-    let prepared = load(&simulation_mcp("", ""));
-    let document = simulation_mcp(
+    let prepared = load(&waldo_fleet_simulation("", ""));
+    let document = waldo_fleet_simulation(
         r#"{ target: "framework_controls_inst", set_links: { stack: "framework_controls_inst" } },"#,
         "",
     );
@@ -938,10 +946,10 @@ fn the_daemon_target_of_a_node_is_held_to_every_rule() {
     );
 }
 
-/// The launch of `simulation_mcp` with the copy `delta` of the option
+/// The launch of `waldo_fleet_simulation` with the copy `delta` of the option
 /// `directed`, whose deployments `deployments` writes.
 fn directed_launch(deployments: &str) -> (PreparedLauncher, ComposedLaunch) {
-    let prepared = load(&simulation_mcp(
+    let prepared = load(&waldo_fleet_simulation(
         "",
         &format!("directed: {{ deployments: [{deployments}] }},"),
     ));
@@ -1241,11 +1249,11 @@ fn feature(name: &str, axis: &str, option: &str) -> String {
     )
 }
 
-/// `simulation_mcp` with the featured option, its launcher entry `entry`
-/// (the option's `with`), a scope whose `featured_sim` offers `features`,
-/// and the option's `constraints`.
+/// `waldo_fleet_simulation` with the featured option, its launcher entry
+/// `entry` (the option's `with`), a scope whose `featured_sim` offers
+/// `features`, and the option's `constraints`.
 fn featured_launcher(entry: &str, features: &[String], constraints: &str) -> PreparedLauncher {
-    load(&simulation_mcp_with(
+    load(&waldo_fleet_simulation_with(
         &format!(r#"{{ robot: "featured_sim", with: {{ {entry} }} }},"#),
         &format!(
             r#"{{ target: "framework_controls_inst", set_daemon_scopes: {{ stack: {{
@@ -1321,7 +1329,7 @@ fn a_feature_is_refused_for_what_its_option_declares() {
         assert_eq!(scope_reasons(&prepared), [expected.to_owned()]);
     }
     // An option with no own axis at all says so.
-    let prepared = load(&simulation_mcp(
+    let prepared = load(&waldo_fleet_simulation(
         &format!(
             r#"{{ target: "framework_controls_inst", set_daemon_scopes: {{ stack: {{
                 max_copies: 4,

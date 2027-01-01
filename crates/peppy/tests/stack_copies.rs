@@ -166,7 +166,7 @@ fn a_launch_places_a_joined_copy_and_the_parts_its_words_select() {
     let cli = StackCli::try_parse_from([
         "stack",
         "launch",
-        "simulation_mcp",
+        "waldo_fleet_simulation",
         "--join",
         "openarm_sim:xiaozhu@cn-jetson-1",
         "--with",
@@ -184,7 +184,7 @@ fn a_launch_places_a_joined_copy_and_the_parts_its_words_select() {
     let error = StackCli::try_parse_from([
         "stack",
         "launch",
-        "simulation_mcp",
+        "waldo_fleet_simulation",
         "--with",
         "mujoco@cn-gpu-box",
     ])
@@ -207,7 +207,7 @@ fn stack_launch_and_build_take_no_prebuild() {
     for subcommand in ["launch", "build"] {
         for (flags, no_prebuild) in [(&["--no-prebuild"][..], true), (&[][..], false)] {
             let cli = StackCli::try_parse_from(
-                ["stack", subcommand, "simulation_mcp"]
+                ["stack", subcommand, "waldo_fleet_simulation"]
                     .into_iter()
                     .chain(flags.iter().copied()),
             )

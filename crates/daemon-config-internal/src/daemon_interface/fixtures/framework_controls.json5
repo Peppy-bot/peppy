@@ -29,7 +29,7 @@
 //
 // The launchers hub serves this document through the `robot_control` option
 // of each launcher with robots, on port 8903, beside the robots' endpoint on
-// port 8900, which drives the robots added here. Its `simulation_mcp`
+// port 8900, which drives the robots added here. Its `waldo_fleet_simulation`
 // launcher scopes the stack target, and the other launchers leave it
 // vacant. The title, the opening of the instructions and every description
 // say that the calls go to the framework's stack.

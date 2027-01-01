@@ -498,7 +498,7 @@ mod tests {
         };
         assert_eq!(timeouts.budgets(), DEFAULT_BUDGETS);
         for subcommand in ["launch", "build"] {
-            let args = match parsed(&[subcommand, "simulation_mcp"]) {
+            let args = match parsed(&[subcommand, "waldo_fleet_simulation"]) {
                 StackCommands::Launch(args) => args,
                 StackCommands::Build(build) => build.launcher,
                 _ => unreachable!("`stack {subcommand}` parses into its launcher arguments"),

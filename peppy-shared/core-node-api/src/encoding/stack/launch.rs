@@ -1235,11 +1235,12 @@ mod tests {
                 extra_platforms: vec![ArtifactPlatform::LinuxArm64],
             },
         ] {
-            let goal = repository_goal("simulation_mcp").with_publish(Some(publish.clone()));
+            let goal =
+                repository_goal("waldo_fleet_simulation").with_publish(Some(publish.clone()));
             let decoded = LaunchGoal::decode(&goal.encode().expect("encode")).expect("decode");
             assert_eq!(decoded.publish, Some(publish));
         }
-        let goal = repository_goal("simulation_mcp");
+        let goal = repository_goal("waldo_fleet_simulation");
         let decoded = LaunchGoal::decode(&goal.encode().expect("encode")).expect("decode");
         assert_eq!(decoded.publish, None);
     }
@@ -1323,7 +1324,7 @@ mod tests {
     /// resolves nor builds its joinable nodes.
     #[test]
     fn launch_goal_roundtrips_no_prebuild() {
-        let goal = repository_goal("simulation_mcp").with_prebuild(false);
+        let goal = repository_goal("waldo_fleet_simulation").with_prebuild(false);
 
         let bytes = goal.encode().expect("encode");
         let decoded = LaunchGoal::decode(&bytes).expect("decode");

@@ -79,7 +79,7 @@ fn cold_home() -> (PeppyDirs, tempfile::TempDir) {
     (dirs, root)
 }
 
-/// The shape of `simulation_mcp`: the framework's endpoint under the
+/// The shape of `waldo_fleet_simulation`: the framework's endpoint under the
 /// `robot_control` option, the robots on an axis that runs as copies, and
 /// the top-level adjustments `adjustments`. `endpoint` is the instance
 /// entry of the endpoint.
@@ -95,7 +95,7 @@ fn launcher_with(
     adjustments: &str,
     extra_deployments: &str,
 ) -> PathBuf {
-    let path = root.join("simulation_mcp.json5");
+    let path = root.join("waldo_fleet_simulation.json5");
     fs::write(
         &path,
         format!(
@@ -204,7 +204,7 @@ fn the_flat_launcher_of_a_scoped_launcher_is_refused_and_says_why() {
         &[],
     )
     .expect("the scope holds");
-    let flat = root.path().join("simulation_mcp_flat.json5");
+    let flat = root.path().join("waldo_fleet_simulation_flat.json5");
     fs::write(&flat, document).expect("the flat launcher");
     let error = refusal(&dirs, flat);
     assert!(
