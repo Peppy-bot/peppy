@@ -16,12 +16,12 @@
     "ko": "2be84300dfdaa75ee4cc0f8e231e623f1f41ce21c06e1ae9e29c894257ed6b76"
   },
   "advanced_guides/call_senders.mdx": {
-    "fr": "d281dc0e2bf40d98342e7b17c53473bb79763b2f3afded2995a8bd7be863d126",
-    "es": "d281dc0e2bf40d98342e7b17c53473bb79763b2f3afded2995a8bd7be863d126",
-    "zh-hant": "d281dc0e2bf40d98342e7b17c53473bb79763b2f3afded2995a8bd7be863d126",
-    "zh-hans": "d281dc0e2bf40d98342e7b17c53473bb79763b2f3afded2995a8bd7be863d126",
-    "ja": "d281dc0e2bf40d98342e7b17c53473bb79763b2f3afded2995a8bd7be863d126",
-    "ko": "d281dc0e2bf40d98342e7b17c53473bb79763b2f3afded2995a8bd7be863d126"
+    "fr": "aa0ca8739c3ccafe088f8dee8dcdfc327984cdc255da013f739e477a798ec2ad",
+    "es": "aa0ca8739c3ccafe088f8dee8dcdfc327984cdc255da013f739e477a798ec2ad",
+    "zh-hant": "aa0ca8739c3ccafe088f8dee8dcdfc327984cdc255da013f739e477a798ec2ad",
+    "zh-hans": "aa0ca8739c3ccafe088f8dee8dcdfc327984cdc255da013f739e477a798ec2ad",
+    "ja": "aa0ca8739c3ccafe088f8dee8dcdfc327984cdc255da013f739e477a798ec2ad",
+    "ko": "aa0ca8739c3ccafe088f8dee8dcdfc327984cdc255da013f739e477a798ec2ad"
   },
   "advanced_guides/calling_instances.mdx": {
     "fr": "2a5ec784d618aae64d232640ed13f07cb53b6e3f02e80b591f68f2852e73156c",
@@ -48,12 +48,12 @@
     "ko": "c1b70b5f61aa384085c529c86c8d53bd713a7b5cff0fcef44e7adc2f783110fd"
   },
   "advanced_guides/containers.mdx": {
-    "fr": "acd23c6bea37983db90c0edf8f889ac80092b78eaf2f79664c02f0457b2dcd00",
-    "es": "acd23c6bea37983db90c0edf8f889ac80092b78eaf2f79664c02f0457b2dcd00",
-    "zh-hant": "acd23c6bea37983db90c0edf8f889ac80092b78eaf2f79664c02f0457b2dcd00",
-    "zh-hans": "acd23c6bea37983db90c0edf8f889ac80092b78eaf2f79664c02f0457b2dcd00",
-    "ja": "acd23c6bea37983db90c0edf8f889ac80092b78eaf2f79664c02f0457b2dcd00",
-    "ko": "acd23c6bea37983db90c0edf8f889ac80092b78eaf2f79664c02f0457b2dcd00"
+    "fr": "3f6b665a01feecaaa589312240f7ecdd16ff2bd959e92bc90bbcd4533de5473c",
+    "es": "3f6b665a01feecaaa589312240f7ecdd16ff2bd959e92bc90bbcd4533de5473c",
+    "zh-hant": "3f6b665a01feecaaa589312240f7ecdd16ff2bd959e92bc90bbcd4533de5473c",
+    "zh-hans": "3f6b665a01feecaaa589312240f7ecdd16ff2bd959e92bc90bbcd4533de5473c",
+    "ja": "3f6b665a01feecaaa589312240f7ecdd16ff2bd959e92bc90bbcd4533de5473c",
+    "ko": "3f6b665a01feecaaa589312240f7ecdd16ff2bd959e92bc90bbcd4533de5473c"
   },
   "advanced_guides/contract_implementation.mdx": {
     "fr": "e199d7f3ce510eadd2d5e7e17db075b2f1ca463df9fcb3fc0d402192446c47ce",
@@ -248,12 +248,12 @@
     "ko": "3b7dbc99cad428cb7bf57792edbb99e274f5d6bb125af59b59466cfe1eacb942"
   },
   "guides/installation.mdx": {
-    "fr": "0763af455e01fb029f7d6c0381d76dfbe0d07a336301ad2a6de5903c08bd75f2",
-    "es": "0763af455e01fb029f7d6c0381d76dfbe0d07a336301ad2a6de5903c08bd75f2",
-    "zh-hant": "0763af455e01fb029f7d6c0381d76dfbe0d07a336301ad2a6de5903c08bd75f2",
-    "zh-hans": "0763af455e01fb029f7d6c0381d76dfbe0d07a336301ad2a6de5903c08bd75f2",
-    "ja": "0763af455e01fb029f7d6c0381d76dfbe0d07a336301ad2a6de5903c08bd75f2",
-    "ko": "0763af455e01fb029f7d6c0381d76dfbe0d07a336301ad2a6de5903c08bd75f2"
+    "fr": "044b4eb5268d935bdbe40018b7bdca20cc41eb255b47576f2e354a6958cc47b0",
+    "es": "044b4eb5268d935bdbe40018b7bdca20cc41eb255b47576f2e354a6958cc47b0",
+    "zh-hant": "044b4eb5268d935bdbe40018b7bdca20cc41eb255b47576f2e354a6958cc47b0",
+    "zh-hans": "044b4eb5268d935bdbe40018b7bdca20cc41eb255b47576f2e354a6958cc47b0",
+    "ja": "044b4eb5268d935bdbe40018b7bdca20cc41eb255b47576f2e354a6958cc47b0",
+    "ko": "044b4eb5268d935bdbe40018b7bdca20cc41eb255b47576f2e354a6958cc47b0"
   },
   "guides/launch_files.mdx": {
     "fr": "2b4ecf071fa84e20d0f0c009de9fd0bfbeb6ab5c149ebf9f9adb50cd64b11569",

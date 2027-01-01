@@ -80,7 +80,7 @@ peppy update
 `peppy update` vérifie la dernière version avant de télécharger l'archive. Si votre installation est déjà à jour, la commande se termine sans modifier le binaire ni redémarrer le démon. Lorsqu'une version plus récente est disponible, `peppy update` :
 
 1. Télécharge l'archive de la version et vérifie sa somme de contrôle gzip.
-2. Exécute le nouveau `peppy --version` et s'arrête avant toute modification si le nouveau binaire ne s'exécute pas sur cette machine ou ne correspond pas à la version installée.
+2. Exécute le nouveau `peppy --version` et s'arrête avant toute modification si le nouveau binaire ne s'exécute pas sur cette machine ou ne correspond pas à la version à installer.
 3. Arrête et désinstalle le service d'arrière-plan s'il est installé au même niveau que la mise à jour (au niveau utilisateur, ou à l'échelle du système lorsque vous lancez la commande avec sudo).
 4. Remplace `peppy`, `honezd`, ainsi qu'Apptainer et Lima embarqués dans le répertoire d'installation. En cas d'échec du remplacement, les fichiers précédents sont restaurés et le service est redémarré.
 5. Sous Linux, exécute `peppy container setup`.
@@ -136,7 +136,9 @@ peppy service stop        # stop it
 peppy service uninstall   # remove it
 ```
 
-Avant d'installer le service, `peppy service install` lit les fichiers que le démon charge au démarrage : la configuration du démon (`~/.peppy/conf/peppy_config.json5`), l'enrôlement sur la plateforme et le certificat de cette machine. Lorsque le démon ne peut pas démarrer avec ces fichiers, la commande s'arrête avec l'erreur du démon sans rien installer. Par exemple, une clé de premier niveau inconnue dans la configuration renvoie une erreur nommant la clé et le fichier, et un enrôlement illisible renvoie une erreur expliquant comment enrôler de nouveau cette machine.
+Avant d'installer le service, `peppy service install` lit les fichiers que le démon charge au démarrage : la configuration du démon (`~/.peppy/conf/peppy_config.json5`), l'enrôlement sur la plateforme, le certificat de cette machine et l'époque d'écriture enregistrée (`~/.peppy/write_epoch`, la dernière plage d'identifiants d'écriture réservée par un démarrage du démon). Lorsque le démon ne peut pas démarrer avec ces fichiers, la commande s'arrête avec l'erreur du démon sans rien installer. Par exemple, une clé de premier niveau inconnue dans la configuration renvoie une erreur nommant la clé et le fichier, et un enrôlement illisible renvoie une erreur expliquant comment enrôler de nouveau cette machine.
+
+L'installation vérifie l'époque d'écriture sans réserver la plage suivante, et le fichier peut être absent, comme c'est le cas avant le premier démarrage du démon. Un fichier d'époque d'écriture invalide, épuisé (il ne reste aucune plage) ou illisible arrête l'installation et le démarrage du démon avec une erreur qui nomme le fichier et indique la solution.
 
 Pour piloter le service directement avec le gestionnaire de services du système :
 

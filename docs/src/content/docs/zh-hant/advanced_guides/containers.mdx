@@ -333,7 +333,7 @@ Peppy 的資料根目錄（`~/.peppy` 或 `PEPPY_HOME`）存放著守護程式�
 
 預設情況下，容器與主機檔案系統相互隔離。使用 `mount_paths` 可將主機目錄繫結掛載進執行中的容器，適用於共享資料集、持久化輸出或存取裝置檔案。
 
-在 `peppy.json5` 的 `execution.container` 區塊中加入 `mount_paths` 陣列：
+在 `peppy.json5` 中，於 `execution` 內的 `container` 區塊加入 `mount_paths` 陣列：
 
 ```json5 title="peppy.json5"
 {
@@ -587,7 +587,7 @@ curl -sIL https://pypi.tuna.tsinghua.edu.cn/packages/76/c6/c88e154df9c4e1a2a66cc
 
 ## 額外執行時期參數 [#extra-runtime-arguments]
 
-你可以在 `execution.container` 區塊中使用 `apptainer_build_extra_args`、`apptainer_run_extra_args` 與 `lima_shell_extra_args`，直接向 Apptainer 或 Lima 傳遞額外命令列參數。
+你可以在 `execution` 內的 `container` 區塊中使用 `apptainer_build_extra_args`、`apptainer_run_extra_args` 與 `lima_shell_extra_args`，直接向 Apptainer 或 Lima 傳遞額外命令列參數。
 
 ```json5 title="peppy.json5"
 {
@@ -683,6 +683,8 @@ Bootstrap: docker
 From: nvidia/cuda:12.4.0-devel-ubuntu24.04
 ```
 
+Rust 節點的基礎映像檔必須具備 `git`：Cargo 會使用它抓取 git 相依項目，而每個 Rust 節點都會建置的 `peppylib` 就含有一個這類相依項目。`ghcr.io/peppy-bot/rust-cargo-base` 已內建 `git`。
+
 ### 使用預建基礎映像檔以加快建置 [#using-a-pre-built-base-image-for-faster-builds]
 
 每次 `peppy node add` 都會從頭執行完整的 `%post` 區段，重新安裝系統套件、工具鏈並編譯相依項目。對於相依項目龐大的節點，這會相當耗時。
@@ -713,7 +715,7 @@ From: nvidia/cuda:12.4.0-devel-ubuntu24.04
            && export DEBIAN_FRONTEND=noninteractive \
            && apt-get update \
            && apt-get install -y --no-install-recommends \
-               ca-certificates curl build-essential pkg-config \
+               ca-certificates curl build-essential git pkg-config \
            && rm -rf /var/lib/apt/lists/* \
            && curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
        ```

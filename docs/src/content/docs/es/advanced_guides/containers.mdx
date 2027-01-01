@@ -29,7 +29,7 @@ peppy container setup
 Ejecutar `setup` (mediante `sudo` para usuarios no root, o directamente como root) realiza dos tareas:
 
 1. **Paquetes del sistema:** Actualiza las listas de paquetes (`apt-get update`, por lo que funciona incluso en imágenes mínimas de contenedor) e instala los paquetes que falten de la tabla siguiente. `fuse2fs` se instala en último lugar en su propio paso; si la distribución no dispone de él, `setup` registra una advertencia, completa el resto de correcciones y sale con código `0`.
-2. **Perfil de AppArmor** (en sistemas que restringen los espacios de nombres de usuario sin privilegios): Instala y carga un perfil que permite a los binarios `apptainer` y `starter` incluidos con Peppy crear espacios de nombres de usuario (o recarga un perfil existente descargado).
+2. **Perfil de AppArmor** (en sistemas que restringen los espacios de nombres de usuario sin privilegios): Instala y carga un perfil que permite a los binarios `apptainer` y `starter` incluidos con Peppy crear espacios de nombres de usuario (o vuelve a cargar un perfil existente que no esté cargado).
 
 En una terminal interactiva, `setup` pregunta antes de realizar cambios. Responder `n` imprime los comandos en su lugar y sale con `1` si quedan correcciones obligatorias pendientes (o `0` si solo falta `fuse2fs`).
 
@@ -498,7 +498,7 @@ Una compilación de contenedor Python obtiene:
 - Los archivos de intérpretes que descarga `uv python install` en `uv-python/`, mediante `UV_PYTHON_CACHE_DIR`, de modo que cada versión de Python se descarga una sola vez.
 - `UV_LINK_MODE=copy`: uv copia los archivos de los paquetes que instala desde su caché hacia la imagen. La caché es un montaje bind donde uv no puede crear enlaces duros hacia la imagen, y copiar mantiene cada archivo de la imagen independiente de la caché del host.
 
-Ambos obtienen `PEPPY_DOWNLOAD_CACHE`, que apunta a `/peppy-cache/downloads`, un directorio para los archivos que descarga un bloque `%post`. Ninguna herramienta lo lee por sí sola: una definición que fije una descarga por su sha256 busca primero el archivo ahí bajo esa suma de verificación antes de descargarlo, y guarda allí lo descargado una vez que la suma de verificación coincide. Una recompilación accede entonces a la red solo para las fijaciones que aún no ha visto.
+Ambas obtienen `PEPPY_DOWNLOAD_CACHE`, que apunta a `/peppy-cache/downloads`, un directorio para los archivos que descarga un bloque `%post`. Ninguna herramienta lo lee por sí sola: una definición que fije una descarga por su sha256 busca primero el archivo ahí bajo esa suma de verificación antes de descargarlo, y guarda allí lo descargado una vez que la suma de verificación coincide. Una recompilación accede entonces a la red solo para las fijaciones que aún no ha visto.
 
 Una definición comprueba `PEPPY_DOWNLOAD_CACHE`, no `/peppy-cache`: la variable solo se establece cuando la caché está montada por bind, mientras que `/peppy-cache` también existe como un directorio normal de la imagen base donde todo lo que se escriba acaba dentro de la imagen construida. Como el directorio es compartido, una definición verifica un archivo en caché contra su fijación antes de usarlo y guarda un archivo bajo un nombre temporal antes de renombrarlo, de modo que las compilaciones concurrentes nunca lean un archivo incompleto:
 
@@ -520,7 +520,7 @@ fetch_pinned() {
 }
 ```
 
-Ambos obtienen también `PEPPY_NODE_BUILD_CACHE`, que apunta a `/peppy-cache/nodes/<arch>/<name>_<tag>`: un directorio propio del nodo en compilación para la arquitectura de la compilación, que no utiliza la compilación de ningún otro nodo ni de otra arquitectura. Peppy nunca lo lee. Una definición guarda allí lo que pueda aprovechar en su siguiente compilación, como una parte de la imagen que solo reconstruye cuando cambian sus entradas, almacenada bajo un hash de dichas entradas. Una compilación del nodo puede comenzar mientras otra anterior todavía termina (por ejemplo, tras una compilación con `--force`), por lo que una definición guarda los archivos allí bajo un nombre temporal y luego los renombra, igual que con las descargas. Nada poda el directorio: una definición que guarda una entrada nueva elimina las entradas que ya no necesita.
+Ambas obtienen también `PEPPY_NODE_BUILD_CACHE`, que apunta a `/peppy-cache/nodes/<arch>/<name>_<tag>`: un directorio propio del nodo en compilación para la arquitectura de la compilación, que no utiliza la compilación de ningún otro nodo ni de otra arquitectura. Peppy nunca lo lee. Una definición guarda allí lo que pueda aprovechar en su siguiente compilación, como una parte de la imagen que solo reconstruye cuando cambian sus entradas, almacenada bajo un hash de dichas entradas. Una compilación del nodo puede comenzar mientras otra anterior todavía termina (por ejemplo, tras una compilación con `--force`), por lo que una definición guarda los archivos allí bajo un nombre temporal y luego los renombra, igual que con las descargas. Nada poda el directorio: una definición que guarda una entrada nueva elimina las entradas que ya no necesita.
 
 Una compilación sobre una imagen base de peppy también obtiene `PEPPY_APT_CACHE`, que apunta a `/peppy-cache/apt-cache/<arch>/<name>_<tag>`, la caché de paquetes apt del nodo. El `apt-get` de las imágenes base guarda allí los archivos de paquetes que descarga apt (consulte [La instantánea de Ubuntu de las imágenes base de peppy](#the-ubuntu-snapshot-of-the-peppy-base-images)), de modo que una compilación tras una fallida descarga únicamente los archivos de paquete que faltan. Una compilación exitosa elimina el directorio. Dos compilaciones del mismo nodo que usen el directorio simultáneamente se turnan: cada comando `apt-get` espera a que termine el comando de la otra compilación.
 
@@ -691,6 +691,8 @@ Bootstrap: docker
 From: nvidia/cuda:12.4.0-devel-ubuntu24.04
 ```
 
+La imagen base de un nodo Rust necesita `git`: Cargo lo usa para obtener las dependencias de git, y `peppylib`, que cada nodo Rust compila, tiene una. `ghcr.io/peppy-bot/rust-cargo-base` contiene `git`.
+
 ### Usar una imagen base precompilada para acelerar las compilaciones [#using-a-pre-built-base-image-for-faster-builds]
 
 Cada `peppy node add` ejecuta toda la sección `%post` desde cero, instalando paquetes del sistema, cadenas de herramientas y compilando dependencias cada vez. En nodos con dependencias pesadas esto puede resultar lento.
@@ -721,7 +723,7 @@ Puede acelerarlo integrando esos pasos lentos en una imagen Docker personalizada
            && export DEBIAN_FRONTEND=noninteractive \
            && apt-get update \
            && apt-get install -y --no-install-recommends \
-               ca-certificates curl build-essential pkg-config \
+               ca-certificates curl build-essential git pkg-config \
            && rm -rf /var/lib/apt/lists/* \
            && curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
        ```

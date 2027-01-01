@@ -655,22 +655,25 @@ test.describe('per-language network font isolation', () => {
 	test.skip(({ browserName }) => browserName !== 'chromium', 'network font audit runs in Chromium');
 
 	test('English loads zero CJK or extended Latin font payloads; each locale downloads only its own font', async ({
-		page,
+		context,
 	}) => {
-		await stubThirdParties(page);
-
+		// One page per path: a page can still request fonts after
+		// document.fonts.ready, when Starlight's idle callback sets the current
+		// table of contents entry in bold. In a shared page, that request lands
+		// in the list of the next path.
 		const collectFontUrls = async (path: string) => {
+			const page = await context.newPage();
+			await stubThirdParties(page);
 			const urls: string[] = [];
-			const listener = (req: { url: () => string }) => {
+			page.on('request', (req) => {
 				const url = req.url();
 				if (url.includes('.woff') || url.includes('fonts-')) {
 					urls.push(url);
 				}
-			};
-			page.on('request', listener);
+			});
 			await page.goto(path);
 			await page.evaluate(() => document.fonts.ready);
-			page.off('request', listener);
+			await page.close();
 			return urls;
 		};
 

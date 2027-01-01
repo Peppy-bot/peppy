@@ -217,7 +217,7 @@ Peppy 使用 **zstd** 压缩 `.sif` 镜像，但部分内核（包括 WSL2 / Doc
 
 生成的定义文件是标准的 [Apptainer 定义文件](https://apptainer.org/docs/user/latest/definition_files.html)。
 
-Peppy 的公开基础镜像从 `ghcr.io/peppy-bot` 匿名拉取。如果某个自定义定义文件仍写着 `peppybot/<image>` 或 `docker.io/peppybot/<image>`，请将其 `From:` 行修改为相同标签的 `ghcr.io/peppy-bot/<image>`。如需按摘要固定镜像，可使用 `docker buildx imagetools inspect ghcr.io/peppy-bot/<image>:<tag>` 查询该标签在 GHCR 中的摘要。Peppy 严格使用你指定的镜像仓库，绝不会改写镜像引用，也不会在 GHCR 拉取失败时回退重试 Docker Hub。
+Peppy 的公开基础镜像从 `ghcr.io/peppy-bot` 匿名拉取。如果某个自定义定义文件引用了 `peppybot/<image>` 或 `docker.io/peppybot/<image>`，请将其 `From:` 行修改为相同标签的 `ghcr.io/peppy-bot/<image>`。如需按摘要固定镜像，可使用 `docker buildx imagetools inspect ghcr.io/peppy-bot/<image>:<tag>` 查询该标签在 GHCR 中的摘要。Peppy 严格使用你指定的镜像仓库，绝不会改写镜像引用，也不会在 GHCR 拉取失败时回退重试 Docker Hub。
 
 以下是 `peppy node init --container` 生成的内容：
 
@@ -335,7 +335,7 @@ Peppy 的数据根目录（`~/.peppy` 或 `PEPPY_HOME`）存放着守护进程�
 
 默认情况下，容器与宿主机文件系统隔离。通过 `mount_paths` 可以将宿主机目录绑定挂载到运行中的容器内，适用于共享数据集、持久化输出或暴露设备文件。
 
-在 `peppy.json5` 的 `execution.container` 块中添加 `mount_paths` 数组：
+在 `peppy.json5` 中，向 `execution` 内的 `container` 块添加 `mount_paths` 数组：
 
 ```json5 title="peppy.json5"
 {
@@ -470,7 +470,7 @@ Peppy 的数据根目录（`~/.peppy` 或 `PEPPY_HOME`）存放着守护进程�
 Reusing cached build of my_node:v1 (fingerprint 3f9a1c2e5d7b8a4f) at ~/.peppy/built_nodes/my_node_v1/3f9a1c2e5d7b8a4f.linux-amd64.sif
 ```
 
-该缓存是按内容索引的普通目录树，因此在守护进程重启和机器重启后依然保留；在一台机器上预先准备好的磁盘镜像可以直接携带已构建节点，供任何运行相同 Peppy 版本、操作系统和架构的机器复用。进程节点的归档还会包含宿主机工具链生成的产物，而工具链本身不在指纹覆盖范围内，因此这些机器还需要兼容的运行环境。每个节点标识在每个平台上只保留一份产物：新指纹产生的构建会替换同平台的旧产物。来自 [`oci` 仓库](/zh-hans/advanced_guides/repositories/#oci-repositories)的节点是直接拉取而非本地构建的，其镜像保存为 `~/.peppy/built_nodes/<name>_<tag>/<sha256 of the image>.linux-<arch>.sif`。
+该缓存是按内容索引的普通目录树，因此在守护进程重启和机器重启后依然保留；在一台机器上预先准备好的磁盘镜像可以直接携带已构建节点，供任何运行相同 Peppy 版本、操作系统和架构的机器复用。进程节点的归档还会包含宿主机工具链生成的产物，而工具链本身不在指纹覆盖范围内，因此这些机器还需要兼容的构建环境。每个节点标识在每个平台上只保留一份产物：新指纹产生的构建会替换同平台的旧产物。来自 [`oci` 仓库](/zh-hans/advanced_guides/repositories/#oci-repositories)的节点是直接拉取而非本地构建的，其镜像保存为 `~/.peppy/built_nodes/<name>_<tag>/<sha256 of the image>.linux-<arch>.sif`。
 
 为 `peppy node build`、`peppy stack launch` 或 `peppy stack build` 传入 `--rebuild`，即使已有匹配产物也会从暂存源码重新构建并替换原有产物。当指纹之外的因素发生变化时请使用该选项：
 
@@ -589,7 +589,7 @@ curl -sIL https://pypi.tuna.tsinghua.edu.cn/packages/76/c6/c88e154df9c4e1a2a66cc
 
 ## 额外的运行时参数 [#extra-runtime-arguments]
 
-你可以在 `execution.container` 块中通过 `apptainer_build_extra_args`、`apptainer_run_extra_args` 和 `lima_shell_extra_args` 向 Apptainer 或 Lima 直接传递额外的命令行参数。
+你可以在 `execution` 内的 `container` 块中通过 `apptainer_build_extra_args`、`apptainer_run_extra_args` 和 `lima_shell_extra_args` 向 Apptainer 或 Lima 直接传递额外的命令行参数。
 
 ```json5 title="peppy.json5"
 {
@@ -685,6 +685,8 @@ Bootstrap: docker
 From: nvidia/cuda:12.4.0-devel-ubuntu24.04
 ```
 
+Rust 节点的基础镜像必须包含 `git`：Cargo 使用它拉取 git 依赖，而每个 Rust 节点都会构建的 `peppylib` 就有一个 git 依赖。`ghcr.io/peppy-bot/rust-cargo-base` 已包含 `git`。
+
 ### 使用预构建基础镜像加速构建 [#using-a-pre-built-base-image-for-faster-builds]
 
 每次 `peppy node add` 都会从头执行完整的 `%post` 分节，重新安装系统包、工具链并编译依赖。对于依赖繁重的节点，这个过程可能比较耗时。
@@ -715,7 +717,7 @@ From: nvidia/cuda:12.4.0-devel-ubuntu24.04
            && export DEBIAN_FRONTEND=noninteractive \
            && apt-get update \
            && apt-get install -y --no-install-recommends \
-               ca-certificates curl build-essential pkg-config \
+               ca-certificates curl build-essential git pkg-config \
            && rm -rf /var/lib/apt/lists/* \
            && curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
        ```

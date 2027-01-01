@@ -136,7 +136,9 @@ peppy service stop        # stop it
 peppy service uninstall   # remove it
 ```
 
-Antes de instalar el servicio, `peppy service install` lee los archivos que el daemon lee al arrancar: la configuración del daemon (`~/.peppy/conf/peppy_config.json5`), la inscripción en la plataforma y el certificado de esta máquina. Si el daemon no puede arrancar con ellos, el comando se detiene mostrando el error del daemon y no instala nada. Por ejemplo, una clave de nivel superior inexistente en la configuración produce un error que indica la clave y el archivo, y una inscripción que no puede leerse muestra un error explicando cómo volver a inscribir esta máquina.
+Antes de instalar el servicio, `peppy service install` lee los archivos que el daemon lee al arrancar: la configuración del daemon (`~/.peppy/conf/peppy_config.json5`), la inscripción en la plataforma, el certificado de esta máquina y la época de escritura guardada (`~/.peppy/write_epoch`, el último rango de ID de escritura que reservó un arranque del daemon). Si el daemon no puede arrancar con ellos, el comando se detiene mostrando el error del daemon y no instala nada. Por ejemplo, una clave de nivel superior inexistente en la configuración produce un error que indica la clave y el archivo, y una inscripción que no puede leerse muestra un error explicando cómo volver a inscribir esta máquina.
+
+La instalación comprueba la época de escritura sin reservar el siguiente rango, y el archivo puede no existir, como ocurre antes del primer arranque del daemon. Un archivo de época de escritura no válido, agotado (no queda ningún rango) o ilegible detiene la instalación y el arranque del daemon con un error que indica el archivo y la solución.
 
 Para controlar el servicio directamente a través del gestor de servicios propio de la plataforma:
 

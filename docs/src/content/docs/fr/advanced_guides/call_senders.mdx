@@ -39,7 +39,7 @@ Pour les objectifs d'action sur le démon, seul l'**émetteur initial de l'objec
 ## Limites [#limits]
 
 - **Nœuds processus du même utilisateur** : les nœuds natifs (non conteneurisés) s'exécutent sous le même utilisateur Unix que le démon et la CLI ; les permissions du système d'exploitation ne suffisent donc pas à empêcher un nœud natif de lire d'autres fichiers de clés locaux. Les [nœuds conteneurisés](/fr/advanced_guides/containers/#what-a-container-node-sees-of-the-data-root) ne voient pas le répertoire racine de données Peppy et n'ont accès qu'à leur propre fichier de clé.
-- **Les réponses ne sont pas signées** : les réponses du démon ne sont pas signées ; un attaquant sur le réseau pourrait falsifier des réponses.
+- **Peu de réponses sont signées** : un démon ne signe que sa réponse à un [appel d'une autre machine](#the-peer-that-gave-a-response). Ses autres réponses, ses accusés de réception et ses réponses d'erreur ne sont pas signés. La CLI `peppy`, les démons et le code généré ne vérifient pas la signature d'une réponse ; un attaquant sur le réseau pourrait donc falsifier les réponses qu'ils lisent.
 - **Les baux restent coopératifs** : les nœuds pilotes de robot ne vérifient pas les baux eux-mêmes ; les signatures contrôlent qui peut parler au démon, pas qui peut parler directement à un nœud robot.
 
 ## Machines d'une fédération [#machines-of-a-federation]
@@ -60,3 +60,34 @@ Règles importantes :
 - Un coordinateur de lancement n'accepte l'appel d'une instance distante sous cette identité que si le lancement l'a effectivement placée sur cette machine.
 - Les certificats de la plateforme identifient un pair de projet plutôt qu'un nom de Core Node spécifique, et les pairs retirés restent reconnus jusqu'à l'expiration de leur certificat.
 - Les machines fédérées doivent maintenir leurs horloges système synchronisées à **30 secondes** près.
+
+## Le pair qui a donné une réponse [#the-peer-that-gave-a-response]
+
+Un service qui interroge les démons d'un projet, comme le pont de la Peppy Platform, doit savoir sur quel pair enrôlé s'exécute chaque démon. Aucun nom ne l'indique : un pair peut déclarer n'importe quel nom de Core Node et n'importe quel nom d'hôte, deux certificats peuvent partager un même Common Name, et l'identifiant d'un pair est public au sein de son projet. C'est la **clé du certificat** qui l'indique. La plateforme conserve la demande de certificat de chaque pair, et tout certificat de ce pair contient la clé de cette demande.
+
+Un démon doté d'un certificat machine signe sa réponse à chaque appel inter-machines. La signature utilise sa clé de démarrage et couvre la signature de l'appel, l'expression de clé de la réponse (service, Core Node et identifiant de démarrage) et la charge utile. La réponse transporte également la déclaration de démarrage et la chaîne de certificats du démon.
+
+**Comment un service identifie le démon :**
+
+1. Prenez l'identifiant et la demande de certificat de chaque pair auquel le projet fait actuellement confiance, et construisez un `EnrolledPeers` (crate `peppy-machine-proof`) à partir de ces données. Excluez les pairs révoqués.
+2. Listez les démons actifs d'après leur présence. Chaque entrée donne un nom de Core Node et un identifiant de démarrage.
+3. Appelez chaque démon avec `peppylib::core_node::transport::poll_with_evidence`, sur un handle qui signe ses appels avec une preuve machine. La fonction renvoie la réponse et ses éléments de preuve.
+4. Transmettez les éléments de preuve, la CA du projet et l'heure actuelle à `EnrolledPeers::identify`. La méthode renvoie l'identifiant du pair, le Core Node et l'identifiant de démarrage du démon qui a donné la réponse. Attribuez la réponse à **ce** pair, jamais au pair auquel l'appel était destiné.
+
+**Durée de validité des éléments de preuve :**
+
+- Ils prouvent une seule réponse à un seul appel. Une autre réponse, même à un appel identique, nécessite ses propres éléments de preuve.
+- Ils prouvent un seul démarrage. Après un redémarrage, le démon a un nouvel identifiant de démarrage et une nouvelle clé, et ses réponses prouvent à nouveau le même pair. Les éléments de preuve du démarrage précédent ne prouvent rien sur le nouveau.
+- Le certificat du pair doit être valide au moment de la vérification. Un démon présente le certificat qu'il a lu à son démarrage : un démon qui continue de s'exécuter après l'expiration de ce certificat n'a donc plus d'identité jusqu'à son redémarrage, même lorsque `peer.crt` est renouvelé.
+- Un pair révoqué conserve un certificat dont la vérification réussit jusqu'à son expiration ; reconstruisez donc `EnrolledPeers` lorsque les pairs du projet changent.
+
+**Lorsque l'identité n'est pas disponible**, `identify` renvoie la raison et aucun pair. Affichez le démon sans pair, et ne vous rabattez jamais sur un nom. Un démon qui refuse l'appel ou qui n'y répond pas ne donne aucune réponse ; il n'a donc pas d'identité non plus.
+
+| Raison | Cause |
+| --- | --- |
+| `NoEvidence` | La version de Peppy du démon ne signe aucune réponse, ou la signe dans un format que la version du service ne lit pas, ou l'appel ne portait aucune preuve machine. |
+| `MachineProof` | Le certificat provient d'une autre CA ou a expiré, ou la déclaration de démarrage désigne un autre espace de noms, un autre Core Node ou un autre démarrage. |
+| `NotADaemon` | La réponse a été signée par un client du démon, et non par le démon. |
+| `Signature` | La clé du démon n'a pas signé cette réponse à cet appel. |
+| `NotEnrolled` | Le certificat est valide, mais sa clé n'appartient à aucun pair de `EnrolledPeers`. |
+| `SharedKey` | Plusieurs pairs de `EnrolledPeers` ont la même clé. |
