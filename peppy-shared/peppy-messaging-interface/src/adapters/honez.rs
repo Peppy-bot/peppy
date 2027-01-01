@@ -64,7 +64,7 @@ use crate::honezd::{HonezEndpoint, HonezNetProtocol, unbracket_host};
 use crate::{Messenger, MessengerAdapter};
 use crate::{MessengerBackend, Subscription};
 
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex, PoisonError};
 use tracing::info;
 
@@ -106,28 +106,34 @@ impl From<PublisherQoS> for HonezQoS {
     }
 }
 
-/// Holds a free port for a router that listens on `router_host`, and returns
-/// the port with the socket that holds it.
+/// Picks a free port for a router that listens on `router_host`, and returns it
+/// with the socket that holds it.
 ///
 /// The socket is bound and never listens, so the port refuses connections
 /// until the router listens on it. While the socket lives, the system gives the
 /// port to no automatic bind (port 0), so no session of another process takes
 /// it before the router does. The router can take it, because both set
-/// `SO_REUSEADDR`. macOS lets it do so only on another address than the one
-/// that the socket names.
+/// `SO_REUSEADDR`.
+///
+/// macOS lets a listener name one address of a port that is held on every
+/// address, and refuses it an address that is held itself. A router that
+/// listens on every address gets its port with no socket there.
 #[cfg(feature = "router")]
-fn hold_ephemeral_port(router_host: &str) -> std::io::Result<(u16, tokio::net::TcpSocket)> {
-    let router_address = unbracket_host(router_host).parse::<Ipv4Addr>();
-    let held_address = if router_address.is_ok_and(|address| address.is_unspecified()) {
-        Ipv4Addr::LOCALHOST
-    } else {
-        Ipv4Addr::UNSPECIFIED
-    };
+fn hold_ephemeral_port(router_host: &str) -> std::io::Result<(u16, Option<tokio::net::TcpSocket>)> {
     let socket = tokio::net::TcpSocket::new_v4()?;
     socket.set_reuseaddr(true)?;
-    socket.bind(SocketAddr::from((held_address, 0)))?;
+    socket.bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)))?;
     let port = socket.local_addr()?.port();
-    Ok((port, socket))
+    let router_can_listen_beside =
+        cfg!(target_os = "linux") || !listens_on_every_address(router_host);
+    Ok((port, router_can_listen_beside.then_some(socket)))
+}
+
+#[cfg(feature = "router")]
+fn listens_on_every_address(host: &str) -> bool {
+    unbracket_host(host)
+        .parse::<IpAddr>()
+        .is_ok_and(|address| address.is_unspecified())
 }
 
 /// Result of starting a honezd router process.
@@ -667,12 +673,11 @@ impl HonezAdapter {
 
         for attempt in 0..max_attempts {
             // Held until this attempt ends: the router listens by then.
-            let (port, _held) = if let Some(p) = port {
-                (p, None)
-            } else {
-                let (p, socket) =
-                    hold_ephemeral_port(host).map_err(|e| Error::BackendError(e.to_string()))?;
-                (p, Some(socket))
+            let (port, _held) = match port {
+                Some(port) => (port, None),
+                None => {
+                    hold_ephemeral_port(host).map_err(|e| Error::BackendError(e.to_string()))?
+                }
             };
 
             let adapter = Self::with_managed_router(
@@ -1291,7 +1296,7 @@ impl MessengerBackend for HonezAdapter {
         // protocol included.
         let ip = unbracket_host(host)
             .parse()
-            .unwrap_or(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST));
+            .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
         SocketAddr::new(ip, port)
     }
 }
@@ -2008,9 +2013,14 @@ mod tests {
     /// `TcpListener::bind` sets `SO_REUSEADDR` on Unix, as honez does.
     #[cfg(feature = "router")]
     #[tokio::test]
-    async fn a_held_port_refuses_connections_until_the_router_listens_on_it() {
-        for router_host in ["127.0.0.1", "0.0.0.0"] {
-            let (port, _held) = hold_ephemeral_port(router_host).expect("a free port");
+    async fn a_picked_port_refuses_connections_until_the_router_listens_on_it() {
+        for (router_host, held_on_macos) in [("127.0.0.1", true), ("0.0.0.0", false)] {
+            let (port, held) = hold_ephemeral_port(router_host).expect("a free port");
+            assert_eq!(
+                held.is_some(),
+                cfg!(target_os = "linux") || held_on_macos,
+                "{router_host}"
+            );
             let refused = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap_err();
             assert_eq!(
                 refused.kind(),
@@ -2020,6 +2030,17 @@ mod tests {
 
             let _router = TcpListener::bind((router_host, port)).expect("the router listens");
             TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("the router answers");
+        }
+    }
+
+    #[cfg(feature = "router")]
+    #[test]
+    fn only_a_wildcard_host_listens_on_every_address() {
+        for host in ["0.0.0.0", "::", "[::]"] {
+            assert!(listens_on_every_address(host), "{host}");
+        }
+        for host in ["127.0.0.1", "192.0.2.1", "[::1]", "localhost"] {
+            assert!(!listens_on_every_address(host), "{host}");
         }
     }
 
