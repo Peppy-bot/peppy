@@ -1060,6 +1060,24 @@ mod honez_tests {
         assert_eq!(received.payload(), &body);
     }
 
+    /// The start opens a session with the router through the loopback address
+    /// before it returns.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn an_ephemeral_router_that_listens_on_every_address_accepts_sessions() {
+        let _lock = HONEZ_SERIAL.lock().await;
+        let gossip = false;
+        HonezAdapter::start_router_ephemeral_in_mode(
+            "0.0.0.0",
+            None,
+            gossip,
+            SubscriberBufferSizes::default(),
+            None,
+            DropWait::Deployed,
+        )
+        .await
+        .expect("the router accepts a session");
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
     async fn test_start_router_ephemeral_with_specific_port() {
         let _lock = HONEZ_SERIAL.lock().await;

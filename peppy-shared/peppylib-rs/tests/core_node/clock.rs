@@ -272,8 +272,8 @@ async fn a_consumers_waits_resume_across_a_publisher_that_restarts_and_resets_it
         "two of the three seconds have passed"
     );
     publish_and_read(&restarted, &mut clock, AFTER_RESTART_NS + 2 * SECOND_NS).await;
-    sleep
-        .now_or_never()
+    tokio::time::timeout(DELIVERY, sleep)
+        .await
         .expect("the third second passed after the restart");
     assert_eq!(next_step(&mut steps).await.at, deadline);
 }

@@ -969,7 +969,7 @@ impl MockAdapter {
         let tier_size = SubscriberBufferSizes::default().size_for(qos);
         let declared = Arc::new(AtomicBool::new(true));
 
-        let rx = {
+        let (rx, listed_meter) = {
             let mut subscriptions = self.subscriptions.lock().unwrap();
             let replay = self.retained_messages(topic, retention);
             // The queue fits the whole replay, so no delivery below waits.
@@ -978,7 +978,7 @@ impl MockAdapter {
                 queue_capacity(tier_size, retention).max(replay.len()),
                 buffering,
             );
-            let intake = self.meters.intake(topic, measured, retention, &sink);
+            let (intake, listed_meter) = self.meters.intake(topic, measured, retention, &sink);
             for (message, attachment) in replay {
                 if intake.takes(message.key_expr(), attachment.into()) {
                     sink.deliver(message);
@@ -992,19 +992,17 @@ impl MockAdapter {
                     intake,
                     declared: Arc::clone(&declared),
                 });
-            rx
+            (rx, listed_meter)
         };
 
         // The mock writes directly into the sink from `publish_keyexpr`, and
         // the guard undeclares the subscription when its handle drops.
-        Ok(Subscription::new(
-            rx,
-            Box::new(MockUndeclare {
-                subscriptions: Arc::clone(&self.subscriptions),
-                pattern: topic.to_string(),
-                declared,
-            }),
-        ))
+        let undeclare = MockUndeclare {
+            subscriptions: Arc::clone(&self.subscriptions),
+            pattern: topic.to_string(),
+            declared,
+        };
+        Ok(Subscription::new(rx, Box::new((undeclare, listed_meter))))
     }
 }
 
