@@ -64,9 +64,7 @@ use crate::honezd::{HonezEndpoint, HonezNetProtocol, unbracket_host};
 use crate::{Messenger, MessengerAdapter};
 use crate::{MessengerBackend, Subscription};
 
-use std::net::SocketAddr;
-#[cfg(feature = "router")]
-use std::net::TcpListener;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex, PoisonError};
 use tracing::info;
 
@@ -108,13 +106,28 @@ impl From<PublisherQoS> for HonezQoS {
     }
 }
 
-/// Reserves an ephemeral port by binding to port 0 and returning the assigned port.
-/// The returned `TcpListener` holds the port until dropped.
+/// Holds a free port for a router that listens on `router_host`, and returns
+/// the port with the socket that holds it.
+///
+/// The socket is bound and never listens, so the port refuses connections
+/// until the router listens on it. While the socket lives, the system gives the
+/// port to no automatic bind (port 0), so no session of another process takes
+/// it before the router does. The router can take it, because both set
+/// `SO_REUSEADDR`. macOS lets it do so only on another address than the one
+/// that the socket names.
 #[cfg(feature = "router")]
-fn reserve_ephemeral_port() -> std::io::Result<(u16, TcpListener)> {
-    let listener = TcpListener::bind(("127.0.0.1", 0))?;
-    let port = listener.local_addr()?.port();
-    Ok((port, listener))
+fn hold_ephemeral_port(router_host: &str) -> std::io::Result<(u16, tokio::net::TcpSocket)> {
+    let router_address = unbracket_host(router_host).parse::<Ipv4Addr>();
+    let held_address = if router_address.is_ok_and(|address| address.is_unspecified()) {
+        Ipv4Addr::LOCALHOST
+    } else {
+        Ipv4Addr::UNSPECIFIED
+    };
+    let socket = tokio::net::TcpSocket::new_v4()?;
+    socket.set_reuseaddr(true)?;
+    socket.bind(SocketAddr::from((held_address, 0)))?;
+    let port = socket.local_addr()?.port();
+    Ok((port, socket))
 }
 
 /// Result of starting a honezd router process.
@@ -653,12 +666,13 @@ impl HonezAdapter {
         let max_attempts = if port.is_some() { 1 } else { 32 };
 
         for attempt in 0..max_attempts {
-            let (port, reservation) = if let Some(p) = port {
+            // Held until this attempt ends: the router listens by then.
+            let (port, _held) = if let Some(p) = port {
                 (p, None)
             } else {
-                let (p, listener) =
-                    reserve_ephemeral_port().map_err(|e| Error::BackendError(e.to_string()))?;
-                (p, Some(listener))
+                let (p, socket) =
+                    hold_ephemeral_port(host).map_err(|e| Error::BackendError(e.to_string()))?;
+                (p, Some(socket))
             };
 
             let adapter = Self::with_managed_router(
@@ -687,9 +701,6 @@ impl HonezAdapter {
                 .expect("ephemeral routers own their log file")
                 .to_path_buf();
             let mut messenger = Messenger::new(MessengerAdapter::Honez(adapter));
-
-            // Drop the port reservation before starting the router so honezd can bind to it
-            drop(reservation);
 
             match messenger.start_router().await {
                 Ok(()) => {}
@@ -1280,7 +1291,7 @@ impl MessengerBackend for HonezAdapter {
         // protocol included.
         let ip = unbracket_host(host)
             .parse()
-            .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+            .unwrap_or(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST));
         SocketAddr::new(ip, port)
     }
 }
@@ -1989,6 +2000,28 @@ impl HonezPublisher {
 mod tests {
     use super::*;
     use crate::honez_config::{HARNESS_DROP_WAIT, honez_wait_before_drop, wait_before_drop_in};
+    #[cfg(feature = "router")]
+    use std::net::{TcpListener, TcpStream};
+
+    /// The router listens on the port while the socket still holds it, so the
+    /// port is free for another process at no moment in between.
+    /// `TcpListener::bind` sets `SO_REUSEADDR` on Unix, as honez does.
+    #[cfg(feature = "router")]
+    #[tokio::test]
+    async fn a_held_port_refuses_connections_until_the_router_listens_on_it() {
+        for router_host in ["127.0.0.1", "0.0.0.0"] {
+            let (port, _held) = hold_ephemeral_port(router_host).expect("a free port");
+            let refused = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap_err();
+            assert_eq!(
+                refused.kind(),
+                std::io::ErrorKind::ConnectionRefused,
+                "{router_host}: {refused}"
+            );
+
+            let _router = TcpListener::bind((router_host, port)).expect("the router listens");
+            TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("the router answers");
+        }
+    }
 
     /// The value the rendered `config` holds under `key`, as JSON text.
     fn rendered(config: &honez::config::Config, key: &str) -> String {
