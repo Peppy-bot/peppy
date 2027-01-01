@@ -434,7 +434,7 @@ pub enum ParsingError {
     )]
     ConsumedItemReferencesImplementsLinkId { link_id: String },
     #[error(
-        "Contract slot `{link_id}` in depends_on.contracts declares `write_access` and emits no topic. Write access belongs to a slot that writes: add an `interfaces.topics.emits` entry with `link_id: \"{link_id}\"` for a consumer-emitted topic of the contract, or remove `write_access`"
+        "Contract slot `{link_id}` in `depends_on.contracts` declares `write_access` and emits no topic. Remove `write_access` to read only. To write, add an `interfaces.topics.emits` entry with `link_id: \"{link_id}\"` for every topic in the contract's `topics.consumes`"
     )]
     WriteAccessWithoutEmits { link_id: String },
     #[error("Duplicate entry `{key}` in `{section}`")]
