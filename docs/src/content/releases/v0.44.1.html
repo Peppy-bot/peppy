@@ -1,0 +1,33 @@
+<entry>
+  <title>v0.44.1</title>
+  <id>https://docs.peppy.bot/releases/v0-44-1/</id>
+  <updated>2027-01-01T00:00:00Z</updated>
+
+  <summary>Services can verify which enrolled peer a daemon runs on, and write turns and reused instance IDs are safer on restart.</summary>
+
+  <content type="html">&lt;article&gt;
+  &lt;header&gt;
+    &lt;h1&gt;v0.44.1&lt;/h1&gt;
+    &lt;p&gt;&lt;em&gt;Services can verify which enrolled peer a daemon runs on, and write turns and reused instance IDs are safer on restart.&lt;/em&gt;&lt;/p&gt;
+    &lt;p&gt;&lt;small&gt;
+      Released on January 1, 2027
+    &lt;/small&gt;&lt;/p&gt;
+  &lt;/header&gt;
+&lt;h3&gt;Federation&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;Daemons with a machine certificate now sign their responses to calls from other machines, so a service can verify which enrolled peer gave each response with &lt;code&gt;EnrolledPeers::identify&lt;/code&gt;.&lt;/li&gt;
+&lt;li&gt;A service that runs no daemon can now sign its own calls to the daemons of a project with the new &lt;code&gt;peppy-machine-proof&lt;/code&gt; crate.&lt;/li&gt;
+&lt;li&gt;The call senders guide now explains how to identify the peer behind a response, how long the evidence is valid, and why an identity can be unavailable.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h3&gt;Daemon and nodes&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;Write turn IDs now keep increasing across daemon restarts, even when the system clock moves backward.&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;peppy service install&lt;/code&gt; and the daemon start now stop with an error that names the remedy when the saved write epoch (&lt;code&gt;~/.peppy/write_epoch&lt;/code&gt;) is invalid, exhausted, or unreadable.&lt;/li&gt;
+&lt;li&gt;A new instance that reuses the ID of an earlier one now starts its process only after the earlier one has fully ended, so that cleanup cannot remove its contract links.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h3&gt;Containers&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;The &lt;code&gt;rust-cargo-base&lt;/code&gt; image now includes &lt;code&gt;git&lt;/code&gt;, which Cargo needs to build Rust nodes; install &lt;code&gt;git&lt;/code&gt; in any custom base image you use for them.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;/article&gt;</content>
+</entry>
