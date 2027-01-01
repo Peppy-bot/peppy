@@ -975,10 +975,7 @@ mod honez_tests {
         let _lock = HONEZ_SERIAL.lock().await;
         use pmi::{HonezNetProtocol, Messenger, MessengerAdapter};
 
-        // Reserve a port first to ensure we have an available one
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
+        let (_port_holder, port) = hold_dead_loopback_port();
 
         let adapter = HonezAdapter::with_router(
             HonezNetProtocol::Tcp,
@@ -1081,9 +1078,7 @@ mod honez_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
     async fn test_start_router_ephemeral_with_specific_port() {
         let _lock = HONEZ_SERIAL.lock().await;
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
+        let (_port_holder, port) = hold_dead_loopback_port();
 
         let mut instance =
             HonezAdapter::start_router_ephemeral("127.0.0.1", Some(port), DropWait::Deployed)
