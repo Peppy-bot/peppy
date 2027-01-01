@@ -15,7 +15,7 @@ Peppy 節點既可以在自身的 `peppy.json5` 中以原生方式宣告 `topics
 
 ### 1. 契約文件 [#1-the-contract-document]
 
-契約以獨立檔案存放於 Peppy 掃描的版本庫之下（參閱[版本庫](/zh-hant/advanced_guides/repositories/)）。它使用 `peppy_schema: "contract/v1"`，並以與節點相同的結構宣告 `topics` / `services` / `actions`，唯一差異是 `interfaces` 區塊本身就是整份契約。契約不區分 `emits` 與 `consumes`，每個主題皆由實作者發出，除非該主題標明 [`emitted_by: "consumer"`](/zh-hant/advanced_guides/two_way_contracts/)：
+契約以獨立檔案存放於 Peppy 掃描的[版本庫](/zh-hant/advanced_guides/repositories/)中，並使用 `peppy_schema: "contract/v1"`。其 `interfaces` 區塊從實作該契約的節點角度列出主題：該節點發佈的主題放在 `topics.emits` 下，[它接收的命令](/zh-hant/advanced_guides/two_way_contracts/)則放在 `topics.consumes` 下。若其中任一清單為空，請省略該清單。
 
 ```json5
 // depth_camera/peppy.json5 (inside a registered repo)
@@ -27,20 +27,22 @@ Peppy 節點既可以在自身的 `peppy.json5` 中以原生方式宣告 `topics
     description: ["A depth camera: a stream of its frames, and a service that gives the settings of that stream."],
   },
   interfaces: {
-    topics: [
-      {
-        name: "video_stream",
-        description: "Each picture of the camera, with its size and its encoding.",
-        qos_profile: "sensor_data",
-        message_format: {
-          header: { $type: "object", frame: "string", timestamp: "time", capture_index: "u32" },
-          encoding: "string",
-          width: "u32",
-          height: "u32",
-          data: { $type: "array", $items: "u8", $description: "The pixels of the picture, row by row, in its encoding." },
+    topics: {
+      emits: [
+        {
+          name: "video_stream",
+          description: "Each picture of the camera, with its size and its encoding.",
+          qos_profile: "sensor_data",
+          message_format: {
+            header: { $type: "object", frame: "string", timestamp: "time", capture_index: "u32" },
+            encoding: "string",
+            width: "u32",
+            height: "u32",
+            data: { $type: "array", $items: "u8", $description: "The pixels of the picture, row by row, in its encoding." },
+          },
         },
-      },
-    ],
+      ],
+    },
     services: [
       {
         name: "video_stream_info",
@@ -124,7 +126,7 @@ Peppy 節點既可以在自身的 `peppy.json5` 中以原生方式宣告 `topics
 
 ### 2. 實作契約的生產者 [#2-a-producer-that-implements-the-contract]
 
-生產者節點在 `manifest.implements` 中宣告其所實作的契約。每個項目透過 `(name, tag)` 指定契約，並為此插槽定義一個 `link_id`。接著生產者必須在其 `interfaces` 區塊中，透過該 `link_id` 將契約中的**每一個**成員逐一列為明確的契約支援項目：自身發出的主題列在 `topics.emits` 下，[由消費者發出](/zh-hant/advanced_guides/two_way_contracts/)的主題列在 `topics.consumes` 下，服務與動作則列在 `exposes` 下：
+生產者在 `manifest.implements` 中宣告其所實作的契約。每個項目透過 `(name, tag)` 指定契約，並為此插槽定義一個 `link_id`。請在 `interfaces` 中以該 `link_id` 列出契約的**每一個**成員。主題須放在與契約相同的 `emits` 或 `consumes` 鍵下，服務與動作則列在 `exposes` 下。
 
 <Tabs>
   <TabItem label="Python">
@@ -216,9 +218,9 @@ referencing link_id `cam`; missing: [video_stream_info (service), set_contrast (
 `implements` 的 `link_id` 與 `depends_on.{nodes,contracts,daemon}` 的 `link_id` 共用同一個扁平命名空間，任何名稱衝突在解析時即會遭到拒絕。方向性亦有嚴格區分：
 
 - `services.exposes` 與 `actions.exposes` 只能參照 `manifest.implements` 插槽。
-- `topics.emits` 可參照 `manifest.implements` 插槽，或 `depends_on.contracts` 插槽（指定[由契約消費者發出](/zh-hant/advanced_guides/two_way_contracts/)的主題）。
+- `topics.emits` 可參照 `manifest.implements` 插槽，以對應契約的 `topics.emits`；也可參照 `depends_on.contracts` 插槽，以發出契約 `topics.consumes` 中的[命令](/zh-hant/advanced_guides/two_way_contracts/)。
 - `services.consumes` 與 `actions.consumes` 只能參照 `depends_on.{nodes,contracts}` 插槽。
-- `topics.consumes` 除此之外還可參照 `manifest.implements` 插槽（指定由契約消費者發出的主題）。
+- `topics.consumes` 可參照 `manifest.implements` 插槽，以對應契約的 `topics.consumes`；也可參照 `depends_on.contracts` 插槽，以讀取契約任一清單中的主題。
 
 建議為 `implements` 的 `link_id` 挑選簡短且具語意的名稱（如 `cam`、`collision`、`hw_ready`、`moves`），與消費端風格一致，而不必重複抄寫完整契約名稱。
 
@@ -351,7 +353,7 @@ the document already fixes the length at 3
 
 消費者從不點名任何特定生產者節點。它只指名契約，由啟動器完成配對繫結。
 
-若消費者也會向生產者傳送命令，則須將契約中由消費者發出的主題列在 `topics.emits` 下：請參閱[雙向契約](/zh-hant/advanced_guides/two_way_contracts/)。
+對於 `depends_on.contracts` 中的每個 `link_id`，[寫入者](/zh-hant/advanced_guides/two_way_contracts/)會在自身的 `topics.emits` 下列出契約 `topics.consumes` 中的**所有**主題。讀取者則**完全不**發出這些命令，並可只訂閱契約中的任意一部分主題。
 
 #### 節點相依僅公開原生介面 [#node-dependencies-expose-native-interfaces-only]
 
@@ -613,7 +615,7 @@ manifest: {
 
 ```
 ┌─ depth_camera:v1 (contract)
-│   topics: [video_stream]
+│   topics: { emits: [video_stream] }
 │   services: [video_stream_info]
 │
 ├─ realsense_d405:v1          (node)  implements: [{depth_camera, v1, link_id: cam}]

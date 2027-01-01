@@ -158,20 +158,22 @@ import optionalReceiverPython from '../../guides/snippets/python/optional_receiv
 | `{ latest: 1 }` | 最新的一則訊息。 |
 | `{ latest: 5 }` | 最多最新的 5 則訊息，由舊到新依序送出（上限為 `1024`；`{ latest: 0 }` 等同純即時）。 |
 
-合約亦可於其主題上以相同方式宣告 `retention`，確保所有實作該合約的生產者具備一致的保留行為：
+請在合約中 `topics.emits` 底下的主題上設定 `retention`，讓每個實作該合約的生產者都保留相同數量的訊息。
 
 ```json5
 interfaces: {
-  topics: [
-    {
-      name: "robot_mode",
-      description: "The mode of the robot, each time it changes.",
-      retention: { latest: 5 },
-      message_format: {
-        mode: "string"
+  topics: {
+    emits: [
+      {
+        name: "robot_mode",
+        description: "The mode of the robot, each time it changes.",
+        retention: { latest: 5 },
+        message_format: {
+          mode: "string"
+        }
       }
-    }
-  ]
+    ]
+  }
 }
 ```
 
@@ -488,7 +490,7 @@ fn main() -> Result<()> {
 - 當節點正在關閉且佇列中已無剩餘訊息，或執行階段已經卸載時，回傳 `None`（Rust 為 `Ok(None)`）。
 - 若收到的酬載反序列化失敗，則回傳錯誤（Rust 為 `Err(..)`，Python 拋出例外）。該錯誤會指出解碼失敗的訊息型別，既不會中斷訂閱，也不會縮減已繫結集合。
 
-每條底層訂閱皆維護有序緩衝區，因此兩次 `next` 呼叫之間發佈的訊息會被保留而不會遺失；只要在迴圈中持續呼叫 `next`，迭代空檔便不會漏接任何訊息。在啟用[保留機制](#retaining-the-latest-value)的主題上，`next` 會先產出該生產者保留的訊息，再產出後續新訊息；若訂閱啟動瞬間已有即時訊息在傳輸中並率先抵達，則較舊的保留訊息不會再重複送出。每位生產者的訊息順序皆各自獨立保證（不保證跨生產者的全域順序），就緒的生產者會以公平方式合併，避免單一高負載生產者無限期餓死其他生產者。`ProducerRef` 實作了 `Eq + Hash`，可直接作為個別生產者狀態的雜湊鍵；若只想追蹤單一生產者，只需依產出的 `producer` 篩選即可。
+每條底層訂閱皆維護有序緩衝區，因此兩次 `next` 呼叫之間發佈的訊息會被保留而不會遺失；只要在迴圈中持續呼叫 `next`，迭代空檔便不會漏接任何訊息。在啟用[保留機制](#retaining-the-latest-value)的主題上，`next` 會先產出該生產者保留的訊息，再產出後續新訊息；若訂閱啟動瞬間已有即時訊息在傳輸中並率先抵達，則較舊的保留訊息不會送達。每位生產者的訊息順序皆各自獨立保證（不保證跨生產者的全域順序），就緒的生產者會以公平方式合併，避免單一高負載生產者無限期餓死其他生產者。`ProducerRef` 實作了 `Eq + Hash`，可直接作為個別生產者狀態的雜湊鍵；若只想追蹤單一生產者，只需依產出的 `producer` 篩選即可。
 
 呼叫端完全不提供指定生產者的參數。哪些生產者能流入某個插槽，完全取決於應用程式的繫結設定（見下方的[繫結與路由](#bindings-and-routing)）：插槽只會接收來自其已繫結生產者實例的訊息，且每筆解析後的繫結皆記錄生產者完整的 `(core_node, instance_id)` 網路位址，絕不會誤配位於其他核心節點但恰好同名的 `instance_id`。鍵值運算式的生產者區段絕不使用萬用字元：聯邦路由器僅轉發明確繫結生產者的流量，且每條訂閱在 honez 管理空間中皆完全固定且可稽核。每次 `next` 隨訊息回傳的正是這組完整身分，因此消費者可直接將它傳回任何指定生產者的呼叫中（由插槽自身訂閱產出的 `ProducerRef`，在結構上必然屬於該插槽的已繫結集合）。
 

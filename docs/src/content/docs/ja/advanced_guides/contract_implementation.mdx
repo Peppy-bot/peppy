@@ -15,7 +15,7 @@ Peppyノードは、自身の `peppy.json5` で `topics`、`services`、`actions
 
 ### 1. コントラクトドキュメント [#1-the-contract-document]
 
-コントラクトは、Peppyがスキャンするリポジトリ配下の独立したファイルに置きます（[リポジトリ](/ja/advanced_guides/repositories/) を参照）。`peppy_schema: "contract/v1"` を使用し、ノードに書くのと同じ `topics` / `services` / `actions` の構造を宣言しますが、`interfaces` ブロック自体がコントラクトになります。`emits` / `consumes` の区別はありません。トピックに [`emitted_by: "consumer"`](/ja/advanced_guides/two_way_contracts/) と書かれていない限り、各トピックは実装側が発行します。
+コントラクトは、Peppyがスキャンする [リポジトリ](/ja/advanced_guides/repositories/) 内の独立したファイルに置き、`peppy_schema: "contract/v1"` を使用します。`interfaces` ブロックには、コントラクトを実装するノードの視点でトピックを列挙します。そのノードがパブリッシュするトピックは `topics.emits` に、[そのノードが受け取るコマンド](/ja/advanced_guides/two_way_contracts/) は `topics.consumes` に記述します。どちらのリストも、空の場合は省略してください。
 
 ```json5
 // depth_camera/peppy.json5 (inside a registered repo)
@@ -27,20 +27,22 @@ Peppyノードは、自身の `peppy.json5` で `topics`、`services`、`actions
     description: ["A depth camera: a stream of its frames, and a service that gives the settings of that stream."],
   },
   interfaces: {
-    topics: [
-      {
-        name: "video_stream",
-        description: "Each picture of the camera, with its size and its encoding.",
-        qos_profile: "sensor_data",
-        message_format: {
-          header: { $type: "object", frame: "string", timestamp: "time", capture_index: "u32" },
-          encoding: "string",
-          width: "u32",
-          height: "u32",
-          data: { $type: "array", $items: "u8", $description: "The pixels of the picture, row by row, in its encoding." },
+    topics: {
+      emits: [
+        {
+          name: "video_stream",
+          description: "Each picture of the camera, with its size and its encoding.",
+          qos_profile: "sensor_data",
+          message_format: {
+            header: { $type: "object", frame: "string", timestamp: "time", capture_index: "u32" },
+            encoding: "string",
+            width: "u32",
+            height: "u32",
+            data: { $type: "array", $items: "u8", $description: "The pixels of the picture, row by row, in its encoding." },
+          },
         },
-      },
-    ],
+      ],
+    },
     services: [
       {
         name: "video_stream_info",
@@ -125,7 +127,7 @@ Peppyノードは、自身の `peppy.json5` で `topics`、`services`、`actions
 
 ### 2. コントラクトを実装するプロデューサー [#2-a-producer-that-implements-the-contract]
 
-プロデューサーノードは `manifest.implements` でコントラクトの実装を宣言します。各エントリで `(name, tag)` によりコントラクトを指定し、そのスロット用の `link_id` を定義します。そしてプロデューサーは、コントラクトの **すべて** のメンバーを、その `link_id` を参照するコントラクト裏付けの明示的なエントリとして `interfaces` セクションに列挙します。自身が発行するトピックは `topics.emits` に、[コンシューマーが発行する](/ja/advanced_guides/two_way_contracts/) トピックは `topics.consumes` に、サービスとアクションは `exposes` に記述します。
+プロデューサーは `manifest.implements` でコントラクトを宣言します。各エントリでは `(name, tag)` によりコントラクトを指定し、そのスロットに `link_id` を付けます。`interfaces` には、その `link_id` を指定して **すべて** のメンバーを列挙します。トピックは、コントラクトと同じ `emits` または `consumes` キーの下に置きます。サービスとアクションは `exposes` に列挙します。
 
 <Tabs>
   <TabItem label="Python">
@@ -217,9 +219,9 @@ referencing link_id `cam`; missing: [video_stream_info (service), set_contrast (
 `implements` の `link_id` は `depends_on.{nodes,contracts,daemon}` の `link_id` と1つのフラットな名前空間を共有しており、衝突はパース時に拒否されます。また方向も厳密に区別されます。
 
 - `services.exposes` と `actions.exposes` は `manifest.implements` スロットのみを参照できます。
-- `topics.emits` は、`manifest.implements` スロットを参照できるほか、[コントラクトのコンシューマーが発行する](/ja/advanced_guides/two_way_contracts/) トピックを指定して `depends_on.contracts` スロットを参照できます。
+- `topics.emits` は、コントラクトの `topics.emits` については `manifest.implements` スロットを、コントラクトの `topics.consumes` にある [コマンド](/ja/advanced_guides/two_way_contracts/) については `depends_on.contracts` スロットを参照できます。
 - `services.consumes` と `actions.consumes` は `depends_on.{nodes,contracts}` スロットのみを参照できます。
-- `topics.consumes` は上記に加え、コントラクトのコンシューマーが発行するトピックを指定して `manifest.implements` スロットも参照できます。
+- `topics.consumes` は、コントラクトの `topics.consumes` については `manifest.implements` スロットを参照でき、どちらのリストのトピックを読み取る場合も `depends_on.contracts` スロットを参照できます。
 
 `implements` の `link_id` には、コントラクト名をそのまま繰り返すのではなく、コンシューマー側と揃えて意味を表す短い名前（`cam`、`collision`、`hw_ready`、`moves` など）を付けてください。
 
@@ -352,7 +354,7 @@ the document already fixes the length at 3
 
 コンシューマーがプロデューサーノードの名前を記述することはありません。コンシューマーはコントラクトだけを指定し、ランチャーが両者の結び付けを行います。
 
-プロデューサーへコマンドも送信するコンシューマーは、コントラクトのうちコンシューマーが発行するトピックを `topics.emits` に列挙します。詳しくは [双方向コントラクト](/ja/advanced_guides/two_way_contracts/) を参照してください。
+`depends_on.contracts` の各 `link_id` について、[ライター](/ja/advanced_guides/two_way_contracts/) はコントラクトの `topics.consumes` を **すべて** 自身の `topics.emits` に列挙します。リーダーはこれらのコマンドを **一切** 発行せず、トピックの任意の一部だけをサブスクライブできます。
 
 #### ノード依存はネイティブインターフェースのみを公開する [#node-dependencies-expose-native-interfaces-only]
 
@@ -614,7 +616,7 @@ manifest: {
 
 ```
 ┌─ depth_camera:v1 (contract)
-│   topics: [video_stream]
+│   topics: { emits: [video_stream] }
 │   services: [video_stream_info]
 │
 ├─ realsense_d405:v1          (node)  implements: [{depth_camera, v1, link_id: cam}]

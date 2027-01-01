@@ -40,7 +40,7 @@ A continuación se muestra un ejemplo completo con dos destinos. La cámara prop
 
 <Code code={cameraAndRecordingExposure} lang="json5" title="exposures/camera_and_recording.json5" />
 
-Selecciona miembros de estos dos contratos:
+La exposición selecciona miembros de estos dos contratos. Guarda el ejemplo de la cámara con su primer comentario y su salto de línea final para que sus bytes coincidan con la fijación `sha256`.
 
 ```json5
 // contracts/rgb_camera.json5
@@ -52,19 +52,21 @@ Selecciona miembros de estos dos contratos:
     description: ["A color camera: its pictures, the settings of its stream and its brightness."],
   },
   interfaces: {
-    topics: [
-      {
-        name: "video_stream",
-        description: "Each picture of the camera, with its size and its encoding.",
-        qos_profile: "sensor_data",
-        message_format: {
-          data: { $type: "array", $items: "u8", $description: "The pixels of the picture, in its encoding." },
-          encoding: "string",
-          width: "u32",
-          height: "u32",
+    topics: {
+      emits: [
+        {
+          name: "video_stream",
+          description: "Each picture of the camera, with its size and its encoding.",
+          qos_profile: "sensor_data",
+          message_format: {
+            data: { $type: "array", $items: "u8", $description: "The pixels of the picture, in its encoding." },
+            encoding: "string",
+            width: "u32",
+            height: "u32",
+          },
         },
-      },
-    ],
+      ],
+    },
     services: [
       {
         name: "video_stream_info",
@@ -142,7 +144,7 @@ Un **destino de daemon** utiliza `daemon: { name, tag }` en lugar de `contract` 
 
 Reglas clave para los destinos de daemon:
 
-- **Sin fijación `sha256`**: cada lanzamiento de Peppy sirve exactamente una etiqueta por interfaz del daemon.
+- **Sin fijación `sha256`**: cada versión de Peppy sirve exactamente una etiqueta por interfaz del daemon.
 - **Misma sintaxis de exposición**: nombres públicos, descripciones y políticas funcionan igual que en los destinos de contrato.
 - **Solo superficies fijas**: no pueden aparecer en una [superficie por robot](#per-robot-surfaces) (estas enrutan todas las herramientas por `robot`).
 - **Con alcance, no enlazados**: el daemon vincula el slot automáticamente al arrancar, por lo que el lanzador proporciona [`daemon_scopes`](/es/guides/launch_files/#daemon_scopes-optional) en lugar de `links`.
@@ -479,7 +481,7 @@ peppy mcp catalog camera_and_recording:v1             # the catalog an endpoint 
     "instructions": "Observe the front camera and record teleoperation episodes."
   },
   "contracts": [
-    { "name": "rgb_camera", "tag": "v1", "sha256": "44527ab0…fb736ab", "link_id": "front_camera" },
+    { "name": "rgb_camera", "tag": "v1", "sha256": "7bf10137…4a2e7d7f", "link_id": "front_camera" },
     { "name": "episode_recording", "tag": "v1", "sha256": "a4cfd6ec…f177c0d2", "link_id": "recorder" }
   ],
   "resources": [ { "name": "front_camera.latest_frame", "uri": "peppy://resource/front_camera.latest_frame", "…": "…" } ],

@@ -25,9 +25,9 @@ import robotArmRust from '../../guides/snippets/rust/robot_arm/src/main.rs?raw';
 import armControllerPython from '../../guides/snippets/python/arm_controller/src/arm_controller/__main__.py?raw';
 import armControllerRust from '../../guides/snippets/rust/arm_controller/src/main.rs?raw';
 
-[コントラクト](/ja/advanced_guides/contract_implementation/) を使うと、それを実装する任意のノードをコンシューマーのスロットに割り当てられます。サービスとアクションはコンシューマーから実装側へ、トピックは実装側からすべてのコンシューマーへ流れます。**双方向コントラクト** には、これとは逆方向のトピックもあります。コンシューマーがそのトピックを発行し、リンク先であるただ1つの実装側へ届けます。移動ベースの速度やグリッパーの設定値など、ノードがストリームとして送り続けるコマンドは、このようなトピックに適しています。
+**双方向コントラクト** では、デバイスが同じリンクを通じて計測値を送信し、コマンドを受信します。デバイスは [コントラクト](/ja/advanced_guides/contract_implementation/) を実装します。コントローラーはそのコントラクトに依存し、ベースの速度やグリッパーの設定値などのコマンドを送信できます。
 
-2つのノードが同時に1つのデバイスへコマンドを送ると、制御の奪い合いになります。そのためデバイス（コントラクトを実装するインスタンス）は、これらのトピックを **一度に1つのライター** からだけ受け取ります。
+デバイスの各エンドポイントは、**一度に1つのライター** からだけコマンドを受け取ります。
 
 - デバイスはライターがいなくても動作し、すべてのコンシューマーに計測値を提供します。
 - デバイスのデーモンは1つのライターに **書き込みアクセス権（write access）** を与えます。次のライターは即座に拒否され、現在アクセス権を持つライターの名前が伝えられます。
@@ -36,17 +36,17 @@ import armControllerRust from '../../guides/snippets/rust/arm_controller/src/mai
 
 ## コントラクト [#the-contract]
 
-`emitted_by` は、トピックを発行する側を指定します。トピックに記述がない場合は `"implementer"` になり、コマンドには `"consumer"` を指定します。
+コントラクトはデバイスの視点から記述します。`velocity_drive` では、ベースは `topics.emits` にある `base_states` を発行し、`topics.consumes` にある `velocity_commands` を受信します。
 
 <Code code={velocityDrive} lang="json5" title="contracts/velocity_drive/peppy.json5" />
 
-コンシューマーが発行するトピックはコマンドであり、ライブ配信のみです。以前のライターのコマンドがデバイスに届かないように、これらのトピックに `retention` を指定すると拒否されます。
+コマンドはライブ配信のみです。`topics.consumes` のトピックに正の値の `retention.latest` を指定すると、Peppyはそれを拒否します。
 
 この例のように、ライターがいなくなったときのデバイスの動作をコントラクトの説明に記述してください。両側のノードがその動作に依存します。
 
 ## デバイス [#the-device]
 
-コントラクトを実装するノードは、[完全な網羅](/ja/advanced_guides/contract_implementation/#full-coverage-is-mandatory) の要件に従い、コントラクトのすべてのメンバーを列挙します。自身の側のトピックは `emits` に、コンシューマーが発行するトピックは `consumes` に記述し、どちらにも同じ `implements` エントリの `link_id` を指定します。
+デバイスは、自身の `implements` エントリの `link_id` を指定して、コントラクトの [すべてのメンバーを列挙します](/ja/advanced_guides/contract_implementation/#full-coverage-is-mandatory)。デバイスの `topics.emits` と `topics.consumes` は、コントラクトの記述と一致します。
 
 <Tabs>
   <TabItem label="Python">
@@ -117,7 +117,11 @@ drive::admit_writers(&node_runner, |_writer, _access| {
 
 ## ライター [#the-writer]
 
-コントラクトのコンシューマーのうち、コマンドを `emits` に列挙するものが **ライター** です。書き込みアクセス権をどのように保持するかは、`depends_on.contracts` のエントリで指定します。
+書き込みアクセス権は、エンドポイントのすべてのコマンドを対象とします。**ライター** は、コントラクトの `topics.consumes` にあるすべてのトピックを、自身の `topics.emits` に列挙します。リーダーはこれらのコマンドを1つも発行せず、必要なトピックだけを選んでサブスクライブできます。`peppy node add` と `peppy node sync` は、`depends_on.contracts` の `link_id` ごとに個別に検証します。
+
+たとえば、デバイスが `drive_setpoints` と `drive_trims` を受け取る場合、コントローラーは設定値しか送信しないときでも両方を宣言する必要があります。`drive_setpoints` だけを宣言して `drive_trims` をサブスクライブすると、検証に失敗します。レコーダーであれば、`drive_trims` だけをサブスクライブできます。
+
+ライターが書き込みアクセス権をどのように保持するかは、ライターの `depends_on.contracts` のエントリで指定します。
 
 | `write_access` | ライターが書き込みアクセス権を持つ期間 | 適した用途 |
 | --- | --- | --- |

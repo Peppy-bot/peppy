@@ -25,9 +25,9 @@ import robotArmRust from '../../guides/snippets/rust/robot_arm/src/main.rs?raw';
 import armControllerPython from '../../guides/snippets/python/arm_controller/src/arm_controller/__main__.py?raw';
 import armControllerRust from '../../guides/snippets/rust/arm_controller/src/main.rs?raw';
 
-Un [contrato](/es/advanced_guides/contract_implementation/) permite que cualquier nodo que lo implemente ocupe la ranura de un consumidor. Sus servicios y acciones van del consumidor al implementador, y sus topics van del implementador a todos los consumidores. Un **contrato bidireccional** también tiene topics en el sentido contrario: un consumidor los emite hacia el único implementador al que está vinculado. Los comandos que un nodo transmite de forma continua, como la velocidad de una base o las consignas de una pinza, corresponden a un topic de este tipo.
+En un **contrato bidireccional**, un dispositivo envía mediciones y recibe comandos por el mismo vínculo. El dispositivo implementa el [contrato](/es/advanced_guides/contract_implementation/). Un controlador depende de él y puede enviar comandos como una velocidad para una base o una consigna para una pinza.
 
-Dos nodos que dieran órdenes a un mismo dispositivo al mismo tiempo se disputarían su control. Por eso el dispositivo, que es la instancia que implementa el contrato, recibe estos topics de **un escritor a la vez**:
+Cada endpoint del dispositivo acepta comandos de **un escritor a la vez**.
 
 - El dispositivo funciona sin escritor y entrega sus mediciones a todos los consumidores.
 - El daemon del dispositivo concede el **acceso de escritura** a un escritor y rechaza de inmediato al siguiente, indicando el nombre del escritor que lo tiene.
@@ -36,17 +36,17 @@ Dos nodos que dieran órdenes a un mismo dispositivo al mismo tiempo se disputar
 
 ## El contrato [#the-contract]
 
-`emitted_by` indica el lado que emite un topic. Es `"implementer"` cuando el topic no lo especifica, y `"consumer"` para un comando:
+Escribe el contrato desde la perspectiva del dispositivo. En `velocity_drive`, la base publica `base_states` en `topics.emits` y recibe `velocity_commands` en `topics.consumes`.
 
 <Code code={velocityDrive} lang="json5" title="contracts/velocity_drive/peppy.json5" />
 
-Los topics que emite un consumidor son comandos y solo existen en vivo: se rechaza `retention` en cualquiera de ellos, de modo que ningún dispositivo reciba un comando de un escritor anterior.
+Los comandos solo existen en vivo. Peppy rechaza un valor positivo de `retention.latest` en un topic de `topics.consumes`.
 
 Escribe en la descripción del contrato qué hace el dispositivo cuando su escritor desaparece, como hace este. Los nodos de ambos lados dependen de ello.
 
 ## El dispositivo [#the-device]
 
-El nodo que implementa el contrato enumera todos sus miembros, tal como exige la [cobertura completa](/es/advanced_guides/contract_implementation/#full-coverage-is-mandatory). Los topics de su propio lado van en `emits`, y los topics que emite un consumidor van en `consumes`, con el `link_id` de la misma entrada `implements`:
+El dispositivo [enumera todos los miembros](/es/advanced_guides/contract_implementation/#full-coverage-is-mandatory) del contrato con el `link_id` de su entrada `implements`. Sus `topics.emits` y `topics.consumes` coinciden con los del contrato.
 
 <Tabs>
   <TabItem label="Python">
@@ -117,7 +117,11 @@ La función se llama cuando se vincula un escritor, no en cada turno, y el motiv
 
 ## El escritor [#the-writer]
 
-Un consumidor del contrato que enumera un comando en `emits` es un **escritor**. Su entrada `depends_on.contracts` indica cómo mantiene el acceso de escritura:
+El acceso de escritura abarca todos los comandos de un endpoint. Un **escritor** enumera en su propio `topics.emits` todos los topics del `topics.consumes` del contrato. Un lector no emite ninguno de esos comandos y puede suscribirse a cualquier subconjunto de los topics. `peppy node add` y `peppy node sync` comprueban por separado cada `link_id` de `depends_on.contracts`.
+
+Por ejemplo, si un dispositivo acepta `drive_setpoints` y `drive_trims`, un controlador debe declarar ambos aunque solo envíe consignas. Declarar únicamente `drive_setpoints` y suscribirse a `drive_trims` no supera la comprobación. Un grabador puede suscribirse solo a `drive_trims`.
+
+La entrada `depends_on.contracts` del escritor establece cómo mantiene el acceso de escritura.
 
 | `write_access` | El escritor tiene el acceso de escritura | Adecuado para |
 | --- | --- | --- |

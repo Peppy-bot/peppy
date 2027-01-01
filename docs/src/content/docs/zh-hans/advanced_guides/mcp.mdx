@@ -11,7 +11,7 @@ import mcpLauncher from '../../guides/snippets/launchers/mcp_camera_and_recordin
 import frameworkControlsExposure from '../../guides/snippets/exposures/framework_controls.json5?raw';
 import frameworkControlsLauncher from '../../guides/snippets/launchers/mcp_framework_controls.json5?raw';
 
-**MCP 暴露（MCP exposure）**可以将运行中的 Peppy 栈中选定的部分提供给 [Model Context Protocol](https://modelcontextprotocol.io) 客户端使用。客户端可以通过单个 HTTP 端点读取相机图像、查看相机画面、调用服务以及运行长耗时动作，而无需 Peppy 会话、无需访问消息层，甚至不需要知道底层系统使用的是 Peppy。
+**MCP 暴露**（MCP exposure）可以将运行中的 Peppy 栈中选定的部分提供给 [Model Context Protocol](https://modelcontextprotocol.io) 客户端使用。客户端可以通过单个 HTTP 端点读取相机图像、查看相机画面、调用服务以及运行长耗时动作，而无需 Peppy 会话、无需访问消息层，甚至不需要知道底层系统使用的是 Peppy。
 
 暴露配置采用白名单机制。在单份文档中，你挑选要发布的契约成员，并为每个成员指定稳定的公开名称、描述与运行策略。启动器列出要对外提供的暴露配置后，守护进程会直接运行内置在 `peppy` 二进制中的 MCP 服务器：单个进程、单个回环端口、每份暴露配置对应一个端点，无需生成或构建任何代码。**凡是未在文档中列出的成员，都无法通过该端点访问。** 即使客户端猜出名称或知晓内部名称也依然如此。即便底层栈包含更多接口，客户端也只能看到选定的成员。
 
@@ -40,7 +40,7 @@ import frameworkControlsLauncher from '../../guides/snippets/launchers/mcp_frame
 
 <Code code={cameraAndRecordingExposure} lang="json5" title="exposures/camera_and_recording.json5" />
 
-该示例从以下两份契约中挑选成员：
+该暴露配置从以下两份契约中挑选成员。保存相机契约示例时，请保留开头的注释和末尾的换行符，使其字节与 `sha256` 固定值一致。
 
 ```json5
 // contracts/rgb_camera.json5
@@ -52,19 +52,21 @@ import frameworkControlsLauncher from '../../guides/snippets/launchers/mcp_frame
     description: ["A color camera: its pictures, the settings of its stream and its brightness."],
   },
   interfaces: {
-    topics: [
-      {
-        name: "video_stream",
-        description: "Each picture of the camera, with its size and its encoding.",
-        qos_profile: "sensor_data",
-        message_format: {
-          data: { $type: "array", $items: "u8", $description: "The pixels of the picture, in its encoding." },
-          encoding: "string",
-          width: "u32",
-          height: "u32",
+    topics: {
+      emits: [
+        {
+          name: "video_stream",
+          description: "Each picture of the camera, with its size and its encoding.",
+          qos_profile: "sensor_data",
+          message_format: {
+            data: { $type: "array", $items: "u8", $description: "The pixels of the picture, in its encoding." },
+            encoding: "string",
+            width: "u32",
+            height: "u32",
+          },
         },
-      },
-    ],
+      ],
+    },
     services: [
       {
         name: "video_stream_info",
@@ -136,7 +138,7 @@ import frameworkControlsLauncher from '../../guides/snippets/launchers/mcp_frame
 
 ### 守护进程目标 [#daemon-targets]
 
-**守护进程目标（daemon target）**使用 `daemon: { name, tag }` 而非 `contract`，用于暴露 Peppy 守护进程内置的操作（例如在栈中添加或移除机器人）。守护进程接口以契约格式编译进 `peppy` 中，由协调守护进程直接提供服务。
+**守护进程目标**（daemon target）使用 `daemon: { name, tag }` 而非 `contract`，用于暴露 Peppy 守护进程内置的操作（例如在栈中添加或移除机器人）。守护进程接口以契约格式编译进 `peppy` 中，由协调守护进程直接提供服务。
 
 <Code code={frameworkControlsExposure} lang="json5" title="exposures/framework_controls.json5" />
 
@@ -479,7 +481,7 @@ peppy mcp catalog camera_and_recording:v1             # the catalog an endpoint 
     "instructions": "Observe the front camera and record teleoperation episodes."
   },
   "contracts": [
-    { "name": "rgb_camera", "tag": "v1", "sha256": "44527ab0…fb736ab", "link_id": "front_camera" },
+    { "name": "rgb_camera", "tag": "v1", "sha256": "7bf10137…4a2e7d7f", "link_id": "front_camera" },
     { "name": "episode_recording", "tag": "v1", "sha256": "a4cfd6ec…f177c0d2", "link_id": "recorder" }
   ],
   "resources": [ { "name": "front_camera.latest_frame", "uri": "peppy://resource/front_camera.latest_frame", "…": "…" } ],

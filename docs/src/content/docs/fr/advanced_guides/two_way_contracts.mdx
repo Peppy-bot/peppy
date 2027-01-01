@@ -25,9 +25,9 @@ import robotArmRust from '../../guides/snippets/rust/robot_arm/src/main.rs?raw';
 import armControllerPython from '../../guides/snippets/python/arm_controller/src/arm_controller/__main__.py?raw';
 import armControllerRust from '../../guides/snippets/rust/arm_controller/src/main.rs?raw';
 
-Un [contrat](/fr/advanced_guides/contract_implementation/) permet à tout nœud qui l'implémente de remplir l'emplacement d'un consommateur. Ses services et ses actions vont du consommateur vers l'implémenteur, et ses topics vont de l'implémenteur vers chaque consommateur. Un **contrat bidirectionnel** comporte aussi des topics dans l'autre sens : un consommateur les émet, vers l'unique implémenteur auquel il est lié. Les commandes qu'un nœud diffuse en continu, comme la vitesse d'une base ou les consignes d'une pince, ont leur place dans un tel topic.
+Dans un **contrat bidirectionnel**, un dispositif envoie des mesures et reçoit des commandes sur le même lien. Le dispositif implémente le [contrat](/fr/advanced_guides/contract_implementation/). Un contrôleur en dépend et peut envoyer des commandes, comme une vitesse pour une base ou une consigne pour une pince.
 
-Deux nœuds qui commanderaient un même dispositif en même temps se le disputeraient. Le dispositif, c'est-à-dire l'instance qui implémente le contrat, n'accepte donc ces topics que d'**un seul écrivain à la fois** :
+Chaque point de terminaison d'un dispositif n'accepte les commandes que d'**un seul écrivain à la fois**.
 
 - Le dispositif fonctionne sans écrivain et fournit ses mesures à chaque consommateur.
 - Le démon du dispositif donne l'**accès en écriture** à un écrivain, et refuse aussitôt le suivant en indiquant le nom de l'écrivain qui le détient.
@@ -36,17 +36,17 @@ Deux nœuds qui commanderaient un même dispositif en même temps se le disputer
 
 ## Le contrat [#the-contract]
 
-`emitted_by` indique le côté qui émet un topic. Sa valeur est `"implementer"` lorsqu'un topic ne la précise pas, et `"consumer"` pour une commande :
+Écrivez le contrat du point de vue du dispositif. Dans `velocity_drive`, la base publie `base_states` sous `topics.emits` et reçoit `velocity_commands` sous `topics.consumes`.
 
 <Code code={velocityDrive} lang="json5" title="contracts/velocity_drive/peppy.json5" />
 
-Les topics qu'un consommateur émet sont des commandes, et ils sont uniquement en direct : `retention` est refusé sur l'un d'eux, afin qu'aucun dispositif ne reçoive une commande d'un écrivain précédent.
+Les commandes sont uniquement en direct. Peppy rejette une valeur positive de `retention.latest` sur un topic de `topics.consumes`.
 
 Écrivez dans la description du contrat ce que fait le dispositif lorsque son écrivain a disparu, comme le fait celui-ci. Les nœuds des deux côtés en dépendent.
 
 ## Le dispositif [#the-device]
 
-Le nœud qui implémente le contrat en liste chaque membre, comme l'exige la [couverture complète](/fr/advanced_guides/contract_implementation/#full-coverage-is-mandatory). Les topics de son propre côté se placent sous `emits`, et les topics qu'un consommateur émet se placent sous `consumes`, avec le `link_id` de la même entrée `implements` :
+Le dispositif [liste chaque membre](/fr/advanced_guides/contract_implementation/#full-coverage-is-mandatory) du contrat sous le `link_id` de son entrée `implements`. Ses `topics.emits` et `topics.consumes` correspondent à ceux du contrat.
 
 <Tabs>
   <TabItem label="Python">
@@ -117,7 +117,11 @@ La fonction est appelée lorsqu'un écrivain est lié, et non à chaque tour, et
 
 ## L'écrivain [#the-writer]
 
-Un consommateur du contrat qui liste une commande sous `emits` est un **écrivain**. Son entrée `depends_on.contracts` précise comment il détient l'accès en écriture :
+L'accès en écriture couvre toutes les commandes d'un point de terminaison. Un **écrivain** liste chaque topic des `topics.consumes` du contrat sous ses propres `topics.emits`. Un lecteur n'émet aucune de ces commandes et peut s'abonner à n'importe quel sous-ensemble des topics. `peppy node add` et `peppy node sync` vérifient séparément chaque `link_id` de `depends_on.contracts`.
+
+Par exemple, si un dispositif accepte `drive_setpoints` et `drive_trims`, un contrôleur doit déclarer les deux, même s'il n'envoie que des consignes. Déclarer seulement `drive_setpoints` et s'abonner à `drive_trims` fait échouer la vérification. Un enregistreur peut s'abonner à `drive_trims` seul.
+
+L'entrée `depends_on.contracts` de l'écrivain définit la façon dont il détient l'accès en écriture.
 
 | `write_access` | L'écrivain a l'accès en écriture | Convient à |
 | --- | --- | --- |

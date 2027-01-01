@@ -15,7 +15,7 @@ L'implémentation de contrat est l'abstraction adaptée lorsque plusieurs nœuds
 
 ### 1. Le document de contrat [#1-the-contract-document]
 
-Un contrat réside dans son propre fichier au sein d'un dépôt analysé par Peppy (voir [Dépôts](/fr/advanced_guides/repositories/)). Il utilise `peppy_schema: "contract/v1"` et déclare les mêmes formes de `topics` / `services` / `actions` que sur un nœud, à ceci près que le bloc `interfaces` constitue le contrat lui-même. Il n'a pas de séparation `emits` / `consumes` : l'implémenteur émet chaque topic, sauf si le topic indique [`emitted_by: "consumer"`](/fr/advanced_guides/two_way_contracts/) :
+Un contrat réside dans son propre fichier au sein d'un [dépôt](/fr/advanced_guides/repositories/) analysé par Peppy. Il utilise `peppy_schema: "contract/v1"`. Son bloc `interfaces` liste les topics du point de vue du nœud qui implémente le contrat. Placez les topics que le nœud publie sous `topics.emits` et les [commandes qu'il reçoit](/fr/advanced_guides/two_way_contracts/) sous `topics.consumes`. Omettez l'une ou l'autre liste lorsqu'elle est vide.
 
 ```json5
 // depth_camera/peppy.json5 (inside a registered repo)
@@ -27,20 +27,22 @@ Un contrat réside dans son propre fichier au sein d'un dépôt analysé par Pep
     description: ["A depth camera: a stream of its frames, and a service that gives the settings of that stream."],
   },
   interfaces: {
-    topics: [
-      {
-        name: "video_stream",
-        description: "Each picture of the camera, with its size and its encoding.",
-        qos_profile: "sensor_data",
-        message_format: {
-          header: { $type: "object", frame: "string", timestamp: "time", capture_index: "u32" },
-          encoding: "string",
-          width: "u32",
-          height: "u32",
-          data: { $type: "array", $items: "u8", $description: "The pixels of the picture, row by row, in its encoding." },
+    topics: {
+      emits: [
+        {
+          name: "video_stream",
+          description: "Each picture of the camera, with its size and its encoding.",
+          qos_profile: "sensor_data",
+          message_format: {
+            header: { $type: "object", frame: "string", timestamp: "time", capture_index: "u32" },
+            encoding: "string",
+            width: "u32",
+            height: "u32",
+            data: { $type: "array", $items: "u8", $description: "The pixels of the picture, row by row, in its encoding." },
+          },
         },
-      },
-    ],
+      ],
+    },
     services: [
       {
         name: "video_stream_info",
@@ -124,7 +126,7 @@ Après `peppy repo refresh`, les contrats sont mis en cache par `name:tag` quel 
 
 ### 2. Un producteur qui implémente le contrat [#2-a-producer-that-implements-the-contract]
 
-Un nœud producteur revendique un contrat dans `manifest.implements`. Chaque entrée nomme un contrat par `(name, tag)` et définit un `link_id` pour l'emplacement. Le producteur liste ensuite **chaque** membre du contrat comme entrée explicite adossée au contrat dans sa section `interfaces`, en référençant l'emplacement via ce `link_id` : les topics qu'il émet sous `topics.emits`, les topics qu'un [consommateur émet](/fr/advanced_guides/two_way_contracts/) sous `topics.consumes`, et les services et actions sous `exposes` :
+Un producteur déclare le contrat dans `manifest.implements`. Chaque entrée nomme un contrat par `(name, tag)` et attribue un `link_id` à l'emplacement. Dans `interfaces`, listez **chaque** membre avec ce `link_id`. Conservez les topics sous la même clé `emits` ou `consumes` que dans le contrat. Listez les services et les actions sous `exposes`.
 
 <Tabs>
   <TabItem label="Python">
@@ -216,9 +218,9 @@ C'est tout le sens de la conception par entrées explicites : le `peppy.json5` d
 Les `link_id` de `implements` partagent un unique espace de noms plat avec ceux de `depends_on.{nodes,contracts,daemon}` ; toute collision est rejetée à l'analyse. Le sens de la relation compte :
 
 - `services.exposes` et `actions.exposes` ne peuvent référencer qu'un emplacement `manifest.implements`.
-- `topics.emits` peut référencer un emplacement `manifest.implements`, ou un emplacement `depends_on.contracts`, en nommant un topic qu'un [consommateur du contrat émet](/fr/advanced_guides/two_way_contracts/).
+- `topics.emits` peut référencer un emplacement `manifest.implements` pour les `topics.emits` du contrat, ou un emplacement `depends_on.contracts` pour les [commandes](/fr/advanced_guides/two_way_contracts/) des `topics.consumes` du contrat.
 - `services.consumes` et `actions.consumes` ne peuvent référencer qu'un emplacement `depends_on.{nodes,contracts}`.
-- `topics.consumes` peut également référencer un emplacement `manifest.implements`, en nommant un topic qu'un consommateur du contrat émet.
+- `topics.consumes` peut référencer un emplacement `manifest.implements` pour les `topics.consumes` du contrat, ou un emplacement `depends_on.contracts` pour lire les topics de l'une ou l'autre liste.
 
 Choisissez des noms courts et sémantiques pour les `link_id` de `implements` (`cam`, `collision`, `hw_ready`, `moves`), dans le même esprit que côté consommateur, plutôt que de répéter le nom du contrat.
 
@@ -351,7 +353,7 @@ Un consommateur référence un contrat via `manifest.depends_on.contracts` plut�
 
 Le consommateur ne nomme jamais un nœud producteur. Il nomme le contrat, et le lanceur assure la mise en relation.
 
-Un consommateur qui envoie aussi des commandes au producteur liste sous `topics.emits` les topics du contrat émis par le consommateur : voir [Contrats bidirectionnels](/fr/advanced_guides/two_way_contracts/).
+Pour chaque `link_id` de `depends_on.contracts`, un [écrivain](/fr/advanced_guides/two_way_contracts/) liste **tous** les `topics.consumes` du contrat sous ses propres `topics.emits`. Un lecteur n'émet **aucune** de ces commandes et peut s'abonner à n'importe quel sous-ensemble des topics.
 
 #### Les dépendances de nœud n'exposent que les interfaces natives [#node-dependencies-expose-native-interfaces-only]
 
@@ -613,7 +615,7 @@ En assemblant les éléments ci-dessus, une architecture typique ressemble à ce
 
 ```
 ┌─ depth_camera:v1 (contract)
-│   topics: [video_stream]
+│   topics: { emits: [video_stream] }
 │   services: [video_stream_info]
 │
 ├─ realsense_d405:v1          (node)  implements: [{depth_camera, v1, link_id: cam}]

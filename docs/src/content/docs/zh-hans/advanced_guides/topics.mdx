@@ -158,20 +158,22 @@ import optionalReceiverPython from '../../guides/snippets/python/optional_receiv
 | `{ latest: 1 }` | 最新的一条消息。 |
 | `{ latest: 5 }` | 最多最新的 5 条消息，按从旧到新顺序投递（上限 `1024`；`{ latest: 0 }` 表示仅实时）。 |
 
-契约也可以在主题上以相同方式声明 `retention`，确保所有实现该契约的生产者提供一致的保留行为：
+在契约的 `topics.emits` 下为主题设置 `retention`，可使每个实现该契约的生产者保留相同数量的消息。
 
 ```json5
 interfaces: {
-  topics: [
-    {
-      name: "robot_mode",
-      description: "The mode of the robot, each time it changes.",
-      retention: { latest: 5 },
-      message_format: {
-        mode: "string"
+  topics: {
+    emits: [
+      {
+        name: "robot_mode",
+        description: "The mode of the robot, each time it changes.",
+        retention: { latest: 5 },
+        message_format: {
+          mode: "string"
+        }
       }
-    }
-  ]
+    ]
+  }
 }
 ```
 
