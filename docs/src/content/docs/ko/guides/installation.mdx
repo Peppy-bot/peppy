@@ -48,7 +48,7 @@ curl -fsSL https://peppy.bot/install.sh | sh -s -- ./peppy-x86_64-unknown-linux-
 
 지원되는 보드는 **BCM2712** SoC를 사용하는 **Raspberry Pi 5**, **Raspberry Pi 500**, **Compute Module 5**입니다. 설치 스크립트는 `/sys/firmware/devicetree/base`를 확인합니다(`compatible`에 `raspberrypi,`와 `brcm,bcm2712`가 모두 포함되어야 합니다). 구형 보드(Raspberry Pi 4, 3 등)는 OS와 무관하게 거부됩니다.
 
-지원되는 보드에서는 [Raspberry Pi Imager](https://www.raspberrypi.com/software/)를 통해 Debian 13(`trixie`) 이상 기반의 **Raspberry Pi OS (64-bit)**를 설치하거나, 위에 나열된 지원 Ubuntu/Debian 배포판을 설치하십시오. Raspberry Pi OS(`/etc/rpi-issue`로 감지)에서는 다음 중 하나에 해당하면 설치 스크립트가 변경 없이 중단됩니다.
+지원되는 보드에서는 [Raspberry Pi Imager](https://www.raspberrypi.com/software/)를 통해 Debian 13(`trixie`) 이상 기반의 **Raspberry Pi OS (64-bit)** 버전을 설치하거나, 위에 나열된 지원 Ubuntu/Debian 배포판을 설치하십시오. Raspberry Pi OS(`/etc/rpi-issue`로 감지)에서는 다음 중 하나에 해당하면 설치 스크립트가 변경 없이 중단됩니다.
 
 - 디바이스 트리에 Raspberry Pi 보드 정보가 없는 경우.
 - OS가 32비트인 경우(64비트 커널 위라도 `armhf` 유저랜드인 경우).
@@ -136,7 +136,9 @@ peppy service stop        # stop it
 peppy service uninstall   # remove it
 ```
 
-서비스를 설치하기 전에 `peppy service install`은 데몬이 시작 시 읽는 파일들, 즉 데몬 설정(`~/.peppy/conf/peppy_config.json5`), 플랫폼 등록 정보, 그리고 이 머신의 인증서를 먼저 읽습니다. 해당 파일들로 데몬을 시작할 수 없으면 데몬의 오류를 출력하며 중단하고 아무것도 설치하지 않습니다. 예를 들어 설정에 존재하지 않는 최상위 키가 있으면 해당 키와 파일 이름을 알리는 오류가 표시되고, 등록 정보를 읽을 수 없으면 이 머신을 다시 등록하는 방법을 안내하는 오류가 표시됩니다.
+서비스를 설치하기 전에 `peppy service install`은 데몬이 시작 시 읽는 파일들, 즉 데몬 설정(`~/.peppy/conf/peppy_config.json5`), 플랫폼 등록 정보, 이 머신의 인증서, 그리고 저장된 쓰기 에포크(`~/.peppy/write_epoch`, 데몬이 시작하면서 마지막으로 예약한 쓰기 ID 범위)를 먼저 읽습니다. 해당 파일들로 데몬을 시작할 수 없으면 데몬의 오류를 출력하며 중단하고 아무것도 설치하지 않습니다. 예를 들어 설정에 존재하지 않는 최상위 키가 있으면 해당 키와 파일 이름을 알리는 오류가 표시되고, 등록 정보를 읽을 수 없으면 이 머신을 다시 등록하는 방법을 안내하는 오류가 표시됩니다.
+
+설치 과정에서는 다음 범위를 예약하지 않고 쓰기 에포크를 확인하기만 합니다. 데몬을 처음 시작하기 전처럼 이 파일이 없어도 문제가 되지 않습니다. 쓰기 에포크 파일이 유효하지 않거나, 소진되었거나(남은 범위가 없음), 읽을 수 없는 경우에는 설치와 데몬 시작이 모두 중단되며, 해당 파일과 해결 방법을 알리는 오류가 표시됩니다.
 
 플랫폼 자체 서비스 관리자를 통해 서비스를 직접 제어하려면 다음 명령을 사용하십시오.
 

@@ -18,7 +18,7 @@ curl -fsSL https://peppy.bot/install.sh | sh
 - **Linux（64 位元 x86_64 或 aarch64，glibc 2.38 以上）**：Ubuntu 24.04 以上版本（以及透過 `/etc/os-release` 中 `ID` 或 `ID_LIKE` 識別的衍生版本）、Debian 13 以上版本（僅限 `ID=debian`；不支援 Devuan 等 Debian 衍生版本），以及 64 位元 Raspberry Pi OS（請參閱 [Raspberry Pi](#raspberry-pi)）。已於 Ubuntu 24.04 測試。
 - **macOS**：Apple Silicon。
 
-安裝程式會檢查套件架構（`dpkg --print-architecture`，因為 64 位元核心可能執行 32 位元使用者空間）與 glibc 版本（`getconf GNU_LIBC_VERSION`，因為 Ubuntu 衍生版本會使用各自的版本號）。在不支援的系統上（32 位元、glibc 低於 2.38 的 Ubuntu 22.04 或 Debian 12、Fedora、Arch Linux），安裝程式會在進行任何變更前正常結束。
+安裝程式會檢查套件架構（`dpkg --print-architecture`，因為 64 位元核心可能執行 32 位元使用者空間）與 glibc 版本（`getconf GNU_LIBC_VERSION`，因為 Ubuntu 衍生版本會使用各自的版本號）。在不支援的系統上（32 位元系統、Ubuntu 22.04 或 Debian 12 等 glibc 低於 2.38 的系統、Fedora、Arch Linux），安裝程式會在進行任何變更前正常結束。
 
 安裝程式會設定以下項目：
 
@@ -136,7 +136,9 @@ peppy service stop        # stop it
 peppy service uninstall   # remove it
 ```
 
-在安裝服務之前，`peppy service install` 會先讀取常駐程式啟動時所需的檔案：常駐程式設定（`~/.peppy/conf/peppy_config.json5`）、平台註冊資訊以及此機器的憑證。當常駐程式無法以這些檔案啟動時，指令會以常駐程式的錯誤訊息中止，不會安裝任何內容。例如，若設定檔中出現不存在的頂層鍵名，錯誤訊息會指出該鍵名與檔案路徑；若註冊資訊無法讀取，錯誤訊息會說明如何重新註冊這台機器。
+在安裝服務之前，`peppy service install` 會先讀取常駐程式啟動時所讀取的檔案：常駐程式設定（`~/.peppy/conf/peppy_config.json5`）、平台註冊資訊、此機器的憑證，以及已儲存的寫入紀元（write epoch，位於 `~/.peppy/write_epoch`，即常駐程式啟動時最後一次保留的寫入 ID 範圍）。當常駐程式無法以這些檔案啟動時，指令會以常駐程式的錯誤訊息中止，不會安裝任何內容。例如，若設定檔中出現不存在的頂層鍵名，錯誤訊息會指出該鍵名與檔案；若註冊資訊無法讀取，錯誤訊息會說明如何重新註冊這台機器。
+
+安裝時只會檢查寫入紀元，不會保留下一個範圍；該檔案也可以不存在，常駐程式首次啟動前即是如此。若寫入紀元檔案無效、已耗盡（沒有剩餘範圍）或無法讀取，服務安裝與常駐程式啟動都會中止，並顯示指出該檔案與解決方法的錯誤訊息。
 
 您也可以改用作業系統內建的服務管理工具來操作：
 

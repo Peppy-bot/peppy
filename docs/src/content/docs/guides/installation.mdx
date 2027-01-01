@@ -136,7 +136,9 @@ peppy service stop        # stop it
 peppy service uninstall   # remove it
 ```
 
-Before it installs the service, `peppy service install` reads the files that the daemon reads when it starts: the daemon settings (`~/.peppy/conf/peppy_config.json5`), the platform enrollment and the certificate of this machine. When the daemon cannot start with them, the command stops with the error of the daemon and installs nothing. For example, a top-level key that the settings do not have gives an error that names the key and the file, and an enrollment that cannot be read gives an error that tells how to enroll this machine again.
+Before it installs the service, `peppy service install` reads the files that the daemon reads when it starts: the daemon settings (`~/.peppy/conf/peppy_config.json5`), the platform enrollment, the certificate of this machine and the saved write epoch (`~/.peppy/write_epoch`, the last range of write IDs that a daemon start reserved). When the daemon cannot start with them, the command stops with the error of the daemon and installs nothing. For example, a top-level key that the settings do not have gives an error that names the key and the file, and an enrollment that cannot be read gives an error that tells how to enroll this machine again.
+
+The install checks the write epoch without reserving the next range, and the file can be absent, as it is before the first start of the daemon. A write epoch file that is invalid, exhausted (no range is left) or unreadable stops the install and the daemon start with an error that names the file and the remedy.
 
 To drive the service through the platform's own service manager instead:
 

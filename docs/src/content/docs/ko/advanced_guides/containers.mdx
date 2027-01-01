@@ -536,7 +536,7 @@ peppy 기본 이미지 위의 빌드에는 노드의 apt 패키지 캐시인 `/p
 | Rust | `rustup`(`%post`에서 이를 설치하는 것은 `CARGO_HOME` 재정의와 호환되지 않음), `CARGO_HOME`, `RUSTC_WRAPPER`, `SCCACHE_DIR`, `SCCACHE_SERVER_PORT` |
 | Python | `UV_CACHE_DIR`, `UV_PYTHON_CACHE_DIR`, `UV_LINK_MODE`, `--link-mode`(uv의 이 플래그가 `UV_LINK_MODE`를 덮어씀) |
 
-예를 들어 Rust 확장을 빌드하기 위해 rustup을 설치하는 Python 정의 파일은 cargo 변수를 설정하지 않으므로 uv 캐시를 그대로 유지합니다.
+예를 들어 Rust 확장을 빌드하기 위해 rustup을 설치하는 Python 정의 파일은 uv 캐시를 그대로 유지합니다. Python 캐시는 cargo 변수를 설정하지 않기 때문입니다.
 
 캐시를 사용한 Python 컨테이너 빌드가 성공할 때마다 데몬은 빌드가 작성한 이미지 안의 uv로 `uv cache prune`을 실행해 `uv-cache/`를 정리합니다. 매 빌드마다 노드의 로컬 프로젝트(노드 자체와 네이티브 확장을 포함한 `.peppy/libs/peppylib`)가 다시 스테이징되어 uv가 이를 다시 빌드하고 이후 빌드에서는 쓰이지 않는 이전 빌드 결과들을 쌓아 두기 때문입니다. 정리 작업은 이 불필요한 항목들을 제거하며, `uv-cache/` 최상위에서 uv 캐시 디렉터리가 아닌 파일/디렉터리와 어떤 캐시 항목도 참조하지 않는 `archive-v0/` 아카이브도 제거합니다(uv 캐시 디렉터리 안의 나머지 파일은 유지). 빌드 출력에 `Container build cache: uv cache pruned: Removed 15 files (6.8MiB)` 같은 결과 줄이 표시됩니다.
 
@@ -691,6 +691,8 @@ Bootstrap: docker
 From: nvidia/cuda:12.4.0-devel-ubuntu24.04
 ```
 
+Rust 노드의 기본 이미지에는 `git`이 필요합니다. Cargo가 git 의존성을 가져올 때 이를 사용하며, 모든 Rust 노드가 빌드하는 `peppylib`에 git 의존성이 하나 있기 때문입니다. `ghcr.io/peppy-bot/rust-cargo-base`에는 `git`이 포함되어 있습니다.
+
 ### 사전 빌드된 기본 이미지로 빌드 속도 높이기 [#using-a-pre-built-base-image-for-faster-builds]
 
 `peppy node add`를 실행할 때마다 `%post` 섹션 전체를 처음부터 실행하여 매번 시스템 패키지와 툴체인을 설치하고 의존성을 컴파일합니다. 의존성이 무거운 노드에서는 이 과정이 오래 걸릴 수 있습니다.
@@ -721,7 +723,7 @@ From: nvidia/cuda:12.4.0-devel-ubuntu24.04
            && export DEBIAN_FRONTEND=noninteractive \
            && apt-get update \
            && apt-get install -y --no-install-recommends \
-               ca-certificates curl build-essential pkg-config \
+               ca-certificates curl build-essential git pkg-config \
            && rm -rf /var/lib/apt/lists/* \
            && curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
        ```

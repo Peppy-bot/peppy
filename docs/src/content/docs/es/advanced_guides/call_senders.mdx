@@ -39,7 +39,7 @@ En el caso de los objetivos de acción en el daemon, solo el **remitente origina
 ## Límites [#limits]
 
 - **Nodos de proceso del mismo usuario**: Los nodos nativos (no contenerizados) se ejecutan como el mismo usuario Unix que el daemon y la CLI, por lo que los permisos del sistema operativo por sí solos no impiden que un nodo nativo lea otros archivos de clave locales. Los [nodos en contenedor](/es/advanced_guides/containers/#what-a-container-node-sees-of-the-data-root) no pueden ver el directorio raíz de datos de Peppy y solo ven su propio archivo de clave.
-- **Las respuestas no están firmadas**: Las respuestas del daemon no se firman; un atacante en la red podría falsificar respuestas.
+- **Pocas respuestas están firmadas**: Un daemon solo firma su respuesta a una [llamada de otra máquina](#the-peer-that-gave-a-response). Sus demás respuestas, sus confirmaciones de recepción y sus respuestas de error no se firman. La CLI `peppy`, los daemons y el código generado no comprueban la firma de una respuesta, por lo que un atacante en la red podría falsificar las respuestas que leen.
 - **Las concesiones siguen siendo cooperativas**: Los nodos controladores de robots no verifican las concesiones por sí mismos; las firmas controlan quién puede hablar con el daemon, no quién puede hablar directamente con un nodo de robot.
 
 ## Máquinas de una federación [#machines-of-a-federation]
@@ -60,3 +60,34 @@ Reglas importantes:
 - Un coordinador de lanzamiento solo acepta la llamada de una instancia remota como perteneciente a esa instancia si el lanzamiento realmente la ubicó en esa máquina.
 - Los certificados de la plataforma identifican a un par de proyecto y no a un nombre de nodo central específico, y los pares eliminados siguen siendo de confianza hasta que caduque su certificado.
 - Las máquinas federadas deben mantener sus relojes de pared sincronizados con una diferencia máxima de **30 segundos**.
+
+## El par que dio una respuesta [#the-peer-that-gave-a-response]
+
+Un servicio que lee los daemons de un proyecto, como el puente de Peppy Platform, debe saber en qué par inscrito se ejecuta cada daemon. Ningún nombre se lo indica: un par puede declarar cualquier nombre de nodo central y cualquier nombre de host, dos certificados pueden compartir un Common Name y el ID de un par es público dentro de su proyecto. Quien se lo indica es la **clave del certificado**. La plataforma conserva la solicitud de certificado de cada par, y todos los certificados de ese par contienen la clave de esa solicitud.
+
+Un daemon con certificado de máquina firma su respuesta a cada llamada entre máquinas. La firma usa su clave de arranque y cubre la firma de la llamada, la expresión de clave de la respuesta (servicio, nodo central e ID de arranque) y la carga útil. La respuesta también incluye la declaración de arranque y la cadena de certificados del daemon.
+
+**Cómo identifica un servicio al daemon:**
+
+1. Tome el ID y la solicitud de certificado de cada par en el que el proyecto confía en ese momento y construya con ellos un `EnrolledPeers` (crate `peppy-machine-proof`). Excluya los pares revocados.
+2. Enumere los daemons activos a partir de su presencia. Cada entrada proporciona un nombre de nodo central y un ID de arranque.
+3. Llame a cada daemon con `peppylib::core_node::transport::poll_with_evidence`, en un handle que firme sus llamadas con una prueba de máquina. Devuelve la respuesta y su evidencia.
+4. Pase la evidencia, la CA del proyecto y la hora actual a `EnrolledPeers::identify`. Devuelve el ID del par, el nodo central y el ID de arranque del daemon que dio la respuesta. Atribuya la respuesta a **ese** par, nunca al par al que iba dirigida la llamada.
+
+**Cuánto tiempo es válida la evidencia:**
+
+- Demuestra una sola respuesta a una sola llamada. Otra respuesta, incluso a una llamada idéntica, necesita su propia evidencia.
+- Demuestra un solo arranque. Tras un reinicio, el daemon tiene un nuevo ID de arranque y una nueva clave, y sus respuestas vuelven a demostrar el mismo par. La evidencia del arranque anterior no demuestra nada sobre el nuevo.
+- El certificado del par debe ser válido en el momento de la comprobación. Un daemon presenta el certificado que leyó al iniciarse, por lo que un daemon que sigue en ejecución después de que caduque ese certificado no tiene identidad hasta que se reinicia, aunque se renueve `peer.crt`.
+- Un par revocado conserva un certificado que se verifica correctamente hasta que caduca, así que vuelva a construir `EnrolledPeers` cuando cambien los pares del proyecto.
+
+**Cuando la identidad no está disponible**, `identify` devuelve el motivo y ningún par. Muestre el daemon sin par y nunca recurra a un nombre como alternativa. Un daemon que rechaza la llamada o que no contesta no da ninguna respuesta, por lo que tampoco tiene identidad.
+
+| Motivo | Causa |
+| --- | --- |
+| `NoEvidence` | La versión de Peppy del daemon no firma ninguna respuesta, o la firma en un formato que la versión del servicio no lee, o la llamada no llevaba ninguna prueba de máquina. |
+| `MachineProof` | El certificado procede de otra CA o ha caducado, o la declaración de arranque indica otro espacio de nombres, otro nodo central u otro arranque. |
+| `NotADaemon` | La respuesta la firmó un cliente del daemon, no el daemon. |
+| `Signature` | La clave del daemon no firmó esta respuesta a esta llamada. |
+| `NotEnrolled` | El certificado es válido, pero su clave no pertenece a ningún par de `EnrolledPeers`. |
+| `SharedKey` | Varios pares de `EnrolledPeers` tienen la misma clave. |
