@@ -575,7 +575,7 @@ mod tests {
         .map(|join| join.parse().unwrap())
         .collect();
         let goal = LaunchGoal::new(
-            LauncherOrigin::repository("simulation_mcp"),
+            LauncherOrigin::repository("waldo_fleet_simulation"),
             "launch-1",
             core_node_api::encoding::StackBudgets::new(1, 1, 1, None),
         )
@@ -601,7 +601,7 @@ mod tests {
     fn the_goal_refuses_a_placed_join_copy_and_a_machine_under_local() {
         let goal = |placement: PlacementArgs, words: &[&str], joins: &[&str]| {
             launch_goal(
-                LauncherOrigin::repository("simulation_mcp"),
+                LauncherOrigin::repository("waldo_fleet_simulation"),
                 core_node_api::encoding::StackBudgets::new(1, 1, 1, None),
                 &placement,
                 words.iter().map(|word| word.parse().unwrap()).collect(),
