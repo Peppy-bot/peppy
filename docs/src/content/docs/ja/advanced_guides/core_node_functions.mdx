@@ -377,7 +377,7 @@ RustとPythonではグラフの公開形態が異なります。
 
 ### デーモンターゲットのスコープ設定 [#scoping-a-daemon-target]
 
-ランチャーは、[`daemon_scopes`](/ja/guides/launch_files/#daemon_scopes-optional)（`link_id` をキーとするマップ）または `set_daemon_scopes` 調整によって各デーモンターゲットに権限を付与します。`{ vacant: "<reason>" }` を指定するとターゲットを未提供のままにでき、スコープが必要なクライアント呼び出しはデーモンによって拒否されます。フリートを読み取る `robot_leases:v1` のメンバー（`list`、`contract`、`check_move`、`changes`）はスコープ不要ですべての送信者に応答するため、`changes` を購読するノードは空（vacant）のターゲット越しでもフリートを読み取れます。`robot_leases:v1` の `members` には、`list`、`contract`、`changes`、`lease`、`check_move`、`halt`、`clear_halt` から1つ以上の一意な値を指定します（`lease` を含めると `take`、`release`、`offer`、`open`、`close` が自動的に含まれます）。
+ランチャーは、[`daemon_scopes`](/ja/guides/launch_files/#daemon_scopes-optional)（`link_id` をキーとするマップ）または `set_daemon_scopes` 調整によって各デーモンターゲットに権限を付与します。`{ vacant: "<reason>" }` を指定するとターゲットを未提供のままにでき、スコープが必要なクライアント呼び出しはデーモンによって拒否されます。フリートを読み取る `robot_leases:v1` のメンバー（`list`、`contract`、`check_move`、`changes`）はスコープ不要ですべての送信者に応答するため、`changes` を購読するノードは空（vacant）のターゲット越しでもフリートを読み取れます。`robot_leases:v1` の `members` には、`list`、`contract`、`changes`、`lease`、`check_move`、`halt`、`clear_halt` から1つ以上の一意な値を指定します（`lease` を含めると `take`、`release`、`offer`、`open`、`close`、`take_over`、`end_take_over` が自動的に含まれます）。
 
 ```json5 title="peppy_launcher.json5"
 {

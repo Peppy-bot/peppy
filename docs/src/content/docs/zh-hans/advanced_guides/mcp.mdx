@@ -157,7 +157,7 @@ import frameworkControlsLauncher from '../../guides/snippets/launchers/mcp_frame
 | 接口 | 成员 | 用途 |
 | --- | --- | --- |
 | `robot_membership:v1` | `list`（服务），`join` / `remove`（动作） | 在跨联邦机器的允许选项与功能范围内，列出、加入和移除机器人[副本](/zh-hans/guides/launch_files/#copies)。 |
-| `robot_leases:v1` | `list`、`contract`、`take`、`release`、`offer`、`open`、`close`、`check_move`、`halt`、`clear_halt`（服务）；`changes`、`lease`（动作） | 查看车队状态、管理机器人租约、检查运动许可并触发栈停机（参见[机器人租约与停机](/zh-hans/advanced_guides/fleet/)）。 |
+| `robot_leases:v1` | `list`、`contract`、`take`、`release`、`offer`、`open`、`close`、`take_over`、`end_take_over`、`check_move`、`halt`、`clear_halt`（服务）；`changes`、`lease`（动作） | 查看车队状态、管理机器人租约、检查运动许可并触发栈停机（参见[机器人租约与停机](/zh-hans/advanced_guides/fleet/)）。 |
 
 每个 MCP 服务器都会自动获得一个 `robot_leases:v1` 槽位（除非暴露配置已声明一个，否则自动命名为 `fleet`，因此 `fleet` 为该接口保留），用于强制执行 [`moves_robot`](#members-that-move-a-robot) 安全规则。所有守护进程调用都会依据经过验证的签名发送方完成鉴权（参见[守护进程调用发送方](/zh-hans/advanced_guides/call_senders/)）。
 
@@ -709,7 +709,7 @@ Instance endpoints
 
 任务句柄的生命周期长于单次网络连接，但不超过服务器进程生命周期。目标运行期间客户端断连不会取消目标，目标会继续运行，客户端重连后可继续查询与操作同一任务。停止栈会终止该端点正在运行的所有任务（参见[目标与连接](#goals-and-connections)）。
 
-任务的 TTL 从任务创建起按机器时钟计时。使用 `deadline_ms` 的任务声明的 TTL 为截止时间加 1 小时（额外 1 小时预留给仿真运行可能超出真实时间的耗时）。使用 `progress_timeout_ms` 的任务声明的 TTL 为 1 天（86400000 ms），即持续有进展的目标作为任务允许运行的最长时长。耗时过长或无进展的目标会先被动作时限判定失败。未在 `deadline_ms` 内获得确认的任务会以 `the confirmation did not come within <N> ms: the goal never ran` 失败。TTL 到期时，任务以通用过期错误失败，端点向提供者发送取消请求，[调用记录](#the-call-record)将该任务记为 `failed`。所有任务在结束后还会继续保留一个 TTL 时长供客户端读取。
+任务的 TTL 从任务创建起按机器时钟计时。使用 `deadline_ms` 的任务声明的 TTL 为截止时间加 1 小时（额外 1 小时是仿真在截止时长之外可能多占用的机器时间）。使用 `progress_timeout_ms` 的任务声明的 TTL 为 1 天（86400000 ms），即持续有进展的目标作为任务允许运行的最长时长。耗时过长或无进展的目标会先被动作时限判定失败。未在 `deadline_ms` 内获得确认的任务会以 `the confirmation did not come within <N> ms: the goal never ran` 失败。TTL 到期时，任务以通用过期错误失败，端点向提供者发送取消请求，[调用记录](#the-call-record)将该任务记为 `failed`。所有任务在结束后还会继续保留一个 TTL 时长供客户端读取。
 
 对于未声明任务扩展的客户端，目标直接在单次调用内运行：
 
@@ -834,4 +834,4 @@ MCP 服务器是其所有工具目标的实际发送方：提供者看到的是�
 - MCP 端点**不是**通往消息层的通用网桥。它既不能透传任意消息，也不能访问暴露配置未选中的内部成员（例如运行栈中包含 `finish_session`，但暴露配置不会对外发布它）。
 - 目录中严格只包含选定的成员。`tools/list` 和 `resources/list` 仅返回目录内容，端点会直接拒绝任何未知名称。
 - 同一进程托管的多个端点彼此完全隔离：名称、订阅和任务句柄仅归属于创建它们的那个端点。
-- 端点默认只绑定在 `127.0.0.1`，除非你刻意配置网络转发，否则无法从其他机器访问。
+- 端点只绑定到 `127.0.0.1`，除非你刻意配置网络访问，否则无法从其他机器访问。

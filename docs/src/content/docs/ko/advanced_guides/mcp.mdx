@@ -11,7 +11,7 @@ import mcpLauncher from '../../guides/snippets/launchers/mcp_camera_and_recordin
 import frameworkControlsExposure from '../../guides/snippets/exposures/framework_controls.json5?raw';
 import frameworkControlsLauncher from '../../guides/snippets/launchers/mcp_framework_controls.json5?raw';
 
-**MCP 익스포저(MCP exposure)**는 실행 중인 Peppy 스택에서 선택한 부분을 [Model Context Protocol](https://modelcontextprotocol.io) 클라이언트에 공개합니다. 클라이언트는 단일 HTTP 엔드포인트를 통해 카메라 이미지를 읽고, 카메라로 화면을 확인하며, 서비스를 호출하고, 장시간 실행되는 액션을 구동할 수 있습니다. 클라이언트에는 Peppy 세션이나 메시징 계층 접근 권한이 필요 없으며, 시스템이 Peppy를 사용한다는 사실조차 알 필요가 없습니다.
+**MCP 익스포저**(MCP exposure)는 실행 중인 Peppy 스택에서 선택한 부분을 [Model Context Protocol](https://modelcontextprotocol.io) 클라이언트에 공개합니다. 클라이언트는 단일 HTTP 엔드포인트를 통해 카메라 이미지를 읽고, 카메라로 화면을 확인하며, 서비스를 호출하고, 장시간 실행되는 액션을 구동할 수 있습니다. 클라이언트에는 Peppy 세션이나 메시징 계층 접근 권한이 필요 없으며, 시스템이 Peppy를 사용한다는 사실조차 알 필요가 없습니다.
 
 익스포저는 허용 목록(allowlist)입니다. 하나의 문서에 게시할 컨트랙트 멤버를 선택하고, 각 멤버에 안정적인 공개 이름, 설명, 운영 정책을 지정합니다. 런처가 제공할 익스포저를 지정하면 데몬이 `peppy` 바이너리에 내장된 MCP 서버를 실행합니다(단일 프로세스, 단일 루프백 포트, 익스포저당 하나의 엔드포인트). 별도의 코드 생성이나 빌드는 필요하지 않습니다. **이름을 지정하지 않은 항목은 엔드포인트를 통해 절대 접근할 수 없습니다.** 클라이언트가 이름을 추측하거나 내부 이름을 알고 있어도 마찬가지입니다. 기저 스택에 더 많은 멤버가 있더라도 클라이언트에게는 선택한 멤버만 보입니다.
 
@@ -123,7 +123,7 @@ import frameworkControlsLauncher from '../../guides/snippets/launchers/mcp_frame
 
 ### 타겟은 인스턴스가 아닌 논리적 역할입니다 [#targets-are-logical-not-instances]
 
-`targets` 아래의 각 키는 실행 중인 노드가 아니라 **역할(role)**을 이름 짓습니다. 타겟은 정확히 하나의 소스, 즉 컨트랙트 멤버를 위한 `contract` 또는 [데몬 인터페이스](#daemon-targets) 멤버를 위한 `daemon`을 지정합니다. 서버의 매니페스트는 각 컨트랙트 타겟마다 타겟 이름을 `link_id`로 갖는 `depends_on.contracts` 슬롯을 하나씩 선언하며, 런처가 [배포 시점](#deploy-it)에 해당 슬롯을 실행 중인 인스턴스에 연결합니다. 따라서 같은 익스포저를 수정 없이 시뮬레이션 카메라에도, 실제 카메라에도 그대로 사용할 수 있습니다. 타겟 이름은 슬롯의 `link_id`가 되므로 노드 이름 규칙을 따릅니다.
+`targets` 아래의 각 키는 실행 중인 노드가 아니라 **역할**(role)을 이름 짓습니다. 타겟은 정확히 하나의 소스, 즉 컨트랙트 멤버를 위한 `contract` 또는 [데몬 인터페이스](#daemon-targets) 멤버를 위한 `daemon`을 지정합니다. 서버의 매니페스트는 각 컨트랙트 타겟마다 타겟 이름을 `link_id`로 갖는 `depends_on.contracts` 슬롯을 하나씩 선언하며, 런처가 [배포 시점](#deploy-it)에 해당 슬롯을 실행 중인 인스턴스에 연결합니다. 따라서 같은 익스포저를 수정 없이 시뮬레이션 카메라에도, 실제 카메라에도 그대로 사용할 수 있습니다. 타겟 이름은 슬롯의 `link_id`가 되므로 노드 이름 규칙을 따릅니다.
 
 각 타겟은 최소 하나 이상의 멤버를 선택해야 하며, 익스포저는 최소 하나 이상의 타겟을 선언해야 합니다.
 
@@ -157,7 +157,7 @@ import frameworkControlsLauncher from '../../guides/snippets/launchers/mcp_frame
 | 인터페이스 | 멤버 | 용도 |
 | --- | --- | --- |
 | `robot_membership:v1` | `list`(서비스), `join` / `remove`(액션) | 페더레이션된 머신들 사이에서 허용된 옵션/기능 범위 내의 로봇 [복사본](/ko/guides/launch_files/#copies)을 조회, 추가, 제거합니다. |
-| `robot_leases:v1` | `list`, `contract`, `take`, `release`, `offer`, `open`, `close`, `check_move`, `halt`, `clear_halt`(서비스); `changes`, `lease`(액션) | 플리트를 조회하고, 로봇 리스를 관리하며, 이동 권한을 확인하고, 스택을 정지합니다([로봇 리스와 정지](/ko/advanced_guides/fleet/)). |
+| `robot_leases:v1` | `list`, `contract`, `take`, `release`, `offer`, `open`, `close`, `take_over`, `end_take_over`, `check_move`, `halt`, `clear_halt`(서비스); `changes`, `lease`(액션) | 플리트를 조회하고, 로봇 리스를 관리하며, 이동 권한을 확인하고, 스택을 정지합니다([로봇 리스와 정지](/ko/advanced_guides/fleet/)). |
 
 모든 MCP 서버는 [`moves_robot`](#members-that-move-a-robot) 규칙을 강제하기 위해 `robot_leases:v1` 슬롯을 자동으로 받습니다(익스포저가 이미 선언하지 않았다면 이름은 `fleet`이 되므로 `fleet`은 이 인터페이스용으로 예약되어 있습니다). 모든 데몬 호출은 검증된 서명 발신자를 기준으로 인가됩니다([데몬 호출 발신자](/ko/advanced_guides/call_senders/)).
 
@@ -254,8 +254,8 @@ representation: {
 
 표현이 적용된 스냅샷은 두 부분으로 나뉘며, 읽기 요청은 각각을 독립 콘텐츠로 제공합니다.
 
-- **문서(document)**는 `fields.data`가 가리키는 멤버를 제외한 JSON 메시지입니다. 트랜스코딩 후에는 게시된 이미지의 인코딩 라벨과 크기를 담고, `png`에서는 그려진 그리드의 열 수, 행 수, 셀 크기를 담습니다.
-- **블롭(blob)**은 표현에 지정된 코덱의 이미지이며, 해당 코덱의 MIME 타입으로 제공됩니다.
+- **문서**(document)는 `fields.data`가 가리키는 멤버를 제외한 JSON 메시지입니다. 트랜스코딩 후에는 게시된 이미지의 인코딩 라벨과 크기를 담고, `png`에서는 그려진 그리드의 열 수, 행 수, 셀 크기를 담습니다.
+- **블롭**(blob)은 표현에 지정된 코덱의 이미지이며, 해당 코덱의 MIME 타입으로 제공됩니다.
 
 | `representation.image` | 블롭 MIME 타입 |
 | --- | --- |
@@ -348,8 +348,8 @@ picture: {
 
 액션은 `deadline_ms`와 `progress_timeout_ms` 중 정확히 하나만 선언해야 합니다.
 
-- **`deadline_ms`**는 전체 실행 시간에 상한을 둡니다. 피드백이 와도 연장되지 않습니다. 시간이 만료되면 호출이나 태스크가 제한 시간 메시지와 함께 실패하고 엔드포인트가 프로바이더의 목표를 취소합니다.
-- **`progress_timeout_ms`**는 진행 신호 사이의 침묵 시간에 상한을 둡니다(느린 다운로드 등 외부 요인에 따라 실행 시간이 달라질 때 유용합니다). 목표 수락, 모든 피드백 메시지(디코딩에 실패해 로그에 기록되고 클라이언트에 숨겨진 피드백 포함), 그리고 피드백 스트림 종료가 각각 이 시간 창을 초기화합니다. 스트림 종료 후 최종 결과를 읽을 때는 머신 클록 기준으로 한 번의 시간 창이 주어집니다. 시간 창이 침묵 속에 만료되면 호출이나 태스크가 `no progress within <N> ms; the endpoint stopped following the goal and cancelled it` 메시지와 함께 실패하고 목표를 취소합니다.
+- **`deadline_ms`**: 전체 실행 시간에 상한을 둡니다. 피드백이 와도 연장되지 않습니다. 시간이 만료되면 호출이나 태스크가 제한 시간 메시지와 함께 실패하고 엔드포인트가 프로바이더의 목표를 취소합니다.
+- **`progress_timeout_ms`**: 진행 신호 사이의 침묵 시간에 상한을 둡니다(느린 다운로드 등 외부 요인에 따라 실행 시간이 달라질 때 유용합니다). 목표 수락, 모든 피드백 메시지(디코딩에 실패해 로그에 기록되고 클라이언트에 숨겨진 피드백 포함), 그리고 피드백 스트림 종료가 각각 이 시간 창을 초기화합니다. 스트림 종료 후 최종 결과를 읽을 때는 머신 클록 기준으로 한 번의 시간 창이 주어집니다. 시간 창이 침묵 속에 만료되면 호출이나 태스크가 `no progress within <N> ms; the endpoint stopped following the goal and cancelled it` 메시지와 함께 실패하고 목표를 취소합니다.
 
 두 제한 모두 프로바이더가 목표를 수락하기까지의 초기 대기 시간(머신 클록 기준 `deadline_ms` 또는 `progress_timeout_ms` 1회 창)에도 적용됩니다. 이 대기가 만료되면 호출이 실패하며, 엔드포인트는 프로바이더가 이미 목표를 인지한 경우에만 취소를 보냅니다.
 
@@ -532,7 +532,7 @@ Launch completed successfully
 
 ### 로봇별 서피스 [#per-robot-surfaces]
 
-`robots`를 선언한 익스포저는 **로봇별 서피스(per-robot surface)**입니다. 모델이 다르더라도 스택의 모든 로봇을 하나의 엔드포인트로 통합 제공하며 모든 호출이 대상 로봇을 지정합니다. 타겟은 로봇이 제공할 수 있는 컨트랙트들이며, 스택의 각 로봇은 자신의 인스턴스가 구현하는 타겟, 또는 스택 인스턴스가 그 로봇을 위해 제공하는 [명명된 엔드포인트](/ko/advanced_guides/named_endpoints/#the-parts-of-a-robot)에서 구현하는 타겟을 채웁니다.
+`robots`를 선언한 익스포저는 **로봇별 서피스**(per-robot surface)입니다. 모델이 다르더라도 스택의 모든 로봇을 하나의 엔드포인트로 통합 제공하며 모든 호출이 대상 로봇을 지정합니다. 타겟은 로봇이 제공할 수 있는 컨트랙트들이며, 스택의 각 로봇은 자신의 인스턴스가 구현하는 타겟, 또는 스택 인스턴스가 그 로봇을 위해 제공하는 [명명된 엔드포인트](/ko/advanced_guides/named_endpoints/#the-parts-of-a-robot)에서 구현하는 타겟을 채웁니다.
 
 ```json5
 {

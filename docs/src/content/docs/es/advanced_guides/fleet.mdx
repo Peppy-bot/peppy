@@ -10,6 +10,7 @@ La **flota** es el conjunto de robots gestionados por el daemon coordinador de u
 El daemon coordinador ofrece la gestión de la flota a través de la interfaz de daemon integrada `robot_leases:v1`, que proporciona:
 - **Listado de la flota** (`list`, `contract`): descubre los robots en ejecución, sus instancias y sus contratos fijados.
 - **Concesiones** (`lease`, `take`, `release`, `offer`, `open`, `close`): otorga a un cliente permiso exclusivo para mover un robot.
+- **Tomas de control** (`take_over`, `end_take_over`): permiten que una sola persona a la vez controle un robot cuya concesión otro cliente mantiene abierta.
 - **Verificaciones de movimiento** (`check_move`): comprueba si un invocador tiene permiso para ejecutar una orden de movimiento.
 - **Detención** (`halt`, `clear_halt`): revoca inmediatamente todas las concesiones y bloquea las llamadas de movimiento en toda la pila.
 - **Flujo de cambios** (`changes`): flujo ordenado en tiempo real de las transiciones de estado de la flota.
@@ -18,7 +19,7 @@ El daemon coordinador ofrece la gestión de la flota a través de la interfaz de
 | --- | --- |
 | Servidor MCP integrado | Llama a `check_move` antes de invocar cualquier herramienta `moves_robot` y observa `changes` para cancelar objetivos activos en caso de detención ([Miembros que mueven un robot](/es/advanced_guides/mcp/#members-that-move-a-robot)). |
 | `peppy node call` | Misma verificación y seguimiento de detención que MCP, actuando directamente para el operador ([Llamar a una instancia en ejecución](/es/advanced_guides/calling_instances/)). |
-| Nodo titular de concesión (`depends_on.daemon`) | Ejecuta `lease`, `take`/`release`/`offer`/`open`/`close` dentro del alcance de su lanzador, además de `changes` y `check_move` ([Destinos de daemon](/es/advanced_guides/core_node_functions/#daemon-targets)). |
+| Nodo titular de concesión (`depends_on.daemon`) | Ejecuta `lease`, `take`/`release`/`offer`/`open`/`close`/`take_over`/`end_take_over` dentro del alcance de su lanzador, además de `changes` y `check_move` ([Destinos de daemon](/es/advanced_guides/core_node_functions/#daemon-targets)). |
 | Un nodo propio del robot (`depends_on.daemon` en un nodo dentro de una copia, como su backbone) | Sigue `changes` sin alcance, en la máquina del robot, y lee cada `halt_start` y `halt_end` ([`daemon_scopes`](/es/guides/launch_files/#daemon_scopes-optional)). Peppy no impone nada al robot: el nodo decide qué hace su robot durante una detención. En una máquina distinta al coordinador, el nodo sigue al daemon coordinador del arranque que lo inició: tras reiniciar ese daemon, el nodo vuelve a seguirlo en cuanto `peppy stack launch LAUNCHER --join OPTION:NAME@CORE_NODE` (o `--place NAME@CORE_NODE` para una copia listada por el lanzador) reemplaza la pila de su máquina. |
 | CLI `peppy stack` | Lista copias y concesiones, detiene la pila y levanta una detención ([La línea de comandos](#the-command-line)). |
 
@@ -63,10 +64,30 @@ Solo los nodos a los que se les haya otorgado `lease` en su alcance de `robot_le
 - **`release(robot)`**: libera tu concesión. Si recibiste la concesión mediante `offer`, la propiedad regresa automáticamente al `giver` original.
 - **`offer(robots, receiver)`**: ofrece concesiones que tomaste tú mismo a otra instancia del lanzamiento (las concesiones transferidas no pueden volver a ofrecerse). El `receiver` asume la propiedad de forma atómica al llamar a `take`. Las ofertas terminan automáticamente al aceptar con `take`, liberar, volver a ofrecer a otro receptor o si cualquiera de los dos lados se desconecta.
 - **`open(robot)` / `close(robot)`**: permite temporalmente que cualquier cliente mueva tu robot en concesión mientras conservas la concesión (`close` restablece la exclusividad).
+- **`take_over(robot, name, number)` / `end_take_over(robot, number)`**: reclama un robot cuya concesión otro cliente mantiene abierta, para la persona que lo controla a través de ti ([Tomas de control](#take-overs)).
 
 **Duración de la concesión:** las concesiones finalizan con `release`, `halt`, salida del proceso, fin del objetivo `lease`, un nuevo lanzamiento o `peppy stack reset` (las concesiones transferidas regresan a su `giver` si sigue activo). Los reinicios nunca conservan concesiones. Una concesión *sí* sobrevive si su robot se elimina de la pila hasta que se libere.
 
 **Efecto en `join` y `remove`:** incorporar bajo el nombre de un robot con concesión o eliminar un robot en concesión de otro cliente se rechaza con `leased` (solo el titular, o el `giver` original de una concesión transferida, puede eliminarlo). Un titular de concesión que incorpora un robot mediante `robot_membership:v1` adquiere automáticamente su concesión (y no puede incorporarlo durante una detención).
+
+### Tomas de control [#take-overs]
+
+Mientras una concesión está abierta, cualquier cliente puede mover el robot. Un nodo a través del cual una persona lo controla, como un visor o un sistema de seguimiento de manos, llama primero a `take_over`, de modo que una sola persona a la vez controla el robot. El daemon decide y registra la toma de control en un solo paso: cuando dos nodos la solicitan en el mismo momento, exactamente uno de ellos obtiene el robot.
+
+| Estado de la flota | Resultado de `take_over` |
+| --- | --- |
+| Concesión que otro cliente mantiene abierta, robot sin toma de control | Concedido. |
+| Robot bajo tu toma de control | Concedido con el nuevo `number`. |
+| Robot bajo la toma de control de otro cliente | Rechazado con `taken_over` (nombra al cliente y el `name` de su toma de control). |
+| Concesión de otro cliente y cerrada | Rechazado con `leased`. |
+| El robot no tiene concesión o la tienes tú | Rechazado con `precondition_failed`: llama a `take` para un robot sin concesión y controla directamente el robot que tienes en concesión. |
+| La pila está detenida | Rechazado con `halted`. |
+
+- **Número**: cada proceso cuenta sus tomas de control de un robot a partir de 1. `end_take_over(robot, number)` finaliza esa toma de control y todas las anteriores, y el daemon rechaza una solicitud de una toma de control finalizada que llegue después de su fin. Así, un nodo que no recibe respuesta a `take_over` llama a `end_take_over` con el mismo número y tiene la certeza de que no retiene nada.
+- **Duración**: una toma de control finaliza con `end_take_over`, con `close`, cuando la concesión termina o cambia de titular, y cuando termina el objetivo `lease` o el proceso del nodo.
+- **Alcance efectivo**: una toma de control vincula únicamente a los nodos que llaman a `take_over`. El titular conserva su concesión, y `check_move` permite a todos los clientes cuando la concesión está abierta.
+
+Solicita la toma de control antes del primer cambio en el robot (antes de su acceso de escritura y antes de su `robot_stop`) y finalízala cuando hayas soltado todo lo que retenías en él.
 
 ## La detención [#the-halt]
 
@@ -93,7 +114,7 @@ El daemon aplica el control de acceso según el remitente verificado de cada lla
 
 - **CLI**: acceso sin restricciones de alcance a todos los miembros de `robot_leases:v1` y a todos los servicios directos del daemon.
 - **Lecturas abiertas a todo remitente**: `list`, `contract`, `check_move` y `changes` responden a cualquier invocador, con o sin alcance: incluidos un nodo de una copia, un servidor MCP y un nodo iniciado con `peppy node run`. Así, todo remitente lee el listado completo, con los `documents` de contrato fijados de las opciones y características que ofrece un alcance del lanzamiento, y, a través de `contract`, cada documento de contrato que fija un nodo de la pila del daemon.
-- **Escrituras con alcance**: una instancia de lanzamiento llama a `lease` (con `take`, `release`, `offer`, `open` y `close`), `halt` y `clear_halt` solo según lo que otorgue su [`daemon_scopes`](/es/advanced_guides/core_node_functions/#scoping-a-daemon-target) (en instancias remotas solo cuando el lanzamiento las ubica allí). Dicho alcance se rechaza en una instancia de una copia.
+- **Escrituras con alcance**: una instancia de lanzamiento llama a `lease` (con `take`, `release`, `offer`, `open`, `close`, `take_over` y `end_take_over`), `halt` y `clear_halt` solo según lo que otorgue su [`daemon_scopes`](/es/advanced_guides/core_node_functions/#scoping-a-daemon-target) (en instancias remotas solo cuando el lanzamiento las ubica allí). Dicho alcance se rechaza en una instancia de una copia.
 - **Sin llamadas directas de mutación desde nodos**: las instancias no pueden llamar a acciones o servicios directos del daemon que muten estado (launch, join, remove, build, run, reset, stop, edición de repositorios); se rechazan con `rejected`. Los nodos conservan acceso a los servicios de solo lectura y de tiempo de ejecución (clock, datastore, health, info, stack list, node info, instance documents, repo list).
 
 ## Federación [#federation]

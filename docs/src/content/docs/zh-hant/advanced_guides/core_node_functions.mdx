@@ -220,7 +220,7 @@ Rust 與 Python 存取節點圖的方式有所不同：
 
 ## 守護程式目標 [#daemon-targets]
 
-節點可透過其資訊清單中的**守護程式目標（daemon target）**來呼叫**守護程式介面**，這類介面由 Peppy 守護程式直接提供，不由任何一般節點實作。守護程式介面是採用契約格式並直接編譯進 `peppy` 的文件；完整清單請參閱[Peppy 提供的介面](/zh-hant/advanced_guides/mcp/#the-interfaces-peppy-serves)。舉例來說，`robot_leases:v1` 提供機隊清單、機器人租約以及堆疊停機功能（參閱[機器人租約與停機機制](/zh-hant/advanced_guides/fleet/)）。
+節點可透過其資訊清單中的**守護程式目標**（daemon target）來呼叫**守護程式介面**，這類介面由 Peppy 守護程式直接提供，不由任何一般節點實作。守護程式介面是採用契約格式並直接編譯進 `peppy` 的文件；完整清單請參閱[Peppy 提供的介面](/zh-hant/advanced_guides/mcp/#the-interfaces-peppy-serves)。舉例來說，`robot_leases:v1` 提供機隊清單、機器人租約以及堆疊停機功能（參閱[機器人租約與停機機制](/zh-hant/advanced_guides/fleet/)）。
 
 ### 宣告守護程式目標 [#declaring-a-daemon-target]
 
@@ -375,7 +375,7 @@ Rust 與 Python 存取節點圖的方式有所不同：
 
 ### 設定守護程式目標的權限範圍 [#scoping-a-daemon-target]
 
-啟動器會透過 [`daemon_scopes`](/zh-hant/guides/launch_files/#daemon_scopes-optional)（以 `link_id` 為鍵）或 `set_daemon_scopes` 調整項目，為每個守護程式目標授與權限。傳入 `{ vacant: "<reason>" }` 會使該目標維持空缺未授權狀態：守護程式會拒絕其用戶端所有需要權限範圍的呼叫。在 `robot_leases:v1` 中，讀取機隊用的成員（`list`、`contract`、`check_move` 與 `changes`）不需要權限範圍：它們會回應任何發送端，因此追蹤 `changes` 的節點即使在目標為空缺狀態下仍可讀取機隊資訊。針對 `robot_leases:v1`，`members` 可填入一個以上不重複的值，範圍為 `list`、`contract`、`changes`、`lease`、`check_move`、`halt` 與 `clear_halt`（`lease` 會自動包含 `take`、`release`、`offer`、`open` 與 `close`）：
+啟動器會透過 [`daemon_scopes`](/zh-hant/guides/launch_files/#daemon_scopes-optional)（以 `link_id` 為鍵）或 `set_daemon_scopes` 調整項目，為每個守護程式目標授與權限。傳入 `{ vacant: "<reason>" }` 會使該目標維持空缺未授權狀態：守護程式會拒絕其用戶端所有需要權限範圍的呼叫。在 `robot_leases:v1` 中，讀取機隊用的成員（`list`、`contract`、`check_move` 與 `changes`）不需要權限範圍：它們會回應任何發送端，因此追蹤 `changes` 的節點即使在目標為空缺狀態下仍可讀取機隊資訊。針對 `robot_leases:v1`，`members` 可填入一個以上不重複的值，範圍為 `list`、`contract`、`changes`、`lease`、`check_move`、`halt` 與 `clear_halt`（`lease` 會自動包含 `take`、`release`、`offer`、`open`、`close`、`take_over` 與 `end_take_over`）：
 
 ```json5 title="peppy_launcher.json5"
 {

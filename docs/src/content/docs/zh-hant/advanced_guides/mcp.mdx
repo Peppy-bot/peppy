@@ -157,7 +157,7 @@ import frameworkControlsLauncher from '../../guides/snippets/launchers/mcp_frame
 | 介面 | 成員 | 用途 |
 | --- | --- | --- |
 | `robot_membership:v1` | `list`（服務）、`join` / `remove`（動作） | 在允許的選項與功能範圍內，跨聯邦機器列出、加入與移除機器人[副本](/zh-hant/guides/launch_files/#copies)。 |
-| `robot_leases:v1` | `list`、`contract`、`take`、`release`、`offer`、`open`、`close`、`check_move`、`halt`、`clear_halt`（服務）；`changes`、`lease`（動作） | 檢視機群狀態、管理機器人租約、檢查移動權限，以及緊急停止堆疊（請參閱[機器人租約與停機](/zh-hant/advanced_guides/fleet/)）。 |
+| `robot_leases:v1` | `list`、`contract`、`take`、`release`、`offer`、`open`、`close`、`take_over`、`end_take_over`、`check_move`、`halt`、`clear_halt`（服務）；`changes`、`lease`（動作） | 檢視機群狀態、管理機器人租約、檢查移動權限，以及緊急停止堆疊（請參閱[機器人租約與停機](/zh-hant/advanced_guides/fleet/)）。 |
 
 每個 MCP 伺服器都會自動取得一個 `robot_leases:v1` 插槽（除非公開定義已自行宣告，否則命名為 `fleet`，因此 `fleet` 為該介面的保留名稱），用來強制執行 [`moves_robot`](#members-that-move-a-robot) 規則。所有常駐程式呼叫皆會針對經驗證的簽章發送者進行授權檢查（請參閱[常駐程式呼叫的發送者](/zh-hant/advanced_guides/call_senders/)）。
 
@@ -175,7 +175,7 @@ import frameworkControlsLauncher from '../../guides/snippets/launchers/mcp_frame
 
 <Code code={frameworkControlsLauncher} lang="json5" title="launchers/mcp_framework_controls.json5" />
 
-- **`options`**：非空的唯一副本軸線選項清單，每項包含 `model`（型號 ID，例如 `openarm_v2`）、`description`（最多 200 字元）、選填的 `features`（1 至 6 項，拒絕 `features: []`，每個選項內的名稱與軸線須唯一，每項將 `feature` 對應至 `{ axis, option, description }`），以及選填的 `capabilities`（非空 JSON 物件，序列化上限 16 KB，巢狀層數上限 8 層）。
+- **`options`**：非空的唯一副本軸線選項清單，每項包含 `model`（型號 ID，例如 `openarm_v2`）、`description`（最多 200 字元）、選填的 `features`（1 至 6 項，拒絕 `features: []`，每個選項內的名稱與軸線須唯一，每項將 `feature` 對應至 `{ axis, option, description }`），以及選填的 `capabilities`（記載能力中繼資料的非空 JSON 物件，序列化上限 16 KB，巢狀層數上限 8 層）。
 - **`max_copies`**：介於 `1` 至 `65535` 的整數，限制這些選項同時存在的副本總數上限。
 
 在啟動以及執行 [`peppy stack resolve`](/zh-hant/guides/launch_files/#auditing-a-composed-launch) 時，Peppy 會分三個關卡驗證此範圍：
@@ -834,4 +834,4 @@ MCP 伺服器是其工具所發目標的實際發送者：提供者看到的是�
 - MCP 端點**不是**訊息傳遞層的橋接器。它無法透傳任意訊息，也無法存取公開定義未挑選的內部成員（例如執行中堆疊雖有 `finish_session`，但公開定義並未發佈它）。
 - 目錄中只包含被挑選出來的成員。`tools/list` 與 `resources/list` 僅回傳目錄內的項目，端點會拒絕任何未知名稱。
 - 單一程序同時提供的多個端點彼此完全隔離。名稱、訂閱或任務控制代碼僅屬於建立它們的那個端點。
-- 端點預設僅繫結於 `127.0.0.1`。除非你刻意設定網路存取，否則其他機器無法連線。
+- 端點僅繫結於 `127.0.0.1`。除非你刻意設定網路存取，否則其他機器無法連線。

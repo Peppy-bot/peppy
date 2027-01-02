@@ -10,6 +10,7 @@ La **flotte** est l'ensemble des robots gérés par le démon coordinateur d'une
 Le démon coordinateur assure la gestion de la flotte par l'interface démon intégrée `robot_leases:v1`, qui fournit :
 - **Liste de la flotte** (`list`, `contract`) : découvrir les robots en cours d'exécution, leurs instances et leurs contrats épinglés.
 - **Baux** (`lease`, `take`, `release`, `offer`, `open`, `close`) : accorder à un client l'autorisation exclusive de déplacer un robot.
+- **Prises de contrôle** (`take_over`, `end_take_over`) : permettre à une seule personne à la fois de piloter un robot dont un autre client maintient le bail ouvert.
 - **Vérification de mouvement** (`check_move`) : vérifier si un appelant est autorisé à exécuter une commande de mouvement.
 - **Arrêt** (`halt`, `clear_halt`) : révoquer immédiatement tous les baux et bloquer les appels de mouvement sur toute la stack.
 - **Flux de changements** (`changes`) : flux ordonné en temps réel des transitions d'état de la flotte.
@@ -18,7 +19,7 @@ Le démon coordinateur assure la gestion de la flotte par l'interface démon int
 | --- | --- |
 | Serveur MCP intégré | Appelle `check_move` avant d'invoquer tout outil `moves_robot` et observe `changes` pour annuler les objectifs actifs lors d'un arrêt ([Membres qui déplacent un robot](/fr/advanced_guides/mcp/#members-that-move-a-robot)). |
 | `peppy node call` | Même vérification et même suivi d'arrêt que MCP, agissant directement pour l'opérateur ([Appeler une instance en cours d'exécution](/fr/advanced_guides/calling_instances/)). |
-| Nœud détenteur de bail (`depends_on.daemon`) | Exécute `lease`, `take`/`release`/`offer`/`open`/`close` dans les limites de la portée accordée par son lanceur, ainsi que `changes` et `check_move` ([Cibles démon](/fr/advanced_guides/core_node_functions/#daemon-targets)). |
+| Nœud détenteur de bail (`depends_on.daemon`) | Exécute `lease`, `take`/`release`/`offer`/`open`/`close`/`take_over`/`end_take_over` dans les limites de la portée accordée par son lanceur, ainsi que `changes` et `check_move` ([Cibles démon](/fr/advanced_guides/core_node_functions/#daemon-targets)). |
 | Nœud propre à un robot (`depends_on.daemon` sur un nœud au sein d'une copie, tel que son backbone) | Suit `changes` sans portée, sur la machine du robot, et lit chaque `halt_start` et `halt_end` ([`daemon_scopes`](/fr/guides/launch_files/#daemon_scopes-optional)). Peppy n'impose rien au robot : c'est le nœud qui décide du comportement de son robot pendant un arrêt. Sur une machine autre que le coordinateur, le nœud suit le démon coordinateur du démarrage qui l'a lancé : après un redémarrage de ce démon, le nœud reprend le suivi dès que `peppy stack launch LAUNCHER --join OPTION:NAME@CORE_NODE` (ou `--place NAME@CORE_NODE` pour une copie listée par le lanceur) remplace la stack de sa machine. |
 | CLI `peppy stack` | Liste les copies et les baux, déclenche l'arrêt de la stack et le lève ([La ligne de commande](#the-command-line)). |
 
@@ -63,10 +64,30 @@ Seuls les nœuds disposant de `lease` dans leur portée `robot_leases` peuvent d
 - **`release(robot)`** : libère votre bail. Si vous avez reçu le bail via `offer`, la propriété revient automatiquement au `giver` d'origine.
 - **`offer(robots, receiver)`** : propose des baux que vous avez pris vous-même à une autre instance du lancement (un bail transféré ne peut pas être réoffert). Le `receiver` prend atomiquement la propriété en appelant `take`. Une offre prend fin automatiquement lors d'un `take`, d'un `release`, d'une nouvelle offre vers un autre destinataire ou si l'une des deux parties se déconnecte.
 - **`open(robot)` / `close(robot)`** : autorise temporairement tout client à déplacer votre robot sous bail tout en conservant le bail (`close` rétablit l'exclusivité).
+- **`take_over(robot, name, number)` / `end_take_over(robot, number)`** : réclame un robot dont un autre client maintient le bail ouvert, au profit de la personne qui le pilote par votre intermédiaire ([Prises de contrôle](#take-overs)).
 
 **Durée de vie d'un bail :** les baux prennent fin sur `release`, `halt`, fin du processus, fin de l'objectif `lease`, nouveau lancement ou `peppy stack reset` (les baux transférés reviennent à leur `giver` si ce dernier est toujours actif). Un redémarrage ne transfère jamais les baux. Un bail *survit* en revanche au retrait de son robot de la stack jusqu'à ce qu'il soit libéré.
 
 **Effet sur `join` et `remove` :** ajouter une copie sous le nom d'un robot déjà sous bail ou retirer un robot sous bail d'un autre client est refusé avec `leased` (seul le détenteur, ou le `giver` d'origine d'un bail transféré, peut le retirer). Un détenteur de bail qui ajoute un robot via `robot_membership:v1` en acquiert automatiquement le bail (et ne peut pas ajouter de robot pendant un arrêt).
+
+### Prises de contrôle [#take-overs]
+
+Tant qu'un bail est ouvert, tout client peut déplacer le robot. Un nœud par lequel une personne le pilote, tel qu'un casque ou un dispositif de suivi des mains, appelle d'abord `take_over`, de sorte qu'une seule personne à la fois pilote le robot. Le démon décide de la prise de contrôle et l'enregistre en une seule étape : lorsque deux nœuds la demandent au même moment, un seul d'entre eux obtient le robot.
+
+| État de la flotte | Résultat de `take_over` |
+| --- | --- |
+| Bail maintenu ouvert par un autre client, robot sans prise de contrôle | Accordé. |
+| Robot dont vous avez pris le contrôle | Accordé sous le nouveau `number`. |
+| Robot dont un autre client a pris le contrôle | Refusé avec `taken_over` (nomme le client et le `name` de sa prise de contrôle). |
+| Bail détenu par un autre client et fermé | Refusé avec `leased`. |
+| Le robot n'a aucun bail, ou vous le détenez | Refusé avec `precondition_failed` : appelez `take` pour un robot sans bail, et pilotez directement le robot dont vous détenez le bail. |
+| La stack est à l'arrêt | Refusé avec `halted`. |
+
+- **Numéro** : chaque processus compte ses prises de contrôle d'un robot à partir de 1. `end_take_over(robot, number)` met fin à cette prise de contrôle et à toutes celles qui la précèdent, et le démon refuse une demande de prise de contrôle déjà terminée qui arrive après sa fin. Ainsi, un nœud qui n'obtient pas de réponse à `take_over` appelle `end_take_over` avec le même numéro et a la certitude de ne rien détenir.
+- **Durée de vie** : une prise de contrôle prend fin sur `end_take_over`, sur `close`, lorsque le bail prend fin ou change de détenteur, et lorsque l'objectif `lease` ou le processus du nœud prend fin.
+- **Effet** : une prise de contrôle n'engage que les nœuds qui appellent `take_over`. Le détenteur conserve son bail, et `check_move` autorise tout client sur un bail ouvert.
+
+Faites la demande avant la première modification sur le robot (avant son accès en écriture et avant son `robot_stop`), et mettez fin à la prise de contrôle une fois que vous avez tout relâché sur celui-ci.
 
 ## L'arrêt [#the-halt]
 
@@ -93,7 +114,7 @@ Le démon applique le contrôle d'accès en fonction de l'émetteur vérifié de
 
 - **CLI** : accès sans restriction de portée à tous les membres de `robot_leases:v1` et à tous les services bruts du démon.
 - **Lectures ouvertes à tout émetteur** : `list`, `contract`, `check_move` et `changes` répondent à tout appelant, avec ou sans portée, y compris un nœud d'une copie, un serveur MCP et un nœud démarré par `peppy node run`. Ainsi, tout émetteur lit l'ensemble de la liste, y compris les `documents` de contrats épinglés des options et fonctionnalités qu'offre une portée du lancement, et, via `contract`, chaque document de contrat épinglé par un nœud de la stack du démon.
-- **Écritures soumises à portée** : une instance de lancement n'appelle `lease` (avec `take`, `release`, `offer`, `open` et `close`), `halt` et `clear_halt` que dans la mesure accordée par ses [`daemon_scopes`](/fr/advanced_guides/core_node_functions/#scoping-a-daemon-target) (les instances distantes uniquement lorsqu'elles y ont été placées par le lancement). Une telle portée est refusée sur une instance appartenant à une copie.
+- **Écritures soumises à portée** : une instance de lancement n'appelle `lease` (avec `take`, `release`, `offer`, `open`, `close`, `take_over` et `end_take_over`), `halt` et `clear_halt` que dans la mesure accordée par ses [`daemon_scopes`](/fr/advanced_guides/core_node_functions/#scoping-a-daemon-target) (les instances distantes uniquement lorsqu'elles y ont été placées par le lancement). Une telle portée est refusée sur une instance appartenant à une copie.
 - **Aucun appel brut de modification depuis les nœuds** : les instances ne peuvent pas appeler les actions et services bruts modifiant le démon (lancement, ajout, retrait, compilation, exécution, réinitialisation, arrêt, gestion des dépôts) ; ils sont refusés avec `rejected`. Les nœuds conservent l'accès aux services en lecture seule et d'exécution (horloge, datastore, santé, info, liste de stack, info de nœud, documents d'instance, liste de dépôts).
 
 ## Fédération [#federation]
