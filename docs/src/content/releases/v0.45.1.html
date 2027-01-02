@@ -1,0 +1,23 @@
+<entry>
+  <title>v0.45.1</title>
+  <id>https://docs.peppy.bot/releases/v0-45-1/</id>
+  <updated>2027-01-02T00:00:00Z</updated>
+
+  <summary>Nodes can now claim a robot whose lease is open, so only one person at a time drives it.</summary>
+
+  <content type="html">&lt;article&gt;
+  &lt;header&gt;
+    &lt;h1&gt;v0.45.1&lt;/h1&gt;
+    &lt;p&gt;&lt;em&gt;Nodes can now claim a robot whose lease is open, so only one person at a time drives it.&lt;/em&gt;&lt;/p&gt;
+    &lt;p&gt;&lt;small&gt;
+      Released on January 2, 2027
+    &lt;/small&gt;&lt;/p&gt;
+  &lt;/header&gt;
+&lt;ul&gt;
+&lt;li&gt;A node through which a person drives a robot can call &lt;code&gt;take_over&lt;/code&gt; on &lt;code&gt;robot_leases:v1&lt;/code&gt; while another client holds the lease open, and other nodes' take-overs are refused with &lt;code&gt;taken_over&lt;/code&gt;.&lt;/li&gt;
+&lt;li&gt;A node can call &lt;code&gt;end_take_over&lt;/code&gt; to let another node take the robot over; closing or ending the lease also ends the take-over.&lt;/li&gt;
+&lt;li&gt;Launchers that grant &lt;code&gt;lease&lt;/code&gt; in &lt;code&gt;daemon_scopes&lt;/code&gt; give nodes both new calls automatically, with no launcher change.&lt;/li&gt;
+&lt;li&gt;The fleet guide has a new "Take-overs" section that covers when a take-over is granted or refused, how long it lasts, and which clients it binds.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;/article&gt;</content>
+</entry>
