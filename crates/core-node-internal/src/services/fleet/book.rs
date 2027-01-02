@@ -9,6 +9,9 @@
 //! back to its giver instead, or ends when the giver is gone. No client
 //! takes the lease of a robot while a removal of it runs.
 //!
+//! While a lease is open, one client at a time takes its robot over, so one
+//! person drives the robot. A take-over ends with the open time of its lease.
+//!
 //! The book also holds the part of the fleet listing that the record of the
 //! launch gives ([`FleetBook::set_launch`]), so it gives the whole listing
 //! ([`FleetBook::listing`]). Each change counts one revision of the fleet,
@@ -114,6 +117,17 @@ struct Lease {
     received_from: Option<Giver>,
     /// The client that the holder offers the lease to.
     offer: Option<ClientRef>,
+    /// The client that took the robot over, while the lease is open.
+    take_over: Option<TakeOver>,
+}
+
+/// The take-over of a robot under its open lease.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TakeOver {
+    client: ClientRef,
+    name: String,
+    /// The number that the process of the client gave the take-over.
+    number: u64,
 }
 
 /// A client whose `lease` goal runs.
@@ -123,6 +137,10 @@ struct Holder {
     /// Cancelled when the book ends the goal: a goal of a later process of
     /// the same instance replaces it.
     ended: CancellationToken,
+    /// The greatest number of a take-over that the client ended, by robot. The
+    /// daemon can read a `take_over` after the `end_take_over` of the same
+    /// number, and refuses it.
+    ended_take_overs: BTreeMap<String, u64>,
 }
 
 /// What a `lease` goal reads while it runs: the events of its holder, and
@@ -440,6 +458,7 @@ impl FleetBook {
                 generation: generation.to_owned(),
                 events,
                 ended: ended.clone(),
+                ended_take_overs: BTreeMap::new(),
             },
         );
         Ok(HoldingGoal {
@@ -450,7 +469,8 @@ impl FleetBook {
 
     /// Ends the `lease` goal of `client` from the process of `generation`,
     /// when it is the goal that runs: each lease of the client ends, or goes
-    /// back to its giver, and each offer to it or from it ends.
+    /// back to its giver, and each offer to it or from it and each take-over
+    /// of it ends.
     pub(crate) fn end_holding(&mut self, client: &ClientRef, generation: &str, cause: &str) {
         let Some(holder) = self.holders.get(client) else {
             return;
@@ -470,6 +490,9 @@ impl FleetBook {
                 .leases
                 .get_mut(&robot)
                 .expect("the robot is in the book");
+            lease
+                .take_over
+                .take_if(|take_over| take_over.client == *client);
             if lease.offer.as_ref() == Some(client) {
                 lease.offer = None;
                 self.note(ChangeKind::OfferEnd, &robot);
@@ -526,6 +549,7 @@ impl FleetBook {
                 open: false,
                 received_from: None,
                 offer: None,
+                take_over: None,
             },
         );
         self.tell_holder_from(
@@ -559,8 +583,8 @@ impl FleetBook {
             return Ok(());
         }
         Err(Refusal::precondition(format!(
-            "{client} holds no lease goal: a client takes, offers, opens and closes leases while \
-             its `lease` goal runs"
+            "{client} holds no lease goal: a client takes, offers, opens and closes leases and \
+             takes robots over while its `lease` goal runs"
         )))
     }
 
@@ -641,6 +665,7 @@ impl FleetBook {
                     open: false,
                     received_from: None,
                     offer: None,
+                    take_over: None,
                 },
             );
             self.endings.remove(&(client.clone(), robot.to_owned()));
@@ -663,6 +688,7 @@ impl FleetBook {
                     name: giver_name,
                 }),
                 offer: None,
+                take_over: None,
             },
         );
         self.endings.remove(&(client.clone(), robot.to_owned()));
@@ -746,14 +772,100 @@ impl FleetBook {
         Ok(())
     }
 
-    /// `client` closes its lease of `robot`.
+    /// `client` closes its lease of `robot`, which ends the take-over of the
+    /// robot.
     pub(crate) fn close(&mut self, client: &ClientRef, robot: &str) -> Result<(), Refusal> {
         if !self.held(client, robot)?.open {
             return Ok(());
         }
-        self.leases.get_mut(robot).expect("the robot is held").open = false;
+        let lease = self.leases.get_mut(robot).expect("the robot is held");
+        lease.open = false;
+        lease.take_over = None;
         self.note(ChangeKind::LeaseClose, robot);
         Ok(())
+    }
+
+    /// `client` takes `robot` over under `name`, while another client holds
+    /// its lease open and no third client has the robot taken over. `number`
+    /// counts the take-overs of the robot by the process of the client.
+    pub(crate) fn take_over(
+        &mut self,
+        client: &ClientRef,
+        robot: &str,
+        name: &str,
+        number: u64,
+    ) -> Result<(), Refusal> {
+        self.holder_required(client)?;
+        self.not_halted(&format!("a take-over of robot `{robot}`"))?;
+        if number <= self.ended_take_over(client, robot) {
+            return Err(Refusal::precondition(format!(
+                "{client} ended its take-over {number} of robot `{robot}`"
+            )));
+        }
+        let Some(lease) = self
+            .leases
+            .get_mut(robot)
+            .filter(|lease| lease.holder != *client)
+        else {
+            return Err(Refusal::precondition(format!(
+                "no other client holds a lease of robot `{robot}`: {client} takes the lease, \
+                 not the robot over"
+            )));
+        };
+        if !lease.open {
+            return Err(Self::leased_by_another(robot, lease).into());
+        }
+        if let Some(running) = &lease.take_over
+            && running.client != *client
+        {
+            return Err(Refusal::robot_leases(
+                RobotLeasesFailureKind::TakenOver,
+                format!(
+                    "robot `{robot}` is taken over by {} under the name `{}`",
+                    running.client, running.name
+                ),
+            ));
+        }
+        let newest = lease
+            .take_over
+            .as_ref()
+            .map_or(number, |running| running.number.max(number));
+        lease.take_over = Some(TakeOver {
+            client: client.clone(),
+            name: name.to_owned(),
+            number: newest,
+        });
+        Ok(())
+    }
+
+    /// `client` ends its take-over `number` of `robot` and each one before
+    /// it, whether the daemon read their starts already or not.
+    pub(crate) fn end_take_over(
+        &mut self,
+        client: &ClientRef,
+        robot: &str,
+        number: u64,
+    ) -> Result<(), Refusal> {
+        self.holder_required(client)?;
+        let holder = self.holders.get_mut(client).expect("the goal runs");
+        let ended = holder.ended_take_overs.entry(robot.to_owned()).or_default();
+        *ended = number.max(*ended);
+        if let Some(lease) = self.leases.get_mut(robot) {
+            lease
+                .take_over
+                .take_if(|take_over| take_over.client == *client && take_over.number <= number);
+        }
+        Ok(())
+    }
+
+    /// The greatest number of a take-over of `robot` that `client` ended; 0
+    /// when it ended none.
+    fn ended_take_over(&self, client: &ClientRef, robot: &str) -> u64 {
+        self.holders
+            .get(client)
+            .and_then(|holder| holder.ended_take_overs.get(robot))
+            .copied()
+            .unwrap_or_default()
     }
 
     /// Whether `client` may move `robot`, the robot of the instance that it
@@ -862,6 +974,7 @@ impl FleetBook {
                 open: false,
                 received_from: None,
                 offer: None,
+                take_over: None,
             },
         );
         self.endings.remove(&(client.clone(), robot.to_owned()));
