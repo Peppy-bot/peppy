@@ -157,7 +157,7 @@ Nodes can also call daemon interfaces directly through `depends_on.daemon` ([Dae
 | Interface | Members | Purpose |
 | --- | --- | --- |
 | `robot_membership:v1` | `list` (service), `join` / `remove` (actions) | List, add, and remove robot [copies](/guides/launch_files/#copies) within the allowed options/features across federated machines. |
-| `robot_leases:v1` | `list`, `contract`, `take`, `release`, `offer`, `open`, `close`, `check_move`, `halt`, `clear_halt` (services); `changes`, `lease` (actions) | Inspect the fleet, manage robot leases, check motion permissions, and halt the stack ([Robot leases and the halt](/advanced_guides/fleet/)). |
+| `robot_leases:v1` | `list`, `contract`, `take`, `release`, `offer`, `open`, `close`, `take_over`, `end_take_over`, `check_move`, `halt`, `clear_halt` (services); `changes`, `lease` (actions) | Inspect the fleet, manage robot leases, check motion permissions, and halt the stack ([Robot leases and the halt](/advanced_guides/fleet/)). |
 
 Every MCP server automatically gets a `robot_leases:v1` slot (named `fleet` unless the exposure already declares one, so `fleet` is reserved for that interface) to enforce [`moves_robot`](#members-that-move-a-robot) rules. All daemon calls are authorized against the verified signed sender ([The senders of the calls to a daemon](/advanced_guides/call_senders/)).
 

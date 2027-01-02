@@ -204,6 +204,192 @@ fn an_open_lease_lets_any_client_move_and_a_transfer_closes_it() {
     assert!(book.move_refusal(&headset, Some("alpha")).is_some());
 }
 
+/// A book in which `director` holds the lease of `alpha` open, and `hands`
+/// and `headset` can take the robot over.
+fn book_with_an_open_lease() -> (FleetBook, BTreeMap<String, HoldingGoal>) {
+    let (mut book, goals) = book_with(&["director", "hands", "headset"]);
+    book.take(&client("director"), "alpha", "run").unwrap();
+    book.open(&client("director"), "alpha").unwrap();
+    (book, goals)
+}
+
+/// `instance` takes `alpha` over, as its take-over `number`.
+fn take_over(book: &mut FleetBook, instance: &str, number: u64) -> Result<(), Refusal> {
+    book.take_over(
+        &client(instance),
+        "alpha",
+        &format!("driven by {instance}"),
+        number,
+    )
+}
+
+#[test]
+fn one_client_at_a_time_takes_a_robot_over_and_the_refusal_names_it() {
+    for (first, second) in [("hands", "headset"), ("headset", "hands")] {
+        let (mut book, _goals) = book_with_an_open_lease();
+        take_over(&mut book, first, 1).expect("the first take-over");
+        let refusal = take_over(&mut book, second, 1).expect_err("the robot is taken over");
+        assert_eq!(
+            kind(&refusal),
+            RefusalKind::RobotLeases(RobotLeasesFailureKind::TakenOver)
+        );
+        assert!(
+            refusal.message.contains(&format!("`{first}` on `cn-one`"))
+                && refusal.message.contains(&format!("`driven by {first}`")),
+            "{}",
+            refusal.message
+        );
+        take_over(&mut book, first, 1).expect("the same take-over again changes nothing");
+
+        book.end_take_over(&client(second), "alpha", 1)
+            .expect("the end of a take-over that never started");
+        take_over(&mut book, second, 2).expect_err("the end of another client frees nothing");
+        book.end_take_over(&client(first), "alpha", 1).unwrap();
+        take_over(&mut book, second, 2).expect("the robot is free again");
+    }
+}
+
+#[test]
+fn a_take_over_changes_nothing_for_the_holder_and_for_every_other_client() {
+    let (mut book, _goals) = book_with_an_open_lease();
+    let mut follower = book.follow(&client("follower"), "1").changes;
+    let before = book.listing();
+    take_over(&mut book, "headset", 1).unwrap();
+    assert_eq!(book.listing(), before);
+    assert_eq!(changes(&mut follower), []);
+    for mover in ["director", "chat", "hands", "headset"] {
+        assert_eq!(
+            book.move_refusal(&client(mover), Some("alpha")),
+            None,
+            "{mover}"
+        );
+    }
+}
+
+#[test]
+fn a_take_over_needs_the_open_lease_of_another_client() {
+    let (mut book, _goals) = book_with(&["director", "headset"]);
+    let without_a_lease = take_over(&mut book, "headset", 1).expect_err("no lease");
+    assert_eq!(kind(&without_a_lease), RefusalKind::PreconditionFailed);
+
+    book.take(&client("director"), "alpha", "run").unwrap();
+    let closed = take_over(&mut book, "headset", 1).expect_err("the lease is closed");
+    assert_eq!(
+        kind(&closed),
+        RefusalKind::RobotLeases(RobotLeasesFailureKind::Leased)
+    );
+    assert!(closed.message.contains("`director`"), "{}", closed.message);
+
+    book.open(&client("director"), "alpha").unwrap();
+    let of_its_own = take_over(&mut book, "director", 1).expect_err("the holder itself");
+    assert_eq!(kind(&of_its_own), RefusalKind::PreconditionFailed);
+    let without_a_goal = take_over(&mut book, "chat", 1).expect_err("no lease goal");
+    assert_eq!(kind(&without_a_goal), RefusalKind::PreconditionFailed);
+
+    take_over(&mut book, "headset", 1).expect("each refusal left the robot free");
+}
+
+/// Each way in which a take-over ends with the open time of its lease.
+#[test]
+fn a_take_over_ends_when_its_lease_closes_ends_or_changes_holder() {
+    type End = fn(&mut FleetBook);
+    let ends: [(&str, End); 6] = [
+        ("closed", |book| {
+            book.close(&client("director"), "alpha").unwrap();
+        }),
+        ("released", |book| {
+            book.release(&client("director"), "alpha").unwrap();
+            book.take(&client("director"), "alpha", "run").unwrap();
+        }),
+        ("the holder is gone", |book| {
+            book.end_holding(&client("director"), "g1", "its process ended");
+            let _ = book.begin_holding(&client("director"), "g2").unwrap();
+            book.take(&client("director"), "alpha", "run").unwrap();
+        }),
+        ("halted", |book| {
+            book.halt("operator");
+            book.clear_halt();
+            book.take(&client("director"), "alpha", "run").unwrap();
+        }),
+        ("reset", |book| {
+            book.end_every_lease("the stack was reset");
+            book.take(&client("director"), "alpha", "run").unwrap();
+        }),
+        ("given and given back", |book| {
+            let _skill = book.begin_holding(&client("skill"), "g1").unwrap();
+            book.offer(&client("director"), &["alpha".to_owned()], &client("skill"))
+                .unwrap();
+            book.take(&client("skill"), "alpha", "grab").unwrap();
+            book.release(&client("skill"), "alpha").unwrap();
+        }),
+    ];
+    for (how, end) in ends {
+        let (mut book, _goals) = book_with_an_open_lease();
+        take_over(&mut book, "headset", 1).unwrap();
+        end(&mut book);
+        let refusal = take_over(&mut book, "headset", 1).expect_err(how);
+        assert_eq!(
+            kind(&refusal),
+            RefusalKind::RobotLeases(RobotLeasesFailureKind::Leased),
+            "{how}: the lease is not open"
+        );
+        book.open(&client("director"), "alpha").unwrap();
+        take_over(&mut book, "hands", 1).unwrap_or_else(|refusal| panic!("{how}: {refusal:?}"));
+    }
+}
+
+#[test]
+fn a_take_over_ends_when_its_client_is_gone() {
+    let (mut book, _goals) = book_with_an_open_lease();
+    take_over(&mut book, "headset", 7).unwrap();
+    book.end_take_over(&client("headset"), "alpha", 7).unwrap();
+    take_over(&mut book, "headset", 8).unwrap();
+    book.end_holding(&client("headset"), "g1", "its process ended");
+    take_over(&mut book, "hands", 1).expect("the robot is free");
+    assert_eq!(
+        holder_of(&book, "alpha").as_deref(),
+        Some("director"),
+        "the holder keeps its lease"
+    );
+    book.end_take_over(&client("headset"), "alpha", 8)
+        .expect_err("no lease goal of the client runs");
+
+    book.end_take_over(&client("hands"), "alpha", 1).unwrap();
+    let _next = book.begin_holding(&client("headset"), "g2").unwrap();
+    take_over(&mut book, "headset", 1).expect("a new process counts from 1");
+}
+
+/// The daemon can read the two requests of a client in either order, as each
+/// is its own call: an end holds for a start that the daemon reads later.
+#[test]
+fn a_start_that_the_daemon_reads_after_its_end_takes_nothing_over() {
+    let (mut book, _goals) = book_with_an_open_lease();
+    book.end_take_over(&client("headset"), "alpha", 1).unwrap();
+    let late = take_over(&mut book, "headset", 1).expect_err("ended already");
+    assert_eq!(kind(&late), RefusalKind::PreconditionFailed);
+    take_over(&mut book, "hands", 1).expect("the robot is free");
+    book.end_take_over(&client("hands"), "alpha", 1).unwrap();
+
+    take_over(&mut book, "headset", 3).unwrap();
+    take_over(&mut book, "headset", 2).expect("an older start leaves the newer one");
+    book.end_take_over(&client("headset"), "alpha", 2).unwrap();
+    take_over(&mut book, "hands", 2).expect_err("the end of an older one frees nothing");
+    book.end_take_over(&client("headset"), "alpha", 3).unwrap();
+    take_over(&mut book, "headset", 2).expect_err("an end holds for each one before it");
+    take_over(&mut book, "hands", 2).expect("the robot is free");
+}
+
+#[test]
+fn a_halt_refuses_a_take_over() {
+    let (mut book, _goals) = book_with_an_open_lease();
+    book.halt("operator");
+    let refusal = take_over(&mut book, "headset", 1).expect_err("halted");
+    assert_eq!(
+        kind(&refusal),
+        RefusalKind::RobotLeases(RobotLeasesFailureKind::Halted)
+    );
+}
+
 #[test]
 fn the_move_check_follows_the_leases_and_the_halt() {
     let (mut book, _goals) = book_with(&["director"]);

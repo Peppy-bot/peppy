@@ -13,7 +13,8 @@ use config::failure_kind::PeppyFailureKind;
 use config::runtime::EndpointRef;
 use daemon_config::daemon_interface::robot_leases::{
     ChangeKind, CheckMoveRequest, CheckMoveResponse, ContractRequest, ContractResponse,
-    FleetListing, MoveTarget, OfferRequest, RobotLeasesMember, RobotRequest, TakeRequest,
+    EndTakeOverRequest, FleetListing, MoveTarget, OfferRequest, RobotLeasesMember, RobotRequest,
+    TakeOverRequest, TakeRequest,
 };
 use daemon_config::daemon_interface::{DaemonInterface, DaemonScope};
 use peppylib::messaging::{
@@ -132,6 +133,23 @@ pub(super) async fn answer(
             ctx.slice_ownership
                 .fleet
                 .with(|book| book.close(&sender, &request.robot))
+                .map_err(Refusal::into_failure)?;
+            Ok(Payload::new())
+        }
+        RobotLeasesMember::TakeOver => {
+            let request: TakeOverRequest = ctx.decode(ROBOT_LEASES, name, Side::Request, &bytes)?;
+            ctx.slice_ownership
+                .fleet
+                .with(|book| book.take_over(&sender, &request.robot, &request.name, request.number))
+                .map_err(Refusal::into_failure)?;
+            Ok(Payload::new())
+        }
+        RobotLeasesMember::EndTakeOver => {
+            let request: EndTakeOverRequest =
+                ctx.decode(ROBOT_LEASES, name, Side::Request, &bytes)?;
+            ctx.slice_ownership
+                .fleet
+                .with(|book| book.end_take_over(&sender, &request.robot, request.number))
                 .map_err(Refusal::into_failure)?;
             Ok(Payload::new())
         }

@@ -177,7 +177,9 @@ impl Refusal {
             RefusalKind::RobotLeases(RobotLeasesFailureKind::Leased) => {
                 core_node_api::DaemonFailureKind::Leased
             }
-            RefusalKind::RobotLeases(RobotLeasesFailureKind::NotLeased)
+            RefusalKind::RobotLeases(
+                RobotLeasesFailureKind::NotLeased | RobotLeasesFailureKind::TakenOver,
+            )
             | RefusalKind::PreconditionFailed => PeppyFailureKind::PreconditionFailed.into(),
             RefusalKind::Rejected => PeppyFailureKind::Rejected.into(),
         };

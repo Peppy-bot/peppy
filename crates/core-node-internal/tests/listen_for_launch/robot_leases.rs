@@ -679,6 +679,112 @@ async fn a_lease_holder_takes_a_robot_and_the_moves_follow_its_lease() {
     assert_eq!(command_line.check_move(ALPHA_ARM).await, None);
 }
 
+/// Two lease holders ask at the same moment to take over a robot whose lease a
+/// third one holds open: the daemon gives the robot to exactly one, and names
+/// it to the other, until it ends its take-over or its `lease` goal ends.
+#[tokio::test]
+async fn one_of_two_lease_holders_takes_over_a_robot_whose_lease_is_open() {
+    const HANDS: &str = "hands_inst";
+    const HEADSET: &str = "headset_inst";
+    let scope = r#"{ members: ["lease"] }"#;
+    let started = start_core_node_with_mock_messenger().await;
+    let commanders = format!(
+        r#"{{ source: {{ name: "director", tag: "v1" }}, instances: [
+            {{ instance_id: "{HANDS}", daemon_scopes: {{ fleet: {scope} }} }},
+            {{ instance_id: "{HEADSET}", daemon_scopes: {{ fleet: {scope} }} }},
+        ] }},"#
+    );
+    let (_directory, launcher) = fleet_with_a_director_and_copies(&started, scope, &commanders);
+    let mut responders = answer_readiness(&started, "named_robot", ALPHA_ARM).await;
+    for instance in [DIRECTOR, HANDS, HEADSET] {
+        responders.extend(answer_readiness(&started, "director", instance).await);
+    }
+    execute(&started, &fleet_launch(launcher, "fleet-take-over-test"))
+        .await
+        .assert_completed();
+    execute(&started, &robot_goal("alpha", "real"))
+        .await
+        .assert_completed();
+
+    let director = RobotLeasesClient::sending_as(&started, DIRECTOR).await;
+    let hands = RobotLeasesClient::sending_as(&started, HANDS).await;
+    let headset = RobotLeasesClient::sending_as(&started, HEADSET).await;
+    let _director_lease = director.goal(RobotLeasesMember::Lease).await;
+    let hands_lease = hands.goal(RobotLeasesMember::Lease).await;
+    let headset_lease = headset.goal(RobotLeasesMember::Lease).await;
+    director
+        .call(
+            RobotLeasesMember::Take,
+            json!({ "robot": "alpha", "name": "tidy" }),
+        )
+        .await
+        .expect("the director takes alpha");
+
+    let take_over =
+        |number: u64| json!({ "robot": "alpha", "name": "teleop", "number": number.to_string() });
+    let end = |number: u64| json!({ "robot": "alpha", "number": number.to_string() });
+    let closed = headset
+        .refusal(RobotLeasesMember::TakeOver, take_over(1))
+        .await;
+    assert_eq!(closed.kind().as_str(), "leased", "{}", closed.message());
+    director
+        .call(RobotLeasesMember::Open, json!({ "robot": "alpha" }))
+        .await
+        .expect("the director opens its lease");
+
+    let (of_hands, of_headset) = tokio::join!(
+        hands.call(RobotLeasesMember::TakeOver, take_over(1)),
+        headset.call(RobotLeasesMember::TakeOver, take_over(1)),
+    );
+    let (driver, driver_lease, other) = match (of_hands, of_headset) {
+        (Ok(_), Err(_)) => (&hands, hands_lease, &headset),
+        (Err(_), Ok(_)) => (&headset, headset_lease, &hands),
+        both => panic!("exactly one takes alpha over: {both:?}"),
+    };
+    let refused = other
+        .refusal(RobotLeasesMember::TakeOver, take_over(1))
+        .await;
+    assert_eq!(refused.kind().as_str(), "taken_over");
+    assert!(
+        refused.message().contains(&driver.identity.instance_id)
+            && refused.message().contains("teleop"),
+        "{}",
+        refused.message()
+    );
+    assert_eq!(director.check_move(ALPHA_ARM).await, None);
+
+    driver
+        .call(RobotLeasesMember::EndTakeOver, end(1))
+        .await
+        .expect("the driver ends its take-over");
+    let late = driver
+        .refusal(RobotLeasesMember::TakeOver, take_over(1))
+        .await;
+    assert_eq!(late.kind().as_str(), "precondition_failed");
+    other
+        .call(RobotLeasesMember::TakeOver, take_over(1))
+        .await
+        .expect("the robot is free");
+    other
+        .call(RobotLeasesMember::EndTakeOver, end(1))
+        .await
+        .expect("the other ends its take-over");
+
+    driver
+        .call(RobotLeasesMember::TakeOver, take_over(2))
+        .await
+        .expect("the driver takes alpha over again");
+    driver_lease
+        .cancel(&driver.handle(), GOAL_TIMEOUT)
+        .await
+        .expect("the daemon takes the cancel");
+    driver.end_of(&driver_lease).await;
+    other
+        .call(RobotLeasesMember::TakeOver, take_over(2))
+        .await
+        .expect("the end of the lease goal of the driver frees the robot");
+}
+
 /// The node of a robot crashed, and is stopped and started again by hand while
 /// the daemon still cleans up after its first process. The robot is listed as
 /// running, and the end of that cleanup changes nothing.

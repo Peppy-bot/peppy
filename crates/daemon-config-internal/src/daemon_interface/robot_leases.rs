@@ -22,6 +22,8 @@ pub enum RobotLeasesMember {
     Offer,
     Open,
     Close,
+    TakeOver,
+    EndTakeOver,
     CheckMove,
     Halt,
     ClearHalt,
@@ -31,7 +33,7 @@ pub enum RobotLeasesMember {
 
 impl RobotLeasesMember {
     /// Every member of the interface: its services, then its actions.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 14] = [
         Self::List,
         Self::Contract,
         Self::Take,
@@ -39,6 +41,8 @@ impl RobotLeasesMember {
         Self::Offer,
         Self::Open,
         Self::Close,
+        Self::TakeOver,
+        Self::EndTakeOver,
         Self::CheckMove,
         Self::Halt,
         Self::ClearHalt,
@@ -56,6 +60,8 @@ impl RobotLeasesMember {
             Self::Offer => "offer",
             Self::Open => "open",
             Self::Close => "close",
+            Self::TakeOver => "take_over",
+            Self::EndTakeOver => "end_take_over",
             Self::CheckMove => "check_move",
             Self::Halt => "halt",
             Self::ClearHalt => "clear_halt",
@@ -74,7 +80,13 @@ impl RobotLeasesMember {
     pub fn is_lease_service(self) -> bool {
         matches!(
             self,
-            Self::Take | Self::Release | Self::Offer | Self::Open | Self::Close
+            Self::Take
+                | Self::Release
+                | Self::Offer
+                | Self::Open
+                | Self::Close
+                | Self::TakeOver
+                | Self::EndTakeOver
         )
     }
 
@@ -121,8 +133,8 @@ impl ScopedRobotLeasesMember {
 /// The scope of a daemon target of `robot_leases:v1`: the members that its
 /// client may call.
 /// `lease` brings the services of a lease holder (`take`, `release`,
-/// `offer`, `open` and `close`), and every scope gives `check_move`. The
-/// daemon answers the members that read the fleet (`list`, `contract`,
+/// `offer`, `open`, `close`, `take_over` and `end_take_over`), and every scope
+/// gives `check_move`. The daemon answers the members that read the fleet (`list`, `contract`,
 /// `check_move` and `changes`) for every client, with a scope or without one.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "RawRobotLeasesScope")]
@@ -406,6 +418,23 @@ pub struct OfferRequest {
     pub receiver: String,
 }
 
+/// The request of `take_over`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TakeOverRequest {
+    pub robot: String,
+    pub name: String,
+    #[serde(with = "decimal_u64")]
+    pub number: u64,
+}
+
+/// The request of `end_take_over`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndTakeOverRequest {
+    pub robot: String,
+    #[serde(with = "decimal_u64")]
+    pub number: u64,
+}
+
 /// The request of `check_move`: what the client calls, as a link names it, or
 /// the robot that it names.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -446,6 +475,7 @@ pub enum RobotLeasesFailureKind {
     Halted,
     Leased,
     NotLeased,
+    TakenOver,
 }
 
 impl RobotLeasesFailureKind {
@@ -455,6 +485,7 @@ impl RobotLeasesFailureKind {
             Self::Halted => "halted",
             Self::Leased => "leased",
             Self::NotLeased => "not_leased",
+            Self::TakenOver => "taken_over",
         }
     }
 }
@@ -575,6 +606,8 @@ mod tests {
             RobotLeasesMember::Offer,
             RobotLeasesMember::Open,
             RobotLeasesMember::Close,
+            RobotLeasesMember::TakeOver,
+            RobotLeasesMember::EndTakeOver,
             RobotLeasesMember::CheckMove,
         ] {
             assert!(holder.allows(member), "{member:?}");
@@ -591,6 +624,7 @@ mod tests {
         assert!(controls.allows(RobotLeasesMember::Halt));
         assert!(controls.allows(RobotLeasesMember::CheckMove));
         assert!(!controls.allows(RobotLeasesMember::Take));
+        assert!(!controls.allows(RobotLeasesMember::TakeOver));
         assert!(!controls.allows(RobotLeasesMember::Changes));
     }
 
@@ -628,6 +662,7 @@ mod tests {
         for (text, expected) in [
             (r#"{ "members": [] }"#, "names no member"),
             (r#"{ "members": ["take"] }"#, "name `lease`"),
+            (r#"{ "members": ["take_over"] }"#, "name `lease`"),
             (
                 r#"{ "members": ["reset"] }"#,
                 "not a member of `robot_leases:v1`",
