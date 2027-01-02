@@ -157,7 +157,7 @@ Les nœuds peuvent également appeler les interfaces du démon directement via `
 | Interface | Membres | Rôle |
 | --- | --- | --- |
 | `robot_membership:v1` | `list` (service), `join` / `remove` (actions) | Lister, ajouter et retirer des [copies](/fr/guides/launch_files/#copies) de robots dans les limites des options et fonctionnalités autorisées sur les machines fédérées. |
-| `robot_leases:v1` | `list`, `contract`, `take`, `release`, `offer`, `open`, `close`, `check_move`, `halt`, `clear_halt` (services) ; `changes`, `lease` (actions) | Inspecter la flotte, gérer les baux de robots, vérifier les autorisations de mouvement et déclencher l'arrêt global de la stack ([Baux de robots et arrêt global](/fr/advanced_guides/fleet/)). |
+| `robot_leases:v1` | `list`, `contract`, `take`, `release`, `offer`, `open`, `close`, `take_over`, `end_take_over`, `check_move`, `halt`, `clear_halt` (services) ; `changes`, `lease` (actions) | Inspecter la flotte, gérer les baux de robots, vérifier les autorisations de mouvement et déclencher l'arrêt global de la stack ([Baux de robots et arrêt global](/fr/advanced_guides/fleet/)). |
 
 Chaque serveur MCP reçoit automatiquement un emplacement `robot_leases:v1` (nommé `fleet`, sauf si l'exposition en déclare déjà un, raison pour laquelle `fleet` est réservé à cette interface) afin d'appliquer les règles [`moves_robot`](#members-that-move-a-robot). Tous les appels au démon sont autorisés selon l'expéditeur signé vérifié ([Les expéditeurs des appels vers un démon](/fr/advanced_guides/call_senders/)).
 

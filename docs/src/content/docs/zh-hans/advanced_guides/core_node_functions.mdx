@@ -376,7 +376,7 @@ Rust 与 Python 对节点图的暴露方式有所不同：
 
 ### 为守护进程目标配置作用域 [#scoping-a-daemon-target]
 
-启动器通过 [`daemon_scopes`](/zh-hans/guides/launch_files/#daemon_scopes-optional)（以 `link_id` 为键）或 `set_daemon_scopes` 调整项为每个守护进程目标授予权限。传入 `{ vacant: "<reason>" }` 会使该目标不获得权限：守护进程将拒绝其客户端发出的所有需要作用域的调用。`robot_leases:v1` 中用于读取机群状态的成员（`list`、`contract`、`check_move` 和 `changes`）不需要作用域，会对所有发送者响应，因此跟踪 `changes` 的节点即使目标为 `vacant` 也能读取机群状态。对于 `robot_leases:v1`，`members` 可列出一个或多个不重复的成员名，可选值包括 `list`、`contract`、`changes`、`lease`、`check_move`、`halt` 和 `clear_halt`（授予 `lease` 会自动包含 `take`、`release`、`offer`、`open` 和 `close`）：
+启动器通过 [`daemon_scopes`](/zh-hans/guides/launch_files/#daemon_scopes-optional)（以 `link_id` 为键）或 `set_daemon_scopes` 调整项为每个守护进程目标授予权限。传入 `{ vacant: "<reason>" }` 会使该目标不获得权限：守护进程将拒绝其客户端发出的所有需要作用域的调用。`robot_leases:v1` 中用于读取机群状态的成员（`list`、`contract`、`check_move` 和 `changes`）不需要作用域，会对所有发送者响应，因此跟踪 `changes` 的节点即使目标为 `vacant` 也能读取机群状态。对于 `robot_leases:v1`，`members` 可列出一个或多个不重复的成员名，可选值包括 `list`、`contract`、`changes`、`lease`、`check_move`、`halt` 和 `clear_halt`（授予 `lease` 会自动包含 `take`、`release`、`offer`、`open`、`close`、`take_over` 和 `end_take_over`）：
 
 ```json5 title="peppy_launcher.json5"
 {

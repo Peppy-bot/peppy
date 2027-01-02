@@ -10,6 +10,7 @@ sidebar:
 協調器守護程式透過內建的 `robot_leases:v1` 守護程式介面提供機隊管理功能，涵蓋項目如下：
 - **機隊清單**（`list`、`contract`）：探索執行中的機器人、它們的執行個體，以及其釘選的契約。
 - **租約**（`lease`、`take`、`release`、`offer`、`open`、`close`）：授與單一用戶端移動某台機器人的獨佔權限。
+- **接管**（`take_over`、`end_take_over`）：當某台機器人的租約由其他用戶端保持開放時，讓操作人員一次一人駕駛該機器人。
 - **移動檢查**（`check_move`）：驗證呼叫端是否可以執行運動命令。
 - **停機**（`halt`、`clear_halt`）：立即撤銷所有租約，並在整個堆疊範圍內封鎖所有運動呼叫。
 - **變更串流**（`changes`）：即時且依序推播機隊狀態轉換事件。
@@ -18,7 +19,7 @@ sidebar:
 | --- | --- |
 | 內建 MCP 伺服器 | 在呼叫任何 `moves_robot` 工具前先呼叫 `check_move`，並監看 `changes` 以便在停機時取消進行中的目標（[移動機器人的成員](/zh-hant/advanced_guides/mcp/#members-that-move-a-robot)）。 |
 | `peppy node call` | 採用與 MCP 相同的檢查與停機追蹤機制，直接代表操作人員執行（[呼叫執行中的執行個體](/zh-hant/advanced_guides/calling_instances/)）。 |
-| 租約持有者節點（`depends_on.daemon`） | 在啟動器核准的權限範圍內執行 `lease`、`take`/`release`/`offer`/`open`/`close`，以及 `changes` 與 `check_move`（[守護程式目標](/zh-hant/advanced_guides/core_node_functions/#daemon-targets)）。 |
+| 租約持有者節點（`depends_on.daemon`） | 在啟動器核准的權限範圍內執行 `lease`、`take`/`release`/`offer`/`open`/`close`/`take_over`/`end_take_over`，以及 `changes` 與 `check_move`（[守護程式目標](/zh-hant/advanced_guides/core_node_functions/#daemon-targets)）。 |
 | 機器人自身節點（副本內節點的 `depends_on.daemon`，例如其骨幹節點） | 在機器人本機無需權限範圍即可追蹤 `changes`，並讀取每次 `halt_start` 與 `halt_end`（[`daemon_scopes`](/zh-hant/guides/launch_files/#daemon_scopes-optional)）。Peppy 不會對機器人強制採取任何行為：由節點自行決定機器人在停機期間該如何處置。若位於協調器以外的機器上，該節點會追蹤啟動它的那一輪協調器守護程式：在該守護程式重啟後，只要透過 `peppy stack launch LAUNCHER --join OPTION:NAME@CORE_NODE`（或是針對啟動器所列副本的 `--place NAME@CORE_NODE`）替換該機器上的堆疊，節點便會重新恢復追蹤。 |
 | `peppy stack` CLI | 列出副本與租約、使堆疊停機，以及解除停機（[命令列介面](#the-command-line)）。 |
 
@@ -63,10 +64,30 @@ sidebar:
 - **`release(robot)`**：釋放你的租約。若該租約是透過 `offer` 接收而來，擁有權會自動歸還給原本的 `giver`。
 - **`offer(robots, receiver)`**：將你自行取得的租約轉讓給另一個啟動執行個體（經轉讓取得的租約不可再次轉讓）。`receiver` 呼叫 `take` 時會以不可分割的方式接手擁有權。轉讓邀約會在承接、釋放、改向其他接收端提出邀約，或任一方斷線時自動結束。
 - **`open(robot)` / `close(robot)`**：在你保留租約的同時，暫時允許任何用戶端移動你所租用的機器人（`close` 則恢復獨佔權）。
+- **`take_over(robot, name, number)` / `end_take_over(robot, number)`**：針對租約由其他用戶端保持開放的機器人，代表透過你駕駛它的操作人員取得該機器人（[接管](#take-overs)）。
 
-**租約生命週期**：租約會在 `release`、`halt`、程序結束、`lease` 目標結束、重新啟動堆疊或執行 `peppy stack reset` 時結束（若原本的 `giver` 仍在運作，經轉讓的租約會歸還給它）。程序重啟絕不會繼承租約。若其對應的機器人從堆疊中被移除，租約*仍會*持續保留，直到被主動釋放為止。
+**租約生命週期**：租約會在 `release`、`halt`、程序結束、`lease` 目標結束、發起新的啟動作業或執行 `peppy stack reset` 時結束（若原本的 `giver` 仍在運作，經轉讓的租約會歸還給它）。程序重啟絕不會繼承租約。若其對應的機器人從堆疊中被移除，租約*仍會*持續保留，直到被主動釋放為止。
 
 **對 `join` 與 `remove` 的影響**：使用已被租用的機器人名稱進行加入，或移除正由其他用戶端租用的機器人，皆會以 `leased` 拒絕（只有目前持有者，或是已轉讓租約的原轉讓者 `giver` 才能移除它）。透過 `robot_membership:v1` 加入機器人的租約持有者會自動租用該機器人（且無法在停機期間加入）。
+
+### 接管 [#take-overs]
+
+租約處於開放狀態時，任何用戶端都可以移動該機器人。供操作人員駕駛機器人的節點（例如頭戴裝置或手部追蹤器）會先呼叫 `take_over`，確保同一時間只有一人駕駛該機器人。守護程式會在單一步驟中完成接管的判定與記錄：當兩個節點在同一時刻提出要求時，只有其中一個能取得該機器人。
+
+| 機隊狀態 | `take_over` 結果 |
+| --- | --- |
+| 租約由其他用戶端保持開放，且機器人未被接管 | 核准。 |
+| 機器人已由你接管 | 以新的 `number` 核准。 |
+| 機器人已由其他用戶端接管 | 以 `taken_over` 拒絕（並指明該用戶端及其接管的 `name`）。 |
+| 租約由其他用戶端持有且未開放 | 以 `leased` 拒絕。 |
+| 機器人沒有租約，或租約由你持有 | 以 `precondition_failed` 拒絕：若機器人沒有租約，請呼叫 `take`；若機器人由你租用，直接駕駛即可。 |
+| 堆疊已停機 | 以 `halted` 拒絕。 |
+
+- **編號**：每個程序會從 1 開始，為自己對某台機器人的接管依序編號。`end_take_over(robot, number)` 會結束該次接管及其之前的每一次接管；若某次接管已結束，其要求才送達，守護程式會拒絕該要求。因此，未收到 `take_over` 回應的節點只要以相同編號呼叫 `end_take_over`，即可確定自己未持有任何接管。
+- **生命週期**：接管會在呼叫 `end_take_over`、呼叫 `close`、租約結束或更換持有者，以及該節點的 `lease` 目標或程序結束時結束。
+- **適用範圍**：接管只約束會呼叫 `take_over` 的節點。持有者仍保有其租約，而在租約開放時，`check_move` 會允許每個用戶端。
+
+請在對機器人進行第一次變更之前（在取得其寫入權限與呼叫其 `robot_stop` 之前）先提出接管要求，並在完全放開該機器人上的所有控制後結束接管。
 
 ## 停機 [#the-halt]
 
@@ -93,7 +114,7 @@ sidebar:
 
 - **CLI**：對所有 `robot_leases:v1` 成員與所有原始守護程式服務皆享有不受限的存取權。
 - **讀取操作對所有發送端開放**：`list`、`contract`、`check_move` 與 `changes` 會回應任何呼叫端，無論是否具備權限範圍，包含副本內的節點、MCP 伺服器，以及透過 `peppy node run` 啟動的節點。因此每個發送端都能讀取完整清單（含啟動權限範圍所提供之選項與功能的已釘選契約 `documents`），並透過 `contract` 讀取守護程式堆疊中任一節點所釘選的每份契約文件。
-- **寫入操作須具備權限範圍**：啟動執行個體只能在其 [`daemon_scopes`](/zh-hant/advanced_guides/core_node_functions/#scoping-a-daemon-target) 核准的範圍內呼叫 `lease`（含 `take`、`release`、`offer`、`open` 與 `close`）、`halt` 與 `clear_halt`（遠端執行個體僅限由該次啟動配置於該機器者）。副本內的執行個體不得獲授此類權限範圍。
+- **寫入操作須具備權限範圍**：啟動執行個體只能在其 [`daemon_scopes`](/zh-hant/advanced_guides/core_node_functions/#scoping-a-daemon-target) 核准的範圍內呼叫 `lease`（含 `take`、`release`、`offer`、`open`、`close`、`take_over` 與 `end_take_over`）、`halt` 與 `clear_halt`（遠端執行個體僅限由該次啟動配置於該機器者）。副本內的執行個體不得獲授此類權限範圍。
 - **禁止節點發起原始變更呼叫**：執行個體不可呼叫原始的變更型守護程式動作或服務（launch、join、remove、build、run、reset、stop、版本庫編輯）；這類呼叫會以 `rejected` 拒絕。節點仍保有唯讀與執行時期服務的存取權（時鐘、資料儲存區、健康度、info、堆疊清單、節點資訊、執行個體文件、版本庫清單）。
 
 ## 聯邦架構 [#federation]

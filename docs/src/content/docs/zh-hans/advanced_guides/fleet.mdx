@@ -5,11 +5,12 @@ sidebar:
   order: 24
 ---
 
-**机群（fleet）**是指由节点栈协调器守护进程管理的一组机器人。启动中的每一个[副本](/zh-hans/guides/launch_files/#copies)计作一台机器人（也包括智能家电或工装夹具等可控设备）；副本之外的独立实例不属于机群。
+**机群**（fleet）是指由节点栈协调器守护进程管理的一组机器人。启动中的每一个[副本](/zh-hans/guides/launch_files/#copies)计作一台机器人（也包括智能家电或工装夹具等可控设备）；副本之外的独立实例不属于机群。
 
 协调器守护进程通过内置的 `robot_leases:v1` 守护进程接口提供机群管理能力：
 - **机群列表**（`list`、`contract`）：发现运行中的机器人、它们的实例以及它们固定的契约。
 - **租约**（`lease`、`take`、`release`、`offer`、`open`、`close`）：授予单个客户端独占移动某台机器人的权限。
+- **接管**（`take_over`、`end_take_over`）：当机器人的租约由另一个客户端持有并保持开放时，让同一时刻只有一个人驾驶该机器人。
 - **移动校验**（`check_move`）：验证调用方当前是否获准执行运动指令。
 - **停机**（`halt`、`clear_halt`）：立即吊销所有租约，并在全栈范围内拦截运动调用。
 - **变更事件流**（`changes`）：按序推送机群状态转换的实时事件流。
@@ -18,7 +19,7 @@ sidebar:
 | --- | --- |
 | 内置 MCP 服务器 | 在调用任何带有 `moves_robot` 标记的工具前调用 `check_move`，并监听 `changes` 以便在停机时取消活跃目标（参见[会移动机器人的成员](/zh-hans/advanced_guides/mcp/#members-that-move-a-robot)）。 |
 | `peppy node call` | 与 MCP 采用相同的移动校验和停机跟踪逻辑，代表运维人员直接发起调用（参见[调用运行中的实例](/zh-hans/advanced_guides/calling_instances/)）。 |
-| 租约持有者节点（`depends_on.daemon`） | 在启动器授予的作用域内调用 `lease`、`take`/`release`/`offer`/`open`/`close`，并调用 `changes` 和 `check_move`（参见[守护进程目标](/zh-hans/advanced_guides/core_node_functions/#daemon-targets)）。 |
+| 租约持有者节点（`depends_on.daemon`） | 在启动器授予的作用域内调用 `lease`、`take`/`release`/`offer`/`open`/`close`/`take_over`/`end_take_over`，并调用 `changes` 和 `check_move`（参见[守护进程目标](/zh-hans/advanced_guides/core_node_functions/#daemon-targets)）。 |
 | 机器人自身节点（副本内节点上的 `depends_on.daemon`，例如主干节点） | 无需作用域即可在机器人本机跟踪 `changes`，读取每次 `halt_start` 和 `halt_end`（参见 [`daemon_scopes`](/zh-hans/guides/launch_files/#daemon_scopes-optional)）。Peppy 不会对机器人强加具体停机动作，由节点自行决定停机期间机器人的行为。在非协调器机器上，节点跟踪的是启动它那次引导的协调器守护进程：该守护进程重启后，需通过 `peppy stack launch LAUNCHER --join OPTION:NAME@CORE_NODE`（或对启动器列出的副本使用 `--place NAME@CORE_NODE`）替换该机器的节点栈后，节点才会重新恢复跟踪。 |
 | `peppy stack` CLI | 列出副本与租约、触发节点栈停机以及解除停机（参见[命令行](#the-command-line)）。 |
 
@@ -63,10 +64,30 @@ sidebar:
 - **`release(robot)`**：释放你的租约。若该租约是通过 `offer` 接收的，所有权会自动归还给原始 `giver`。
 - **`offer(robots, receiver)`**：将你自己获取的租约提议转交给本次启动中的另一个实例（接收来的租约不能二次转交）。`receiver` 调用 `take` 即可原子性地接管所有权。在对方接管、释放、改向其他接收方提议或任一侧断开连接时，提议会自动结束。
 - **`open(robot)` / `close(robot)`**：在保留租约所有权的同时，临时允许任意客户端移动你所租用的机器人（`close` 恢复独占）。
+- **`take_over(robot, name, number)` / `end_take_over(robot, number)`**：当机器人的租约由另一个客户端持有并保持开放时，为通过你的节点驾驶该机器人的人员认领它（参见[接管](#take-overs)）。
 
 **租约生命周期：** 租约会在 `release`、`halt`、进程退出、`lease` 目标结束、新启动或 `peppy stack reset` 时终止（若原始 `giver` 仍存活，转交出去的租约会归还给 `giver`）。进程重启不会延续租约。如果机器人被移出节点栈，其租约仍会*保留*直至被主动释放。
 
 **对 `join` 与 `remove` 的影响：** 使用已被租用的机器人名称加入副本，或移除被其他客户端租用的机器人，均会被以 `leased` 拒绝（只有租约持有者或转交租约的原始 `giver` 才能移除该机器人）。租约持有者通过 `robot_membership:v1` 加入一台机器人时会自动获得其租约（且在停机期间不能加入）。
+
+### 接管 [#take-overs]
+
+租约处于开放状态时，任意客户端都可以移动该机器人。供人员驾驶机器人的节点（例如头显或手部追踪器）会先调用 `take_over`，从而保证同一时刻只有一个人驾驶该机器人。守护进程在同一步骤中完成接管的裁决与记录：当两个节点同时提出请求时，恰好只有其中一个获得该机器人。
+
+| 机群状态 | `take_over` 结果 |
+| --- | --- |
+| 租约由其他客户端持有且保持开放，机器人未被接管 | 准许。 |
+| 机器人已由你接管 | 以新的 `number` 准许。 |
+| 机器人已被其他客户端接管 | 以 `taken_over` 拒绝（列出该客户端及其接管的 `name`）。 |
+| 租约由其他客户端持有且已关闭 | 以 `leased` 拒绝。 |
+| 机器人无租约，或租约由你持有 | 以 `precondition_failed` 拒绝：对无租约的机器人应调用 `take`，对你已租用的机器人则直接驾驶即可。 |
+| 节点栈处于停机状态 | 以 `halted` 拒绝。 |
+
+- **编号**：每个进程从 1 开始为自己对某台机器人的接管计数。`end_take_over(robot, number)` 会结束该编号的接管以及此前的每一次接管；若某次接管已经结束，其请求在结束之后才到达，守护进程会拒绝该请求。因此，未收到 `take_over` 应答的节点只需以相同编号调用 `end_take_over`，即可确定自己未持有任何接管。
+- **生命周期**：接管会在调用 `end_take_over`、调用 `close`、租约结束或更换持有者，以及节点的 `lease` 目标或进程结束时终止。
+- **约束范围**：接管只约束调用 `take_over` 的节点。持有者仍保留其租约，且对于开放的租约，`check_move` 允许所有客户端。
+
+请在对机器人做出第一次变更之前（即获取其写访问权限之前，以及调用其 `robot_stop` 之前）先请求接管，并在放开对该机器人的一切控制之后再结束接管。
 
 ## 停机 [#the-halt]
 
@@ -93,7 +114,7 @@ sidebar:
 
 - **CLI**：对所有 `robot_leases:v1` 成员以及所有原始守护进程服务均拥有无限制访问权限。
 - **向所有发送方开放的只读接口**：`list`、`contract`、`check_move` 和 `changes` 对任意调用方开放，无论是否配置作用域（包括副本中的节点、MCP 服务器以及通过 `peppy node run` 启动的节点）。因此每个发送方都能读取完整机群列表（含启动作用域所提供的选项和特性的固定契约 `documents`），并能通过 `contract` 读取守护进程节点栈中任一节点固定的契约文档。
-- **需作用域授权的写接口**：启动实例只能在 [`daemon_scopes`](/zh-hans/advanced_guides/core_node_functions/#scoping-a-daemon-target) 授予的范围内调用 `lease`（含 `take`、`release`、`offer`、`open` 和 `close`）、`halt` 与 `clear_halt`（远端实例还要求确实由本次启动部署在该机器上）。副本内的实例不允许被授予这类作用域。
+- **需作用域授权的写接口**：启动实例只能在 [`daemon_scopes`](/zh-hans/advanced_guides/core_node_functions/#scoping-a-daemon-target) 授予的范围内调用 `lease`（含 `take`、`release`、`offer`、`open`、`close`、`take_over` 和 `end_take_over`）、`halt` 与 `clear_halt`（远端实例还要求确实由本次启动部署在该机器上）。副本内的实例不允许被授予这类作用域。
 - **禁止节点调用原始变更接口**：节点实例不能调用守护进程的原始变更动作或服务（launch、join、remove、build、run、reset、stop、仓库编辑），这类调用均会被以 `rejected` 拒绝。节点仅保留对只读和运行时服务（clock、datastore、health、info、stack list、node info、instance documents、repo list）的访问权限。
 
 ## 联邦 [#federation]

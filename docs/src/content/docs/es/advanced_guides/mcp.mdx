@@ -157,7 +157,7 @@ Los nodos también pueden llamar directamente a interfaces del daemon mediante `
 | Interfaz | Miembros | Propósito |
 | --- | --- | --- |
 | `robot_membership:v1` | `list` (servicio), `join` / `remove` (acciones) | Listar, añadir y retirar [copias](/es/guides/launch_files/#copies) de robots dentro de las opciones y funcionalidades permitidas entre máquinas federadas. |
-| `robot_leases:v1` | `list`, `contract`, `take`, `release`, `offer`, `open`, `close`, `check_move`, `halt`, `clear_halt` (servicios); `changes`, `lease` (acciones) | Inspeccionar la flota, gestionar concesiones de robots, comprobar permisos de movimiento y detener el stack ([Concesiones de robot y la detención](/es/advanced_guides/fleet/)). |
+| `robot_leases:v1` | `list`, `contract`, `take`, `release`, `offer`, `open`, `close`, `take_over`, `end_take_over`, `check_move`, `halt`, `clear_halt` (servicios); `changes`, `lease` (acciones) | Inspeccionar la flota, gestionar concesiones de robots, comprobar permisos de movimiento y detener el stack ([Concesiones de robot y la detención](/es/advanced_guides/fleet/)). |
 
 Todo servidor MCP recibe automáticamente un slot `robot_leases:v1` (llamado `fleet` a menos que la exposición ya declare uno, por lo que `fleet` está reservado para esta interfaz) para aplicar las reglas de [`moves_robot`](#members-that-move-a-robot). Todas las llamadas al daemon se autorizan frente al remitente firmado y verificado ([Los remitentes de las llamadas a un daemon](/es/advanced_guides/call_senders/)).
 

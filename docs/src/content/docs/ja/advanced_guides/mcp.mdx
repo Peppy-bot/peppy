@@ -157,7 +157,7 @@ import frameworkControlsLauncher from '../../guides/snippets/launchers/mcp_frame
 | インターフェース | メンバー | 用途 |
 | --- | --- | --- |
 | `robot_membership:v1` | `list`（サービス）、`join` / `remove`（アクション） | フェデレーションされたマシン群にわたり、許可されたオプション・機能の範囲内でロボットの[コピー](/ja/guides/launch_files/#copies)を一覧・追加・削除します。 |
-| `robot_leases:v1` | `list`、`contract`、`take`、`release`、`offer`、`open`、`close`、`check_move`、`halt`、`clear_halt`（サービス）；`changes`、`lease`（アクション） | フリート状態の確認、ロボットリースの管理、動作許可のチェック、およびスタックの停止（halt）を行います（[ロボットリースと停止（halt）](/ja/advanced_guides/fleet/)）。 |
+| `robot_leases:v1` | `list`、`contract`、`take`、`release`、`offer`、`open`、`close`、`take_over`、`end_take_over`、`check_move`、`halt`、`clear_halt`（サービス）；`changes`、`lease`（アクション） | フリート状態の確認、ロボットリースの管理、動作許可のチェック、およびスタックの停止（halt）を行います（[ロボットリースと停止（halt）](/ja/advanced_guides/fleet/)）。 |
 
 すべての MCP サーバーには、[`moves_robot`](#members-that-move-a-robot) ルールを強制するための `robot_leases:v1` スロットが自動的に付与されます（エクスポージャー側で宣言済みでない限り `fleet` という名前になるため、`fleet` はこのインターフェース用の予約名です）。すべてのデーモン呼び出しは検証済みの署名付き送信元に対して認可されます（[デーモンへの呼び出し送信元](/ja/advanced_guides/call_senders/)）。
 
